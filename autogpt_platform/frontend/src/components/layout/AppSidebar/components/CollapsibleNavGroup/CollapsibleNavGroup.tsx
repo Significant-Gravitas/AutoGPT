@@ -38,7 +38,7 @@ export function CollapsibleNavGroup({
       <SidebarGroup spacing="tight">
         <SidebarGroupLabel
           asChild
-          className="leading-inherit group-data-[collapsible=icon]:hidden max-md:h-11"
+          className="leading-inherit group-data-[collapsible=icon]:invisible max-md:h-11"
         >
           <CollapsibleTrigger>
             <Text

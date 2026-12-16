@@ -1,10 +1,11 @@
 ---
+description: A list of every AutoGPT block, grouped by what it does, with a one-line summary of each and a link to its inputs, outputs and use cases.
 layout:
   width: default
   title:
     visible: true
   description:
-    visible: true
+    visible: false
   tableOfContents:
     visible: false
   outline:
@@ -250,21 +251,24 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [AI Image Editor](block-integrations/llm.md#ai-image-editor) | Edit images using Flux Kontext or Google Nano Banana models |
 | [AI Image Generator](block-integrations/llm.md#ai-image-generator) | Generate images using various AI models through a unified interface |
 | [AI List Generator](block-integrations/llm.md#ai-list-generator) | A block that creates lists of items based on prompts using a Large Language Model (LLM), with optional source data for context |
-| [AI Music Generator](block-integrations/llm.md#ai-music-generator) | This block generates music using Meta's MusicGen model on Replicate |
+| [AI Music Generator](block-integrations/llm.md#ai-music-generator) | This block makes a music track from a description, with Google's Lyria or Stability AI's Stable Audio on Replicate |
 | [AI Screenshot To Video Ad](block-integrations/llm.md#ai-screenshot-to-video-ad) | Turns a screenshot into an engaging, avatar‑narrated video advert |
 | [AI Shortform Video Creator](block-integrations/llm.md#ai-shortform-video-creator) | Creates a shortform video using revid |
 | [AI Structured Response Generator](block-integrations/llm.md#ai-structured-response-generator) | A block that generates structured JSON responses using a Large Language Model (LLM), with schema validation and format enforcement |
 | [AI Text Generator](block-integrations/llm.md#ai-text-generator) | A block that produces text responses using a Large Language Model (LLM) based on customizable prompts and system instructions |
 | [AI Text Summarizer](block-integrations/llm.md#ai-text-summarizer) | A block that summarizes long texts using a Large Language Model (LLM), with configurable focus topics and summary styles |
 | [AI Video Generator](block-integrations/fal/ai_video_generator.md#ai-video-generator) | Generate videos using FAL AI models |
+| [Ask Google Developer Docs](block-integrations/google/developer_docs.md#ask-google-developer-docs) | Answer a question about Google developer products with an answer Google writes from its official documentation, plus the passages it used |
 | [Bannerbear Text Overlay](block-integrations/bannerbear/text_overlay.md#bannerbear-text-overlay) | Add text overlay to images using Bannerbear templates |
 | [Claude Code](block-integrations/llm.md#claude-code) | Execute tasks using Claude Code in an E2B sandbox |
 | [Code Generation](block-integrations/llm.md#code-generation) | Generate or refactor code using an OpenAI API key or a connected ChatGPT plan through Codex App Server |
+| [Create HeyGen Avatar Video](block-integrations/heygen/avatar_video.md#create-heygen-avatar-video) | Creates a video of a HeyGen avatar speaking your script |
 | [Create Talking Avatar Video](block-integrations/llm.md#create-talking-avatar-video) | This block integrates with D-ID to create video clips and retrieve their URLs |
 | [Exa Agent Run](block-integrations/exa/agent.md#exa-agent-run) | Run Exa Agent, Exa's research agent, for deep research, list building and enrichment |
 | [Exa Answer](block-integrations/exa/answers.md#exa-answer) | Get an LLM answer to a question informed by Exa search results, with citations; optionally as structured JSON |
 | [Exa Create Enrichment](block-integrations/exa/websets_enrichment.md#exa-create-enrichment) | Create enrichments to extract additional structured data from webset items |
 | [Exa Create Research](block-integrations/exa/research.md#exa-create-research) | Create a research task with optional waiting |
+| [Get Google Maps Platform Coding Instructions](block-integrations/google/maps_platform_docs.md#get-google-maps-platform-coding-instructions) | Get Google's system prompt for AI assistants that write Google Maps Platform code |
 | [Ideogram Model](block-integrations/llm.md#ideogram-model) | This block runs Ideogram models with both simple and advanced settings |
 | [Jev Ask Many](block-integrations/typesafe/ask_many.md#jev-ask-many) | Ask multiple Choice, Score, or Noul questions of one shared state with Jev in a single call |
 | [Jev Choice](block-integrations/typesafe/choice.md#jev-choice) | Make a typed choice with Jev |
@@ -367,7 +371,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Firecrawl Search](block-integrations/firecrawl/search.md#firecrawl-search) | Firecrawl searches the web for the given query |
 | [Get Person Detail](block-integrations/apollo/person.md#get-person-detail) | Get detailed person data with Apollo API, including email reveal |
 | [Get Wikipedia Summary](block-integrations/search.md#get-wikipedia-summary) | This block fetches the summary of a given topic from Wikipedia |
-| [Google Maps Search](block-integrations/search.md#google-maps-search) | This block searches for local businesses using Google Maps API |
+| [Google Maps Search](block-integrations/search.md#google-maps-search) | Search Google Maps for businesses and other places that match a text query |
 | [Hacker News Get Item](block-integrations/hacker_news/items.md#hacker-news-get-item) | Get a Hacker News story, comment, poll or job by its id or link, with its comments as a list in reading order |
 | [Hacker News Get Stories](block-integrations/hacker_news/stories.md#hacker-news-get-stories) | Get the top (front page), new, best, Ask HN, Show HN or job stories from Hacker News, in the order Hacker News ranks them |
 | [Hacker News Get User](block-integrations/hacker_news/users.md#hacker-news-get-user) | Get a Hacker News user's profile by username: karma, when the account was created, the about text and how many items they have posted |
@@ -598,6 +602,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Exa Code Context](block-integrations/exa/code_context.md#exa-code-context) | Legacy: Exa no longer documents its code context API; for new workflows use the Exa Search block, which Exa's Code & Docs guide recommends (e |
 | [Execute Code](block-integrations/misc.md#execute-code) | Executes code in a sandbox environment with internet access |
 | [Execute Code Step](block-integrations/misc.md#execute-code-step) | Execute code in a previously instantiated sandbox |
+| [Get Google Developer Docs](block-integrations/google/developer_docs.md#get-google-developer-docs) | Get whole pages of Google's developer documentation as Markdown, up to 20 at a time |
 | [Github Add Label](block-integrations/github/issues.md#github-add-label) | A block that adds a label to a GitHub issue or pull request for categorization and organization |
 | [Github Assign Issue](block-integrations/github/issues.md#github-assign-issue) | A block that assigns a GitHub user to an issue for task ownership and tracking |
 | [Github Assign PR Reviewer](block-integrations/github/pull_requests.md#github-assign-pr-reviewer) | This block assigns a reviewer to a specified GitHub pull request |
@@ -660,6 +665,8 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Github Update File](block-integrations/github/repo_files.md#github-update-file) | This block updates an existing file in a GitHub repository |
 | [Instantiate Code Sandbox](block-integrations/misc.md#instantiate-code-sandbox) | Instantiate a sandbox environment with internet access in which you can execute code with the Execute Code Step block |
 | [MCP Tool](block-integrations/mcp/block.md#mcp-tool) | Connect to any MCP server and execute its tools |
+| [Search Google Developer Docs](block-integrations/google/developer_docs.md#search-google-developer-docs) | Search Google's developer documentation and return the best-matching passages with links to their pages |
+| [Search Google Maps Platform Docs](block-integrations/google/maps_platform_docs.md#search-google-maps-platform-docs) | Search Google Maps Platform documentation and code samples and return the best-matching passages with their source links |
 | [Slant3D Order Webhook](block-integrations/slant3d/webhook.md#slant3d-order-webhook) | This block triggers on Slant3D order status updates and outputs the event details, including tracking information when orders are shipped |
 | [Treg Call Tool](block-integrations/treg/call_tool.md#treg-call-tool) | Call any of Treg's 4,000+ tools by id (SEO, social, ads, people and company data, scraping, generation), or a tool your Treg team registered |
 | [Treg Get Tool](block-integrations/treg/catalog.md#treg-get-tool) | Look up one Treg tool before calling it: the inputs it takes, its price, and every other provider of the same job |

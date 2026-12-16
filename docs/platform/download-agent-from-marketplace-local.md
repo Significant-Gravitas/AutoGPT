@@ -1,3 +1,10 @@
+---
+description: Download an agent's JSON file from the public AutoGPT Marketplace, import it into your self-hosted instance and connect the credentials its blocks need.
+layout:
+  description:
+    visible: false
+---
+
 # **How to Download and Import an Agent from the AutoGPT Marketplace (Local Hosting)**
 
 ## **Overview**

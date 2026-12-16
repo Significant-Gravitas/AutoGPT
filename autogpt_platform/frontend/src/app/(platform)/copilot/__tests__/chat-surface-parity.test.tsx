@@ -5,6 +5,7 @@ import type { UIDataTypes, UIMessage, UITools } from "ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BuilderChatPanel } from "@/app/(platform)/build/components/BuilderChatPanel/BuilderChatPanel";
 import { useBuilderChatPanel } from "@/app/(platform)/build/components/BuilderChatPanel/useBuilderChatPanel";
+import { InterviewChat } from "@/app/(no-navbar)/onboarding/steps/InterviewStep/components/InterviewChat";
 import { MemoryChatPanel } from "@/app/(platform)/settings/memory/components/MemoryChatPanel/MemoryChatPanel";
 import { ExpertChatDrawer } from "@/app/(platform)/team/components/ExpertChatDrawer/ExpertChatDrawer";
 import { useExpertChatDrawer } from "@/app/(platform)/team/components/ExpertChatDrawer/useExpertChatDrawer";
@@ -49,6 +50,7 @@ vi.mock(
 type Messages = UIMessage<unknown, UIDataTypes, UITools>[];
 
 const SESSION_ID = "parity-session";
+const CARD_ROW_ID = "parity-assistant-1";
 const SRC = join(__dirname, "..", "..", "..", "..");
 
 interface Surface {
@@ -56,6 +58,17 @@ interface Surface {
   /** The host that renders ChatMessagesContainer, relative to src/. */
   host: string;
   mount: (messages: Messages) => void;
+  /** Cards this surface shows its own way on purpose, each with the text it
+   *  shows in their place. */
+  ownCards?: Record<string, RegExp>;
+  /** The surface shows every message's words as plain text, so only the
+   *  card's own row is compared. */
+  plainText?: boolean;
+  /** Cards this surface leaves out on purpose: nothing of theirs shows. */
+  hidesCard?: (type: string) => boolean;
+  /** The surface leaves every message's footer off on purpose: the turn's
+   *  time and work line, and its buttons. */
+  hidesFooters?: boolean;
 }
 
 const MAIN: Surface = {
@@ -162,6 +175,45 @@ const OTHER_SURFACES: Surface[] = [
       );
     },
   },
+  {
+    name: "onboarding interview",
+    host: "app/(no-navbar)/onboarding/steps/InterviewStep/components/InterviewChat.tsx",
+    plainText: true,
+    hidesFooters: true,
+    // An interview shows question cards, and no other tool call.
+    hidesCard: (type) =>
+      type.startsWith("tool-") && type !== "tool-ask_question",
+    // Otto's lookups read as one plain line each in the interview.
+    ownCards: {
+      "tool-web_fetch": /^Read |^Reading /,
+      "tool-find_capability": /^Checked |^Checking your tools/,
+    },
+    mount: (messages) =>
+      render(
+        <InterviewChat
+          sessionId={SESSION_ID}
+          messages={messages}
+          status="ready"
+          error={undefined}
+          queuedMessages={[]}
+          isHydrating={false}
+          isTurnSettling={false}
+          isTurnRunning={false}
+          isOver={false}
+          meter={null}
+          isDetailsPending={false}
+          endsBeside={false}
+          startOver={null}
+          canFinishEarly={false}
+          isLeaving={false}
+          finishFailure={null}
+          onSend={async () => {}}
+          onStop={vi.fn()}
+          onAskToFinish={vi.fn()}
+          onFinish={async () => {}}
+        />,
+      ),
+  },
 ];
 
 /** Hosts that render the thread for an anonymous reader. They never show a
@@ -189,10 +241,19 @@ const KEPT_ATTRIBUTES = new Set([
 /** What the reader gets from the thread: its elements, text, roles and
  *  controls, without styling or generated ids — a compact panel is allowed
  *  to look smaller, not to render something else. */
-function threadSignature(): string {
+function threadSignature(onlyCardRow = false, withoutFooters = false): string {
   const logs = document.body.querySelectorAll('[role="log"]');
   expect(logs.length).toBe(1);
-  const clone = logs[0].cloneNode(true) as Element;
+  const scope = onlyCardRow
+    ? logs[0].querySelector(`[data-message-id="${CARD_ROW_ID}"]`)
+    : logs[0];
+  expect(scope).not.toBeNull();
+  const clone = scope!.cloneNode(true) as Element;
+  if (withoutFooters) {
+    clone
+      .querySelectorAll('[data-testid="turn-end-line"]')
+      .forEach((footer) => footer.remove());
+  }
   for (const element of [clone, ...clone.querySelectorAll("*")]) {
     for (const attribute of [...element.attributes]) {
       if (!KEPT_ATTRIBUTES.has(attribute.name))
@@ -249,7 +310,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Each card mounts four full chat surfaces and the coverage checks read every
+// Each card mounts five full chat surfaces and the coverage checks read every
 // source file under app/ — well past the 5s default on a loaded runner.
 describe("chat surface parity", { timeout: 30_000 }, () => {
   it("covers every chat that renders the shared thread", () => {
@@ -286,6 +347,8 @@ describe("chat surface parity", { timeout: 30_000 }, () => {
       MAIN.mount(messages);
       await settle();
       const expected = threadSignature();
+      const expectedCardRow = threadSignature(true);
+      const expectedCardRowWithoutFooters = threadSignature(true, true);
       expect(
         document.body.querySelector('[role="log"]')?.textContent,
       ).toContain(fixture.marker);
@@ -294,8 +357,38 @@ describe("chat surface parity", { timeout: 30_000 }, () => {
       for (const surface of OTHER_SURFACES) {
         surface.mount(messages);
         await settle();
-        expect(threadSignature(), `${type} in the ${surface.name}`).toBe(
-          expected,
+        const ownLine = surface.ownCards?.[type];
+        if (!ownLine && surface.hidesCard?.(type)) {
+          const log = document.body.querySelector('[role="log"]');
+          expect(
+            log?.textContent ?? "",
+            `${type} in the ${surface.name}`,
+          ).not.toContain(fixture.marker);
+          expect(log?.querySelector("a[href]") ?? null).toBeNull();
+          cleanup();
+          continue;
+        }
+        if (ownLine) {
+          const log = document.body.querySelector('[role="log"]');
+          const lines = [...(log?.querySelectorAll("p") ?? [])].map(
+            (line) => line.textContent ?? "",
+          );
+          expect(
+            lines.some((line) => ownLine.test(line)),
+            `${type} in the ${surface.name}`,
+          ).toBe(true);
+          cleanup();
+          continue;
+        }
+        expect(
+          threadSignature(surface.plainText),
+          `${type} in the ${surface.name}`,
+        ).toBe(
+          surface.plainText
+            ? surface.hidesFooters
+              ? expectedCardRowWithoutFooters
+              : expectedCardRow
+            : expected,
         );
         cleanup();
       }

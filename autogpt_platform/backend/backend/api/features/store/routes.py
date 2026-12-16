@@ -48,9 +48,6 @@ _publish_submissions = autogpt_libs.auth.requires_resource_permission(
 SubmissionSortKey = Literal["submitted", "runs"]
 SubmissionSortDir = Literal["asc", "desc"]
 
-# Same bound as global search: caps what one query can cost to embed.
-MAX_SEARCH_QUERY_LENGTH = 512
-
 
 ##############################################
 ############### Profile Endpoints ############
@@ -101,7 +98,7 @@ async def update_or_create_profile(
 )
 async def unified_search(
     client: ClientIP,
-    query: str = Query(max_length=MAX_SEARCH_QUERY_LENGTH),
+    query: str = Query(max_length=search_engine.MAX_SEARCH_QUERY_LENGTH),
     content_types: list[prisma.enums.ContentType] | None = Query(
         default=None,
         description="Content types to search. If not specified, searches all.",
@@ -179,7 +176,7 @@ async def get_agents(
     category: str | None = Query(default=None, description="Filter agents by category"),
     search_query: str | None = Query(
         default=None,
-        max_length=MAX_SEARCH_QUERY_LENGTH,
+        max_length=search_engine.MAX_SEARCH_QUERY_LENGTH,
         description="Literal + semantic search on names and descriptions",
     ),
     sorted_by: store_db.StoreAgentsSortOptions | None = Query(
@@ -668,13 +665,14 @@ async def get_private_submission_media(
     user: autogpt_libs.auth.User = Security(autogpt_libs.auth.requires_user),
 ) -> fastapi.Response:
     """
-    Serve a user's private media to them, to members of an organization they
-    share, and to admins. Anyone else gets a 404, as if it did not exist.
+    Serve a user's private media to them, to admins, and to members of an
+    organization whose own submission shows this file. Anyone else gets a 404,
+    as if it did not exist.
     """
     content_type = local_media.content_type_for_filename(filename)
     if content_type is None:
         raise NotFoundError("Media not found")
-    if not await submission_media.can_read(user, owner_user_id):
+    if not await submission_media.can_read(user, owner_user_id, media_type, filename):
         raise NotFoundError("Media not found")
     try:
         metadata = await submission_media.metadata(owner_user_id, media_type, filename)

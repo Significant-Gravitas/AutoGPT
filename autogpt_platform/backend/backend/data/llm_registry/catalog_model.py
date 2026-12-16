@@ -149,6 +149,13 @@ class CatalogModel(BaseModel):
     supports_json_output: bool = False
     supports_reasoning: bool = False
     supports_parallel_tool_calls: bool = False
+    # Files the LLM blocks may send with a prompt: images (PNG, JPEG, GIF,
+    # WebP) and PDFs. Set from the input modalities OpenRouter lists for the
+    # model (its list names its own, OpenAI's and Anthropic's models). The
+    # provider counts image and PDF tokens in the input usage it reports, so
+    # a flagged model must be billed by usage (catalog_test checks).
+    supports_image_input: bool = False
+    supports_pdf_input: bool = False
     cost: CatalogModelCost | None = None
 
     @model_validator(mode="after")

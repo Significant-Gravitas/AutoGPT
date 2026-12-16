@@ -14,12 +14,7 @@ from backend.util.architecture_test import (
 # Motivation: a direct ``Block.run_once`` call under ``api/`` or ``copilot/`` caps
 # its own use per user; each file that makes one is listed here.
 
-_DIRECT_BLOCK_RUN_SITES = frozenset(
-    {
-        # generate_agent_image: per-user daily cap (store/image_gen.py).
-        "api/features/store/image_gen.py",
-    }
-)
+_DIRECT_BLOCK_RUN_SITES: frozenset[str] = frozenset()
 
 
 def test_direct_block_runs_in_request_code_are_listed():

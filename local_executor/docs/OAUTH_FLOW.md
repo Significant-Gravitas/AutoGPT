@@ -61,20 +61,65 @@ sign-in. On Windows the server takes its port exclusively
 (`SO_EXCLUSIVEADDRUSE`), so a port another program listens on counts as busy
 and the next one is tried.
 
+What the server answers a request to `/callback` with is the last page of the
+sign-in, and the only one this computer serves (`sign_in_pages.py`). There is
+one for a sign-in that was approved and one for each way the browser can come
+back without one: refused, unfinished, or not this sign-in's. Each is whole in
+one answer, since the server closes once it has its answer: AutoGPT's logo, a
+heading and a sentence, with the page's own style and one line of script
+allowed by their hashes in a `Content-Security-Policy` that allows nothing
+else. The script takes the query, and with it the one-time code, out of the
+address bar. Nothing the request carried is written into a page. The approved
+page is sent when the code arrives, before it is exchanged, so it says the
+computer is being connected and not that it is; it links to the site the
+sign-in pages are on, as the way back to a chat.
+
 ### Operator setup (per-environment)
 
-Each platform deployment registers the app once via the existing
-`oauth-tool` CLI inside the backend container. The registration, the sign-in
-and the refresh all need the platform's public-client support, which a
-deployment has from #13050 on (see
-[Public-client support](#public-client-support-a-platform-prerequisite)):
+Each platform deployment registers the app once, in its own database. The
+registration, the sign-in and the refresh all need the platform's
+public-client support, which a deployment has from #13050 on (see
+[Public-client support](#public-client-support-a-platform-prerequisite)).
+
+**From the admin area.** An administrator opens **Admin › OAuth Apps**
+(`/admin/oauth-apps`). The **Local PC sign-in** card at the top says whether
+a computer can sign in to this deployment. When the app isn't registered, the
+card's **Register the Local PC app** button registers it, owned by that
+administrator's account, from the one definition in the platform
+(`backend/api/features/local_executor/oauth_app.py`): the well-known client
+ID, a public client, the `CONNECT_LOCAL_EXECUTOR` scope and all twelve
+callback URIs. On a self-hosted instance, make your account an administrator
+first (`autogpt-admin promote you@example.com`, see the platform's getting
+started guide).
+
+The app belongs to the account that registers it, so register it from an
+account that will stay. That account can't be erased while other accounts
+are signed in through the app: the erasure stops and asks for the app to be
+moved to another owner first, which today is a change to
+`OAuthApplication.ownerId` in the database. With nobody else signed in, the
+app is deleted with the account, and the card says **Not registered** again.
+
+The card also reports a registration that can't work (turned off, registered
+as a confidential client, a missing scope, grant type or callback port) and
+notes what differs without stopping sign-in (an extra scope, or a callback
+that is not on the computer signing in). Registering never changes a row that
+is already there. An app that is turned off, or lacks a scope or a callback
+port, is corrected from its row in the list on the same page. One registered
+as a confidential client, or without a grant type, can't be: neither is
+changed after registration, so delete that app in the list (which signs out
+every computer connected through it) and register it again from the card.
+The card says which of the two applies. Preview deployments get the same
+registration from their seed.
+
+**Without the admin area.** The `oauth-tool` CLI inside the backend
+container prints SQL for the same row:
 
 ```bash
 poetry run oauth-tool generate-app \
-    --name "AutoGPT Local Executor" \
+    --name "AutoGPT Local PC Connection" \
     --client-id "autogpt-local-executor" \
     --public \
-    --description "Local PC shim for the AutoGPT hosted platform" \
+    --description "AutoGPT on a computer you connect, so Otto can work in the folders you choose there." \
     --redirect-uris \
       "http://localhost:41899/callback,http://localhost:41900/callback,\
 http://localhost:41901/callback,http://localhost:41902/callback,\
@@ -87,8 +132,15 @@ http://localhost:41909/callback,http://localhost:41910/callback" \
 
 The command prints SQL containing the well-known public client ID and an
 `isPublic=true` marker. Replace `YOUR_USER_ID_HERE`, execute it once per
-environment, and keep every callback URI in the registration. Self-hosters
-that choose another ID configure it with `AUTOGPT_SHIM_OAUTH_CLIENT_ID`.
+environment, and keep every callback URI in the registration. The SQL names
+no schema: where the tables are not in the connection's default schema
+(AutoGPT's are in `platform`), set the search path first or qualify
+`"OAuthApplication"` and `"APIKeyPermission"`.
+
+Self-hosters that choose another ID configure it on both sides: the executor
+with `AUTOGPT_SHIM_OAUTH_CLIENT_ID`, and the platform with
+`CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID`, which is also the ID the admin card
+checks and registers.
 
 ### Public-client support (a platform prerequisite)
 
@@ -217,9 +269,17 @@ platform's [public-client support](#public-client-support-a-platform-prerequisit
 - A session stopped while its refresh waits for the token endpoint (a chat's
   session detached, say) doesn't drop the answer: the refresh runs on in a
   task of its own, holding the refresh lock and the turn, and stores the new
-  pair. A shim that exits meanwhile loses it, as it does a pair it kept and
-  hadn't stored yet, and an answer that never arrives (a timeout after the
-  platform rotated the token), and then needs `autogpt-shim auth`.
+  pair.
+- A shim that is stopped while a refresh waits for the token endpoint waits
+  for the answer before it exits, and stores the new pair: for 30 s at most,
+  the time an exchange has, and for less where what stops it ends the
+  process sooner (10 s under launchd, 5 s for the tray program's stop: see
+  [What a stop waits for](CROSS_PLATFORM.md#what-a-stop-waits-for)). Once
+  the shim is stopping, a refresh that has sent nothing sends nothing, and
+  is left to the next start. A shim whose process is ended at once (the
+  Windows task's end, a kill) loses the answer, as it does one that never
+  arrives (a timeout after the platform rotated the token) and a pair it
+  kept and hadn't stored yet, and then needs `autogpt-shim auth`.
 - An answer that never arrives is retried all the same, with the token the
   keychain holds: the shim can't tell a request the platform never took,
   whose retry succeeds, from one it took, whose retry the platform refuses
@@ -346,5 +406,6 @@ External API tools, and API keys cannot carry it. The WebSocket handshake
 requires that scope in addition to an active access token and session
 ownership. A token without the scope is refused with HTTP 403, and the shim
 asks for `autogpt-shim auth` to be run again. Individual executor capabilities
-remain opt-in through shim configuration, HELLO capability advertisement,
+are decided apart from the scope: by shim configuration (shell and computer
+use are on unless turned off there), HELLO capability advertisement,
 platform feature flags, and the per-session computer-use consent gate.

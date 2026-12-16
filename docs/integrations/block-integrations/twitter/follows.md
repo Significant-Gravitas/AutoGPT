@@ -1,7 +1,16 @@
+---
+description: Follow and unfollow users on Twitter/X, and get a user's followers or the accounts they follow.
+layout:
+  description:
+    visible: false
+---
+
 # Twitter Follows
 <!-- MANUAL: file_description -->
 Blocks for following and unfollowing users on Twitter/X.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Follow User
 

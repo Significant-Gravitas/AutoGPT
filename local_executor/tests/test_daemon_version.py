@@ -234,8 +234,18 @@ async def test_a_close_that_fails_keeps_why_the_handshake_failed(daemon: ShimDae
     assert ws.close_calls[-1]["code"] == 4403
 
 
-async def test_handshake_rejects_unadvertised_capability(daemon: ShimDaemon) -> None:
-    ws = _FakeWebSocket(inbound=[_make_hello_ack(granted_capabilities=["files", "shell"])])
+@pytest.mark.parametrize(
+    ("turned_off", "capability"),
+    [("enable_shell", "shell"), ("enable_computer_use", "computer_use")],
+)
+async def test_handshake_rejects_unadvertised_capability(
+    daemon: ShimDaemon, shim_config: ShimConfig, turned_off: str, capability: str
+) -> None:
+    """Commands and computer use are on unless a person turned one off.
+    What they turned off is not advertised, and the platform can't turn it
+    back on by granting it."""
+    setattr(shim_config, turned_off, False)
+    ws = _FakeWebSocket(inbound=[_make_hello_ack(granted_capabilities=["files", capability])])
 
     with pytest.raises(RuntimeError, match="did not advertise"):
         await daemon._handshake(ws)
