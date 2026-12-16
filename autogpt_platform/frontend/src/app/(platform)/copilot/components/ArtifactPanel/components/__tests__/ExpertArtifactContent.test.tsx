@@ -1,6 +1,7 @@
 import { render, screen } from "@/tests/integrations/test-utils";
 import { describe, expect, it, vi } from "vitest";
 import type { ExpertArtifact } from "../../../../store";
+import { CopilotChatActionsProvider } from "../../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { ExpertArtifactContent } from "../ExpertArtifactContent";
 
 const fetched = {
@@ -19,9 +20,12 @@ const fetched = {
 const roster: { data: Record<string, unknown>[] } = { data: [] };
 vi.mock("@/app/api/__generated__/endpoints/experts/experts", () => ({
   useListExpertIdentities: (options: {
-    query: { select: (r: unknown) => unknown };
+    query: { enabled?: boolean; select: (r: unknown) => unknown };
   }) => ({
-    data: options.query.select({ status: 200, data: roster.data }),
+    data:
+      options.query.enabled === false
+        ? undefined
+        : options.query.select({ status: 200, data: roster.data }),
     isError: false,
     isFetching: false,
     isSuccess: true,
@@ -158,6 +162,35 @@ describe("ExpertArtifactContent", () => {
     );
 
     expect(screen.getByText("Lead Market Analyst")).toBeDefined();
+    roster.data = [];
+  });
+
+  it("leaves the viewer's roster unread on a shared chat", () => {
+    roster.data = [
+      {
+        id: "exp-1",
+        name: "Ada",
+        avatar_url: null,
+        role: "Market & Competitor Intelligence",
+        job_title: "Lead Market Analyst",
+        is_archived: false,
+      },
+    ];
+
+    render(
+      <CopilotChatActionsProvider onSend={vi.fn()} chatSurface="share">
+        <ExpertArtifactContent
+          expert={expert({
+            id: "exp-1",
+            applied: true,
+            role: "Market & Competitor Intelligence",
+          })}
+        />
+      </CopilotChatActionsProvider>,
+    );
+
+    expect(screen.getByText("Market Research Analyst")).toBeDefined();
+    expect(screen.queryByText("Lead Market Analyst")).toBeNull();
     roster.data = [];
   });
 });
