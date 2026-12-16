@@ -22,6 +22,14 @@ class SourceKind(str, Enum):
     tool_observed = "tool_observed"
 
 
+# ``derived_from`` on a fact extracted only from the assistant's own replies
+# (``finding_`` episodes, ``migrations/label_finding_facts.py``). Such a fact
+# stays tentative until the user states it (``ingest._promote_restated``):
+# being recalled does not ratify it, and the ratification sweep never retires
+# it (``dream.ratification``).
+DERIVED_FROM_FINDING = "finding"
+
+
 class MemoryKind(str, Enum):
     fact = "fact"
     preference = "preference"

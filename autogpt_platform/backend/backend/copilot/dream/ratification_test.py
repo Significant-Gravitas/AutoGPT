@@ -687,3 +687,33 @@ def _hours_ago(n: int) -> datetime:
 
 def _days_ago(n: int) -> datetime:
     return datetime.now(timezone.utc) - timedelta(days=n)
+
+
+@pytest.mark.asyncio
+async def test_only_a_restatement_promotes_a_fact_awaiting_the_user() -> None:
+    """A fact taken from the assistant's own replies is ratified by the user
+    stating it, never by a recall (``try_ratify_on_hit`` and the sweep)."""
+    driver = MagicMock()
+    driver.execute_query = AsyncMock(return_value=([], None, None))
+
+    await ratification_mod._promote_if_tentative(driver, "e1")
+    await ratification_mod._promote_if_tentative(driver, "e1", restated=True)
+
+    recalled, restated = (c.args[0] for c in driver.execute_query.await_args_list)
+    awaiting = "NOT coalesce(e.derived_from = 'finding', false)"
+    assert awaiting in recalled
+    assert awaiting not in restated
+    assert restated == recalled.replace(f" AND {awaiting}", "")
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_lists_no_fact_awaiting_the_user(
+    _patch_driver_constructor, fake_redis
+) -> None:
+    """So it neither promotes nor retires one, however old and unrecalled."""
+    await run_ratification_pass("u-findings")
+
+    [listing] = [
+        c.args[0] for c in _patch_driver_constructor.execute_query.await_args_list
+    ]
+    assert "NOT coalesce(e.derived_from = 'finding', false)" in listing
