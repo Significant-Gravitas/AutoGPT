@@ -145,9 +145,10 @@ def ids(response: httpx.Response) -> set[str]:
 
 
 class InProcessScheduler:
-    """The scheduler service's own listing and delete, run in this process
-    over ``jobs``, which stand for its jobstore: a weekly schedule for each of
-    the rows given. A schedule asked for is only recorded in ``added``."""
+    """The scheduler service's own listing, lookup and delete, run in this
+    process over ``jobs``, which stand for its jobstore: a weekly schedule for
+    each of the rows given. A schedule asked for is only recorded in
+    ``added``."""
 
     def __init__(self, rows: Iterable[Rows]) -> None:
         self.jobs: dict[str, MagicMock] = {r.schedule: self._job(r) for r in rows}
@@ -160,6 +161,9 @@ class InProcessScheduler:
 
     async def get_graph_execution_schedules(self, **kwargs):
         return self.service.get_graph_execution_schedules(**kwargs)
+
+    async def get_graph_execution_schedule(self, **kwargs):
+        return self.service.get_graph_execution_schedule(**kwargs)
 
     async def delete_schedule(self, schedule_id: str, user_id: str, **kwargs):
         return self.service.delete_graph_execution_schedule(
