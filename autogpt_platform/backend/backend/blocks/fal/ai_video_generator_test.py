@@ -1,9 +1,14 @@
+import logging
 from unittest.mock import patch
 
 import pytest
 
 from backend.blocks.fal._auth import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
-from backend.blocks.fal.ai_video_generator import AIVideoGeneratorBlock, FalModel
+from backend.blocks.fal.ai_video_generator import (
+    DURATION_MOVED,
+    AIVideoGeneratorBlock,
+    FalModel,
+)
 from backend.data.execution import ExecutionContext
 from backend.data.graph import Node
 from backend.executor.utils import validate_exec
@@ -13,6 +18,7 @@ from backend.util.file import remove_staged_copies_on_exit
 MOCHI = "fal-ai/mochi-v1"
 LUMA_DREAM_MACHINE = "fal-ai/luma-dream-machine"
 LTX_2_5_FAST = "lightricks/ltx-2.5/text-to-video/fast"
+VEO3 = "fal-ai/veo3"
 
 EXECUTION_IDS = {
     "user_id": "user",
@@ -44,19 +50,7 @@ async def test_a_node_saved_on_a_retired_model_runs_on_ltx_2_5_fast(saved_model:
     queued, error = validate_exec(
         Node(block_id=block.id, input_default=data), {}, resolve_input=False
     )
-    with (
-        remove_staged_copies_on_exit(),
-        patch("backend.blocks.fal.ai_video_generator.Requests", return_value=fal),
-    ):
-        outputs = [
-            output
-            async for output in block.execute(
-                data,
-                **EXECUTION_IDS,
-                execution_context=ExecutionContext(**EXECUTION_IDS),
-                credentials=TEST_CREDENTIALS,
-            )
-        ]
+    outputs = await run_block(block, data, fal)
 
     assert queued is not None, error
     assert queued["model"] == FalModel.LTX_2_5_FAST
@@ -70,6 +64,69 @@ async def test_a_node_saved_on_a_retired_model_runs_on_ltx_2_5_fast(saved_model:
     assert data["model"] == saved_model
 
 
+@pytest.mark.parametrize(
+    "model, duration, sent, moved",
+    [
+        pytest.param(
+            LTX_2_5_FAST,
+            12,
+            {"duration": 12, "resolution": "1080p"},
+            False,
+            id="ltx-12",
+        ),
+        pytest.param(
+            LTX_2_5_FAST,
+            7,
+            {"duration": 6, "resolution": "1080p"},
+            True,
+            id="ltx-7-tie",
+        ),
+        pytest.param(
+            LTX_2_5_FAST, 30, {"duration": 20, "resolution": "1080p"}, True, id="ltx-30"
+        ),
+        pytest.param(
+            VEO3,
+            None,
+            {"duration": "6s", "generate_audio": True},
+            False,
+            id="veo3-saved-without",
+        ),
+        pytest.param(
+            VEO3, 4, {"duration": "4s", "generate_audio": True}, False, id="veo3-4"
+        ),
+        pytest.param(
+            VEO3, 12, {"duration": "8s", "generate_audio": True}, True, id="veo3-12"
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_block_asks_fal_for_the_nearest_length_the_model_makes(
+    model: str,
+    duration: int | None,
+    sent: dict,
+    moved: bool,
+    caplog: pytest.LogCaptureFixture,
+):
+    """A node saved without a length asks for 6 s, a length the model can't make
+    runs at its nearest one, and each such move reaches Sentry."""
+    data = saved_inputs(model)
+    if duration is not None:
+        data["duration"] = duration
+    fal = _FakeFalQueue()
+
+    with caplog.at_level(logging.ERROR, logger="backend.blocks.fal.ai_video_generator"):
+        outputs = await run_block(AIVideoGeneratorBlock(), data, fal)
+
+    assert fal.submitted == [
+        (f"https://queue.fal.run/{model}", {"prompt": data["prompt"], **sent})
+    ]
+    assert [name for name, _ in outputs] == ["video_url"]
+    logged = [r for r in caplog.records if r.getMessage() == DURATION_MOVED]
+    assert [(r.levelname, r.json_fields["asked_seconds"]) for r in logged] == (
+        [("ERROR", duration)] if moved else []
+    )
+
+
 def saved_inputs(model: str) -> dict:
     """A video node's stored inputs, as the executor passes them in."""
     return {
@@ -77,6 +134,23 @@ def saved_inputs(model: str) -> dict:
         "model": model,
         "credentials": TEST_CREDENTIALS_INPUT,
     }
+
+
+async def run_block(block: AIVideoGeneratorBlock, data: dict, fal: "_FakeFalQueue"):
+    """The block's outputs for *data*, with *fal* standing in for FAL's queue."""
+    with (
+        remove_staged_copies_on_exit(),
+        patch("backend.blocks.fal.ai_video_generator.Requests", return_value=fal),
+    ):
+        return [
+            output
+            async for output in block.execute(
+                data,
+                **EXECUTION_IDS,
+                execution_context=ExecutionContext(**EXECUTION_IDS),
+                credentials=TEST_CREDENTIALS,
+            )
+        ]
 
 
 class _FakeFalQueue:

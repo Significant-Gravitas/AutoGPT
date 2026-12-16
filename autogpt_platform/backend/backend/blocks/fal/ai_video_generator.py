@@ -46,6 +46,16 @@ RETIRED_FAL_MODELS: dict[str, FalModel] = {
     "fal-ai/luma-dream-machine": FalModel.LTX_2_5_FAST,
 }
 
+# The clip lengths, in seconds, each model takes (fal's API docs; LTX-2.5 Fast's
+# at the 1080p and 25 fps this block asks for).
+MODEL_DURATIONS: dict[FalModel, tuple[int, ...]] = {
+    FalModel.LTX_2_5_FAST: (6, 8, 10, 12, 14, 16, 18, 20),
+    FalModel.VEO3: (4, 6, 8),
+}
+
+# Logged at ERROR, so Sentry sees each length a model can't make.
+DURATION_MOVED = "AI Video Generator ran a length the model makes, not the one asked"
+
 
 class AIVideoGeneratorBlock(Block):
     direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
@@ -59,6 +69,12 @@ class AIVideoGeneratorBlock(Block):
             title="FAL Model",
             default=FalModel.LTX_2_5_FAST,
             description="The FAL model to use for video generation.",
+        )
+        duration: int = SchemaField(
+            title="Duration",
+            default=6,
+            description="Video length in seconds: 6 to 20 in steps of 2 on LTX-2.5 "
+            "Fast, 4, 6 or 8 on Veo 3. Any other length runs at the nearest one.",
         )
         credentials: FalCredentialsInput = FalCredentialsField()
 
@@ -126,11 +142,11 @@ class AIVideoGeneratorBlock(Block):
         # Submit generation request
         submit_url = f"{base_url}/{input_data.model.value}"
         submit_data: dict[str, str | int | bool] = {"prompt": input_data.prompt}
+        duration = _model_duration(input_data.model, input_data.duration)
         if input_data.model == FalModel.LTX_2_5_FAST:
-            # Its own default length is "auto", up to 20 s; a fixed clip fixes the cost.
-            submit_data |= {"duration": 6, "resolution": "1080p"}
+            submit_data |= {"duration": duration, "resolution": "1080p"}
         elif input_data.model == FalModel.VEO3:
-            submit_data["generate_audio"] = True
+            submit_data |= {"duration": f"{duration}s", "generate_audio": True}
 
         seen_logs = set()
 
@@ -251,3 +267,22 @@ class AIVideoGeneratorBlock(Block):
 def _replacement_for(value: object) -> FalModel | None:
     """The current model a saved retired value runs as; None for any other."""
     return RETIRED_FAL_MODELS.get(value) if isinstance(value, str) else None
+
+
+def _model_duration(model: FalModel, asked: int) -> int:
+    """The length *model* makes nearest to *asked*, the shorter on a tie."""
+    lengths = MODEL_DURATIONS[model]
+    duration = min(lengths, key=lambda length: (abs(length - asked), length))
+    if duration != asked:
+        logger.error(
+            DURATION_MOVED,
+            extra={
+                "json_fields": {
+                    "model": model.value,
+                    "asked_seconds": asked,
+                    "sent_seconds": duration,
+                    "model_lengths": list(lengths),
+                }
+            },
+        )
+    return duration
