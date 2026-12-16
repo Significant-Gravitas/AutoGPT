@@ -1,10 +1,16 @@
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import {
+  MaxRequiredDescription,
   PAYWALL_TOAST_KEY,
   PaywallToastAction,
   PlanRequiredDescription,
 } from "./PaywallToast";
+
+const CHATGPT_PROVIDER = "codex";
+// Opens the Max upgrade confirmation for a Pro user; anyone else gets the
+// billing page.
+const MAX_UPGRADE_PATH = "/settings/billing?upgrade=MAX";
 
 export const PAYWALL_TOAST_DURATION_MS = 15_000;
 
@@ -26,6 +32,29 @@ export function toastIfPlanRequired(error: unknown, title: string) {
     duration: PAYWALL_TOAST_DURATION_MS,
     replaceKey: PAYWALL_TOAST_KEY,
     action: <PaywallToastAction />,
+  });
+  return true;
+}
+
+/** The plan toast for a refused connect. ChatGPT needs Max or higher, so
+ *  "needs an active plan" would tell a paying user they have no plan. */
+export function toastIfConnectPlanRequired(error: unknown, provider: string) {
+  if (provider !== CHATGPT_PROVIDER) {
+    return toastIfPlanRequired(
+      error,
+      "Connecting a service needs an active plan",
+    );
+  }
+  if (!isPaywallError(error)) return false;
+  toast({
+    title: "Connecting ChatGPT needs a Max plan",
+    description: <MaxRequiredDescription />,
+    variant: "destructive",
+    duration: PAYWALL_TOAST_DURATION_MS,
+    replaceKey: PAYWALL_TOAST_KEY,
+    action: (
+      <PaywallToastAction label="Upgrade to Max" href={MAX_UPGRADE_PATH} />
+    ),
   });
   return true;
 }
