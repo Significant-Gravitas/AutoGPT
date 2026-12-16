@@ -25,6 +25,8 @@ mkdir -p "$STABLE_SCRIPTS_DIR"
 cp "$_ORIGIN_DIR"/*.sh "$STABLE_SCRIPTS_DIR/"
 chmod +x "$STABLE_SCRIPTS_DIR"/*.sh
 SCRIPTS_DIR="$STABLE_SCRIPTS_DIR"
+# shellcheck source=injection-reports.sh
+. "$SCRIPTS_DIR/injection-reports.sh"
 
 STATE_FILE="${ORCHESTRATOR_STATE_FILE:-$HOME/.claude/orchestrator-state.json}"
 # Adaptive polling: starts at base interval, backs off up to POLL_IDLE_MAX when
@@ -182,7 +184,14 @@ while true; do
     exit 0
   fi
 
-  ACTIONS=$("$SCRIPTS_DIR/poll-cycle.sh" 2>/dev/null || echo "[]")
+  # poll-cycle's stderr carries injection notices (notify.sh's stdout fallback).
+  # Discarding it drops the only delivery on a host with no Discord webhook.
+  POLL_ERR=$(mktemp)
+  ACTIONS=$(run_poll_cycle_keeping_stderr "$POLL_ERR" "$SCRIPTS_DIR/poll-cycle.sh")
+  if [ -s "$POLL_ERR" ]; then
+    cat "$POLL_ERR"
+  fi
+  rm -f "$POLL_ERR"
   KICKED=0; DONE=0
 
   while IFS= read -r action; do
