@@ -10,6 +10,7 @@ import pytest
 from prisma.errors import RawQueryError
 from prisma.models import Collection
 
+from backend.data.db_errors import sqlstate_of
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
@@ -69,28 +70,34 @@ def passes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 NEW_FORMULA = SchemaChange(
     change_formulas=[FormulaChange(field="weighted", formula="amount * 3")]
 )
+DEADLOCK, TIMED_OUT = "40P01", "57014"
 
 
 @pytest.mark.parametrize(
-    "change, deadlocks, recomputed",
+    "change, faults, tries, failed, recomputed",
     [
         (
             SchemaChange(
                 change_types=[TypeChange(field="amount", type=FieldType.NUMBER)]
             ),
-            0,
+            [],
+            1,
+            None,
             False,
         ),
         (
             SchemaChange(
                 change_formulas=[FormulaChange(field="weighted", formula="amount * 2")]
             ),
-            0,
+            [],
+            1,
+            None,
             False,
         ),
-        (NEW_FORMULA, 0, True),
-        (NEW_FORMULA, 1, True),
-        (NEW_FORMULA, db.SCHEMA_CHANGE_TRIES, False),
+        (NEW_FORMULA, [], 1, None, True),
+        (NEW_FORMULA, [DEADLOCK], 2, None, True),
+        (NEW_FORMULA, [DEADLOCK] * db.SCHEMA_CHANGE_TRIES, 3, DEADLOCK, False),
+        (NEW_FORMULA, [TIMED_OUT], 1, TIMED_OUT, False),
     ],
     ids=[
         "same type",
@@ -98,6 +105,7 @@ NEW_FORMULA = SchemaChange(
         "new formula",
         "new formula, deadlocked once after its claim",
         "new formula, deadlocked on every try",
+        "new formula, stopped by another error",
     ],
 )
 async def test_only_a_change_that_moves_a_formula_recomputes(
@@ -106,30 +114,32 @@ async def test_only_a_change_that_moves_a_formula_recomputes(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     change: SchemaChange,
-    deadlocks: int,
+    faults: list[str],
+    tries: int,
+    failed: str | None,
     recomputed: bool,
 ):
+    """*faults* fails the change's tries in turn, after each has claimed and applied."""
     user_id, collection_id = deals
     apply = db.apply_schema_change
     applied = 0
 
-    async def deadlocking(*args: Any, **kwargs: Any) -> Collection:
+    async def failing(*args: Any, **kwargs: Any) -> Collection:
         nonlocal applied
         updated = await apply(*args, **kwargs)
         applied += 1
-        if applied <= deadlocks:
-            # After the claim and the change, so the abort has both to get past.
-            raise RawQueryError(_DEADLOCK)
+        if applied <= len(faults):
+            raise RawQueryError(_failed(faults[applied - 1]))
         return updated
 
-    monkeypatch.setattr(db, "apply_schema_change", deadlocking)
-    gave_up = deadlocks == db.SCHEMA_CHANGE_TRIES
+    monkeypatch.setattr(db, "apply_schema_change", failing)
 
-    with pytest.raises(RawQueryError) if gave_up else nullcontext():
+    with pytest.raises(RawQueryError) if failed else nullcontext() as stopped:
         await db.change_schema(user_id, collection_id, change, writer=OWNER)
 
+    assert (sqlstate_of(stopped.value) if stopped else None) == failed
     assert passes == ([collection_id] if recomputed else [])
-    assert applied == (deadlocks if gave_up else deadlocks + 1)
+    assert applied == tries
     row = await db.get_row(user_id, collection_id, key="Annual")
     assert row is not None and row.values["weighted"] == (120 if recomputed else 80)
     collection = await Collection.prisma().find_unique_or_raise(
@@ -138,22 +148,23 @@ async def test_only_a_change_that_moves_a_formula_recomputes(
     # Free to change again, whatever happened: the claim went back.
     await computed.claim_recompute(collection)
     await computed.release_recompute(collection_id)
-    stopped = [
+    gave_up = [
         r.__dict__.get("tries")
         for r in caplog.records
         if r.name == db.__name__ and r.levelno == logging.ERROR
     ]
-    assert stopped == ([db.SCHEMA_CHANGE_TRIES] if gave_up else [])
+    assert gave_up == ([db.SCHEMA_CHANGE_TRIES] if failed == DEADLOCK else [])
 
 
-# What the engine sends for a raw query Postgres stopped to break a deadlock.
-_DEADLOCK = {
-    "user_facing_error": {
-        "error_code": "P2010",
-        "message": "Raw query failed. Code: `40P01`. Message: `deadlock detected`",
-        "meta": {"code": "40P01", "message": "deadlock detected"},
+def _failed(sqlstate: str) -> dict[str, Any]:
+    """What the engine sends for a raw query Postgres stopped with *sqlstate*."""
+    return {
+        "user_facing_error": {
+            "error_code": "P2010",
+            "message": f"Raw query failed. Code: `{sqlstate}`.",
+            "meta": {"code": sqlstate, "message": sqlstate},
+        }
     }
-}
 
 
 async def test_a_formula_change_is_refused_while_the_collection_recomputes(
