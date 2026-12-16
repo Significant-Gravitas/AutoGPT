@@ -195,8 +195,16 @@ async def test_list_tasks_includes_completed_ones_only_when_asked():
             ),
             "Search Tasks",
         ),
+        (lambda c: _create(c, project_id="201", section_id="Backlog"), "digits only"),
     ],
-    ids=["traversal", "space", "query", "project-and-person", "section-and-person"],
+    ids=[
+        "traversal",
+        "space",
+        "query",
+        "project-and-person",
+        "section-and-person",
+        "create-with-section-name",
+    ],
 )
 async def test_input_asana_cannot_take_is_refused_before_any_request(call, says):
     client, request = _client()
@@ -305,18 +313,8 @@ async def test_a_new_task_with_a_section_is_moved_into_it(move_reply, error_star
         _response(201, {"data": {"gid": "t1", "name": "Chase the quote"}}),
         move_reply,
     )
-    block = AsanaCreateTaskBlock()
 
-    with patch("backend.blocks.asana.tasks.AsanaClient", return_value=client):
-        outputs = dict(
-            [
-                output
-                async for output in block.run(
-                    _create_input(project_id="201", section_id="301"),
-                    credentials=TEST_CREDENTIALS,
-                )
-            ]
-        )
+    outputs = await _create(client, project_id="201", section_id="301")
 
     assert outputs["task_id"] == "t1"
     assert ("error" in outputs) == (error_start is not None)
@@ -324,6 +322,13 @@ async def test_a_new_task_with_a_section_is_moved_into_it(move_reply, error_star
     move = request.await_args_list[1]
     assert move.args == ("POST", f"{API}/sections/301/addTask")
     assert move.kwargs["json"] == {"data": {"task": "t1"}}
+
+
+async def _create(client: AsanaClient, **fields) -> dict:
+    block = AsanaCreateTaskBlock()
+    with patch("backend.blocks.asana.tasks.AsanaClient", return_value=client):
+        run = block.run(_create_input(**fields), credentials=TEST_CREDENTIALS)
+        return dict([output async for output in run])
 
 
 def _update_input(**fields) -> AsanaUpdateTaskBlock.Input:

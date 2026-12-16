@@ -11,7 +11,7 @@ from backend.sdk import (
     SchemaField,
 )
 
-from ._api import AsanaClient, AsanaTask
+from ._api import AsanaClient, AsanaTask, _gid
 from ._config import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
@@ -136,6 +136,9 @@ def create_task_fields(data: AsanaCreateTaskBlock.Input) -> dict[str, Any]:
         raise ValueError("Give a project ID or a workspace ID for the new task.")
     if data.section_id and not data.project_id:
         raise ValueError("A section belongs to a project: give its project ID too.")
+    if data.section_id:
+        # The move into the section comes after the create, so check its ID first.
+        _gid(data.section_id)
     fields = task_fields(data.name, data.notes, data.assignee, data.due_on)
     if data.project_id:
         fields["projects"] = [data.project_id]
