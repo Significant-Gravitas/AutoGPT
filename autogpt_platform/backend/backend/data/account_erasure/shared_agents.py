@@ -111,6 +111,11 @@ _TRANSFER_LISTING = """
            "slug" = $3
      WHERE "id" = $4 AND "owningUserId" = $5
 """
+_LOCK_KEPT_LISTINGS = """
+    SELECT "id" FROM {schema_prefix}"StoreListing"
+     WHERE "id" = ANY($1::text[]) AND "owningUserId" = $2
+     ORDER BY "id" FOR UPDATE
+"""
 _REHOME_VERSIONS = """
     UPDATE {schema_prefix}"StoreListingVersion" SET "organizationId" = $1
      WHERE "storeListingId" = ANY($2::text[])
@@ -232,6 +237,11 @@ async def _transfer(subject: Subject) -> None:
             from_user_id=uid,
             to_user_id=DELETED_USER_ID,
             tx=tx,
+        )
+        # Locked before the read, so a transfer committing meanwhile is read,
+        # not written over.
+        await query_raw_with_schema(
+            _LOCK_KEPT_LISTINGS, subject.kept_listing_ids, uid, client=tx
         )
         listings = await StoreListing.prisma(tx).find_many(
             where={"id": {"in": subject.kept_listing_ids}, "owningUserId": uid}

@@ -35,6 +35,7 @@ An account that registered an OAuth app another account still has a live
 grant to is not erased until the operator moves or disables the app.
 """
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
@@ -59,11 +60,16 @@ from backend.data.account_erasure.models import StepReport, StepStatus, Subject
 from backend.data.account_erasure.preflight import find_blockers, load_subject
 from backend.data.account_erasure.shared_agents import (
     _rehome_other_members_listings,
+    _transfer,
     plan_transfer,
     transfer_shared_agents,
 )
 from backend.data.account_erasure.storage import kept_media
-from backend.data.db import execute_raw_with_schema
+from backend.data.db import (
+    execute_raw_with_schema,
+    query_raw_with_schema,
+    transaction,
+)
 from backend.data.graph import get_graph
 from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import find_orphaned_auth_identities, get_or_create_user
@@ -822,6 +828,63 @@ async def test_a_listing_transferred_out_after_the_read_keeps_the_transfer(
 
     for account in (user_id, colleague, receiver):
         await _erase_rows(account)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_transfer_committing_during_the_handover_keeps_its_org(
+    server: SpinTestServer,
+):
+    """The hand-over reads the account's kept listings in its transaction, and a
+    transfer both orgs approved can commit while it runs: the listing goes to the
+    placeholder in the org the transfer moved it to."""
+    user_id = await _account()
+    colleague = await _account()
+    receiver = await _account()
+    kept_org = await _org((user_id, "ACTIVE"), (colleague, "ACTIVE"))
+    receiving_org = await _org((receiver, "ACTIVE"))
+    graph = await prisma.models.AgentGraph.prisma().create(
+        data={"userId": user_id, "name": "Kept", "organizationId": kept_org}
+    )
+    await _listing(user_id, graph, org_id=kept_org)
+    listing = await prisma.models.StoreListing.prisma().find_unique_or_raise(
+        where={"agentGraphId": graph.id}
+    )
+    subject = Subject(
+        user_id=user_id, shared_graph_ids=[graph.id], kept_listing_ids=[listing.id]
+    )
+    moved, release = asyncio.Event(), asyncio.Event()
+
+    async def transfer_in_flight() -> None:
+        async with transaction() as tx:
+            assert await _move_resource(
+                "StoreListing", listing.id, kept_org, receiving_org, db=tx
+            )
+            moved.set()
+            await release.wait()
+
+    transfer = asyncio.create_task(transfer_in_flight())
+    await moved.wait()
+    handover = asyncio.create_task(_transfer(subject))
+    await asyncio.wait_for(_a_listing_write_waits_on_a_lock(), timeout=30)
+    release.set()
+    await asyncio.gather(transfer, handover)
+
+    after = await prisma.models.StoreListing.prisma().find_unique_or_raise(
+        where={"id": listing.id}
+    )
+    assert (after.owningUserId, after.owningOrgId) == (DELETED_USER_ID, receiving_org)
+
+    await prisma.models.StoreListing.prisma().delete_many(where={"id": listing.id})
+    for account in (user_id, colleague, receiver):
+        await _erase_rows(account)
+
+
+async def _a_listing_write_waits_on_a_lock() -> None:
+    while not await query_raw_with_schema(
+        "SELECT 1 FROM pg_stat_activity"
+        " WHERE wait_event_type = 'Lock' AND query LIKE '%StoreListing%'"
+    ):
+        await asyncio.sleep(0.05)
 
 
 async def _oauth_app(owner_id: str) -> str:

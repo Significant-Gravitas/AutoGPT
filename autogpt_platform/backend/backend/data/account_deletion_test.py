@@ -22,6 +22,7 @@ from prisma.models import (
     AuthSession,
     AuthUser,
     ChatSession,
+    Organization,
     PlatformLink,
     PlatformUserLink,
     Profile,
@@ -75,6 +76,10 @@ async def _remove_account(user_id: str) -> None:
     # Before the User: StoreListing's owner foreign key restricts its delete.
     await StoreListing.prisma().delete_many(where={"owningUserId": user_id})
     await SkillListing.prisma().delete_many(where={"owningUserId": user_id})
+    # The personal org _list_agent's tenancy_for_new_row makes.
+    await Organization.prisma().delete_many(
+        where={"Members": {"some": {"userId": user_id}}}
+    )
     await AuthUser.prisma().delete_many(where={"id": user_id})
     await User.prisma().delete_many(where={"id": user_id})
 
