@@ -5,9 +5,11 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { peekTabIntroSeen } from "@/app/(platform)/components/TabIntroCard/helpers";
+import { MARKETPLACE_EXPERTS_HREF } from "@/lib/constants";
 import userEvent from "@testing-library/user-event";
 import { MainMarkeplacePage } from "../MainMarketplacePage";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 const mockUseMainMarketplacePage = vi.hoisted(() => vi.fn());
 const mockUseFlagSource = vi.hoisted(() => vi.fn());
@@ -75,6 +77,37 @@ describe("MainMarketplacePage", () => {
       isLoading: false,
       hasError: false,
     });
+  });
+
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
+  test("an #experts visit skips the intro without using it up", async () => {
+    onboarding.ready = true;
+    window.history.replaceState(null, "", MARKETPLACE_EXPERTS_HREF);
+
+    const { unmount } = render(<MainMarkeplacePage />);
+    expect(
+      await screen.findByRole("heading", { name: /hire an AI expert/i }),
+    ).toBeDefined();
+    await waitFor(() =>
+      expect(screen.queryByTestId("tab-intro-overlay")).toBeNull(),
+    );
+    expect(
+      screen.queryByRole("dialog", { name: "Workflows ready to work." }),
+    ).toBeNull();
+    expect(onboarding.completeStep).not.toHaveBeenCalled();
+    expect(peekTabIntroSeen("marketplace", "marketplace-intro-user")).toBe(
+      false,
+    );
+    unmount();
+
+    window.history.replaceState(null, "", "/marketplace");
+    render(<MainMarkeplacePage />);
+    expect(
+      await screen.findByRole("dialog", { name: "Workflows ready to work." }),
+    ).toBeDefined();
   });
 
   test("renders the expert layout and workflow shelf before flags answer", () => {
