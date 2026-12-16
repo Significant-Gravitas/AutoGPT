@@ -8,7 +8,7 @@ import type { SessionDetailResponse } from "@/app/api/__generated__/models/sessi
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
-import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
+import { getExpertTitle } from "@/services/experts/expert-role-label";
 import { LinkSquare01Icon } from "@hugeicons/core-free-icons";
 import type { ToolUIPart } from "ai";
 import Link from "next/link";
@@ -297,8 +297,7 @@ export function SubSessionPendingCard({
   } = useLiveSubSession(liveSessionId ?? "", !!liveSessionId);
   const expertId = inputExpertId ?? liveSession?.expert_id ?? null;
   const expert = expertId ? expertsById.get(expertId) : undefined;
-  const roleLabel =
-    expert?.jobTitle || (expert?.role ? getExpertRoleLabel(expert.role) : null);
+  const roleLabel = getExpertTitle(expert?.jobTitle, expert?.role);
 
   return (
     <div className={cn(CARD, "w-full rounded-2xl p-2.5")}>

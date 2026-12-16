@@ -2,7 +2,7 @@
 
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { ExpertIdentityDetails } from "@/components/molecules/ExpertIdentityDetails/ExpertIdentityDetails";
-import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
+import { getExpertTitle } from "@/services/experts/expert-role-label";
 import {
   Tooltip,
   TooltipContent,
@@ -57,7 +57,7 @@ export function ThreadHeader({
   const name = expertIdentity?.name ?? "Otto";
   const role = expertIdentity?.role ?? DEFAULT_EXPERT_ROLE;
   const jobTitle = expertIdentity?.jobTitle;
-  const roleLabel = jobTitle || getExpertRoleLabel(role);
+  const roleLabel = getExpertTitle(jobTitle, role);
   const hasSidebar = Boolean(useAppSidebarToggle());
   const hasSidebarButton = floatingControls === "newLayout" && hasSidebar;
 

@@ -36,6 +36,7 @@ import { ExpertChatLink } from "./ExpertChatLink";
 import { HandoffProposal, HandoffReceipt } from "./ExpertHandoffParts";
 import { HandoffStatus } from "./HandoffStatus";
 import { useRefreshTeamOnApplied } from "./useRefreshTeamOnApplied";
+import { useCardExpertTitle } from "./useCardExpertTitle";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
@@ -264,6 +265,7 @@ export function ExpertChangeCard({
   const openArtifact = useCopilotUIStore((s) => s.openArtifact);
   const panelAvailable = !!artifactId;
   const expert = asObject(output.expert) ?? asObject(output.preview);
+  const role = useCardExpertTitle(expert);
   if (!expert) return null;
 
   function handleShowMore() {
@@ -275,7 +277,6 @@ export function ExpertChangeCard({
   }
 
   const name = str(expert, "name") ?? "New expert";
-  const role = str(expert, "role");
   const tagline = str(expert, "tagline");
   const about = str(expert, "about");
   const boundaries = str(expert, "boundaries");

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { getExpertRoleLabel } from "./expert-role-label";
+import { getExpertRoleLabel, getExpertTitle } from "./expert-role-label";
 
 describe("getExpertRoleLabel", () => {
   test("shortens long roster roles", () => {
@@ -19,5 +19,20 @@ describe("getExpertRoleLabel", () => {
     for (const role of ["constructor", "__proto__", "toString"]) {
       expect(getExpertRoleLabel(role)).toBe(role);
     }
+  });
+});
+
+describe("getExpertTitle", () => {
+  test("prefers the job title", () => {
+    expect(getExpertTitle("Lead Market Analyst", "Sales")).toBe(
+      "Lead Market Analyst",
+    );
+  });
+
+  test("falls back to the role's title, then nothing", () => {
+    expect(getExpertTitle(null, "Sales")).toBe("Sales Development Rep");
+    expect(getExpertTitle("  ", "My custom role")).toBe("My custom role");
+    expect(getExpertTitle(undefined, "")).toBeNull();
+    expect(getExpertTitle(null, null)).toBeNull();
   });
 });

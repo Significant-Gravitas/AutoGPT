@@ -81,6 +81,42 @@ describe("expert change cards", () => {
     expect(screen.queryByText(/Weekly budget/)).toBeNull();
   });
 
+  it("shows a proposed expert's job title, else their role's title", () => {
+    const { rerender } = render(
+      <ExpertChangeCard
+        output={{
+          type: "expert_change_proposed",
+          applied: false,
+          confirmation_id: "c-1",
+          preview: {
+            kind: "hire",
+            name: "Ada",
+            role: "Market & Competitor Intelligence",
+            job_title: "Lead Market Analyst",
+          },
+        }}
+      />,
+    );
+    expect(screen.getByText("Lead Market Analyst")).toBeDefined();
+
+    rerender(
+      <ExpertChangeCard
+        output={{
+          type: "expert_change_proposed",
+          applied: false,
+          confirmation_id: "c-1",
+          preview: {
+            kind: "hire",
+            name: "Ada",
+            role: "Market & Competitor Intelligence",
+          },
+        }}
+      />,
+    );
+    expect(screen.getByText("Market Research Analyst")).toBeDefined();
+    expect(screen.queryByText("Market & Competitor Intelligence")).toBeNull();
+  });
+
   it("opens the full charter in the side panel from Show more", async () => {
     const user = userEvent.setup();
     render(
