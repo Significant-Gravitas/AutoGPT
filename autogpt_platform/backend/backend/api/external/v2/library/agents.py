@@ -8,10 +8,12 @@ from prisma.enums import APIKeyPermission
 from starlette import status
 
 from backend.api.features.library import db as library_db
+from backend.api.features.library.model import LibraryAgent as InternalLibraryAgent
 from backend.api.features.library.model import LibraryAgentSort
 from backend.data import graph as graph_db
 from backend.data.tenancy import writable_organization_ids
 from backend.executor import utils as execution_utils
+from backend.util.exceptions import NotFoundError
 
 from ..errors import ErrorResponse
 from ..idempotency import (
@@ -33,8 +35,11 @@ from ..rate_limit import enforce, graph_exec_limiter
 from ..tenancy import (
     TenantContext,
     in_tenant,
+    pinned_scope,
+    reaches_or_shared,
     require_paid_resource_permission,
     require_resource_permission,
+    within_tenant,
 )
 from .helpers import assert_can_pay, assert_inputs_match
 
@@ -78,10 +83,11 @@ async def list_library_agents(
         published=published,
         favorite=favorite,
         organization_id=auth.organization_id,
+        team_id_restriction=auth.team_id_restriction,
     )
 
     return page.paged(
-        [LibraryAgent.from_internal(a) for a in result.agents],
+        [LibraryAgent.from_internal(a) for a in within_tenant(result.agents, auth)],
         total_count=result.pagination.total_items,
     )
 
@@ -98,12 +104,7 @@ async def get_library_agent(
     ),
 ) -> LibraryAgent:
     """Get detailed information about a specific agent in the user's library."""
-    agent = in_tenant(
-        await library_db.get_library_agent(id=agent_id, user_id=auth.user_id),
-        auth,
-        f"Agent #{agent_id}",
-    )
-    return LibraryAgent.from_internal(agent)
+    return LibraryAgent.from_internal(await _agent_in_tenant(agent_id, auth))
 
 
 @agents_router.patch(
@@ -119,11 +120,15 @@ async def update_library_agent(
     ),
 ) -> LibraryAgent:
     """Update properties of a library agent."""
-    await _assert_agent_in_tenant(agent_id, auth)
+    await _agent_in_tenant(agent_id, auth)
+    organization_id, team_id = pinned_scope(auth)
     if request.folder_id:
         in_tenant(
             await library_db.get_folder(
-                folder_id=request.folder_id, user_id=auth.user_id
+                folder_id=request.folder_id,
+                user_id=auth.user_id,
+                organization_id=organization_id,
+                team_id_restriction=team_id,
             ),
             auth,
             f"Folder #{request.folder_id}",
@@ -143,6 +148,8 @@ async def update_library_agent(
         is_favorite=request.is_favorite,
         is_archived=request.is_archived,
         folder_id=request.folder_id,
+        organization_id=organization_id,
+        team_id_restriction=team_id,
         organization_ids=organization_ids,
     )
     return LibraryAgent.from_internal(updated)
@@ -161,11 +168,13 @@ async def delete_library_agent(
     ),
 ) -> None:
     """Remove an agent from the user's library."""
-    await _assert_agent_in_tenant(agent_id, auth)
-
+    await _agent_in_tenant(agent_id, auth)
+    organization_id, team_id = pinned_scope(auth)
     await library_db.delete_library_agent(
         library_agent_id=agent_id,
         user_id=auth.user_id,
+        organization_id=organization_id,
+        team_id_restriction=team_id,
     )
 
 
@@ -187,7 +196,7 @@ async def fork_library_agent(
     assigning new IDs. The cloned graph is added to the user's library as
     an independent agent that can be modified without affecting the original.
     """
-    await _assert_agent_in_tenant(agent_id, auth)
+    await _fork_source_in_tenant(agent_id, auth)
 
     forked = await library_db.fork_library_agent(
         library_agent_id=agent_id,
@@ -252,11 +261,7 @@ async def execute_agent(
 
         await assert_can_pay(auth)
 
-        library_agent = in_tenant(
-            await library_db.get_library_agent(id=agent_id, user_id=auth.user_id),
-            auth,
-            f"Agent #{agent_id}",
-        )
+        library_agent = await _agent_in_tenant(agent_id, auth)
         assert_inputs_match(library_agent.input_schema, request.inputs)
 
         result = await execution_utils.add_graph_execution(
@@ -285,11 +290,7 @@ async def list_agent_credential_requirements(
     ),
 ) -> Page[CredentialRequirement]:
     """List credential requirements and matching user credentials for a library agent."""
-    library_agent = in_tenant(
-        await library_db.get_library_agent(agent_id, user_id=auth.user_id),
-        auth,
-        f"Agent #{agent_id}",
-    )
+    library_agent = await _agent_in_tenant(agent_id, auth)
 
     graph = await graph_db.get_graph(
         graph_id=library_agent.graph_id,
@@ -297,6 +298,7 @@ async def list_agent_credential_requirements(
         user_id=auth.user_id,
         include_subgraphs=True,
         organization_id=auth.organization_id,
+        team_id=auth.team_id_restriction,
     )
     if not graph:
         raise HTTPException(
@@ -309,10 +311,36 @@ async def list_agent_credential_requirements(
     )
 
 
-async def _assert_agent_in_tenant(agent_id: str, auth: TenantContext) -> None:
-    """404 before mutating an agent the credentials cannot reach."""
-    in_tenant(
-        await library_db.get_library_agent(id=agent_id, user_id=auth.user_id),
+async def _fork_source_in_tenant(
+    agent_id: str, auth: TenantContext
+) -> InternalLibraryAgent:
+    """The library agent a fork copies, or 404: one the credentials reach
+    (`_agent_in_tenant`), or, for a key pinned to a team, one of its
+    organization's whose workflow is shared with that team
+    (`reaches_or_shared`)."""
+    if auth.team_id_restriction is None:
+        return await _agent_in_tenant(agent_id, auth)
+    entry = await library_db.get_library_agent(
+        id=agent_id, user_id=auth.user_id, organization_id=auth.organization_id
+    )
+    if await reaches_or_shared(
+        auth, entry.organization_id, entry.team_id, entry.graph_id, entry.graph_version
+    ):
+        return entry
+    raise NotFoundError(f"Workflow #{agent_id} not found")
+
+
+async def _agent_in_tenant(agent_id: str, auth: TenantContext) -> InternalLibraryAgent:
+    """The library agent, or 404 if the credentials cannot reach it: checked
+    before reading, running or changing one."""
+    organization_id, team_id = pinned_scope(auth)
+    return in_tenant(
+        await library_db.get_library_agent(
+            id=agent_id,
+            user_id=auth.user_id,
+            organization_id=organization_id,
+            team_id_restriction=team_id,
+        ),
         auth,
         f"Agent #{agent_id}",
     )

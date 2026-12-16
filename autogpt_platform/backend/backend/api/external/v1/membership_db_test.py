@@ -15,7 +15,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from prisma.enums import APIKeyPermission, APIKeyStatus
+from prisma.enums import APIKeyPermission, APIKeyStatus, OwnerType
 from prisma.models import (
     AgentGraph,
     APIKey,
@@ -95,9 +95,15 @@ async def tenants() -> AsyncIterator[Tenants]:
             personal=personal,
         )
     finally:
-        users = {"userId": {"in": [owner, member]}}
-        await LibraryAgent.prisma().delete_many(where=users)
-        await AgentGraph.prisma().delete_many(where=users)
+        # A team's or the organization's own rows name no person.
+        made = {
+            "OR": [
+                {"userId": {"in": [owner, member]}},
+                {"organizationId": {"in": [shared, personal]}},
+            ]
+        }
+        await LibraryAgent.prisma().delete_many(where=made)
+        await AgentGraph.prisma().delete_many(where=made)
         await User.prisma().delete_many(where={"id": {"in": [owner, member]}})
         await Organization.prisma().delete_many(
             where={"id": {"in": [shared, personal]}}
@@ -161,8 +167,12 @@ async def test_a_removed_member_can_no_longer_create_in_the_former_organization(
     # The tool hands _execute the user and the session in that order.
     _, session = scheduler.await_args.args
     assert session.organization_id == tenants.shared
-    assert await _graphs(tenants.member, tenants.shared) == 1
-    assert await _library_rows(tenants.member, tenants.shared) == 1
+    # New work in the organization's home is the organization's, with no
+    # person, so it stays when the member who made it leaves.
+    made = await _graph(created)
+    assert (made.ownerType, made.userId, made.teamId) == (OwnerType.ORG, None, None)
+    assert made.createdByUserId == tenants.member
+    assert await _owned_by_the_organization(tenants.shared) == (1, 1)
 
     await member_removal.remove_org_member(
         tenants.shared, tenants.member, requesting_user_id=tenants.owner
@@ -177,18 +187,18 @@ async def test_a_removed_member_can_no_longer_create_in_the_former_organization(
     ):
         assert refused.status_code == 401
     assert scheduler.await_count == 1
-    assert await _graphs(tenants.member, tenants.shared) == 0
-    assert await _library_rows(tenants.member, tenants.shared) == 0
+    # The organization kept the workflow and its library entry.
+    assert await _owned_by_the_organization(tenants.shared) == (1, 1)
 
     # Keys for anywhere else, and the colleagues' keys, are untouched.
     for key in (personal_key, pre_org_key, owner_key):
         assert await _status(key) == APIKeyStatus.ACTIVE
         assert (await _create(client, key)).status_code == 201
-    # The pre-organization key creates in the personal organization too.
+    # The pre-organization key creates in the personal organization too,
+    # where work stays its person's.
     assert await _graphs(tenants.member, tenants.personal) == 2
-    # The owner's own, and the member's, which every member could open: it
-    # went to the owner as the member was removed.
-    assert await _graphs(tenants.owner, tenants.shared) == 2
+    # The owner's, made in the organization's home, is the organization's too.
+    assert await _owned_by_the_organization(tenants.shared) == (2, 2)
 
 
 @pytest.mark.parametrize("ended", ["organization", "team"])
@@ -212,7 +222,8 @@ async def test_a_key_that_outlived_its_membership_is_refused(
         assert refused.status_code == 403
         assert refused.json()["detail"] == middleware.FORMER_MEMBER_DETAIL
     scheduler.assert_not_awaited()
-    assert await _graphs(tenants.member, tenants.shared) == 0
+    placed = await AgentGraph.prisma().count(where={"organizationId": tenants.shared})
+    assert placed == 0
     assert await _status(key) == APIKeyStatus.ACTIVE
 
 
@@ -225,16 +236,19 @@ async def test_a_team_key_ends_with_the_team_membership(
     created = await _create(client, team_key)
 
     assert created.status_code == 201, created.text
-    graph = await AgentGraph.prisma().find_first(where={"id": created.json()["id"]})
-    assert graph is not None
+    graph = await _graph(created)
     assert (graph.organizationId, graph.teamId) == (tenants.shared, tenants.squad)
+    assert (graph.ownerType, graph.userId) == (OwnerType.TEAM, None)
 
     await member_removal.remove_team_member(tenants.squad, tenants.member)
 
-    # The squad's admin, the owner, took the workflow the member made there.
-    kept = await AgentGraph.prisma().find_first(where={"id": graph.id})
-    assert kept is not None
-    assert (kept.userId, kept.teamId) == (tenants.owner, tenants.squad)
+    # The squad owns the workflow the member made there, so it keeps it.
+    kept = await _graph(created)
+    assert (kept.ownerType, kept.userId, kept.teamId) == (
+        OwnerType.TEAM,
+        None,
+        tenants.squad,
+    )
     assert await _status(team_key) == APIKeyStatus.REVOKED
     assert (await _create(client, team_key)).status_code == 401
     # Still a member of the organization, so its key is kept.
@@ -340,13 +354,33 @@ async def _status(key: Key) -> APIKeyStatus:
     return (await _row(key)).status
 
 
+async def _graph(created: httpx.Response) -> AgentGraph:
+    graph = await AgentGraph.prisma().find_first(where={"id": created.json()["id"]})
+    assert graph is not None
+    return graph
+
+
 async def _graphs(user_id: str, organization_id: str) -> int:
+    """The workflows *user_id* owns in *organization_id*."""
     return await AgentGraph.prisma().count(
         where={"userId": user_id, "organizationId": organization_id}
     )
 
 
-async def _library_rows(user_id: str, organization_id: str) -> int:
-    return await LibraryAgent.prisma().count(
-        where={"userId": user_id, "organizationId": organization_id}
+async def _owned_by_the_organization(organization_id: str) -> tuple[int, int]:
+    """The workflows, and library entries, the organization owns in its home."""
+    graphs = await AgentGraph.prisma().count(
+        where={
+            "organizationId": organization_id,
+            "ownerType": OwnerType.ORG,
+            "userId": None,
+        }
     )
+    entries = await LibraryAgent.prisma().count(
+        where={
+            "organizationId": organization_id,
+            "ownerType": OwnerType.ORG,
+            "userId": None,
+        }
+    )
+    return graphs, entries

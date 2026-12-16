@@ -8,6 +8,7 @@ from prisma.enums import APIKeyPermission
 from starlette import status
 
 from backend.api.features.library import db as library_db
+from backend.api.features.library.model import LibraryFolder as InternalFolder
 
 from ..models import (
     LibraryFolder,
@@ -17,7 +18,13 @@ from ..models import (
     LibraryFolderUpdateRequest,
 )
 from ..pagination import Page, PageRequest, page_request
-from ..tenancy import TenantContext, in_tenant, require_resource_permission
+from ..tenancy import (
+    TenantContext,
+    in_tenant,
+    pinned_scope,
+    require_resource_permission,
+    within_tenant,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,9 +50,12 @@ async def list_folders(
         user_id=auth.user_id,
         parent_id=parent_id,
         organization_id=auth.organization_id,
+        team_id_restriction=auth.team_id_restriction,
     )
 
-    return page.slice([LibraryFolder.from_internal(f) for f in folders])
+    return page.slice(
+        [LibraryFolder.from_internal(f) for f in within_tenant(folders, auth)]
+    )
 
 
 @folders_router.get(
@@ -64,10 +74,14 @@ async def get_folder_tree(
     Pagination applies to the root folders; each item carries its whole subtree.
     """
     tree = await library_db.get_folder_tree(
-        user_id=auth.user_id, organization_id=auth.organization_id
+        user_id=auth.user_id,
+        organization_id=auth.organization_id,
+        team_id_restriction=auth.team_id_restriction,
     )
 
-    return page.slice([LibraryFolderTree.from_internal(f) for f in tree])
+    return page.slice(
+        [LibraryFolderTree.from_internal(f) for f in within_tenant(tree, auth)]
+    )
 
 
 @folders_router.get(
@@ -82,12 +96,7 @@ async def get_folder(
     ),
 ) -> LibraryFolder:
     """Get details of a specific folder."""
-    folder = in_tenant(
-        await library_db.get_folder(folder_id=folder_id, user_id=auth.user_id),
-        auth,
-        f"Folder #{folder_id}",
-    )
-    return LibraryFolder.from_internal(folder)
+    return LibraryFolder.from_internal(await _folder_in_tenant(folder_id, auth))
 
 
 @folders_router.post(
@@ -104,7 +113,7 @@ async def create_folder(
 ) -> LibraryFolder:
     """Create a new folder in the user's library."""
     if request.parent_id:
-        await _assert_folder_in_tenant(request.parent_id, auth)
+        await _folder_in_tenant(request.parent_id, auth)
 
     folder = await library_db.create_folder(
         user_id=auth.user_id,
@@ -131,7 +140,7 @@ async def update_folder(
     ),
 ) -> LibraryFolder:
     """Update properties of a folder."""
-    await _assert_folder_in_tenant(folder_id, auth)
+    await _folder_in_tenant(folder_id, auth)
 
     folder = await library_db.update_folder(
         folder_id=folder_id,
@@ -156,9 +165,9 @@ async def move_folder(
     ),
 ) -> LibraryFolder:
     """Move a folder to a new parent. Set target_parent_id to null to move to root."""
-    await _assert_folder_in_tenant(folder_id, auth)
+    await _folder_in_tenant(folder_id, auth)
     if request.target_parent_id:
-        await _assert_folder_in_tenant(request.target_parent_id, auth)
+        await _folder_in_tenant(request.target_parent_id, auth)
 
     folder = await library_db.move_folder(
         folder_id=folder_id,
@@ -183,7 +192,7 @@ async def delete_folder(
     """
     Delete a folder and its subfolders. Agents in this folder will be moved to root.
     """
-    await _assert_folder_in_tenant(folder_id, auth)
+    await _folder_in_tenant(folder_id, auth)
 
     await library_db.delete_folder(
         folder_id=folder_id,
@@ -191,10 +200,17 @@ async def delete_folder(
     )
 
 
-async def _assert_folder_in_tenant(folder_id: str, auth: TenantContext) -> None:
-    """404 before mutating a folder the credentials cannot reach."""
-    in_tenant(
-        await library_db.get_folder(folder_id=folder_id, user_id=auth.user_id),
+async def _folder_in_tenant(folder_id: str, auth: TenantContext) -> InternalFolder:
+    """The folder, or 404 if the credentials cannot reach it: checked before
+    reading or changing one."""
+    organization_id, team_id = pinned_scope(auth)
+    return in_tenant(
+        await library_db.get_folder(
+            folder_id=folder_id,
+            user_id=auth.user_id,
+            organization_id=organization_id,
+            team_id_restriction=team_id,
+        ),
         auth,
         f"Folder #{folder_id}",
     )

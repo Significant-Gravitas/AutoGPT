@@ -784,7 +784,7 @@ async def test_a_graph_someone_else_owns_is_read_as_its_shared_copy(
         owner,
     ).model_copy(update={"organization_id": "org-1"})
     mocker.patch(
-        "backend.api.external.v2.graphs._get_graph_version",
+        "backend.api.external.v2.graphs._graph_version_in_tenant",
         new_callable=AsyncMock,
         return_value=graph,
     )

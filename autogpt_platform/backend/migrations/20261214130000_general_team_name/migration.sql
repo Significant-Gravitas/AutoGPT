@@ -3,14 +3,14 @@
 -- organizations are left alone.
 --
 -- 1. The name. New companies call it General, and so does converting a personal
---    organization. Rename an existing company's live default team from
---    "Default". A default team an admin already renamed keeps its name. So does
---    one whose company already has a team called General, compared as
---    `general_team.is_reserved_name` compares (in NFKC, without invisible
---    characters or the spaces around it, lowercased, with the pattern and
---    the spaces `general_team` holds), so no company has two teams
---    whose names differ only so; each of those is listed in a notice. Every
---    team counts, an archived one too: archiving renames a team with a
+--    organization. Rename the live default team of an existing company that
+--    isn't deleted from "Default". A default team an admin already renamed
+--    keeps its name. So does one whose company already has a team called
+--    General, compared as `general_team.is_reserved_name` compares (in NFKC,
+--    without invisible characters or the spaces around it, lowercased, with
+--    the pattern and the spaces `general_team` holds), so no company has two
+--    teams whose names differ only so; each of those is listed in a notice.
+--    Every team counts, an archived one too: archiving renames a team with a
 --    "[deleted ...]" suffix, so one never matches, and an archived team keeps
 --    its name under the unique constraint.
 -- 2. The roles. Each member of a company's live default team holds their
@@ -63,11 +63,14 @@ BEGIN
     PERFORM set_config('lock_timeout', '10s', true);
 
     -- What each write touches, fixed before any lock is taken.
+    -- The name is compared with General the same way in all three statements
+    -- of this file that do it, and in `general_team._NAME_GENERAL`.
     CREATE TEMP TABLE general_team_renamed ON COMMIT DROP AS
     SELECT t."id" AS team_id, t."orgId" AS org_id
     FROM "Team" t
     JOIN "Organization" o ON o."id" = t."orgId"
     WHERE o."isPersonal" = false
+      AND o."deletedAt" IS NULL
       AND t."isDefault" = true
       AND t."archivedAt" IS NULL
       AND t."name" = 'Default'
@@ -141,7 +144,8 @@ BEGIN
         PERFORM pg_advisory_xact_lock(hashtextextended(lock_name, 0));
     END LOOP;
 
-    -- The writes, each checked again under the locks.
+    -- The writes, each checked again under the locks. The name comparison
+    -- is general_team_renamed's.
     UPDATE "Team" t
     SET "name" = 'General', "updatedAt" = now() AT TIME ZONE 'UTC'
     FROM general_team_renamed r
@@ -155,11 +159,13 @@ BEGIN
     GET DIAGNOSTICS renamed = ROW_COUNT;
     RAISE NOTICE 'general_team_name: % default teams renamed General', renamed;
 
+    -- The name comparison is general_team_renamed's.
     FOR kept IN
         SELECT t."orgId"
         FROM "Team" t
         JOIN "Organization" o ON o."id" = t."orgId"
         WHERE o."isPersonal" = false
+          AND o."deletedAt" IS NULL
           AND t."isDefault" = true
           AND t."archivedAt" IS NULL
           AND t."name" = 'Default'
