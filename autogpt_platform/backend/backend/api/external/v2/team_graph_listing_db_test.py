@@ -29,6 +29,7 @@ from backend.api.external.v2.app import v2_app
 from backend.api.features.library._add_to_library import library_scope_key
 from backend.data import graph as graph_db
 from backend.data.db import prisma
+from backend.data.org_migration import create_personal_org
 
 from .key_scope_test_support import clean_up, make_key
 
@@ -43,6 +44,10 @@ GRANTED = "granted at v1"  # B's, v2 active; granted to A at v1.
 GRANT_FOLLOWED = "grant followed"  # Home's, v2 active; A follows it.
 GRANTED_TO_B = "granted to B"  # Home's; granted to B only.
 IN_B_LIBRARY = "in B's library"  # B's; submitted, in the user's library in B.
+LIBRARY_TWICE = "in library twice"  # Home's; v1 and v2 submitted, in A's library.
+OWN_ELSEWHERE = (
+    "own elsewhere"  # The user's own, in their personal org; in A's library.
+)
 OPENS = {
     OWN: 2,
     OWN_DRAFT: 1,
@@ -53,6 +58,8 @@ OPENS = {
     GRANT_FOLLOWED: 2,
     GRANTED_TO_B: None,
     IN_B_LIBRARY: None,
+    LIBRARY_TWICE: 2,
+    OWN_ELSEWHERE: None,
 }
 
 
@@ -140,6 +147,12 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
     await prisma.orgmember.create(
         data={"orgId": org.id, "userId": user, "status": "ACTIVE"}
     )
+    personal = (await create_personal_org(user, user, user)).id
+    orgs.append(personal)
+    personal_team = await prisma.team.find_first(
+        where={"orgId": personal, "isDefault": True}
+    )
+    assert personal_team is not None
     team_a, team_b = [await _team(org.id, user, name) for name in ("Team A", "Team B")]
     await prisma.profile.create(
         data={
@@ -161,11 +174,16 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
         GRANT_FOLLOWED: await _workflow(user, org.id, places["home"], versions=2),
         GRANTED_TO_B: await _workflow(user, org.id, places["home"], versions=1),
         IN_B_LIBRARY: await _workflow(user, org.id, places["b"], versions=1),
+        LIBRARY_TWICE: await _workflow(user, org.id, places["home"], versions=2),
+        OWN_ELSEWHERE: await _workflow(user, personal, personal_team.id, versions=1),
     }
     for name, version, team in (
         (IN_LIBRARY, 1, team_a),
         (LIBRARY_OVER_GRANT, 1, team_a),
         (IN_B_LIBRARY, 1, team_b),
+        (LIBRARY_TWICE, 1, team_a),
+        (LIBRARY_TWICE, 2, team_a),
+        (OWN_ELSEWHERE, 1, team_a),
     ):
         await _in_library(user, org.id, team, graphs[name], version)
     for name, version, team, follow in (
@@ -176,6 +194,17 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
         (GRANTED_TO_B, 1, team_b, True),
     ):
         await _grant(user, org.id, team, graphs[name], version, follow)
+    # A grant to a person that names team A's id: a listing reads a team's
+    # grants alone, as no read by id resolves one of another kind.
+    await _grant(
+        user,
+        org.id,
+        team_a,
+        await _workflow(user, org.id, places["home"], versions=1),
+        1,
+        False,
+        principal=GrantPrincipalType.USER,
+    )
     return World(
         org=org.id,
         user=user,
@@ -244,12 +273,15 @@ async def _in_library(
         where={"graphVersionId": {"id": graph_id, "version": version}}
     )
     assert graph is not None
-    listing = await prisma.storelisting.create(
+    # One listing a workflow, a version of it for each version submitted.
+    listing = await prisma.storelisting.find_first(
+        where={"agentGraphId": graph_id}
+    ) or await prisma.storelisting.create(
         data={
             "slug": f"team-listing-{uuid.uuid4().hex[:8]}",
             "agentGraphId": graph_id,
             "owningUserId": user,
-            "owningOrgId": org,
+            "owningOrgId": graph.organizationId,
         }
     )
     await prisma.storelistingversion.create(
@@ -258,7 +290,7 @@ async def _in_library(
             # A listing version is where its workflow is.
             "organizationId": graph.organizationId,
             "teamId": graph.teamId,
-            "version": 1,
+            "version": version,
             "agentGraphId": graph_id,
             "agentGraphVersion": version,
             "name": "Listed",
@@ -284,14 +316,20 @@ async def _in_library(
 
 
 async def _grant(
-    user: str, org: str, team: str, graph_id: str, version: int, follow: bool
+    user: str,
+    org: str,
+    team: str,
+    graph_id: str,
+    version: int,
+    follow: bool,
+    principal: GrantPrincipalType = GrantPrincipalType.TEAM,
 ) -> None:
     await prisma.agentgraphgrant.create(
         data={
             "agentGraphId": graph_id,
             "agentGraphVersion": version,
             "followLatest": follow,
-            "principalType": GrantPrincipalType.TEAM,
+            "principalType": principal,
             "principalId": team,
             "capability": GrantCapability.VIEW,
             "organizationId": org,
