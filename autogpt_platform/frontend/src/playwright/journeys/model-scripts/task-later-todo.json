@@ -1,6 +1,6 @@
 {
-  "description": "Later in the same chat, Otto is asked for real work and writes a to-do list, which starts the chat's first task from this message. expert-tasks-journey.spec.ts follows it (journey 1).",
-  "title": "Two and two",
+  "description": "Later in a chat that began with a plain question, Otto is asked for real work and writes a to-do list, which starts the chat's first task from this message. Its title differs from the question's (task-quick-answer.json), so the journey can tell the task's own title from the chat's. expert-tasks-journey.spec.ts follows it (journey 1).",
+  "title": "This week's numbers",
   "turns": [
     {
       "text": "I will put the numbers together.",

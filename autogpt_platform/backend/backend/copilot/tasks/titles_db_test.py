@@ -16,11 +16,12 @@ from pytest_mock import MockerFixture
 
 from backend.copilot import service
 from backend.copilot.tasks import early, titles
-from backend.copilot.tasks.chat_rows_fixtures import save_rows, user_row
+from backend.copilot.tasks.chat_rows_fixtures import assistant_row, save_rows, user_row
 from backend.copilot.tasks.early_db_test import _ASK, _todo_streamed, _watch
 from backend.copilot.tasks.given import start_given_work
 from backend.copilot.tasks.given_db_test import _sent, _teammate_thread
 from backend.copilot.tasks.title_fixtures import title_answer
+from backend.copilot.tasks.words import fallback_title
 from backend.data import expert_tasks
 from backend.data.db_accessors import chat_db
 from backend.data.expert_task_fixtures import (
@@ -35,6 +36,9 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 # Only stops a hung test: every wait here is expected to finish at once.
 _HANG_S = 30
+# A chat that began with a plain question, answered in the reply, then work.
+_QUESTION = "What do two and two make?"
+_WORK = "Compare three invoicing apps for a small studio on price and support"
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -187,7 +191,7 @@ async def test_a_first_task_started_before_the_chat_title_takes_it_when_it_lands
 
 
 async def test_a_delegated_threads_task_and_its_sidebar_title_are_the_same(
-    user_id, mocker: MockerFixture
+    user_id, title_writes, mocker: MockerFixture
 ):
     """The work is the thread's task as it is sent, before the thread has a
     row or a title; the thread's first message names the thread, and the
@@ -218,3 +222,60 @@ async def test_a_delegated_threads_task_and_its_sidebar_title_are_the_same(
     [kept] = await expert_tasks.list_chat_tasks(thread, user_id)
     assert kept.id == task.id
     assert kept.title == "Sales Check" == await _title_of(thread)
+
+
+async def _question_then_work(user_id: str, *, title: str | None = None) -> str:
+    """A chat whose first message was a plain question, answered in the
+    reply with no task, and the person now asking for real work."""
+    chat_id = await new_chat(user_id, title=title)
+    await save_rows(
+        chat_id,
+        [
+            user_row(0, _QUESTION),
+            assistant_row(1, "Two and two make four."),
+            user_row(2, _WORK),
+        ],
+    )
+    return chat_id
+
+
+async def test_a_first_task_after_a_plain_question_gets_a_short_title_of_its_own(
+    user_id, spawned, title_model, title_writes
+):
+    """The chat's title names its first message, the question; the task
+    names its own request."""
+    chat_id = await _question_then_work(user_id, title="Two And Two")
+    title_model.return_value = title_answer("Invoicing Apps Compared")
+
+    _todo_streamed(await _watch(chat_id, user_id, message=_WORK))
+    await asyncio.gather(*spawned)
+    await asyncio.wait_for(asyncio.gather(*title_writes), _HANG_S)
+
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert task.start_sequence == 2
+    assert task.title == "Invoicing Apps Compared"
+    title_model.assert_awaited_once_with(_WORK, user_id, chat_id)
+    assert await _title_of(chat_id) == "Two And Two"
+
+
+async def test_a_chat_title_that_lands_late_leaves_a_task_that_started_later(
+    user_id, spawned, title_writes, mocker: MockerFixture
+):
+    """The chat's title, made from the question, lands after a task that
+    started at a later message: the task keeps its own."""
+    chat_id = await _question_then_work(user_id)
+    _todo_streamed(await _watch(chat_id, user_id, message=_WORK))
+    await asyncio.gather(*spawned)
+    # The task's own title call fails (``no_title_model``).
+    await asyncio.wait_for(asyncio.gather(*title_writes), _HANG_S)
+    mocker.patch.object(
+        service,
+        "_generate_session_title",
+        AsyncMock(return_value=("Two And Two", None)),
+    )
+
+    await service._update_title_async(chat_id, _QUESTION, user_id)
+
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert task.title == fallback_title([], _WORK)
+    assert await _title_of(chat_id) == "Two And Two"

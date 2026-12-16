@@ -1,5 +1,5 @@
 {
-  "description": "Otto is asked to get the weekly report from an expert named by id in the message, and delegates it with delegate_to_expert, waiting for nothing (wait_for_result 0): the prompt it passes on carries the expert's own script marker (task-delegate-expert.json), so the expert's thread plays that script. With tasks on, the work is the expert's task in their thread, and Otto's chat shows a pointer to it. expert-tasks-journey.spec.ts follows it (journey 18).",
+  "description": "Otto is asked to get the weekly report from an expert named by id in the message, and delegates it with delegate_to_expert, waiting for nothing (wait_for_result 0), with a note of background that runs to two paragraphs, as Otto writes them. The prompt it passes on is longer than a task's title and carries the expert's own script marker (task-delegate-expert.json), so the expert's thread plays that script. With tasks on, the work is the expert's task in their thread, named with a short title that the thread's sidebar title matches, and Otto's chat shows a pointer to it. expert-tasks-journey.spec.ts follows it (journey 18).",
   "title": "The weekly report",
   "turns": [
     {
@@ -17,9 +17,10 @@
             },
             "prompt": {
               "$from_user_text": {
-                "pattern": ": (Write the weekly report \\[\\[script:task-delegate-expert#[A-Za-z0-9]+\\]\\])"
+                "pattern": ": (Please gather the week's sales numbers and write them up as a one-page weekly report \\[\\[script:task-delegate-expert#[A-Za-z0-9]+\\]\\])"
               }
             },
+            "system_context": "The person reads it on Monday mornings.\n\nKeep it to one page.",
             "wait_for_result": 0
           }
         }

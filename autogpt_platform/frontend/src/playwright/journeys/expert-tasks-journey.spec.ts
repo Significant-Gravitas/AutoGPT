@@ -56,7 +56,7 @@ import compactionMid from "./model-scripts/task-compaction-mid.json";
 import compactionNext from "./model-scripts/task-compaction-next.json";
 import compactionStart from "./model-scripts/task-compaction-start.json";
 import delegateExpert from "./model-scripts/task-delegate-expert.json";
-import delegateOtto from "./model-scripts/task-delegate-otto.json";
+import delegateOtto from "./model-scripts/task-delegate-otto-note.json";
 import handoffExpert from "./model-scripts/task-handoff-expert.json";
 import handoffOtto from "./model-scripts/task-handoff-otto.json";
 import kickoffQuestion from "./model-scripts/task-kickoff-question.json";
@@ -65,7 +65,7 @@ import pickFinish from "./model-scripts/task-pick-finish.json";
 import pickStart from "./model-scripts/task-pick-start.json";
 import quickAnswer from "./model-scripts/task-quick-answer.json";
 import starterOn from "./model-scripts/task-starter-on.json";
-import ottoTodo from "./model-scripts/task-otto-todo.json";
+import laterTodo from "./model-scripts/task-later-todo.json";
 import todoStart from "./model-scripts/task-todo-start.json";
 import todoFinish from "./model-scripts/task-todo-finish.json";
 import todoFinishHeld from "./model-scripts/task-todo-finish-held.json";
@@ -164,6 +164,10 @@ const ANSWERED_READS_WITHIN = 10_000;
 const RESULT_AFTER_DONE = 7_000;
 // With nothing working, Home reads its feed every minute.
 const FEED_MINUTE_READ = 65_000;
+// What Otto passes on in journey 18 (task-delegate-otto-note.json): longer
+// than a title, so a title cut from it ends mid-sentence.
+const DELEGATED_WORK =
+  "Please gather the week's sales numbers and write them up as a one-page weekly report";
 const TASKS_ON = {
   accountFlags: ["expert-tasks"],
   flagOverrides: { "expert-tasks": true },
@@ -246,8 +250,9 @@ test.describe("tasks, flag on", () => {
   }) => {
     test.setTimeout(JOURNEY_TIMEOUT);
     const answer = scriptedRun("task-quick-answer");
-    const work = scriptedRun("task-otto-todo");
+    const work = scriptedRun("task-later-todo");
     let sessionID = "";
+    let taskID = "";
 
     await test.step("J1.1 tasks are on for the account", async () => {
       await expectTasksOn(page);
@@ -292,6 +297,7 @@ test.describe("tasks, flag on", () => {
         "the to-do list should start a task",
         KEEPER_TIMEOUT,
       );
+      taskID = task.id;
       const { tasks } = await chatTasks(page, sessionID);
       expect(tasks, "one task in the chat").toHaveLength(1);
       expect(task.origin).toBe("TODO_LIST");
@@ -302,10 +308,47 @@ test.describe("tasks, flag on", () => {
       await expect(taskCards(page), "one task card").toHaveCount(1);
     });
 
+    await test.step("J1.4b the task is named by its own request, not by the chat's first question", async () => {
+      // The chat's title is made from its first message, the question. A
+      // task that starts at a later message gets a short title of its own.
+      await expect
+        .poll(
+          async () => [
+            (await taskDetail(page, taskID)).title,
+            await chatTitle(page, sessionID),
+          ],
+          {
+            message:
+              "the task should name its own request while the chat keeps the question's title",
+            timeout: KEEPER_TIMEOUT,
+          },
+        )
+        .toEqual([laterTodo.title, quickAnswer.title]);
+      await expect(
+        taskCard(page, taskID).getByText(laterTodo.title, { exact: true }),
+        "the chat's card names the task's own request",
+      ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+      await expect(
+        taskCard(page, taskID).getByText(quickAnswer.title, { exact: true }),
+        "the card never takes the question's title",
+      ).toHaveCount(0);
+      const feed = await homeFeed(page);
+      const onHome = [
+        ...feed.cards.map((card) => card.task),
+        ...(feed.in_motion ?? []),
+        ...feed.finished,
+      ].filter((listed) => listed.id === taskID);
+      expect(onHome.length, "Home lists the task").toBeGreaterThan(0);
+      expect(
+        [...new Set(onHome.map((listed) => listed.title))],
+        "Home names the task by its own request",
+      ).toEqual([laterTodo.title]);
+    });
+
     await test.step("J1.5 each model turn ran once and was charged as billed", async () => {
       await expectChatSettled(page, sessionID);
       expectEachTurnOnce(await readJournal(answer.nonce), quickAnswer);
-      expectEachTurnOnce(await readJournal(work.nonce), ottoTodo);
+      expectEachTurnOnce(await readJournal(work.nonce), laterTodo);
       await expectChargedWhatWasBilled(
         journeyUser.id!,
         [answer.nonce, work.nonce],
@@ -1510,7 +1553,7 @@ test.describe("tasks, flag on", () => {
     heldReplies,
   }) => {
     test.setTimeout(JOURNEY_TIMEOUT);
-    const otto = scriptedRun("task-delegate-otto");
+    const otto = scriptedRun("task-delegate-otto-note");
     const child = scriptedRun("task-delegate-expert");
     let expert = {} as Expert;
     let ottoChat = "";
@@ -1525,7 +1568,7 @@ test.describe("tasks, flag on", () => {
       heldReplies.hold(child.nonce);
       await startChat(
         page,
-        `Ask ${expert.id} for this: Write the weekly report ${child.marker} ${otto.marker}`,
+        `Ask ${expert.id} for this: ${DELEGATED_WORK} ${child.marker} ${otto.marker}`,
       );
       await expect(
         page.getByText(delegateOtto.turns[1].text!, { exact: true }),
@@ -1564,6 +1607,40 @@ test.describe("tasks, flag on", () => {
         thread.tasks.map((t) => t.id),
         "the expert's thread holds the task",
       ).toEqual([task.id]);
+    });
+
+    await test.step("J18.3b the task and the expert's chat share one short title, never Otto's instruction cut off", async () => {
+      // Otto's instruction is longer than a title and his note runs to two
+      // paragraphs: the task's plain title is the instruction cut off.
+      await expect
+        .poll(
+          async () => [
+            (await taskDetail(page, task.id)).title,
+            await chatTitle(page, task.session_id),
+          ],
+          {
+            message:
+              "the task and the expert's chat should have the same short title",
+            timeout: KEEPER_TIMEOUT,
+          },
+        )
+        .toEqual([delegateExpert.title, delegateExpert.title]);
+      const feed = await homeFeed(page);
+      expect(
+        (feed.in_motion ?? [])
+          .filter((listed) => listed.id === task.id)
+          .map((listed) => listed.title),
+        "Home's In motion names the task by its short title",
+      ).toEqual([delegateExpert.title]);
+      const pointer = pointerCards(page);
+      await expect(
+        pointer,
+        "Otto's pointer card names the task by its short title",
+      ).toContainText(delegateExpert.title, { timeout: KEEPER_TIMEOUT });
+      await expect(
+        pointer,
+        "the pointer card never shows the instruction cut off",
+      ).not.toContainText(DELEGATED_WORK.slice(0, 30));
     });
 
     await test.step("J18.4 Otto's chat shows a pointer card naming the expert, not a task card", async () => {

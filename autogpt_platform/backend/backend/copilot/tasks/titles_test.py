@@ -141,6 +141,26 @@ async def test_the_chat_title_lands_only_on_the_chats_first_task(
     db.update_expert_task.assert_not_awaited()
 
 
+async def test_the_chat_title_never_lands_on_a_task_that_started_at_a_later_message(
+    db, tasks_on, first_row, mocker: MockerFixture
+):
+    """The chat's title is made from its first message. A first task that
+    started at a later one (after a plain question) names its own request,
+    so a chat title that lands late leaves it."""
+    later = "Compare three invoicing apps for a small studio on price and support"
+    db.list_chat_tasks.return_value = [
+        make_task(title=fallback_title([], later), start_sequence=2)
+    ]
+    chat = mocker.patch.object(plain_titles, "chat_db")
+    chat.return_value.get_chat_messages_paginated = AsyncMock(
+        return_value=MagicMock(messages=[user_row(2, later)])
+    )
+
+    await titles.chat_title_landed("chat-1", "user-1", "Client Folders")
+
+    db.update_expert_task.assert_not_awaited()
+
+
 async def test_an_untitled_first_task_takes_the_chat_title(db, tasks_on, first_row):
     db.list_chat_tasks.return_value = [make_task(title=UNTITLED)]
 
