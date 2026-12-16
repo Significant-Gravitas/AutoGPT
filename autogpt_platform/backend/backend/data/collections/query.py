@@ -26,6 +26,7 @@ RELATIVE_OPS = frozenset(
 )
 # A time as fields.py stores it; anything else in a date cell is a calendar date.
 _STORED_TIME = "____-__-__T__:__:__Z"
+_WALL_TIME = 'YYYY-MM-DD"T"HH24:MI:SS'
 
 
 class Params:
@@ -207,7 +208,10 @@ def _compare(field: CollectionField, op: str, value: Any, params: Params) -> str
         return f"{_number(name)} {sign} {params.add(str(converted))}::numeric"
     if len(converted) == 10:
         return f"{_day(name, params)} {sign} {params.add(converted)}"
-    return f"{_text(name)} {sign} {params.add(converted)}"
+    # A time bound in the owner's wall time too, so a filter agrees with the sort.
+    bound, zone = params.add(converted), params.add(params.zone)
+    wall = f"to_char(({bound})::timestamptz AT TIME ZONE {zone}::text, '{_WALL_TIME}')"
+    return f"{_wall(name, params)} {sign} {wall}"
 
 
 def _relative(field: CollectionField, op: str, value: Any, params: Params) -> str:
@@ -289,8 +293,7 @@ def _sortable(field: CollectionField, params: Params) -> str:
     if field.type is FieldType.CHECKBOX:
         return _bool(name)
     if field.type is FieldType.DATE:
-        # The owner's wall time, so a date sorts among the times of its day.
-        return _local(name, params, 'YYYY-MM-DD"T"HH24:MI:SS', _text(name))
+        return _wall(name, params)
     return f"lower({_text(name)})"
 
 
@@ -320,6 +323,11 @@ def _text(name: str) -> str:
 def _day(name: str, params: Params) -> str:
     """A date cell's day: a calendar date as written, a time's day where the owner is."""
     return _local(name, params, "YYYY-MM-DD", f"left({_text(name)}, 10)")
+
+
+def _wall(name: str, params: Params) -> str:
+    """A date cell as the owner's wall time: a date sorts among its day's times."""
+    return _local(name, params, _WALL_TIME, _text(name))
 
 
 def _local(name: str, params: Params, shape: str, otherwise: str) -> str:

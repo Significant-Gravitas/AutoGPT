@@ -1,11 +1,16 @@
 """When a schema change recomputes a collection's formulas, and that one
 recompute runs at a time, against a real Postgres and Redis."""
 
+import logging
 import uuid
+from contextlib import nullcontext
+from typing import Any
 
 import pytest
+from prisma.errors import RawQueryError
 from prisma.models import Collection
 
+from backend.data.db_errors import sqlstate_of
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
@@ -62,38 +67,104 @@ def passes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return started
 
 
+NEW_FORMULA = SchemaChange(
+    change_formulas=[FormulaChange(field="weighted", formula="amount * 3")]
+)
+DEADLOCK, TIMED_OUT = "40P01", "57014"
+
+
 @pytest.mark.parametrize(
-    "change, recomputed",
+    "change, faults, tries, failed, recomputed",
     [
         (
             SchemaChange(
                 change_types=[TypeChange(field="amount", type=FieldType.NUMBER)]
             ),
+            [],
+            1,
+            None,
             False,
         ),
         (
             SchemaChange(
                 change_formulas=[FormulaChange(field="weighted", formula="amount * 2")]
             ),
+            [],
+            1,
+            None,
             False,
         ),
-        (
-            SchemaChange(
-                change_formulas=[FormulaChange(field="weighted", formula="amount * 3")]
-            ),
-            True,
-        ),
+        (NEW_FORMULA, [], 1, None, True),
+        (NEW_FORMULA, [DEADLOCK], 2, None, True),
+        (NEW_FORMULA, [DEADLOCK] * db.SCHEMA_CHANGE_TRIES, 3, DEADLOCK, False),
+        (NEW_FORMULA, [TIMED_OUT], 1, TIMED_OUT, False),
     ],
-    ids=["same type", "same formula", "new formula"],
+    ids=[
+        "same type",
+        "same formula",
+        "new formula",
+        "new formula, deadlocked once after its claim",
+        "new formula, deadlocked on every try",
+        "new formula, stopped by another error",
+    ],
 )
 async def test_only_a_change_that_moves_a_formula_recomputes(
-    deals: tuple[str, str], passes: list[str], change: SchemaChange, recomputed: bool
+    deals: tuple[str, str],
+    passes: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    change: SchemaChange,
+    faults: list[str],
+    tries: int,
+    failed: str | None,
+    recomputed: bool,
 ):
+    """*faults* fails the change's tries in turn, after each has claimed and applied."""
     user_id, collection_id = deals
+    apply = db.apply_schema_change
+    applied = 0
 
-    await db.change_schema(user_id, collection_id, change, writer=OWNER)
+    async def failing(*args: Any, **kwargs: Any) -> Collection:
+        nonlocal applied
+        updated = await apply(*args, **kwargs)
+        applied += 1
+        if applied <= len(faults):
+            raise RawQueryError(_failed(faults[applied - 1]))
+        return updated
 
+    monkeypatch.setattr(db, "apply_schema_change", failing)
+
+    with pytest.raises(RawQueryError) if failed else nullcontext() as stopped:
+        await db.change_schema(user_id, collection_id, change, writer=OWNER)
+
+    assert (sqlstate_of(stopped.value) if stopped else None) == failed
     assert passes == ([collection_id] if recomputed else [])
+    assert applied == tries
+    row = await db.get_row(user_id, collection_id, key="Annual")
+    assert row is not None and row.values["weighted"] == (120 if recomputed else 80)
+    collection = await Collection.prisma().find_unique_or_raise(
+        where={"id": collection_id}
+    )
+    # Free to change again, whatever happened: the claim went back.
+    await computed.claim_recompute(collection)
+    await computed.release_recompute(collection_id)
+    gave_up = [
+        r.__dict__.get("tries")
+        for r in caplog.records
+        if r.name == db.__name__ and r.levelno == logging.ERROR
+    ]
+    assert gave_up == ([db.SCHEMA_CHANGE_TRIES] if failed == DEADLOCK else [])
+
+
+def _failed(sqlstate: str) -> dict[str, Any]:
+    """What the engine sends for a raw query Postgres stopped with *sqlstate*."""
+    return {
+        "user_facing_error": {
+            "error_code": "P2010",
+            "message": f"Raw query failed. Code: `{sqlstate}`.",
+            "meta": {"code": sqlstate, "message": sqlstate},
+        }
+    }
 
 
 async def test_a_formula_change_is_refused_while_the_collection_recomputes(

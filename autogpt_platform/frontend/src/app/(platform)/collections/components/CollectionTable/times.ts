@@ -26,17 +26,6 @@ export function wallTime(value: string, zone: string) {
   return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}${seconds}`;
 }
 
-/** The zone the backend reads the owner's times in: their profile's, else UTC. */
-export function ownerZone(timezone: string | undefined) {
-  if (!timezone || timezone === "not-set") return "UTC";
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: timezone });
-    return timezone;
-  } catch {
-    return "UTC";
-  }
-}
-
 function zoneLabel(value: string, zone: string) {
   return partsOf(value, zone, { timeZoneName: "short" }).timeZoneName ?? zone;
 }

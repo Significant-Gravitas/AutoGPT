@@ -90,7 +90,8 @@ async def set_rule(
 async def update_rule(
     user_id: str, collection: str, rule_id: str, update: RuleUpdate
 ) -> CollectionRuleInfo:
-    """Switch a rule on or off, or lower its caps; switching it on unpauses it."""
+    """Switch a rule on or off, or lower its caps; switching it on unpauses it
+    unless a field it names was removed."""
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection)
         rule = await _rule(tx, user_id, locked.id, rule_id)
@@ -98,7 +99,10 @@ async def update_rule(
         if update.enabled is not None:
             data["enabled"] = update.enabled
             if update.enabled:
-                data |= {"pausedReason": None, "failedStarts": 0}
+                # Back on only once every field it names is back.
+                gone = rules.missing_field(rule, FieldSet(stored_fields(locked.fields)))
+                reason = rules.removed_reason(gone) if gone else None
+                data |= {"pausedReason": reason, "failedStarts": 0}
         if update.hourly_cap is not None:
             data["hourlyCap"] = update.hourly_cap
         if update.daily_cap is not None:

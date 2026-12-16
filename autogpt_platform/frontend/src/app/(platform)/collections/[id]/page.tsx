@@ -10,11 +10,9 @@ import { withFeatureFlag } from "@/services/feature-flags/with-feature-flag";
 import NextLink from "next/link";
 import { useParams } from "next/navigation";
 import { getExportCollectionUrl } from "@/app/api/__generated__/endpoints/collections/collections";
-import { useUserTimezone } from "@/lib/hooks/useUserTimezone";
 import { CollectionTable } from "../components/CollectionTable/CollectionTable";
 import { RecomputingNote } from "../components/RecomputingNote";
 import { columnsOf } from "../components/RowView/helpers";
-import { ownerZone } from "../components/CollectionTable/times";
 import { FieldsPanel } from "./components/FieldsPanel/FieldsPanel";
 import { RulesPanel } from "./components/RulesPanel/RulesPanel";
 import { COLLECTIONS_LIST_HREF, useCollectionView } from "./useCollectionView";
@@ -23,7 +21,6 @@ function CollectionView() {
   const { id } = useParams<{ id: string }>();
   const view = useCollectionView(id);
   const collection = view.collection;
-  const zone = ownerZone(useUserTimezone());
 
   if (view.isMissing) {
     return (
@@ -112,7 +109,7 @@ function CollectionView() {
       ) : (
         <CollectionTable
           collectionID={collection.id}
-          columns={columnsOf(collection.fields, zone)}
+          columns={columnsOf(collection.fields, view.zone ?? null)}
           rows={view.rows}
           total={view.total}
           waiting={view.waiting}
@@ -122,7 +119,7 @@ function CollectionView() {
       <FieldsPanel collectionID={collection.id} fields={collection.fields} />
       <RulesPanel
         collectionID={collection.id}
-        zone={zone}
+        zone={view.zone ?? null}
         dateFields={collection.fields
           .filter((field) => field.type === "date")
           .map((field) => field.name)}

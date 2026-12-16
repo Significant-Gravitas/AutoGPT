@@ -38,7 +38,15 @@ from prisma.types import (
     AgentNodeLinkCreateInput,
     LibraryAgentWhereInput,
 )
-from pydantic import BaseModel, BeforeValidator, Field, TypeAdapter, ValidationError
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    TypeAdapter,
+    ValidationError,
+)
 from pydantic.fields import computed_field
 
 from backend.blocks import get_block, get_block_definition, get_blocks
@@ -344,6 +352,22 @@ class GraphBaseMeta(BaseDbModel):
     forked_from_version: int | None = None
 
 
+class _SharedSubGraphMemo(BaseModel):
+    """What the graphs that share one sub-graph model derive from its nodes."""
+
+    # The sub-graph's entries of `aggregate_credentials_inputs`'s
+    # `node_credential_data` and `node_required_map`.
+    credentials_inputs: (
+        tuple[list[tuple[CredentialsFieldInfo, tuple[str, str]]], dict[str, bool]]
+        | None
+    ) = None
+    # What the walk raised, re-raised for the next graph sharing this sub-graph,
+    # so it gets the cause rather than a generic refusal.
+    credentials_inputs_error: Exception | None = None
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+
 class BaseGraph(GraphBaseMeta):
     """
     Graph with nodes, links, and computed I/O schema fields.
@@ -355,6 +379,8 @@ class BaseGraph(GraphBaseMeta):
 
     nodes: list[Node] = Field(default_factory=list)
     links: list[Link] = Field(default_factory=list)
+    # Set on a sub-graph model several graphs share (`graph_model_reusing_sub_graph_models`).
+    _shared_memo: _SharedSubGraphMemo | None = PrivateAttr(default=None)
 
     @computed_field
     @property
@@ -479,6 +505,128 @@ class BaseGraph(GraphBaseMeta):
             }
         except AttributeError as e:
             raise ValueError(str(e)) from e
+
+    def _own_credentials_inputs(
+        self,
+    ) -> tuple[list[tuple[CredentialsFieldInfo, tuple[str, str]]], dict[str, bool]]:
+        """This graph's own nodes' credentials fields, and which of them are
+        required. `aggregate_credentials_inputs` walks this once per graph and
+        remembers the result, or the error, on a shared sub-graph's memo."""
+        credential_data: list[tuple[CredentialsFieldInfo, tuple[str, str]]] = []
+        required_map: dict[str, bool] = {}
+
+        linked_inputs = {
+            (link.sink_id, sanitize_pin_name(link.sink_name)) for link in self.links
+        }
+
+        for node in self.nodes:
+            # Conditional credential fields can have a schema default while
+            # still requiring credentials for the currently selected route.
+            block_required = node.block.input_schema.get_required_fields()
+            required_map[node.id] = False
+            # An MCP Tool step's credential is its server's, which often needs
+            # none. The step runs without one and says when its server wants
+            # one, so a run never has to name one.
+            credentials_optional = (
+                node.credentials_optional or node.block.block_type == BlockType.MCP_TOOL
+            )
+
+            for (
+                field_name,
+                field_info,
+            ) in node.block.input_schema.get_credentials_fields_info().items():
+                discriminator = field_info.discriminator
+                if not discriminator:
+                    if not credentials_optional and field_name in block_required:
+                        required_map[node.id] = True
+                    credential_data.append((field_info, (node.id, field_name)))
+                    continue
+
+                discriminator_is_linked = (
+                    node.id,
+                    sanitize_pin_name(discriminator),
+                ) in linked_inputs
+                # An upstream link overrides the saved/default value at
+                # runtime, so its value is unknown during aggregation.
+                discriminator_value = (
+                    None
+                    if discriminator_is_linked
+                    else node.input_default.get(discriminator)
+                )
+                if (
+                    discriminator_value is None
+                    and field_info.discriminator_type_mapping
+                    and not discriminator_is_linked
+                ):
+                    # The node hasn't pinned the discriminator, but the
+                    # executor will: it builds `input_schema(**input_default)`,
+                    # so pydantic fills the schema default. Resolve it the
+                    # same way here.
+                    #
+                    # Only when the credential TYPE depends on the
+                    # discriminator. There the un-discriminated union is a
+                    # cross-product that asserts pairs which don't exist
+                    # (e.g. codex+api_key, openai+oauth2). For mapping-only
+                    # discriminators the type set is a singleton, so the
+                    # union is faithful and is left alone — its slot key is
+                    # what persisted preset/schedule credentials are keyed by.
+                    discriminator_value = _mappable_discriminator_default(
+                        node.block.input_schema, field_info
+                    )
+
+                required_discriminator_value = discriminator_value
+                if required_discriminator_value is None and not discriminator_is_linked:
+                    required_discriminator_value = (
+                        node.block.input_schema.get_field_schema(discriminator).get(
+                            "default"
+                        )
+                    )
+                if not credentials_optional and (
+                    field_name in block_required
+                    or (
+                        discriminator_is_linked
+                        and bool(field_info.credential_free_discriminator_values)
+                        and any(
+                            field_info.requires_credentials(value)
+                            for value in field_info.discriminator_mapping or {}
+                        )
+                    )
+                    or (
+                        required_discriminator_value is not None
+                        and field_info.requires_credentials(
+                            required_discriminator_value
+                        )
+                    )
+                ):
+                    required_map[node.id] = True
+
+                if discriminator_value is None:
+                    credential_data.append((field_info, (node.id, field_name)))
+                    continue
+
+                # A selection that needs no credential contributes no slot.
+                # Discriminating on it would raise, and this runs inside a
+                # computed_field where that breaks schema generation for
+                # the whole graph.
+                #
+                # Only for an optional field. A *required* credential whose
+                # discriminator maps to nothing is not "credit-funded", it
+                # is broken — a node pinned to a since-removed LLM model
+                # lands here, and `discriminate()` raising is what produces
+                # the actionable "Model 'X' is not supported. It may have
+                # been deprecated." Skipping instead would drop the slot
+                # silently and the run form would never ask for the key.
+                if field_name not in block_required and not (
+                    field_info.requires_credentials(discriminator_value)
+                ):
+                    continue
+
+                discriminated_info = field_info.discriminate(discriminator_value)
+                discriminated_info.discriminator_values.add(discriminator_value)
+
+                credential_data.append((discriminated_info, (node.id, field_name)))
+
+        return credential_data, required_map
 
 
 class GraphTriggerInfo(BaseModel):
@@ -773,123 +921,24 @@ class GraphModel(Graph, GraphMeta):
         node_required_map: dict[str, bool] = {}  # node_id -> is_required
 
         for graph in [self] + self.sub_graphs:
-            linked_inputs = {
-                (link.sink_id, sanitize_pin_name(link.sink_name))
-                for link in graph.links
-            }
-
-            for node in graph.nodes:
-                # Conditional credential fields can have a schema default while
-                # still requiring credentials for the currently selected route.
-                block_required = node.block.input_schema.get_required_fields()
-                node_required_map[node.id] = False
-                # An MCP Tool step's credential is its server's, which often
-                # needs none. The step runs without one and says when its
-                # server wants one, so a run never has to name one.
-                credentials_optional = (
-                    node.credentials_optional
-                    or node.block.block_type == BlockType.MCP_TOOL
-                )
-
-                for (
-                    field_name,
-                    field_info,
-                ) in node.block.input_schema.get_credentials_fields_info().items():
-                    discriminator = field_info.discriminator
-                    if not discriminator:
-                        if not credentials_optional and field_name in block_required:
-                            node_required_map[node.id] = True
-                        node_credential_data.append((field_info, (node.id, field_name)))
-                        continue
-
-                    discriminator_is_linked = (
-                        node.id,
-                        sanitize_pin_name(discriminator),
-                    ) in linked_inputs
-                    # An upstream link overrides the saved/default value at
-                    # runtime, so its value is unknown during aggregation.
-                    discriminator_value = (
-                        None
-                        if discriminator_is_linked
-                        else node.input_default.get(discriminator)
-                    )
-                    if (
-                        discriminator_value is None
-                        and field_info.discriminator_type_mapping
-                        and not discriminator_is_linked
-                    ):
-                        # The node hasn't pinned the discriminator, but the
-                        # executor will: it builds `input_schema(**input_default)`,
-                        # so pydantic fills the schema default. Resolve it the
-                        # same way here.
-                        #
-                        # Only when the credential TYPE depends on the
-                        # discriminator. There the un-discriminated union is a
-                        # cross-product that asserts pairs which don't exist
-                        # (e.g. codex+api_key, openai+oauth2). For mapping-only
-                        # discriminators the type set is a singleton, so the
-                        # union is faithful and is left alone — its slot key is
-                        # what persisted preset/schedule credentials are keyed by.
-                        discriminator_value = _mappable_discriminator_default(
-                            node.block.input_schema, field_info
-                        )
-
-                    required_discriminator_value = discriminator_value
-                    if (
-                        required_discriminator_value is None
-                        and not discriminator_is_linked
-                    ):
-                        required_discriminator_value = (
-                            node.block.input_schema.get_field_schema(discriminator).get(
-                                "default"
-                            )
-                        )
-                    if not credentials_optional and (
-                        field_name in block_required
-                        or (
-                            discriminator_is_linked
-                            and bool(field_info.credential_free_discriminator_values)
-                            and any(
-                                field_info.requires_credentials(value)
-                                for value in field_info.discriminator_mapping or {}
-                            )
-                        )
-                        or (
-                            required_discriminator_value is not None
-                            and field_info.requires_credentials(
-                                required_discriminator_value
-                            )
-                        )
-                    ):
-                        node_required_map[node.id] = True
-
-                    if discriminator_value is None:
-                        node_credential_data.append((field_info, (node.id, field_name)))
-                        continue
-
-                    # A selection that needs no credential contributes no slot.
-                    # Discriminating on it would raise, and this runs inside a
-                    # computed_field where that breaks schema generation for
-                    # the whole graph.
-                    #
-                    # Only for an optional field. A *required* credential whose
-                    # discriminator maps to nothing is not "credit-funded", it
-                    # is broken — a node pinned to a since-removed LLM model
-                    # lands here, and `discriminate()` raising is what produces
-                    # the actionable "Model 'X' is not supported. It may have
-                    # been deprecated." Skipping instead would drop the slot
-                    # silently and the run form would never ask for the key.
-                    if field_name not in block_required and not (
-                        field_info.requires_credentials(discriminator_value)
-                    ):
-                        continue
-
-                    discriminated_info = field_info.discriminate(discriminator_value)
-                    discriminated_info.discriminator_values.add(discriminator_value)
-
-                    node_credential_data.append(
-                        (discriminated_info, (node.id, field_name))
-                    )
+            memo = graph._shared_memo
+            if memo is not None and memo.credentials_inputs is not None:
+                credential_data, required_map = memo.credentials_inputs
+            else:
+                # A graph sharing this sub-graph is told what the walk raised;
+                # the traceback is cleared because each raise appends a frame.
+                if memo is not None and memo.credentials_inputs_error is not None:
+                    raise memo.credentials_inputs_error.with_traceback(None)
+                try:
+                    credential_data, required_map = graph._own_credentials_inputs()
+                except Exception as error:
+                    if memo is not None:
+                        memo.credentials_inputs_error = error
+                    raise
+                if memo is not None:
+                    memo.credentials_inputs = (credential_data, required_map)
+            node_credential_data.extend(credential_data)
+            node_required_map.update(required_map)
 
         # Combine credential field info (this will merge discriminator_values automatically)
         combined = CredentialsFieldInfo.combine(*node_credential_data)
@@ -1487,7 +1536,9 @@ class GraphModel(Graph, GraphMeta):
         """
         return GraphModelWithoutNodes.model_validate(self, from_attributes=True)
 
-    def shared_copy(self) -> Self:
+    def shared_copy(
+        self, stripped_sub_graphs: dict[int, BaseGraph] | None = None
+    ) -> Self:
         """A copy safe to show someone who doesn't own this graph.
 
         Every node, sub-graphs' included, is stripped the way an export strips
@@ -1495,7 +1546,8 @@ class GraphModel(Graph, GraphMeta):
         `from_db(..., for_export=True)` does. It works on an already-loaded
         model, so a route can decide by ownership once it knows the owner.
         Internal callers that act on the owner's behalf (presets, triggers, the
-        executor) keep reading the full graph.
+        executor) keep reading the full graph. Copies of several graphs that
+        share sub-graph models pass one *stripped_sub_graphs* to strip each once.
         """
         return self.model_copy(
             update={
@@ -1506,17 +1558,34 @@ class GraphModel(Graph, GraphMeta):
                 # Sub-graphs serialize without their owner's ids only because
                 # they are typed `BaseGraph`, which has no such fields.
                 "sub_graphs": [
-                    sub_graph.model_copy(
-                        update={
-                            "nodes": [
-                                node.stripped_for_export() for node in sub_graph.nodes
-                            ]
-                        }
-                    )
+                    _stripped_sub_graph(sub_graph, stripped_sub_graphs)
                     for sub_graph in self.sub_graphs
                 ],
             }
         )
+
+
+def _stripped_sub_graph(
+    sub_graph: BaseGraph, stripped_sub_graphs: dict[int, BaseGraph] | None
+) -> BaseGraph:
+    """*sub_graph* as a reader who owns none of it sees it, reusing the copy
+    made for it in *stripped_sub_graphs*. That mapping is keyed by `id()`, so it
+    must not outlive the models it was built from, or a later object reusing an
+    address would be served the wrong copy; one read's scope is the intent.
+    """
+    if stripped_sub_graphs is not None and (
+        copy := stripped_sub_graphs.get(id(sub_graph))
+    ):
+        return copy
+    copy = sub_graph.model_copy(
+        update={"nodes": [node.stripped_for_export() for node in sub_graph.nodes]}
+    )
+    shared = sub_graph._shared_memo is not None
+    # The memo describes the unstripped nodes, so the copy starts its own.
+    copy._shared_memo = _SharedSubGraphMemo() if shared else None
+    if stripped_sub_graphs is not None and shared:
+        stripped_sub_graphs[id(sub_graph)] = copy
+    return copy
 
 
 def _describe_node_errors(
@@ -2372,6 +2441,40 @@ async def _sub_graph_ids_named_by(graph_id: str) -> set[str]:
     }
 
 
+def graph_model_reusing_sub_graph_models(
+    graph: AgentGraph,
+    sub_graphs: Sequence[AgentGraph],
+    converted_sub_graphs: dict[tuple[str, int, str], GraphModel],
+    user_id: str,
+) -> GraphModel:
+    """One of several graphs read together, with its *sub_graphs*, as *user_id*
+    sees it: whether the files picked in the graph and in each sub-graph are
+    cleared is decided here, against *user_id*, which is why one
+    *converted_sub_graphs* serves one reader and no more. Each sub-graph is
+    converted once for all of them: pass every call the same, initially empty,
+    mapping. A model it hands back to more than one caller must not be edited.
+    """
+    # Built before its sub-graphs are attached, because clearing picked files
+    # walks into them and these models are shared with every card reading them.
+    model = _graph_model_seen_by(graph, user_id)
+    for sub_graph in sub_graphs:
+        key = (sub_graph.id, sub_graph.version, sub_graph.userId)
+        if key not in converted_sub_graphs:
+            shared = _graph_model_seen_by(sub_graph, user_id)
+            shared._shared_memo = _SharedSubGraphMemo()
+            converted_sub_graphs[key] = shared
+        model.sub_graphs.append(converted_sub_graphs[key])
+    return model
+
+
+def _graph_model_seen_by(graph: AgentGraph, user_id: str) -> GraphModel:
+    model = GraphModel.from_db(graph)
+    if model.user_id != user_id:
+        # Only the owner sees the files they picked and the credentials in them.
+        model.clear_auto_credentials()
+    return model
+
+
 def _sub_graph_refs(graph: AgentGraph, agent_block_id: str) -> list[tuple[str, int]]:
     """The graph versions *graph*'s Agent Executor nodes name.
 
@@ -2536,25 +2639,22 @@ async def get_graph_all_versions(
     if not graph_versions:
         return []
 
-    if include_subgraphs:
-        # A version past the bound is left out rather than refusing the history,
-        # but one with every version left out is a refusal: an empty list is how
-        # this function says the workflow does not exist, and it does exist.
-        loaded = await get_sub_graphs_of_each(graph_versions)
-        if not loaded:
-            raise SubGraphsTooLargeError(_too_large())
-        wanted = [
-            (graph, loaded[i]) for i, graph in enumerate(graph_versions) if i in loaded
-        ]
-    else:
-        wanted = [(graph, None) for graph in graph_versions]
-    versions = [GraphModel.from_db(graph, sub_graphs=subs) for graph, subs in wanted]
-    for version in versions:
-        if version.user_id != user_id:
-            # A teammate reading the history: only the owner sees the files
-            # they picked and the credentials embedded in them.
-            version.clear_auto_credentials()
-    return versions
+    if not include_subgraphs:
+        return [_graph_model_seen_by(graph, user_id) for graph in graph_versions]
+    # A version past the bound is left out; with none left the history is refused,
+    # since an empty list is how this function says the workflow does not exist.
+    loaded = await get_sub_graphs_of_each(graph_versions)
+    if not loaded:
+        raise SubGraphsTooLargeError(_too_large())
+    # Versions often name the same sub-graph; each is converted once for all.
+    converted_sub_graphs: dict[tuple[str, int, str], GraphModel] = {}
+    return [
+        graph_model_reusing_sub_graph_models(
+            graph, loaded[i], converted_sub_graphs, user_id
+        )
+        for i, graph in enumerate(graph_versions)
+        if i in loaded
+    ]
 
 
 async def get_active_graph_version(

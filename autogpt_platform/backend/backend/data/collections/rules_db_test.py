@@ -5,7 +5,7 @@ trigger, which is all the store reads to know a write came from that run."""
 import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, get_args
 from unittest.mock import AsyncMock
 
 import pytest
@@ -19,11 +19,17 @@ from prisma.models import (
     CollectionRule,
     CollectionRuleFire,
     Expert,
+    ExpertWorkflow,
     LibraryAgent,
     User,
 )
 from pydantic import ValidationError
 
+from backend.copilot.background_task import (
+    BACKGROUND_STAGE_KEY,
+    BACKGROUND_TASK_KEY,
+    BackgroundStage,
+)
 from backend.data.db import query_raw_with_schema
 from backend.data.user import get_or_create_user
 from backend.util.feature_flag import Flag
@@ -40,7 +46,13 @@ from .model import (
     FieldType,
     workflow_writer,
 )
-from .rule_model import RuleSpec, RuleStart, RuleUpdate, RuleWorkflow
+from .rule_model import (
+    GIVE_UP_AFTER,
+    RuleSpec,
+    RuleStart,
+    RuleUpdate,
+    RuleWorkflow,
+)
 from .rules import COPILOT_TRIGGER, RULE_TRIGGER, SENT_FROM_KEY, TURN_RUN_KEY
 from .schema import FieldRename, SchemaChange
 
@@ -221,10 +233,13 @@ async def test_an_autopilot_step_in_a_rules_run_never_fires_it_again(
     assert fired == 1
 
 
+@pytest.mark.parametrize("via", ["foreground", "background", "follow-up"])
 async def test_a_sub_session_otto_opens_in_a_rules_run_never_fires_it_again(
-    user_id: str, deals: str, workflow: RuleWorkflow
+    user_id: str, deals: str, workflow: RuleWorkflow, via: str
 ):
-    """The sub's turn names only the chat that sent it, whose turn names the run."""
+    """A foreground sub's turn names the chat that sent it, a background subtask's
+    chat names the chat that started it, and the follow-up its result wakes goes on
+    with the turn that started it; that turn names the run."""
     await _add(user_id, "Annual plan", stage="Lead")
     rule = await _rule(
         user_id, workflow, "Score it", "field_changed", field="stage", inputs={}
@@ -233,7 +248,13 @@ async def test_a_sub_session_otto_opens_in_a_rules_run_never_fires_it_again(
 
     (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
     run = await _start(start)
-    sub = await _chat(user_id, run=None, sent_from=await _chat(user_id, run=run))
+    step = await _chat(user_id, run=run)
+    if via == "foreground":
+        sub = await _chat(user_id, run=None, sent_from=step)
+    elif via == "background":
+        sub = await _chat(user_id, run=None, delegated_by=step)
+    else:
+        sub = await _followed_up(step)
     await db.update_row(
         user_id, "Deals", {"stage": "Lead"}, writer=OTTO, key="Annual plan", session=sub
     )
@@ -469,6 +490,54 @@ async def test_two_dispatchers_at_once_keep_a_rule_within_its_cap(
     assert len(first) + len(later) == 2
 
 
+async def test_a_change_another_dispatcher_claimed_meanwhile_is_not_handled_again(
+    user_id: str,
+    deals: str,
+    workflow: RuleWorkflow,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The second dispatcher reads the change as still flagged, then reaches its
+    row once the first has committed; handling it again would count the first's
+    run against a rule exactly at its cap and pause it."""
+    while await rule_dispatch.claim_rule_starts(now=NOW):
+        pass
+    await _rule(user_id, workflow, "Welcome", "row_added", inputs={}, hourly_cap=1)
+    await _add(user_id, "Deal 0")
+    real_claim, real_query = rule_dispatch._claim, rule_dispatch.query_raw_with_schema
+    flagged = 'WHERE "ruleCheck") flagged'
+    second: list[asyncio.Task[list[RuleStart]]] = []
+
+    async def waiting_for_the_first(sql: str, *args: Any, **kwargs: Any) -> Any:
+        # Past its snapshot, it waits on a lock the first holds until it commits.
+        if flagged in sql:
+            wait = "pg_advisory_xact_lock_shared(4242)::text = ''"
+            sql = sql.replace(flagged, f'WHERE "ruleCheck" AND {wait}) flagged')
+        return await real_query(sql, *args, **kwargs)
+
+    async def claim_then_start_another_dispatcher(tx: Any, *args: Any):
+        found = await real_claim(tx, *args)
+        if not second:
+            await tx.execute_raw("SELECT pg_advisory_xact_lock(4242)")
+            (me,) = await real_query("SELECT pg_backend_pid() AS pid", client=tx)
+            monkeypatch.setattr(
+                rule_dispatch, "query_raw_with_schema", waiting_for_the_first
+            )
+            second.append(asyncio.create_task(rule_dispatch.claim_rule_starts(now=NOW)))
+            await asyncio.wait_for(_blocked_by(me["pid"], second[0]), timeout=10)
+        return found
+
+    monkeypatch.setattr(rule_dispatch, "_claim", claim_then_start_another_dispatcher)
+    try:
+        first = await rule_dispatch.claim_rule_starts(now=NOW)
+        later = await asyncio.wait_for(second[0], timeout=10)
+    finally:
+        await _ended(second)
+
+    assert (len(first), later) == (1, [])
+    (rule,) = await rule_store.list_rules(user_id, deals)
+    assert rule.paused_reason is None
+
+
 async def test_a_rule_pausing_while_another_is_switched_on_leaves_that_one_listening(
     user_id: str,
     deals: str,
@@ -512,18 +581,22 @@ async def test_five_failed_starts_in_a_row_pause_the_rule(
     user_id: str, deals: str, workflow: RuleWorkflow
 ):
     await _rule(user_id, workflow, "Welcome", "row_added", inputs={})
-    for n in range(5):
+    for n in range(6):
         await _add(user_id, f"Deal {n}")
 
     starts = await rule_dispatch.claim_rule_starts(now=NOW)
-    assert len(starts) == 5
+    assert len(starts) == 6
     for start in starts[:4]:
         await rule_dispatch.rule_start_failed(start.fire_id, "No credits left")
     # The client retries a call whose answer was lost after it committed.
     await rule_dispatch.rule_start_failed(starts[3].fire_id, "No credits left")
     (rule,) = await rule_store.list_rules(user_id, deals)
     assert rule.paused_reason is None
-    await rule_dispatch.rule_start_failed(starts[4].fire_id, "No credits left")
+    # A start skipped while the rule's expert is paused is no failure of its own.
+    await rule_dispatch.rule_start_failed(starts[4].fire_id, "Paused", counted=False)
+    (rule,) = await rule_store.list_rules(user_id, deals)
+    assert rule.paused_reason is None
+    await rule_dispatch.rule_start_failed(starts[5].fire_id, "No credits left")
 
     (rule,) = await rule_store.list_rules(user_id, deals)
     assert rule.paused_reason == "Couldn't start 5 times in a row: No credits left"
@@ -665,22 +738,26 @@ async def test_another_users_collection_takes_no_rule_from_them(
 
 
 @pytest.mark.parametrize(
-    "read, started_later",
+    "read, waited, started_later",
     [
         # A real "off" checks off what it skips, so nothing replays.
-        ((False, True), ["Renewal"]),
-        # A read PostHog didn't answer is no "off": the change waits for its answer.
-        ((False, False), ["Annual plan", "Renewal"]),
-        (TimeoutError(), ["Annual plan", "Renewal"]),
+        ((False, True), None, ["Renewal"]),
+        # A read PostHog didn't answer is no "off": the change waits for its answer,
+        # but no longer than a lost start is retried.
+        ((False, False), None, ["Annual plan", "Renewal"]),
+        (TimeoutError(), None, ["Annual plan", "Renewal"]),
+        ((False, False), GIVE_UP_AFTER + timedelta(minutes=1), ["Renewal"]),
     ],
-    ids=["off", "unanswered", "timed out"],
+    ids=["off", "unanswered", "timed out", "unanswered past the window"],
 )
 async def test_a_rule_starts_nothing_while_its_owner_has_collections_off(
     user_id: str,
     deals: str,
     workflow: RuleWorkflow,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     read: tuple[bool, bool] | TimeoutError,
+    waited: timedelta | None,
     started_later: list[str],
 ):
     await _rule(user_id, workflow, "Welcome", "row_added", inputs={"deal": "deal"})
@@ -695,7 +772,8 @@ async def test_a_rule_starts_nothing_while_its_owner_has_collections_off(
 
     off = AsyncMock(side_effect=collections_for)
     monkeypatch.setattr(rule_dispatch, "evaluate_feature_flag", off)
-    skipped = await rule_dispatch.claim_rule_starts(now=NOW)
+    now = datetime.now(UTC) + waited if waited else NOW
+    skipped = await rule_dispatch.claim_rule_starts(now=now)
     monkeypatch.setattr(
         rule_dispatch, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
     )
@@ -706,6 +784,12 @@ async def test_a_rule_starts_nothing_while_its_owner_has_collections_off(
     off.assert_any_await(Flag.COLLECTIONS, user_id)
     mine = [s.inputs["deal"] for s in later if s.user_id == user_id]
     assert mine == started_later
+    dropped = [
+        r
+        for r in caplog.records
+        if r.levelname == "ERROR" and r.__dict__.get("user_id") == user_id
+    ]
+    assert [r.__dict__["dropped_changes"] for r in dropped] == ([1] if waited else [])
 
 
 async def test_a_row_whose_values_cant_be_read_fails_only_its_own_start(
@@ -753,7 +837,7 @@ async def test_a_change_queued_before_its_field_is_renamed_still_runs_the_rule(
 async def test_removing_the_field_a_rule_watches_pauses_it_and_says_why(
     user_id: str, deals: str, workflow: RuleWorkflow
 ):
-    await _rule(
+    score = await _rule(
         user_id, workflow, "Score it", "field_changed", field="stage", inputs={}
     )
     await _rule(user_id, workflow, "Welcome", "row_added", inputs={"stage": "stage"})
@@ -779,6 +863,13 @@ async def test_removing_the_field_a_rule_watches_pauses_it_and_says_why(
         "Memo": None,
     }
     assert (await _collection(deals)).activeRules == 1
+    on = RuleUpdate(enabled=True)
+    still = await rule_store.update_rule(user_id, deals, score.id, on)
+    assert still.paused_reason == "Its field 'stage' was removed"
+    back = SchemaChange(add_fields=[FieldSpec(name="stage", type=SELECT)])
+    await db.change_schema(user_id, "Deals", back, writer=OWNER)
+    resumed = await rule_store.update_rule(user_id, deals, score.id, on)
+    assert resumed.paused_reason is None
 
 
 async def test_a_workflow_otto_starts_in_a_rules_run_keeps_the_rules_depth(
@@ -832,8 +923,9 @@ async def test_a_collection_named_like_another_ones_id_does_not_answer_for_it(
     assert [r.name for r in await rule_store.list_rules(user_id, deals)] == ["Welcome"]
 
 
-async def test_an_experts_rule_starts_its_runs_as_the_expert(
-    user_id: str, deals: str, workflow: RuleWorkflow
+@pytest.mark.parametrize("kept", [True, False], ids=["kept", "removed from it"])
+async def test_an_experts_rule_runs_as_the_expert_while_it_has_the_workflow(
+    user_id: str, deals: str, workflow: RuleWorkflow, kept: bool
 ):
     expert = await Expert.prisma().create(
         data={
@@ -846,13 +938,21 @@ async def test_an_experts_rule_starts_its_runs_as_the_expert(
     spec = RuleSpec(
         name="Welcome", event="row_added", workflow=workflow.library_agent_id
     )
+    installed = await ExpertWorkflow.prisma().create(
+        data={"expertId": expert.id, "libraryAgentId": workflow.library_agent_id}
+    )
     await rule_store.set_rule(
         user_id, "Deals", spec, workflow.model_copy(update={"expert_id": expert.id})
     )
+    if not kept:
+        # As experts_db.remove_workflow takes it away.
+        await ExpertWorkflow.prisma().delete(where={"id": installed.id})
     await _add(user_id, "Annual plan")
 
-    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
-    assert start.expert_id == expert.id
+    starts = await rule_dispatch.claim_rule_starts(now=NOW)
+    (rule,) = await rule_store.list_rules(user_id, deals)
+    assert [s.expert_id for s in starts] == ([expert.id] if kept else [])
+    assert rule.paused_reason == (None if kept else rule_dispatch.UNINSTALLED)
 
 
 async def _rule(
@@ -944,11 +1044,20 @@ async def _child(run: str) -> str:
 
 
 async def _chat(
-    user_id: str, *, run: str | None, sequence: int = 0, sent_from: str | None = None
+    user_id: str,
+    *,
+    run: str | None,
+    sequence: int = 0,
+    sent_from: str | None = None,
+    delegated_by: str | None = None,
 ) -> str:
-    """A chat whose latest turn runs inside *run*, as an AutoPilot step's does, or
-    that another chat *sent_from* sent, as run_sub_session's does."""
-    chat = await ChatSession.prisma().create(data={"userId": user_id})
+    """A chat whose latest turn runs inside *run*, as an AutoPilot step's does,
+    that another chat *sent_from* sent, as run_sub_session's does, or that
+    *delegated_by* started, as start_background_subtask makes one."""
+    delegated = {"delegated_by_session_id": delegated_by} if delegated_by else {}
+    chat = await ChatSession.prisma().create(
+        data={"userId": user_id, "metadata": SafeJson(delegated)}
+    )
     metadata = {TURN_RUN_KEY: run} if run else {}
     if sent_from:
         metadata[SENT_FROM_KEY] = sent_from
@@ -962,6 +1071,24 @@ async def _chat(
         }
     )
     return chat.id
+
+
+async def _followed_up(chat: str) -> str:
+    """*chat* with a finished background subtask's report as its latest turn, as
+    background_task_db appends one."""
+    # rules.py reads copilot's stage by value; a rename there must fail here.
+    assert rules.FOLLOW_UP in get_args(BackgroundStage)
+    followup = {BACKGROUND_TASK_KEY: "task-1", BACKGROUND_STAGE_KEY: "followup"}
+    await ChatMessage.prisma().create(
+        data={
+            "sessionId": chat,
+            "role": "user",
+            "sequence": 1,
+            "content": "Background subtask completed.",
+            "metadata": SafeJson(followup),
+        }
+    )
+    return chat
 
 
 async def _rule_name(start: RuleStart) -> str:

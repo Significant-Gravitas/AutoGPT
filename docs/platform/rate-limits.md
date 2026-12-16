@@ -125,6 +125,14 @@ Each schedule stores at most 1 MiB of inputs, measured as JSON (for a follow-up 
 - **Counted per:** account for the number of schedules; schedule for its size; account and its organization together for what they store.
 - **Self-hosting:** `MAX_SCHEDULES_PER_USER` (default `200`), `MAX_SCHEDULE_PAYLOAD_BYTES` (default `1048576`), `MAX_SCHEDULE_PAYLOAD_VALUES` (default `10000`) and `MAX_SCHEDULE_STORAGE_BYTES` (default `67108864`).
 
+### Library folders
+
+You can have up to 1,000 folders in your library, nested at most 32 levels deep. Deleted folders don't count. A new folder past either limit is refused, and so is a move that would put any folder deeper than 32 levels. Deleting folders you no longer need makes room for another.
+
+- **Counted per:** account.
+- **What you see:** `400` and "You can have at most 1,000 folders. Delete the ones you no longer need to make room." or "Folders cannot be nested more than 32 levels deep".
+- Not configurable.
+
 ### Collections
 
 You can keep up to 50 collections. Each one holds up to 5,000 rows and 30 fields, and each row up to 8 KB. A write that would go past one of these is refused, whether a workflow step, Otto or you made it, and nothing from that write is kept; delete rows, fields or a collection to make room.
@@ -135,7 +143,7 @@ You can keep up to 50 collections. Each one holds up to 5,000 rows and 30 fields
 
 ### Collection rules
 
-A rule on a collection runs one of your workflows when a row changes. A collection takes up to 5 rules, and each rule starts at most 60 runs an hour and 500 a day; you can lower both for a rule, not raise them. All your rules together start at most 200 runs an hour. A rule that reaches a limit pauses itself and says why on the collection's page, and the changes it skipped are not run later. A rule whose run fails to start 5 times in a row pauses too. Switching it on again resumes it.
+A rule on a collection runs one of your workflows when a row changes. A collection takes up to 5 rules, and each rule starts at most 60 runs an hour and 500 a day; you can lower both for a rule, not raise them. All your rules together start at most 200 runs an hour. A rule that reaches a limit pauses itself and says why on the collection's page, and the changes it skipped are not run later. A rule whose run fails to start 5 times in a row pauses too; a run skipped while the rule's expert is paused doesn't count. Switching it on again resumes it, unless a field it uses was removed.
 
 A rule never runs on a change its own run made, and a chain of rules, each running on the change the last one's run made, stops three runs deep.
 
