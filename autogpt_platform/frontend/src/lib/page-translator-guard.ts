@@ -8,37 +8,43 @@ let skipReported = false;
 /**
  * A page translator swaps React's text nodes for its own `<font>` elements, so
  * React's next `removeChild` or `insertBefore` there names a node that is no
- * longer a child and the DOM throws (facebook/react#11538). Skip those calls.
+ * longer a child, and the browser throws a NotFoundError
+ * (facebook/react#11538). Every call still runs natively with the caller's own
+ * arguments; only that NotFoundError is swallowed, and every other result,
+ * errors included, is the browser's own.
  */
 export function toleratePageTranslators() {
   const { removeChild, insertBefore } = Node.prototype;
 
   Node.prototype.removeChild = function <T extends Node>(
     this: Node,
-    child: T,
+    ...args: [child: T]
   ): T {
-    if (isMisplaced(child, this)) {
+    try {
+      return removeChild.apply(this, args) as T;
+    } catch (error) {
+      if (!isNotFoundError(error)) throw error;
       reportSkip("removeChild");
-      return child;
+      return args[0];
     }
-    return removeChild.call(this, child) as T;
   };
 
   Node.prototype.insertBefore = function <T extends Node>(
     this: Node,
-    node: T,
-    child: Node | null,
+    ...args: [node: T, child: Node | null]
   ): T {
-    if (isMisplaced(child, this)) {
+    try {
+      return insertBefore.apply(this, args) as T;
+    } catch (error) {
+      if (!isNotFoundError(error)) throw error;
       reportSkip("insertBefore");
-      return node;
+      return args[0];
     }
-    return insertBefore.call(this, node, child) as T;
   };
 }
 
-function isMisplaced(node: Node | null, parent: Node) {
-  return node instanceof Node && node.parentNode !== parent;
+function isNotFoundError(error: unknown) {
+  return error instanceof DOMException && error.name === "NotFoundError";
 }
 
 // No console output: captureConsoleIntegration would send it to Sentry.

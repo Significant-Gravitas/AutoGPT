@@ -1,3 +1,4 @@
+import { throwNotFoundErrorsLikeBrowsers } from "@/tests/integrations/translation";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ErrorEvent } from "@sentry/nextjs";
 
@@ -259,6 +260,7 @@ describe("Sentry client instrumentation", () => {
   });
 
   it("keeps text a page translator replaced from throwing when React next updates it", async () => {
+    throwNotFoundErrorsLikeBrowsers();
     vi.resetModules();
     await import("../../instrumentation-client");
 

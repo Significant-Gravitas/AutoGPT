@@ -14,3 +14,35 @@ export function translateText(
   }
   throw new Error(`Could not find text to translate: ${original}`);
 }
+
+// happy-dom throws a plain DOMException where a browser's removeChild and
+// insertBefore throw a NotFoundError for a node that isn't the parent's child.
+export function throwNotFoundErrorsLikeBrowsers() {
+  const { removeChild, insertBefore } = Node.prototype;
+  Node.prototype.removeChild = function <T extends Node>(
+    this: Node,
+    ...args: [child: T]
+  ): T {
+    return nameNotFound(() => removeChild.apply(this, args) as T);
+  };
+  Node.prototype.insertBefore = function <T extends Node>(
+    this: Node,
+    ...args: [node: T, child: Node | null]
+  ): T {
+    return nameNotFound(() => insertBefore.apply(this, args) as T);
+  };
+}
+
+function nameNotFound<T>(call: () => T): T {
+  try {
+    return call();
+  } catch (error) {
+    if (
+      error instanceof DOMException &&
+      error.message.includes("not a child of this node")
+    ) {
+      throw new DOMException(error.message, "NotFoundError");
+    }
+    throw error;
+  }
+}

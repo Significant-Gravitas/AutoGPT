@@ -1,3 +1,4 @@
+import { throwNotFoundErrorsLikeBrowsers } from "@/tests/integrations/translation";
 import { act, render, screen } from "@testing-library/react";
 import { Component, type ReactNode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +15,7 @@ const nativeInsertBefore = Node.prototype.insertBefore;
 beforeEach(async () => {
   vi.resetModules();
   capturePostHogEvent.mockClear();
+  throwNotFoundErrorsLikeBrowsers();
   const { toleratePageTranslators } = await import("../page-translator-guard");
   toleratePageTranslators();
 });
@@ -68,6 +70,7 @@ describe("a page a translator has rewritten", () => {
 
     expect(screen.queryByText("Something went wrong")).toBeNull();
     expect(screen.getByText("Due Friday")).toBeDefined();
+    expect(screen.queryByText("New")).toBeNull();
   });
 });
 
@@ -110,6 +113,34 @@ describe("toleratePageTranslators", () => {
       path: window.location.pathname,
     });
     for (const spy of consoleSpies) expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("removes and inserts before a child whose parentNode property names another node", () => {
+    const parent = document.createElement("div");
+    const form = parent.appendChild(document.createElement("form"));
+    Object.defineProperty(form, "parentNode", {
+      value: document.createElement("input"),
+    });
+
+    const inserted = parent.insertBefore(document.createElement("span"), form);
+    parent.removeChild(form);
+
+    expect(Array.from(parent.childNodes)).toEqual([inserted]);
+  });
+
+  it("throws every error the browser throws but the one for a node that has moved", () => {
+    const parent = document.createElement("p");
+    const moved = document.createTextNode("Draft the weekly report");
+    const span = document.createElement("span");
+
+    expect(() => parent.insertBefore(null as unknown as Node, moved)).toThrow(
+      TypeError,
+    );
+    expect(() => parent.insertBefore(parent, moved)).toThrow(DOMException);
+    expect(() =>
+      Reflect.apply(Node.prototype.insertBefore, parent, [span]),
+    ).toThrow(TypeError);
+    expect(parent.childNodes.length).toBe(0);
   });
 });
 
