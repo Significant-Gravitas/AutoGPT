@@ -108,6 +108,14 @@ Sub-workflows, the workflows a run starts as one of its steps, count toward the 
 
 - **Self-hosting:** `MAX_GRAPH_WORKERS_PER_USER` (default `5`), `NUM_GRAPH_WORKERS` (default `10`) and `GRAPH_RUN_REQUEUE_DELAY_SECONDS` (default `30`). Keep `MAX_GRAPH_WORKERS_PER_USER` at most `NUM_GRAPH_WORKERS` minus 5, so that one account's runs never hold every worker.
 
+### Sub-workflows one workflow can load
+
+A workflow can run other workflows as its steps, and those can run others again, so reading one reads its whole tree. One workflow loads at most 200 sub-workflows, holding at most 10,000 blocks and connections together and 10 MB of block settings and connection names.
+
+- **Counted per:** workflow, over its sub-workflows at every nesting level, and over each version on its own. A sub-workflow the tree reaches twice is counted once.
+- **What you see:** saving a workflow whose tree would pass the limit is refused with `400` and "This workflow's sub-workflows are too large to load together: at most 200 sub-workflows, 10,000 blocks and connections, and 10 MB of block settings and connection names." Nothing is saved, so you keep the version you had. A workflow stored before this limit existed, or whose sub-workflows have grown past it since, fails to open with the same `400`, because opening one reads its sub-workflows, and starting a run, a schedule or a trigger on it fails the same way; it is left out of a card grid, and of its own version history, rather than emptying either.
+- Not configurable.
+
 ### Schedules
 
 You can have up to 200 schedules, paused ones included. A new one past that is refused with a message saying you have reached the most one account can have; delete one to add another. If creating a schedule from a workflow's schedule dialog, in the library or the builder, gets no answer, trying again with the same details in the same tab returns the schedule the first try made instead of counting a second one. If your browser blocks site storage, that holds only until the page reloads.
@@ -198,6 +206,20 @@ When you tell the Platform about yourself during onboarding, by voice or typing,
 - **What you see:** `429`, with "You have made several personalization attempts. Your progress is saved; please try again later." and a `Retry-After` header.
 - Not configurable, and off on a self-hosted install.
 
+### Interview with Otto
+
+When onboarding offers an interview with Otto, typed or as a voice call, the interview has limits of its own, separate from your plan's chat allowance. On AutoGPT Cloud they apply to every account, whatever its plan, and they are off on a self-hosted install.
+
+- **Typed messages:** 20 an hour and 32 a day, counting Otto's greeting and each message that starts a reply. Over the limit you see `429`, with "You have sent a lot of messages in a short time. Your progress is saved; please try again later." and a `Retry-After` header.
+- **Calls:** a voice budget of $0.50 per account for the interview, configurable with `VOICE_INTERVIEW_USER_BUDGET_USD`. What each call costs counts against it, and so does turning the call into a transcript afterwards. It doesn't come back with time. A call starts while at least $0.10 of it is left, and a call in progress ends when the budget runs out.
+- **Starting calls:** 10 starts an hour and 30 a day, counted at each start, whether or not the call connects. Configurable with `VOICE_INTERVIEW_HOURLY_STARTS` and `VOICE_INTERVIEW_DAILY_STARTS`. A new start ends your earlier one if its call never began.
+- **What you see once the voice budget is spent:** `429`, with "You have used your voice time with Otto. Your progress is saved; you can type instead." and no `Retry-After` header, since waiting doesn't bring it back. The app offers typing instead.
+- **What you see over the start limit:** `429`, with "You have started several voice calls. Your progress is saved; you can type instead, or call again later." and a `Retry-After` header. The app says when you can call again.
+- **Counted per:** account. For typed messages and call starts, the hour starts on the clock hour, and the day at 00:00 UTC. The voice budget has no window: it counts everything the account has spent on calls, and resets only after a year with no calls.
+- **Correcting the interview from the profile card:** what you change on the profile card at the end can correct Otto's take on the interview up to 3 times per interview, typed or a call. Each correction runs your plan again and counts as one of the [personalization attempts](#personalizing-your-account). Editing stops after the third, and for a typed interview also once 24 hours have passed since it last changed: a later finish answers with the take as it stands and costs nothing. Not configurable.
+
+Across all accounts, the Platform also limits live calls at once (`VOICE_INTERVIEW_MAX_CONCURRENT`, 25 by default) and what calls may cost in a day (`VOICE_INTERVIEW_DAILY_BUDGET_USD`, $25 by default). Past either, a call is refused with `503` and a `Retry-After` header: "All voice lines are busy. Please try again shortly." or "Voice calls are paused until tomorrow. You can type instead." These apply on a self-hosted install too.
+
 ## Connecting integrations
 
 ### Sign-in with a code
@@ -262,6 +284,18 @@ When you continue with a sign-in provider such as Google or Microsoft, and an ac
 
 - A code expires after 10 minutes, works once, and only in the browser that started the sign-in. A code that couldn't be sent doesn't count toward the five an hour.
 - The hour and the minute start on the clock, and the 30-day windows are fixed too, not rolling. None of these are configurable.
+
+### Account emails in total
+
+Every email the Platform sends to sign you in or to confirm a change to your sign-in (verification, set-password, password reset, email change, sign-in codes, and the note that a sign-in method was added) also counts toward two limits, whichever page or action asked for it:
+
+| Limit               | Counted per       |
+| ------------------- | ----------------- |
+| 20 emails an hour   | email address     |
+| 300 emails a minute | everyone together |
+
+- The hour and the minute start on the clock. Normal use stays well under both.
+- **What you see:** past either limit, the email isn't sent. Neither limit is configurable.
 
 ### The authentication API
 
