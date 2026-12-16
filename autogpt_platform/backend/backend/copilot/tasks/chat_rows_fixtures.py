@@ -158,6 +158,56 @@ def file_written(
     ]
 
 
+def setup_answer(*apps: tuple[str, str], agent_name: str = "Reader") -> dict[str, Any]:
+    """A tool's answer that the person has to connect *apps* first: the
+    "Connect your apps" card, each app a ``(provider, display name)`` pair,
+    as ``connect_integration`` and a block's missing credentials write it."""
+    credentials = [
+        {
+            "id": f"{provider}_credentials",
+            "title": f"{name} Credentials",
+            "provider": provider,
+            "provider_name": name,
+            "type": "api_key",
+            "types": ["api_key"],
+            "scopes": [],
+        }
+        for provider, name in apps
+    ]
+    return {
+        "type": "setup_requirements",
+        "message": "To continue, please connect your account.",
+        "setup_info": {
+            "agent_id": "connect",
+            "agent_name": agent_name,
+            "requirements": {
+                "credentials": credentials,
+                "inputs": [],
+                "execution_modes": [],
+            },
+            "user_readiness": {
+                "has_all_credentials": False,
+                "missing_credentials": {c["id"]: c for c in credentials},
+                "ready_to_run": False,
+            },
+        },
+    }
+
+
+def setup_card(
+    sequence: int,
+    call_id: str,
+    *apps: tuple[str, str],
+    tool: str = "run_capability",
+    agent_name: str = "Reader",
+) -> list[ChatMessage]:
+    """A call whose answer asks the person to connect *apps* first."""
+    return [
+        call_row(sequence, call_id, tool, {}),
+        tool_row(sequence + 1, call_id, setup_answer(*apps, agent_name=agent_name)),
+    ]
+
+
 def held_result(
     sequence: int,
     *,

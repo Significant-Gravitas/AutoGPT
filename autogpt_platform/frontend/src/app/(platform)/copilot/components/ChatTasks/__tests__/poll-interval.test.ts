@@ -53,6 +53,18 @@ describe("tasksPollInterval", () => {
     ).toBe(3_000);
   });
 
+  test("reads every 3 s while the running reply shows a sign-in", () => {
+    // The stream says nothing of what the task waits on: the card turns to
+    // Needs you only once the chat reads its tasks again.
+    expect(
+      tasksPollInterval([], false, {
+        running: true,
+        tasks: [ownOpen],
+        signInShown: true,
+      }),
+    ).toBe(3_000);
+  });
+
   test("leaves a running chat's open task to the stream", () => {
     expect(
       tasksPollInterval([], false, { running: true, tasks: [ownOpen] }),

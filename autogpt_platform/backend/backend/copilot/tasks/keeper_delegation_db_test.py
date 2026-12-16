@@ -30,7 +30,10 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     assistant_row,
     at,
     call_row,
+    file_written,
     save_rows,
+    setup_card,
+    todo_call,
     tool_row,
     user_row,
 )
@@ -403,3 +406,77 @@ async def test_a_repeat_otto_offers_while_the_work_is_open_stays_when_it_finishe
         "0 8 * * 5",
         "offered",
     )
+
+
+_ANTHROPIC = ("anthropic", "Anthropic")
+
+
+def _teammate_asks_for_a_sign_in(otto_chat: str) -> list[ChatMessage]:
+    """The teammate's turn up to the "Connect your apps" card: the work Otto
+    sent, a to-do list, then a tool that needs an account the person has not
+    connected."""
+    return [
+        _teammate_reports(otto_chat)[0],
+        *todo_call(
+            1,
+            "call-t1",
+            ("Read the new posts", "completed"),
+            ("Draft the summary", "in_progress"),
+            ("Check the summary", "pending"),
+            ("Save it as summary.md", "pending"),
+        ),
+        *setup_card(3, "call-run", _ANTHROPIC),
+    ]
+
+
+async def test_a_teammate_that_finishes_without_the_sign_in_is_done(user_id):
+    """The teammate asks for a sign-in, then does the work another way in
+    the same turn: every step ticked and the file saved. The ask is closed
+    and the task is Done with its file, under Ready for you; it never waits
+    beside a full set of ticked steps."""
+    expert_id = await new_expert(user_id)
+    otto_chat = await new_chat(user_id)
+    thread = await _teammate_thread(user_id, expert_id, otto_chat)
+    await turn_ends(user_id, otto_chat, 1, _otto_delegates(thread, "running"))
+    rows = [
+        *_teammate_asks_for_a_sign_in(otto_chat),
+        *todo_call(
+            5,
+            "call-t2",
+            ("Read the new posts", "completed"),
+            ("Draft the summary", "completed"),
+            ("Check the summary", "completed"),
+            ("Save it as summary.md", "completed"),
+        ),
+        *file_written(7, "call-f", "summary.md"),
+        assistant_row(9, "The summary is in summary.md."),
+    ]
+
+    await turn_ends(user_id, thread, 2, rows)
+
+    [task] = await expert_tasks.list_chat_tasks(thread, user_id)
+    assert (task.status, task.waiting_on) == (S.DONE, None)
+    assert task.result is not None
+    assert [file.name for file in task.result.files] == ["summary.md"]
+    feed = await load_home_feed(user_id, datetime.now(UTC))
+    assert [card.kind for card in feed.cards if card.task.id == task.id] == ["result"]
+
+
+async def test_a_teammate_waiting_on_a_sign_in_names_the_app(user_id):
+    expert_id = await new_expert(user_id)
+    otto_chat = await new_chat(user_id)
+    thread = await _teammate_thread(user_id, expert_id, otto_chat)
+    await turn_ends(user_id, otto_chat, 1, _otto_delegates(thread, "running"))
+    rows = [
+        *_teammate_asks_for_a_sign_in(otto_chat),
+        assistant_row(5, "I need your Anthropic account to draft it."),
+    ]
+
+    await turn_ends(user_id, thread, 2, rows)
+
+    [task] = await expert_tasks.list_chat_tasks(thread, user_id)
+    assert (task.status, task.waiting_on) == (S.NEEDS_YOU, "You to connect Anthropic")
+    feed = await load_home_feed(user_id, datetime.now(UTC))
+    assert [
+        (card.kind, card.ask) for card in feed.cards if card.task.id == task.id
+    ] == [("setup", "Connect Anthropic so I can draft the summary?")]

@@ -13,7 +13,11 @@ import pytest
 import pytest_asyncio
 
 from backend.copilot.tasks import keeper
-from backend.copilot.tasks.chat_rows_fixtures import assistant_row, user_row
+from backend.copilot.tasks.chat_rows_fixtures import (
+    assistant_row,
+    setup_card,
+    user_row,
+)
 from backend.copilot.tasks.keeper_asks_fixtures import (
     approve,
     card,
@@ -167,3 +171,20 @@ async def test_a_sign_in_asked_again_after_the_person_wrote_is_told(user_id):
     await turn_ends(user_id, chat_id, 2, rows)
 
     assert await emailed(user_id) == [SIGN_IN]
+
+
+async def test_the_same_app_asked_again_before_the_person_wrote_is_told_once_by_name(
+    user_id,
+):
+    """A sign-in that names its app is told as that account, once: asked
+    again by a scheduled turn before the person wrote, it is the same item."""
+    github = ("github", "GitHub")
+    chat_id = await new_chat(user_id)
+    rows = [user_row(0, "Check the new issues"), *setup_card(1, "s1", github)]
+    await turn_ends(user_id, chat_id, 1, rows)
+    assert await emailed(user_id) == ["A connected GitHub account"]
+
+    again = [assistant_row(3, "Checking the issues."), *setup_card(4, "s2", github)]
+    await turn_ends(user_id, chat_id, 2, again, scheduled=True)
+
+    assert await emailed(user_id) == []

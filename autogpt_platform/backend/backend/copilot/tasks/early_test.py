@@ -19,7 +19,11 @@ from backend.copilot.response_model import (
     StreamToolOutputAvailable,
 )
 from backend.copilot.tasks import early, given, start
-from backend.copilot.tasks.chat_rows_fixtures import assistant_row, user_row
+from backend.copilot.tasks.chat_rows_fixtures import (
+    assistant_row,
+    setup_answer,
+    user_row,
+)
 from backend.copilot.tasks.early import EarlyTaskStart
 from backend.copilot.tasks.signals import TaskSignal, turn_ref
 from backend.data.expert_task_models import ExpertTaskStep
@@ -369,6 +373,23 @@ async def test_once_the_task_started_only_a_handoff_or_a_to_do_list_is_handed_on
     assert len(spawned) == before + 2
     # The later list ticks the turn's task; it starts nothing.
     assert [s.origin_ref for s in _signals(started)] == ["call-todo", "call-h"]
+
+
+async def test_a_sign_in_after_the_start_is_handed_on(spawned, flag, started):
+    """A sign-in asked once the turn's task started needs the person at once,
+    while the reply still runs: it is handed on to be written on the task."""
+    watch = _watch()
+    watch.observe(_todo_input())
+    watch.observe(_output("call-todo", "TodoWrite", _CLI_TODO_ANSWER))
+    await _settle(spawned)
+    before = len(spawned)
+
+    watch.observe(
+        _output("call-run", "run_capability", setup_answer(("github", "GitHub")))
+    )
+    await _settle(spawned)
+
+    assert len(spawned) == before + 1
 
 
 class _Broken:

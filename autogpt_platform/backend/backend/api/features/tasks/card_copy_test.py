@@ -10,7 +10,7 @@ from backend.copilot.gate.headline import _ASK, _OBJECT_ID, gated_tools, headlin
 from backend.copilot.gate.reads import read_headline
 from backend.copilot.gate.references import Reference
 from backend.copilot.tasks.level1 import PAUSED
-from backend.copilot.tasks.words import fallback_title, lower_first
+from backend.copilot.tasks.words import SIGN_IN, fallback_title, lower_first
 from backend.copilot.turn_pause import TurnPause
 from backend.data.expert_task_models import ExpertTaskStep
 
@@ -314,3 +314,58 @@ def test_a_result_leads_with_what_was_found_else_its_line_else_its_title(result,
     done = task_row("t", S.DONE, finished_at=NOW, title=OFFSITE, result=result)
 
     assert result_lead(task_view(done, ViewInputs())) == lead
+
+
+def _steps(*pairs: tuple[str, str]) -> list[ExpertTaskStep]:
+    return [ExpertTaskStep.model_validate({"name": n, "state": s}) for n, s in pairs]
+
+
+@pytest.mark.parametrize(
+    "waiting_on, steps, ask",
+    [
+        pytest.param(
+            "You to connect Reddit",
+            _steps(("Read new posts", "doing"), ("Write the summary", "todo")),
+            "Connect Reddit so I can read new posts?",
+            id="the step in progress",
+        ),
+        pytest.param(
+            "You to connect GitHub",
+            _steps(("Read new issues", "done"), ("Sort them by label", "todo")),
+            "Connect GitHub so I can sort them by label?",
+            id="the first step not done",
+        ),
+        pytest.param(
+            "You to connect GitHub and Notion",
+            _steps(("Draft the notes", "doing")),
+            "Connect GitHub and Notion so I can draft the notes?",
+            id="two apps",
+        ),
+        pytest.param(
+            "You to connect GitHub",
+            _steps(("Issues overview", "doing")),
+            "Connect GitHub so I can go on?",
+            id="a step that is not something to do",
+        ),
+        pytest.param(
+            "You to connect GitHub",
+            [],
+            "Connect GitHub so I can go on?",
+            id="no steps",
+        ),
+        pytest.param(
+            SIGN_IN,
+            _steps(("Read new posts", "doing")),
+            "Can you connect the account I need?",
+            id="no app named",
+        ),
+    ],
+)
+def test_a_sign_in_card_names_the_app_and_what_it_is_for(waiting_on, steps, ask):
+    """The Expert asks for the app by name, and says what it needs it for:
+    the step it is on, when that names something to do."""
+    task = task_row("t", S.NEEDS_YOU, steps=steps, waiting_on=waiting_on)
+
+    feed = compose([task])
+
+    assert [(card.kind, card.ask) for card in feed.cards] == [("setup", ask)]

@@ -2,6 +2,7 @@
 the two never make two (against the real Postgres)."""
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock
@@ -23,6 +24,7 @@ from backend.copilot.tasks.approval_links_db_test import _park
 from backend.copilot.tasks.chat_rows_fixtures import (
     assistant_row,
     save_rows,
+    setup_answer,
     todo_call,
     todos,
     user_row,
@@ -391,6 +393,82 @@ async def test_ticks_go_on_once_the_last_turns_keeper_has_kept_it(user_id, spawn
         ("Hotel", "doing"),
     ]
     assert (task.standing, task.last_sequence) == ("Hotel", 3)
+
+
+def _sign_in_streamed(watch: EarlyTaskStart, call_id: str = "call-run") -> None:
+    """A tool answers that the person has to connect GitHub first: the chat
+    shows "Connect your apps"."""
+    watch.observe(
+        StreamToolOutputAvailable(
+            toolCallId=call_id,
+            toolName="run_capability",
+            output=json.dumps(setup_answer(("github", "GitHub"))),
+        )
+    )
+
+
+async def test_a_sign_in_in_the_reply_needs_the_person_at_once_naming_the_app(
+    user_id, spawned
+):
+    """The reply goes on after the card (the Expert may try another way), so
+    the keeper reads it only once the turn ends; the start during the reply
+    records the ask the moment it shows. The status stays Working in the
+    record: Home reads the ask as needing the person while the chat runs."""
+    chat_id = await new_chat(user_id)
+    await save_rows(chat_id, [user_row(0, _ASK)])
+    watch = await _watch(chat_id, user_id)
+
+    _todo_streamed(
+        watch,
+        "call-todo",
+        ("Find flights", "completed"),
+        ("Book the hotel", "in_progress"),
+    )
+    _sign_in_streamed(watch)
+    await asyncio.gather(*spawned)
+
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert (task.status, task.waiting_on) == (
+        ExpertTaskStatus.WORKING,
+        "You to connect GitHub",
+    )
+    # The turn's own rows are still the keeper's to read.
+    assert task.last_sequence == 0
+
+
+async def test_a_sign_in_as_the_turns_first_signal_marks_the_chats_open_task(
+    user_id, spawned
+):
+    chat_id = await new_chat(user_id)
+    await save_rows(chat_id, [user_row(0, _ASK)])
+    task_id = await new_task(task_draft(user_id, chat_id, origin_ref="call-earlier"))
+    watch = await _watch(chat_id, user_id)
+
+    _sign_in_streamed(watch)
+    await asyncio.gather(*spawned)
+
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    assert (task.status, task.waiting_on) == (
+        ExpertTaskStatus.WORKING,
+        "You to connect GitHub",
+    )
+
+
+async def test_a_sign_in_after_every_step_is_ticked_asks_nothing(user_id, spawned):
+    """Never waiting beside a full set of ticked steps."""
+    chat_id = await new_chat(user_id)
+    await save_rows(chat_id, [user_row(0, _ASK)])
+    watch = await _watch(chat_id, user_id)
+
+    _todo_streamed(
+        watch, "call-todo", ("Find flights", "completed"), ("Book it", "completed")
+    )
+    _sign_in_streamed(watch)
+    await asyncio.gather(*spawned)
+
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert (task.status, task.waiting_on) == (ExpertTaskStatus.WORKING, None)
 
 
 async def test_a_chat_with_an_open_task_starts_nothing_new(user_id, spawned):

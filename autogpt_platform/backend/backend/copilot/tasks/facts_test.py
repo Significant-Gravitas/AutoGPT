@@ -14,8 +14,10 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     ONBOARDING_ANSWER,
     assistant_row,
     call_row,
+    file_written,
     held_result,
     onboarding_card,
+    setup_card,
     tool_row,
     user_row,
 )
@@ -271,3 +273,104 @@ async def test_only_the_task_that_holds_the_chat_s_facts_reads_the_reply(
         "My pick is Buffer." if holds_chat_facts else None
     )
     assert read_reply.call_count == (1 if holds_chat_facts else 0)
+
+
+GITHUB = ("github", "GitHub")
+NOTION = ("notion", "Notion")
+
+
+@pytest.mark.parametrize(
+    "rows, app",
+    [
+        pytest.param(
+            setup_card(1, "c", GITHUB, tool="connect_integration"),
+            "GitHub",
+            id="connect_integration",
+        ),
+        pytest.param(setup_card(1, "r", ("reddit", "Reddit")), "Reddit", id="a block"),
+        pytest.param(
+            setup_card(1, "r", GITHUB, NOTION), "GitHub and Notion", id="two apps"
+        ),
+        pytest.param(
+            setup_card(1, "r", GITHUB, GITHUB), "GitHub", id="the same app twice"
+        ),
+        pytest.param(
+            [*setup_card(1, "a", GITHUB), *setup_card(3, "b", NOTION)],
+            "Notion",
+            id="the newest sign-in",
+        ),
+    ],
+)
+def test_a_sign_in_names_the_app_it_asks_for(rows, app):
+    """The "Connect your apps" card names each app; the newest one asked is
+    what the task waits on."""
+    found = row_facts(rows, after_sequence=0)
+
+    assert (found.sign_in_needed, found.model_dump().get("sign_in_app")) == (True, app)
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        pytest.param(
+            setup_card(1, "r", GITHUB, NOTION, ("slack", "Slack")), id="three apps"
+        ),
+        pytest.param(
+            setup_card(1, "m", ("mcp", "Mcp"), tool="run_mcp_tool", agent_name="x.dev"),
+            id="an MCP server",
+        ),
+        pytest.param(setup_card(1, "h", ("http", "Http")), id="a web request"),
+        pytest.param(setup_card(1, "j", ("jobs_board", "Jobs Board")), id="off copy"),
+        pytest.param(
+            [
+                call_row(1, "n", "run_agent", {}),
+                tool_row(2, "n", {"type": "need_login", "message": "Sign in"}),
+            ],
+            id="need_login",
+        ),
+    ],
+)
+def test_a_sign_in_that_names_no_app_a_card_may_show_names_none(rows):
+    found = row_facts(rows, after_sequence=0)
+
+    assert (found.sign_in_needed, found.model_dump().get("sign_in_app")) == (
+        True,
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    "rows, filed_after",
+    [
+        pytest.param(
+            [*setup_card(1, "r", GITHUB), *file_written(3, "f", "summary.md")],
+            True,
+            id="saved after the sign-in",
+        ),
+        pytest.param(
+            [*file_written(1, "f", "summary.md"), *setup_card(3, "r", GITHUB)],
+            False,
+            id="saved before the sign-in",
+        ),
+    ],
+)
+def test_the_rows_say_whether_a_file_was_saved_after_the_sign_in(rows, filed_after):
+    """Work with no to-do list that saved a file after the sign-in finished
+    without it."""
+    found = row_facts(rows, after_sequence=0)
+
+    assert (found.sign_in_needed, found.model_dump().get("filed_after_sign_in")) == (
+        True,
+        filed_after,
+    )
+
+
+def test_a_sign_in_the_person_wrote_back_to_names_nothing():
+    rows = [*setup_card(1, "r", GITHUB), user_row(3, "Connected it")]
+
+    found = row_facts(rows, after_sequence=0)
+
+    assert (found.sign_in_needed, found.model_dump().get("sign_in_app")) == (
+        False,
+        None,
+    )

@@ -575,6 +575,7 @@ def test_in_motion_lists_the_tasks_being_worked_on_newest_first():
 
 _WAITS = [
     pytest.param(SIGN_IN, False, id="a sign-in"),
+    pytest.param("You to connect GitHub", False, id="a sign-in naming its app"),
     pytest.param(PAUSED, False, id="a pause"),
     pytest.param(approvals_line(3), True, id="approvals still waiting"),
 ]
@@ -609,6 +610,50 @@ def test_a_task_in_motion_only_because_its_chat_runs_names_its_step(
     [view] = feed.in_motion
     assert view.standing == "Find the right person at each studio"
     assert [member.line for member in feed.team if member.line] == [view.standing]
+
+
+_READING = [
+    ExpertTaskStep(name="Read new issues on the repo", state="doing"),
+    ExpertTaskStep(name="Sort them by label", state="todo"),
+]
+
+
+def test_a_sign_in_asked_during_the_reply_needs_you_at_once():
+    """The start during the reply records the ask on the task, still stored
+    Working, the moment "Connect your apps" shows. The Expert's reply goes
+    on (it may try another way), but nothing it needs the account for runs
+    until the person connects it: Home says so now, naming the app, and does
+    not count the task as in motion."""
+    task = task_row(
+        "t1",
+        S.WORKING,
+        steps=_READING,
+        waiting_on="You to connect GitHub",
+        standing="Read new issues on the repo",
+    )
+
+    feed = compose([task], chats={"chat-t1": chat_row("chat-t1", "running")})
+
+    assert [(card.kind, card.ask) for card in feed.cards] == [
+        ("setup", "Connect GitHub so I can read new issues on the repo?")
+    ]
+    [card] = feed.cards
+    assert card.task.live_status == S.NEEDS_YOU
+    assert card.task.standing == "Waiting on you to connect GitHub"
+    assert (feed.summary.needs_you, feed.summary.working) == (1, 0)
+    assert feed.in_motion == []
+    assert (_max_row(feed).state, _max_row(feed).needs_you) == ("needs_you", 1)
+
+
+def test_a_sign_in_beside_every_step_ticked_asks_nothing():
+    """A record kept before the fix waits on a sign-in though the work
+    finished without it: no card asks for it beside a full set of ticks."""
+    done = [ExpertTaskStep(name=step.name, state="done") for step in _READING]
+    task = task_row("t1", S.NEEDS_YOU, steps=done, waiting_on=SIGN_IN)
+
+    feed = compose([task])
+
+    assert [(card.kind, card.ask) for card in feed.cards] == []
 
 
 def test_in_motion_shows_at_most_twenty_and_counts_them_all():

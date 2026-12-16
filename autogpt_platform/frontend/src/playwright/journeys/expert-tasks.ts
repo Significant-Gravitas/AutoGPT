@@ -91,7 +91,7 @@ export interface HomeFeed {
     next_run_at: string | null;
     line?: string | null;
   }[];
-  summary: { working: number; carrying_on?: number };
+  summary: { working: number; needs_you?: number; carrying_on?: number };
   in_motion?: Task[];
   finished: Task[];
   finished_this_week?: number;

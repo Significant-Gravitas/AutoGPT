@@ -105,6 +105,11 @@ TABLE = {
         S.NEEDS_YOU,
         "Can't confirm 1. Please check.",
     ),
+    "done without the sign-in": (
+        {"steps": ALL_DONE, "rows": {"sign_in_needed": True}},
+        S.DONE,
+        None,
+    ),
     "no steps": ({"steps": []}, S.WORKING, None),
     "schedule unknown, was scheduled": (
         {"scheduled": None, "status": S.SCHEDULED, "steps": ALL_DONE},
@@ -996,3 +1001,92 @@ def test_the_log_names_the_model_when_level_3_wrote_the_conclusion():
     assert changes.result is not None and changes.result.found == "Buffer wins."
     decided = [event for event in events if event.kind == "keeper_decision"]
     assert [event.data.get("found") for event in decided] == ["model"]
+
+
+# What the start during the reply stores when a sign-in shows (``early.py``).
+_ASKED_IN_THE_REPLY = "You to connect GitHub"
+
+
+def test_a_sign_in_the_work_finished_without_closes():
+    """Every step is ticked though the sign-in was never made: the Expert
+    did the work another way, so the task is Done and the ask is closed.
+    It never waits beside a full set of ticked steps."""
+    facts = _facts(
+        steps=ALL_DONE,
+        given_work=True,
+        waiting_on=_ASKED_IN_THE_REPLY,
+        rows={"sign_in_needed": True, "sign_in_app": "GitHub"},
+    )
+
+    decision = derive(facts)
+
+    assert decision is not None
+    assert (decision.status, decision.reason, decision.waiting_on) == (
+        S.DONE,
+        "all_steps_done",
+        None,
+    )
+    changes, _ = task_changes(facts, decision, turn_id="t", last_sequence=9, now=NOW)
+    assert changes.status == S.DONE
+    assert "waiting_on" in changes.clear
+
+
+@pytest.mark.parametrize(
+    "facts, reason",
+    [
+        ({"given_work": True}, "delegation_answered"),
+        ({"file_reply": True}, "file_saved"),
+    ],
+    ids=["work a teammate was given", "a reply that saved a file"],
+)
+def test_a_task_with_no_steps_that_saved_a_file_after_the_sign_in_is_done(
+    facts, reason
+):
+    decision = derive(
+        _facts(
+            steps=[],
+            rows={"sign_in_needed": True, "filed_after_sign_in": True},
+            **facts,
+        )
+    )
+
+    assert decision is not None
+    assert (decision.status, decision.reason) == (S.DONE, reason)
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [
+        {"rows": {"sign_in_needed": True, "filed_after_sign_in": True}},
+        {"steps": [], "rows": {"sign_in_needed": True}},
+        {
+            "steps": [],
+            "outcome": "cancelled",
+            "rows": {"sign_in_needed": True, "filed_after_sign_in": True},
+        },
+    ],
+    ids=[
+        "a step still open",
+        "no steps and no file after it",
+        "no steps and the turn was stopped",
+    ],
+)
+def test_a_sign_in_still_waits_while_the_work_is_not_finished(facts):
+    decision = derive(_facts(given_work=True, **facts))
+
+    assert decision is not None
+    assert (decision.status, decision.reason) == (S.NEEDS_YOU, "sign_in")
+
+
+def test_a_sign_in_names_its_app():
+    facts = _facts(rows={"sign_in_needed": True, "sign_in_app": "GitHub"})
+
+    decision = derive(facts)
+
+    assert decision is not None
+    assert (decision.status, decision.waiting_on) == (
+        S.NEEDS_YOU,
+        "You to connect GitHub",
+    )
+    changes, _ = task_changes(facts, decision, turn_id="t", last_sequence=9, now=NOW)
+    assert changes.standing == "Waiting on you to connect GitHub"

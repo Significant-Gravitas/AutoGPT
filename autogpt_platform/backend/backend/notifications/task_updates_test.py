@@ -198,6 +198,30 @@ def test_a_sign_in_is_named_as_the_account_it_waits_for(cards, headline, told):
 
 
 @pytest.mark.parametrize(
+    "cards, headline, told",
+    [
+        (0, None, "A connected GitHub account"),
+        (
+            1,
+            "Create library folder “Client notes”",
+            "A connected GitHub account and your OK to create library folder "
+            "“Client notes”",
+        ),
+    ],
+)
+def test_a_sign_in_names_the_app_it_waits_for(cards, headline, told):
+    """A sign-in that names its app ("You to connect GitHub" on the record)
+    is told as the account it waits for, never in the record's words."""
+    due = _due(
+        "a", ExpertTaskStatus.NEEDS_YOU, 0, waiting_on="You to connect GitHub"
+    ).model_copy(update={"ask": "sign_in", "cards": cards, "card_headline": headline})
+
+    [task] = task_updates.build_task_update([due], base_url=_BASE, max_tasks=5).tasks
+
+    assert task.waiting_on == told
+
+
+@pytest.mark.parametrize(
     "ask, cards, new, emailed_before, told",
     [
         ("approval", 2, 2, False, "Your OK on 2 actions"),

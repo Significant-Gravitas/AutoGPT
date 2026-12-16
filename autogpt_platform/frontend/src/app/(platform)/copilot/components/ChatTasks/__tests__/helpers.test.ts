@@ -32,6 +32,33 @@ describe("cardStatus", () => {
   );
 });
 
+describe("a sign-in asked during the reply", () => {
+  // The record stays Working while the reply runs; the server reads the ask
+  // as needing the person at once.
+  const asked = taskView({
+    status: "WORKING",
+    live_status: "NEEDS_YOU",
+    waiting_on: "You to connect GitHub",
+  });
+
+  test.each([true, false])(
+    "needs the person at once (chat running %s)",
+    (running) => {
+      expect(cardStatus(asked, running)).toBe("needs_you");
+    },
+  );
+
+  test("names the app on the card and on the pointer", () => {
+    const status = cardStatus(asked, true);
+    expect(currentLine(asked, status, null)).toBe(
+      "I need you to connect GitHub.",
+    );
+    expect(currentLine(asked, status, null, "fact")).toBe(
+      "Waiting on you to connect GitHub",
+    );
+  });
+});
+
 describe("overlayLiveSteps", () => {
   const saved = [
     { name: "Find the quotes", state: "done" as const },

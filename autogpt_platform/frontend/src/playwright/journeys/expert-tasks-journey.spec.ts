@@ -43,6 +43,7 @@ import {
   verifyAddress,
   waitForEmails,
 } from "./fake-postmark";
+import { connectCards } from "./connect-card";
 import { expect, serveHostedFlags, test as journeyTest } from "./fixtures";
 import type { ExpectedResponse } from "./guard";
 import {
@@ -61,6 +62,8 @@ import handoffExpert from "./model-scripts/task-handoff-expert.json";
 import handoffOtto from "./model-scripts/task-handoff-otto.json";
 import kickoffQuestion from "./model-scripts/task-kickoff-question.json";
 import kickoffSkip from "./model-scripts/task-kickoff-skip.json";
+import signInExpert from "./model-scripts/task-signin-expert.json";
+import signInOtto from "./model-scripts/task-signin-otto.json";
 import fileReply from "./model-scripts/task-file-reply.json";
 import pickFinish from "./model-scripts/task-pick-finish.json";
 import pickStart from "./model-scripts/task-pick-start.json";
@@ -2099,6 +2102,192 @@ test.describe("tasks, flag on", () => {
       await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce]);
     });
   });
+  test("J25. an expert asks for an app sign-in on work Otto gave it: Needs you at once, naming the app; finishing another way ends Done", async ({
+    page,
+    journeyUser,
+    heldReplies,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const otto = scriptedRun("task-signin-otto");
+    const child = scriptedRun("task-signin-expert");
+    // The stack has no platform model keys: the expert's AI Text Generator
+    // run on Claude asks the person to connect Anthropic, while "Draft the
+    // summary" is the step in progress.
+    const ask = "Connect Anthropic so I can draft the summary?";
+    let expert = {} as Expert;
+    let ottoChat = "";
+    let task = {} as Task;
+
+    await test.step("J25.1 tasks are on and an expert is hired", async () => {
+      await expectTasksOn(page);
+      expert = await hireExpert(page);
+    });
+
+    await test.step("J25.2 Otto delegates the summary to the expert and does not wait for it", async () => {
+      heldReplies.hold(child.nonce);
+      await startChat(
+        page,
+        `Ask ${expert.id} for this: Summarize the new posts ${child.marker} ${otto.marker}`,
+      );
+      await expect(
+        page.getByText(signInOtto.turns[1].text!, { exact: true }),
+        "Otto should say the expert is on it",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      ottoChat = await currentSessionID(page);
+      await expectChatSettled(page, ottoChat);
+    });
+
+    await test.step("J25.3 the expert's chat asks to connect Anthropic while its reply goes on", async () => {
+      await expect
+        .poll(
+          async () =>
+            (await readJournal(child.nonce)).filter(
+              (entry) => entry.kind === "turn",
+            ).length,
+          {
+            message: "the expert's reply after the sign-in card should be held",
+            timeout: MODEL_TURN_TIMEOUT,
+          },
+        )
+        .toBe(2);
+      const { pointers } = await chatTasks(page, ottoChat);
+      expect(pointers, "Otto's chat points to one task").toHaveLength(1);
+      task = pointers[0];
+      expect(task.expert?.id, "the expert owns it").toBe(expert.id);
+      await openChat(page, task.session_id);
+      const log = page.getByRole("log");
+      await expect(
+        connectCards(log),
+        'the expert\'s chat shows "Connect your apps"',
+      ).toHaveText("Connect your apps", { timeout: MODEL_TURN_TIMEOUT });
+      await expect(
+        log
+          .getByText("Anthropic", { exact: true })
+          .filter({ visible: true })
+          .first(),
+        "the card names Anthropic",
+      ).toBeVisible();
+    });
+
+    await test.step("J25.4 Home: the task needs you the moment the sign-in shows, naming the app", async () => {
+      await expect
+        .poll(
+          async () => {
+            const feed = await homeFeed(page);
+            const card = feed.cards.find((c) => c.task.id === task.id);
+            return {
+              card: card ? [card.kind, card.ask] : null,
+              needsYou: feed.summary.needs_you ?? null,
+              working: feed.summary.working,
+            };
+          },
+          {
+            message:
+              "while the expert's reply runs, Home should ask for the sign-in by the app's name, and count it as needing you, not in motion",
+            timeout: KEEPER_TIMEOUT,
+          },
+        )
+        .toEqual({ card: ["setup", ask], needsYou: 1, working: 0 });
+      const feed = await homeFeed(page);
+      const row = feed.team.find((member) => member.expert?.id === expert.id);
+      expect(row?.state, "the team row has the expert needing you").toBe(
+        "needs_you",
+      );
+      await openTasksHome(page);
+      await expect(
+        homeSection(page, "Needs you").getByRole("article", { name: ask }),
+        "Home's card under Needs you names the app",
+      ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+      await expect(
+        homeHeading(page),
+        "Home never says nothing needs you while the sign-in waits",
+      ).not.toContainText("Nothing needs you");
+    });
+
+    await test.step("J25.5 the expert's chat and Otto's pointer read Needs you, naming the app", async () => {
+      await openChat(page, task.session_id);
+      const card = taskCard(page, task.id);
+      await expect(card, "the expert's card needs you").toHaveAttribute(
+        "data-status",
+        "needs_you",
+        { timeout: KEEPER_TIMEOUT },
+      );
+      await expect(card).toContainText("I need you to connect Anthropic.");
+      await openChat(page, ottoChat);
+      const pointer = pointerCards(page);
+      await expect(pointer, "Otto's pointer needs you").toHaveAttribute(
+        "data-status",
+        "needs_you",
+        { timeout: KEEPER_TIMEOUT },
+      );
+      await expect(pointer).toContainText(
+        "Waiting on you to connect Anthropic",
+      );
+    });
+
+    await test.step("J25.6 the expert finishes without the sign-in: the task is Done with summary.md, under Ready for you", async () => {
+      await heldReplies.release(child.nonce);
+      await expectChatSettled(page, task.session_id);
+      await expect
+        .poll(
+          async () => {
+            const { tasks } = await chatTasks(page, task.session_id);
+            const done = tasks.find((t) => t.id === task.id);
+            return [
+              done?.status ?? null,
+              done?.waiting_on ?? null,
+              (done?.result?.files ?? []).map((file) => file.name),
+            ];
+          },
+          {
+            message:
+              "work that finished without the sign-in should close it and end Done",
+            timeout: KEEPER_TIMEOUT,
+          },
+        )
+        .toEqual(["DONE", null, ["summary.md"]]);
+      // Before Otto's chat is opened: its pointer marks the result seen.
+      const feed = await homeFeed(page);
+      expect(
+        feed.cards
+          .filter((card) => card.task.id === task.id)
+          .map((card) => card.kind),
+        "Home's feed holds the result and no sign-in card",
+      ).toEqual(["result"]);
+      await openTasksHome(page);
+      await expect(
+        homeSection(page, "Ready for you").getByRole("button", {
+          name: "Open summary.md",
+        }),
+        "Home's result card sits under Ready for you and lists the file",
+      ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+      await openChat(page, task.session_id);
+      const card = taskCard(page, task.id);
+      await expect(card, "the expert's card says Done").toHaveAttribute(
+        "data-status",
+        "done",
+        { timeout: KEEPER_TIMEOUT },
+      );
+      expect(await doneSteps(card), "every step is ticked").toEqual([4, 4]);
+      await expect(
+        card,
+        "no sign-in ask beside a full set of ticked steps",
+      ).not.toContainText(/connect|waiting/i);
+    });
+
+    await test.step("J25.7 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(otto.nonce), signInOtto);
+      expectEachTurnOnce(await readJournal(child.nonce), signInExpert);
+      // Otto's title request quotes its message, whose first marker is the
+      // expert's, so both chats' titles are journaled under the expert's run.
+      await expectChargedWhatWasBilled(
+        journeyUser.id!,
+        [otto.nonce, child.nonce],
+        { followUps: [otto.nonce] },
+      );
+    });
+  });
+
   test("J24. Open in chat from a result lands on its card in a chat with two tasks, and the chat still scrolls", async ({
     page,
     journeyUser,
