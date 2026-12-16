@@ -7,6 +7,9 @@ import pytest
 from prisma.enums import ExpertTaskStatus
 from prisma.models import ExpertTask
 
+from backend.copilot.tasks import keeper
+from backend.copilot.tasks.chat_rows_fixtures import kickoff_row, onboarding_card
+from backend.copilot.tasks.keeper_asks_fixtures import turn_ends
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import (
     new_chat,
@@ -56,6 +59,28 @@ async def test_track_seen_and_stop_tracking(user_id, client_for, tasks_on):
     events = await expert_tasks.list_task_events(task_id, user_id)
     assert [event.kind for event in events] == ["created", "cancelled"]
     assert events[-1].data["reason"] == "untracked"
+
+
+async def test_an_opening_question_stopped_keeps_its_card(
+    user_id, client_for, tasks_on, mocker
+):
+    """Stopped tracking, an Expert's opening question keeps its card in the
+    chat, which offers to track the chat again. Only one the keeper closed
+    quietly (skipped, or nothing started) leaves the chat."""
+    mocker.patch.object(keeper, "tasks_enabled", return_value=True)
+    expert_id = await new_expert(user_id)
+    chat = await new_chat(user_id, expert_id)
+    kickoff = [kickoff_row(0, expert_id), *onboarding_card(1, "card")]
+    await turn_ends(user_id, chat, 1, kickoff)
+    [task] = await expert_tasks.list_chat_tasks(chat, user_id)
+    async with client_for(user_id) as client:
+        stopped = await client.post(f"/api/tasks/{task.id}/stop-tracking")
+        listed = (await client.get(f"/api/tasks/chat/{chat}")).json()
+
+    assert stopped.json()["status"] == "CANCELLED"
+    [view] = listed["tasks"]
+    assert (view["id"], view["title"]) == (task.id, "Getting started")
+    assert view["cancel_reason"] == "untracked"
 
 
 async def test_a_result_seen_before_it_came_is_still_new(user_id, client_for, tasks_on):

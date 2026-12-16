@@ -36,6 +36,7 @@ from .request_models import (
 )
 from .sources import load_detail, load_home_feed, load_views
 from .tracking import tracking_source
+from .views import closed_placeholder, closed_quietly
 
 router = APIRouter(
     prefix="/tasks",
@@ -69,7 +70,10 @@ async def list_chat_tasks(
     chats = await expert_task_reads.get_task_chats(user_id, [session_id])
     if session_id not in chats:
         raise HTTPException(status_code=404, detail="Chat not found")
-    tasks = await expert_tasks.list_chat_tasks(session_id, user_id)
+    listed = await expert_tasks.list_chat_tasks(session_id, user_id)
+    placeholders = [task.id for task in listed if closed_placeholder(task)]
+    reasons = await expert_task_reads.list_status_reasons(user_id, placeholders)
+    tasks = [task for task in listed if not closed_quietly(task, reasons)]
     pointers = await expert_tasks.list_pointer_tasks(session_id, user_id)
     views = await load_views(user_id, [*tasks, *pointers])
     return ChatTasksResponse(

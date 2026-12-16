@@ -271,7 +271,9 @@ chat's reading point (`detect_signals`). Both paths act through
   task. Nobody asked anything yet (the kickoff row is hidden), so the task is
   titled "Getting started" (`words.GETTING_STARTED`), and the first item of
   its first to-do list renames it while it still has that title and no start
-  message. The account's onboarding screens are unchanged.
+  message. Skipped ("Skip questions"), or answered by a reply that starts
+  nothing, it closes quietly (rule 7c under "The keeper"). The account's
+  onboarding screens are unchanged.
 - `start_for_signal` creates: the task of work given to another Expert in
   the chat it was given to; in this chat a task only when none is open and
   the chat is not a subtask thread. The keeper then ties the run's signals
@@ -503,6 +505,21 @@ or a schedule still wins:
   question the task waited on (the chat's, or the opening question card's)
   is one of its answers, so a question whose answer's reply starts nothing
   (no to-do list, card, schedule or open question) closes too.
+- **The opening question closed quietly (rule 7c, reason `setup_closed`).**
+  An Expert's opening question that rule 7c would close while it still has
+  the placeholder title, no start message and nothing to show (see below)
+  closes as Cancelled, not Done. "Skip questions" sends a plain message, so
+  a skip closes this way, as does an answer whose reply starts nothing. It
+  was never work: nothing counts or lists it as finished (the week's count,
+  the finished list, Otto's email and the trial receipt read Done only),
+  the chat's task list leaves it out (`views.closed_quietly`, by the reason
+  of its newest `status_changed` event), so the chat shows no card for it,
+  and the receipt does not count it as a task had
+  (`expert_task_reads.has_tasks`, `count_tasks_started`). An opening
+  question the person stopped tracking or gave to someone else keeps its
+  card ("Track this chat", or where it went); the receipt leaves those out
+  too, as no work was done. A file, a count, a step done or a next step
+  still closes it Done. A question asked in the chat still closes Done.
 An answer to a card in these rules is one the person gave, approved or
 declined; a card that expired or closed ran nothing and decided nothing, so
 it settles no task.
@@ -513,8 +530,9 @@ seen in the write that closes it, with `seenAt` equal to its `finishedAt`.
 Home shows no result card for it and Otto's email tells no finish
 (`expert_task_email_sql`: a result seen at its finish is no item, which
 holds although the database stamps the entry into DONE a moment after the
-keeper reads its clock). An opening question answered with a reply that
-starts nothing so ends quietly, never as "Getting started: Finished".
+keeper reads its clock). An opening question with nothing to show is not
+Done at all (`setup_closed` above), so it never reads "I finished “Getting
+started”.".
 
 A task a reply that saved a file started (origin `FILE`) is Done once its
 turn completes with no step open (rule 7e, reason `file_saved`), with the
@@ -1193,11 +1211,18 @@ chat never shows tasks.
   seconds pass, so no step goes back while the keeper writes; a later list
   only moves them on. An open task
   shows Working while the chat runs, except one that waits for the person's
-  OK: nothing goes on without it, so it stays their call. A card is live
-  only while a turn runs, this chat's own or one the server sees (the task
-  view's `chat_running`: its chat runs or has queued a turn); only then
-  does it pulse, move its step and say the person can leave. Between turns
-  it is still, whatever its status. A pointer card's dot pulses only while
+  OK: nothing goes on without it, so it stays their call. A card that
+  reads Working only because the chat runs (its record, as last read, still
+  needs the person) says the step in progress or nothing, never the
+  record's waiting line, as the server's own live line does. A card is live
+  only while a reply runs (`replyRunning`: the reply streams, or the page
+  is joining one the server runs), which ends with the reply's stream; the
+  chat's status as the session or the task list last read it lags that end
+  by a few seconds. Only while live does it pulse, move its step and say
+  the person can leave; the message box's task chip pulses on the same
+  signal. After the reply it reads Working, still, until the
+  keeper decides; between turns it is still, whatever its status. A
+  pointer card's dot pulses only while
   the other chat runs a turn. The chat reads its tasks again when a turn
   ends and every 2 seconds for 25 seconds after (there is no push from the
   keeper yet), and while a handed-out task is open every 5 seconds while
@@ -1269,8 +1294,9 @@ chat never shows tasks.
   The one next step closes the card, after the to-do list: Home's quiet
   row (`NextStepRow`) under a hairline, named by its question, a secondary
   button with the button's words and a ghost "Not now", never primary and
-  with no face or tinted box of its own. A
-  scheduled repeat with no steps shows no to-do line, the list is labelled
+  with no face or tinted box of its own. Only a Working card with no
+  steps says "No to-do list yet."; any other with none shows no to-do
+  line. The list is labelled
   "To-do list" without the name when the name is long, and a list that
   cannot load says "Couldn't load this chat's tasks." with "Try again".
   The to-do list opens while a task works (unless it is long) and closes

@@ -123,7 +123,9 @@ export function overlayLiveSteps(
 }
 
 /** Where things stand: the step being worked on while the chat runs, what
- *  it waits on while it needs the customer, else the keeper's line. */
+ *  it waits on while it needs the customer, else the keeper's line. A card
+ *  that reads Working only because the chat runs a reply never shows the
+ *  record's waiting line, as the server's own live line does not. */
 export function currentLine(
   view: TaskView,
   status: ExpertTaskStatus,
@@ -133,6 +135,13 @@ export function currentLine(
   if (status === "working" && live) {
     const active = live.find((item) => item.status === "in_progress");
     if (active) return active.activeForm || active.content;
+  }
+  if (status === "working" && view.live_status !== "WORKING") {
+    const steps = view.steps ?? [];
+    const step =
+      steps.find((item) => item.state === "doing") ??
+      steps.find((item) => item.state !== "done");
+    return step?.name ?? null;
   }
   if (status === "needs_you" && view.waiting_on) {
     return voice === "expert"

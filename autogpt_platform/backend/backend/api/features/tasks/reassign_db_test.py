@@ -7,6 +7,9 @@ from prisma.enums import ExpertTaskStatus
 from prisma.models import ChatSession
 
 from backend.copilot import db as chat_db
+from backend.copilot.tasks import keeper
+from backend.copilot.tasks.chat_rows_fixtures import kickoff_row, onboarding_card
+from backend.copilot.tasks.keeper_asks_fixtures import turn_ends
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import (
     new_chat,
@@ -67,6 +70,33 @@ async def test_give_it_to_someone_else_moves_the_task(
         "expert_id": remy_id,
         "expert_name": "Scout",
     }
+
+
+async def test_an_opening_question_given_to_someone_else_says_where_it_went(
+    user_id, client_for, tasks_on, mocker
+):
+    """An Expert's opening question handed to a teammate stays in its chat
+    as a closed card pointing to the new owner; it was not closed quietly."""
+    mocker.patch.object(keeper, "tasks_enabled", return_value=True)
+    max_id = await new_expert(user_id)
+    remy_id = await new_expert(user_id)
+    max_chat = await new_chat(user_id, max_id)
+    kickoff = [kickoff_row(0, max_id), *onboarding_card(1, "card")]
+    await turn_ends(user_id, max_chat, 1, kickoff)
+    [task] = await expert_tasks.list_chat_tasks(max_chat, user_id)
+    mocker.patch.object(reassign, "send_to_chat", new=AsyncMock())
+
+    async with client_for(user_id) as client:
+        response = await client.post(
+            f"/api/tasks/{task.id}/reassign", json={"expert_id": remy_id}
+        )
+        listed = (await client.get(f"/api/tasks/chat/{max_chat}")).json()
+
+    assert response.status_code == 200, response.text
+    [view] = listed["tasks"]
+    assert (view["id"], view["cancel_reason"]) == (task.id, "reassigned")
+    assert view["moved_to"]["task_id"] == response.json()["id"]
+    assert view["moved_to"]["expert_id"] == remy_id
 
 
 async def test_a_moved_task_keeps_its_chats_approval_mode(

@@ -31,8 +31,9 @@ export function StepList({
   const list = useStepList({ steps, status, defaultOpen });
 
   if (steps.length === 0) {
-    // A repeat waits for its next run; it has nothing to list until then.
-    if (status === "scheduled") return null;
+    // Only work under way can be waiting for its list; a card that needs
+    // the person, a closed one and a repeat between runs have none to show.
+    if (status !== "working") return null;
     return (
       <div className="border-t border-separator pt-3">
         <Text variant="body" tone="secondary">

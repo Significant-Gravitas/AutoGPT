@@ -48,7 +48,9 @@ TaskFinishReason = Literal[
     "all_steps_done", "jev_finished", "jev_steps_done", "llm_finished"
 ]
 TaskStuckReason = Literal["failed", "action_failed"]
-TaskCancelReason = Literal["archived", "untracked", "reassigned", "expert_reset"]
+TaskCancelReason = Literal[
+    "archived", "untracked", "reassigned", "expert_reset", "setup_closed"
+]
 TaskAnswerDecision = Literal["approved", "declined", "mixed", "replied"]
 
 SURFACES: tuple[AnswerSurface, ...] = get_args(AnswerSurface)

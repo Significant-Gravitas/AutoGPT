@@ -51,8 +51,9 @@ export function useChatTaskCard(view: TaskView) {
     ...cardFacts(view, status, live),
     person: personOf(view.expert, roster),
     status,
-    // Worked on only while a turn runs: this chat's, or one the server sees.
-    isLive: chatRunning || Boolean(view.chat_running),
+    // Worked on only while a reply runs, which ends with its stream; the
+    // chat's status as last read lags that end.
+    isLive: tasks?.replyRunning ?? false,
     emailOn,
     cancelReason: cancel.reason,
     movedTo: cancel.movedTo,

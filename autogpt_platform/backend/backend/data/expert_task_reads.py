@@ -16,6 +16,7 @@ from prisma.types import ExpertTaskWhereInput
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.copilot.model import PendingQuestion
+from backend.copilot.tasks.words import GETTING_STARTED
 from backend.data.db import query_raw_with_schema
 from backend.data.expert_task_email_sql import PERSON_WROTE
 from backend.data.expert_task_models import (
@@ -25,6 +26,15 @@ from backend.data.expert_task_models import (
 )
 
 CLOSE_EVENT_KINDS = ("cancelled", "reassigned")
+# An Expert's opening question cancelled with its placeholder title and no
+# start message: closed quietly (level 1's ``setup_closed``), or stopped or
+# given to someone else before any work. It was never work, so the receipt
+# does not count it as a task.
+_CLOSED_PLACEHOLDER: ExpertTaskWhereInput = {
+    "status": ExpertTaskStatus.CANCELLED,
+    "title": GETTING_STARTED,
+    "startMessageId": None,
+}
 ASKING_TEXT_ROWS = 12
 """The Expert's newest rows read for what a question is about. One more is
 read to tell whether it wrote more than that."""
@@ -219,6 +229,28 @@ async def list_close_events(
     return dict(events)
 
 
+async def list_status_reasons(user_id: str, task_ids: Sequence[str]) -> dict[str, str]:
+    """Why each task last changed status: the reason its newest
+    ``status_changed`` event gives, keyed by task id. Tasks that are not the
+    user's, or whose newest one gives none, are absent."""
+    if not task_ids:
+        return {}
+    rows = await prisma.models.ExpertTaskEvent.prisma().find_many(
+        where={
+            "taskId": {"in": list(set(task_ids))},
+            "userId": user_id,
+            "kind": "status_changed",
+        },
+        order={"seq": "asc"},
+    )
+    newest = {row.taskId: ExpertTaskEvent.from_db(row).data for row in rows}
+    return {
+        task_id: reason
+        for task_id, data in newest.items()
+        if isinstance(reason := data.get("reason"), str)
+    }
+
+
 async def list_deliveries(
     user_id: str, task_ids: Sequence[str], since: datetime
 ) -> dict[str, list[datetime]]:
@@ -318,15 +350,23 @@ async def count_finished_tasks(user_id: str, since: datetime) -> int:
 
 
 async def count_tasks_started(user_id: str, since: datetime) -> int:
-    """How many tasks the user's team started since *since*, in any status."""
+    """How many tasks the user's team started since *since*, in any status,
+    leaving out an opening question that closed quietly."""
     return await prisma.models.ExpertTask.prisma().count(
-        where={"userId": user_id, "createdAt": {"gte": since}}
+        where={
+            "userId": user_id,
+            "createdAt": {"gte": since},
+            "NOT": [_CLOSED_PLACEHOLDER],
+        }
     )
 
 
 async def has_tasks(user_id: str) -> bool:
-    """Whether the user's team has ever had a task, of any age or status."""
-    row = await prisma.models.ExpertTask.prisma().find_first(where={"userId": user_id})
+    """Whether the user's team has ever had a task, of any age or status,
+    leaving out an opening question that closed quietly."""
+    row = await prisma.models.ExpertTask.prisma().find_first(
+        where={"userId": user_id, "NOT": [_CLOSED_PLACEHOLDER]}
+    )
     return row is not None
 
 

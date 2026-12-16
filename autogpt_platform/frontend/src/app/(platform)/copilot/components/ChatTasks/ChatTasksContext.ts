@@ -11,6 +11,9 @@ export interface ChatTasksValue {
   compact: boolean;
   /** The chat runs a turn now: open tasks show Working. */
   chatRunning: boolean;
+  /** A reply runs now: a Working card moves and says the person can leave
+   *  only while it does. */
+  replyRunning: boolean;
   /** The latest turn's to-do list, for the task it works on. */
   live: { taskId: string; todos: TodoItem[] } | null;
   roster: ExpertIdentityMap;

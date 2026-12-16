@@ -28,6 +28,8 @@ interface Args {
   tasks: TaskView[];
   live: { taskId: string; todos: TodoItem[] } | null;
   chatRunning: boolean;
+  /** A reply runs now: the dot moves only while it does, as the card's. */
+  replyRunning: boolean;
 }
 
 /** The chip for the chat's newest open task, with the same steps and count
@@ -37,6 +39,7 @@ export function chipFacts({
   tasks,
   live,
   chatRunning,
+  replyRunning,
 }: Args): TaskChipFacts | null {
   const view = tasks.filter((task) => !isClosedTask(task)).at(-1);
   if (!view) return null;
@@ -48,7 +51,7 @@ export function chipFacts({
     taskId: view.id,
     label: chipLabel(title, status, steps),
     tone: CHIP_TONES[status],
-    live: status === "working" && (chatRunning || Boolean(view.chat_running)),
+    live: status === "working" && replyRunning,
   };
 }
 

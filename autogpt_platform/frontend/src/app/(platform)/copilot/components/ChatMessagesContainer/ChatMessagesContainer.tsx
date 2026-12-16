@@ -734,6 +734,7 @@ export function ChatMessagesContainer({
           sessionChatStatus === "running" ||
           sessionChatStatus === "queued"
         }
+        replyRunning={isActivelyStreaming || !!isRestoringActiveSession}
         settled={settled}
         jumpRef={jumpRef}
         hasMore={!!hasMoreMessages}

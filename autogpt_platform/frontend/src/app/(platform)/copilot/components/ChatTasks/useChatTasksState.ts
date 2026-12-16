@@ -26,6 +26,9 @@ export interface ChatTasksArgs {
   turnStats?: TurnStatsMap;
   /** The chat runs a turn now, here or on the server. */
   chatRunning: boolean;
+  /** A reply streams here now, or the page is joining one the server runs.
+   *  Unlike `chatRunning`, it ends the moment the reply does. */
+  replyRunning: boolean;
   /** The chat has scrolled to its end after loading. */
   settled: boolean;
   jumpRef: MutableRefObject<JumpToMessage | null>;
@@ -65,7 +68,12 @@ export function useChatTasksState(args: ChatTasksArgs) {
     enabled,
     compact: args.compact,
     sessionId,
-    chip: chipFacts({ tasks, live, chatRunning }),
+    chip: chipFacts({
+      tasks,
+      live,
+      chatRunning,
+      replyRunning: args.replyRunning,
+    }),
     tasks,
     jump,
   });
@@ -75,6 +83,7 @@ export function useChatTasksState(args: ChatTasksArgs) {
     sessionId,
     compact: args.compact,
     chatRunning,
+    replyRunning: args.replyRunning,
     live,
     roster,
     team,

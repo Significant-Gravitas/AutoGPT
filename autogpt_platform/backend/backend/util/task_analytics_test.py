@@ -324,6 +324,13 @@ def test_a_word_from_storage_is_kept_only_when_known(value, expected) -> None:
     assert task_analytics.one_of(value, task_analytics.WAITING_FOR) == expected
 
 
+def test_an_opening_question_closed_quietly_has_its_own_cancel_reason() -> None:
+    assert (
+        task_analytics.one_of("setup_closed", task_analytics.CANCEL_REASONS)
+        == "setup_closed"
+    )
+
+
 @pytest.mark.parametrize(
     "value, expected",
     [("home", "home"), ("email", "email"), ("Slack", "other"), (None, "other")],

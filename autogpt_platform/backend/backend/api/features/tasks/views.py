@@ -5,7 +5,7 @@ or one the small model did not word) reads with the plain ones the keeper
 writes (``copilot/tasks/words.py``). Pure: every input is read beforehand,
 in bulk."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 
 from prisma.enums import ExpertTaskStatus
@@ -13,7 +13,9 @@ from pydantic import BaseModel, Field
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.service import strip_injected_context_for_display
+from backend.copilot.tasks.level1 import SETUP_CLOSED
 from backend.copilot.tasks.words import (
+    GETTING_STARTED,
     fallback_result,
     fallback_standing,
     trim_words,
@@ -334,6 +336,26 @@ def is_skipped(task: ExpertTask) -> bool:
     if task.skipped_at is None or task.status not in OPEN_STATUSES:
         return False
     return task.last_turn_at is None or task.skipped_at >= task.last_turn_at
+
+
+def closed_placeholder(task: ExpertTask) -> bool:
+    """Cancelled while still an Expert's opening question, titled as one with
+    no start message (``facts.placeholder_title``): level 1 closed it quietly,
+    or the person stopped tracking it or gave it to someone else."""
+    return (
+        task.status == ExpertTaskStatus.CANCELLED
+        and task.title == GETTING_STARTED
+        and task.start_message_id is None
+    )
+
+
+def closed_quietly(task: ExpertTask, status_reasons: Mapping[str, str]) -> bool:
+    """An Expert's opening question level 1 closed with nothing to show
+    (``setup_closed``, the reason of its newest status change in
+    *status_reasons*): it was never work, so its chat shows no card. One
+    stopped or given to someone else keeps its card, which offers to track
+    the chat again or says where the task went."""
+    return closed_placeholder(task) and status_reasons.get(task.id) == SETUP_CLOSED
 
 
 def expert_of(
