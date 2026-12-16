@@ -5,7 +5,11 @@ to the turn's model input the way ``<budget_status>`` is, and never persisted,
 so a compaction cannot take it away and no stale copy builds up. Every turn
 gets it, including ones no person started (a schedule, an approval's wake,
 "Keep going"). It says where the task stands so the Expert carries on from
-the right step; it never asks the Expert to keep the status itself.
+the right step; it never asks the Expert to keep the status itself. When a
+step still to do is named with a short form such as PM (``short_forms``), it
+says so, and the Expert writes it out on its next to-do update: the stored
+name is not rewritten, since ticks carry by name. A task listed and finished
+in one turn gets the same note on the to-do tool's answer (``todo_note``).
 """
 
 import logging
@@ -17,6 +21,7 @@ from backend.copilot.config import ChatConfig
 from backend.copilot.service import EXPERT_TASK_TAG
 from backend.copilot.tasks.approvals import result_line
 from backend.copilot.tasks.gating import tasks_enabled
+from backend.copilot.tasks.short_forms import step_names_note
 from backend.copilot.tasks.words import trim_words
 from backend.data.db_accessors import expert_tasks_db
 from backend.data.expert_task_models import ExpertTask, ExpertTaskStep
@@ -97,6 +102,9 @@ def _section(task: ExpertTask, step_window: int) -> str:
     ]
     if task.steps:
         lines.append(f"Steps: {_steps_line(task.steps, step_window)}")
+    plain = _plain_words(task.steps)
+    if plain:
+        lines.append(plain)
     failed = [step.name for step in task.steps if step.state == "failed"]
     if failed:
         lines.append(f"Failed: {_clean(failed[-1], _STEP_MAX_CHARS)}")
@@ -128,6 +136,19 @@ def _steps_line(steps: Sequence[ExpertTaskStep], step_window: int) -> str:
         more = len(after) - step_window
         line += f" Next: {shown}{f'; and {more} more' if more > 0 else ''}."
     return line
+
+
+def _plain_words(steps: Sequence[ExpertTaskStep]) -> str:
+    """A note naming each step still to do that uses a short form; "" with
+    none."""
+    return step_names_note(
+        [
+            (place, _clean(step.name, _STEP_MAX_CHARS))
+            for place, step in enumerate(steps, start=1)
+            if step.state in ("doing", "todo")
+        ],
+        "write each out in full the next time you update the to-do list.",
+    )
 
 
 def _so_far(task: ExpertTask) -> str:

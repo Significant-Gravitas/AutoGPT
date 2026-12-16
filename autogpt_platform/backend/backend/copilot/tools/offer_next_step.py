@@ -15,9 +15,13 @@ caveat, last). One that a card may not show is left out, and the step is
 stored all the same. A call with points and no usable sentence keeps the
 sentence the result already has.
 
-A chat with no task of its own takes the step on a task it handed to
-another chat that finished within the hour: Otto's chat, once an Expert's
-task finished, so its pointer card offers the step.
+A chat with no task of its own takes the step on the task it handed to
+another chat last, while that task is open or within the hour after it
+finished (``offered_step.task_for_step``): in Otto's chat the work that
+came back is often still open while its own chat's keeper runs, so the step
+waits on it and shows on its pointer card, its own card and Home once it is
+Done. A refusal tells the model to end its reply without an offer, so it
+never writes the offer as text instead.
 
 Only while tasks are on for the user; the engines declare this tool only
 then. Never on a turn nobody watches (a schedule fired it, or an automation
@@ -27,10 +31,8 @@ outright (``permissions.ROUTINE_SELF_ESCALATION_TOOLS``).
 """
 
 import logging
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel
 
 from backend.copilot.context import is_unattended_turn
@@ -44,7 +46,7 @@ from backend.copilot.tasks.conclusion import (
     point_line,
 )
 from backend.copilot.tasks.gating import tasks_enabled
-from backend.copilot.tasks.offered_step import next_step_from
+from backend.copilot.tasks.offered_step import next_step_from, task_for_step
 from backend.data.db_accessors import expert_tasks_db
 from backend.data.expert_task_models import (
     ExpertTask,
@@ -58,9 +60,6 @@ from .base import BaseTool
 from .models import ErrorResponse, NextStepOfferedResponse, ToolResponseBase
 
 logger = logging.getLogger(__name__)
-
-# How long after a task finishes it still takes a next step.
-_JUST_FINISHED = timedelta(hours=1)
 
 
 class OfferNextStepTool(BaseTool):
@@ -91,7 +90,10 @@ class OfferNextStepTool(BaseTool):
             "properties": {
                 "ask": {
                     "type": "string",
-                    "description": "The question on the card, in your voice.",
+                    "description": (
+                        "The question on the card, in your voice: everyday "
+                        "words, under 15 words, no short forms such as PM."
+                    ),
                 },
                 "button": {
                     "type": "string",
@@ -148,10 +150,13 @@ class OfferNextStepTool(BaseTool):
         step, problem = next_step_from(kwargs)
         if step is None:
             return ErrorResponse(message=problem, session_id=session_id)
-        task = await _task_for(user_id, session_id)
+        task = await task_for_step(user_id, session_id)
         if task is None:
             return ErrorResponse(
-                message="No task in this chat to offer a next step for.",
+                message=(
+                    "No task in this chat to offer a next step for. End your "
+                    "reply without an offer."
+                ),
                 session_id=session_id,
             )
         if task.next_step is not None and task.next_step.state != "offered":
@@ -221,35 +226,6 @@ def _offered(step: ExpertTaskNextStep, found: _Found) -> str:
         f'Offered: "{step.button}". The card shows under your reply; don\'t '
         f"repeat the offer in text. {after}{left}"
     )
-
-
-async def _task_for(user_id: str, session_id: str) -> ExpertTask | None:
-    """The chat's newest open task, else its own that finished last, else
-    the one it handed to another chat that finished last, if it finished
-    within the hour: a step days later would land on an old card and
-    replace the step that card offered then."""
-    db = expert_tasks_db()
-    tasks = await db.list_chat_tasks(session_id, user_id)
-    open_tasks = [task for task in tasks if task.is_open]
-    if open_tasks:
-        return open_tasks[-1]
-    own = _just_finished(tasks)
-    if own is not None:
-        return own
-    return _just_finished(await db.list_pointer_tasks(session_id, user_id))
-
-
-def _just_finished(tasks: list[ExpertTask]) -> ExpertTask | None:
-    """Of *tasks*, the one that finished last, if within the hour."""
-    since = datetime.now(UTC) - _JUST_FINISHED
-    finished = [
-        task
-        for task in tasks
-        if task.status == ExpertTaskStatus.DONE
-        and task.finished_at is not None
-        and task.finished_at >= since
-    ]
-    return max(finished, key=lambda task: task.finished_at or since, default=None)
 
 
 async def _store(task: ExpertTask, step: ExpertTaskNextStep, found: _Found) -> bool:

@@ -12,6 +12,7 @@ anything runs: no time is 9:00, "every week" is Monday, "every month" is day
 
 import pytest
 
+from backend.copilot.tasks.cadence import repeat_button
 from backend.copilot.tasks.offered_step import next_step_from
 from backend.copilot.tasks.reply_offer import repeat_offer
 
@@ -114,6 +115,130 @@ def test_what_the_question_leaves_out_has_a_default(said, cron):
 
 
 @pytest.mark.parametrize(
+    "said, cron, button",
+    [
+        (
+            "Want me to run this every week on Thursday at 2pm?",
+            "0 14 * * 4",
+            "Yes, every Thursday at 2:00 PM",
+        ),
+        (
+            "Want me to run this every week on Tuesday and Friday at 9?",
+            "0 9 * * 2,5",
+            "Yes, every Tuesday and Friday at 9:00 AM",
+        ),
+        (
+            "Want me to run this weekly, on Wednesdays?",
+            "0 9 * * 3",
+            "Yes, every Wednesday at 9:00 AM",
+        ),
+        (
+            "Want me to do this every month on the 15th?",
+            "0 9 15 * *",
+            "Yes, on day 15 of each month at 9:00 AM",
+        ),
+        (
+            "Want this on the 15th of each month at 10?",
+            "0 10 15 * *",
+            "Yes, on day 15 of each month at 10:00 AM",
+        ),
+        (
+            "Want this every Friday at noon?",
+            "0 12 * * 5",
+            "Yes, every Friday at 12:00 PM",
+        ),
+        (
+            "Want this every Friday at midnight?",
+            "0 0 * * 5",
+            "Yes, every Friday at 12:00 AM",
+        ),
+        (
+            "Want this every Friday evening at 7?",
+            "0 19 * * 5",
+            "Yes, every Friday at 7:00 PM",
+        ),
+        ("Want this every evening at 6?", "0 18 * * *", "Yes, every day at 6:00 PM"),
+        ("Want this every morning at 6?", "0 6 * * *", "Yes, every day at 6:00 AM"),
+        ("Want this every Friday, 8am?", "0 8 * * 5", "Yes, every Friday at 8:00 AM"),
+        (
+            "Want me to compare the top 5 tools every Monday?",
+            "0 9 * * 1",
+            "Yes, every Monday at 9:00 AM",
+        ),
+        (
+            "Want me to look at 5 new tools every Monday?",
+            "0 9 * * 1",
+            "Yes, every Monday at 9:00 AM",
+        ),
+        (
+            "Want me to send it at 8 on Fridays?",
+            "0 8 * * 5",
+            "Yes, every Friday at 8:00 AM",
+        ),
+    ],
+    ids=[
+        "every week on a day",
+        "every week on two days",
+        "weekly, on a day",
+        "every month on a day",
+        "a day of each month",
+        "noon",
+        "midnight",
+        "an evening's hour",
+        "every evening",
+        "a morning's hour",
+        "a time right after the days",
+        "a count is not a time",
+        "a count after at is not a time",
+        "an hour before the days",
+    ],
+)
+def test_every_day_and_time_the_question_names_is_in_the_cron(said, cron, button):
+    """The question is kept as asked, so the button a yes runs must say the
+    same days and time: a day, a day of the month or a part of the day the
+    reader left out would set up something the question never offered."""
+    offer = repeat_offer(f"The summary is ready.\n\n{said}")
+
+    assert offer is not None
+    assert (offer.cron, offer.ask, repeat_button(offer.cron)) == (cron, said, button)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Want this every Friday evening?",
+        "Want this every night?",
+        "Want me to run it every Friday, before your 10 am meeting?",
+        "Want me to check every morning at 7 and every evening at 6?",
+        "Want this every Friday at 8am in the evening?",
+        "Want this every weekday except Friday?",
+        "Want this every Friday or Monday?",
+        "Want me to send the 3rd one every Friday?",
+        "Want this every other Friday?",
+        "Want this on the last day of every month?",
+        "Want me to run this every two weeks?",
+    ],
+    ids=[
+        "an evening with no time",
+        "a night with no time",
+        "a time said for something else",
+        "two times",
+        "a time its part of the day contradicts",
+        "a day left out",
+        "a day it may not be",
+        "a day of the month on a weekly repeat",
+        "every other week",
+        "the month's last day",
+        "every two weeks",
+    ],
+)
+def test_a_question_naming_more_than_the_cron_holds_gives_no_row(said):
+    """No row is safer than a button that says a different day or time from
+    the question above it."""
+    assert repeat_offer(f"The summary is ready.\n\n{said}") is None
+
+
+@pytest.mark.parametrize(
     "said",
     [
         "Want your expert to put this same summary together for you again every "
@@ -147,6 +272,14 @@ def test_a_question_a_card_may_not_show_takes_the_server_s_words(said):
     "reply",
     [
         "Here is the summary.\n\nWant me to draft the posts?",
+        "Here is the summary.\n\nWant me to look at each day's numbers in detail?",
+        "Here is the summary.\n\nWant me to summarize what happened every day "
+        "last week?",
+        "Here is the summary.\n\nShould I break down what each month costs?",
+        "Here is the summary.\n\nWant me to dig into every Monday meeting note?",
+        "Here is the summary.\n\nShould I check every weekday listing for errors?",
+        "Here is the summary.\n\nWant me to pull the weekly report too?",
+        "Here is the summary.\n\nWant me to send it on Friday at 8:00?",
         "I checked every source.",
         "Here is the summary. I can run this every Friday at 8:00.",
         "Want this every Friday at 8:00?\n\nThe summary is in summary.md.",
@@ -154,6 +287,13 @@ def test_a_question_a_card_may_not_show_takes_the_server_s_words(said):
     ],
     ids=[
         "a one-time offer",
+        "a day's numbers",
+        "every day last week",
+        "what each month costs",
+        "every Monday meeting note",
+        "every weekday listing",
+        "the weekly report",
+        "on Friday, once",
         "not a question",
         "a repeat that is not a question",
         "a question that does not end the reply",
@@ -161,6 +301,7 @@ def test_a_question_a_card_may_not_show_takes_the_server_s_words(said):
     ],
 )
 def test_a_reply_that_offers_no_repeat_gives_none(reply):
-    """A one-time offer stays level 3's to write; a repeat must be what the
-    reply ends by asking."""
+    """A one-time offer stays level 3's to write, also one that names days
+    or months as things ("each day's numbers", "every Monday meeting note");
+    a repeat must be what the reply ends by asking."""
     assert repeat_offer(reply) is None

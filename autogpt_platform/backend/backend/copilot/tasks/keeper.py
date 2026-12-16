@@ -14,7 +14,9 @@ cannot change or compact because of it. Each run:
    pages back only to where the turn started;
 2. starts a task, or ties a signal to the open one (``start.py``); a
    completed reply that only saved a file, in a chat with no task, starts a
-   task of its own;
+   task of its own; in a chat left with no open task (Otto's, whose work
+   went to a teammate), a repeat the reply offered in text becomes the next
+   step of the task it is about (``reply_step.py``);
 3. for each open task: level 1 (saved facts), then levels 2 and 3
    (``levels.py``), then one write with a version check
    (``keeper_write.py``). A write that loses re-reads once; if a newer run
@@ -62,6 +64,7 @@ from backend.copilot.tasks.levels import (
     focus_task,
     run_levels,
 )
+from backend.copilot.tasks.reply_step import offer_from_reply
 from backend.copilot.tasks.start import ChatRead, open_chat_tasks, signal_task
 from backend.data.db_accessors import chat_db, expert_tasks_db, review_db
 from backend.data.expert_task_cards import WaitingCard
@@ -222,7 +225,13 @@ async def _keep(turn: TurnEnd, levels_deadline: float) -> None:
             parks=parks,
             completed=turn.outcome == "completed",
         )
+    # As ``context.set_turn_unattended`` reads it for the turn itself.
+    unattended = turn.scheduled or read.session.metadata.origin == "automation"
     if not open_tasks:
+        if turn.outcome == "completed" and not unattended:
+            await offer_from_reply(
+                read, after_sequence=_turn_from(read, turn) - 1, turn_id=turn.turn_id
+            )
         return
     waiting = await review_db().get_pending_reviews_for_chat_session(
         turn.session_id, turn.user_id
@@ -238,8 +247,7 @@ async def _keep(turn: TurnEnd, levels_deadline: float) -> None:
         turn_id=turn.turn_id,
         read=read,
         deadline=levels_deadline,
-        # As ``context.set_turn_unattended`` reads it for the turn itself.
-        unattended=turn.scheduled or read.session.metadata.origin == "automation",
+        unattended=unattended,
     )
     run = await focus_task(run, open_tasks)
     for task in open_tasks:

@@ -20,6 +20,7 @@ import logging
 from typing import Any
 
 from backend.copilot.model import ChatSession
+from backend.copilot.tasks.todo_note import todo_list_note
 
 from .base import BaseTool
 from .models import ErrorResponse, TodoItem, TodoWriteResponse, ToolResponseBase
@@ -83,7 +84,6 @@ class TodoWriteTool(BaseTool):
         session: ChatSession,
         **kwargs: Any,
     ) -> ToolResponseBase:
-        del user_id
         raw_todos = kwargs.get("todos")
         if raw_todos is None:
             return ErrorResponse(
@@ -114,8 +114,11 @@ class TodoWriteTool(BaseTool):
                 session_id=session.session_id,
             )
 
+        # With tasks on, a step named with a short form such as PM is
+        # pointed out now, so a task finished this turn shows it written out.
+        note = await todo_list_note(user_id, kwargs)
         return TodoWriteResponse(
-            message="Task list updated.",
+            message=f"Task list updated. {note}" if note else "Task list updated.",
             session_id=session.session_id,
             todos=parsed,
         )

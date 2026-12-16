@@ -202,6 +202,11 @@ chat's reading point (`detect_signals`). Both paths act through
 
 - A chat with an open task ties the signal's link to that task; a new task
   starts only when none in the chat is open. "Done" never starts one.
+- A task is the chat's Expert's, except one a routine starts: that is the
+  Expert's whose routine it is, as the routine's answer names it
+  (`schedule_routine`'s `expert_id`), so a weekly summary Otto sets up for a
+  teammate shows that teammate on Home's Every week and on the chat's card,
+  never Otto. The call's own arguments are never read for it.
 - A task keeps the newest message the person typed at or before the signal,
   and its first title is what they asked there, else the first to-do item,
   trimmed to 60 characters and without a closing full stop
@@ -858,8 +863,33 @@ fallbacks (`fallback_standing`, `fallback_result`).
 
 **Every finished task offers one next step.** The task notes ask the
 Expert for it in the finishing reply, and in Otto's chat it goes on the task
-Otto handed out (see "What the expert sees"). When a task that level 1 or
-Jev closed this run has none (`task.next_step` is empty when the keeper
+Otto handed out (see "What the expert sees"). A repeat a reply offers as
+text is a next step too (`reply_offer.py`, `reply_step.py`, no model): when
+the reply's last sentence is a question that names a cadence ("Want your
+expert to run this every Friday at 8:00?"), the keeper reads it into a cron
+(no time is 9:00, "every week" is Monday unless it names days, "every
+month" is day 1 unless it names one such as "the 15th", noon and midnight
+as said, a part of the day sets am or pm, and 1 to 6 without either is the
+afternoon). A cadence counts only where it says when, never before a noun
+("every Monday meeting note", "what each month costs"), a possessive or
+"last week", and "on Friday" is once. Anything else the question names
+about when gives no row rather than a different one: a day name outside
+the cadence, a second time, a time said for something else ("before your
+10 am meeting"), an evening with no time, "every other week", so the
+question and the button always agree. It stores the row a tool call would:
+the server's button for the cron, the question when a card may show it
+(else "Want this done every Friday at 8:00 AM?"), the task's own title (in
+the person's words, so only its length is checked) and a prompt the server
+writes, with a `next_step_offered` event
+(`{"repeats": true, "by": "keeper", "from": "reply"}`). A task this run
+closes with no step takes it, read before level 3 so a level 3 that runs
+out of time or fails keeps it, and level 3 is then asked for no step. In a
+chat with no open task of its own (Otto's), it goes on the task
+`offer_next_step` would pick, where it
+fills a task with no step or replaces a one-time step the keeper wrote (the
+teammate's keeper often runs first); a step a tool call wrote, a repeat, or
+one the person answered stays. Only on a completed turn someone watched.
+When a task that level 1 or Jev closed this run has none (`task.next_step` is empty when the keeper
 reads it, after the turn), the same call also asks for one one-time step
 (`level3_steps.py`): `next_ask` (the question), `next_button` (what a yes
 does) and `next_title`; its prompt is the button's words, and it never has
@@ -868,9 +898,10 @@ a cron. It is stored as offered, with a `next_step_offered` event at level 3
 write. A yes only sends the button's words to the task's chat
 (`api/features/tasks/next_step.py`), so a click sends exactly what the card
 showed. Each line must pass `card_line` and the checks `offer_next_step`
-makes (`offered_step.next_step_from`); a step whose words name a repeat
-("every", "weekly", "each morning", "schedule") is left out, since its yes
-cannot set one up. None is asked on a turn nobody watched (a schedule or an
+makes (`offered_step.next_step_from`: the question under 15 words, and no
+short form such as PM); a step whose words name a repeat ("every",
+"weekly", "each morning", "schedule") is left out, since its yes cannot set
+one up. A step left out is not asked for again in that run. None is asked on a turn nobody watched (a schedule or an
 automation started it, as `offer_next_step` refuses one), for a task only
 the model's own "finished" closed, or for a task that already has a step.
 A step the Expert offers while the keeper writes wins: the keeper's write
@@ -1105,7 +1136,15 @@ turn). A card parked in a later turn never joins an older group.
   builds an `<expert_task>` block from the chat's open tasks (newest first):
   title, status, a window of steps (the one in progress and the next few;
   finished ones are only counted), where it stands, what it waits on and what
-  it came to so far. It is at most 2,000 characters. Both engines add it to
+  it came to so far. When a step still to do is named with a short form on
+  the list (`short_forms.py`), it adds `Plain words: step 2 ("Draft the PM
+  brief") uses PM.` and asks the expert to write it out on its next to-do
+  update (up to three steps named); the stored name is not rewritten. A
+  task listed and finished in one turn never gets that block, so the to-do
+  tool's own answer carries the same note for every step on the list, in
+  the same turn (`todo_note.py`: the baseline `TodoWrite`'s message, the
+  SDK engine's PostToolUse context; tasks on only). It
+  is at most 2,000 characters. Both engines add it to
   the turn's `<budget_status>` prefix, so every turn gets it (a schedule, an
   approval's wake and "Keep going" included) and no saved row or transcript
   keeps a copy: a compaction cannot take the expert's place away. A chat with
@@ -1120,11 +1159,12 @@ turn). A card parked in a later turn never joins an older group.
   last words, with the conclusion in one sentence (`found`: the pick,
   recommendation or answer, as the reply states it), up to three findings
   that back it up (`points`, at most one caveat, last) and the one next
-  step; every finished task offers
+  step, its question plain and under 15 words; every finished task offers
   exactly one next step, and never a next step or a repeat in the reply's
   text. Step names are read by the customer (on
   the chat's card, on Home and in the email), so each names the step's
-  outcome in plain words, with no tool names, no states such as "(waiting
+  outcome in plain, everyday words, written out in full (no short forms
+  such as PM or QA), with no tool names, no states such as "(waiting
   on your approval)", no internal steps such as loading a procedure, and
   never the words subtask, block or sandbox; the platform shows when a step
   waits. The `found`, `points` and next step are written for the customer
@@ -1132,8 +1172,11 @@ turn). A card parked in a later turn never joins an older group.
   steps merge by name between to-do lists, so a rewritten name would split
   one step in two. Otto's chats also get: hand ongoing work to
   an expert with `handoff_to_expert`, answer "what is the team doing" with
-  `list_team_tasks`, carry a teammate's result that came back in time, and
-  never offer a repeat in text but call `offer_next_step`. An expert's `<standing_work>` block says the same: a
+  `list_team_tasks`, carry a teammate's result that came back in time,
+  never offer a next step or a repeat in text but call `offer_next_step`
+  (when a teammate's work comes back, the step goes on their task and a
+  repeat runs as theirs), and, asked to set up a teammate's repeat, pass
+  their `expert_id` to `schedule_routine`. An expert's `<standing_work>` block says the same: a
   finished task's repeat is offered with `offer_next_step` (its schedule in
   `cron`), never also set up with `schedule_routine`. With tasks off the
   prompt is unchanged.
@@ -1141,15 +1184,27 @@ turn). A card parked in a later turn never joins an older group.
   button, title, prompt, cron?, found?, points?)` stores the one next step on
   the chat's open task, else on its own task that finished within the last
   hour, else, in a chat with no task of its own (Otto's, once the work went
-  to an Expert), on the task it handed to another chat that finished within
-  the last hour (`from_session_id` is this chat), so that task's pointer
-  card offers it; version-checked, with a `next_step_offered` event; a step
-  the person already answered is not replaced. The step is checked by
+  to an Expert), on the task it handed to another chat last
+  (`from_session_id` is this chat) while that task is open and moved (was
+  written) within the hour, or within the hour after it finished
+  (`offered_step.task_for_step`). A handoff left open for days, waiting on a
+  sign-in, never takes a step offered about something else. The work that came
+  back in Otto's reply is often still open while its own chat's keeper
+  runs, or waits at Needs you for a sign-in, so the step waits on it
+  and shows on its pointer card, its own card and Home once it is Done. A
+  cancelled task never takes one. Version-checked, with a
+  `next_step_offered` event; a step the person already answered is not
+  replaced. With no task to take it, the tool says to end the reply without
+  an offer. The step is checked by
   `tasks/offered_step.py` (each field given and within its length, a
   repeat's cron valid and its button the server's words for it, and the ask,
   title and any button not the server's each one line a card may show,
-  `words.card_line`, else the model is told which to write again), which
-  level 3's step goes through too. In the same write, the Expert's
+  `words.card_line`, the question under 15 words, and none of them with a
+  short form on `short_forms.py`'s list, such as PM, QA or KPI, with AM or
+  PM after a time read as the clock; else the model is told which to write
+  again), which level 3's step and a reply's repeat go through too.
+  `card_line` itself is unchanged, since approval cards and onboarding's
+  idea asks use it. In the same write, the Expert's
   conclusion goes on the task's result (`ExpertTaskResult.found`, one
   sentence of at most 140 characters, and `points`, up to three of at most
   100 each, in the result's JSON, no migration), its counts, files and

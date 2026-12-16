@@ -13,12 +13,13 @@ same row.
 """
 
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from prisma.models import ChatSession as PrismaChatSession
+from prisma.models import ExpertTask as PrismaExpertTask
 
 from backend.api.features.tasks import routes
 from backend.api.features.tasks.sources import load_home_feed
@@ -276,6 +277,27 @@ async def test_otto_s_text_repeat_lands_on_the_task_it_handed_out(user_id):
     assert chat.tasks == []
     [pointer] = chat.pointers
     assert pointer.next_step is not None and pointer.next_step.cron == "0 8 * * 5"
+
+
+async def test_otto_s_text_repeat_never_lands_on_work_left_open_for_days(user_id):
+    """A teammate's task that has sat open for days (waiting on a sign-in)
+    is not what Otto's reply today is about: no step goes on it."""
+    expert_id = await new_expert(user_id)
+    otto_chat = await new_chat(user_id)
+    thread = await _teammate_thread(user_id, expert_id, otto_chat)
+    await turn_ends(user_id, otto_chat, 1, _otto_delegates(thread, "running"))
+    [task] = await expert_tasks.list_chat_tasks(thread, user_id)
+    days_ago = datetime.now(UTC) - timedelta(days=5)
+    await PrismaExpertTask.prisma().update(
+        where={"id": task.id}, data={"createdAt": days_ago, "updatedAt": days_ago}
+    )
+
+    await _otto_answers_again(
+        user_id, otto_chat, f"Here is something else.\n\n{TEXT_REPEAT}"
+    )
+
+    kept = await expert_tasks.get_expert_task(task.id, user_id)
+    assert kept is not None and kept.status == S.WORKING and kept.next_step is None
 
 
 async def test_otto_s_text_repeat_in_the_turn_that_hands_the_work_out_lands_on_it(

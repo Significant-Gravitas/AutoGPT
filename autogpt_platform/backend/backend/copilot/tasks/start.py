@@ -12,7 +12,9 @@ task and no signal, starts a task of its own after the turn, which its first
 keeping finishes with the file. Every create is keyed by ``(chat,
 origin_ref)``, and a task a turn starts by that turn (``signals.turn_ref``),
 so a run that fires twice, or the start during the reply (``early.py``) and
-the keeper after it, start nothing new.
+the keeper after it, start nothing new. A task a routine starts is the
+Expert's whose routine it is (Otto may set one up for a teammate), else
+the chat's Expert's.
 """
 
 import logging
@@ -210,7 +212,7 @@ async def _create_task(
         origin=first.origin,
         origin_ref=turn_ref(turn_id) if turn_id else first.origin_ref,
         title=fallback_title(steps, ask),
-        expert_id=read.session.expert_id,
+        expert_id=_routine_owner(first) or read.session.expert_id,
         start_message_id=start.id if start else None,
         start_sequence=start.sequence if start else None,
         steps=steps,
@@ -231,6 +233,14 @@ async def _create_task(
     return await create_titled(
         draft, ask=ask, create=expert_tasks_db().create_expert_task
     )
+
+
+def _routine_owner(signal: TaskSignal) -> str | None:
+    """The Expert whose routine *signal* switched on, as the routine's answer
+    names it; None for any other signal, or the account's own routine."""
+    link = signal.link
+    owner = link.data.get("expert_id") if link and link.kind == "routine" else None
+    return owner if isinstance(owner, str) and owner else None
 
 
 async def _start_file_task(read: ChatRead, *, turn_id: str | None) -> ExpertTask | None:

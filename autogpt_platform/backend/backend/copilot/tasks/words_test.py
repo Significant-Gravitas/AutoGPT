@@ -5,7 +5,6 @@ import pytest
 from prisma.enums import ExpertTaskStatus
 from publicsuffixlist import PublicSuffixList
 
-from backend.copilot.tasks import words
 from backend.copilot.tasks.keeper_fixtures import steps
 from backend.copilot.tasks.words import (
     FILE_EXTENSIONS,
@@ -251,45 +250,6 @@ def test_lower_first_keeps_a_name_or_an_acronym_as_it_is(text, expected):
     """One rule for the middle of a sentence, used by Home's asks and the
     email: a first word with a capital after its first letter is a name."""
     assert lower_first(text) == expected
-
-
-@pytest.mark.parametrize(
-    "text, found",
-    [
-        ("Draft the PM brief", ["PM"]),
-        ("Read the PM's notes", ["PM"]),
-        ("Ask QA to check the release", ["QA"]),
-        ("Set the KPIs and OKRs for March", ["KPIs", "OKRs"]),
-        ("Write the ROI section", ["ROI"]),
-        ("Send it at 5:00 PM", []),
-        ("Send it at 5 PM", []),
-        ("Yes, every Friday at 8:00 AM", []),
-        ("Update the CRM and SEO notes", []),
-        ("Write the FAQ for the CEO as a PDF", []),
-        ("Move the files to AWS", []),
-        ("Draft the brief", []),
-    ],
-    ids=[
-        "PM",
-        "PM's",
-        "QA",
-        "plurals",
-        "ROI",
-        "a clock with minutes",
-        "a clock without minutes",
-        "the cards' own repeat button",
-        "CRM and SEO read as words",
-        "FAQ, CEO and PDF read as words",
-        "an app or company name",
-        "no short form",
-    ],
-)
-def test_short_forms_finds_jargon_but_not_a_clock_or_a_name(text, found):
-    """Step names and a next step's words carry no short form a customer may
-    not know ("PM" for a product manager). PM after a time is the clock, and
-    names and initialisms customers read as words pass, since a false refusal
-    makes the Expert rewrite a good line."""
-    assert words.short_forms(text) == found
 
 
 def test_the_card_line_check_keeps_a_short_form():

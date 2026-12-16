@@ -932,6 +932,64 @@ async def test_post_tool_use_no_session_skips_drain(monkeypatch):
     assert "hookSpecificOutput" not in result
 
 
+@pytest.mark.skipif(not _sdk_available(), reason="claude_agent_sdk not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tasks_on", [True, False], ids=["tasks on", "tasks off"])
+async def test_post_tool_use_points_out_a_short_form_in_a_todo_step(
+    monkeypatch, tasks_on
+):
+    """The CLI's own TodoWrite: with tasks on, a step named with a short
+    form such as PM is pointed out in the same turn, so a task finished in
+    it shows the name written out; with tasks off nothing is added."""
+    from unittest.mock import MagicMock
+
+    from backend.copilot import context as ctx_mod
+    from backend.copilot.tasks import todo_note
+
+    session = MagicMock()
+    session.session_id = "sess-post-todo"
+    ctx_mod.set_execution_context(
+        user_id="u1", session=session, sandbox=None, sdk_cwd=SDK_CWD
+    )
+    monkeypatch.setattr(
+        "backend.copilot.pending_messages.drain_pending_messages",
+        AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr(todo_note, "tasks_enabled", AsyncMock(return_value=tasks_on))
+
+    hooks = create_security_hooks(
+        user_id="u1", sdk_cwd=SDK_CWD, max_subtasks=2, allowed_tools=ALLOWED
+    )
+    post = hooks["PostToolUse"][0].hooks[0]
+
+    result = await post(
+        {
+            "tool_name": "TodoWrite",
+            "tool_input": {
+                "todos": [
+                    {
+                        "content": "Draft the PM brief",
+                        "activeForm": "Drafting the PM brief",
+                        "status": "completed",
+                    }
+                ]
+            },
+            "tool_response": {"newTodos": []},
+        },
+        tool_use_id="tu-todo-1",
+        context={},
+    )
+
+    if tasks_on:
+        injected = result.get("hookSpecificOutput", {})
+        assert injected.get("hookEventName") == "PostToolUse"
+        assert 'step 1 ("Draft the PM brief") uses PM' in injected.get(
+            "additionalContext", ""
+        )
+    else:
+        assert "hookSpecificOutput" not in result
+
+
 # -- PostHog spans for the CLI's built-in tools -------------------------------
 
 

@@ -6,8 +6,9 @@ words and what a click sends is exactly what the card showed. It never
 repeats: the words call has no cron to give, and a step whose words name a
 repeat is left out, since its yes could not set one up. Each line must pass
 ``card_line`` (one plain line, no link or markup, within the copy rules) and
-the checks ``offer_next_step`` makes (``offered_step.next_step_from``);
-otherwise there is no step.
+the checks ``offer_next_step`` makes (``offered_step.next_step_from``: the
+question under 15 words, no short form such as PM); otherwise there is no
+step, and the model is not asked again.
 """
 
 import re
@@ -19,8 +20,8 @@ from backend.data.expert_task_models import ExpertTaskEventDraft, ExpertTaskNext
 NEXT_STEP_ASK = (
     "- next_step: the one next step to offer the customer now that the task "
     "is done, a single follow-up inside what the task was about, in three "
-    "fields. next_ask: a short question in the Expert's voice, "
-    f"under {NEXT_STEP_LIMITS['ask']} characters. next_button: what a yes "
+    "fields. next_ask: a plain question in the Expert's voice, in everyday "
+    "words, under 15 words, with no short forms such as PM. next_button: what a yes "
     f"does, in a few words, under {NEXT_STEP_LIMITS['button']} characters; "
     "a yes sends these words to the Expert as the customer's message. "
     "next_title: a name for that next task, 2 to 6 words. Never a repeat or "

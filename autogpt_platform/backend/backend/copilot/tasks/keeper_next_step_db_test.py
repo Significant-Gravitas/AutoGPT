@@ -2,6 +2,7 @@
 the keeper's words call writes a one-time step (against the real Postgres,
 the small model stubbed)."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -10,7 +11,7 @@ import pytest
 import pytest_asyncio
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 
-from backend.copilot.tasks import facts, keeper
+from backend.copilot.tasks import facts, keeper, levels
 from backend.copilot.tasks.chat_rows_fixtures import (
     BASE_TIME,
     TURN_ENDED,
@@ -67,7 +68,7 @@ def _turn(user_id: str, chat_id: str, **changes: Any) -> TurnEnd:
 
 
 async def _closing_turn(
-    user_id: str, reply: str = "All three are emailed."
+    user_id: str, reply: str = "All three are emailed.", title: str = "Email the venues"
 ) -> tuple[str, ExpertTask]:
     """An open task with one step, and a turn that ticks it and ends with
     *reply*: level 1 closes the task, so the words call writes its result
@@ -79,7 +80,7 @@ async def _closing_turn(
             chat_id,
             origin_ref="tracked:0",
             origin=ExpertTaskOrigin.TRACKED,
-            title="Email the venues",
+            title=title,
             steps=("Email them",),
         )
     )
@@ -249,6 +250,62 @@ async def test_a_repeat_in_the_reply_is_the_step_and_level_3_is_not_asked_for_on
     assert kept.status == S.DONE
     assert kept.next_step is not None and kept.next_step.cron == "0 8 * * 5"
     assert "- next_step:" not in small_model.await_args.args[1][1]["content"]
+
+
+async def test_a_task_titled_with_the_person_s_short_form_still_gets_the_repeat(
+    user_id,
+):
+    """The step's title is the task's own, in the person's words: a short
+    form they wrote is theirs to read, so the row is not lost over it."""
+    chat_id, task = await _closing_turn(
+        user_id, FINISHED_WITH_A_REPEAT, title="Weekly KPI report"
+    )
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    kept = await _kept(task)
+    assert kept.next_step is not None
+    assert (kept.next_step.title, kept.next_step.cron) == (
+        "Weekly KPI report",
+        "0 8 * * 5",
+    )
+
+
+async def _title_owed_too_slow(*args: Any, **kwargs: Any) -> bool:
+    await asyncio.sleep(3)
+    return False
+
+
+async def _title_owed_fails(*args: Any, **kwargs: Any) -> bool:
+    raise RuntimeError("level 3 broke")
+
+
+@pytest.mark.parametrize(
+    "title_owed",
+    [_title_owed_too_slow, _title_owed_fails],
+    ids=["level 3 runs out of time", "level 3 fails"],
+)
+async def test_a_repeat_in_the_reply_stays_when_level_3_gives_nothing(
+    user_id, small_model, mocker, title_owed
+):
+    """Reading the reply needs no model call, so level 3 running past the
+    keeper's deadline, or failing, never costs the repeat's row."""
+    small_model.return_value = words_reply(result="Emailed the venues", **STEP_WORDS)
+    mocker.patch.object(keeper.config, "task_keeper_timeout_s", 4.0)
+    mocker.patch.object(keeper.config, "task_keeper_level1_reserve_s", 2.0)
+    mocker.patch.object(levels, "title_owed", title_owed)
+    chat_id, task = await _closing_turn(user_id, FINISHED_WITH_A_REPEAT)
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    kept = await _kept(task)
+    assert kept.status == S.DONE
+    assert kept.next_step is not None
+    assert (kept.next_step.ask, kept.next_step.cron) == (REPEAT, "0 8 * * 5")
+    small_model.assert_not_awaited()
+    events = await expert_tasks.list_task_events(task.id, user_id)
+    [offered] = [event for event in events if event.kind == "next_step_offered"]
+    assert (offered.data.get("repeats"), offered.data.get("by")) == (True, "keeper")
 
 
 async def test_a_one_time_question_in_the_reply_is_not_read_as_a_step(user_id):

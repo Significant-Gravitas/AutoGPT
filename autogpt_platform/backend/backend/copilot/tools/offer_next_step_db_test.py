@@ -4,6 +4,7 @@ the real Postgres)."""
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
+import prisma.models
 import pytest
 import pytest_asyncio
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
@@ -270,6 +271,48 @@ async def test_a_handed_out_task_that_finished_long_ago_takes_no_step(user_id):
     assert "End your reply without an offer." in result.message
     stored = await expert_tasks.get_expert_task(task_id, user_id)
     assert stored is not None and stored.next_step is None
+
+
+@pytest.mark.parametrize(
+    "status",
+    [ExpertTaskStatus.WORKING, ExpertTaskStatus.NEEDS_YOU, ExpertTaskStatus.STUCK],
+)
+async def test_a_handed_out_task_left_open_for_days_takes_no_step(user_id, status):
+    """A handoff can sit open for weeks (waiting on a sign-in, stuck);
+    Otto's offer today is about something else, so it never lands on that
+    old card, and the model is told to end without an offer."""
+    otto_chat = await new_chat(user_id)
+    task_id = await _handed_out(user_id, otto_chat, None, status=status)
+    days_ago = datetime.now(UTC) - timedelta(days=5)
+    await prisma.models.ExpertTask.prisma().update(
+        where={"id": task_id}, data={"createdAt": days_ago, "updatedAt": days_ago}
+    )
+    stale = await expert_tasks.get_expert_task(task_id, user_id)
+    assert stale is not None and stale.updated_at < datetime.now(UTC) - timedelta(
+        days=4
+    )
+
+    result = await _offer(user_id, otto_chat, **FRIDAY)
+
+    assert isinstance(result, ErrorResponse)
+    assert "End your reply without an offer." in result.message
+    stored = await expert_tasks.get_expert_task(task_id, user_id)
+    assert stored is not None and stored.next_step is None
+
+
+async def test_a_handed_out_task_open_for_days_still_moving_takes_the_step(user_id):
+    """Long work still moving (its own chat's keeper wrote to it this hour)
+    is what Otto's reply is about when it comes back."""
+    otto_chat = await new_chat(user_id)
+    task_id = await _handed_out(user_id, otto_chat, None)
+    days_ago = datetime.now(UTC) - timedelta(days=5)
+    await prisma.models.ExpertTask.prisma().update(
+        where={"id": task_id}, data={"createdAt": days_ago}
+    )
+
+    result = await _offer(user_id, otto_chat, **FRIDAY)
+
+    assert isinstance(result, NextStepOfferedResponse) and result.task_id == task_id
 
 
 async def test_the_chat_s_own_task_comes_before_one_it_handed_out(user_id):

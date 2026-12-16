@@ -14,9 +14,11 @@ longer fits before it is not started, and a level still running at the
 deadline is cut off, leaving level 1's decision as it was.
 
 ``LevelsResult.amend`` adds what the levels decided to level 1's write: the
-title, level 3's one-time next step for a task closed with none, their
-events, and the level that set the status. The standing line is level 1's
-alone.
+title, the next step for a task closed with none (a repeat its closing
+reply offered in text, ``reply_step.closing_step``, else level 3's one-time
+step), their events, and the level that set the status. The standing line
+is level 1's alone. The reply's repeat needs no model call, so it is read
+before level 3 and kept when level 3 is cut off or fails.
 """
 
 import asyncio
@@ -43,6 +45,7 @@ from backend.copilot.tasks.packet import (
     build_turn,
 )
 from backend.copilot.tasks.packet_text import clean_text
+from backend.copilot.tasks.reply_step import closing_step, reply_step_event
 from backend.copilot.tasks.start import ChatRead
 from backend.copilot.tasks.titles import title_owed
 from backend.data.expert_task_models import (
@@ -89,7 +92,8 @@ class LevelsResult(BaseModel):
     decision: Level1Decision
     title: str | None = None
     next_step: ExpertTaskNextStep | None = None
-    """Level 3's one-time step, for a task closed with none offered."""
+    """For a task closed with none offered: the repeat its reply offered in
+    text, else level 3's one-time step."""
     events: list[ExpertTaskEventDraft] = []
 
     def amend(
@@ -144,9 +148,23 @@ async def run_levels(
     checked = await _within(
         run, _with_jev(run, task, facts, decision), unchecked, task, "level 2"
     )
-    as_checked = LevelsResult(decision=checked.decision, events=checked.events)
+    # The reply's repeat needs no model call, so it is read before level 3
+    # and kept whatever level 3 does, a timeout or an error included.
+    repeat = closing_step(
+        run.read.rows, task, facts, checked.decision, unattended=run.unattended
+    )
+    offered = [reply_step_event(run.turn_id)] if repeat is not None else []
+    as_checked = LevelsResult(
+        decision=checked.decision,
+        next_step=repeat,
+        events=[*checked.events, *offered],
+    )
     result = await _within(
-        run, _with_words(run, task, facts, checked), as_checked, task, "level 3"
+        run,
+        _with_words(run, task, facts, checked, as_checked),
+        as_checked,
+        task,
+        "level 3",
     )
     if run.pick is None:
         return result
@@ -217,13 +235,20 @@ async def _with_jev(
 
 
 async def _with_words(
-    run: LevelsRun, task: ExpertTask, facts: TaskFacts, checked: level2.Level2Outcome
+    run: LevelsRun,
+    task: ExpertTask,
+    facts: TaskFacts,
+    checked: level2.Level2Outcome,
+    result: LevelsResult,
 ) -> LevelsResult:
-    result = LevelsResult(decision=checked.decision, events=checked.events)
+    """Level 3's words on *result* (level 2's decision, with the reply's
+    repeat when it offered one)."""
+    repeat = result.next_step
     if not level3.enabled():
         return result
     needed = level3.words_needed(
-        task,
+        # With the reply's repeat as its step, level 3 is asked for none.
+        task.model_copy(update={"next_step": repeat}) if repeat else task,
         facts,
         checked.decision,
         settle=checked.settle,
@@ -250,8 +275,8 @@ async def _with_words(
     return LevelsResult(
         decision=outcome.decision,
         title=outcome.title,
-        next_step=outcome.next_step,
-        events=[*checked.events, *outcome.events],
+        next_step=outcome.next_step or repeat,
+        events=[*result.events, *outcome.events],
     )
 
 

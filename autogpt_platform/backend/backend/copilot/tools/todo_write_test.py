@@ -123,3 +123,37 @@ def test_openai_schema_shape(tool: TodoWriteTool):
         "in_progress",
         "completed",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tasks_on", [True, False], ids=["tasks on", "tasks off"])
+async def test_a_step_named_with_a_short_form_is_pointed_out_only_with_tasks_on(
+    tool: TodoWriteTool, session: ChatSession, mocker, tasks_on: bool
+):
+    """With tasks on, the answer names the step to write out in full, so a
+    task listed and finished in this turn shows it in plain words; with
+    tasks off the answer is as it was."""
+    from unittest.mock import AsyncMock
+
+    from backend.copilot.tasks import todo_note
+
+    mocker.patch.object(todo_note, "tasks_enabled", AsyncMock(return_value=tasks_on))
+
+    result = await tool._execute(
+        user_id="user-1",
+        session=session,
+        todos=[
+            {
+                "content": "Draft the PM brief",
+                "activeForm": "Drafting the PM brief",
+                "status": "in_progress",
+            }
+        ],
+    )
+
+    assert isinstance(result, TodoWriteResponse)
+    if tasks_on:
+        assert result.message.startswith("Task list updated. Plain words: ")
+        assert 'step 1 ("Draft the PM brief") uses PM' in result.message
+    else:
+        assert result.message == "Task list updated."

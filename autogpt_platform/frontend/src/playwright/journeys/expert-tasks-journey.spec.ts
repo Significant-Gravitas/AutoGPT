@@ -2694,6 +2694,15 @@ test.describe("tasks, flag on", () => {
       await expect(taskCard(page, taskID)).toBeVisible({
         timeout: KEEPER_TIMEOUT,
       });
+      const [, second] = (await readJournal(start.nonce)).filter(
+        (entry) => entry.kind === "turn",
+      );
+      expect
+        .soft(
+          (second?.checks ?? []).filter((check) => !check.ok),
+          "the to-do tool's answer should say a step name uses PM in the same turn, so a task finished in one turn is written out too",
+        )
+        .toEqual([]);
     });
 
     await test.step("J31.3 told to go on, the expert is asked to write PM out, and finishes", async () => {

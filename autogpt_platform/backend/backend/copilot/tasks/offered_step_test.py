@@ -116,3 +116,26 @@ def test_a_clock_or_a_name_read_as_a_word_is_kept(ask):
 
     assert problem == ""
     assert step is not None and step.ask == ask
+
+
+@pytest.mark.parametrize(
+    "title", ["Weekly KPI report", "Weekly agent run"], ids=["a short form", "agent"]
+)
+def test_the_task_s_own_title_is_kept_in_the_person_s_words(title):
+    """The keeper's step from a reply takes the task's own title, which the
+    person wrote and the card already shows: only its length is checked."""
+    step, problem = next_step_from(
+        {**_STEP, "title": title, "cron": "0 8 * * 5"}, own_title=True
+    )
+
+    assert problem == ""
+    assert step is not None and step.title == title
+
+
+def test_with_the_task_s_own_title_the_question_is_still_checked():
+    step, problem = next_step_from(
+        {**_STEP, "ask": "Want me to brief the PM?", "cron": "0 8 * * 5"},
+        own_title=True,
+    )
+
+    assert step is None and "ask" in problem and "short form" in problem
