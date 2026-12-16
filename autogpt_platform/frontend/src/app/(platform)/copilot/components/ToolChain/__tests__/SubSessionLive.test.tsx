@@ -1,4 +1,6 @@
 import { getGetV2GetSessionMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import type { Expert } from "@/app/api/__generated__/models/expert";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { render, screen } from "@/tests/integrations/test-utils";
@@ -66,6 +68,42 @@ function subSession(
     messages,
     ...extra,
   });
+}
+
+function rosterExpert(extra: Partial<Expert>): Expert {
+  return {
+    id: "exp-1",
+    name: "Ada",
+    avatar_url: null,
+    role: "Market & Competitor Intelligence",
+    tagline: null,
+    bio: null,
+    skills: [],
+    identity: "You are Ada.",
+    voice_preferences: "Warm.",
+    boundaries: "Honest.",
+    protected_soul_rules: [],
+    is_template: false,
+    source_template_id: null,
+    is_archived: false,
+    workflows: [],
+    ...extra,
+  };
+}
+
+function renderPendingHandoff() {
+  render(
+    <ToolResult
+      row={{
+        key: "delegate",
+        category: "agent",
+        text: "Handing off to a teammate",
+        state: "running",
+        tool: "delegate_to_expert",
+        input: { expert_id: "exp-1", prompt: "Size the market" },
+      }}
+    />,
+  );
 }
 
 describe("SubSessionLive", () => {
@@ -563,5 +601,30 @@ describe("SubSessionLive", () => {
 
     expect(await screen.findByText("unknown")).toBeDefined();
     expect(screen.queryByText("running")).toBeNull();
+  });
+
+  it("names the expert by job title on the handoff row", async () => {
+    server.use(
+      getListExpertIdentitiesMockHandler([
+        rosterExpert({ job_title: "Lead Market Analyst" }),
+      ]),
+    );
+
+    renderPendingHandoff();
+
+    expect(await screen.findByText("Lead Market Analyst")).toBeDefined();
+    expect(screen.queryByText("Market & Competitor Intelligence")).toBeNull();
+  });
+
+  it("falls back to the role label when the expert has no job title", async () => {
+    server.use(
+      getListExpertIdentitiesMockHandler([
+        rosterExpert({ role: "Partnerships", job_title: null }),
+      ]),
+    );
+
+    renderPendingHandoff();
+
+    expect(await screen.findByText("Partnerships")).toBeDefined();
   });
 });
