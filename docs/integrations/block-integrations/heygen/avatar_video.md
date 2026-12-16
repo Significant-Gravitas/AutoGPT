@@ -1,3 +1,10 @@
+---
+description: Create a video of a HeyGen avatar speaking your script, using your own HeyGen API key; HeyGen bills each video to your HeyGen account.
+layout:
+  description:
+    visible: false
+---
+
 # HeyGen Avatar Video
 <!-- MANUAL: file_description -->
 Create avatar videos with HeyGen, using your own HeyGen API key.
