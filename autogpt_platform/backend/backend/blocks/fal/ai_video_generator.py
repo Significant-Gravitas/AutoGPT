@@ -20,7 +20,7 @@ from backend.blocks.fal._auth import (
 )
 from backend.data.block import BlockInput
 from backend.data.execution import ExecutionContext
-from backend.data.model import SchemaField
+from backend.data.model import NodeExecutionStats, SchemaField
 from backend.util.file import store_media_file
 from backend.util.request import ClientResponseError, Requests
 from backend.util.type import MediaFileType
@@ -51,6 +51,13 @@ RETIRED_FAL_MODELS: dict[str, FalModel] = {
 MODEL_DURATIONS: dict[FalModel, tuple[int, ...]] = {
     FalModel.LTX_2_5_FAST: (6, 8, 10, 12, 14, 16, 18, 20),
     FalModel.VEO3: (4, 6, 8),
+}
+
+# fal's price in cents per second of video, for what this block asks each model
+# for: LTX-2.5 Fast at 1080p, Veo 3 with sound (fal's model pages).
+MODEL_CENTS_PER_SECOND: dict[FalModel, int] = {
+    FalModel.LTX_2_5_FAST: 13,
+    FalModel.VEO3: 40,
 }
 
 # Logged at ERROR, so Sentry sees each length a model can't make.
@@ -142,7 +149,7 @@ class AIVideoGeneratorBlock(Block):
         # Submit generation request
         submit_url = f"{base_url}/{input_data.model.value}"
         submit_data: dict[str, str | int | bool] = {"prompt": input_data.prompt}
-        duration = _model_duration(input_data.model, input_data.duration)
+        duration = _sent_duration(input_data.model, input_data.duration)
         if input_data.model == FalModel.LTX_2_5_FAST:
             submit_data |= {"duration": duration, "resolution": "1080p"}
         elif input_data.model == FalModel.VEO3:
@@ -164,6 +171,8 @@ class AIVideoGeneratorBlock(Block):
 
             if not all([request_id, status_url, result_url]):
                 raise ValueError("Missing required data in submission response")
+            # fal bills the clip once it has the job, however the run ends.
+            self.merge_stats(_clip_cost(input_data.model, duration))
 
             # Ensure status_url is a string
             if not isinstance(status_url, str):
@@ -263,16 +272,19 @@ class AIVideoGeneratorBlock(Block):
             error_message = str(e)
             yield "error", error_message
 
+    def max_usage(self, input_data: BlockInput) -> NodeExecutionStats | None:
+        model = FalModel(input_data["model"])
+        return _clip_cost(model, _model_duration(model, int(input_data["duration"])))
+
 
 def _replacement_for(value: object) -> FalModel | None:
     """The current model a saved retired value runs as; None for any other."""
     return RETIRED_FAL_MODELS.get(value) if isinstance(value, str) else None
 
 
-def _model_duration(model: FalModel, asked: int) -> int:
-    """The length *model* makes nearest to *asked*, the shorter on a tie."""
-    lengths = MODEL_DURATIONS[model]
-    duration = min(lengths, key=lambda length: (abs(length - asked), length))
+def _sent_duration(model: FalModel, asked: int) -> int:
+    """The length the block asks *model* for; Sentry hears of each one it moves."""
+    duration = _model_duration(model, asked)
     if duration != asked:
         logger.error(
             DURATION_MOVED,
@@ -281,8 +293,22 @@ def _model_duration(model: FalModel, asked: int) -> int:
                     "model": model.value,
                     "asked_seconds": asked,
                     "sent_seconds": duration,
-                    "model_lengths": list(lengths),
+                    "model_lengths": list(MODEL_DURATIONS[model]),
                 }
             },
         )
     return duration
+
+
+def _model_duration(model: FalModel, asked: int) -> int:
+    """The length *model* makes nearest to *asked*, the shorter on a tie."""
+    lengths = MODEL_DURATIONS[model]
+    return min(lengths, key=lambda length: (abs(length - asked), length))
+
+
+def _clip_cost(model: FalModel, seconds: int) -> NodeExecutionStats:
+    """fal's price for a *seconds*-long clip from *model*."""
+    return NodeExecutionStats(
+        provider_cost=MODEL_CENTS_PER_SECOND[model] * seconds / 100,
+        provider_cost_type="cost_usd",
+    )

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from unittest.mock import patch
@@ -13,7 +14,10 @@ from backend.blocks.fal.ai_video_generator import (
 )
 from backend.data.execution import ExecutionContext
 from backend.data.graph import Node, NodeModel
-from backend.executor.utils import validate_exec
+from backend.executor.billing import usage_hold
+from backend.executor.utils import block_usage_cost, validate_exec
+from backend.integrations.credentials_store import fal_credentials
+from backend.util.exceptions import BlockExecutionError
 from backend.util.file import remove_staged_copies_on_exit
 
 # FAL removed both; its queue answers 404 for each.
@@ -21,6 +25,13 @@ MOCHI = "fal-ai/mochi-v1"
 LUMA_DREAM_MACHINE = "fal-ai/luma-dream-machine"
 LTX_2_5_FAST = "lightricks/ltx-2.5/text-to-video/fast"
 VEO3 = "fal-ai/veo3"
+
+# The platform's own fal key, the one runs are billed on.
+PLATFORM_FAL = {
+    "id": fal_credentials.id,
+    "provider": fal_credentials.provider,
+    "type": fal_credentials.type,
+}
 
 EXECUTION_IDS = {
     "user_id": "user",
@@ -86,13 +97,14 @@ def test_the_builder_shows_a_saved_node_on_the_model_it_runs(stored: str, shown:
 
 
 @pytest.mark.parametrize(
-    "model, duration, sent, moved",
+    "model, duration, sent, moved, credits",
     [
         pytest.param(
             LTX_2_5_FAST,
             12,
             {"duration": 12, "resolution": "1080p"},
             False,
+            234,
             id="ltx-12",
         ),
         pytest.param(
@@ -100,23 +112,35 @@ def test_the_builder_shows_a_saved_node_on_the_model_it_runs(stored: str, shown:
             7,
             {"duration": 6, "resolution": "1080p"},
             True,
+            117,
             id="ltx-7-tie",
         ),
         pytest.param(
-            LTX_2_5_FAST, 30, {"duration": 20, "resolution": "1080p"}, True, id="ltx-30"
+            LTX_2_5_FAST,
+            30,
+            {"duration": 20, "resolution": "1080p"},
+            True,
+            390,
+            id="ltx-30",
         ),
         pytest.param(
             VEO3,
             None,
             {"duration": "6s", "generate_audio": True},
             False,
+            360,
             id="veo3-saved-without",
         ),
         pytest.param(
-            VEO3, 4, {"duration": "4s", "generate_audio": True}, False, id="veo3-4"
+            VEO3, 4, {"duration": "4s", "generate_audio": True}, False, 240, id="veo3-4"
         ),
         pytest.param(
-            VEO3, 12, {"duration": "8s", "generate_audio": True}, True, id="veo3-12"
+            VEO3,
+            12,
+            {"duration": "8s", "generate_audio": True},
+            True,
+            480,
+            id="veo3-12",
         ),
     ],
 )
@@ -126,17 +150,21 @@ async def test_the_block_asks_fal_for_the_nearest_length_the_model_makes(
     duration: int | None,
     sent: dict,
     moved: bool,
+    credits: int,
     caplog: pytest.LogCaptureFixture,
 ):
     """A node saved without a length asks for 6 s, a length the model can't make
-    runs at its nearest one, and each such move reaches Sentry."""
+    runs at its nearest one, each such move reaches Sentry, and the run is held
+    and charged fal's price for the clip sent, at 150 credits per dollar."""
     data = saved_inputs(model)
     if duration is not None:
         data["duration"] = duration
     fal = _FakeFalQueue()
 
+    block = AIVideoGeneratorBlock()
+
     with caplog.at_level(logging.ERROR, logger="backend.blocks.fal.ai_video_generator"):
-        outputs = await run_block(AIVideoGeneratorBlock(), data, fal)
+        outputs = await run_block(block, data, fal)
 
     assert fal.submitted == [
         (f"https://queue.fal.run/{model}", {"prompt": data["prompt"], **sent})
@@ -146,6 +174,36 @@ async def test_the_block_asks_fal_for_the_nearest_length_the_model_makes(
     assert [(r.levelname, r.json_fields["asked_seconds"]) for r in logged] == (
         [("ERROR", duration)] if moved else []
     )
+    assert usage_hold(block, {**data, "credentials": PLATFORM_FAL}) == credits
+    assert charged(block, data) == credits
+
+
+@pytest.mark.parametrize("then, credits", [("poll fails", 117), ("refused", 0)])
+@pytest.mark.asyncio
+async def test_a_run_pays_for_the_clip_once_fal_has_the_job(then: str, credits: int):
+    """fal bills a clip it has accepted, whether or not the run gets it back."""
+    block = AIVideoGeneratorBlock()
+    data = saved_inputs(LTX_2_5_FAST)
+
+    with pytest.raises(BlockExecutionError, match="503 from the queue"):
+        await run_block(block, data, _FakeFalQueue(then))
+
+    assert charged(block, data) == credits
+
+
+@pytest.mark.asyncio
+async def test_a_run_stopped_while_fal_makes_the_clip_still_pays_for_it():
+    block = AIVideoGeneratorBlock()
+    data = saved_inputs(LTX_2_5_FAST)
+    fal = _FakeFalQueue("poll hangs")
+
+    run = asyncio.create_task(run_block(block, data, fal))
+    await asyncio.wait_for(fal.polled.wait(), timeout=10)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+
+    assert charged(block, data) == 117
 
 
 def saved_inputs(model: str) -> dict:
@@ -155,6 +213,14 @@ def saved_inputs(model: str) -> dict:
         "model": model,
         "credentials": TEST_CREDENTIALS_INPUT,
     }
+
+
+def charged(block: AIVideoGeneratorBlock, data: dict) -> int:
+    """Credits the block's last run on *data* costs on the platform's fal key."""
+    cost, _ = block_usage_cost(
+        block, {**data, "credentials": PLATFORM_FAL}, stats=block.execution_stats
+    )
+    return cost
 
 
 async def run_block(block: AIVideoGeneratorBlock, data: dict, fal: "_FakeFalQueue"):
@@ -175,13 +241,18 @@ async def run_block(block: AIVideoGeneratorBlock, data: dict, fal: "_FakeFalQueu
 
 
 class _FakeFalQueue:
-    """FAL's queue: records each submission and has it done at the first poll."""
+    """FAL's queue: records each submission and, by default, has it done at the
+    first poll; *then* names another outcome."""
 
-    def __init__(self):
+    def __init__(self, then: str = "done"):
         self.submitted: list[tuple[str, dict]] = []
+        self.then = then
+        self.polled = asyncio.Event()
 
     async def post(self, url: str, headers: dict, json: dict) -> "_Answer":
         self.submitted.append((url, json))
+        if self.then == "refused":
+            raise RuntimeError("503 from the queue at submit")
         return _Answer(
             {
                 "request_id": "request",
@@ -192,6 +263,11 @@ class _FakeFalQueue:
 
     async def get(self, url: str, headers: dict) -> "_Answer":
         if url.startswith("https://queue.fal.test/status"):
+            self.polled.set()
+            if self.then == "poll fails":
+                raise RuntimeError("503 from the queue at the first poll")
+            if self.then == "poll hangs":
+                await asyncio.Event().wait()
             return _Answer({"status": "COMPLETED"})
         return _Answer({"video": {"url": "data:video/mp4;base64,AAAA"}})
 
