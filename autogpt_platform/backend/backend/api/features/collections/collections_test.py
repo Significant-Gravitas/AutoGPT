@@ -385,7 +385,6 @@ async def test_reads_ask_nothing_row_writes_are_workspace_and_the_rest_asks(ledg
             "change_schema",
             "delete_collection",
             "rules",
-            "set_rule",
             "delete_rule",
         ]
     }
@@ -402,7 +401,6 @@ async def test_reads_ask_nothing_row_writes_are_workspace_and_the_rest_asks(ledg
             "delete_rows",
             "change_schema",
             "delete_collection",
-            "set_rule",
             "delete_rule",
         )
     )
@@ -1727,11 +1725,6 @@ async def test_each_owner_action_carries_its_own_rule_key_and_keeps_its_card():
             "change": {"remove_fields": ["stage"]},
         },
         "delete it": {"action": "delete_collection", "collection": "Leads"},
-        "set a rule": {
-            "action": "set_rule",
-            "collection": "Leads",
-            "rule": {"name": "New lead", "event": "row_added", "workflow": "w"},
-        },
         "delete a rule": {
             "action": "delete_rule",
             "collection": "Leads",
@@ -1746,13 +1739,9 @@ async def test_each_owner_action_carries_its_own_rule_key_and_keeps_its_card():
 
     assert all(s is not None and s.effect is Effect.PLATFORM for s in subjects.values())
     assert len({s.key for s in subjects.values() if s is not None}) == len(calls)
-    rule = subjects["set a rule"]
-    assert rule is not None and rule.key == "collection:set_rule"
     for what, args in calls.items():
         card = review_payload("collection", args, subjects[what])
-        # A rule starts runs no supervisor reads, so only "allow" can stand for it.
-        allowed = ["allow"] if what == "set a rule" else ["allow", "judge"]
-        assert card["chat_rules_allowed"] == allowed, what
+        assert card["chat_rules_allowed"] == ["allow", "judge"], what
         # The card a whole-tool rule used to show: same headline, same warning.
         bare = review_payload("collection", args, None)
         assert card["headline"] == bare["headline"], what

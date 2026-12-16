@@ -78,6 +78,18 @@ async def rule_workflow(
     )
 
 
+async def rule_graph(user_id: str, library_agent_id: str) -> GraphModel | None:
+    """The workflow a rule names, with its sub-workflows, as a run of it loads
+    it; None when it is no workflow in the user's library."""
+    try:
+        agent = await library_db().get_library_agent(library_agent_id, user_id)
+    except NotFoundError:
+        return None
+    return await graph_db().get_graph(
+        agent.graph_id, agent.graph_version, user_id=user_id, include_subgraphs=True
+    )
+
+
 async def accounts_card(
     user_id: str, expert_id: str | None, missing: AccountsMissing, session_id: str
 ) -> SetupRequirementsResponse:

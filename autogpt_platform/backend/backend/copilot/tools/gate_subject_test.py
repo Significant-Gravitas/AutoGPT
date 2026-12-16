@@ -48,6 +48,7 @@ from backend.copilot.gate.review import review_payload
 from backend.copilot.gate.subject import workflow_subject
 from backend.copilot.model import AutopilotMode, ChatSession, ChatSessionMetadata
 from backend.copilot.tools.bash_exec import BashExecTool
+from backend.copilot.tools.collections_tool import CollectionTool
 from backend.copilot.tools.models import (
     BashExecResponse,
     BlockOutputResponse,
@@ -67,6 +68,7 @@ _BASH = "backend.copilot.tools.bash_exec"
 _CLASSIFIER = "backend.copilot.gate.classifier"
 _CAP = "backend.copilot.tools.run_capability"
 _AGENT_GRAPH = "backend.copilot.tools.run_agent._agent_graph"
+_RULE_GRAPH = "backend.copilot.tools.collections_tool.rule_graph"
 # The fixtures stub the rule store; the rule tests need the real one.
 _REAL_RULE_FOR = chat_rules.rule_for
 _REAL_SET_ASK = chat_rules.set_ask
@@ -656,6 +658,46 @@ async def test_a_judge_rule_from_a_run_does_not_cover_its_schedule(gate):
         )
     assert _is_held(result)
     judge.assert_not_awaited()
+
+
+@pytest.mark.parametrize("allowed_first", [False, True], ids=["first", "next"])
+async def test_a_rule_on_an_outward_workflow_asks_as_its_schedule_does(
+    gate, allowed_first
+):
+    """A rule starts runs nobody watches, and an "always allow" for a rule on
+    one workflow is no allow for a rule on another."""
+    send = _graph([_node("send", SendDiscordMessageBlock(), {})])
+    graphs = {"lib-send": send, "lib-other": send.model_copy(update={"id": "other"})}
+    judge = AsyncMock(return_value=Judgement(allowed=True, reason=""))
+    with (
+        patch(_RULE_GRAPH, AsyncMock(side_effect=lambda _, lib: graphs[lib])),
+        patch.object(CollectionTool, "_execute", AsyncMock(return_value=_answer())),
+        patch(f"{_GATE}.supervise", judge),
+        patch(f"{_GATE}.chat_rules.rule_for", _REAL_RULE_FOR),
+        patch(f"{_GATE}.chat_rules.get_redis_async", AsyncMock(return_value=_Redis())),
+    ):
+        if allowed_first:
+            other = await CollectionTool().gate_subject(
+                "user-1", _session(), _set_rule("lib-other")
+            )
+            assert other is not None
+            await chat_rules.set_answer_rules(
+                "session-1",
+                "user-1",
+                {"r": SimpleNamespace(status=ReviewStatus.APPROVED)},
+                {"r": "allow"},
+                {"r": other.key},
+            )
+        result = await CollectionTool().execute(
+            "user-1", _session(), "call-1", **_set_rule("lib-send")
+        )
+    assert _is_held(result)
+    judge.assert_not_awaited()
+
+
+def _set_rule(workflow: str) -> dict[str, Any]:
+    rule = {"name": "Welcome", "event": "row_added", "workflow": workflow}
+    return {"action": "set_rule", "collection": "Deals", "rule": rule}
 
 
 async def test_a_judged_workflows_name_is_not_vouched_for(gate):

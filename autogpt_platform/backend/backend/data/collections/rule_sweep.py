@@ -23,7 +23,7 @@ from prisma.models import (
 from backend.data.db import query_raw_with_schema, transaction
 
 from . import rule_dispatch
-from .rule_model import RuleStart
+from .rule_model import GIVE_UP_AFTER, RuleStart
 from .rule_store import GONE_WORKFLOW
 from .rules import RULE_TRIGGER
 
@@ -32,8 +32,6 @@ logger = logging.getLogger(__name__)
 # A pass claims at most CLAIM_BATCH changes for up to MAX_RULES_PER_COLLECTION rules
 # each and starts them one by one: a claim this old is no start still in flight.
 LOST_AFTER = timedelta(hours=1)
-# Past its rule's daily cap window a lost run is too late to start.
-GIVE_UP_AFTER = timedelta(days=1)
 SWEEP_BATCH = 50
 # A fire claimed again; it is never claimed a third time.
 RETRY_PREFIX = "retry:"

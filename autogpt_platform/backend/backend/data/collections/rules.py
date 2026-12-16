@@ -6,6 +6,7 @@ from typing import Any
 from prisma.models import (
     AgentGraphExecution,
     ChatMessage,
+    ChatSession,
     Collection,
     CollectionRule,
     CollectionRuleFire,
@@ -14,6 +15,7 @@ from prisma.models import (
 from backend.data.db import execute_raw_with_schema
 
 from .fields import FieldSet, stored_fields
+from .model import CollectionField
 from .rule_model import NO_CAUSE, RuleCause
 
 # ExecutionTrigger.COLLECTION, written here so the store needn't import the executor.
@@ -74,13 +76,32 @@ async def pause_on_removed_fields(
         where={"collectionId": collection.id, "enabled": True, "pausedReason": None}
     )
     for rule in listening:
-        inputs = rule.inputs if isinstance(rule.inputs, dict) else {}
-        named = [rule.field or "", *(str(v) for v in inputs.values())]
-        # A source is a field's whole name, or a link field and a field it reads.
-        read = [fields.find(n) or fields.find(n.partition(".")[0]) for n in named]
+        read = [_source(fields, name) for name in _named(rule)]
         hit = next((f.name for f in read if f is not None and f.name in gone), None)
         if hit is not None:
-            await pause(tx, rule, f"Its field '{hit}' was removed")
+            await pause(tx, rule, removed_reason(hit))
+
+
+def missing_field(rule: CollectionRule, fields: FieldSet) -> str | None:
+    """The first field *rule* watches or feeds an input from that *fields* lacks."""
+    return next(
+        (n.partition(".")[0] for n in _named(rule) if _source(fields, n) is None),
+        None,
+    )
+
+
+def removed_reason(field: str) -> str:
+    return f"Its field '{field}' was removed"
+
+
+def _named(rule: CollectionRule) -> list[str]:
+    inputs = rule.inputs if isinstance(rule.inputs, dict) else {}
+    return [n for n in [rule.field or "", *map(str, inputs.values())] if n]
+
+
+def _source(fields: FieldSet, name: str) -> CollectionField | None:
+    # A source is a field's whole name, or a link field and a field it reads.
+    return fields.find(name) or fields.find(name.partition(".")[0])
 
 
 async def _top_run(tx: Any, user_id: str, run: str) -> AgentGraphExecution | None:
@@ -132,17 +153,27 @@ async def _run_of_turn(tx: Any, user_id: str, session: str) -> str | None:
                 "Session": {"is": {"userId": user_id}},
             },
             order={"sequence": "desc"},
+            include={"Session": True},
         )
-        metadata = message.metadata if message else None
-        if not isinstance(metadata, dict):
+        if message is None:
             return None
+        metadata = message.metadata if isinstance(message.metadata, dict) else {}
         run, sender = metadata.get(TURN_RUN_KEY), metadata.get(SENT_FROM_KEY)
         if isinstance(run, str):
             return run
         if not isinstance(sender, str):
+            # A background subtask's turn names no sender; its chat names its parent.
+            sender = _delegated_by(message.Session)
+        if sender is None:
             return None
         session = sender
     return None
+
+
+def _delegated_by(chat: ChatSession | None) -> str | None:
+    metadata = chat.metadata if chat and isinstance(chat.metadata, dict) else {}
+    parent = metadata.get("delegated_by_session_id")
+    return parent if isinstance(parent, str) else None
 
 
 async def pause(tx: Any, rule: CollectionRule, reason: str) -> None:

@@ -12,7 +12,7 @@ replayed either.
 import asyncio
 import logging
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -22,6 +22,7 @@ from prisma.models import (
     CollectionRowChange,
     CollectionRule,
     CollectionRuleFire,
+    ExpertWorkflow,
     LibraryAgent,
 )
 
@@ -32,6 +33,7 @@ from . import history, links, rules
 from .fields import FieldSet, stored_fields
 from .model import RuleRan, rule_writer
 from .rule_model import (
+    GIVE_UP_AFTER,
     MAX_FAILED_STARTS,
     USER_HOURLY_RULE_RUNS,
     RuleCause,
@@ -46,6 +48,7 @@ CLAIM_BATCH = 200
 FLAG_READ_TIMEOUT_SECONDS = 5.0
 _COUNTED = ["claimed", "started"]
 UNREADABLE_ROW = "Couldn't read the row's values for the workflow"
+UNINSTALLED = "Its workflow was removed from the expert that runs it"
 
 
 async def claim_rule_starts(
@@ -55,9 +58,11 @@ async def claim_rule_starts(
     now = now or datetime.now(UTC)
     async with transaction() as tx:
         # Each owner's oldest first, then each owner's next: one owner's backlog
-        # never holds another's changes back.
+        # never holds another's changes back. "ruleCheck" outside too: FOR UPDATE
+        # re-tests a row another dispatcher just claimed against this WHERE only.
         found = await query_raw_with_schema(
-            'SELECT "id" FROM {schema_prefix}"CollectionRowChange" WHERE "id" IN ('
+            'SELECT "id" FROM {schema_prefix}"CollectionRowChange" '
+            'WHERE "ruleCheck" AND "id" IN ('
             'SELECT "id" FROM (SELECT "id", "at", row_number() OVER ('
             'PARTITION BY "userId" ORDER BY "at", "id") AS turn '
             'FROM {schema_prefix}"CollectionRowChange" WHERE "ruleCheck") flagged '
@@ -96,10 +101,10 @@ async def claim_rule_starts(
             by_collection[rule.collectionId].append(rule)
         paused: set[str] = set()
         claimed: list[tuple[RuleStart, CollectionRow, CollectionRule]] = []
-        unanswered: list[str] = []
+        unanswered: list[CollectionRowChange] = []
         for change in changes:
             if allowed[change.userId] is None:
-                unanswered.append(change.id)
+                unanswered.append(change)
             if not allowed[change.userId]:
                 continue
             for rule in by_collection[change.collectionId]:
@@ -108,13 +113,32 @@ async def claim_rule_starts(
                 found = await _claim(tx, rule, change, now, paused)
                 if found is not None:
                     claimed.append((*found, rule))
-        if unanswered:
-            # A flag read with no answer is no "off": those changes wait for a later pass.
-            await CollectionRowChange.prisma(tx).update_many(
-                where={"id": {"in": unanswered}}, data={"ruleCheck": True}
-            )
+        await _keep_back(tx, unanswered, now)
     # Read once committed: a link's other row is read outside the transaction.
     return await with_inputs(claimed)
+
+
+async def _keep_back(
+    tx: Any, unanswered: list[CollectionRowChange], now: datetime
+) -> None:
+    """A flag read with no answer is no "off": its changes wait for a later
+    pass, but no longer than a lost start is retried."""
+    cutoff = now - GIVE_UP_AFTER
+    waiting = [c.id for c in unanswered if c.at >= cutoff]
+    if waiting:
+        await CollectionRowChange.prisma(tx).update_many(
+            where={"id": {"in": waiting}}, data={"ruleCheck": True}
+        )
+    dropped = Counter(c.userId for c in unanswered if c.at < cutoff)
+    for owner, count in sorted(dropped.items()):
+        logger.error(
+            "Rule changes waited past their window for a Collections flag answer",
+            extra={
+                "user_id": owner,
+                "dropped_changes": count,
+                "window_hours": GIVE_UP_AFTER.total_seconds() / 3600,
+            },
+        )
 
 
 async def collections_on(owners: Iterable[str]) -> dict[str, bool | None]:
@@ -192,8 +216,9 @@ async def record_start(tx: Any, fire: CollectionRuleFire, run_id: str) -> None:
     )
 
 
-async def rule_start_failed(fire_id: str, reason: str) -> None:
-    """Record why the run didn't start; the fifth failure in a row pauses the rule."""
+async def rule_start_failed(fire_id: str, reason: str, *, counted: bool = True) -> None:
+    """Record why the run didn't start; the fifth *counted* failure in a row
+    pauses the rule."""
     async with transaction() as tx:
         # Only from claimed: a call retried after its first try committed counts once.
         failed = await CollectionRuleFire.prisma(tx).update_many(
@@ -201,7 +226,7 @@ async def rule_start_failed(fire_id: str, reason: str) -> None:
             data={"status": "failed", "error": reason[:500]},
         )
         fire = await CollectionRuleFire.prisma(tx).find_unique(where={"id": fire_id})
-        if failed and fire is not None:
+        if failed and fire is not None and counted:
             await _count_failure(tx, fire.ruleId, reason)
 
 
@@ -275,6 +300,13 @@ async def _claim(
         )
         await _count_failure(tx, rule.id, GONE_WORKFLOW)
         return None
+    if rule.expertId and not await _installed(tx, rule, agent):
+        await CollectionRuleFire.prisma(tx).update(
+            where={"id": fire_id}, data={"status": "failed", "error": UNINSTALLED}
+        )
+        await rules.pause(tx, rule, UNINSTALLED)
+        paused.add(rule.id)
+        return None
     start = RuleStart(
         fire_id=fire_id,
         rule_id=rule.id,
@@ -309,6 +341,22 @@ async def _over_cap(tx: Any, rule: CollectionRule, now: datetime) -> str | None:
             "across all of them"
         )
     return None
+
+
+async def _installed(tx: Any, rule: CollectionRule, agent: LibraryAgent) -> bool:
+    """Whether the expert still has the rule's workflow, by its library entry or
+    its graph, as the expert's own runs are checked."""
+    found = await ExpertWorkflow.prisma(tx).find_first(
+        where={
+            "expertId": rule.expertId,
+            "Expert": {"is": {"ownerUserId": rule.userId}},
+            "OR": [
+                {"libraryAgentId": agent.id},
+                {"LibraryAgent": {"is": {"agentGraphId": agent.agentGraphId}}},
+            ],
+        }
+    )
+    return found is not None
 
 
 async def _inputs(rule: CollectionRule, row: CollectionRow) -> dict[str, Any]:

@@ -2,7 +2,7 @@
 rule's trigger, and a start that fails is reported without stopping the rest."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -10,7 +10,10 @@ from backend.data.collections.rule_model import RuleStart
 from backend.data.execution import ExecutionTrigger
 from backend.data.model import CredentialsMetaInput
 from backend.executor import collection_rules
-from backend.util.exceptions import InsufficientBalanceError
+from backend.util.exceptions import (
+    ExpertRunPausedError,
+    InsufficientBalanceError,
+)
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -59,8 +62,23 @@ async def test_each_claimed_run_starts_as_the_owner_under_the_rules_trigger(
     db.rule_started.assert_awaited_once_with("fire-2", "run-2")
 
 
-async def test_an_unknown_failure_tells_the_owner_nothing_of_the_backend(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "error, recorded",
+    [
+        (
+            RuntimeError("pool exhausted at db-7.internal"),
+            call("fire-1", "The run couldn't start"),
+        ),
+        # Skipped as the expert's schedules are, and not counted toward the rule's pause.
+        (
+            ExpertRunPausedError("Scout's schedules are paused.", "expert-scout"),
+            call("fire-1", collection_rules.EXPERT_PAUSED, counted=False),
+        ),
+    ],
+    ids=["unknown failure", "expert paused"],
+)
+async def test_a_failed_start_says_why_without_the_backends_internals(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, recorded: object
 ):
     db = _db([_start("fire-1")])
     monkeypatch.setattr(
@@ -69,12 +87,12 @@ async def test_an_unknown_failure_tells_the_owner_nothing_of_the_backend(
     monkeypatch.setattr(
         collection_rules.execution_utils,
         "add_graph_execution",
-        AsyncMock(side_effect=RuntimeError("pool exhausted at db-7.internal")),
+        AsyncMock(side_effect=error),
     )
 
     await collection_rules.start_rule_runs()
 
-    db.rule_start_failed.assert_awaited_once_with("fire-1", "The run couldn't start")
+    assert db.rule_start_failed.await_args_list == [recorded]
 
 
 # A run claimed this pass, or one whose start an earlier pass lost.

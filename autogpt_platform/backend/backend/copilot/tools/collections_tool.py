@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from backend.copilot.context import is_unattended_turn
 from backend.copilot.gate.policy import Effect, is_irreversible
-from backend.copilot.gate.subject import Subject
+from backend.copilot.gate.subject import Subject, workflow_subject
 from backend.copilot.model import ChatSession
 from backend.data.collections.fields import FieldSet
 from backend.data.collections.model import (
@@ -48,7 +48,12 @@ from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
 
 from .base import BaseTool
-from .collection_rule_prep import AccountsMissing, accounts_card, rule_workflow
+from .collection_rule_prep import (
+    AccountsMissing,
+    accounts_card,
+    rule_graph,
+    rule_workflow,
+)
 from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 COLLECTION_TOOL = "collection"
@@ -58,8 +63,8 @@ _ROW_WRITES = frozenset({"create", "add", "update", "add_note"})
 # The newest notes and changes describe_row returns with the row.
 ROW_NOTES_SHOWN = 20
 ROW_CHANGES_SHOWN = 10
-# Deletes, shape changes and rules go through the approval gate as platform
-# edits: a rule spends money unattended.
+# Deletes, shape changes and rule deletes go through the approval gate as
+# platform edits; setting a rule asks as scheduling its workflow does.
 _OWNER_CHANGES = frozenset(
     {"delete_rows", "change_schema", "delete_collection", "set_rule", "delete_rule"}
 )
@@ -71,7 +76,6 @@ _OWNER_RULES = {
     "change_schema": "Change a collection's name, fields or key",
     "remove_fields": "Remove a collection's fields",
     "delete_collection": "Delete a collection",
-    "set_rule": "Set a rule that runs a workflow when a collection's rows change",
     "delete_rule": "Delete a collection's rule",
 }
 
@@ -194,14 +198,17 @@ class CollectionTool(BaseTool):
         self, user_id: str, session: ChatSession, args: dict[str, Any]
     ) -> Subject | None:
         """A read asks nothing and a row write is a workspace write; deletes,
-        schema changes and rules are platform edits, each with a rule of its own.
-        A rule starts runs nobody watches, so a judge rule can't speak for one."""
+        schema changes and rule deletes are platform edits, each with a rule of
+        its own. A rule starts runs nobody watches, so it asks as a schedule of
+        its workflow does."""
         action = args.get("action")
         name = str(args.get("collection") or "collections")
         if action in _READS:
             return Subject(key=COLLECTION_TOOL, name=name, effect=Effect.READ)
         if action in _ROW_WRITES:
             return Subject(key=COLLECTION_TOOL, name=name, effect=Effect.WORKSPACE)
+        if action == "set_rule":
+            return await _rule_subject(user_id, args)
         if action in _OWNER_CHANGES:
             rule = _owner_rule(action, args)
             return Subject(
@@ -209,7 +216,6 @@ class CollectionTool(BaseTool):
                 name=_OWNER_RULES[rule],
                 effect=Effect.PLATFORM,
                 irreversible=is_irreversible(COLLECTION_TOOL, args),
-                schedules=action == "set_rule",
                 tool_card=True,
             )
         return None
@@ -379,6 +385,15 @@ async def _rules(
         user_id, _required(args, "collection")
     )
     return await _rules_response(f"{len(found)} rules.", user_id, session_id, found)
+
+
+async def _rule_subject(user_id: str, args: dict[str, Any]) -> Subject | None:
+    """The rule's workflow, asked about as scheduling it is; None where it can't
+    be read, so the tool's own effect asks."""
+    rule = args.get("rule")
+    workflow = rule.get("workflow") if isinstance(rule, dict) else None
+    graph = await rule_graph(user_id, workflow) if isinstance(workflow, str) else None
+    return workflow_subject(graph, schedules=True) if graph else None
 
 
 async def _set_rule(

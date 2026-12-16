@@ -1,6 +1,6 @@
 """A collection's rules: which change runs which workflow, and the bounds on it."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -14,6 +14,8 @@ USER_HOURLY_RULE_RUNS = 200
 # A change made this many rule runs deep fires nothing, which ends every cycle.
 MAX_RULE_DEPTH = 3
 MAX_FAILED_STARTS = 5
+# Past its rule's daily cap window a change or a lost run is too late to start.
+GIVE_UP_AFTER = timedelta(days=1)
 MAX_RULE_INPUTS = 6
 MAX_RULE_VALUE_CHARS = 200
 
