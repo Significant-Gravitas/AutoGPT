@@ -77,9 +77,21 @@ def test_findings_come_first_and_one_caveat_goes_last(points, kept):
             "Hootsuite has the best analytics",
             "Later is best for Instagram",
         ],
+        [
+            "Buffer is based on a per-channel price",
+            "Later came from a fork of an older tool",
+            "Hootsuite has not changed its price since 2023",
+        ],
+        [
+            "Pricing as of December 2026: $6",
+            "Buffer has the lowest price for six networks",
+        ],
     ],
 )
-def test_findings_that_only_hold_a_no_stay_findings_in_the_order_given(points):
+def test_findings_stay_findings_in_the_order_given(points):
+    """A finding that holds a "not", says where a thing itself came from or
+    what it is based on, or gives a date is no caveat: none is moved or
+    left out."""
     assert _found({"points": points}).points == points
 
 
@@ -92,3 +104,21 @@ def test_the_expert_is_asked_for_its_conclusion_and_findings_with_one_caveat_las
     assert "conclusion" in properties["found"]["description"].lower()
     points = properties["points"]["description"].lower()
     assert "finding" in points and "caveat" in points
+
+
+def test_a_caveat_past_the_first_is_not_named_as_left_out():
+    """The Expert is told only of what a card may not show: a second
+    caveat is dropped by the order, not refused."""
+    found = _found(
+        {
+            "points": [
+                "Prices come from each vendor's own page, not review sites",
+                "Reviews and reliability were not checked",
+            ]
+        }
+    )
+
+    assert (found.points, found.left_out) == (
+        ["Prices come from each vendor's own page, not review sites"],
+        [],
+    )

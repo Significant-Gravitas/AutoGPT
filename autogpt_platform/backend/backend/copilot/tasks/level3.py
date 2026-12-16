@@ -1,7 +1,9 @@
 """Level 3 of the keeper: a small model writes a task's words.
 
 Only when words are needed, in one call per task on its packet: the result
-line of a task that level 1 or Jev closed this turn; the title of a task on
+line of a task that level 1 or Jev closed this turn, and, when nobody gave
+it one, the Expert's conclusion (``found``), read from the end of the reply
+that finished it (``<last_reply>``); the title of a task on
 its first keeping whose title is still the plain one it was created with
 (neither the chat's title nor a short title reached it, and none is on its
 way: ``titles.title_owed``; never a starter task's, which the person
@@ -50,6 +52,7 @@ from backend.copilot.inference.context import (
 from backend.copilot.inference.record import record
 from backend.copilot.inference.routing import has_platform_key, resolve_route
 from backend.copilot.rate_limit import platform_spend_refusal
+from backend.copilot.tasks.conclusion import FOUND_MAX_CHARS, found_line
 from backend.copilot.tasks.facts import TaskFacts
 from backend.copilot.tasks.level1_models import Level1Decision
 from backend.copilot.tasks.level2 import finish_refusal
@@ -92,14 +95,20 @@ SYSTEM_PROMPT = (
     "- Plain words on one line: no markdown, quotes, emoji or links.\n"
     "- Call the work a task and the helper the Expert.\n"
     "- Fill only the fields asked for and leave the others empty.\n"
-    'Reply with JSON: {"title": "", "result": "", "finished": "", '
+    'Reply with JSON: {"title": "", "result": "", "found": "", "finished": "", '
     '"next_ask": "", "next_button": "", "next_title": ""}'
 )
 _ASKS = {
     "title": "- title: a name for what the customer asked for, 2 to 6 words, "
     "no full stop. Never say how far the work got.",
     "result": "- result: one line on what the finished task produced, under "
-    f"{RESULT_MAX_CHARS} characters, only what the actions show.",
+    f"{RESULT_MAX_CHARS} characters, only what the actions show. Name no file; "
+    "the card lists them.",
+    "found": "- found: the conclusion the Expert gave the customer in "
+    "<last_reply> (its pick, recommendation or answer), one sentence in the "
+    f"Expert's voice, under {FOUND_MAX_CHARS} characters, for example: My pick "
+    "is Buffer. Never what was done or that the task is finished. Leave it "
+    "empty when the reply gives no conclusion.",
     "finished": "- finished: did this turn finish the task? yes, no or "
     "cannot_tell. Say yes only when the actions show that what was asked "
     "for was delivered.",
@@ -112,6 +121,7 @@ class KeeperWords(BaseModel):
 
     title: str = ""
     result: str = ""
+    found: str = ""
     finished: str = ""
     next_ask: str = ""
     next_button: str = ""
@@ -121,12 +131,13 @@ class KeeperWords(BaseModel):
 class WordsNeeded(BaseModel):
     title: bool = False
     result: bool = False
+    found: bool = False
     settle: bool = False
     next_step: bool = False
 
     @property
     def any(self) -> bool:
-        return self.title or self.result or self.settle or self.next_step
+        return self.title or self.result or self.found or self.settle or self.next_step
 
 
 class Level3Outcome(BaseModel):
@@ -152,16 +163,19 @@ def words_needed(
     unattended: bool = False,
 ) -> WordsNeeded:
     """Which words this turn calls for, given *decision* so far: a task
-    level 1 or Jev closed gets its result line, and its one next step when
-    it offered none and someone watched the turn (*unattended* is a turn a
-    schedule or an automation started); a task still on its plain title
-    (*plain_title*, from ``titles.title_owed``) its title on its first
-    turn; and an unsure "finished" its answer."""
+    level 1 or Jev closed gets its result line, its conclusion when nobody
+    gave it one and the reply is its own (*facts* hold the chat's), and its
+    one next step when it offered none and someone watched the turn
+    (*unattended* is a turn a schedule or an automation started); a task
+    still on its plain title (*plain_title*, from ``titles.title_owed``) its
+    title on its first turn; and an unsure "finished" its answer."""
     closed = decision.status == S.DONE and facts.status != S.DONE
     starting = task.last_turn_at is None
+    found = decision.result is not None and bool(decision.result.found)
     return WordsNeeded(
         title=plain_title and starting and task.origin != ExpertTaskOrigin.STARTER,
         result=closed,
+        found=closed and facts.holds_chat_facts and not found,
         settle=settle,
         next_step=closed and task.next_step is None and not unattended,
     )
@@ -174,13 +188,15 @@ def asks(needed: WordsNeeded) -> str:
 
 
 async def write_words(
-    task: ExpertTask, packet: TaskPacket, needed: WordsNeeded
+    task: ExpertTask, packet: TaskPacket, needed: WordsNeeded, last_reply: str = ""
 ) -> KeeperWords | None:
     """The model's words for *task*: empty ones when it answered off-format,
-    None when it could not be asked or did not answer."""
+    None when it could not be asked or did not answer. *last_reply* is the
+    end of the reply that finished it, read for its conclusion."""
     try:
         return await asyncio.wait_for(
-            _ask_model(task, packet, needed), timeout=config.task_keeper_llm_wait_s
+            _ask_model(task, packet, needed, last_reply),
+            timeout=config.task_keeper_llm_wait_s,
         )
     except InferenceError as e:
         if e.usage is None:
@@ -227,7 +243,7 @@ def apply(
 
 
 async def _ask_model(
-    task: ExpertTask, packet: TaskPacket, needed: WordsNeeded
+    task: ExpertTask, packet: TaskPacket, needed: WordsNeeded, last_reply: str
 ) -> KeeperWords | None:
     """One call on the aux tier: its route (and key) first, which reads
     nothing, then the user's allowance, then the call."""
@@ -245,7 +261,7 @@ async def _ask_model(
             logger.info(f"Task keeper: no words for {task.id[:8]} ({refusal})")
             return None
         ctx = InferenceContext(scope=scope, job=job, route=route)
-        return await _complete(ctx, _messages(packet, needed))
+        return await _complete(ctx, _messages(packet, needed, last_reply))
 
 
 async def _complete(
@@ -272,9 +288,14 @@ async def _record_spend(ctx: InferenceContext, usage: InferenceUsage | None) -> 
         logger.warning(f"Task keeper: cost log failed ({type(e).__name__})")
 
 
-def _messages(packet: TaskPacket, needed: WordsNeeded) -> list[dict[str, str]]:
+def _messages(
+    packet: TaskPacket, needed: WordsNeeded, last_reply: str = ""
+) -> list[dict[str, str]]:
     facts = escape_prompt_xml_tags(packet.render())
     asked = f"{asks(needed)}\n\n<task_packet>\n{facts}\n</task_packet>"
+    if needed.found:
+        reply = escape_prompt_xml_tags(last_reply)
+        asked += f"\n\n<last_reply>\n{reply}\n</last_reply>"
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": asked},
@@ -315,12 +336,14 @@ def _with_result(
     decision: Level1Decision, words: KeeperWords, needed: WordsNeeded
 ) -> Level1Decision:
     """*decision* with its result line: the model's for a task level 1 or Jev
-    closed, else (or when unusable) the plain one."""
+    closed, else (or when unusable) the plain one; and the conclusion it
+    was asked for, when a card may show it (``conclusion.found_line``)."""
     written = card_line(words.result, RESULT_MAX_CHARS) if needed.result else None
-    summary = written or fallback_result(decision.result)
-    result = (decision.result or ExpertTaskResult()).model_copy(
-        update={"summary": summary}
-    )
+    update = {"summary": written or fallback_result(decision.result)}
+    found = found_line(words.found) if needed.found else None
+    if found:
+        update["found"] = found
+    result = (decision.result or ExpertTaskResult()).model_copy(update=update)
     return decision.model_copy(update={"result": result})
 
 

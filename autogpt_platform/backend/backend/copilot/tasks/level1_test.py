@@ -940,6 +940,28 @@ def test_closing_a_task_leads_with_the_pick_in_its_finishing_reply():
             0,
             id="a tool the turn called",
         ),
+        pytest.param(
+            [
+                user_row(1, "Go on."),
+                assistant_row(
+                    2, "If Instagram matters most, I'd recommend Later instead."
+                ),
+            ],
+            0,
+            id="a conditional alternative",
+        ),
+        pytest.param(
+            [
+                user_row(1, "Go on."),
+                assistant_row(
+                    2,
+                    "All three steps are done. If you tell me your budget, I can "
+                    "find the best option for you.",
+                ),
+            ],
+            0,
+            id="an offer of more work",
+        ),
     ],
 )
 def test_no_sentence_a_card_may_not_lead_with_is_taken(rows, after_sequence):
@@ -958,3 +980,19 @@ def test_the_expert_s_own_conclusion_wins_over_the_reply():
 
     assert changes.result is not None
     assert changes.result.found == own.found
+
+
+def test_the_log_names_the_model_when_level_3_wrote_the_conclusion():
+    facts = _facts(steps=ALL_DONE, rows={"conclusion": "My pick is Later."})
+    decision = derive(facts)
+    assert decision is not None
+    written = ExpertTaskResult(summary="Compared three tools", found="Buffer wins.")
+    decision = decision.model_copy(update={"result": written})
+
+    changes, events = task_changes(
+        facts, decision, turn_id="t", last_sequence=9, now=NOW
+    )
+
+    assert changes.result is not None and changes.result.found == "Buffer wins."
+    decided = [event for event in events if event.kind == "keeper_decision"]
+    assert [event.data.get("found") for event in decided] == ["model"]

@@ -31,6 +31,7 @@ from pydantic import BaseModel
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatMessage
 from backend.copilot.tasks import level2, level3
+from backend.copilot.tasks.conclusion import last_reply
 from backend.copilot.tasks.facts import TaskFacts
 from backend.copilot.tasks.level1_models import Level1Decision
 from backend.copilot.tasks.level2_events import TaskPick, pick_event
@@ -231,6 +232,8 @@ async def _with_words(
         ),
         unattended=run.unattended,
     )
+    reply = _last_reply(run, task) if needed.found else ""
+    needed = needed.model_copy(update={"found": needed.found and bool(reply)})
     if not needed.any or not run.fits(config.task_keeper_llm_wait_s):
         return result
     packet = build_packet(
@@ -238,7 +241,7 @@ async def _with_words(
         run.read.rows,
         PacketLimits.from_config(config),
     )
-    words = await level3.write_words(task, packet, needed)
+    words = await level3.write_words(task, packet, needed, reply)
     if words is None:
         return result
     outcome = level3.apply(
@@ -250,6 +253,18 @@ async def _with_words(
         next_step=outcome.next_step,
         events=[*checked.events, *outcome.events],
     )
+
+
+def _last_reply(run: LevelsRun, task: ExpertTask) -> str:
+    """The end of the reply that finished *task*; "" when reading it fails,
+    which costs the conclusion and never the rest of level 3's words."""
+    try:
+        return last_reply(run.read.rows, after_sequence=task.last_sequence)
+    except Exception as e:
+        logger.warning(
+            f"Task {task.id[:8]}: could not read the reply ({type(e).__name__})"
+        )
+        return ""
 
 
 def _by_level(event: ExpertTaskEventDraft, level: int) -> ExpertTaskEventDraft:

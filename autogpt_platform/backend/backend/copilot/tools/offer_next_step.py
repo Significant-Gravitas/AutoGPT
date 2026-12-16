@@ -5,11 +5,15 @@ reply with a button that says what will happen ("Yes, every Monday at
 9:00"). A repeat's button is the server's words for its cron
 (``tasks.cadence``), whatever the model wrote, so a click never sets up a
 repeat the button did not name. It is a card, so the reply itself still ends
-without an offer. With it the Expert may give what it found, in one sentence
-of its own, and up to three short points, which the task's result keeps:
-Home and the chat card lead a finished task's result with them. Each is kept
-only as one plain line a card may show (``words.card_line``); one that is
-not is left out, and the step is stored all the same.
+without an offer. With it the Expert may give its conclusion, in one
+sentence of its own, and up to three short findings, which the task's
+result keeps: Home and the chat card lead a finished task's result with
+them. Bold and italic marks are taken off; the sentence is kept only as
+``conclusion.found_line`` keeps it and the points as
+``conclusion.ordered_points`` orders them (findings first, at most one
+caveat, last). One that a card may not show is left out, and the step is
+stored all the same. A call with points and no usable sentence keeps the
+sentence the result already has.
 
 A chat with no task of its own takes the step on a task it handed to
 another chat that finished within the hour: Otto's chat, once an Expert's
@@ -31,9 +35,16 @@ from pydantic import BaseModel
 
 from backend.copilot.context import is_unattended_turn
 from backend.copilot.model import ChatSession
+from backend.copilot.tasks.conclusion import (
+    FOUND_MAX_CHARS,
+    MAX_POINTS,
+    POINT_MAX_CHARS,
+    found_line,
+    ordered_points,
+    point_line,
+)
 from backend.copilot.tasks.gating import tasks_enabled
 from backend.copilot.tasks.offered_step import next_step_from
-from backend.copilot.tasks.words import card_line
 from backend.data.db_accessors import expert_tasks_db
 from backend.data.expert_task_models import (
     ExpertTask,
@@ -48,9 +59,6 @@ from .models import ErrorResponse, NextStepOfferedResponse, ToolResponseBase
 
 logger = logging.getLogger(__name__)
 
-FOUND_MAX_CHARS = 140
-POINT_MAX_CHARS = 100
-MAX_POINTS = 3
 # How long after a task finishes it still takes a next step.
 _JUST_FINISHED = timedelta(hours=1)
 
@@ -104,8 +112,9 @@ class OfferNextStepTool(BaseTool):
                 "found": {
                     "type": "string",
                     "description": (
-                        "What you found, one plain sentence for the customer, "
-                        f"under {FOUND_MAX_CHARS} characters."
+                        "Your conclusion for the customer in one plain sentence "
+                        "(your pick, recommendation or answer), under "
+                        f"{FOUND_MAX_CHARS} characters."
                     ),
                 },
                 "points": {
@@ -113,9 +122,9 @@ class OfferNextStepTool(BaseTool):
                     "items": {"type": "string"},
                     "maxItems": MAX_POINTS,
                     "description": (
-                        f"Up to {MAX_POINTS} short points on what you found, each "
-                        f"under {POINT_MAX_CHARS} characters; none when the "
-                        "sentence says it all."
+                        f"Up to {MAX_POINTS} short findings that back it up, each "
+                        f"under {POINT_MAX_CHARS} characters; at most one caveat, "
+                        "last; none when the sentence says it all."
                     ),
                 },
             },
@@ -179,19 +188,19 @@ class _Found(BaseModel):
 
 
 def _found(args: dict[str, Any]) -> _Found:
-    """The sentence and the points a card may show: each one plain line
-    within its length, at most three points, in the order given."""
+    """The sentence and the points a card may show, without their marks:
+    the sentence as ``found_line`` keeps it, the points as
+    ``ordered_points`` orders them. What was left out names only what a card
+    may not show, never a caveat past the first."""
     said = str(args.get("found") or "").strip()
-    found = card_line(said, FOUND_MAX_CHARS) or ""
+    found = found_line(said) or ""
     raw = args.get("points")
     given = [str(point) for point in raw] if isinstance(raw, list) else []
-    kept = [line for point in given if (line := card_line(point, POINT_MAX_CHARS))][
-        :MAX_POINTS
-    ]
+    shown = sum(point_line(point) is not None for point in given)
     left_out = ["found"] if said and not found else []
-    if len(kept) < min(len(given), MAX_POINTS):
+    if shown < min(len(given), MAX_POINTS):
         left_out.append("points")
-    return _Found(found=found, points=kept, left_out=left_out)
+    return _Found(found=found, points=ordered_points(given), left_out=left_out)
 
 
 def _offered(step: ExpertTaskNextStep, found: _Found) -> str:
@@ -275,9 +284,12 @@ def _with_found(
     result: ExpertTaskResult | None, found: _Found
 ) -> ExpertTaskResult | None:
     """The task's result with what was found, its counts, files and result
-    line kept; None (the column left as it is) when nothing was given."""
+    line kept; None (the column left as it is) when nothing was given. Points
+    with no usable sentence keep the sentence the result has, which the
+    keeper may have taken from the finishing reply."""
     if not found.given:
         return None
+    kept = result.found if result is not None else ""
     return (result or ExpertTaskResult()).model_copy(
-        update={"found": found.found, "points": found.points}
+        update={"found": found.found or kept, "points": found.points}
     )

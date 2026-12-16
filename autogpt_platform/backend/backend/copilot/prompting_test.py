@@ -836,15 +836,17 @@ class TestTaskNotes:
         )
 
     def test_the_reply_that_finishes_a_task_says_what_was_found(self):
-        """Home and the chat card lead a result with the Expert's own
-        sentence on what was found and up to three points, given with the
-        next step."""
+        """Home and the chat card lead a result with the Expert's conclusion
+        in its own sentence and up to three findings, given with the next
+        step; nothing asked for findings, so the points were caveats."""
         notes = prompting.get_task_supplement(True)
 
         assert (
             "- In the reply that finishes a task, call `offer_next_step` once "
-            "before your last words: what you found in one sentence (`found`), "
-            "up to three short points (`points`), and the one next step" in notes
+            "before your last words: your conclusion in one sentence (`found`: "
+            "your pick, recommendation or answer, as your reply states it), up "
+            "to three findings that back it up (`points`, at most one caveat, "
+            "last), and the one next step" in notes
         )
         assert "When a task finishes, call" not in notes
         # What the card shows: Home's result card leads with `found`.

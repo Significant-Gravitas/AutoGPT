@@ -34,9 +34,12 @@ An answer in 7b and 7c is one the person gave, approved or declined; a card
 that expired or closed ran nothing and decided nothing, so it settles no
 task. A task that closes as DONE with nothing to show (no file, no count,
 no step done, no next step) is marked seen in the same write, so no result
-card or email says only that it finished. The title an opening question
-gives its task (``words.GETTING_STARTED``) gives way to the first item of
-the task's first to-do list.
+card or email says only that it finished. A finished task with no
+conclusion of its own (``result.found``, the Expert's or level 3's) leads
+with the sentence in its finishing reply that states the result
+(``RowFacts.conclusion``), and the decision's event names which wrote it.
+The title an opening question gives its task (``words.GETTING_STARTED``)
+gives way to the first item of the task's first to-do list.
 
 With nothing new in the chat, nothing changes: a second run of the same turn
 writes nothing. Steps take the Expert's to-do ticks forward only. An open
@@ -145,7 +148,7 @@ def task_changes(
         events.append(
             task_event("step_changed", turn_id, done=done, total=len(decision.steps))
         )
-    result = finished_result(decision.status, decision.result)
+    result = finished_result(decision.status, decision.result, facts.rows.conclusion)
     if result != facts.result:
         fields["result"] = result
     if facts.placeholder_title and decision.steps:
@@ -154,12 +157,14 @@ def task_changes(
         fields["seen_at"] = now
     events += answered_events(facts, decision.answered, turn_id)
     if events:
+        data = {"status": decision.status.value, "reason": decision.reason}
+        source = _found_by(facts, decision, result)
         events.append(
             ExpertTaskEventDraft(
                 kind="keeper_decision",
                 level=1,
                 turn_id=turn_id,
-                data={"status": decision.status.value, "reason": decision.reason},
+                data=data | ({"found": source} if source else {}),
             )
         )
     return ExpertTaskChanges.model_validate(fields | {"clear": clear}), events
@@ -236,6 +241,22 @@ def _answers_settle(
     still_open = sum(step.state in ("todo", "doing") for step in steps)
     declined = result.not_sent if result is not None else 0
     return 1 <= still_open <= declined
+
+
+def _found_by(
+    facts: TaskFacts,
+    decision: Level1Decision,
+    result: ExpertTaskResult | None,
+) -> str | None:
+    """Who wrote the conclusion this write gives the task, for the log:
+    "model" (level 3) or "reply" (the finishing reply's own sentence); None
+    when it gives none, or keeps the Expert's."""
+    found = result.found if result is not None else ""
+    if not found or (facts.result is not None and facts.result.found == found):
+        return None
+    if decision.result is not None and decision.result.found == found:
+        return "model"
+    return "reply"
 
 
 def _shows(

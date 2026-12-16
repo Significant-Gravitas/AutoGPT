@@ -566,3 +566,42 @@ async def test_the_model_s_conclusion_is_one_plain_line_a_card_may_show(
     assert result.decision.result is not None
     assert result.decision.result.found == kept
     assert result.decision.result.summary == "Emailed all three venues"
+
+
+async def test_a_task_that_does_not_hold_the_chat_s_reply_is_not_asked_for_it(
+    small_model,
+):
+    """With two open tasks in a chat, the reply is the one the turn's
+    signals tie to: another task closed in the same turn gets its result
+    line, never a conclusion read from a reply about other work."""
+    small_model.return_value = words_reply(
+        result="Emailed all three venues", found="My pick is Buffer."
+    )
+
+    result = await run_levels_on(
+        task=NAMED, decision=CLOSED, facts=make_facts(holds_chat_facts=False)
+    )
+
+    asked = _asked(small_model)
+    assert "- result:" in asked
+    assert "- found:" not in asked and "<last_reply>" not in asked
+    assert result.decision.result is not None
+    assert result.decision.result.found == ""
+
+
+async def test_a_reply_that_cannot_be_read_still_gets_the_result_line(
+    small_model, mocker
+):
+    mocker.patch.object(levels, "last_reply", side_effect=RuntimeError)
+    small_model.return_value = words_reply(
+        result="Emailed all three venues", found="My pick is Buffer."
+    )
+
+    result = await run_levels_on(task=NAMED, decision=CLOSED)
+
+    assert "- found:" not in _asked(small_model)
+    assert result.decision.result is not None
+    assert (result.decision.result.summary, result.decision.result.found) == (
+        "Emailed all three venues",
+        "",
+    )

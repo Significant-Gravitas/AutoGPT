@@ -340,7 +340,7 @@ async def test_points_that_break_the_card_rules_are_left_out(user_id):
     points = [
         "The venue list " + "runs on and on " * 7,
         "The prices are at https://example.com/venues",
-        "**Bold** claims",
+        "A `code` claim",
         "Two lines\nin one point",
         *POINTS,
         "A fourth point that fits",

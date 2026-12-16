@@ -5,7 +5,9 @@ and worked is sent, approved but failed is failed, declined is not sent, and
 a lost result is one it cannot confirm. Of those, the ones since the customer
 last wrote in the chat are left for them to check (``result.to_check``). A
 task that finishes always has a result line: the small model's when it wrote
-one, else the plain one, so Otto's task email tells every finish.
+one, else the plain one, so Otto's task email tells every finish; and one
+that no Expert or model gave a conclusion leads with the sentence in its
+finishing reply that states the result, when the reply has one.
 """
 
 from prisma.enums import ExpertTaskStatus
@@ -47,15 +49,25 @@ def result_after(
 
 
 def finished_result(
-    status: ExpertTaskStatus, result: ExpertTaskResult | None
+    status: ExpertTaskStatus,
+    result: ExpertTaskResult | None,
+    conclusion: str | None = None,
 ) -> ExpertTaskResult | None:
     """*result* as a task in *status* keeps it: a finished task with no
-    result line gets the plain one ("Finished" and the files it saved), its
-    counts kept. Any other task's comes back as it is."""
-    if status != ExpertTaskStatus.DONE or (result is not None and result.summary):
+    result line gets the plain one ("Finished" and the files it saved), and
+    one with no conclusion of its own (``found``) leads with *conclusion*,
+    the sentence in its finishing reply that states the result; its counts
+    and points kept. Any other task's comes back as it is."""
+    if status != ExpertTaskStatus.DONE:
         return result
-    plain = result or ExpertTaskResult()
-    return plain.model_copy(update={"summary": fallback_result(result)})
+    update: dict[str, str] = {}
+    if result is None or not result.summary:
+        update["summary"] = fallback_result(result)
+    if conclusion and not (result is not None and result.found):
+        update["found"] = conclusion
+    if not update:
+        return result
+    return (result or ExpertTaskResult()).model_copy(update=update)
 
 
 def _verb_with(result: ExpertTaskResult, verb: str) -> str:

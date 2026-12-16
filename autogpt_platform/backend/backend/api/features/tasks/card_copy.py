@@ -126,8 +126,10 @@ def _tool_of(part: ApprovalPart) -> str:
 
 def result_lead(view: TaskView) -> str:
     """The words a finished task's result leads with, on Home's result card
-    and the chat's task card alike: what the Expert found, in its own
-    sentence, else ``result_ask``."""
+    and the chat's task card alike: the Expert's conclusion in one sentence
+    (``result.found``: its own, level 3's, or the sentence in its finishing
+    reply that states the result, ``tasks.conclusion``), else
+    ``result_ask``."""
     found = view.result.found if view.result is not None else ""
     return found or result_ask(view)
 

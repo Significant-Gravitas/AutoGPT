@@ -12,9 +12,9 @@ the second time.
 A chat can hold more than one open task, so each counts only what is its
 own: the answers to the cards linked to it, and the cards still waiting for
 its own parked calls. What no link ties to a task (the open question, a
-sign-in, a pause, the latest to-do list, files written, an answer no task's
-card holds) belongs to the task this run's signals tie to, the chat's newest
-open task (``start.signal_task``).
+sign-in, a pause, the latest to-do list, files written, the reply's
+conclusion, an answer no task's card holds) belongs to the task this run's
+signals tie to, the chat's newest open task (``start.signal_task``).
 """
 
 import asyncio
@@ -26,6 +26,7 @@ from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from pydantic import BaseModel, Field
 
 from backend.copilot.model import ChatMessage
+from backend.copilot.tasks.conclusion import reply_conclusion
 from backend.copilot.tasks.delegation import is_teammate_thread
 from backend.copilot.tasks.row_reads import (
     card_open,
@@ -95,6 +96,10 @@ class RowFacts(BaseModel):
     """The first of them is an answer picked on Home (``HOME_ANSWER_KEY``)."""
     pause: str | None = None
     """The pause marker's words, when the turn paused."""
+    conclusion: str | None = None
+    """The sentence in this turn's reply that states the result
+    (``conclusion.reply_conclusion``), which a finished task with none of
+    its own leads with."""
 
 
 class TaskFacts(BaseModel):
@@ -125,6 +130,9 @@ class TaskFacts(BaseModel):
     """The task offers the person a next step (``offer_next_step``)."""
     file_reply: bool = False
     """A reply that saved a file started the task (``ExpertTaskOrigin.FILE``)."""
+    holds_chat_facts: bool = True
+    """The task is the one this run's signals tie to, which takes the chat's
+    facts no link ties to a task, the reply among them (``gather_facts``)."""
 
 
 async def gather_facts(
@@ -141,7 +149,9 @@ async def gather_facts(
     id. *holds_chat_facts* says *task* is the one this run's
     signals tie to, which takes the chat's facts no link ties to a task."""
     links = await expert_tasks_db().list_task_links(task.id, task.user_id)
-    rows = row_facts(read.rows, after_sequence=task.last_sequence)
+    rows = row_facts(
+        read.rows, after_sequence=task.last_sequence, conclude=holds_chat_facts
+    )
     return TaskFacts(
         outcome=outcome,
         paused=paused and holds_chat_facts,
@@ -163,10 +173,16 @@ async def gather_facts(
         next_step_offered=task.next_step is not None
         and task.next_step.state == "offered",
         file_reply=task.origin == ExpertTaskOrigin.FILE,
+        holds_chat_facts=holds_chat_facts,
     )
 
 
-def row_facts(rows: Sequence[ChatMessage], *, after_sequence: int) -> RowFacts:
+def row_facts(
+    rows: Sequence[ChatMessage], *, after_sequence: int, conclude: bool = True
+) -> RowFacts:
+    """What *rows* after *after_sequence* say. The reply's conclusion is read
+    only when *conclude*: a task that does not hold the chat's facts never
+    gets it (``_own_rows``), so its keeping does not read the reply."""
     new = [row for row in rows if (row.sequence or 0) > after_sequence]
     if not new:
         return RowFacts()
@@ -186,7 +202,18 @@ def row_facts(rows: Sequence[ChatMessage], *, after_sequence: int) -> RowFacts:
         customer_wrote_at=(typed[-1].sequence or 0) if typed else None,
         answered_on_home=bool(typed) and picked_on_home(typed[0]),
         pause=pauses[-1].summary if pauses else None,
+        conclusion=_conclusion(new, after_sequence) if conclude else None,
     )
+
+
+def _conclusion(rows: Sequence[ChatMessage], after_sequence: int) -> str | None:
+    """The reply's conclusion; None when reading it fails, which costs the
+    task its lead and never its keeping."""
+    try:
+        return reply_conclusion(rows, after_sequence=after_sequence)
+    except Exception as e:
+        logger.warning(f"Task keeper: could not read the reply ({type(e).__name__})")
+        return None
 
 
 async def still_scheduled(

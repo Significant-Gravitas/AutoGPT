@@ -6,7 +6,9 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 
+from backend.copilot.model import ChatSessionInfo
 from backend.copilot.tasks import facts
 from backend.copilot.tasks.chat_rows_fixtures import (
     ONBOARDING_ANSWER,
@@ -18,10 +20,13 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     user_row,
 )
 from backend.copilot.tasks.facts import row_facts, still_scheduled
+from backend.copilot.tasks.start import ChatRead
 from backend.data.expert_task_models import (
+    ExpertTask,
     ExpertTaskFile,
     ExpertTaskLink,
     ExpertTaskLinkKind,
+    ExpertTaskStep,
 )
 
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
@@ -181,3 +186,88 @@ def test_the_opening_question_card_is_open_until_the_customer_types():
     refused = onboarding_card(1, "o", refused=True)
     assert row_facts(refused, after_sequence=0).card_open is False
     assert row_facts([user_row(1, "Hello")], after_sequence=0).card_open is False
+
+
+def test_a_reply_that_cannot_be_read_costs_the_lead_and_nothing_else(mocker):
+    """The keeper never fails a task's keeping on the reply's conclusion:
+    the other facts still come through."""
+    mocker.patch.object(facts, "reply_conclusion", side_effect=RuntimeError)
+
+    read = row_facts(
+        [user_row(1, "Go on."), assistant_row(2, "**My pick is Buffer.**")],
+        after_sequence=0,
+    )
+
+    assert (read.fresh, read.customer_wrote_at, read.conclusion) == (True, 1, None)
+
+
+def _open_task() -> ExpertTask:
+    return ExpertTask(
+        id="task-1",
+        user_id="user-1",
+        expert_id=None,
+        session_id="sess-1",
+        from_session_id=None,
+        start_message_id=None,
+        start_sequence=None,
+        origin_ref="turn:turn-0",
+        title="Social scheduling tools",
+        status=ExpertTaskStatus.WORKING,
+        origin=ExpertTaskOrigin.TODO_LIST,
+        steps=[ExpertTaskStep(name="Compare prices", state="done")],
+        standing=None,
+        waiting_on=None,
+        result=None,
+        next_step=None,
+        last_sequence=0,
+        skipped_at=None,
+        seen_at=None,
+        finished_at=None,
+        last_turn_at=None,
+        version=1,
+        created_at=NOW,
+        updated_at=NOW,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holds_chat_facts", [True, False])
+async def test_only_the_task_that_holds_the_chat_s_facts_reads_the_reply(
+    mocker, holds_chat_facts: bool
+):
+    """Each open task in the chat is kept in turn; the reply's conclusion is
+    only ever given to the one this run's signals tie to, so no other task's
+    keeping reads the reply."""
+    read_reply = mocker.patch.object(
+        facts, "reply_conclusion", return_value="My pick is Buffer."
+    )
+    db = MagicMock()
+    db.list_task_links = AsyncMock(return_value=[])
+    db.read_task_asks = AsyncMock(return_value=None)
+    mocker.patch.object(facts, "expert_tasks_db", return_value=db)
+    read = ChatRead(
+        session=ChatSessionInfo(
+            session_id="sess-1",
+            user_id="user-1",
+            usage=[],
+            started_at=NOW,
+            updated_at=NOW,
+        ),
+        rows=[user_row(1, "Go on."), assistant_row(2, "**My pick is Buffer.**")],
+        fresh_from=1,
+        last_sequence=2,
+    )
+
+    gathered = await facts.gather_facts(
+        read,
+        _open_task(),
+        outcome="completed",
+        paused=False,
+        waiting_cards={},
+        holds_chat_facts=holds_chat_facts,
+    )
+
+    assert gathered.rows.conclusion == (
+        "My pick is Buffer." if holds_chat_facts else None
+    )
+    assert read_reply.call_count == (1 if holds_chat_facts else 0)

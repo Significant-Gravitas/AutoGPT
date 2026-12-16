@@ -96,6 +96,40 @@ def test_the_limits_are_the_card_s():
             id="the newest of two alike",
         ),
         pytest.param(
+            (
+                "My pick is Buffer.\n\nIf Instagram matters most, I'd recommend "
+                "Later instead.",
+            ),
+            "My pick is Buffer.",
+            id="a pick before a conditional alternative",
+        ),
+        pytest.param(
+            (
+                "My pick is Buffer.\n\nFor photos alone, I'd recommend Later "
+                "instead.",
+            ),
+            "My pick is Buffer.",
+            id="a stated pick before a softer word for another",
+        ),
+        pytest.param(
+            ("**I'd recommend Later for photos.**\n\nMy pick is Buffer " "overall.",),
+            "My pick is Buffer overall.",
+            id="a stated pick before a bold softer one",
+        ),
+        pytest.param(
+            (
+                "When it comes to price, my pick is Buffer.\n\nI can find the "
+                "best value plan for you next.",
+            ),
+            "When it comes to price, my pick is Buffer.",
+            id="a pick before an offer",
+        ),
+        pytest.param(
+            ("Instead of Hootsuite, my pick is Buffer.",),
+            "Instead of Hootsuite, my pick is Buffer.",
+            id="a pick over another",
+        ),
+        pytest.param(
             ("The weekly report is in report.md, with every total checked.",),
             None,
             id="a report with no conclusion",
@@ -141,19 +175,50 @@ def test_a_sentence_naming_a_tool_the_turn_called_is_not_taken():
 @pytest.mark.parametrize(
     "reply",
     [
-        "word " * 5_000 + "**My pick is Buffer.**",
-        "**" * 10_000,
-        "a_" * 10_000,
-        "My pick is " + "very " * 5_000 + "good.",
+        pytest.param("word " * 5_000 + "**My pick is Buffer.**", id="a late pick"),
+        pytest.param("**" * 10_000, id="bold marks"),
+        pytest.param("a_" * 10_000, id="underscores"),
+        pytest.param("My pick is " + "very " * 5_000 + "good.", id="a long pick"),
+        pytest.param(
+            "[" * 19_990 + "\n**My pick is Buffer.**", id="a line of brackets"
+        ),
+        pytest.param("[a" * 9_995 + "\n**My pick is Buffer.**", id="a line of links"),
+        pytest.param(
+            "Buffer is cheap. " * 150 + "**My pick is Buffer.**",
+            id="a pick at the end of a long line",
+        ),
     ],
 )
 def test_a_long_reply_is_read_in_bounded_time(reply):
-    """Only the first 20,000 characters of a reply are read, so a pick past
-    them is not seen, and no reply makes the read take long."""
+    """Only whole lines in the first 20,000 characters of a reply are read,
+    and no line longer than 2,000 characters, so a pick past them is not
+    seen, and no reply makes the read take long."""
     started = time.monotonic()
 
     assert reply_conclusion(_turn(reply), after_sequence=0) is None
     assert time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param("[" * 1_990, id="unclosed brackets"),
+        pytest.param("[a" * 995, id="unclosed links"),
+    ],
+)
+def test_no_line_makes_the_read_take_long(line):
+    """The most a turn's reply is read: three replies of whole lines, each
+    line just under the length a paragraph may have. Every pattern goes
+    over a line once, so reading it all takes a few milliseconds; a link
+    pattern that went back over the line once per bracket took about a
+    second."""
+    reply = "\n".join([line] * (20_000 // (len(line) + 1)))
+    rows = _turn(reply, reply, reply)
+    started = time.monotonic()
+
+    reply_conclusion(rows, after_sequence=0)
+
+    assert time.monotonic() - started < 0.3
 
 
 @pytest.mark.parametrize(
@@ -229,6 +294,31 @@ def test_a_found_line_is_one_plain_sentence_a_card_may_show(said, line):
         ),
         pytest.param(
             [
+                "Buffer is based on a per-channel price",
+                "Later came from a fork of an older tool",
+                "Pricing as of December 2026: $6",
+            ],
+            [
+                "Buffer is based on a per-channel price",
+                "Later came from a fork of an older tool",
+                "Pricing as of December 2026: $6",
+            ],
+            id="findings on where a thing came from or a date",
+        ),
+        pytest.param(
+            [
+                "Totals are based on the export you sent",
+                "All figures came from the vendors' own pages",
+                "Buffer covers all six networks you use",
+            ],
+            [
+                "Buffer covers all six networks you use",
+                "Totals are based on the export you sent",
+            ],
+            id="where the figures come from is a caveat",
+        ),
+        pytest.param(
+            [
                 "Keep in mind prices are based on monthly billing",
                 "**Buffer** covers all six networks you use",
                 "See https://buffer.com/pricing",
@@ -245,3 +335,76 @@ def test_a_found_line_is_one_plain_sentence_a_card_may_show(said, line):
 )
 def test_points_keep_findings_first_and_at_most_one_caveat_last(points, kept):
     assert ordered_points(points) == kept
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param("## My pick", id="a heading"),
+        pytest.param(
+            "**My recommendation**\n\nBuffer is the cheapest.", id="a bold label"
+        ),
+        pytest.param("Want me to go with Buffer?", id="a question"),
+        pytest.param("Tell me which one to go with.", id="go with mid-sentence"),
+        pytest.param("| Buffer | best value |\n|---|---|", id="a table row"),
+        pytest.param("> My pick is Later.", id="a quote"),
+        pytest.param("**Summary**\n\nAll three are compared.", id="a bold heading"),
+        pytest.param("**All done.**", id="a short bold line"),
+        pytest.param(
+            "If Instagram matters most, I'd recommend Later instead.",
+            id="a conditional alternative",
+        ),
+        pytest.param(
+            "Should you post mostly video, the best fit is Later.",
+            id="an alternative on a condition",
+        ),
+        pytest.param(
+            "All three steps are done. If you tell me your budget, I can find "
+            "the best option for you.",
+            id="an offer",
+        ),
+        pytest.param(
+            "I can find the best value plan for you next.", id="an offer with I can"
+        ),
+        pytest.param("Let me know and I'd recommend a plan.", id="an offer that asks"),
+        pytest.param(
+            "I'll go with Buffer for now and set it up tomorrow.",
+            id="a plan for what comes next",
+        ),
+        pytest.param(
+            "Instead, I'd recommend Later for photos.", id="another way instead"
+        ),
+    ],
+)
+def test_a_line_that_states_no_conclusion_is_not_taken(reply):
+    assert reply_conclusion(_turn(reply), after_sequence=0) is None
+
+
+@pytest.mark.parametrize(
+    "replies",
+    [
+        pytest.param(
+            ("My pick is Later.", "On a second look, my pick is buffer.com."),
+            id="an older pick behind a newer one with an address",
+        ),
+        pytest.param(
+            ("I'd go with Later for photos.", "**My pick is the Buffer job.**"),
+            id="a weaker sentence behind a bold pick a card may not show",
+        ),
+    ],
+)
+def test_when_the_best_sentence_cannot_be_shown_no_other_is_taken(replies):
+    """Only the best sentence is tried: a weaker or older one may name
+    another pick, so the card says the task finished instead."""
+    assert reply_conclusion(_turn(*replies), after_sequence=0) is None
+
+
+def test_a_third_finding_comes_before_a_caveat():
+    points = [
+        "Reviews and reliability were not checked",
+        "Buffer covers all six networks you use",
+        "Hootsuite has the best analytics",
+        "Later is best for Instagram",
+    ]
+
+    assert ordered_points(points) == points[1:]

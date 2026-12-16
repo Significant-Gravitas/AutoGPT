@@ -766,6 +766,46 @@ finish that has none (`outcomes.finished_result`), so Otto's email tells a
 finish whether or not the model wrote its line. With no platform key the
 level is off and reads nothing, not even the allowance.
 
+**A finished task leads with the Expert's conclusion.** Its `found`, the
+sentence Home's result card and the chat's card lead with, comes from the
+first of these that gives one: the Expert's own, with its next step
+(`offer_next_step`); else level 3's, asked in the same call as the result
+line for a task level 1 or Jev closed this run, from the end of the reply
+that finished it (`<last_reply>`: the Expert's own words since the task was
+last kept, the last 1,500 characters, made safe as the packet is), only for
+the task this run's signals tie to, and kept only as
+`conclusion.found_line` keeps it; else the sentence in that reply that
+states the result (`conclusion.reply_conclusion`, no model, written by
+level 1 in the closing write through `outcomes.finished_result`, so it also
+fills a task Jev or level 3 closed and works with this level off); else
+none, and the card leads with the result line or "I finished “…”." as
+before. The reply's sentence is the newest of the best kind: a stated pick
+("my pick", "my recommendation", "bottom line", "verdict" and the like) in
+bold, then one not in bold, then a softer word for one ("I'd recommend",
+"best fit", "go with" at its start and the like) in bold, then one not in
+bold, then a whole bold sentence of four words or more. So "If Instagram
+matters most, I'd recommend Later instead." after "My pick is Buffer."
+never takes the pick's place. A sentence that weighs an alternative (it
+opens on "If", "Unless", "When", "Should", "Otherwise", "Alternatively",
+"Instead" or "Want", though not "When it comes to" or "Instead of") or
+offers more work ("I can", "I could", "let me know", "tell me", "if you
+want" and the like) is never taken, nor is "I'll go with", which plans
+what comes next. Only the Expert's own text since the task was last kept
+is read (never the
+customer's, a tool's answer, an earlier turn or a quote), each reply's
+whole lines within its first 20,000 characters, 60,000 in all, and no line
+over 2,000 characters, heading, table row, code block, question or
+sentence without a full stop; every pattern is linear in the line, so no
+reply holds up the keeper. Only the task this run's signals tie to reads
+the reply. Only that one
+sentence is tried: when a card may not show it (a link, an id, a word a
+card never shows, a tool the turn called), the card says "I finished
+“…”.", never a weaker sentence that may name an older pick. The closing
+write's level 1 `keeper_decision` event says who wrote the `found` it gives
+(`"found": "model"` or `"reply"`; nothing when it keeps the Expert's), in
+the database only. The result line's ask says to name no file, since the
+card lists them and a line naming a `.md` file is refused as an address.
+
 Nothing on a card rests on the Expert, or the model, saying it is done. The
 words never set a status: a settled "finished" closes the task only when the
 saved facts allow it, as Jev's does, and "finished" is only asked when Jev
@@ -1046,8 +1086,10 @@ turn). A card parked in a later turn never joins an older group.
   the to-do list (never tick it or rename it to say so), do not retry it and
   finish the rest; carry on with the open task when the person comes back;
   in the reply that finishes a task, call `offer_next_step` once before the
-  last words, with what was found in one sentence (`found`), up to three
-  short points (`points`) and the one next step; every finished task offers
+  last words, with the conclusion in one sentence (`found`: the pick,
+  recommendation or answer, as the reply states it), up to three findings
+  that back it up (`points`, at most one caveat, last) and the one next
+  step; every finished task offers
   exactly one next step, and never a next step or a repeat in the reply's
   text. Step names are read by the customer (on
   the chat's card, on Home and in the email), so each names the step's
@@ -1076,19 +1118,33 @@ turn). A card parked in a later turn never joins an older group.
   repeat's cron valid and its button the server's words for it, and the ask,
   title and any button not the server's each one line a card may show,
   `words.card_line`, else the model is told which to write again), which
-  level 3's step goes through too. In the same write, what the Expert found
-  goes on the task's result (`ExpertTaskResult.found`, one sentence of at
-  most 140 characters, and `points`, up to three of at most 100 each, in the
-  result's JSON, no migration), its counts, files and result line kept. Each
-  is kept only as one plain line a card may show (`words.card_line`: no link,
-  markup or second line, none of the words a card never shows, "agent",
-  "job", "subtask", "sub-session" or "sandbox" among them, within its
-  length); one that is not is left out,
+  level 3's step goes through too. In the same write, the Expert's
+  conclusion goes on the task's result (`ExpertTaskResult.found`, one
+  sentence of at most 140 characters, and `points`, up to three of at most
+  100 each, in the result's JSON, no migration), its counts, files and
+  result line kept. Bold and italic marks are taken off first, so "**My pick
+  is Buffer.**" is kept as "My pick is Buffer.". Each is kept only as one
+  plain line a card may show (`words.card_line`: no link, markup or second
+  line, none of the words a card never shows, "agent", "job", "subtask",
+  "sub-session" or "sandbox" among them, within its length; the sentence
+  also holds no id, no name joined by an underscore and nothing the keeper
+  would withhold, `conclusion.found_line`); one that is not is left out,
   the step is stored all the same, and the tool's answer names what was left
-  out. A call that gives neither leaves an earlier `found` and `points` as
-  they are. The keeper's later writes carry them through
-  (`outcomes.result_after`, `outcomes.finished_result`, level 3's result
-  line): they are never dropped and never written by the keeper. It is
+  out. The points keep the findings first, in the order given, then the
+  first caveat, if any, three in all (`conclusion.ordered_points`); a caveat
+  is a point that says how far the findings go ("not checked", where the
+  prices, data or figures come from or what they are based on, "may
+  change", or one that starts "Note" or "Keep in mind"). A finding that
+  only holds a "not" ("Buffer does not support TikTok"), says where a thing
+  itself came from or what it is based on ("Buffer is based on a
+  per-channel price") or gives a date ("Pricing as of December 2026: $6")
+  stays a finding. A call that gives neither leaves an
+  earlier `found` and `points` as they are, and one with points but no
+  usable sentence keeps the `found` the result has. The keeper's later
+  writes carry them through (`outcomes.result_after`,
+  `outcomes.finished_result`, level 3's result line) and never drop them;
+  the keeper writes a `found` only for a finished task that has none (see
+  "Level 3"). It is
   refused on every routine turn (one of
   `permissions.ROUTINE_SELF_ESCALATION_TOOLS`) and on any turn nobody is
   watching (`context.is_unattended_turn`): such a turn reads pages nobody
@@ -1190,7 +1246,7 @@ chat never shows tasks.
   step it stopped at ("Stuck at: …"), never the title alone. A finished
   card carries the same result as Home's result card (`TaskResult`): no
   "Result" label; the sentence it leads with, the task view's `result_lead`
-  (what the Expert found, else its result line, else "I finished “…”."),
+  (the Expert's conclusion, else its result line, else "I finished “…”."),
   in medium weight; up to three points as Home lists them ("What I found",
   none given, no list); the files as Home's quiet `surface-muted` rows with
   a secondary "Open" (`FileRow`); the counts of the answered actions
@@ -1517,8 +1573,9 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   check). A finished task's `result_lead` is the words its result leads
   with, on Home's result card (its `ask`) and on the chat's card alike, from
   one helper (`card_copy.result_lead`), so the two never lead with different
-  words: what the Expert found (`result.found`, given with the next step),
-  else the result line a model wrote, else, with only the plain line, "I
+  words: the Expert's conclusion (`result.found`: its own, level 3's or
+  the sentence in its finishing reply that states the result, see "Level
+  3"), else the result line a model wrote, else, with only the plain line, "I
   finished “<title>”.", and the files and counts go under it. A task that is
   not DONE has none. A title's own closing full stop goes outside the
   quote, and a title that ends in "?", "!" or the "…" of a trimmed title
@@ -1862,8 +1919,8 @@ and asks for no tasks.
   one column with no work pane: the Expert (a 40 px face) with "New" at the
   end of the byline as the info dot and a grey word (`NewMark`, never a
   pill, and never "Skipped": results are not skipped); the lead as the
-  card's h4 in the `h5` style, which is the server's `result_lead` (what the
-  Expert found, else its result line, else "I finished “…”.", sent as the
+  card's h4 in the `h5` style, which is the server's `result_lead` (the
+  Expert's conclusion, else its result line, else "I finished “…”.", sent as the
   card's ask); what the answered actions came to as one grey line when any
   were counted ("8 sent, 2 not sent", from the result's counts, so a file
   count never repeats the file rows); up to three points as a plain list
