@@ -8,6 +8,9 @@ import {
 } from "./PaywallToast";
 
 const CHATGPT_PROVIDER = "codex";
+// Opens the Max upgrade confirmation for a Pro user; anyone else gets the
+// billing page.
+const MAX_UPGRADE_PATH = "/settings/billing?upgrade=MAX";
 
 // A subscription the user brings, named so they know which connect was
 // refused. Anything not listed is a plain service.
@@ -58,7 +61,9 @@ export function toastIfConnectPlanRequired(error: unknown, provider: string) {
     variant: "destructive",
     duration: PAYWALL_TOAST_DURATION_MS,
     replaceKey: PAYWALL_TOAST_KEY,
-    action: <PaywallToastAction label="Upgrade to Max" />,
+    action: (
+      <PaywallToastAction label="Upgrade to Max" href={MAX_UPGRADE_PATH} />
+    ),
   });
   return true;
 }

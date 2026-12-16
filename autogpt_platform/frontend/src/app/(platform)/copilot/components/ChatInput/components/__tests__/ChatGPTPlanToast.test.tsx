@@ -1,7 +1,12 @@
 import { getGetPlatformConfigMockHandler200 } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -55,7 +60,7 @@ describe("connecting ChatGPT below Max", () => {
       expect(links).toHaveLength(1);
       return links[0];
     });
-    expect(upgrade.getAttribute("href")).toBe("/settings/billing");
+    expect(upgrade.getAttribute("href")).toBe("/settings/billing?upgrade=MAX");
     expect(
       screen.queryByText("Connecting a service needs an active plan"),
     ).toBeNull();
@@ -70,12 +75,20 @@ describe("connecting ChatGPT below Max", () => {
     );
     await clickConnect();
 
-    expect(await screen.findByText(MAX_TITLE)).toBeDefined();
+    const toast = (await screen.findByText(MAX_TITLE)).closest(
+      "[data-sonner-toast]",
+    );
+    expect(toast).not.toBeNull();
     expect(
       await screen.findByText("Ask whoever runs this server to set one up."),
     ).toBeDefined();
     expect(
       screen.queryByText("Use your ChatGPT subscription on Max or higher."),
+    ).toBeNull();
+    expect(
+      within(toast as HTMLElement).queryByRole("link", {
+        name: "Upgrade to Max",
+      }),
     ).toBeNull();
   });
 
