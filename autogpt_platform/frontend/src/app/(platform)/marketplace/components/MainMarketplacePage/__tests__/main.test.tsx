@@ -1,5 +1,6 @@
 import { getGetV2ListStoreAgentsResponseMock } from "@/app/api/__generated__/endpoints/store/store.msw";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -91,9 +92,8 @@ describe("MainMarketplacePage", () => {
     expect(
       await screen.findByRole("heading", { name: /hire an AI expert/i }),
     ).toBeDefined();
-    await waitFor(() =>
-      expect(screen.queryByTestId("tab-intro-overlay")).toBeNull(),
-    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(screen.queryByTestId("tab-intro-overlay")).toBeNull();
     expect(
       screen.queryByRole("dialog", { name: "Workflows ready to work." }),
     ).toBeNull();
