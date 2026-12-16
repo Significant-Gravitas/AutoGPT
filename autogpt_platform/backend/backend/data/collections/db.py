@@ -6,6 +6,7 @@ parallel writers to one collection take turns: two upserts of one key make one
 row, and parallel adds cannot pass the row limit together.
 """
 
+import logging
 import uuid
 from datetime import date, datetime, timezone
 from typing import Any
@@ -90,6 +91,10 @@ TITLE_RESULTS = 10
 # Rows listed per collection that links to a row.
 RELATED_ROWS = 20
 MAX_ACTIVITY = 30
+# Tries at a schema change Postgres keeps stopping for a deadlock with a recompute.
+SCHEMA_CHANGE_TRIES = 3
+
+logger = logging.getLogger(__name__)
 
 
 async def list_collections(user_id: str) -> list[CollectionInfo]:
@@ -712,28 +717,47 @@ async def change_schema(
     """A change to a collection's name, fields or key, by the owner or Otto."""
     zone = await owner_zone(user_id)
     claimed: str | None = None
+    tried = 0
     try:
-        async with transaction() as tx:
-            await computed.lock_for_change(tx, user_id, collection)
-            locked = await _lock(tx, user_id, collection, create=False)
-            if change.recomputes():
-                await computed.claim_recompute(locked)
-                claimed = locked.id
-            if change.rename and name_key(change.rename) != locked.nameKey:
-                await _refuse_taken_name(tx, user_id, change.rename)
-            await rules.pause_on_removed_fields(tx, locked, change.remove_fields)
-            updated = await apply_schema_change(
-                tx, locked, change, user_id, outside=writer != OWNER, zone=zone
-            )
-            count = await CollectionRow.prisma(tx).count(
-                where={"collectionId": locked.id}
-            )
-        if claimed and computed.formulas_moved(locked, updated):
-            await computed.recompute(user_id, updated.id)
+        while True:
+            tried += 1
+            try:
+                async with transaction() as tx:
+                    await computed.lock_for_change(tx, user_id, collection)
+                    locked = await _lock(tx, user_id, collection, create=False)
+                    # A retry keeps the first try's claim; claiming again refuses it.
+                    if change.recomputes() and claimed is None:
+                        await computed.claim_recompute(locked)
+                        claimed = locked.id
+                    if change.rename and name_key(change.rename) != locked.nameKey:
+                        await _refuse_taken_name(tx, user_id, change.rename)
+                    await rules.pause_on_removed_fields(
+                        tx, locked, change.remove_fields
+                    )
+                    updated = await apply_schema_change(
+                        tx, locked, change, user_id, outside=writer != OWNER, zone=zone
+                    )
+                    count = await CollectionRow.prisma(tx).count(
+                        where={"collectionId": locked.id}
+                    )
+            except DataError as e:
+                # A recompute batch shares a collection this locks and waits on one
+                # this holds; no lock order prevents it, so try again.
+                if sqlstate_of(e) != DEADLOCK_DETECTED:
+                    raise
+                if tried == SCHEMA_CHANGE_TRIES:
+                    logger.error(
+                        "A schema change deadlocked on every try",
+                        extra={"user_id": user_id, "tries": tried},
+                    )
+                    raise
+                continue
+            if claimed and computed.formulas_moved(locked, updated):
+                await computed.recompute(user_id, updated.id)
+            return _info(updated, count)
     finally:
         if claimed:
             await computed.release_recompute(claimed)
-    return _info(updated, count)
 
 
 async def _delete_rows(
