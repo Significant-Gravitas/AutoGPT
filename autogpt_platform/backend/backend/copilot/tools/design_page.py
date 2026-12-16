@@ -26,9 +26,10 @@ from backend.api.features.pages.service import (
     resolve_record,
     stored_design,
 )
+from backend.api.features.pages.sources import PageSources
 from backend.copilot.gate.subject import NO_OP, Subject
 from backend.copilot.model import ChatSession
-from backend.data.collections.model import CollectionRowRecord
+from backend.data.collections.model import CollectionInfo, CollectionRowRecord
 from backend.data.db_accessors import pages_db
 from backend.util.feature_flag import Flag, is_feature_enabled
 
@@ -157,7 +158,7 @@ class DesignPageTool(BaseTool):
             return _error(_problems(problems), "invalid_page", session_id)
         if kwargs.get("save") is True:
             return await _save(
-                user_id, session, design, record, pin, kwargs.get("based_on")
+                user_id, session, design, sources, record, pin, kwargs.get("based_on")
             )
         page = await resolve_page(
             user_id,
@@ -172,6 +173,7 @@ class DesignPageTool(BaseTool):
             f"Preview shown to the user. Save it{based_on} only once they apply it.",
             session_id,
             page,
+            sources,
             saved=False,
         )
 
@@ -180,6 +182,7 @@ async def _save(
     user_id: str,
     session: ChatSession,
     design: PageDesign,
+    sources: PageSources,
     record: Any,
     pin: str | None,
     based_on: Any,
@@ -229,6 +232,7 @@ async def _save(
         f"Saved at revision {saved.revision}. The page is in Pages.{where}",
         session_id,
         page,
+        sources,
         saved=True,
     )
 
@@ -261,7 +265,12 @@ def catalogue() -> dict[str, Any]:
 
 
 def _page_response(
-    message: str, session_id: str, page: ResolvedPage, *, saved: bool
+    message: str,
+    session_id: str,
+    page: ResolvedPage,
+    sources: PageSources,
+    *,
+    saved: bool,
 ) -> ToolResponseBase:
     page, clipped = _clipped(page)
     return PageResponse(
@@ -270,10 +279,10 @@ def _page_response(
         page=page,
         saved=saved,
         clipped=clipped,
-    ).from_outside(*_outside_parts(page))
+    ).from_outside(*_outside_parts(page, sources))
 
 
-def _outside_parts(page: ResolvedPage) -> list[Any]:
+def _outside_parts(page: ResolvedPage, sources: PageSources) -> list[Any]:
     """Every value on *page* read from a run, a review or memory, not written by Otto."""
     parts: list[Any] = []
     for s in page.sections:
@@ -295,9 +304,9 @@ def _outside_parts(page: ResolvedPage) -> list[Any]:
         elif isinstance(s, PageCollectionTable):
             parts += [p for row in s.rows for p in _outside_row(row, s.key_field)]
             parts += [c.options for c in s.columns if c.options]
-            parts += _outside_names(
-                s, [c.field for c in s.columns if c.named_from_outside]
-            )
+            # Its rows name every field they were edited in, not only its columns.
+            collection = sources.collections.get(s.collection_id)
+            parts += _outside_names(s, _named_from_outside(collection))
         elif isinstance(s, PageCollectionNumbers):
             parts.append(s.block)
             parts += _outside_names(s, [])
@@ -311,6 +320,11 @@ def _outside_names(
     gave them."""
     named = [section.collection_name] if section.collection_named_from_outside else []
     return [named + fields] if named or fields else []
+
+
+def _named_from_outside(collection: CollectionInfo | None) -> list[str]:
+    fields = collection.fields if collection else []
+    return [f.name for f in fields if f.named_from_outside]
 
 
 def _outside_row(row: CollectionRowRecord, key_field: str | None) -> list[Any]:

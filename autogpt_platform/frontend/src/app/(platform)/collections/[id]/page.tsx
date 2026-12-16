@@ -9,16 +9,13 @@ import { Flag } from "@/services/feature-flags/use-get-flag";
 import { withFeatureFlag } from "@/services/feature-flags/with-feature-flag";
 import NextLink from "next/link";
 import { useParams } from "next/navigation";
-import { useUserTimezone } from "@/lib/hooks/useUserTimezone";
 import { CollectionTable } from "../components/CollectionTable/CollectionTable";
-import { ownerZone } from "../components/CollectionTable/times";
 import { COLLECTIONS_LIST_HREF, useCollectionView } from "./useCollectionView";
 
 function CollectionView() {
   const { id } = useParams<{ id: string }>();
   const view = useCollectionView(id);
   const collection = view.collection;
-  const zone = ownerZone(useUserTimezone());
 
   if (view.isMissing) {
     return (
@@ -98,7 +95,7 @@ function CollectionView() {
             type: field.type,
             options: field.options,
             unit: field.unit,
-            zone: field.type === "date" ? zone : null,
+            zone: field.type === "date" ? view.zone : null,
           }))}
           rows={view.rows}
           total={view.total}

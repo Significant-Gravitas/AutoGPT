@@ -14,7 +14,12 @@ from backend.copilot.gate.policy import Effect, effect_for
 from backend.copilot.gate.subject import NO_OP
 from backend.copilot.model import ChatSession
 from backend.copilot.tools.render_ui_models import StatItem, StatsBlock
-from backend.data.collections.model import CollectionRowRecord, FieldType
+from backend.data.collections.model import (
+    CollectionField,
+    CollectionInfo,
+    CollectionRowRecord,
+    FieldType,
+)
 
 from . import flag_disabled_tools, get_available_tools
 from .design_page import (
@@ -211,9 +216,29 @@ def test_an_overflowing_row_leaves_its_room_to_the_next_table() -> None:
 def test_a_page_declares_the_names_someone_else_gave_its_collection(
     from_outside: bool,
 ) -> None:
-    table = _table(0, ["stage", "note"], FieldType.TEXT)
+    table = _table(0, ["stage", "note"], FieldType.TEXT, rows=1)
     table.collection_named_from_outside = from_outside
     table.columns[0].named_from_outside = from_outside
+    # Neither is a column, yet the key field and a hand-edited field show by name.
+    table.key_field = "lead_id"
+    table.rows[0].manual_fields = ["budget"]
+    pipeline = CollectionInfo(
+        id="c0",
+        name="Pipeline",
+        fields=[
+            CollectionField(name=n, type=FieldType.TEXT, named_from_outside=outside)
+            for n, outside in [
+                ("stage", from_outside),
+                ("note", False),
+                ("lead_id", from_outside),
+                ("budget", from_outside),
+            ]
+        ],
+        key_field="lead_id",
+        revision=1,
+        updated_at=datetime.now(UTC),
+        named_from_outside=from_outside,
+    )
     numbers = PageCollectionNumbers(
         kind="collection_numbers",
         index=1,
@@ -223,10 +248,17 @@ def test_a_page_declares_the_names_someone_else_gave_its_collection(
         block=StatsBlock(type="stats", items=[StatItem(label="Booked", value="1")]),
     )
 
-    parts = _outside_parts(ResolvedPage(title="Leads", sections=[table, numbers]))
+    parts = _outside_parts(
+        ResolvedPage(title="Leads", sections=[table, numbers]),
+        PageSources(collections={"c0": pipeline}),
+    )
 
     names = [p for p in parts if isinstance(p, list) and "Pipeline" in p]
-    assert names == ([["Pipeline", "stage"], ["Pipeline"]] if from_outside else [])
+    assert names == (
+        [["Pipeline", "stage", "lead_id", "budget"], ["Pipeline"]]
+        if from_outside
+        else []
+    )
 
 
 def _table(

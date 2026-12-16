@@ -21,7 +21,11 @@ TABLE_PAGE_ROWS = 50
 
 
 async def resolve_table(
-    index: int, section: CollectionTableSection, source: RowSource, user_id: str
+    index: int,
+    section: CollectionTableSection,
+    source: RowSource,
+    user_id: str,
+    zone: str,
 ) -> PageCollectionTable:
     by_name = _by_name(source.fields)
     shown = [by_name[c.casefold()] for c in section.columns if c.casefold() in by_name]
@@ -37,16 +41,7 @@ async def resolve_table(
         collection_name=source.name,
         collection_named_from_outside=source.named_from_outside,
         title=section.title,
-        columns=[
-            PageTableColumn(
-                field=f.name,
-                type=f.type,
-                options=f.options,
-                unit=f.unit,
-                named_from_outside=f.named_from_outside,
-            )
-            for f in shown
-        ],
+        columns=[_column(f, zone) for f in shown],
         dropped_columns=[c for c in section.columns if c.casefold() not in by_name],
         rows=[_only(row, names) for row in page.rows],
         total=page.total,
@@ -93,6 +88,17 @@ def _by_name(fields: list[CollectionField]) -> dict[str, CollectionField]:
         for name in (field.name, *field.aliases):
             found[name.casefold()] = field
     return found
+
+
+def _column(field: CollectionField, zone: str) -> PageTableColumn:
+    return PageTableColumn(
+        field=field.name,
+        type=field.type,
+        zone=zone if field.type is FieldType.DATE else None,
+        options=field.options,
+        unit=field.unit,
+        named_from_outside=field.named_from_outside,
+    )
 
 
 def _only(row: CollectionRowRecord, names: set[str]) -> CollectionRowRecord:

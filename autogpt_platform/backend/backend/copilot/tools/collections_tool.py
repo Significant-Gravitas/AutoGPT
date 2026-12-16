@@ -276,8 +276,10 @@ async def _update(
     held = (
         f" Kept the person's value in: {', '.join(row.pending)}." if row.pending else ""
     )
+    # The row names more fields than Otto sent: declare the collection's names.
+    collection = await collections_db().get_collection(user_id, args["collection"])
     return _rows_response(
-        f"Updated the row.{held}", session_id, None, [row], None, sent=[values]
+        f"Updated the row.{held}", session_id, collection, [row], None, sent=[values]
     )
 
 

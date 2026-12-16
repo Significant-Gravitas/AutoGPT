@@ -33,8 +33,10 @@ from backend.data.db_accessors import (
     experts_db,
     library_db,
     review_db,
+    user_db,
 )
 from backend.data.execution import ExecutionStatus, GraphExecution, GraphExecutionMeta
+from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from .collection_design import (
     CollectionNumbersSection,
@@ -222,7 +224,11 @@ async def _resolve(
         assert info is not None
         if isinstance(section, CollectionTableSection):
             return await resolve_table(
-                index, section, CollectionRowSource(info), reader.user_id
+                index,
+                section,
+                CollectionRowSource(info),
+                reader.user_id,
+                await reader.zone(),
             )
         assert isinstance(section, CollectionNumbersSection)
         return await resolve_numbers(
@@ -252,6 +258,10 @@ class _Reader:
         self.user_id = user_id
         self._followed = {run.graph_id: run for run in followed}
         self._tasks: dict[tuple[str, str], asyncio.Future[Any]] = {}
+
+    def zone(self) -> Awaitable[str]:
+        """The owner's time zone, which a collection's times are shown in."""
+        return self._once(("zone", ""), lambda: owner_zone(self.user_id))
 
     def recent(self, graph_id: str) -> Awaitable[list[GraphExecutionMeta]]:
         return self._once(("recent", graph_id), lambda: self._recent(graph_id))
@@ -1014,3 +1024,8 @@ def _first(*values: Any) -> Any:
 def _later(run: GraphExecutionMeta, than: GraphExecutionMeta) -> bool:
     never = datetime.min.replace(tzinfo=UTC)
     return (run.started_at or never) > (than.started_at or never)
+
+
+async def owner_zone(user_id: str) -> str:
+    """The owner's time zone, which their times are shown and their days read in."""
+    return get_user_timezone_or_utc((await user_db().get_user_by_id(user_id)).timezone)
