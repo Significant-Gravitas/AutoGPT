@@ -156,7 +156,7 @@ describe("expert change cards", () => {
     expect(screen.queryByText("You group the morning inbox.")).toBeNull();
   });
 
-  it("opens the side panel under the same title the card shows", async () => {
+  it("hands the side panel the job title the card shows", async () => {
     const user = userEvent.setup();
     render(
       <ExpertChangeCard
@@ -180,8 +180,8 @@ describe("expert change cards", () => {
     await user.click(screen.getByRole("button", { name: "Details" }));
 
     expect(
-      useCopilotUIStore.getState().artifactPanel.activeArtifact?.expert?.role,
-    ).toBe("Chief of Staff");
+      useCopilotUIStore.getState().artifactPanel.activeArtifact?.expert,
+    ).toMatchObject({ role: "Operations", jobTitle: "Chief of Staff" });
   });
 
   it("keeps the charter under Show more when the panel is unavailable", async () => {

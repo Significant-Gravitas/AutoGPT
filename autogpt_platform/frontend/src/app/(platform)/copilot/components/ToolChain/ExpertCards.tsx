@@ -214,7 +214,6 @@ function toExpertArtifact(
   expert: Record<string, unknown>,
   output: Record<string, unknown>,
   artifactId: string,
-  title: string | null,
 ): ArtifactRef {
   const name = str(expert, "name") ?? "New expert";
   return {
@@ -227,7 +226,8 @@ function toExpertArtifact(
       id: str(expert, "id") ?? null,
       kind: kindOf(output),
       name,
-      role: title,
+      role: str(expert, "role") ?? null,
+      jobTitle: str(expert, "job_title") ?? null,
       color: str(expert, "color") ?? null,
       tagline: str(expert, "tagline") ?? null,
       about: str(expert, "about") ?? null,
@@ -271,7 +271,7 @@ export function ExpertChangeCard({
 
   function handleShowMore() {
     if (panelAvailable && expert && artifactId) {
-      openArtifact(toExpertArtifact(expert, output, artifactId, role));
+      openArtifact(toExpertArtifact(expert, output, artifactId));
       return;
     }
     setShowCharter(!showCharter);

@@ -16,7 +16,16 @@ const fetched = {
     color: "",
   },
 };
+const roster: { data: Record<string, unknown>[] } = { data: [] };
 vi.mock("@/app/api/__generated__/endpoints/experts/experts", () => ({
+  useListExpertIdentities: (options: {
+    query: { select: (r: unknown) => unknown };
+  }) => ({
+    data: options.query.select({ status: 200, data: roster.data }),
+    isError: false,
+    isFetching: false,
+    isSuccess: true,
+  }),
   useGetExpert: (
     _id: string,
     options: { query: { enabled: boolean; select: (r: unknown) => unknown } },
@@ -104,5 +113,51 @@ describe("ExpertArtifactContent", () => {
 
     expect(fetched.enabled).toBe(false);
     expect(screen.getByText("You group the morning inbox.")).toBeDefined();
+  });
+
+  it("shows the job title, else the role's title, under the name", () => {
+    const { rerender } = render(
+      <ExpertArtifactContent
+        expert={expert({
+          role: "Market & Competitor Intelligence",
+          jobTitle: "Lead Market Analyst",
+        })}
+      />,
+    );
+    expect(screen.getByText("Lead Market Analyst")).toBeDefined();
+
+    rerender(
+      <ExpertArtifactContent
+        expert={expert({ role: "Market & Competitor Intelligence" })}
+      />,
+    );
+    expect(screen.getByText("Market Research Analyst")).toBeDefined();
+    expect(screen.queryByText("Market & Competitor Intelligence")).toBeNull();
+  });
+
+  it("follows the roster's job title for an expert on the team", () => {
+    roster.data = [
+      {
+        id: "exp-1",
+        name: "Ada",
+        avatar_url: null,
+        role: "Market & Competitor Intelligence",
+        job_title: "Lead Market Analyst",
+        is_archived: false,
+      },
+    ];
+
+    render(
+      <ExpertArtifactContent
+        expert={expert({
+          id: "exp-1",
+          applied: true,
+          role: "Market & Competitor Intelligence",
+        })}
+      />,
+    );
+
+    expect(screen.getByText("Lead Market Analyst")).toBeDefined();
+    roster.data = [];
   });
 });

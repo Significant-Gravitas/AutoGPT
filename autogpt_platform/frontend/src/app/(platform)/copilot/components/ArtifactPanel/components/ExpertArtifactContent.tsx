@@ -6,7 +6,7 @@ import { swatchClassFor } from "@/app/(platform)/raise/components/ColorStep/help
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
 import type { ExpertArtifact } from "../../../store";
-import { getExpertTitle } from "@/services/experts/expert-role-label";
+import { useCardExpertTitle } from "../../ToolChain/useCardExpertTitle";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
@@ -51,7 +51,8 @@ function useCharterFallback(artifact: ExpertArtifact): ExpertArtifact {
   if (!record) return artifact;
   return {
     ...artifact,
-    role: artifact.role ?? getExpertTitle(record.job_title, record.role),
+    role: artifact.role ?? record.role,
+    jobTitle: artifact.jobTitle ?? record.job_title ?? null,
     tagline: artifact.tagline ?? record.tagline ?? null,
     about: record.identity || null,
     boundaries: record.boundaries || null,
@@ -67,6 +68,13 @@ function useCharterFallback(artifact: ExpertArtifact): ExpertArtifact {
  *  the chat shows one line, this is everything the model wrote for them. */
 export function ExpertArtifactContent({ expert: artifact }: Props) {
   const expert = useCharterFallback(artifact);
+  // Resolved here, not when Details opened, so the panel follows the card
+  // when the roster answers after it opened.
+  const title = useCardExpertTitle({
+    id: expert.id,
+    role: expert.role,
+    job_title: expert.jobTitle,
+  });
   const status = expert.applied
     ? "On the team"
     : "Proposed — nothing created yet";
@@ -90,9 +98,9 @@ export function ExpertArtifactContent({ expert: artifact }: Props) {
           >
             {expert.name}
           </Text>
-          {expert.role && (
+          {title && (
             <Text variant="body" leading="5" tone="muted" className="truncate">
-              {expert.role}
+              {title}
             </Text>
           )}
         </div>
