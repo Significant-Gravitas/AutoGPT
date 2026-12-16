@@ -82,6 +82,7 @@ describe("a sign-in asked during the reply", () => {
       tasks: [asked],
       live: { taskId: asked.id, todos },
       chatRunning: true,
+      replyRunning: true,
     });
     expect(chip?.label).not.toContain("needs you");
     expect(chip?.tone).toBe("working");
