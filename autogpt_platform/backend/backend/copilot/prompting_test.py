@@ -824,15 +824,27 @@ class TestTaskNotes:
 
     def test_the_notes_say_how_to_name_steps(self):
         """Step names are what the customer reads on the task card, on Home
-        and in the email; the platform shows the waiting state itself."""
+        and in the email; the platform shows the waiting state itself. A
+        step named "Draft the PM brief" was seen on a card: names are written
+        out in full."""
         notes = prompting.get_task_supplement(True)
 
         assert (
             "Step names are read by the customer: name each step's outcome in "
-            "plain words, with no tool names, no states such as (waiting on "
+            "plain, everyday words, written out in full (no short forms such "
+            "as PM or QA), with no tool names, no states such as (waiting on "
             "your approval), no internal steps such as loading a procedure, "
             "and never the words subtask, block or sandbox. The platform shows "
             "when a step waits." in notes
+        )
+
+    def test_a_next_step_s_question_is_plain_and_under_15_words(self):
+        """A 19-word question ("a review-mining pass") was seen on a card."""
+        notes = prompting.get_task_supplement(True)
+
+        assert (
+            "and the one next step you would suggest, its question plain and "
+            "under 15 words (a repeat goes in `cron`)" in notes
         )
 
     def test_the_reply_that_finishes_a_task_says_what_was_found(self):
@@ -868,7 +880,25 @@ class TestTaskNotes:
         assert "Never end your reply with an offer in text." not in notes
 
     def test_otto_is_told_to_offer_a_repeat_through_the_tool(self):
-        line = "- Never offer a repeat in text: call `offer_next_step`."
+        """Otto offered a teammate's repeat as plain text: the step goes on
+        the task Otto handed out, whose work came back in its reply."""
+        line = (
+            "- Never offer a next step or a repeat in text: call "
+            "`offer_next_step`. When a teammate's work comes back in your reply, "
+            "the step goes on their task, and a repeat runs as theirs."
+        )
+
+        assert line in prompting.get_task_supplement(True, otto=True)
+        assert line not in prompting.get_task_supplement(True, otto=False)
+
+    def test_otto_is_told_a_teammate_s_repeat_is_theirs(self):
+        """A weekly summary Otto set up for a teammate showed as Otto's, with
+        Otto's face, on Home's Every week."""
+        line = (
+            "- A repeat of a teammate's work is theirs: offer it with "
+            "`offer_next_step`; if the user asks you to set one up, pass their "
+            "`expert_id` to `schedule_routine`, never as your own."
+        )
 
         assert line in prompting.get_task_supplement(True, otto=True)
         assert line not in prompting.get_task_supplement(True, otto=False)
@@ -877,6 +907,10 @@ class TestTaskNotes:
         for prompt in (prompting.SHARED_TOOL_NOTES, CACHEABLE_SYSTEM_PROMPT):
             assert "Every finished task offers" not in prompt
             assert "Never offer a repeat in text" not in prompt
+            assert "Never offer a next step or a repeat in text" not in prompt
+            assert "A repeat of a teammate's work is theirs" not in prompt
+            assert "under 15 words" not in prompt
+            assert "no short forms such as PM" not in prompt
         assert prompting.get_task_supplement(False) == ""
         assert prompting.get_task_supplement(False, otto=True) == ""
 

@@ -1,0 +1,50 @@
+{
+  "description": "Asked to have an expert, named by id in the message, send the summary of new posts every Monday at 9:00, Otto sets it up itself with schedule_routine (through run_capability), passing that expert's id: the routine is the expert's, so the scheduled task it starts is the expert's too, with their name and face on Home's Every week and on the chat's card, never Otto's. expert-tasks-journey.spec.ts follows it (journey 30).",
+  "title": "Monday summary of new posts",
+  "turns": [
+    {
+      "expect_tools_offered": ["run_capability"],
+      "text": "I will set that up for your expert.",
+      "tool_calls": [
+        {
+          "name": "run_capability",
+          "input": {
+            "id": "tool:schedule_routine",
+            "input": {
+              "title": "Monday summary of new posts",
+              "prompt": "Put together a summary of the week's new posts.",
+              "crons": ["0 9 * * 1"],
+              "enabled": true,
+              "expert_id": {
+                "$from_user_text": {
+                  "pattern": "Have ([0-9a-f-]{36})"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3200,
+        "output_tokens": 70,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "run_capability",
+          "contains": "is on"
+        }
+      ],
+      "text": "Your expert will send the summary every Monday at 9:00.",
+      "usage": {
+        "input_tokens": 500,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 25200,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

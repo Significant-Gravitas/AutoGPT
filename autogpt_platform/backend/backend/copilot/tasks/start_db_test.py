@@ -339,3 +339,78 @@ async def _handed_over_chat(user_id: str, expert_id: str, parent_id: str) -> str
         }
     )
     return row.id
+
+
+def _routine_set_up(*, asked_for: str | None, owner: str | None) -> list[ChatMessage]:
+    """The person's yes, a ``schedule_routine`` call that named *asked_for*,
+    and the answer that switched on the routine of *owner* (None is the
+    account's own, Otto's)."""
+    return [
+        user_row(0, "Yes, have them do it every Friday"),
+        call_row(
+            1,
+            "call-r",
+            "schedule_routine",
+            {"expert_id": asked_for} if asked_for else {},
+        ),
+        tool_row(
+            2,
+            "call-r",
+            {
+                "type": "routine",
+                "routine": {"id": "routine-1", "enabled": True},
+                "expert_id": owner,
+            },
+        ),
+    ]
+
+
+async def test_a_routine_otto_sets_up_for_an_expert_is_that_expert_s_task(user_id):
+    """A weekly summary Otto set up for a teammate showed as Otto's, with
+    Otto's face on Every week: the task a routine starts belongs to the
+    Expert whose routine runs it, not to the chat that set it up."""
+    expert_id = await new_expert(user_id)
+    otto_chat = await new_chat(user_id)
+    rows = _routine_set_up(asked_for=expert_id, owner=expert_id)
+
+    [task] = await open_chat_tasks(await _read(otto_chat, rows), [], turn_id="t")
+
+    assert (task.origin, task.session_id, task.expert_id) == (
+        ExpertTaskOrigin.SCHEDULE,
+        otto_chat,
+        expert_id,
+    )
+
+
+async def test_otto_s_own_routine_stays_otto_s(user_id):
+    otto_chat = await new_chat(user_id)
+    rows = _routine_set_up(asked_for=None, owner=None)
+
+    [task] = await open_chat_tasks(await _read(otto_chat, rows), [], turn_id="t")
+
+    assert task.expert_id is None
+
+
+async def test_the_routine_s_answer_names_the_owner_not_what_the_call_asked(
+    user_id,
+):
+    """The answer is the server's word on whose routine was switched on;
+    the call's arguments are only what the model asked for."""
+    expert_id = await new_expert(user_id)
+    otto_chat = await new_chat(user_id)
+    rows = _routine_set_up(asked_for=expert_id, owner=None)
+
+    [task] = await open_chat_tasks(await _read(otto_chat, rows), [], turn_id="t")
+
+    assert task.expert_id is None
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["named", "not named"])
+async def test_a_routine_in_an_expert_s_chat_stays_that_expert_s(user_id, named):
+    expert_id = await new_expert(user_id)
+    chat_id = await new_chat(user_id, expert_id)
+    rows = _routine_set_up(asked_for=None, owner=expert_id if named else None)
+
+    [task] = await open_chat_tasks(await _read(chat_id, rows), [], turn_id="t")
+
+    assert task.expert_id == expert_id

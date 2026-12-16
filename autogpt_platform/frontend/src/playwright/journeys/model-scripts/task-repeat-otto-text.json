@@ -1,0 +1,59 @@
+{
+  "description": "Otto is asked for a weekly summary of new posts from an expert named by id in the message, and delegates it with delegate_to_expert, waiting for nothing (wait_for_result 0); the expert's thread plays task-repeat-expert.json. Once the expert's task is Done, asked in Otto's chat whether the summary is ready, Otto gives the result and ends its reply by offering the repeat in its own words, as a plain question with no tool call: the shape a model writes when it does not call offer_next_step. The offer still has to become a next-step row on the expert's task. expert-tasks-journey.spec.ts follows it (journey 29).",
+  "title": "Weekly summary of new posts",
+  "turns": [
+    {
+      "expect_tools_offered": ["delegate_to_expert"],
+      "text": "I will ask your expert for this week's summary.",
+      "tool_calls": [
+        {
+          "name": "delegate_to_expert",
+          "input": {
+            "expert_id": {
+              "$from_user_text": {
+                "pattern": "Ask ([0-9a-f-]{36})"
+              }
+            },
+            "prompt": {
+              "$from_user_text": {
+                "pattern": ": (Put together a summary of this week's new posts \\[\\[script:task-repeat-expert#[A-Za-z0-9]+\\]\\])"
+              }
+            },
+            "wait_for_result": 0
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3100,
+        "output_tokens": 60,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "delegate_to_expert",
+          "contains": "still running"
+        }
+      ],
+      "text": "Your expert is putting the summary together in their chat.",
+      "usage": {
+        "input_tokens": 500,
+        "output_tokens": 15,
+        "cache_read_input_tokens": 25100,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_user_text": "Is the summary ready?",
+      "text": "It is ready: this week's summary of new posts is in summary.md.\n\nWant your expert to run this every Friday at 8:00?",
+      "usage": {
+        "input_tokens": 700,
+        "output_tokens": 30,
+        "cache_read_input_tokens": 25600,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

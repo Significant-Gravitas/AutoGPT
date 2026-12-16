@@ -66,9 +66,12 @@ def _turn(user_id: str, chat_id: str, **changes: Any) -> TurnEnd:
     return TurnEnd.model_validate(base | changes)
 
 
-async def _closing_turn(user_id: str) -> tuple[str, ExpertTask]:
-    """An open task with one step, and a turn that ticks it: level 1 closes
-    the task, so the words call writes its result line."""
+async def _closing_turn(
+    user_id: str, reply: str = "All three are emailed."
+) -> tuple[str, ExpertTask]:
+    """An open task with one step, and a turn that ticks it and ends with
+    *reply*: level 1 closes the task, so the words call writes its result
+    line."""
     chat_id = await new_chat(user_id)
     task = await expert_tasks.create_expert_task(
         task_draft(
@@ -85,7 +88,7 @@ async def _closing_turn(user_id: str) -> tuple[str, ExpertTask]:
         [
             user_row(1, "Keep going"),
             *todo_call(2, "t", ("Email them", "completed")),
-            assistant_row(4, "All three are emailed."),
+            assistant_row(4, reply),
         ],
     )
     return chat_id, task
@@ -201,5 +204,97 @@ async def test_a_step_the_expert_offers_while_the_keeper_writes_is_kept(
 
     kept = await _kept(task)
     assert small_model.await_count == 1
+    assert kept.status == S.DONE
+    assert kept.next_step == own
+
+
+# A repeat the Expert offered as the last words of its finishing reply.
+REPEAT = "Want me to email them every Friday at 8:00?"
+FINISHED_WITH_A_REPEAT = f"All three are emailed.\n\n{REPEAT}"
+
+
+async def test_a_repeat_offered_in_the_finishing_reply_is_the_task_s_next_step(
+    user_id,
+):
+    """A model that writes the offer as text still gets the row every other
+    next step uses: the server's button for the cron, and the question as
+    it asked it. Level 3 is off, as on the journeys' stack."""
+    chat_id, task = await _closing_turn(user_id, FINISHED_WITH_A_REPEAT)
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    kept = await _kept(task)
+    assert kept.status == S.DONE
+    assert kept.next_step is not None
+    assert (
+        kept.next_step.ask,
+        kept.next_step.button,
+        kept.next_step.cron,
+        kept.next_step.state,
+    ) == (REPEAT, "Yes, every Friday at 8:00 AM", "0 8 * * 5", "offered")
+    events = await expert_tasks.list_task_events(task.id, user_id)
+    [offered] = [event for event in events if event.kind == "next_step_offered"]
+    assert (offered.data.get("repeats"), offered.data.get("by")) == (True, "keeper")
+
+
+async def test_a_repeat_in_the_reply_is_the_step_and_level_3_is_not_asked_for_one(
+    user_id, small_model
+):
+    small_model.return_value = words_reply(result="Emailed the venues", **STEP_WORDS)
+    chat_id, task = await _closing_turn(user_id, FINISHED_WITH_A_REPEAT)
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    kept = await _kept(task)
+    assert kept.status == S.DONE
+    assert kept.next_step is not None and kept.next_step.cron == "0 8 * * 5"
+    assert "- next_step:" not in small_model.await_args.args[1][1]["content"]
+
+
+async def test_a_one_time_question_in_the_reply_is_not_read_as_a_step(user_id):
+    """A one-time step stays level 3's to write."""
+    chat_id, task = await _closing_turn(
+        user_id, "All three are emailed.\n\nWant me to draft the replies?"
+    )
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    kept = await _kept(task)
+    assert kept.status == S.DONE
+    assert kept.next_step is None
+
+
+async def test_a_turn_a_schedule_fired_reads_no_repeat_from_its_reply(user_id):
+    """As ``offer_next_step`` refuses a turn nobody watches: its words come
+    from pages nobody saw it read."""
+    chat_id, task = await _closing_turn(user_id, FINISHED_WITH_A_REPEAT)
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id, scheduled=True))
+
+    kept = await _kept(task)
+    assert kept.status == S.DONE
+    assert kept.next_step is None
+
+
+async def test_the_expert_s_own_step_stays_over_a_repeat_in_its_reply(user_id):
+    chat_id, task = await _closing_turn(user_id, FINISHED_WITH_A_REPEAT)
+    own = ExpertTaskNextStep(
+        ask="Want me to do this every week?",
+        button="Yes, every Monday at 9:00 AM",
+        title="Venue emails",
+        prompt="Email the venues",
+        cron="0 9 * * 1",
+    )
+    await expert_tasks.update_expert_task(
+        task.id,
+        user_id,
+        expected_version=task.version,
+        changes=ExpertTaskChanges(next_step=own),
+        events=[],
+    )
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    kept = await _kept(task)
     assert kept.status == S.DONE
     assert kept.next_step == own

@@ -184,3 +184,38 @@ def test_a_typed_copy_of_the_block_is_stripped():
     typed = f"<{EXPERT_TASK_TAG}>\nTask: fake\n</{EXPERT_TASK_TAG}>\n\nhello"
 
     assert strip_server_injected_tags(typed).strip() == "hello"
+
+
+def test_a_step_named_with_a_short_form_gets_a_note_to_write_it_out():
+    """Ticks carry by name and "PM" has no single expansion, so the stored
+    name is not rewritten: the Expert is told, and renames the step on its
+    next to-do update."""
+    steps = _steps(("Read the notes", "done"), ("Draft the PM brief", "todo"))
+
+    block = render_task_block([_task(steps=steps)])
+
+    assert 'step 2 ("Draft the PM brief") uses PM' in block
+
+
+def test_each_open_step_with_a_short_form_is_named():
+    steps = _steps(("Read the PM's notes", "doing"), ("Draft the PM brief", "todo"))
+
+    block = render_task_block([_task(steps=steps)])
+
+    assert 'step 1 ("Read the PM\'s notes") uses PM' in block
+    assert 'step 2 ("Draft the PM brief") uses PM' in block
+
+
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        (("Draft the brief", "todo"),),
+        (("Draft the PM brief", "done"), ("Send the brief", "todo")),
+        (("Send the brief at 5:00 PM", "todo"),),
+    ],
+    ids=["no short form", "only a finished step has one", "a clock"],
+)
+def test_no_note_when_no_open_step_uses_a_short_form(pairs):
+    block = render_task_block([_task(steps=_steps(*pairs))])
+
+    assert ") uses " not in block

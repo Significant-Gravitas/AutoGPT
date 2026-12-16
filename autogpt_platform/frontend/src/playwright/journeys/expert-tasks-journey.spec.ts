@@ -78,6 +78,12 @@ import approvalFails from "./model-scripts/task-approval-fails.json";
 import approvalOne from "./model-scripts/task-approval-one.json";
 import approvalsTen from "./model-scripts/task-approvals-ten.json";
 import approvalsDeclined from "./model-scripts/task-approvals-declined.json";
+import repeatExpert from "./model-scripts/task-repeat-expert.json";
+import repeatOtto from "./model-scripts/task-repeat-otto.json";
+import repeatOttoRoutine from "./model-scripts/task-repeat-otto-routine.json";
+import repeatOttoText from "./model-scripts/task-repeat-otto-text.json";
+import wordsFinish from "./model-scripts/task-words-finish.json";
+import wordsStart from "./model-scripts/task-words-start.json";
 import {
   approveButton,
   expectHalfHome,
@@ -176,6 +182,12 @@ const TASKS_ON = {
   accountFlags: ["expert-tasks"],
   flagOverrides: { "expert-tasks": true },
   expectedResponses: [RESUMED_AFTER_FINISH],
+};
+// A repeat every Friday at 8:00, and the button the server words for it
+// (`cadence.repeat_button`), whatever the model wrote.
+const FRIDAY_AT_EIGHT = {
+  cron: "0 8 * * 5",
+  button: "Yes, every Friday at 8:00 AM",
 };
 // Approval cards park only with copilot-auto-mode on; its chats are made in
 // Ask first, where platform tools always ask.
@@ -2269,6 +2281,487 @@ test.describe("tasks, flag on", () => {
       });
     });
   });
+
+  test("J28. Otto offers to repeat a teammate's work while it is still open: a next-step row on their task everywhere, and a yes makes the routine theirs", async ({
+    page,
+    journeyUser,
+    heldReplies,
+    lettingGo,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const otto = scriptedRun("task-repeat-otto");
+    const child = scriptedRun("task-repeat-expert");
+    const offered = repeatOtto.turns[1].tool_calls![0].input as Record<
+      string,
+      string
+    >;
+    let expert = {} as Expert;
+    let ottoChat = "";
+    let task = {} as Task;
+    let scheduledID = "";
+
+    await test.step("J28.1 tasks are on and an expert is hired", async () => {
+      await expectTasksOn(page);
+      expert = await hireExpert(page);
+      lettingGo.push(expert.id);
+    });
+
+    await test.step("J28.2 Otto gives the expert the weekly summary and, while it is still open, offers to repeat it every Friday at 8:00", async () => {
+      heldReplies.hold(child.nonce);
+      await startChat(
+        page,
+        `Ask ${expert.id} for this: Put together a summary of this week's new posts ${child.marker} ${otto.marker}`,
+      );
+      await expect(
+        page.getByText(repeatOtto.turns[2].text!, { exact: true }),
+        "Otto should end its reply",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      ottoChat = await currentSessionID(page);
+      await expectChatSettled(page, ottoChat);
+      await expect
+        .poll(
+          async () =>
+            (await readJournal(child.nonce)).filter(
+              (entry) => entry.kind === "turn",
+            ).length,
+          {
+            message: "the expert's closing reply should be held",
+            timeout: MODEL_TURN_TIMEOUT,
+          },
+        )
+        .toBe(2);
+      const { tasks, pointers } = await chatTasks(page, ottoChat);
+      expect(tasks, "Otto's chat has no task of its own").toEqual([]);
+      expect(pointers, "Otto's chat points to one task").toHaveLength(1);
+      task = pointers[0];
+      expect(task.status, "the expert's task is still open").toBe("WORKING");
+      expect(task.expert?.id, "the expert owns it").toBe(expert.id);
+    });
+
+    await test.step("J28.3 offer_next_step takes the step for the work Otto just handed out, so Otto never has to write the offer as text", async () => {
+      const turns = (await readJournal(otto.nonce)).filter(
+        (entry) => entry.kind === "turn",
+      );
+      expect
+        .soft(
+          (turns[2]?.checks ?? []).filter((check) => !check.ok),
+          "the tool should answer Offered, not refuse the open task Otto handed out",
+        )
+        .toEqual([]);
+    });
+
+    await test.step("J28.4 once the expert's reply ends, the task is Done and its next step is the repeat Otto offered", async () => {
+      // Away from Otto's chat and Home, so nothing marks the result seen
+      // before Home shows it.
+      await page.goto("/library");
+      await heldReplies.release(child.nonce);
+      await expectChatSettled(page, task.session_id);
+      await expect
+        .poll(
+          async () => {
+            const { pointers } = await chatTasks(page, ottoChat);
+            const done = pointers.find((pointer) => pointer.id === task.id);
+            return [done?.status ?? null, repeatOf(done)];
+          },
+          {
+            message:
+              "the repeat Otto offered should be the expert's task's next step, with the server's button",
+            timeout: KEEPER_TIMEOUT,
+          },
+        )
+        .toEqual([
+          "DONE",
+          { ...FRIDAY_AT_EIGHT, ask: offered.ask, state: "offered" },
+        ]);
+    });
+
+    await test.step("J28.5 the same row shows on Home's result card, Otto's pointer card and the expert's card", async () => {
+      await openTasksHome(page);
+      const result = homeSection(page, "Ready for you")
+        .getByRole("article")
+        .filter({
+          has: page.getByRole("button", { name: "Open summary.md" }),
+        });
+      await expect(result, "Home shows the result").toBeVisible({
+        timeout: KEEPER_TIMEOUT,
+      });
+      await expectRepeatRow(
+        result,
+        offered.ask,
+        "Home's result card offers the repeat as its next-step row",
+      );
+      await openChat(page, ottoChat);
+      await expectRepeatRow(
+        pointerCards(page),
+        offered.ask,
+        "Otto's pointer card offers the repeat as its next-step row",
+      );
+      await expect(
+        page.getByText(offered.ask, { exact: true }),
+        "the offer is on the card, never in Otto's text",
+      ).toHaveCount(1);
+      await openChat(page, task.session_id);
+      await expectRepeatRow(
+        taskCard(page, task.id),
+        offered.ask,
+        "the expert's card offers the repeat as its next-step row",
+      );
+    });
+
+    await test.step("J28.6 yes on the expert's card sets up the expert's routine, in the expert's chat", async () => {
+      const row = taskCard(page, task.id).getByRole("group", {
+        name: offered.ask,
+        exact: true,
+      });
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (r) =>
+            r.request().method() === "POST" &&
+            new URL(r.url()).pathname ===
+              `/api/proxy/api/tasks/${task.id}/next-step`,
+        ),
+        row
+          .getByRole("button", { name: FRIDAY_AT_EIGHT.button, exact: true })
+          .click(),
+      ]);
+      expect(response.status(), "the answer should land").toBe(200);
+      const body = (await response.json()) as {
+        next_task: { id: string; status: string } | null;
+        routine_id: string | null;
+      };
+      expect(body.routine_id, "a routine should be set up").toBeTruthy();
+      expect(body.next_task?.status).toBe("SCHEDULED");
+      scheduledID = body.next_task!.id;
+      expect(
+        await routineRow(body.routine_id!),
+        "the routine is the expert's, repeats as offered and runs in their chat",
+      ).toEqual({
+        expertId: expert.id,
+        crons: [FRIDAY_AT_EIGHT.cron],
+        on: true,
+        sessionMode: "PINNED",
+        sessionId: task.session_id,
+      });
+      const card = taskCard(page, scheduledID);
+      await expect(
+        scheduledNotice(card),
+        "the expert's chat shows the scheduled task",
+      ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+      await expect(card, "the scheduled card names the expert").toContainText(
+        expert.name,
+      );
+    });
+
+    await test.step("J28.7 Home's Every week and team row show the expert, never Otto", async () => {
+      await expectRepeatIsTheExperts(page, scheduledID, expert);
+    });
+
+    await test.step("J28.8 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(otto.nonce), repeatOtto);
+      expectEachTurnOnce(await readJournal(child.nonce), repeatExpert);
+      // Otto's title request quotes its message, whose first marker is the
+      // expert's, so both chats' titles are journaled under the expert's run.
+      await expectChargedWhatWasBilled(
+        journeyUser.id!,
+        [otto.nonce, child.nonce],
+        { followUps: [otto.nonce] },
+      );
+    });
+  });
+
+  test("J29. a repeat Otto writes as a question at the end of its reply is a next-step row on the teammate's task", async ({
+    page,
+    journeyUser,
+    heldReplies,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const otto = scriptedRun("task-repeat-otto-text");
+    const child = scriptedRun("task-repeat-expert");
+    const question = repeatOttoText.turns[2].text!.split("\n\n").at(-1)!;
+    let expert = {} as Expert;
+    let ottoChat = "";
+    let task = {} as Task;
+
+    await test.step("J29.1 tasks are on and an expert is hired", async () => {
+      await expectTasksOn(page);
+      expert = await hireExpert(page);
+    });
+
+    await test.step("J29.2 Otto gives the expert the weekly summary, and the expert finishes it with summary.md", async () => {
+      heldReplies.hold(child.nonce);
+      await startChat(
+        page,
+        `Ask ${expert.id} for this: Put together a summary of this week's new posts ${child.marker} ${otto.marker}`,
+      );
+      await expect(
+        page.getByText(repeatOttoText.turns[1].text!, { exact: true }),
+        "Otto should say the expert is on it",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      ottoChat = await currentSessionID(page);
+      await expectChatSettled(page, ottoChat);
+      await heldReplies.release(child.nonce);
+      const { tasks, pointers } = await chatTasks(page, ottoChat);
+      expect(tasks, "Otto's chat has no task of its own").toEqual([]);
+      expect(pointers, "Otto's chat points to one task").toHaveLength(1);
+      task = pointers[0];
+      expect(task.expert?.id, "the expert owns it").toBe(expert.id);
+      await expectChatSettled(page, task.session_id);
+      await expect
+        .poll(
+          async () => {
+            const { pointers } = await chatTasks(page, ottoChat);
+            const done = pointers.find((pointer) => pointer.id === task.id);
+            return [
+              done?.status ?? null,
+              (done?.result?.files ?? []).map((file) => file.name),
+            ];
+          },
+          {
+            message: "the expert's task should be Done with summary.md",
+            timeout: KEEPER_TIMEOUT,
+          },
+        )
+        .toEqual(["DONE", ["summary.md"]]);
+    });
+
+    await test.step("J29.3 asked if it is ready, Otto gives the result and ends by asking in text whether to run it every Friday at 8:00", async () => {
+      await sendMessage(page, "Is the summary ready?");
+      await expect(
+        page.getByText(question, { exact: true }),
+        "Otto should end its reply with the repeat as a question",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await expectChatSettled(page, ottoChat);
+    });
+
+    await test.step("J29.4 the question is the expert's task's next step: a repeat every Friday at 8:00, with the server's button", async () => {
+      await expect
+        .poll(
+          async () => {
+            const { pointers } = await chatTasks(page, ottoChat);
+            const done = pointers.find((pointer) => pointer.id === task.id);
+            const repeat = repeatOf(done);
+            return [
+              done?.status ?? null,
+              repeat && {
+                ...repeat,
+                ask: /every Friday at 8:00/.test(repeat.ask),
+              },
+            ];
+          },
+          {
+            message:
+              "a repeat Otto offers in text should still be the task's next step, never only words",
+            timeout: KEEPER_TIMEOUT,
+          },
+        )
+        .toEqual(["DONE", { ...FRIDAY_AT_EIGHT, ask: true, state: "offered" }]);
+      task = await taskDetail(page, task.id);
+    });
+
+    await test.step("J29.5 Otto's pointer card and the expert's card offer it as a next-step row", async () => {
+      const ask = task.next_step!.ask;
+      await openChat(page, ottoChat);
+      await expectRepeatRow(
+        pointerCards(page),
+        ask,
+        "Otto's pointer card offers the repeat as its next-step row",
+      );
+      await openChat(page, task.session_id);
+      await expectRepeatRow(
+        taskCard(page, task.id),
+        ask,
+        "the expert's card offers the repeat as its next-step row",
+      );
+    });
+
+    await test.step("J29.6 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(otto.nonce), repeatOttoText);
+      expectEachTurnOnce(await readJournal(child.nonce), repeatExpert);
+      await expectChargedWhatWasBilled(
+        journeyUser.id!,
+        [otto.nonce, child.nonce],
+        { followUps: [otto.nonce] },
+      );
+    });
+  });
+
+  test("J30. a repeat Otto sets up for a teammate is the teammate's: their name and face on Every week and on the chat's card", async ({
+    page,
+    journeyUser,
+    lettingGo,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const run = scriptedRun("task-repeat-otto-routine");
+    let expert = {} as Expert;
+    let ottoChat = "";
+    let task = {} as Task;
+
+    await test.step("J30.1 tasks are on and an expert is hired", async () => {
+      await expectTasksOn(page);
+      expert = await hireExpert(page);
+      lettingGo.push(expert.id);
+    });
+
+    await test.step("J30.2 asked in Otto's chat, Otto sets up the expert's routine", async () => {
+      await startChat(
+        page,
+        `Have ${expert.id} send me a summary of the new posts every Monday at 9:00 ${run.marker}`,
+      );
+      await expect(
+        page.getByText(repeatOttoRoutine.turns[1].text!, { exact: true }),
+        "Otto should say the routine is set up",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      ottoChat = await currentSessionID(page);
+      await expectChatSettled(page, ottoChat);
+    });
+
+    await test.step("J30.3 the scheduled task it starts belongs to the expert who does the work, not Otto", async () => {
+      task = await waitForTask(
+        page,
+        ottoChat,
+        (t) => t.status === "SCHEDULED",
+        "the routine should start a scheduled task",
+        KEEPER_TIMEOUT,
+      );
+      expect(task.origin).toBe("SCHEDULE");
+      expect(
+        task.expert?.id ?? "Otto",
+        "the repeat should be the expert's, whose routine runs it",
+      ).toBe(expert.id);
+    });
+
+    await test.step("J30.4 Home's Every week and team row show the expert, never Otto", async () => {
+      await expectRepeatIsTheExperts(page, task.id, expert);
+    });
+
+    await test.step("J30.5 Otto's chat's scheduled card names the expert", async () => {
+      await openChat(page, ottoChat);
+      const card = taskCard(page, task.id);
+      await expect(scheduledNotice(card)).toBeVisible({
+        timeout: KEEPER_TIMEOUT,
+      });
+      await expect(card, "the scheduled card names the expert").toContainText(
+        expert.name,
+      );
+    });
+
+    await test.step("J30.6 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(run.nonce), repeatOttoRoutine);
+      await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce]);
+    });
+  });
+
+  test("J31. a task card's steps and next step are in plain words", async ({
+    page,
+    journeyUser,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const start = scriptedRun("task-words-start");
+    const finish = scriptedRun("task-words-finish");
+    const [plain, long] = [1, 2].map(
+      (turn) =>
+        wordsFinish.turns[turn].tool_calls![0].input as Record<string, string>,
+    );
+    let expert = {} as Expert;
+    let sessionID = "";
+    let taskID = "";
+
+    await test.step("J31.1 tasks are on and an expert is hired", async () => {
+      await expectTasksOn(page);
+      expert = await hireExpert(page);
+    });
+
+    await test.step("J31.2 asked for a product brief, the expert writes a to-do list whose steps say PM", async () => {
+      sessionID = await createChat(page, { expertID: expert.id });
+      await openChat(page, sessionID);
+      await sendMessage(
+        page,
+        `Write the product brief from the notes. ${start.marker}`,
+      );
+      await expect(
+        page.getByText(wordsStart.turns[1].text!, { exact: true }),
+        "the expert should say it started",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await expectChatSettled(page, sessionID);
+      const task = await waitForTask(
+        page,
+        sessionID,
+        (t) => t.status === "WORKING" && t.steps_total === 2,
+        "the to-do list should start a working task with two steps",
+        KEEPER_TIMEOUT,
+      );
+      taskID = task.id;
+      await expect(taskCard(page, taskID)).toBeVisible({
+        timeout: KEEPER_TIMEOUT,
+      });
+    });
+
+    await test.step("J31.3 told to go on, the expert is asked to write PM out, and finishes", async () => {
+      await sendMessage(page, `Go on and finish it. ${finish.marker}`);
+      await expect(
+        taskCard(page, taskID),
+        "the card should say Done once the turn ends",
+      ).toHaveAttribute("data-status", "done", {
+        timeout: MODEL_TURN_TIMEOUT,
+      });
+      await expectChatSettled(page, sessionID);
+      await waitForTask(
+        page,
+        sessionID,
+        (t) => t.status === "DONE" && t.next_step?.state === "offered",
+        "the task should be done with its next step offered",
+        KEEPER_TIMEOUT,
+      );
+      const [first] = (await readJournal(finish.nonce)).filter(
+        (entry) => entry.kind === "turn",
+      );
+      expect
+        .soft(
+          (first?.checks ?? []).filter((check) => !check.ok),
+          "the expert's task notes should say a step name uses PM, so it writes it out",
+        )
+        .toEqual([]);
+    });
+
+    await test.step("J31.4 the card's steps are written out and its next step asks a plain question under 15 words", async () => {
+      const task = (await chatTasks(page, sessionID)).tasks.find(
+        (t) => t.id === taskID,
+      )!;
+      expect(
+        task.steps
+          .map((step) => step.name)
+          .filter((name) => /\bPM\b/.test(name)),
+        "no step name uses a short form",
+      ).toEqual([]);
+      const ask = task.next_step?.ask ?? "";
+      expect(
+        { ask, words: ask.split(/\s+/).length },
+        `a next step's question is under 15 words, so the ${long.ask.split(/\s+/).length}-word one is refused and the plain one stays`,
+      ).toEqual({ ask: plain.ask, words: plain.ask.split(/\s+/).length });
+      const card = taskCard(page, taskID);
+      await expect(
+        nextStepOffer(card).getByRole("group", {
+          name: plain.ask,
+          exact: true,
+        }),
+        "the card's row asks the plain question",
+      ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+      await expect(
+        card.getByText(long.ask, { exact: true }),
+        "the long question is never on the card",
+      ).toHaveCount(0);
+    });
+
+    await test.step("J31.5 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(start.nonce), wordsStart);
+      expectEachTurnOnce(await readJournal(finish.nonce), wordsFinish);
+      await expectChargedWhatWasBilled(
+        journeyUser.id!,
+        [start.nonce, finish.nonce],
+        { followUps: [finish.nonce] },
+      );
+    });
+  });
 });
 
 test.describe("onboarding with tasks on", () => {
@@ -3521,4 +4014,73 @@ async function expectCompactIdeaButtons(page: Page, ask: string) {
   } finally {
     if (original) await page.setViewportSize(original);
   }
+}
+
+/** A task's next step as its row offers it: the question, the button, the
+ *  repeat and whether it was answered; null with none. */
+function repeatOf(task: Task | undefined) {
+  const step = task?.next_step;
+  if (!step) return null;
+  return {
+    ask: step.ask,
+    button: step.button,
+    cron: step.cron,
+    state: step.state,
+  };
+}
+
+/** Checks `scope` offers the repeat as the next-step row every card shows:
+ *  a row named by its question, with the server's button for every Friday
+ *  at 8:00 and "Not now" beside it. */
+async function expectRepeatRow(scope: Locator, ask: string, message: string) {
+  const row = scope.getByRole("group", { name: ask, exact: true });
+  await expect(row, message).toBeVisible({ timeout: KEEPER_TIMEOUT });
+  await expect(
+    row.getByRole("button", { name: FRIDAY_AT_EIGHT.button, exact: true }),
+    "the row's button names the repeat",
+  ).toBeVisible();
+  await expect(
+    row.getByRole("button", { name: "Not now", exact: true }),
+  ).toBeVisible();
+}
+
+/** Checks Home shows the scheduled task `taskID` as `expert`'s, never
+ *  Otto's: the feed's owner, the team row, and the name its Every week row
+ *  starts with. */
+async function expectRepeatIsTheExperts(
+  page: Page,
+  taskID: string,
+  expert: Expert,
+) {
+  const feed = await homeFeed(page);
+  const scheduled = feed.scheduled.find((t) => t.id === taskID);
+  expect(scheduled?.status, "Home lists the repeat under Every week").toBe(
+    "SCHEDULED",
+  );
+  expect(
+    scheduled?.expert?.id ?? "Otto",
+    "Home lists the repeat as the expert's",
+  ).toBe(expert.id);
+  expect(
+    feed.team.find((member) => member.expert?.id === expert.id)?.state,
+    "the team row has the expert scheduled",
+  ).toBe("scheduled");
+  expect(
+    feed.team
+      .filter((member) => member.expert === null)
+      .map((member) => member.state),
+    "Otto has nothing scheduled",
+  ).not.toContain("scheduled");
+  await openTasksHome(page);
+  const row = homeSection(page, "Every week")
+    .getByRole("listitem")
+    .filter({ hasText: scheduled!.title });
+  await expect(row, "Every week lists the repeat").toHaveCount(1);
+  const name = expert.name.trim().split(/\s+/)[0];
+  await expect(row, "Every week names the expert who runs it").toContainText(
+    `${name}.`,
+  );
+  await expect(row, "Every week never says Otto runs it").not.toContainText(
+    "Otto.",
+  );
 }

@@ -6,7 +6,10 @@ Otto's chat points to it and Home shows the teammate working. The thread
 reports in its final message, so once the teammate's turn completes with
 nothing open the task is Done, with the file it saved as its result: the
 pointer in Otto's chat shows it, and so does Home. A delegation the teammate
-finished within the wait is a task too.
+finished within the wait is a task too. A repeat Otto offers for that work,
+through ``offer_next_step`` or as its reply's last question, is the next step
+on the teammate's task, so the pointer, the teammate's card and Home show the
+same row.
 """
 
 from collections.abc import AsyncIterator
@@ -19,17 +22,31 @@ from prisma.models import ChatSession as PrismaChatSession
 
 from backend.api.features.tasks import routes
 from backend.api.features.tasks.sources import load_home_feed
-from backend.copilot.model import ChatMessage
+from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.tasks import keeper
 from backend.copilot.tasks.chat_rows_fixtures import (
+    TURN_ENDED,
     assistant_row,
+    at,
     call_row,
+    save_rows,
     tool_row,
     user_row,
 )
+from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
 from backend.copilot.tasks.keeper_asks_fixtures import turn_ends
+from backend.copilot.tasks.keeper_fixtures import words_reply
+from backend.copilot.tools import offer_next_step
+from backend.copilot.tools.models import NextStepOfferedResponse
+from backend.copilot.tools.offer_next_step import OfferNextStepTool
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, new_expert, task_user
+from backend.data.expert_task_models import (
+    ExpertTask,
+    ExpertTaskChanges,
+    ExpertTaskEventDraft,
+    ExpertTaskNextStep,
+)
 from backend.notifications import review_alerts
 from backend.util.json import SafeJson
 
@@ -62,7 +79,9 @@ async def _teammate_thread(user_id: str, expert_id: str, from_id: str) -> str:
     return row.id
 
 
-def _otto_delegates(thread: str, status: str) -> list[ChatMessage]:
+def _otto_delegates(
+    thread: str, status: str, reply: str = "Scout has the weekly report."
+) -> list[ChatMessage]:
     """Otto's turn: the ask, the delegation and its answer, the reply."""
     return [
         user_row(0, "Ask Scout for the weekly report"),
@@ -77,7 +96,7 @@ def _otto_delegates(thread: str, status: str) -> list[ChatMessage]:
             "call-d",
             {"type": "mcp_tool_output", "status": status, "sub_session_id": thread},
         ),
-        assistant_row(3, "Scout has the weekly report."),
+        assistant_row(3, reply),
     ]
 
 
@@ -192,3 +211,173 @@ async def test_a_teammate_waiting_on_the_person_keeps_the_task_open(user_id):
 
     [task] = await expert_tasks.list_chat_tasks(thread, user_id)
     assert (task.status, task.waiting_on) == (S.NEEDS_YOU, "You to connect an account")
+
+
+# Otto's offer of a repeat written as text, as the preview showed it.
+TEXT_REPEAT = "Want your expert to run this every Friday at 8:00?"
+FRIDAY_BUTTON = "Yes, every Friday at 8:00 AM"
+# A one-time step on the teammate's task.
+ONE_TIME = ExpertTaskNextStep(
+    ask="Want me to turn the report into slides?",
+    button="Yes, make the slides",
+    title="Slides from the weekly report",
+    prompt="Yes, make the slides",
+)
+
+
+async def _delegated_and_done(user_id: str) -> tuple[str, ExpertTask]:
+    """Otto's chat and the task it handed out, which its teammate finished."""
+    expert_id = await new_expert(user_id)
+    otto_chat = await new_chat(user_id)
+    thread = await _teammate_thread(user_id, expert_id, otto_chat)
+    await turn_ends(user_id, otto_chat, 1, _otto_delegates(thread, "running"))
+    await turn_ends(user_id, thread, 2, _teammate_reports(otto_chat))
+    [task] = await expert_tasks.list_chat_tasks(thread, user_id)
+    assert task.status == S.DONE and task.next_step is None
+    return otto_chat, task
+
+
+async def _otto_answers_again(user_id: str, otto_chat: str, reply: str) -> None:
+    """Otto's next turn: the person asks after the work; Otto's reply ends
+    with *reply*."""
+    rows = [user_row(10, "Is the weekly report ready?"), assistant_row(11, reply)]
+    await save_rows(otto_chat, rows)
+    await keep_tasks_after_turn(
+        TurnEnd(
+            user_id=user_id,
+            session_id=otto_chat,
+            turn_id="turn-10",
+            started_at=at(10),
+            ended_at=TURN_ENDED,
+            outcome="completed",
+        )
+    )
+
+
+def _repeat_of(task: ExpertTask | None) -> tuple:
+    assert task is not None and task.next_step is not None
+    step = task.next_step
+    return (step.ask, step.button, step.cron, step.state)
+
+
+async def test_otto_s_text_repeat_lands_on_the_task_it_handed_out(user_id):
+    """Otto's chat has no task of its own: the repeat its reply ends by
+    offering is the next-step row on the teammate's task, which Otto's
+    pointer card, the teammate's card and Home all show."""
+    otto_chat, task = await _delegated_and_done(user_id)
+
+    await _otto_answers_again(
+        user_id, otto_chat, f"Here is the weekly report.\n\n{TEXT_REPEAT}"
+    )
+
+    kept = await expert_tasks.get_expert_task(task.id, user_id)
+    assert _repeat_of(kept) == (TEXT_REPEAT, FRIDAY_BUTTON, "0 8 * * 5", "offered")
+    chat = await routes.list_chat_tasks(otto_chat, user_id=user_id)
+    assert chat.tasks == []
+    [pointer] = chat.pointers
+    assert pointer.next_step is not None and pointer.next_step.cron == "0 8 * * 5"
+
+
+async def test_otto_s_text_repeat_in_the_turn_that_hands_the_work_out_lands_on_it(
+    user_id,
+):
+    """The preview's shape: the work is still open when Otto's reply offers
+    the repeat. The step waits on the task, and stays once it finishes."""
+    expert_id = await new_expert(user_id)
+    otto_chat = await new_chat(user_id)
+    thread = await _teammate_thread(user_id, expert_id, otto_chat)
+    reply = f"Scout has the weekly report.\n\n{TEXT_REPEAT}"
+
+    await turn_ends(user_id, otto_chat, 1, _otto_delegates(thread, "running", reply))
+
+    [task] = await expert_tasks.list_chat_tasks(thread, user_id)
+    assert task.status == S.WORKING
+    assert _repeat_of(task) == (TEXT_REPEAT, FRIDAY_BUTTON, "0 8 * * 5", "offered")
+
+    await turn_ends(user_id, thread, 2, _teammate_reports(otto_chat))
+
+    [done] = await expert_tasks.list_chat_tasks(thread, user_id)
+    assert done.status == S.DONE
+    assert done.next_step == task.next_step
+
+
+@pytest.mark.parametrize(
+    "data, state, replaced",
+    [
+        ({"repeats": False, "by": "keeper"}, "offered", True),
+        ({"repeats": False}, "offered", False),
+        ({"repeats": False, "by": "keeper"}, "declined", False),
+    ],
+    ids=["level 3's one-time step", "a step the tool wrote", "a step answered"],
+)
+async def test_otto_s_text_repeat_replaces_only_a_one_time_step_the_keeper_wrote(
+    user_id, data, state, replaced
+):
+    """The teammate's keeper often runs first and gives the finished task
+    level 3's one-time step; Otto's repeat takes its place. A step a tool
+    call wrote, or one the person answered, stays."""
+    otto_chat, task = await _delegated_and_done(user_id)
+    step = ONE_TIME.model_copy(update={"state": state})
+    await expert_tasks.update_expert_task(
+        task.id,
+        user_id,
+        expected_version=task.version,
+        changes=ExpertTaskChanges(next_step=step),
+        events=[
+            ExpertTaskEventDraft(
+                kind="next_step_offered", level=3 if "by" in data else None, data=data
+            )
+        ],
+    )
+
+    await _otto_answers_again(
+        user_id, otto_chat, f"Here is the weekly report.\n\n{TEXT_REPEAT}"
+    )
+
+    kept = await expert_tasks.get_expert_task(task.id, user_id)
+    repeat = (TEXT_REPEAT, FRIDAY_BUTTON, "0 8 * * 5", "offered")
+    assert _repeat_of(kept) == (
+        repeat if replaced else (step.ask, step.button, None, state)
+    )
+
+
+async def test_a_repeat_otto_offers_while_the_work_is_open_stays_when_it_finishes(
+    user_id, small_model, mocker
+):
+    """Otto's ``offer_next_step`` in the turn the work went out: the tool
+    takes the open task Otto handed out, and the teammate's keeper, closing
+    it later, asks level 3 for no step of its own."""
+    mocker.patch.object(offer_next_step, "tasks_enabled", return_value=True)
+    small_model.return_value = words_reply(
+        result="Wrote the weekly report",
+        next_ask="Want me to turn the report into slides?",
+        next_button="Yes, make the slides",
+        next_title="Slides from the weekly report",
+    )
+    expert_id = await new_expert(user_id)
+    otto_chat = await new_chat(user_id)
+    thread = await _teammate_thread(user_id, expert_id, otto_chat)
+    await turn_ends(user_id, otto_chat, 1, _otto_delegates(thread, "running"))
+    session = ChatSession.new(user_id=user_id, dry_run=False)
+    session.session_id = otto_chat
+
+    offered = await OfferNextStepTool()._execute(
+        user_id=user_id,
+        session=session,
+        ask="Want this every Friday at 8:00?",
+        button="Yes, every Friday",
+        title="Weekly report",
+        prompt="Write this week's report again.",
+        cron="0 8 * * 5",
+    )
+
+    assert isinstance(offered, NextStepOfferedResponse)
+    await turn_ends(user_id, thread, 2, _teammate_reports(otto_chat))
+    [task] = await expert_tasks.list_chat_tasks(thread, user_id)
+    assert task.status == S.DONE
+    assert _repeat_of(task) == (
+        "Want this every Friday at 8:00?",
+        FRIDAY_BUTTON,
+        "0 8 * * 5",
+        "offered",
+    )

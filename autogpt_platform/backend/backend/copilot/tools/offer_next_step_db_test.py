@@ -190,14 +190,84 @@ async def test_of_two_handed_out_tasks_the_one_that_finished_last_takes_the_step
     assert stored is not None and stored.next_step is None
 
 
-@pytest.mark.parametrize("ago", [None, timedelta(days=2)])
-async def test_a_handed_out_task_still_open_or_long_finished_takes_no_step(
-    user_id, ago
+# A weekly repeat, as Otto offered it for a teammate's summary.
+FRIDAY = {"cron": "0 8 * * 5"}
+
+
+@pytest.mark.parametrize(
+    "status", [ExpertTaskStatus.WORKING, ExpertTaskStatus.NEEDS_YOU]
+)
+async def test_in_otto_s_chat_the_handed_out_task_still_open_takes_the_step(
+    user_id, status
 ):
+    """The work that came back in Otto's reply is still open while its own
+    chat's keeper runs (and on the preview it sat at Needs you for a
+    sign-in): the step goes on it, and shows once the task is Done, instead
+    of the tool refusing and Otto offering the repeat in text."""
     otto_chat = await new_chat(user_id)
-    task_id = await _handed_out(user_id, otto_chat, ago)
+    task_id = await _handed_out(user_id, otto_chat, None, status=status)
+
+    result = await _offer(user_id, otto_chat, **FRIDAY)
+
+    assert isinstance(result, NextStepOfferedResponse)
+    assert result.task_id == task_id
+    stored = await expert_tasks.get_expert_task(task_id, user_id)
+    assert stored is not None and stored.next_step is not None
+    assert (
+        stored.next_step.cron,
+        stored.next_step.button,
+        stored.next_step.state,
+    ) == ("0 8 * * 5", "Yes, every Friday at 8:00 AM", "offered")
+
+
+async def test_the_task_handed_out_last_takes_the_step(user_id):
+    """In the turn the newest work came back, an older task Otto handed out
+    may be Done while the newest is still open; the reply is about the
+    newest."""
+    otto_chat = await new_chat(user_id)
+    earlier = await _handed_out(user_id, otto_chat, timedelta(minutes=30))
+    latest = await _handed_out(user_id, otto_chat, None)
+
+    result = await _offer(user_id, otto_chat, **FRIDAY)
+
+    assert isinstance(result, NextStepOfferedResponse) and result.task_id == latest
+    stored = await expert_tasks.get_expert_task(earlier, user_id)
+    assert stored is not None and stored.next_step is None
+
+
+async def test_a_newer_finished_task_wins_over_an_older_one_still_open(user_id):
+    otto_chat = await new_chat(user_id)
+    older = await _handed_out(user_id, otto_chat, None)
+    newer = await _handed_out(user_id, otto_chat, timedelta(minutes=1))
+
+    result = await _offer(user_id, otto_chat, **FRIDAY)
+
+    assert isinstance(result, NextStepOfferedResponse) and result.task_id == newer
+    stored = await expert_tasks.get_expert_task(older, user_id)
+    assert stored is not None and stored.next_step is None
+
+
+async def test_a_cancelled_handed_out_task_never_takes_the_step(user_id):
+    otto_chat = await new_chat(user_id)
+    task_id = await _handed_out(
+        user_id, otto_chat, None, status=ExpertTaskStatus.CANCELLED
+    )
 
     assert isinstance(await _offer(user_id, otto_chat), ErrorResponse)
+    stored = await expert_tasks.get_expert_task(task_id, user_id)
+    assert stored is not None and stored.next_step is None
+
+
+async def test_a_handed_out_task_that_finished_long_ago_takes_no_step(user_id):
+    """The refusal says to end the reply without an offer, as the tool's
+    other refusals do, so the model does not write the offer as text."""
+    otto_chat = await new_chat(user_id)
+    task_id = await _handed_out(user_id, otto_chat, timedelta(days=2))
+
+    result = await _offer(user_id, otto_chat)
+
+    assert isinstance(result, ErrorResponse)
+    assert "End your reply without an offer." in result.message
     stored = await expert_tasks.get_expert_task(task_id, user_id)
     assert stored is not None and stored.next_step is None
 
@@ -233,7 +303,10 @@ async def test_another_user_s_handed_out_task_never_takes_the_step(user_id):
 async def test_a_chat_with_no_task_offers_nothing(user_id):
     chat_id = await new_chat(user_id)
 
-    assert isinstance(await _offer(user_id, chat_id), ErrorResponse)
+    result = await _offer(user_id, chat_id)
+
+    assert isinstance(result, ErrorResponse)
+    assert "End your reply without an offer." in result.message
 
 
 async def test_a_repeat_that_is_not_a_schedule_is_refused(user_id):

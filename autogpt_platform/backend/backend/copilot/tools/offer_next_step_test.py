@@ -106,6 +106,15 @@ def test_the_expert_is_asked_for_its_conclusion_and_findings_with_one_caveat_las
     assert "finding" in points and "caveat" in points
 
 
+def test_the_question_is_asked_plain_and_under_15_words():
+    """The tool refuses a longer question or one with a short form, so its
+    own words say so before the first try."""
+    ask = OfferNextStepTool().parameters["properties"]["ask"]["description"]
+
+    assert "under 15 words" in ask
+    assert "short form" in ask
+
+
 def test_a_caveat_past_the_first_is_not_named_as_left_out():
     """The Expert is told only of what a card may not show: a second
     caveat is dropped by the order, not refused."""

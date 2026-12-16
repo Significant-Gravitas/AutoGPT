@@ -57,3 +57,62 @@ def test_the_prompt_is_never_shown_so_its_words_are_not_checked():
     step, _ = next_step_from({**_STEP, "prompt": "Run the subtask in the sandbox."})
 
     assert step is not None
+
+
+# A next step's question is plain and under 15 words: at most 14.
+FOURTEEN_WORDS = "Want me to turn the brief into a one-page summary for the whole team?"
+FIFTEEN_WORDS = (
+    "Want me to turn the brief into a one-page summary for the whole sales team?"
+)
+# The question the test saw on a card, 19 words.
+LONG_ASK = (
+    "Want me to run a review-mining pass across the top three tools to see what "
+    "real users complain about?"
+)
+
+
+@pytest.mark.parametrize("ask", [FIFTEEN_WORDS, LONG_ASK], ids=["15 words", "19 words"])
+def test_a_question_of_15_words_or_more_is_refused(ask):
+    """Refused inside the writer's turn, so it writes the question again,
+    as for a missing or long field."""
+    step, problem = next_step_from({**_STEP, "ask": ask})
+
+    assert step is None
+    assert "ask" in problem and "under 15 words" in problem
+
+
+def test_a_question_of_14_words_is_kept():
+    assert len(FOURTEEN_WORDS.split()) == 14
+    step, problem = next_step_from({**_STEP, "ask": FOURTEEN_WORDS})
+
+    assert problem == ""
+    assert step is not None and step.ask == FOURTEEN_WORDS
+
+
+@pytest.mark.parametrize(
+    "key, words",
+    [
+        ("ask", "Want me to brief the PM?"),
+        ("ask", "Want me to set the KPIs for March?"),
+        ("title", "PM brief"),
+        ("button", "Yes, send it to QA"),
+    ],
+    ids=["PM in the ask", "a plural in the ask", "PM in the title", "QA on the button"],
+)
+def test_a_short_form_on_the_card_is_refused(key, words):
+    step, problem = next_step_from({**_STEP, key: words})
+
+    assert step is None
+    assert key in problem and "short form" in problem
+
+
+@pytest.mark.parametrize(
+    "ask",
+    ["Want this every Friday at 5:00 PM?", "Want me to update the CRM notes?"],
+    ids=["a clock", "a name read as a word"],
+)
+def test_a_clock_or_a_name_read_as_a_word_is_kept(ask):
+    step, problem = next_step_from({**_STEP, "ask": ask})
+
+    assert problem == ""
+    assert step is not None and step.ask == ask

@@ -254,6 +254,13 @@ async def test_a_model_that_cannot_answer_changes_nothing(small_model, mocker, f
     assert result == levels.LevelsResult(decision=CLOSED)
 
 
+def test_the_step_words_are_asked_plain_under_15_words_and_without_short_forms():
+    asked = level3.asks(level3.WordsNeeded(next_step=True))
+
+    assert "under 15 words" in asked
+    assert "short forms such as PM" in asked
+
+
 def test_the_instructions_follow_the_copy_rules():
     needed = level3.WordsNeeded(title=True, result=True, settle=True, next_step=True)
     text = level3.SYSTEM_PROMPT + level3.asks(needed)
@@ -424,13 +431,23 @@ async def test_level_3_never_writes_a_cron_or_a_step_that_names_a_repeat(
         {"next_ask": "**Want** me to draft the replies?"},
         {"next_title": "Replies to\nthe venues"},
         {"next_ask": "Want the agent to draft the replies?"},
+        {
+            "next_ask": "Want me to run a review-mining pass across the top three "
+            "tools to see what real users complain about?"
+        },
+        {"next_title": "The PM brief"},
+        {"next_button": "Yes, send them to QA"},
     ],
 )
 async def test_step_words_a_card_may_not_show_leave_no_step(small_model, words):
+    """A question of 15 words or more, or a short form such as PM, leaves no
+    step this run, and the model is not asked again: the levels share a
+    deadline kept for level 1's write."""
     small_model.return_value = words_reply(result="Sent", **(STEP_WORDS | words))
 
     result = await run_levels_on(task=NAMED, decision=CLOSED)
 
+    small_model.assert_awaited_once()
     assert result.decision.result is not None
     assert result.decision.result.summary == "Sent"
     assert result.next_step is None
