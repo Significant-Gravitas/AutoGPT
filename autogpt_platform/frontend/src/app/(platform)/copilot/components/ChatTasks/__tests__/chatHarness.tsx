@@ -19,7 +19,7 @@ import { SESSION } from "./fixtures";
 // The chat as the task tests see it: the real transcript, cards and queue,
 // with the scroll shell, message bodies and flags stubbed.
 
-export { flags, scrollLog } from "./chatMocks";
+export { flags, scrollAreaScrolls, scrollLog } from "./chatMocks";
 
 export const tasksRequests: string[] = [];
 

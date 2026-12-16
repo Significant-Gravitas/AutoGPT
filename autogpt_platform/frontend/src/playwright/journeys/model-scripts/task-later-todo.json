@@ -1,5 +1,5 @@
 {
-  "description": "Later in a chat that began with a plain question, Otto is asked for real work and writes a to-do list, which starts the chat's first task from this message. Its title differs from the question's (task-quick-answer.json), so the journey can tell the task's own title from the chat's. expert-tasks-journey.spec.ts follows it (journey 1).",
+  "description": "Later in a chat that began with a plain question, Otto is asked for real work and writes a to-do list, which starts the chat's first task from this message. Its title differs from the question's (task-quick-answer.json), so the journey can tell the task's own title from the chat's. The rest of the reply is held open after three words until the journey releases it, so the chat can be read while that first reply runs. expert-tasks-journey.spec.ts follows it (journey 1).",
   "title": "This week's numbers",
   "turns": [
     {
@@ -42,6 +42,9 @@
         "output_tokens": 10,
         "cache_read_input_tokens": 20800,
         "cache_creation_input_tokens": 0
+      },
+      "stream": {
+        "hold_after_words": 3
       }
     }
   ]

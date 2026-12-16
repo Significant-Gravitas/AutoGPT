@@ -157,4 +157,60 @@ describe("placeTasks", () => {
       placement.after.get(`${OTTO_SESSION}-seq-1`)?.map((c) => c.view.id),
     ).toEqual(["p3"]);
   });
+
+  test("while its first reply runs, the card follows that reply, not an earlier one", () => {
+    // A chat that began with a plain question: its saved rows are dated, the
+    // message that started the task and its reply are still live, under the
+    // ids the stream gave them, until the reply ends.
+    const rows = [
+      userRow(0, "What are two and two?"),
+      assistantRow(1, "Four."),
+      {
+        ...userRow(2, "Now put this week's numbers together."),
+        id: "live-ask",
+      },
+      {
+        ...assistantRow(3, "I will put the numbers together."),
+        id: "live-reply",
+      },
+    ];
+    const turnStats = new Map([
+      [`${SESSION}-seq-0`, { createdAt: "2026-12-04T08:00:00Z" }],
+      [`${SESSION}-seq-1`, { createdAt: "2026-12-04T08:01:00Z" }],
+    ]);
+    const task = taskView({ start_sequence: 2, start_message_id: "db-row-2" });
+    const placement = place({ rows, tasks: [task], turnStats });
+    expect([...placement.after.keys()]).toEqual(["live-reply"]);
+    expect(placement.after.get("live-reply")).toHaveLength(1);
+    expect(placement.trailing).toEqual([]);
+  });
+
+  test("a live message does not stand in for a start older than the loaded messages", () => {
+    const rows = [
+      ...ROWS.slice(2),
+      { ...userRow(6, "Anything else?"), id: "live-ask" },
+    ];
+    const task = taskView({ start_sequence: 0 });
+    const placement = place({ rows, tasks: [task], hasMore: true });
+    expect(placement.shown.has(task.id)).toBe(false);
+  });
+
+  test("a card knows the files the reply right above it already shows", () => {
+    const FILE = "0b6c3d4e-1f2a-4b5c-8d9e-0f1a2b3c4d5e";
+    const rows = [
+      userRow(2, "Write the weekly report."),
+      assistantRow(3, `It is in [report.md](workspace://${FILE}).`),
+    ];
+    const task = taskView({ start_sequence: 2 });
+    const placement = place({ rows, tasks: [task] });
+    expect(placement.after.get(`${SESSION}-seq-3`)?.[0].filesAbove).toEqual([
+      FILE,
+    ]);
+  });
+
+  test("a card under a reply that shows no file knows of none", () => {
+    const task = taskView({ start_sequence: 2 });
+    const placement = place({ tasks: [task] });
+    expect(placement.after.get(`${SESSION}-seq-3`)?.[0].filesAbove).toEqual([]);
+  });
 });

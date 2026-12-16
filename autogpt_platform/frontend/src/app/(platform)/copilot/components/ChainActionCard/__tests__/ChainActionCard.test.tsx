@@ -12,6 +12,7 @@ import {
 } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ChatCopyContext } from "../../ChatMessagesContainer/ChatCopyContext";
 import { ChainActionCard } from "../ChainActionCard";
 import type {
   ConnectorRequest,
@@ -1497,6 +1498,55 @@ describe("ChainActionCard", () => {
 
       expect(screen.queryByRole("checkbox")).toBeNull();
       expect(screen.getByRole("textbox")).toBeDefined();
+    });
+  });
+
+  describe("the open ask, where a jump to its task lands", () => {
+    function renderInChat(
+      tasksOn: boolean,
+      overrides: Partial<React.ComponentProps<typeof ChainActionCard>> = {},
+    ) {
+      return render(
+        <ChatCopyContext.Provider value={{ answerer: "Max", tasksOn }}>
+          <ChainActionCard
+            connectors={[]}
+            mcp={[]}
+            inputs={[]}
+            questions={[]}
+            manualProceed={false}
+            isReady
+            onProceed={vi.fn()}
+            {...overrides}
+          />
+        </ChatCopyContext.Provider>,
+      );
+    }
+
+    it("with tasks on, an open question is marked as the chat's ask", () => {
+      const { container } = renderInChat(true, {
+        questions: [questionRequest()],
+      });
+      expect(container.querySelector("[data-chat-ask]")).not.toBeNull();
+    });
+
+    it("with tasks on, an app to connect is marked as the chat's ask", () => {
+      const { container } = renderInChat(true, {
+        connectors: [connectorRequest()],
+      });
+      expect(container.querySelector("[data-chat-ask]")).not.toBeNull();
+    });
+
+    it("an earlier ask the chat has moved past is not marked", () => {
+      const { container } = renderInChat(true, {
+        questions: [questionRequest()],
+        canProceed: false,
+      });
+      expect(container.querySelector("[data-chat-ask]")).toBeNull();
+    });
+
+    it("with tasks off, the card is drawn as on dev, unmarked", () => {
+      const { container } = renderCard({ questions: [questionRequest()] });
+      expect(container.querySelector("[data-chat-ask]")).toBeNull();
     });
   });
 });

@@ -242,4 +242,42 @@ describe("the task card in its chat", () => {
     view.rerenderChat(ROWS, { status: "ready" });
     await waitFor(() => expect(tasksRequests.length).toBeGreaterThan(before));
   });
+
+  describe("one file row in the chat", () => {
+    const FILE = "0b6c3d4e-1f2a-4b5c-8d9e-0f1a2b3c4d5e";
+    const done = taskView({
+      start_sequence: 2,
+      status: "DONE",
+      live_status: "DONE",
+      steps_done: 3,
+      result: {
+        summary: "The follow-ups are written.",
+        files: [{ id: FILE, name: "follow-ups.md" }],
+      },
+    });
+
+    test("the card leaves out a file the reply right above it already shows", async () => {
+      serveChat({ tasks: chatTasks([done]) });
+      renderChat([
+        ...ROWS.slice(0, 3),
+        assistantRow(3, `They are in [follow-ups.md](workspace://${FILE}).`),
+      ]);
+      const card = await findCard();
+      expect(
+        within(card).getByText("The follow-ups are written."),
+      ).toBeDefined();
+      expect(
+        within(card).queryByRole("button", { name: "Open follow-ups.md" }),
+      ).toBeNull();
+    });
+
+    test("a file the reply above does not show stays on the card", async () => {
+      serveChat({ tasks: chatTasks([done]) });
+      renderChat(ROWS);
+      const card = await findCard();
+      expect(
+        within(card).getByRole("button", { name: "Open follow-ups.md" }),
+      ).toBeDefined();
+    });
+  });
 });

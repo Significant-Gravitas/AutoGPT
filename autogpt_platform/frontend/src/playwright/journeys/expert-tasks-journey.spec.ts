@@ -71,6 +71,7 @@ import todoStart from "./model-scripts/task-todo-start.json";
 import todoFinish from "./model-scripts/task-todo-finish.json";
 import todoFinishHeld from "./model-scripts/task-todo-finish-held.json";
 import todoHeld from "./model-scripts/task-todo-held.json";
+import todoOneReply from "./model-scripts/task-todo-one-reply.json";
 import todoFirstReply from "./model-scripts/task-todo-first-reply.json";
 import unrelatedQuestion from "./model-scripts/task-unrelated-question.json";
 import approvalAside from "./model-scripts/task-approval-aside.json";
@@ -263,6 +264,7 @@ test.describe("tasks, flag on", () => {
   test("J1. a question that finishes in the reply stays a chat", async ({
     page,
     journeyUser,
+    heldReplies,
   }) => {
     test.setTimeout(JOURNEY_TIMEOUT);
     const answer = scriptedRun("task-quick-answer");
@@ -301,19 +303,55 @@ test.describe("tasks, flag on", () => {
       ).toEqual([]);
     });
 
-    await test.step("J1.4 real work later in the chat starts its first task from that message", async () => {
+    await test.step("J1.4 real work later in the chat starts its first task from that message, and its card sits under that message's reply from the start", async () => {
       // The sign that the keeper ran past the answer: a task it starts now
       // must start from this message, not from the question.
       const ask = `Now put this week's numbers together. ${work.marker}`;
+      heldReplies.hold(work.nonce);
       await sendMessage(page, ask);
+      await expect(
+        page.getByText(/^I have/),
+        "the held reply should have started",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
       const task = await waitForTask(
         page,
         sessionID,
         () => true,
-        "the to-do list should start a task",
+        "the to-do list should start a task during the reply",
         KEEPER_TIMEOUT,
       );
       taskID = task.id;
+      const card = taskCard(page, task.id);
+      const askBubble = page
+        .getByText(/^Now put this week's numbers together\./)
+        .first();
+      const replyStart = page.getByText(laterTodo.turns[0].text!, {
+        exact: true,
+      });
+      await expect(
+        card,
+        "the chat should show the task's card during the reply",
+      ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+      // While the reply runs, the message that started the task is still
+      // live on the page; the card sits under its reply, never above it
+      // (after the earlier answer).
+      await expectDrawnAbove(
+        askBubble,
+        card,
+        "while the first reply runs, the card should sit under the message that started the task",
+      );
+      await expectDrawnAbove(
+        replyStart,
+        card,
+        "while the first reply runs, the card should sit under that message's reply",
+      );
+      await heldReplies.release(work.nonce);
+      await expectChatSettled(page, sessionID);
+      await expectDrawnAbove(
+        replyStart,
+        card,
+        "once the reply ends, the card still sits under it",
+      );
       const { tasks } = await chatTasks(page, sessionID);
       expect(tasks, "one task in the chat").toHaveLength(1);
       expect(task.origin).toBe("TODO_LIST");
@@ -884,9 +922,10 @@ test.describe("tasks, flag on", () => {
       await yourTasks(page)
         .getByRole("button", { name: "Open in chat", exact: true })
         .click();
+      // The chat lives on Home (/copilot sends there).
       await page.waitForURL(
         (url) =>
-          url.pathname === "/copilot" &&
+          ["/copilot", "/home"].includes(url.pathname) &&
           url.searchParams.get("sessionId") === chat.sessionID,
       );
       expect(new URL(page.url()).hash, "the chat opens at the card").toBe(
@@ -897,6 +936,7 @@ test.describe("tasks, flag on", () => {
         timeout: KEEPER_TIMEOUT,
       });
       await expect(card).toBeInViewport();
+      await expectLandedOnCard(page, chat.taskID, { wheel: false });
       await expect(taskCards(page), "the same one task").toHaveCount(1);
       const { tasks } = await chatTasks(page, chat.sessionID);
       expect(
@@ -1866,6 +1906,52 @@ test.describe("tasks, flag on", () => {
       await expectHalfHome(article, page);
     });
 
+    await test.step("J19.4b from Home's card, the chat opens with the question in view, not the task card under it", async () => {
+      const card = (await homeFeed(page)).cards.find(
+        (c) => c.task.id === task.id,
+      );
+      await yourTasks(page)
+        .getByRole("article", { name: card!.ask })
+        .getByRole("button", { name: /^(Answer in the chat|Open in chat)$/ })
+        .first()
+        .click();
+      await page.waitForURL(
+        (url) => url.searchParams.get("sessionId") === sessionID,
+      );
+      await expect(
+        taskCard(page, task.id),
+        "the chat should open with the task's card",
+      ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+      const log = page.getByRole("log");
+      await expectScrollSettled(log);
+      await expect
+        .poll(() => log.evaluate((el) => el.scrollTop), {
+          message:
+            "the wrapper around the chat's scroll area should not be scrolled",
+          timeout: 5_000,
+        })
+        .toBe(0);
+      const question = onboardingCard(log).getByRole("radiogroup", {
+        name: outcome.question,
+      });
+      await expect(
+        question,
+        "the open question should be wholly in view",
+      ).toBeInViewport({ ratio: 1, timeout: 5_000 });
+      const [questionBox, pillBox] = await Promise.all([
+        onboardingCard(log).boundingBox(),
+        page
+          .getByTestId("expert-thread-header")
+          .locator(":scope > div > div")
+          .first()
+          .boundingBox(),
+      ]);
+      expect(
+        questionBox!.y,
+        "the question's card should start under the Expert's header pill",
+      ).toBeGreaterThanOrEqual(pillBox!.y + pillBox!.height);
+    });
+
     await test.step("J19.5 answering the card with a reply that starts nothing closes the task quietly: no card, nothing finished, and Home asks nothing", async () => {
       await openChat(page, sessionID);
       const card = onboardingCard(page.getByRole("log"));
@@ -2011,6 +2097,124 @@ test.describe("tasks, flag on", () => {
       await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce]);
     });
   });
+  test("J24. Open in chat from a result lands on its card in a chat with two tasks, and the chat still scrolls", async ({
+    page,
+    journeyUser,
+    heldReplies,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const chat = await startReportTask(page, "J24");
+    const finish = scriptedRun("task-todo-held");
+    const oneReply = scriptedRun("task-todo-one-reply");
+    let secondID = "";
+    // The card's link, as Home and Otto's email give it.
+    const link = () => `/copilot?sessionId=${chat.sessionID}#task-${secondID}`;
+
+    await test.step("J24.3 told to go on, the expert finishes the first task in the chat, with no step after it", async () => {
+      heldReplies.hold(finish.nonce);
+      await sendMessage(page, `Go on and finish it. ${finish.marker}`);
+      await expect(
+        page.getByText(/^Nearly there/),
+        "the expert should be nearly done",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await heldReplies.release(finish.nonce);
+      await expect(
+        page.getByText(todoHeld.turns[2].text!, { exact: true }),
+        "the expert should sum up the first task",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await expectChatSettled(page, chat.sessionID);
+      await waitForTask(
+        page,
+        chat.sessionID,
+        (t) => t.id === chat.taskID && t.status === "DONE",
+        "the first task should be done",
+        KEEPER_TIMEOUT,
+      );
+    });
+
+    await test.step("J24.4 asked for this week's summary, the expert plans it, saves it and ticks every step in one reply while the person is elsewhere: a second task, the last thing in the chat", async () => {
+      heldReplies.hold(oneReply.nonce);
+      await sendMessage(
+        page,
+        `Write this week's summary as a file. ${oneReply.marker}`,
+      );
+      await expect(
+        page.getByText(/^All done/),
+        "the closing words should have started",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      // Away from the chat and Home, so nothing marks the result seen.
+      await page.goto("/library");
+      await heldReplies.release(oneReply.nonce);
+      await expectChatSettled(page, chat.sessionID);
+      const second = await waitForTask(
+        page,
+        chat.sessionID,
+        (t) =>
+          t.id !== chat.taskID &&
+          t.status === "DONE" &&
+          t.steps_total === 3 &&
+          !t.seen,
+        "the new to-do list should be a second task, finished in its reply and not yet seen",
+        KEEPER_TIMEOUT,
+      );
+      secondID = second.id;
+    });
+
+    await test.step("J24.5 from Home's result card, Open in chat opens the chat on that card", async () => {
+      let card: HomeCard | undefined;
+      await expect
+        .poll(
+          async () => {
+            card = (await homeFeed(page)).cards.find(
+              (c) => c.task.id === secondID,
+            );
+            return card?.kind ?? null;
+          },
+          {
+            message: "Home's feed should hold the second result",
+            timeout: KEEPER_TIMEOUT,
+          },
+        )
+        .toBe("result");
+      await openTasksHome(page);
+      const result = readyResult(page, card!.ask).first();
+      await expect(
+        result,
+        "the result card sits under Ready for you",
+      ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+      await result
+        .getByRole("button", { name: "Open in chat", exact: true })
+        .click();
+      await page.waitForURL(
+        (url) => url.searchParams.get("sessionId") === chat.sessionID,
+      );
+      // Checked softly, so the link's own landing below is checked too.
+      await expectLandedOnCard(page, secondID, { soft: true });
+    });
+
+    await test.step("J24.6 the card's link, opened at 1280 wide as Otto's email or a reload opens it, lands with the card's heading in view under the Expert's header, nothing pushed up, and the wheel scrolls the chat", async () => {
+      await page.goto(link());
+      await expectLandedOnCard(page, secondID);
+    });
+
+    await test.step("J24.7 at 390 wide, the link lands the same way", async () => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(link());
+      await expectLandedOnCard(page, secondID);
+    });
+
+    await test.step("J24.8 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(chat.nonce), todoStart);
+      expectEachTurnOnce(await readJournal(finish.nonce), todoHeld);
+      expectEachTurnOnce(await readJournal(oneReply.nonce), todoOneReply);
+      await expectChargedWhatWasBilled(
+        journeyUser.id!,
+        [chat.nonce, finish.nonce, oneReply.nonce],
+        { followUps: [finish.nonce, oneReply.nonce] },
+      );
+    });
+  });
+
   test("J21. a finished comparison leads with the expert's pick, its finding first and one caveat last", async ({
     page,
     context,
@@ -3664,6 +3868,124 @@ test.describe("tasks with approvals, flag on", () => {
 });
 
 // ── Steps several journeys share ──────────────────────────────────────
+
+/**
+ * Checks a jump to a task's card (Home's "Open in chat", a link with
+ * `#task-<id>`) has landed as a person needs it: on the card, which takes
+ * focus; the card's heading wholly in view, under the Expert's header pill;
+ * the wrapper around the chat's scroll area not scrolled (it hides its
+ * overflow, so a scrolled wrapper pushes the chat up over a blank pane the
+ * wheel cannot move); and, with `wheel`, the wheel low in the pane scrolls
+ * the chat. With `soft`, each check is recorded and the journey goes on.
+ */
+async function expectLandedOnCard(
+  page: Page,
+  taskID: string,
+  { wheel = true, soft = false }: { wheel?: boolean; soft?: boolean } = {},
+) {
+  const check = soft ? expect.configure({ soft: true }) : expect;
+  const card = taskCard(page, taskID);
+  await expect(card, "the card should be on the page").toBeVisible({
+    timeout: KEEPER_TIMEOUT,
+  });
+  const log = page.getByRole("log");
+  await expectScrollSettled(log);
+  // The jump gives the card focus, so a keyboard or screen reader lands
+  // there too; it keeps it while nothing else is asked for.
+  await check
+    .poll(
+      () =>
+        card.evaluate(
+          (el) =>
+            el.hasAttribute("data-jump-highlight") ||
+            document.activeElement === el,
+        ),
+      {
+        message:
+          "the chat should land on the card and give it focus (the link's #task- mark has to reach the chat)",
+        timeout: 10_000,
+      },
+    )
+    .toBe(true);
+  await expectScrollSettled(log);
+  await check
+    .poll(() => log.evaluate((el) => el.scrollTop), {
+      message:
+        "the wrapper around the chat's scroll area should not be scrolled: it hides its overflow, so the chat is pushed up over a blank pane",
+      timeout: 5_000,
+    })
+    .toBe(0);
+  check(
+    await log.evaluate((el) => el.scrollHeight - el.clientHeight),
+    "nothing in the chat should make the wrapper around its scroll area taller than the pane",
+  ).toBe(0);
+  const heading = card.getByRole("heading", { level: 3 });
+  await check(
+    heading,
+    "the card's heading should be wholly in view",
+  ).toBeInViewport({ ratio: 1, timeout: 5_000 });
+  const pill = page
+    .getByTestId("expert-thread-header")
+    .locator(":scope > div > div")
+    .first();
+  if (await pill.isVisible()) {
+    const [headingBox, pillBox] = await Promise.all([
+      heading.boundingBox(),
+      pill.boundingBox(),
+    ]);
+    check(
+      (headingBox?.y ?? 0) >= (pillBox?.y ?? 0) + (pillBox?.height ?? 0),
+      "the card's heading should sit under the Expert's header pill",
+    ).toBe(true);
+  }
+  if (!wheel) return;
+  const scroller = log.locator(":scope > div").first();
+  const before = await scroller.evaluate((el) => el.scrollTop);
+  check(before, "the chat has room to scroll up").toBeGreaterThan(0);
+  // The lowest point of the pane the chat itself draws (with the chat pushed
+  // up, the part left blank), above anything that floats over its foot.
+  const point = await log.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const x = box.left + box.width * 0.3;
+    for (let y = box.bottom - 24; y > box.top + 100; y -= 16) {
+      const hit = document.elementFromPoint(x, y);
+      if (hit && el.contains(hit) && !hit.closest("button")) return { x, y };
+    }
+    return { x, y: box.top + box.height / 2 };
+  });
+  await page.mouse.move(point.x, point.y);
+  await page.mouse.wheel(0, -400);
+  await check
+    .poll(() => scroller.evaluate((el) => el.scrollTop), {
+      message: "the wheel low in the pane should scroll the chat up",
+      timeout: 5_000,
+    })
+    .toBeLessThan(before);
+}
+
+/** Waits until neither the chat's log nor its scroll area moves between
+ *  two reads, so a smooth landing has finished. */
+async function expectScrollSettled(log: Locator) {
+  let last = "";
+  await expect
+    .poll(
+      async () => {
+        const now = await log.evaluate(
+          (el) =>
+            `${el.scrollTop}/${(el.firstElementChild as HTMLElement | null)?.scrollTop ?? 0}`,
+        );
+        const same = now === last;
+        last = now;
+        return same;
+      },
+      {
+        message: "the chat should stop scrolling",
+        intervals: [400],
+        timeout: 15_000,
+      },
+    )
+    .toBe(true);
+}
 
 async function expectTasksOn(page: Page) {
   const flags = await servedFlags(page);

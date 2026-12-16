@@ -15,6 +15,7 @@ import {
   chatProps,
   flags,
   renderChat,
+  scrollAreaScrolls,
   scrollLog,
   serveChat,
 } from "./chatHarness";
@@ -66,13 +67,14 @@ async function findCard() {
 }
 
 describe("the chat's tasks while they load or fail", () => {
-  test("a link to a task shows its card loading, then scrolls to it", async () => {
+  test("a link to a task shows its card loading, then scrolls the chat to it", async () => {
     window.location.hash = "#task-task-1";
-    const scrolled: Element[] = [];
+    const scrolledIntoView: Element[] = [];
     scrollLog.length = 0;
+    scrollAreaScrolls.length = 0;
     const original = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
-      scrolled.push(this);
+      scrolledIntoView.push(this);
       scrollLog.push("scroll");
     };
     serveChat();
@@ -88,7 +90,15 @@ describe("the chat's tasks while they load or fail", () => {
         await screen.findByRole("status", { name: "Loading the task" }),
       ).toBeDefined();
       const card = await findCard();
-      await waitFor(() => expect(scrolled).toEqual([card]));
+      // Only the chat's own scroll area moves, by offset, once.
+      await waitFor(() =>
+        expect(scrollAreaScrolls).toEqual([
+          { top: expect.any(Number), behavior: "smooth" },
+        ]),
+      );
+      // scrollIntoView would also scroll the wrapper around the scroll
+      // area, leaving the chat pushed up over a blank pane.
+      expect(scrolledIntoView).toEqual([]);
       expect(document.activeElement).toBe(card);
       // The chat lets go of its end first, or new content pulls it back.
       expect(scrollLog[0]).toBe("release");
@@ -140,6 +150,25 @@ describe("the chat's tasks while they load or fail", () => {
     expect(screen.queryByTestId("expert-task-card-error")).toBeNull();
     expect(screen.queryByTestId("expert-task-card")).toBeNull();
     expect(screen.queryByRole("button", { name: /track/i })).toBeNull();
+  });
+
+  test("with tasks on, the chat's scroll area holds what it draws, so screen-reader text cannot make the wrapper around it scroll", async () => {
+    serveChat({ tasks: chatTasks([taskView()]) });
+    renderChat(ROWS);
+    await findCard();
+    expect(
+      screen.getByTestId("chat-scroller").className.split(/\s+/),
+    ).toContain("relative");
+  });
+
+  test("with tasks off, the chat's scroll area is as on dev", async () => {
+    flags.tasks = false;
+    serveChat();
+    renderChat(ROWS);
+    expect(await screen.findByText("Six to nine words.")).toBeDefined();
+    expect(screen.getByTestId("chat-scroller").className).not.toContain(
+      "relative",
+    );
   });
 
   test.each(["copilot", "builder"] as const)(

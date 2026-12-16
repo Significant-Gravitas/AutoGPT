@@ -20,18 +20,40 @@ export const flagMock = async (
 };
 
 /** What the chat's scroll area was asked, in order: "release" when it let
- *  go of its end, "scroll" when something scrolled into view. */
+ *  go of its end, "scroll" when it was asked to move somewhere (or something
+ *  scrolled into view). */
 export const scrollLog: string[] = [];
+
+/** Each scroll the chat's scroll area was asked for, by offset, with how to
+ *  get there. The windowed transcript's own position syncs, which name no
+ *  way to get there, are left out. */
+export const scrollAreaScrolls: ScrollToOptions[] = [];
 
 function stopScroll() {
   scrollLog.push("release");
 }
 
+/** The chat's scroll area, at the top of the page, holding the chat: a
+ *  scroll by offset is recorded, and what it holds is found in the page. */
+function scrollArea() {
+  return {
+    scrollHeight: 100,
+    scrollTop: 0,
+    clientHeight: 500,
+    firstElementChild: null,
+    getBoundingClientRect: () => new DOMRect(0, 0, 800, 500),
+    querySelector: (selector: string) => document.querySelector(selector),
+    scrollTo(options: ScrollToOptions) {
+      if (options.behavior === undefined) return;
+      scrollAreaScrolls.push(options);
+      scrollLog.push("scroll");
+    },
+  };
+}
+
 export const stickToBottomMock = {
   useStickToBottomContext: () => ({
-    scrollRef: {
-      current: { scrollHeight: 100, scrollTop: 0, clientHeight: 500 },
-    },
+    scrollRef: { current: scrollArea() },
     stopScroll,
   }),
 };
@@ -40,8 +62,16 @@ export const conversationMock = {
   Conversation: ({ children }: { children: ReactNode }) => (
     <div>{children}</div>
   ),
-  ConversationContent: ({ children }: { children: ReactNode }) => (
-    <div>{children}</div>
+  ConversationContent: ({
+    children,
+    scrollClassName,
+  }: {
+    children: ReactNode;
+    scrollClassName?: string;
+  }) => (
+    <div data-testid="chat-scroller" className={scrollClassName}>
+      {children}
+    </div>
   ),
   ConversationScrollButton: () => null,
 };

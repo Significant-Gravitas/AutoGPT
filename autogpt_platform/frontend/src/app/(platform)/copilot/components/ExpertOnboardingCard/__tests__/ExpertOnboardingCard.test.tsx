@@ -8,6 +8,7 @@ import {
 import type { ToolUIPart, UIDataTypes, UIMessage, UITools } from "ai";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ChatCopyContext } from "../../ChatMessagesContainer/ChatCopyContext";
 import { PendingAnswerContexts } from "../../ChatMessagesContainer/components/PendingAnswerContexts";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { AnsweredQuestionsContext } from "../../QuestionDock/AnsweredQuestionsContext";
@@ -642,6 +643,31 @@ describe("ExpertOnboardingCard", () => {
       await answerAllSteps();
 
       expect(document.activeElement).toBe(actionButton("Send answers"));
+    });
+  });
+
+  describe("the open card, where a jump to its task lands", () => {
+    function renderInChat(tasksOn: boolean, pendingCallId: string | null) {
+      return render(
+        <ChatCopyContext.Provider value={{ answerer: "Ada", tasksOn }}>
+          {cardTree(onboardingPart(), pendingCallId, createSendMock(), "row")}
+        </ChatCopyContext.Provider>,
+      );
+    }
+
+    it("with tasks on, the open card is marked as the chat's ask", () => {
+      const { container } = renderInChat(true, CALL_ID);
+      expect(container.querySelector("[data-chat-ask]")).not.toBeNull();
+    });
+
+    it("once the thread has moved past it, the card is not marked", () => {
+      const { container } = renderInChat(true, null);
+      expect(container.querySelector("[data-chat-ask]")).toBeNull();
+    });
+
+    it("with tasks off, and on the onboarding interview, the card is drawn as on dev, unmarked", () => {
+      const { container } = renderInChat(false, CALL_ID);
+      expect(container.querySelector("[data-chat-ask]")).toBeNull();
     });
   });
 });

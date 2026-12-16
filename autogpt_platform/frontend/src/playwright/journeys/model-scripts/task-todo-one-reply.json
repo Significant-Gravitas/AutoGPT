@@ -1,0 +1,98 @@
+{
+  "description": "In a chat whose first task is done, asked for this week's summary, the expert writes a new three-step to-do list, saves summary.md and ticks every step in the same reply, so a second task starts and finishes in one reply and its card is the last thing in the chat. The closing words hold after three words until the journey releases them, so the person can leave first. expert-tasks-journey.spec.ts follows it (journey 24).",
+  "title": "This week's summary",
+  "turns": [
+    {
+      "expect_tools_offered": ["TodoWrite"],
+      "text": "Starting on this week's summary.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Pull this week's numbers",
+                "status": "in_progress",
+                "activeForm": "Pulling this week's numbers"
+              },
+              {
+                "content": "Write the summary",
+                "status": "pending",
+                "activeForm": "Writing the summary"
+              },
+              {
+                "content": "Check the totals again",
+                "status": "pending",
+                "activeForm": "Checking the totals again"
+              }
+            ]
+          }
+        },
+        {
+          "name": "write_workspace_file",
+          "input": {
+            "filename": "summary.md",
+            "content": "# This week\n\nSign-ups, trials and paid plans, with every total checked.\n"
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 2800,
+        "output_tokens": 90,
+        "cache_read_input_tokens": 27800,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "write_workspace_file",
+          "contains": "summary.md"
+        }
+      ],
+      "text": "Written. Checking the totals now.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Pull this week's numbers",
+                "status": "completed",
+                "activeForm": "Pulling this week's numbers"
+              },
+              {
+                "content": "Write the summary",
+                "status": "completed",
+                "activeForm": "Writing the summary"
+              },
+              {
+                "content": "Check the totals again",
+                "status": "completed",
+                "activeForm": "Checking the totals again"
+              }
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 700,
+        "output_tokens": 50,
+        "cache_read_input_tokens": 28600,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "All done: this week's summary is in summary.md.",
+      "usage": {
+        "input_tokens": 500,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 29200,
+        "cache_creation_input_tokens": 0
+      },
+      "stream": {
+        "hold_after_words": 3
+      }
+    }
+  ]
+}
