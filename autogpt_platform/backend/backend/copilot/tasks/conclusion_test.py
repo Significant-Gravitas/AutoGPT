@@ -214,11 +214,13 @@ def test_no_line_makes_the_read_take_long(line):
     second."""
     reply = "\n".join([line] * (20_000 // (len(line) + 1)))
     rows = _turn(reply, reply, reply)
-    started = time.monotonic()
+    # The work is this thread's own, so its time is counted, not the
+    # runner's wall clock.
+    started = time.thread_time()
 
     reply_conclusion(rows, after_sequence=0)
 
-    assert time.monotonic() - started < 0.3
+    assert time.thread_time() - started < 0.3
 
 
 @pytest.mark.parametrize(
