@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 from prisma.models import AgentGraph
 from pydantic import ValidationError
+from pytest_mock import MockerFixture
 
 import backend.data.graph as graph_db
 from backend.api.features.library import _get_many
@@ -164,21 +165,27 @@ async def test_a_library_batch_leaves_out_only_the_card_past_the_bound(
     server: SpinTestServer,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    mocker: MockerFixture,
 ):
-    async with _saved(_values(2), _values(6)) as (small, large):
-        ok, too_large = [
-            await _in_library(server, _runs(sub)) for sub in (small, large)
+    # Every card runs `shared`, which puts the last one past the bound: each
+    # card's budget counts it, and the cards still read share one model of it.
+    async with _saved(_values(2), _values(4)) as (shared, large):
+        ok, also_ok, too_large = [
+            await _in_library(server, _runs(*subs))
+            for subs in ((shared,), (shared,), (shared, large))
         ]
         monkeypatch.setattr(graph_db, "MAX_SUB_GRAPH_ROWS", 5)
+        built = mocker.spy(graph_db, "graph_model_reusing_sub_graph_models")
         caplog.clear()
         with caplog.at_level(logging.ERROR):
             batch = await _get_many.get_library_agents_by_ids(
-                [ok, too_large], DEFAULT_USER_ID
+                [ok, also_ok, too_large], DEFAULT_USER_ID
             )
 
-    assert [agent.id for agent in batch] == [ok]
+    assert [agent.id for agent in batch] == [ok, also_ok]
     # The bound reports the hit; dropping the card is the same event.
     assert [r.name for r in _errors(caplog)] == [graph_db.__name__]
+    assert len({id(graph.sub_graphs[0]) for graph in built.spy_return_list}) == 1
 
 
 @pytest.mark.asyncio(loop_scope="session")
