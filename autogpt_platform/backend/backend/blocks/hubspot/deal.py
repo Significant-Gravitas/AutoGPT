@@ -1,5 +1,6 @@
 import re
 from typing import Any, Literal
+from urllib.parse import unquote
 
 from pydantic import BaseModel
 
@@ -209,7 +210,9 @@ class HubSpotGetDealBlock(_HubSpotDealsAPI, Block):
                 credentials,
                 "GET",
                 f"{_deal_url(deal_id)}/associations/{object_type}",
-                params={"after": after},
+                # A cursor can come back percent-encoded; decoded once, it's sent
+                # as HubSpot issued it, and a plain one is unchanged.
+                params={"after": unquote(after)},
             )
             results += page.get("results", [])
         return list(dict.fromkeys(str(r["id"]) for r in results))

@@ -106,7 +106,15 @@ async def test_get_asks_for_associations_and_lists_each_record_once(hubspot):
     assert outputs["status"] == "retrieved"
 
 
-async def test_get_reads_the_association_pages_past_the_first(hubspot):
+@pytest.mark.parametrize(
+    ("after", "sent"),
+    [
+        ("MTAw", "MTAw"),
+        ("MC0xNy0xMjAyMjQ4NzcxMg%3D%3D", "MC0xNy0xMjAyMjQ4NzcxMg=="),
+    ],
+    ids=["plain-cursor", "encoded-cursor"],
+)
+async def test_get_reads_the_association_pages_past_the_first(hubspot, after, sent):
     request = hubspot(
         "get",
         {
@@ -114,7 +122,7 @@ async def test_get_reads_the_association_pages_past_the_first(hubspot):
             "associations": {
                 "contacts": {
                     "results": [{"id": "3", "type": "deal_to_contact"}],
-                    "paging": {"next": {"after": "MTAw"}},
+                    "paging": {"next": {"after": after}},
                 }
             },
         },
@@ -127,7 +135,7 @@ async def test_get_reads_the_association_pages_past_the_first(hubspot):
 
     assert outputs["contact_ids"] == ["3", "4"]
     assert request.await_args.args == ("GET", f"{DEALS}/123/associations/contacts")
-    assert request.await_args.kwargs["params"] == {"after": "MTAw"}
+    assert request.await_args.kwargs["params"] == {"after": sent}
 
 
 @pytest.mark.parametrize(
