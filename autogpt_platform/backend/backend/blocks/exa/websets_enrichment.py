@@ -75,7 +75,7 @@ class WebsetEnrichmentModel(BaseModel):
             # plain str with no .value; only fall back when it is missing.
             format=(
                 enrichment.format.value
-                if hasattr(enrichment.format, "value")
+                if isinstance(enrichment.format, Enum)
                 else (enrichment.format or "text")
             ),
             options=options_list,

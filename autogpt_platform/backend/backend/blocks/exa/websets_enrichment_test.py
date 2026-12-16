@@ -67,9 +67,7 @@ def _mock_exa():
 @pytest.mark.asyncio
 async def test_get_enrichment_escapes_ids_and_reports_format():
     aexa = _mock_exa()
-    with patch(
-        "backend.blocks.exa.websets_enrichment.AsyncExa", return_value=aexa
-    ):
+    with patch("backend.blocks.exa.websets_enrichment.AsyncExa", return_value=aexa):
         outputs = dict(
             await collect_outputs(
                 ExaGetEnrichmentBlock(),
@@ -88,9 +86,7 @@ async def test_get_enrichment_escapes_ids_and_reports_format():
 @pytest.mark.asyncio
 async def test_delete_enrichment_escapes_ids():
     aexa = _mock_exa()
-    with patch(
-        "backend.blocks.exa.websets_enrichment.AsyncExa", return_value=aexa
-    ):
+    with patch("backend.blocks.exa.websets_enrichment.AsyncExa", return_value=aexa):
         await collect_outputs(
             ExaDeleteEnrichmentBlock(),
             webset_id="ws_needlepoint_q4#readme",
@@ -105,9 +101,7 @@ async def test_delete_enrichment_escapes_ids():
 @pytest.mark.asyncio
 async def test_cancel_enrichment_escapes_ids():
     aexa = _mock_exa()
-    with patch(
-        "backend.blocks.exa.websets_enrichment.AsyncExa", return_value=aexa
-    ):
+    with patch("backend.blocks.exa.websets_enrichment.AsyncExa", return_value=aexa):
         outputs = dict(
             await collect_outputs(
                 ExaCancelEnrichmentBlock(),
