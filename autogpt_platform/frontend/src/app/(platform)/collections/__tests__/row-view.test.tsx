@@ -427,7 +427,7 @@ test("only a change to a value looked up from a linked row says no rule ran on i
   ).toBeDefined();
 });
 
-test("a time in the row view shows where the owner is", async () => {
+test("a time in the row view shows in the zone the collection carries", async () => {
   serve([]);
   const fields = [...INVOICES.fields, { name: "sent", type: "date" }];
   const row = {
@@ -439,13 +439,15 @@ test("a time in the row view shows where the owner is", async () => {
       HttpResponse.json({
         collection: { ...INVOICES, fields },
         limits: LIMITS,
+        zone: "America/New_York",
       }),
     ),
     http.get(`${API}/invoices/rows/r1`, () =>
       HttpResponse.json({ row, related: [], notes: [], history: [] }),
     ),
+    // The profile's zone is not the one the server reads edits in.
     http.get("/api/proxy/api/auth/user/timezone", () =>
-      HttpResponse.json({ timezone: "America/New_York" }),
+      HttpResponse.json({ timezone: "Asia/Tokyo" }),
     ),
   );
   const panel = within(await openInvoice());

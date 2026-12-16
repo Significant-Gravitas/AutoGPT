@@ -10,7 +10,7 @@ import { useRulesPanel } from "./useRulesPanel";
 
 interface Props {
   collectionID: string;
-  zone: string;
+  zone: string | null;
   dateFields: string[];
 }
 

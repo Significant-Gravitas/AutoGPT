@@ -20,7 +20,7 @@ export function rowHref(collectionID: string, rowID: string) {
 /** The table's columns; a date column carries *zone*, the owner's, to show times in. */
 export function columnsOf(
   fields: CollectionField[],
-  zone: string,
+  zone: string | null,
 ): TableColumn[] {
   return fields.map((field) => ({
     field: field.name,

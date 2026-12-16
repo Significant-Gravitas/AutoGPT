@@ -65,6 +65,7 @@ export function useCollectionView(collectionID: string) {
   return {
     collection: collection.data?.collection,
     limits: collection.data?.limits,
+    zone: collection.data?.zone,
     rows: rows.data?.rows ?? [],
     total: rows.data?.total ?? 0,
     waiting: rows.data?.waiting ?? 0,

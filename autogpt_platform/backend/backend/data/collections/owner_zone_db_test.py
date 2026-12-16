@@ -100,6 +100,35 @@ async def test_a_time_is_on_the_owners_day_when_matched_by_date(
     assert {r.values["name"] for r in page.rows} == matched
 
 
+@pytest.mark.parametrize(
+    "zone, op, matched",
+    [
+        ("America/New_York", "gt", {"the 21st", "03:00Z"}),
+        ("America/New_York", "lt", {"01:00Z"}),
+        (None, "gt", {"the 21st", "01:00Z", "03:00Z"}),
+    ],
+)
+async def test_a_time_bound_compares_in_the_owners_wall_time_as_the_sort_does(
+    server: SpinTestServer, zone: str | None, op: str, matched: set[str]
+):
+    user_id = await _owner(zone)
+    collection_id = await _meetings(user_id)
+    rows = [
+        {"name": "the 21st", "at": "2026-11-21"},
+        {"name": "01:00Z", "at": "2026-11-21T01:00:00Z"},
+        {"name": "03:00Z", "at": "2026-11-21T03:00:00Z"},
+    ]
+    await db.write_rows(user_id, collection_id, rows, writer=OTTO)
+
+    page = await db.query_rows(
+        user_id,
+        collection_id,
+        RowQuery(conditions=[Condition(field="at", op=op, value="2026-11-20T21:00")]),
+    )
+
+    assert {r.values["name"] for r in page.rows} == matched
+
+
 async def test_a_date_sorts_among_the_times_of_its_day_where_the_owner_is(
     server: SpinTestServer,
 ):
