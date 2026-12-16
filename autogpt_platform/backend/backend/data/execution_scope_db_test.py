@@ -15,8 +15,7 @@ pytestmark = pytest.mark.asyncio
 
 @pytest_asyncio.fixture
 async def owners():
-    # An earlier test in the session may hold the connection already; only one
-    # this fixture opened is closed here.
+    # The client is shared with the rest of the session: leave it as found.
     connected_here = not prisma.is_connected()
     if connected_here:
         await prisma.connect()

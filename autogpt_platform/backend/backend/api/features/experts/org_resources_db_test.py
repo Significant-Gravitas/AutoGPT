@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -250,32 +251,76 @@ async def test_legacy_packages_and_history_stay_in_original_personal_org(organiz
     await prisma.skillhead.create(
         data={"userId": user, "ownerKey": "personal", "skillName": "legacy"}
     )
-    migration = (
-        Path(__file__).parents[4]
-        / "migrations/20261016173000_private_experts_skills_org/migration.sql"
+    # Another owner of a personal org with a legacy skill, whom a replay of the
+    # whole backfill would move into their org and whose key it would prefix.
+    bystander = await prisma.user.create(
+        data={"id": str(uuid4()), "email": f"{uuid4()}@example.invalid"}
     )
+    bystander_org_slug = f"org-test-{uuid4()}"
+    try:
+        bystander_org = await create_org("Bystander", bystander_org_slug, bystander.id)
+        await prisma.organization.update(
+            where={"id": bystander_org.id}, data={"isPersonal": True}
+        )
+        await prisma.skillhead.create(
+            data={"userId": bystander.id, "ownerKey": "personal", "skillName": "legacy"}
+        )
+
+        await _replay_backfill_for(user)
+
+        assert [s.name for s in await skills.list_user_skills(user)] == ["legacy"]
+        assert [
+            s.name
+            for s in await skills.list_user_skills(user, organization_id=personal)
+        ] == ["legacy"]
+        assert await skills.list_user_skills(user, organization_id=denton) == []
+        head = await skill_versions.get_head(
+            user, owner_key_for(None, personal), "legacy"
+        )
+        assert head is not None and head.organization_id == personal
+        trigger = await prisma.query_raw(
+            "SELECT tgenabled FROM pg_trigger"
+            " WHERE tgname = 'enforce_workspace_artifact_scope'"
+        )
+        assert trigger and all(row["tgenabled"] == "O" for row in trigger)
+        untouched = await prisma.skillhead.find_first(where={"userId": bystander.id})
+        assert untouched is not None
+        assert (untouched.organizationId, untouched.ownerKey) == (None, "personal")
+    finally:
+        await prisma.user.delete(where={"id": bystander.id})
+        await prisma.organization.delete_many(where={"slug": bystander_org_slug})
+
+
+_BACKFILL = (
+    Path(__file__).parents[4]
+    / "migrations/20261016173000_private_experts_skills_org/migration.sql"
+)
+# Whose a row is, where that isn't its own "userId": an expert's owner, and the
+# user of a file's workspace.
+_OWNER_COLUMN = {"Expert": 'e."ownerUserId"', "UserWorkspaceFile": 'w."userId"'}
+
+
+async def _replay_backfill_for(user_id: str) -> None:
+    """Replay the backfill's UPDATEs, and its trigger switch around them, on
+    *user_id*'s rows only. The shard's database is shared, so every other row
+    stays as it was. Each UPDATE ends in a WHERE without a top-level OR, so
+    one more condition narrows the whole statement."""
     async with prisma.tx() as tx:
-        for statement in migration.read_text().split(";"):
+        for statement in _BACKFILL.read_text().split(";"):
             sql = "\n".join(
                 line
                 for line in statement.splitlines()
                 if not line.lstrip().startswith("--")
             ).strip()
-            if sql.startswith("UPDATE") or (
-                sql.startswith('ALTER TABLE "UserWorkspaceFile"') and "TRIGGER" in sql
-            ):
+            if sql.startswith('ALTER TABLE "UserWorkspaceFile"') and "TRIGGER" in sql:
                 await tx.execute_raw(sql)
-    assert [s.name for s in await skills.list_user_skills(user)] == ["legacy"]
-    assert [
-        s.name for s in await skills.list_user_skills(user, organization_id=personal)
-    ] == ["legacy"]
-    assert await skills.list_user_skills(user, organization_id=denton) == []
-    head = await skill_versions.get_head(user, owner_key_for(None, personal), "legacy")
-    assert head is not None and head.organization_id == personal
-    trigger = await prisma.query_raw(
-        "SELECT tgenabled FROM pg_trigger WHERE tgname = 'enforce_workspace_artifact_scope'"
-    )
-    assert trigger and all(row["tgenabled"] == "O" for row in trigger)
+            elif sql.startswith("UPDATE"):
+                target = re.match(r'UPDATE "(\w+)"(?:\s+(\w+))?\s+SET\b', sql)
+                assert target is not None, sql
+                table, alias = target.groups()
+                qualifier = alias or f'"{table}"'
+                owner = _OWNER_COLUMN.get(table, f'{qualifier}."userId"')
+                await tx.execute_raw(f"{sql} AND {owner} = $1", user_id)
 
 
 async def test_learning_selection_and_owner_actions_stay_in_saved_org(organizations):
