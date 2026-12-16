@@ -22,6 +22,7 @@ import pytest
 from graphiti_core import Graphiti
 from graphiti_core.graphiti import AddEpisodeResults
 
+from backend.copilot.dream import ratification
 from backend.copilot.dream.ratification import run_ratification_pass
 from backend.copilot.graphiti import context, ingest
 from backend.copilot.graphiti.falkordb_driver import AutoGPTFalkorDriver
@@ -186,6 +187,39 @@ async def test_the_sweep_never_retires_a_finding_only_fact(
     assert (result.examined_count, result.superseded_count) == (1, 1)
     assert await _status(driver, facts[ALICE[2]]) == "tentative"
     assert await _status(driver, facts[_PROPOSAL[2]]) == "superseded"
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_fact_labelled_after_the_sweep_listed_it_is_not_retired(
+    scope_graph, stub_graphiti_client, mocker
+) -> None:
+    """The sweep lists a finding-only fact graphiti had already made
+    tentative, the migration labels it, then the sweep's write runs: the
+    write re-checks the label and leaves it. The order is forced through the
+    hit-count read the sweep makes between its listing and its write."""
+    driver, scope = scope_graph
+    facts = await _seed(driver, scope, stub_graphiti_client)
+    long_ago = (datetime.now(timezone.utc) - timedelta(days=60)).isoformat()
+    await driver.execute_query(
+        "MATCH ()-[e:RELATES_TO {uuid: $uuid}]->() "
+        "SET e.status = 'tentative', e.created_at = $long_ago",
+        uuid=facts[ALICE[2]],
+        long_ago=long_ago,
+    )
+
+    async def label_then_count(scope: MemoryScope, edge_uuid: str) -> int:
+        await label_finding_facts.label_graph(driver, apply=True)
+        return 0
+
+    mocker.patch.object(ratification, "_get_hit_count", new=label_then_count)
+
+    result = await run_ratification_pass(scope.owner_user_id)
+
+    assert result.error is None
+    assert result.superseded_count == 0
+    labelled = await edge_properties(driver, facts[ALICE[2]])
+    assert (labelled["status"], labelled["derived_from"]) == ("tentative", "finding")
 
 
 @pytest.mark.integration

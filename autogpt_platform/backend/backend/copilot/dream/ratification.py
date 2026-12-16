@@ -36,7 +36,7 @@ from backend.copilot.graphiti.guarded_writes import (
     WriteOutcome,
     supersede_unless_recalled,
 )
-from backend.copilot.graphiti.memory_model import DERIVED_FROM_FINDING
+from backend.copilot.graphiti.recall import awaits_the_user_predicate
 from backend.copilot.graphiti.recall_stamp import RecallProtection, stamp_recalls
 from backend.copilot.graphiti.scope import HIT_TRACKER_KEY_PREFIX, MemoryScope
 
@@ -54,7 +54,7 @@ UNRATIFIED_REASON = "unratified"
 
 # A tentative fact that only the user stating it can ratify: one taken from
 # the assistant's own replies. Recalls and the sweep pass it by.
-_AWAITS_THE_USER = f"e.derived_from = '{DERIVED_FROM_FINDING}'"
+_AWAITS_THE_USER = awaits_the_user_predicate("e")
 
 # Re-export so callers (scheduler wrapper, warm-context retrieval, the
 # nightly batch fan-out) only have to know one module name.
@@ -259,6 +259,7 @@ async def _process_edge(
         protection=protection,
         user_id=scope.owner_user_id,
         expected_status="tentative",
+        spare_awaiting_user=True,
     )
     if outcome is WriteOutcome.CHANGED:
         result.superseded_count += 1
@@ -294,7 +295,7 @@ async def _list_tentative_edges(
     query = f"""
     MATCH ()-[e:RELATES_TO]->()
     WHERE e.status = 'tentative' AND e.expired_at IS NULL
-      AND NOT coalesce({_AWAITS_THE_USER}, false)
+      AND NOT {_AWAITS_THE_USER}
     RETURN e.uuid AS uuid, e.created_at AS created_at
     """
     result = await driver.execute_query(query)
@@ -417,7 +418,7 @@ RETURN e.uuid AS uuid
 _PROMOTE_RECALLED_QUERY = f"""
 MATCH ()-[e:RELATES_TO {{uuid: $uuid}}]->()
 WHERE e.status = 'tentative' AND e.expired_at IS NULL
-  AND e.forgotten_at IS NULL AND NOT coalesce({_AWAITS_THE_USER}, false)
+  AND e.forgotten_at IS NULL AND NOT {_AWAITS_THE_USER}
 SET e.status = 'active', e.ratified_at = $now
 RETURN e.uuid AS uuid
 """

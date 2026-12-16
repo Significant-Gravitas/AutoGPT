@@ -184,6 +184,8 @@ async def test_tentative_edge_without_hits_past_grace_is_superseded_as_unratifie
     # Only while it is still an unexpired tentative edge: a forget that
     # landed after the listing is not overwritten.
     assert call.kwargs["expected_status"] == "tentative"
+    # Nor once it is labelled as awaiting the user after the listing.
+    assert call.kwargs["spare_awaiting_user"] is True
 
 
 @pytest.mark.asyncio

@@ -52,7 +52,10 @@ from backend.copilot.graphiti.memory_model import (
     MemoryStatus,
     SourceKind,
 )
-from backend.copilot.graphiti.recall import live_fact_predicate
+from backend.copilot.graphiti.recall import (
+    awaits_the_user_predicate,
+    live_fact_predicate,
+)
 from backend.copilot.graphiti.scope_lock import LockState, graph_write_lock
 
 from .backfill_legacy_forgets import BACKFILL_LOCK_WAIT_SECONDS, MEMORY_GRAPH_PREFIXES
@@ -136,7 +139,7 @@ FINDING_ONLY_FACTS_QUERY = f"""
 MATCH ()-[e:RELATES_TO]->()
 WHERE e.uuid > $after AND {_LIVE}
   AND size(coalesce(e.episodes, [])) > 0
-  AND NOT coalesce(e.derived_from = '{DERIVED_FROM_FINDING}', false)
+  AND NOT {awaits_the_user_predicate("e")}
 OPTIONAL MATCH (ep:Episodic)
 WHERE ep.uuid IN e.episodes AND ep.name STARTS WITH '{FINDING_EPISODE_PREFIX}'
 WITH e, count(DISTINCT ep) AS findings
