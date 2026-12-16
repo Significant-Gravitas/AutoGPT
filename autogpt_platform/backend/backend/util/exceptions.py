@@ -141,6 +141,11 @@ class RoutineNotFoundError(NotFoundError):
     """No such routine on this owner."""
 
 
+class RoutineChangingError(Exception):
+    """A delete kept finding the routine's jobs rewritten under it; trying
+    again finishes it."""
+
+
 class RoutineUnansweredAsksError(ValueError):
     """The routine still has questions nobody answered.
 
@@ -152,6 +157,10 @@ class RoutineUnansweredAsksError(ValueError):
 
 class GraphNotFoundError(NotFoundError):
     """The requested Agent Graph was not found, resulting in an error condition"""
+
+
+class SubGraphsTooLargeError(ValueError):
+    """A workflow's sub-workflows are more than one read may load."""
 
 
 class GraphInUseError(Exception):
@@ -174,6 +183,13 @@ class UserBannedError(NotAuthorizedError):
 
 class GraphNotAccessibleError(NotAuthorizedError):
     """Raised when attempting to execute a graph that is not accessible to the user."""
+
+
+class ScheduleCreatorAccessRevoked(NotAuthorizedError):
+    """The scheduler refused a new schedule because its creator may no longer
+    run workflows where it is made (`scheduler._require_creator_may_run_it`).
+    Its message is written for the person who asked for the schedule; other
+    refusals while scheduling are not, so callers tell this one apart."""
 
 
 class GraphNotInLibraryError(GraphNotAccessibleError):

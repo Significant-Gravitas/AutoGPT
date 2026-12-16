@@ -13,6 +13,7 @@ from typing import Any
 from unittest.mock import AsyncMock, call, patch
 
 import pytest
+from prisma.errors import DataError
 
 from backend.data.acting_for import (
     ACTING_FOR_HEADER,
@@ -26,6 +27,7 @@ from backend.data.db_accessors import (
 )
 from backend.data.scoped_writes import ScopedWriteRefused
 from backend.data.workspace import WorkspaceFile
+from backend.util import workspace as workspace_module
 from backend.util.workspace import WorkspaceManager
 from backend.util.workspace_test import _make_workspace_file, _unique_violation
 
@@ -368,3 +370,40 @@ async def test_a_delete_removes_the_blob_after_its_record(storage):
         "row kept": "file-1" in database.rows,
         "blobs deleted": storage.delete.await_args_list,
     } == {"row kept": False, "blobs deleted": [call(_BLOB)]}
+
+
+def _query_failed(sqlstate: str, message: str) -> DataError:
+    """What Prisma raises for a write Postgres refused, a trigger's refusal
+    among them."""
+    return DataError(
+        {
+            "user_facing_error": {
+                "message": "Error occurred during query execution:\n"
+                "ConnectorError(ConnectorError { user_facing_error: None, kind: "
+                f'QueryError(PostgresError {{ code: "{sqlstate}", message: '
+                f'"{message}", severity: "ERROR", detail: None, column: None, '
+                "hint: None }), transient: false })"
+            }
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "sqlstate, message, lost_access",
+    [
+        ("23514", "workspace artifact owner lacks live organization access", True),
+        ("23514", "workspace artifact owner lacks live workspace access", True),
+        ("23514", "new workspace artifacts require resolved scope", False),
+        ("40P01", "deadlock detected", False),
+    ],
+    ids=["organization", "team", "another check", "another error"],
+)
+def test_only_the_rows_refusal_of_an_owner_who_lost_access_is_taken_as_one(
+    sqlstate: str, message: str, lost_access: bool
+):
+    """The file row's trigger refusing an owner who lost the organization or
+    team is answered as the guard's refusal is; any other database error,
+    another of the trigger's checks among them, is raised as it is."""
+    error = _query_failed(sqlstate, message)
+
+    assert workspace_module._refused_for_lost_access(error) is lost_access

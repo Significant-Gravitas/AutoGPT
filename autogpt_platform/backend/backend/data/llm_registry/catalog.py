@@ -1898,15 +1898,16 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
-                # OpenRouter live pricing: $0.113/$0.382 per Mtok, $0.014/Mtok
-                # cached input, $0.177/Mtok cache write — credit rates at the
-                # standard 1.5x margin (verified live 2026-12-09).
+                # OpenRouter live pricing (Alibaba first-party): $0.15/$0.47
+                # per Mtok, $0.016/Mtok cached input, $0.20/Mtok cache write
+                # — credit rates at the standard 1.5x margin (verified live
+                # 2026-12-12).
                 cost=CatalogModelCost(
                     run_credits=1,
-                    input_credits_per_1m=16.95,
-                    output_credits_per_1m=57.3,
-                    cache_read_credits_per_1m=2.1,
-                    cache_creation_credits_per_1m=26.55,
+                    input_credits_per_1m=22.5,
+                    output_credits_per_1m=70.5,
+                    cache_read_credits_per_1m=2.4,
+                    cache_creation_credits_per_1m=30.0,
                 ),
             ),
             CatalogModel(
@@ -2742,6 +2743,29 @@ def _build_catalog() -> CatalogPayload:
                 ),
             ),
             CatalogModel(
+                slug="gpt-6.3-astra",
+                display_name="GPT-6.3 Astra",
+                provider="openai",
+                creator="openai",
+                context_window=1050000,
+                supports_image_input=True,
+                supports_pdf_input=True,
+                # OpenAI bills prompts above 272K input tokens at $16/$60,
+                # above these credits, so the blocks stop there.
+                max_input_tokens=272000,
+                max_output_tokens=128000,
+                # $8/1M in, $40/1M out, $0.40/1M cache read -- live
+                # OpenRouter rate as of 2026-12-12, same price as
+                # gpt-6.2-astra (which stays listed). Tier 3 like it.
+                price_tier=3,
+                cost=CatalogModelCost(
+                    run_credits=16,
+                    input_credits_per_1m=1200.0,
+                    output_credits_per_1m=6000.0,
+                    cache_read_credits_per_1m=60.0,
+                ),
+            ),
+            CatalogModel(
                 slug="gpt-6-luna",
                 display_name="GPT-6 Luna",
                 provider="openai",
@@ -3267,13 +3291,14 @@ def _build_catalog() -> CatalogPayload:
                     # (still selectable, still billed) -- only the default
                     # moved.
                     "standard": "gpt-6-luna",
-                    # gpt-6-astra stays in the catalog (selectable, billed);
-                    # only the advanced default points at gpt-6.2-astra.
-                    "advanced": "gpt-6.2-astra",
+                    # gpt-6-astra and gpt-6.2-astra stay in the catalog
+                    # (selectable, billed); only the advanced default points
+                    # at gpt-6.3-astra.
+                    "advanced": "gpt-6.3-astra",
                 },
                 "thinking": {
                     "standard": "gpt-5.6-terra",
-                    "advanced": "gpt-6.2-astra",
+                    "advanced": "gpt-6.3-astra",
                 },
             },
         },

@@ -16,16 +16,14 @@ from __future__ import annotations
 import logging
 from collections.abc import Collection
 from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, Field
-
-from backend.copilot.graphiti.falkordb_driver import AutoGPTFalkorDriver, open_driver
 from backend.copilot.graphiti.recall import (
     forgotten_facts_clause,
     live_fact_predicate,
     recallable_episode_predicate,
 )
-from backend.copilot.graphiti.recall_stamp import RecallStamp, recall_stamp_columns
+from backend.copilot.graphiti.recall_stamp import recall_stamp_columns
 from backend.copilot.graphiti.scope import MemoryScope
 from backend.copilot.graphiti.scope_resolution import memory_organization_id
 from backend.copilot.hidden_rows import visible_to_model
@@ -33,7 +31,22 @@ from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_m
 from backend.copilot.model import ChatMessage, ChatSessionInfo
 from backend.data.db_accessors import chat_db
 
+from .fetch_models import DreamInput as DreamInput
+from .fetch_models import EpisodeRow as EpisodeRow
+from .fetch_models import FactRow as FactRow
+from .fetch_models import SessionRow as SessionRow
 from .hidden_sessions import hidden_session_ids
+
+if TYPE_CHECKING:
+    from backend.copilot.graphiti.falkordb_driver import AutoGPTFalkorDriver
+
+
+def open_driver(scope: MemoryScope) -> AutoGPTFalkorDriver:
+    # Thin wrapper preserves the ``backend.copilot.dream.fetch.open_driver`` patch target.
+    from backend.copilot.graphiti.falkordb_driver import open_driver as _open_driver
+
+    return _open_driver(scope)
+
 
 logger = logging.getLogger(__name__)
 
@@ -42,60 +55,6 @@ MAX_EPISODES = 50
 MAX_ACTIVE_FACTS = 500
 MAX_RECENT_SESSIONS = 10
 MAX_SESSION_BODY_BYTES = 8 * 1024  # 8 KB per p0-spec.md §2
-
-
-class EpisodeRow(BaseModel):
-    uuid: str
-    name: str | None
-    content: str | None
-    source_description: str | None
-    valid_at: str | None  # ISO timestamp
-    created_at: str | None
-
-
-class FactRow(RecallStamp):
-    """An active fact and its recall stamps (all ``None``: never recalled)."""
-
-    source: str | None
-    target: str | None
-    name: str | None
-    fact: str | None
-    scope: str | None
-    confidence: float | None
-    status: str | None
-    created_at: str | None
-
-
-class SessionRow(BaseModel):
-    session_id: str
-    title: str | None
-    created_at: datetime | None
-    body: str  # truncated to MAX_SESSION_BODY_BYTES
-
-
-class DreamInput(BaseModel):
-    """The whole gather-step bundle handed to the phase 1 prompt."""
-
-    user_id: str
-    expert_id: str | None = None
-    organization_id: str | None = None
-    group_id: str
-    window_start: datetime
-    window_end: datetime
-    episodes: list[EpisodeRow] = Field(default_factory=list)
-    facts: list[FactRow] = Field(default_factory=list)
-    recent_sessions: list[SessionRow] = Field(default_factory=list)
-    # Convenience — phase 3 sanitizer needs to know which uuids the dream
-    # is "aware of" so it can reject demotions for unknown edges.
-    known_fact_uuids: set[str] = Field(default_factory=set)
-    known_episode_uuids: set[str] = Field(default_factory=set)
-
-    @property
-    def memory_scope(self) -> MemoryScope:
-        scope = MemoryScope.build(self.user_id, self.expert_id, self.organization_id)
-        if scope.group_id != self.group_id:
-            raise ValueError("Dream input memory scope mismatch")
-        return scope
 
 
 # Prefix stamped on every dream-authored episode name (see

@@ -15,7 +15,7 @@ test("first run: a new user is walked through the real UI and can replay it", as
   await completeOnboardingWizard(page, { role: "Engineering" });
 
   await expect(
-    page.getByRole("dialog", { name: "Every task gets its own chat" }),
+    page.getByRole("dialog", { name: "Every request gets its own chat" }),
   ).toBeVisible({ timeout: 30000 });
   await expect(page.getByText("Meet your Head of AI.")).toHaveCount(0);
 
@@ -50,6 +50,6 @@ test("first run: a new user is walked through the real UI and can replay it", as
   await page.getByTestId("profile-popout-menu-trigger").click();
   await page.getByRole("button", { name: "Show me around" }).click();
   await expect(
-    page.getByRole("dialog", { name: "Every task gets its own chat" }),
+    page.getByRole("dialog", { name: "Every request gets its own chat" }),
   ).toBeVisible();
 });

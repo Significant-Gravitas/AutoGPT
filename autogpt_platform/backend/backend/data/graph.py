@@ -32,24 +32,36 @@ from prisma.models import (
 )
 from prisma.types import (
     AgentGraphCreateInput,
+    AgentGraphInclude,
     AgentGraphOrderByInput,
     AgentGraphWhereInput,
     AgentNodeCreateInput,
     AgentNodeLinkCreateInput,
     LibraryAgentWhereInput,
 )
-from pydantic import BaseModel, BeforeValidator, Field
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    TypeAdapter,
+    ValidationError,
+)
 from pydantic.fields import computed_field
 
 from backend.blocks import get_block, get_block_definition, get_blocks
 from backend.blocks._base import Block, BlockSchemaInput, BlockType, EmptySchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
-from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, LLMModel
-from backend.blocks.own_model_lists import own_model_replacement
+from backend.blocks.own_model_lists import own_model_replacements
 from backend.data import ownership
 from backend.data.grants import grant_covers_version, resolve_graph_grants
-from backend.data.llm_registry.llm_models import is_llm_model_field
+from backend.data.llm_registry.llm_models import (
+    LEGACY_MODEL_MAPPINGS,
+    LLMModel,
+    is_llm_model_field,
+)
 from backend.data.personal_scope import canonical_personal_scope
 from backend.data.tenancy import (
     agent_graph_attachment_barriers,
@@ -67,12 +79,17 @@ from backend.util.exceptions import (
     GraphValidationError,
     NotAuthorizedError,
     NotFoundError,
+    SubGraphsTooLargeError,
 )
 from backend.util.json import SafeJson, dumps
 from backend.util.models import Pagination
 from backend.util.request import parse_url
 from backend.util.text import split_camelcase
-from backend.util.text_limits import MAX_GRAPH_NAME_LENGTH, MAX_INSTRUCTIONS_LENGTH
+from backend.util.text_limits import (
+    MAX_GRAPH_NAME_LENGTH,
+    MAX_INSTRUCTIONS_LENGTH,
+    MAX_LIST_ENTRIES,
+)
 
 from .block import BlockInput
 from .db import BaseDbModel, execute_raw_with_schema, query_raw_with_schema, transaction
@@ -245,12 +262,8 @@ class NodeModel(Node):
         input_default = type_utils.convert(node.constantInput, BlockInput)
         # A node saved on a model its block's own list no longer offers reads
         # as the model it runs, so the builder shows, and saves, that one.
-        if (
-            moved := own_model_replacement(
-                node.agentBlockId, input_default.get("model")
-            )
-        ) is not None:
-            input_default = {**input_default, "model": moved}
+        if moved := own_model_replacements(node.agentBlockId, input_default):
+            input_default = {**input_default, **moved}
         obj = NodeModel(
             id=node.id,
             block_id=node.agentBlockId,
@@ -328,6 +341,9 @@ GRAPH_TEXT_MAX_LENGTHS = {
     "instructions": MAX_INSTRUCTIONS_LENGTH,
 }
 
+# Each sub-graph a save carries is written, and gets a library entry, on its own.
+MAX_SUB_GRAPHS_PER_SAVE = MAX_LIST_ENTRIES
+
 
 class GraphBaseMeta(BaseDbModel):
     """
@@ -344,6 +360,22 @@ class GraphBaseMeta(BaseDbModel):
     forked_from_version: int | None = None
 
 
+class _SharedSubGraphMemo(BaseModel):
+    """What the graphs that share one sub-graph model derive from its nodes."""
+
+    # The sub-graph's entries of `aggregate_credentials_inputs`'s
+    # `node_credential_data` and `node_required_map`.
+    credentials_inputs: (
+        tuple[list[tuple[CredentialsFieldInfo, tuple[str, str]]], dict[str, bool]]
+        | None
+    ) = None
+    # What the walk raised, re-raised for the next graph sharing this sub-graph,
+    # so it gets the cause rather than a generic refusal.
+    credentials_inputs_error: Exception | None = None
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+
 class BaseGraph(GraphBaseMeta):
     """
     Graph with nodes, links, and computed I/O schema fields.
@@ -355,6 +387,8 @@ class BaseGraph(GraphBaseMeta):
 
     nodes: list[Node] = Field(default_factory=list)
     links: list[Link] = Field(default_factory=list)
+    # Set on a sub-graph model several graphs share (`graph_model_reusing_sub_graph_models`).
+    _shared_memo: _SharedSubGraphMemo | None = PrivateAttr(default=None)
 
     @computed_field
     @property
@@ -479,6 +513,128 @@ class BaseGraph(GraphBaseMeta):
             }
         except AttributeError as e:
             raise ValueError(str(e)) from e
+
+    def _own_credentials_inputs(
+        self,
+    ) -> tuple[list[tuple[CredentialsFieldInfo, tuple[str, str]]], dict[str, bool]]:
+        """This graph's own nodes' credentials fields, and which of them are
+        required. `aggregate_credentials_inputs` walks this once per graph and
+        remembers the result, or the error, on a shared sub-graph's memo."""
+        credential_data: list[tuple[CredentialsFieldInfo, tuple[str, str]]] = []
+        required_map: dict[str, bool] = {}
+
+        linked_inputs = {
+            (link.sink_id, sanitize_pin_name(link.sink_name)) for link in self.links
+        }
+
+        for node in self.nodes:
+            # Conditional credential fields can have a schema default while
+            # still requiring credentials for the currently selected route.
+            block_required = node.block.input_schema.get_required_fields()
+            required_map[node.id] = False
+            # An MCP Tool step's credential is its server's, which often needs
+            # none. The step runs without one and says when its server wants
+            # one, so a run never has to name one.
+            credentials_optional = (
+                node.credentials_optional or node.block.block_type == BlockType.MCP_TOOL
+            )
+
+            for (
+                field_name,
+                field_info,
+            ) in node.block.input_schema.get_credentials_fields_info().items():
+                discriminator = field_info.discriminator
+                if not discriminator:
+                    if not credentials_optional and field_name in block_required:
+                        required_map[node.id] = True
+                    credential_data.append((field_info, (node.id, field_name)))
+                    continue
+
+                discriminator_is_linked = (
+                    node.id,
+                    sanitize_pin_name(discriminator),
+                ) in linked_inputs
+                # An upstream link overrides the saved/default value at
+                # runtime, so its value is unknown during aggregation.
+                discriminator_value = (
+                    None
+                    if discriminator_is_linked
+                    else node.input_default.get(discriminator)
+                )
+                if (
+                    discriminator_value is None
+                    and field_info.discriminator_type_mapping
+                    and not discriminator_is_linked
+                ):
+                    # The node hasn't pinned the discriminator, but the
+                    # executor will: it builds `input_schema(**input_default)`,
+                    # so pydantic fills the schema default. Resolve it the
+                    # same way here.
+                    #
+                    # Only when the credential TYPE depends on the
+                    # discriminator. There the un-discriminated union is a
+                    # cross-product that asserts pairs which don't exist
+                    # (e.g. codex+api_key, openai+oauth2). For mapping-only
+                    # discriminators the type set is a singleton, so the
+                    # union is faithful and is left alone — its slot key is
+                    # what persisted preset/schedule credentials are keyed by.
+                    discriminator_value = _mappable_discriminator_default(
+                        node.block.input_schema, field_info
+                    )
+
+                required_discriminator_value = discriminator_value
+                if required_discriminator_value is None and not discriminator_is_linked:
+                    required_discriminator_value = (
+                        node.block.input_schema.get_field_schema(discriminator).get(
+                            "default"
+                        )
+                    )
+                if not credentials_optional and (
+                    field_name in block_required
+                    or (
+                        discriminator_is_linked
+                        and bool(field_info.credential_free_discriminator_values)
+                        and any(
+                            field_info.requires_credentials(value)
+                            for value in field_info.discriminator_mapping or {}
+                        )
+                    )
+                    or (
+                        required_discriminator_value is not None
+                        and field_info.requires_credentials(
+                            required_discriminator_value
+                        )
+                    )
+                ):
+                    required_map[node.id] = True
+
+                if discriminator_value is None:
+                    credential_data.append((field_info, (node.id, field_name)))
+                    continue
+
+                # A selection that needs no credential contributes no slot.
+                # Discriminating on it would raise, and this runs inside a
+                # computed_field where that breaks schema generation for
+                # the whole graph.
+                #
+                # Only for an optional field. A *required* credential whose
+                # discriminator maps to nothing is not "credit-funded", it
+                # is broken — a node pinned to a since-removed LLM model
+                # lands here, and `discriminate()` raising is what produces
+                # the actionable "Model 'X' is not supported. It may have
+                # been deprecated." Skipping instead would drop the slot
+                # silently and the run form would never ask for the key.
+                if field_name not in block_required and not (
+                    field_info.requires_credentials(discriminator_value)
+                ):
+                    continue
+
+                discriminated_info = field_info.discriminate(discriminator_value)
+                discriminated_info.discriminator_values.add(discriminator_value)
+
+                credential_data.append((discriminated_info, (node.id, field_name)))
+
+        return credential_data, required_map
 
 
 class GraphTriggerInfo(BaseModel):
@@ -786,123 +942,24 @@ class GraphModel(Graph, GraphMeta):
         node_required_map: dict[str, bool] = {}  # node_id -> is_required
 
         for graph in [self] + self.sub_graphs:
-            linked_inputs = {
-                (link.sink_id, sanitize_pin_name(link.sink_name))
-                for link in graph.links
-            }
-
-            for node in graph.nodes:
-                # Conditional credential fields can have a schema default while
-                # still requiring credentials for the currently selected route.
-                block_required = node.block.input_schema.get_required_fields()
-                node_required_map[node.id] = False
-                # An MCP Tool step's credential is its server's, which often
-                # needs none. The step runs without one and says when its
-                # server wants one, so a run never has to name one.
-                credentials_optional = (
-                    node.credentials_optional
-                    or node.block.block_type == BlockType.MCP_TOOL
-                )
-
-                for (
-                    field_name,
-                    field_info,
-                ) in node.block.input_schema.get_credentials_fields_info().items():
-                    discriminator = field_info.discriminator
-                    if not discriminator:
-                        if not credentials_optional and field_name in block_required:
-                            node_required_map[node.id] = True
-                        node_credential_data.append((field_info, (node.id, field_name)))
-                        continue
-
-                    discriminator_is_linked = (
-                        node.id,
-                        sanitize_pin_name(discriminator),
-                    ) in linked_inputs
-                    # An upstream link overrides the saved/default value at
-                    # runtime, so its value is unknown during aggregation.
-                    discriminator_value = (
-                        None
-                        if discriminator_is_linked
-                        else node.input_default.get(discriminator)
-                    )
-                    if (
-                        discriminator_value is None
-                        and field_info.discriminator_type_mapping
-                        and not discriminator_is_linked
-                    ):
-                        # The node hasn't pinned the discriminator, but the
-                        # executor will: it builds `input_schema(**input_default)`,
-                        # so pydantic fills the schema default. Resolve it the
-                        # same way here.
-                        #
-                        # Only when the credential TYPE depends on the
-                        # discriminator. There the un-discriminated union is a
-                        # cross-product that asserts pairs which don't exist
-                        # (e.g. codex+api_key, openai+oauth2). For mapping-only
-                        # discriminators the type set is a singleton, so the
-                        # union is faithful and is left alone — its slot key is
-                        # what persisted preset/schedule credentials are keyed by.
-                        discriminator_value = _mappable_discriminator_default(
-                            node.block.input_schema, field_info
-                        )
-
-                    required_discriminator_value = discriminator_value
-                    if (
-                        required_discriminator_value is None
-                        and not discriminator_is_linked
-                    ):
-                        required_discriminator_value = (
-                            node.block.input_schema.get_field_schema(discriminator).get(
-                                "default"
-                            )
-                        )
-                    if not credentials_optional and (
-                        field_name in block_required
-                        or (
-                            discriminator_is_linked
-                            and bool(field_info.credential_free_discriminator_values)
-                            and any(
-                                field_info.requires_credentials(value)
-                                for value in field_info.discriminator_mapping or {}
-                            )
-                        )
-                        or (
-                            required_discriminator_value is not None
-                            and field_info.requires_credentials(
-                                required_discriminator_value
-                            )
-                        )
-                    ):
-                        node_required_map[node.id] = True
-
-                    if discriminator_value is None:
-                        node_credential_data.append((field_info, (node.id, field_name)))
-                        continue
-
-                    # A selection that needs no credential contributes no slot.
-                    # Discriminating on it would raise, and this runs inside a
-                    # computed_field where that breaks schema generation for
-                    # the whole graph.
-                    #
-                    # Only for an optional field. A *required* credential whose
-                    # discriminator maps to nothing is not "credit-funded", it
-                    # is broken — a node pinned to a since-removed LLM model
-                    # lands here, and `discriminate()` raising is what produces
-                    # the actionable "Model 'X' is not supported. It may have
-                    # been deprecated." Skipping instead would drop the slot
-                    # silently and the run form would never ask for the key.
-                    if field_name not in block_required and not (
-                        field_info.requires_credentials(discriminator_value)
-                    ):
-                        continue
-
-                    discriminated_info = field_info.discriminate(discriminator_value)
-                    discriminated_info.discriminator_values.add(discriminator_value)
-
-                    node_credential_data.append(
-                        (discriminated_info, (node.id, field_name))
-                    )
+            memo = graph._shared_memo
+            if memo is not None and memo.credentials_inputs is not None:
+                credential_data, required_map = memo.credentials_inputs
+            else:
+                # A graph sharing this sub-graph is told what the walk raised;
+                # the traceback is cleared because each raise appends a frame.
+                if memo is not None and memo.credentials_inputs_error is not None:
+                    raise memo.credentials_inputs_error.with_traceback(None)
+                try:
+                    credential_data, required_map = graph._own_credentials_inputs()
+                except Exception as error:
+                    if memo is not None:
+                        memo.credentials_inputs_error = error
+                    raise
+                if memo is not None:
+                    memo.credentials_inputs = (credential_data, required_map)
+            node_credential_data.extend(credential_data)
+            node_required_map.update(required_map)
 
         # Combine credential field info (this will merge discriminator_values automatically)
         combined = CredentialsFieldInfo.combine(*node_credential_data)
@@ -1427,6 +1484,7 @@ class GraphModel(Graph, GraphMeta):
 
                 sanitized_name = sanitize_pin_name(name)
                 vals = node.input_default
+                tool_arguments: dict[str, Any] = {}
                 if i == 0:
                     fields = (
                         block.output_schema.get_fields()
@@ -1446,8 +1504,16 @@ class GraphModel(Graph, GraphMeta):
                             raise ValueError(
                                 f"{prefix}, tool_input_schema is not an object"
                             )
-                        fields = {*fields, *properties}
-                if sanitized_name not in fields and not is_tool_pin(name):
+                        # Looked up, not merged into `fields`: a copy per link
+                        # would cost links x arguments.
+                        tool_arguments = properties
+                if (
+                    sanitized_name not in fields
+                    and sanitized_name not in tool_arguments
+                    and not is_tool_pin(name)
+                ):
+                    if tool_arguments:
+                        fields = {*fields, *tool_arguments}
                     fields_msg = f"Allowed fields: {fields}"
                     raise ValueError(f"{prefix}, `{name}` invalid, {fields_msg}")
 
@@ -1497,7 +1563,9 @@ class GraphModel(Graph, GraphMeta):
         """
         return GraphModelWithoutNodes.model_validate(self, from_attributes=True)
 
-    def shared_copy(self) -> Self:
+    def shared_copy(
+        self, stripped_sub_graphs: dict[int, BaseGraph] | None = None
+    ) -> Self:
         """A copy safe to show someone who doesn't own this graph.
 
         Every node, sub-graphs' included, is stripped the way an export strips
@@ -1505,7 +1573,8 @@ class GraphModel(Graph, GraphMeta):
         `from_db(..., for_export=True)` does. It works on an already-loaded
         model, so a route can decide by ownership once it knows the owner.
         Internal callers that act on the owner's behalf (presets, triggers, the
-        executor) keep reading the full graph.
+        executor) keep reading the full graph. Copies of several graphs that
+        share sub-graph models pass one *stripped_sub_graphs* to strip each once.
         """
         return self.model_copy(
             update={
@@ -1517,17 +1586,34 @@ class GraphModel(Graph, GraphMeta):
                 # Sub-graphs serialize without their owner's ids only because
                 # they are typed `BaseGraph`, which has no such fields.
                 "sub_graphs": [
-                    sub_graph.model_copy(
-                        update={
-                            "nodes": [
-                                node.stripped_for_export() for node in sub_graph.nodes
-                            ]
-                        }
-                    )
+                    _stripped_sub_graph(sub_graph, stripped_sub_graphs)
                     for sub_graph in self.sub_graphs
                 ],
             }
         )
+
+
+def _stripped_sub_graph(
+    sub_graph: BaseGraph, stripped_sub_graphs: dict[int, BaseGraph] | None
+) -> BaseGraph:
+    """*sub_graph* as a reader who owns none of it sees it, reusing the copy
+    made for it in *stripped_sub_graphs*. That mapping is keyed by `id()`, so it
+    must not outlive the models it was built from, or a later object reusing an
+    address would be served the wrong copy; one read's scope is the intent.
+    """
+    if stripped_sub_graphs is not None and (
+        copy := stripped_sub_graphs.get(id(sub_graph))
+    ):
+        return copy
+    copy = sub_graph.model_copy(
+        update={"nodes": [node.stripped_for_export() for node in sub_graph.nodes]}
+    )
+    shared = sub_graph._shared_memo is not None
+    # The memo describes the unstripped nodes, so the copy starts its own.
+    copy._shared_memo = _SharedSubGraphMemo() if shared else None
+    if stripped_sub_graphs is not None and shared:
+        stripped_sub_graphs[id(sub_graph)] = copy
+    return copy
 
 
 def _describe_node_errors(
@@ -2140,47 +2226,93 @@ def _active_else_newest_order(
 async def get_sub_graphs(
     graph: AgentGraph, client: Prisma | None = None
 ) -> list[AgentGraph]:
-    """All sub-graphs of a given graph, recursively, flattened into a list."""
-    [sub_graphs] = await get_sub_graphs_of_each([graph], client=client)
-    return sub_graphs
+    """All sub-graphs of a given graph, recursively, flattened into a list.
 
-
-# (graph id, version, owner id, organization id, team id) of a sub-graph reference
-_SubGraphRef = tuple[str, int, str, str | None, str | None]
+    Raises `SubGraphsTooLargeError` when they are past what one read may load.
+    """
+    by_position = await get_sub_graphs_of_each([graph], client=client)
+    if 0 not in by_position:
+        raise SubGraphsTooLargeError(_too_large())
+    return by_position[0]
 
 
 async def get_sub_graphs_of_each(
-    graphs: Sequence[AgentGraph], client: Prisma | None = None
-) -> list[list[AgentGraph]]:
+    graphs: Sequence[AgentGraph],
+    client: Prisma | None = None,
+    include: AgentGraphInclude = AGENT_GRAPH_INCLUDE,
+) -> dict[int, list[AgentGraph]]:
     """
     Each graph's sub-graphs, recursively, flattened, in the order of `graphs`.
     Fetched breadth-first with one DB query per level of depth for all `graphs`
     together, so a sub-graph they share (e.g. across versions) is fetched once.
+
+    Keyed by each graph's position in `graphs`. A graph past what one read may
+    load is ABSENT, decided before the level that would pass the bound is
+    fetched and reported once; the rest are still there, because each graph is
+    bounded as a read of it alone would be. The absence is a missing key, not a
+    `None`, which `GraphModel.from_db` already reads as "not loaded". A caller
+    reading one graph uses `get_sub_graphs`, which raises
+    `SubGraphsTooLargeError` for it.
     """
     agent_block_id = AgentExecutorBlock().id
-    fetched: dict[_SubGraphRef, AgentGraph | None] = {}
+    budgets = [SubGraphBudget(user_id=g.userId, graph_id=g.id) for g in graphs]
+    refused: set[int] = set()
+    counted: list[set[SubGraphRef]] = [set() for _ in graphs]
+    sizes: dict[SubGraphRef, SubGraphSize] = {}
+    fetched: dict[SubGraphRef, AgentGraph] = {}
     found = [{graph.id: graph} for graph in graphs]
     frontiers = [[graph] for graph in graphs]
 
     while any(frontiers):
-        refs = [
-            [
-                # A sub-graph counts only if the root graph's owner owns it, in
-                # the root graph's own organization and team
-                (
-                    graph_id,
-                    graph_version,
-                    root.userId,
-                    root.organizationId,
-                    root.teamId,
+        levels = [
+            list(
+                dict.fromkeys(
+                    ref
+                    # A sub-graph counts only if the root graph's owner owns it,
+                    # in the root graph's own organization and team
+                    for ref in (
+                        (
+                            graph_id,
+                            graph_version,
+                            root.userId,
+                            root.organizationId,
+                            root.teamId,
+                        )
+                        for graph in frontier
+                        for graph_id, graph_version in _sub_graph_refs(
+                            graph, agent_block_id
+                        )
+                    )
+                    if ref[0] not in reached and ref not in done
                 )
-                for graph in frontier
-                for graph_id, graph_version in _sub_graph_refs(graph, agent_block_id)
-            ]
-            for root, frontier in zip(graphs, frontiers)
+            )
+            for root, frontier, reached, done in zip(graphs, frontiers, found, counted)
         ]
-        if missing := {ref for level in refs for ref in level} - fetched.keys():
-            fetched.update(dict.fromkeys(missing))
+        # Counted by name first, so a level past the bound is never measured.
+        for i, (budget, level) in enumerate(zip(budgets, levels)):
+            if i in refused:
+                continue
+            try:
+                budget.count_names(len(level))
+            except SubGraphsTooLargeError:
+                refused.add(i)
+                levels[i], frontiers[i] = [], []
+        if unsized := {ref for level in levels for ref in level} - sizes.keys():
+            sizes.update(await _sub_graph_sizes(unsized, client))
+        for i, (budget, level, done) in enumerate(zip(budgets, levels, counted)):
+            if i in refused:
+                continue
+            stored = [ref for ref in level if ref in sizes]
+            try:
+                budget.take(sizes[ref] for ref in stored)
+            except SubGraphsTooLargeError:
+                refused.add(i)
+                levels[i], frontiers[i] = [], []
+                continue
+            done.update(stored)
+
+        named = {ref for level in levels for ref in level if ref in sizes}
+        if missing := named - fetched.keys():
             rows = await AgentGraph.prisma(client).find_many(
                 where={
                     "OR": [
@@ -2194,7 +2326,7 @@ async def get_sub_graphs_of_each(
                         for graph_id, graph_version, user_id, organization_id, team_id in missing
                     ]
                 },
-                include=AGENT_GRAPH_INCLUDE,
+                include=include,
             )
             fetched.update(
                 {
@@ -2209,22 +2341,23 @@ async def get_sub_graphs_of_each(
                 }
             )
 
-        for i, level in enumerate(refs):
+        for i, level in enumerate(levels):
             # Walk every version a level references, as get_sub_graphs always
             # has; the result still keeps one graph per id.
             frontiers[i] = list(
                 {
                     ref: graph
                     for ref in level
-                    if (graph := fetched[ref]) and graph.id not in found[i]
+                    if (graph := fetched.get(ref)) and graph.id not in found[i]
                 }.values()
             )
             found[i].update({graph.id: graph for graph in frontiers[i]})
 
-    return [
-        [g for g in sub_graphs.values() if g.id != root.id]
-        for root, sub_graphs in zip(graphs, found)
-    ]
+    return {
+        i: [g for g in sub_graphs.values() if g.id != root.id]
+        for i, (root, sub_graphs) in enumerate(zip(graphs, found))
+        if i not in refused
+    }
 
 
 async def foreign_sub_graph_refs(graph: AgentGraph) -> list[tuple[str, int]]:
@@ -2236,6 +2369,7 @@ async def foreign_sub_graph_refs(graph: AgentGraph) -> list[tuple[str, int]]:
     graph, but a graph that is shared runs them as whoever runs it.
     """
     agent_block_id = AgentExecutorBlock().id
+    budget = SubGraphBudget(user_id=graph.userId, graph_id=graph.id)
     seen = {(graph.id, graph.version)}
     frontier = [graph]
     foreign: set[tuple[str, int]] = set()
@@ -2245,6 +2379,15 @@ async def foreign_sub_graph_refs(graph: AgentGraph) -> list[tuple[str, int]]:
         if not refs:
             break
         seen |= refs
+        budget.count_names(len(refs))
+        sizes = await _sub_graph_sizes(
+            (
+                (graph_id, version, graph.userId, None, None)
+                for graph_id, version in refs
+            ),
+            placed=False,
+        )
+        budget.take(sizes.values())
         frontier = await AgentGraph.prisma().find_many(
             where={
                 "OR": [
@@ -2252,7 +2395,7 @@ async def foreign_sub_graph_refs(graph: AgentGraph) -> list[tuple[str, int]]:
                     for graph_id, version in refs
                 ]
             },
-            include={"Nodes": True},
+            include={"Nodes": {"where": {"agentBlockId": agent_block_id}}},
         )
         foreign |= refs - {(g.id, g.version) for g in frontier}
     if not foreign:
@@ -2268,6 +2411,184 @@ async def foreign_sub_graph_refs(graph: AgentGraph) -> list[tuple[str, int]]:
         }
     )
     return sorted(foreign - {(v.agentGraphId, v.agentGraphVersion) for v in published})
+
+
+# How much of a workflow's sub-workflows one read may load, so that reading a
+# workflow costs an amount known before anything is fetched. A single workflow
+# is bounded by `max_request_body_mb` when it is saved; this bounds the tree.
+MAX_SUB_GRAPHS = 200
+# Nodes and links together.
+MAX_SUB_GRAPH_ROWS = 10_000
+# Node inputs and metadata, and link pin names, as stored.
+MAX_SUB_GRAPH_BYTES = 10 * 1024 * 1024
+
+
+def _too_large() -> str:
+    """The refusal, built from the limits in force rather than at import."""
+    return (
+        "This workflow's sub-workflows are too large to load together: at most "
+        f"{MAX_SUB_GRAPHS} sub-workflows, {MAX_SUB_GRAPH_ROWS:,} blocks and "
+        f"connections, and {MAX_SUB_GRAPH_BYTES // 2**20} MB of block settings "
+        "and connection names."
+    )
+
+
+_LIMIT_HIT = "A read hit the sub-workflow bound"
+
+# A stored graph version, with the owner, organization and team a read looks
+# it up in. A team's or organization's own graph has no owner.
+SubGraphRef = tuple[str, int, str | None, str | None, str | None]
+
+
+class SubGraphSize(BaseModel):
+    nodes: int
+    links: int
+    bytes: int
+
+
+class SubGraphBudget(BaseModel):
+    """What one read has taken of the sub-graphs it loads, for one graph. A
+    team's or organization's own graph has no owner (*user_id* None)."""
+
+    user_id: str | None
+    graph_id: str
+    graphs: int = 0
+    rows: int = 0
+    bytes: int = 0
+
+    def count_names(self, count: int) -> None:
+        """Refuse *count* more sub-graphs by name, before they are measured."""
+        if self.graphs + count > MAX_SUB_GRAPHS:
+            self._refuse("sub_graphs", self.graphs + count, MAX_SUB_GRAPHS)
+
+    def take(self, sizes: Iterable[SubGraphSize]) -> None:
+        """Count *sizes* in, and refuse them if they do not fit."""
+        for size in sizes:
+            self.graphs += 1
+            self.rows += size.nodes + size.links
+            self.bytes += size.bytes
+        if self.rows > MAX_SUB_GRAPH_ROWS:
+            self._refuse("sub_graph_rows", self.rows, MAX_SUB_GRAPH_ROWS)
+        if self.bytes > MAX_SUB_GRAPH_BYTES:
+            self._refuse("sub_graph_bytes", self.bytes, MAX_SUB_GRAPH_BYTES)
+
+    def _refuse(self, limit: str, measured: int, cap: int) -> None:
+        # ERROR is the only level Sentry's LoggingIntegration makes an event of,
+        # and a limit a user can hit must not pass unnoticed.
+        logger.error(
+            _LIMIT_HIT,
+            extra={
+                "graph_owner_id": self.user_id,
+                "graph_id": self.graph_id,
+                "limit": limit,
+                "measured": measured,
+                "cap": cap,
+            },
+        )
+        raise SubGraphsTooLargeError(_too_large())
+
+
+async def _sub_graph_sizes(
+    refs: Iterable[SubGraphRef],
+    client: Prisma | None = None,
+    *,
+    placed: bool = True,
+) -> dict[SubGraphRef, SubGraphSize]:
+    """The size of each stored graph in *refs*, measured in the database without
+    loading it, keyed by the ref it answers. A ref to no stored graph is left
+    out. A ref matches its graph's owner and, when *placed*, the organization
+    and team it lives in too, as the read that loads it looks it up."""
+    refs = list(refs)
+    if not refs:
+        return {}
+    # None goes as '' (`_NONE`), which the query reads back as NULL: an array
+    # holding nothing but NULLs reaches Postgres typed as Prisma guessed it, and
+    # the statement it prepared from that call then reads a later call's text
+    # values wrongly ("insufficient data left in message").
+    rows = await query_raw_with_schema(
+        _SIZES_QUERY,
+        [graph_id for graph_id, _, _, _, _ in refs],
+        [version for _, version, _, _, _ in refs],
+        [user_id or _NONE for _, _, user_id, _, _ in refs],
+        [organization_id or _NONE for _, _, _, organization_id, _ in refs],
+        [team_id or _NONE for _, _, _, _, team_id in refs],
+        placed,
+        client=client,
+    )
+    return {
+        (
+            row["id"],
+            row["version"],
+            row["userId"],
+            row["organizationId"],
+            row["teamId"],
+        ): SubGraphSize(
+            nodes=int(row["nodes"]), links=int(row["links"]), bytes=int(row["bytes"])
+        )
+        for row in rows
+    }
+
+
+_NONE = ""
+"""How `_sub_graph_sizes` sends a ref's missing owner, organization or team:
+no id is empty, so the query reads it back as NULL unambiguously."""
+
+
+# A link counts toward the graph of its source node, which holds while no link
+# joins two graphs' nodes; a reference to a row this query does not return (not
+# stored, or another owner's, or placed elsewhere) is counted by name and never
+# sized or walked. Each row carries the ref it answers, owner and placement as
+# the ref named them: (id, version) names one stored row, and a ref matches it
+# only with that row's owner (none for a team's or organization's graph) and,
+# with $6, its organization and team.
+_SIZES_QUERY = """
+WITH "refs" AS (
+    SELECT r."id", r."version",
+           NULLIF(r."userId", '') AS "userId",
+           NULLIF(r."organizationId", '') AS "organizationId",
+           NULLIF(r."teamId", '') AS "teamId"
+      FROM unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::text[])
+           AS r("id", "version", "userId", "organizationId", "teamId")
+), "graphs" AS (
+    SELECT g."id", g."version", r."userId", r."organizationId", r."teamId"
+      FROM {schema_prefix}"AgentGraph" g
+      JOIN "refs" r
+        ON g."id" = r."id" AND g."version" = r."version"
+       AND g."userId" IS NOT DISTINCT FROM r."userId"
+       AND (NOT $6::boolean
+            OR (g."organizationId" IS NOT DISTINCT FROM r."organizationId"
+                AND g."teamId" IS NOT DISTINCT FROM r."teamId"))
+), "nodes" AS (
+    SELECT n."id", n."agentGraphId", n."agentGraphVersion",
+           octet_length(n."constantInput"::text) + octet_length(n."metadata"::text)
+               AS "bytes"
+      FROM {schema_prefix}"AgentNode" n
+      JOIN "graphs" g
+        ON n."agentGraphId" = g."id" AND n."agentGraphVersion" = g."version"
+), "node_totals" AS (
+    SELECT "agentGraphId", "agentGraphVersion", COUNT(*) AS "nodes",
+           SUM("bytes") AS "bytes"
+      FROM "nodes"
+     GROUP BY "agentGraphId", "agentGraphVersion"
+), "link_totals" AS (
+    -- A read loads each link with both of the nodes it joins.
+    SELECT n."agentGraphId", n."agentGraphVersion", COUNT(*) AS "links",
+           SUM(2 * (octet_length(l."sourceName") + octet_length(l."sinkName")))
+               AS "bytes"
+      FROM {schema_prefix}"AgentNodeLink" l
+      JOIN "nodes" n ON l."agentNodeSourceId" = n."id"
+     GROUP BY n."agentGraphId", n."agentGraphVersion"
+)
+SELECT g."id", g."version", g."userId", g."organizationId", g."teamId",
+       COALESCE(nt."nodes", 0) AS "nodes",
+       COALESCE(lt."links", 0) AS "links",
+       COALESCE(nt."bytes", 0) + COALESCE(lt."bytes", 0) AS "bytes"
+  FROM "graphs" g
+  LEFT JOIN "node_totals" nt
+    ON nt."agentGraphId" = g."id" AND nt."agentGraphVersion" = g."version"
+  LEFT JOIN "link_totals" lt
+    ON lt."agentGraphId" = g."id" AND lt."agentGraphVersion" = g."version"
+"""
 
 
 async def clear_sub_graph_refs_owned_by(
@@ -2326,20 +2647,73 @@ async def _sub_graph_ids_named_by(graph_id: str, tx: Prisma | None = None) -> se
     }
 
 
+def graph_model_reusing_sub_graph_models(
+    graph: AgentGraph,
+    sub_graphs: Sequence[AgentGraph],
+    converted_sub_graphs: dict[tuple[str, int, str | None], GraphModel],
+    user_id: str | None,
+) -> GraphModel:
+    """One of several graphs read together, with its *sub_graphs*, as *user_id*
+    sees it: whether the files picked in the graph and in each sub-graph are
+    cleared is decided here, against *user_id*, which is why one
+    *converted_sub_graphs* serves one reader and no more. Each sub-graph is
+    converted once for all of them: pass every call the same, initially empty,
+    mapping. A model it hands back to more than one caller must not be edited.
+    """
+    # Built before its sub-graphs are attached, because clearing picked files
+    # walks into them and these models are shared with every card reading them.
+    model = _graph_model_seen_by(graph, user_id)
+    for sub_graph in sub_graphs:
+        key = (sub_graph.id, sub_graph.version, sub_graph.userId)
+        if key not in converted_sub_graphs:
+            shared = _graph_model_seen_by(sub_graph, user_id)
+            shared._shared_memo = _SharedSubGraphMemo()
+            converted_sub_graphs[key] = shared
+        model.sub_graphs.append(converted_sub_graphs[key])
+    return model
+
+
+def _graph_model_seen_by(graph: AgentGraph, user_id: str | None) -> GraphModel:
+    model = GraphModel.from_db(graph)
+    if model.user_id != user_id:
+        # Only the owner sees the files they picked and the credentials in them.
+        model.clear_auto_credentials()
+    return model
+
+
 def _sub_graph_refs(graph: AgentGraph, agent_block_id: str) -> list[tuple[str, int]]:
+    """The graph versions *graph*'s Agent Executor nodes name.
+
+    A draft is saved without checking those nodes' fields, so a reference can
+    hold anything JSON can. Each is read as the block itself reads it, because a
+    version the block accepts is one the executor will run: keeping fewer lets a
+    draft escape the bound, keeping more refuses a save the executor accepts.
+    """
     return [
-        (graph_id, graph_version)
+        ref
         for node in graph.Nodes or []
-        if (
-            node.agentBlockId == agent_block_id
-            and (graph_id := cast(str, dict(node.constantInput).get("graph_id")))
-            and (
-                graph_version := cast(
-                    int, dict(node.constantInput).get("graph_version")
-                )
-            )
-        )
+        if node.agentBlockId == agent_block_id
+        and (ref := _sub_graph_ref(dict(node.constantInput)))
     ]
+
+
+def _sub_graph_ref(node_input: dict[str, Any]) -> tuple[str, int] | None:
+    try:
+        graph_id, graph_version = _SUB_GRAPH_REF.validate_python(
+            (node_input.get("graph_id"), node_input.get("graph_version"))
+        )
+    except ValidationError:
+        return None
+    # A version the version column cannot hold names no row, and reaches the
+    # size query as an int4, so it is left out rather than failing the read.
+    if not graph_id or not 1 <= graph_version <= _INT4_MAX:
+        return None
+    return graph_id, graph_version
+
+
+# The Agent Executor block's own `graph_id: str` and `graph_version: int`.
+_SUB_GRAPH_REF = TypeAdapter(tuple[str, int])
+_INT4_MAX: Final = 2**31 - 1
 
 
 async def get_connected_output_nodes(node_id: str) -> list[tuple[Link, Node]]:
@@ -2449,6 +2823,24 @@ async def is_graph_version_owner(graph_id: str, version: int, user_id: str) -> b
     )
 
 
+async def get_owned_graph_organizations(
+    user_id: str, graph_ids: list[str]
+) -> dict[str, str | None]:
+    """The organization of the version of each of these graphs that
+    ``get_graph(version=None)`` gives its owner, in one read of the tags.
+
+    Graphs the user has no version of are left out.
+    """
+    if not graph_ids:
+        return {}
+    graphs = await AgentGraph.prisma().find_many(
+        where={"id": {"in": graph_ids}, "userId": user_id},
+        order=_active_else_newest_order(None),
+        distinct=["id"],
+    )
+    return {graph.id: graph.organizationId for graph in graphs}
+
+
 async def assert_graph_within(
     graph_id: str, user_id: str, organization_ids: Collection[str | None]
 ) -> None:
@@ -2506,21 +2898,22 @@ async def get_graph_all_versions(
     if not graph_versions:
         return []
 
-    sub_graphs = (
-        await get_sub_graphs_of_each(graph_versions)
-        if include_subgraphs
-        else [None] * len(graph_versions)
-    )
-    versions = [
-        GraphModel.from_db(graph, sub_graphs=subs)
-        for graph, subs in zip(graph_versions, sub_graphs)
+    if not include_subgraphs:
+        return [_graph_model_seen_by(graph, user_id) for graph in graph_versions]
+    # A version past the bound is left out; with none left the history is refused,
+    # since an empty list is how this function says the workflow does not exist.
+    loaded = await get_sub_graphs_of_each(graph_versions)
+    if not loaded:
+        raise SubGraphsTooLargeError(_too_large())
+    # Versions often name the same sub-graph; each is converted once for all.
+    converted_sub_graphs: dict[tuple[str, int, str | None], GraphModel] = {}
+    return [
+        graph_model_reusing_sub_graph_models(
+            graph, loaded[i], converted_sub_graphs, user_id
+        )
+        for i, graph in enumerate(graph_versions)
+        if i in loaded
     ]
-    for version in versions:
-        if version.user_id != user_id:
-            # A teammate reading the history: only the owner sees the files
-            # they picked and the credentials embedded in them.
-            version.clear_auto_credentials()
-    return versions
 
 
 async def get_active_graph_version(
@@ -3392,7 +3785,7 @@ def record_copy_sources(graphs: Iterable[BaseGraph]) -> None:
 
 
 async def __create_graph(
-    tx,
+    tx: Prisma,
     graph: Graph,
     user_id: str,
     *,
@@ -3400,6 +3793,11 @@ async def __create_graph(
     team_id: str | None = None,
     save_key: str | None = None,
 ):
+    if len(graph.sub_graphs) > MAX_SUB_GRAPHS_PER_SAVE:
+        raise ValueError(
+            "Workflow has too many sub-workflows: "
+            f"at most {MAX_SUB_GRAPHS_PER_SAVE} are allowed"
+        )
     graphs = [graph] + graph.sub_graphs
     for g in graphs:
         g.links = dedupe_links(g.links)
@@ -3524,6 +3922,24 @@ async def __create_graph(
             for link in graph.links
         ]
     )
+
+    # Measured as a read of each saved graph will measure it, every sub-workflow
+    # included, because the save stores those as graphs of their own and a read
+    # of one walks its own tree; raising here rolls the save back. A reference
+    # to a version not stored yet is counted by name but never sized, so this
+    # bounds what the save itself adds rather than guaranteeing every later read.
+    refs_only: AgentGraphInclude = {
+        "Nodes": {"where": {"agentBlockId": AgentExecutorBlock().id}}
+    }
+    saved = await AgentGraph.prisma(tx).find_many(
+        where={"OR": [{"id": g.id, "version": g.version} for g in graphs]},
+        include=refs_only,
+    )
+    # Nothing names a sub-workflow, so there is no tree to walk in the write.
+    if with_refs := [graph for graph in saved if graph.Nodes]:
+        measured = await get_sub_graphs_of_each(with_refs, tx, refs_only)
+        if len(measured) != len(with_refs):
+            raise SubGraphsTooLargeError(_too_large())
 
 
 async def is_others_graph(

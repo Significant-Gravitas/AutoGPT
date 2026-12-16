@@ -58,10 +58,18 @@ from backend.data.scoped_writes import checked_writes, refuse_without_access
 from backend.data.user import get_user_by_id
 from backend.util.clients import get_scheduler_client
 from backend.util.cron import validate_cron
-from backend.util.exceptions import RoutineNotFoundError, RoutineUnansweredAsksError
+from backend.util.exceptions import (
+    NotFoundError,
+    RoutineChangingError,
+    RoutineNotFoundError,
+    RoutineUnansweredAsksError,
+)
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
 logger = logging.getLogger(__name__)
+
+# Passes a delete makes at a routine whose jobs keep changing under it.
+_DELETE_ATTEMPTS = 3
 
 
 async def to_model(row: prisma.models.ExpertRoutine) -> ExpertRoutine:
@@ -586,6 +594,56 @@ async def disable_routine(
     return await to_model(updated)
 
 
+async def get_owned_routine(
+    user_id: str, expert_id: str | None, routine_id: str
+) -> ExpertRoutine:
+    """One of the owner's routines; ``RoutineNotFoundError`` for anyone else's."""
+    return await to_model(await _owned_routine(user_id, expert_id, routine_id))
+
+
+async def delete_routine(
+    user_id: str,
+    expert_id: str | None,
+    routine_id: str,
+    *,
+    organization_id: str | None = None,
+) -> None:
+    """Remove a routine for good: its jobs first, then the row.
+
+    Unlike switching it off, no row is left for the fire-time lookup to
+    reconcile a job against, so a job that can't be deleted stops the delete
+    instead; trying again finishes it. A switch landing mid-delete rewrites
+    the row's jobs, so the row goes only while it still names the jobs just
+    removed; otherwise the next pass removes the new ones.
+    """
+    for _ in range(_DELETE_ATTEMPTS):
+        row = await _owned_routine(user_id, expert_id, routine_id, organization_id)
+        saved_org = await saved_personal_org(row)
+        if saved_org is not None:
+            await personal_routine_scope(user_id, saved_org, "delete")
+        scheduler = get_scheduler_client()
+        for schedule_id in row.scheduleIds:
+            try:
+                await scheduler.delete_schedule(schedule_id, user_id=user_id)
+            except NotFoundError:
+                pass  # already gone, which is what the delete wants
+        removed = await prisma.models.ExpertRoutine.prisma().delete_many(
+            where={"id": row.id, "scheduleIds": {"equals": list(row.scheduleIds)}}
+        )
+        if removed:
+            break
+    else:
+        raise RoutineChangingError(routine_id)
+    try:
+        await forget_routine(user_id, row.id)
+    except Exception:
+        logger.warning(
+            "Could not clear the failure streak of deleted routine %s",
+            row.id,
+            exc_info=True,
+        )
+
+
 async def _drop_schedules(user_id: str, schedule_ids: list[str]) -> None:
     """Remove jobs that were created for a row write that never landed."""
     scheduler = get_scheduler_client()
@@ -597,21 +655,6 @@ async def _drop_schedules(user_id: str, schedule_ids: list[str]) -> None:
                 f"Leaked routine schedule #{schedule_id} after a failed "
                 f"enable write: {type(e).__name__}: {e}"
             )
-
-
-async def delete_routine(
-    user_id: str,
-    expert_id: str | None,
-    routine_id: str,
-    *,
-    organization_id: str | None = None,
-) -> None:
-    row = await _owned_routine(user_id, expert_id, routine_id, organization_id)
-    saved_org = await saved_personal_org(row)
-    if saved_org is not None:
-        await personal_routine_scope(user_id, saved_org, "delete")
-    await prisma.models.ExpertRoutine.prisma().delete(where={"id": row.id})
-    await delete_routine_schedules(user_id, row)
 
 
 async def _owner_where(

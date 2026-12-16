@@ -8,8 +8,8 @@ changes nobody's access. Personal, archived and deleted organizations pass
 nothing on (``_ENTITLED_ORG`` in ``org_access``).
 
 The row is written when an account holding an admin's grant creates a team
-organization or converts its personal one (:func:`enable_for_owner_grant`); it
-names the grant's admin and the account, and is the record of that change.
+organization (:func:`enable_for_owner_grant`); it names the grant's admin and
+the account, and is the record of that change.
 The admin switches write and remove it, and each change they make writes an
 ``AuditLog`` row whose actor is the admin: the account switch reaches the team
 organizations the account owns at that moment (:func:`set_owned_orgs`), the
@@ -136,12 +136,11 @@ async def owned_organizations(user_id: str) -> list[dict[str, Any]]:
 
 async def lock_account_orgs(tx: Prisma, *user_ids: str) -> None:
     """The transaction's first call: holds the organizations of *user_ids*
-    still until it ends, locking the accounts in id order. Creating,
-    converting or joining an organization takes the same lock first
-    (``check_membership_count``), and so do the account switch and a transfer
-    of ownership, so none of them can miss another's change. Under READ
-    COMMITTED, the statements after it see what the change before it
-    committed."""
+    still until it ends, locking the accounts in id order. Creating or joining
+    an organization takes the same lock first (``check_membership_count`` in
+    ``orgs/db.py``), and so do the account switch and a transfer of ownership,
+    so none of them can miss another's change. Under READ COMMITTED, the
+    statements after it see what the change before it committed."""
     await tx.execute_raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
     for user_id in sorted(set(user_ids)):
         await tx.execute_raw(

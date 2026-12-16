@@ -27,13 +27,13 @@ def owner_context():
 @pytest.mark.asyncio
 async def test_rollout_uses_literal_flag_and_fails_closed(mocker):
     check = mocker.patch.object(
-        rollout, "is_feature_enabled", AsyncMock(return_value=False)
+        rollout, "evaluate_feature_flag", AsyncMock(return_value=(False, True))
     )
     with pytest.raises(HTTPException) as error:
         await rollout.require_org_collaboration("owner")
     assert error.value.status_code == 403
     assert Flag.SHOW_ORG_SETTINGS.value == "SHOW_ORG_SETTINGS"
-    check.assert_awaited_once_with(Flag.SHOW_ORG_SETTINGS, "owner", default=False)
+    check.assert_awaited_once_with(Flag.SHOW_ORG_SETTINGS, "owner")
 
 
 @pytest.mark.asyncio
@@ -54,25 +54,6 @@ async def test_enabled_creation_keeps_existing_behavior(mocker):
         await routes.create_org(CreateOrgRequest(name="Shared", slug="shared"), "owner")
         is created
     )
-
-
-@pytest.mark.asyncio
-async def test_disabled_lists_only_canonical_personal_organization(monkeypatch, mocker):
-    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "false")
-    personal = MagicMock()
-    default = mocker.patch.object(
-        routes.org_db,
-        "get_user_default_team",
-        AsyncMock(return_value=("personal", "default")),
-    )
-    get_org = mocker.patch.object(
-        routes.org_db, "get_org", AsyncMock(return_value=personal)
-    )
-    roster = mocker.patch.object(routes.org_db, "list_user_orgs", AsyncMock())
-    assert await routes.list_orgs("owner") == [personal]
-    default.assert_awaited_once_with("owner")
-    get_org.assert_awaited_once_with("personal")
-    roster.assert_not_awaited()
 
 
 @pytest.mark.asyncio

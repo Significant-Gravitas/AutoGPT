@@ -515,6 +515,10 @@ async def create_org(
 ) -> OrgResponse:
     """Create a team organization and make the user the owner.
 
+    The organizations journey makes its team organizations with the same rows
+    (``TEAM_ORG_INSERT`` in ``frontend/src/playwright/journeys/organizations.ts``)
+    while creating one is off in hosted CI; change both together.
+
     Raises:
         ValueError: If the slug is already taken by another org or alias.
     """
@@ -729,7 +733,7 @@ async def delete_org(org_id: str, actor_user_id: str | None = None) -> None:
         if org is None:
             raise NotFoundError(f"Organization {org_id} not found")
         if org.isPersonal:
-            raise ValueError("Cannot delete a personal organization. Convert it first.")
+            raise ValueError("Cannot delete a personal organization.")
         if org.deletedAt is not None:
             raise ValueError("Organization is already deleted")
 
@@ -1187,7 +1191,10 @@ async def finalize_org_member_removal(
     requesting_user_id: str,
 ) -> None:
     """End the suspended membership once nothing of theirs is left in the
-    organization: their invitations are revoked and their memberships go."""
+    organization: their invitations are revoked, their memberships go, and
+    the keys they made there are revoked with them, in the same transaction,
+    so a removal that ends, however it ends, leaves none of their keys
+    acting in the organization."""
     user = await prisma.user.find_unique(where={"id": user_id})
     async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
         await _lock_authorized_org_action(
@@ -1228,6 +1235,8 @@ async def finalize_org_member_removal(
         await tx.orgmember.delete(
             where={"orgId_userId": {"orgId": org_id, "userId": user_id}}
         )
+        # Keys for the member's other organizations are kept.
+        await revoke_api_keys(tx, {"userId": user_id, "organizationId": org_id})
 
 
 async def member_team_ids(org_id: str, user_id: str) -> list[str]:
@@ -1257,18 +1266,11 @@ async def restore_org_member(
             )
 
 
-async def revoke_member_keys(org_id: str, user_id: str) -> None:
-    """A key acts in the organization it was made in, so it goes with the
-    membership. Revoked after the delete: from then on no key can be made
-    here, so this catches every one that was. Keys for the member's other
-    organizations are kept."""
-    await revoke_api_keys(prisma, {"userId": user_id, "organizationId": org_id})
-
-
 async def transfer_ownership(
     org_id: str, current_owner_id: str, new_owner_id: str
 ) -> None:
-    """Transfer org ownership atomically."""
+    """Hand ownership to another member, who becomes an admin too; the old
+    owner stays in the organization as an admin."""
     if current_owner_id == new_owner_id:
         raise ValueError("Cannot transfer ownership to the same user")
 

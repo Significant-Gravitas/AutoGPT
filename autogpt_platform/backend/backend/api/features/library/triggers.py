@@ -611,17 +611,22 @@ async def _update_triggered_preset(
         # A failure after the swap committed (the barrier failing to end) leaves
         # the webhook it replaced attached to nothing. A prune only removes a
         # webhook nothing references, so each is safe to ask.
-        if new_webhook and replaced and replaced != new_webhook.id:
-            await _prune_dangling_webhook(user_id, replaced)
+        await _prune_replaced(user_id, new_webhook, replaced)
         raise
 
-    # Clean up the webhook this update replaced, if it's no longer referenced:
-    # the one attached just before it, which a concurrent update may have
-    # changed since `current` was read.
+    await _prune_replaced(user_id, new_webhook, replaced)
+    return updated
+
+
+async def _prune_replaced(
+    user_id: str, new_webhook: Webhook | None, replaced: str | None
+) -> None:
+    """Clean up *replaced*, the webhook an update swapped out for
+    *new_webhook*, if nothing references it any more: the one attached just
+    before it, which a concurrent update may have changed since the update
+    read the preset."""
     if new_webhook and replaced and replaced != new_webhook.id:
         await _prune_dangling_webhook(user_id, replaced)
-
-    return updated
 
 
 async def delete_preset_with_webhook_cleanup(

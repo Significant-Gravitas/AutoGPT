@@ -178,6 +178,16 @@ async def test_a_removal_while_an_alert_email_is_built_drops_it(
         "get_database_manager_async_client",
         lambda **_: db_manager,
     )
+    # The daily cap's claim, counted: a dropped email must take none, or it
+    # spends one of the user's alerts for the day on nothing.
+    claims: list[str] = []
+    claim = briefing_runner.claim_alert_send
+
+    async def counted_claim(*args: Any, **kwargs: Any) -> bool:
+        claims.append("claimed")
+        return await claim(*args, **kwargs)
+
+    monkeypatch.setattr(briefing_runner, "claim_alert_send", counted_claim)
 
     first = asyncio.create_task(
         briefing_runner._flush_user_alerts(user_id, f"alerts-{uuid4()}", deliver)
@@ -196,6 +206,7 @@ async def test_a_removal_while_an_alert_email_is_built_drops_it(
     dropped = {
         "sent": deliver.await_count,
         "finalized": db.finalize_alert_delivery.await_count,
+        "cap claims": len(claims),
     }
 
     await briefing_runner._flush_user_alerts(user_id, f"alerts-{uuid4()}", deliver)
@@ -204,10 +215,12 @@ async def test_a_removal_while_an_alert_email_is_built_drops_it(
         "first pass": dropped,
         "resolved": db.resolve_alert_conditions_for_scopes.await_args.args,
         "next pass spoke for": email.call_args.args[2],
+        "next pass's cap claims": len(claims) - dropped["cap claims"],
     } == {
-        "first pass": {"sent": 0, "finalized": 0},
+        "first pass": {"sent": 0, "finalized": 0, "cap claims": 0},
         "resolved": (user_id, [scope]),
         "next pass spoke for": [own],
+        "next pass's cap claims": 1,
     }
 
 

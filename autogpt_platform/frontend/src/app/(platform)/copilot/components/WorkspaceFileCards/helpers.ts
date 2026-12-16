@@ -1,6 +1,10 @@
 import type { ToolUIPart, UIMessage } from "ai";
 import { getLibraryAgentHref } from "@/services/org-team/builder";
-import { asObject, str } from "../ToolChain/resultHelpers";
+import {
+  asObject,
+  isLegacyScheduleReply,
+  str,
+} from "../ToolChain/resultHelpers";
 import {
   getAgentDisplayName,
   withToolDisplayNames,
@@ -92,9 +96,9 @@ export function getSessionActivity(
           (execution ? str(execution, "status") : null);
         const graphId = str(output, "graph_id", "agent_id");
         if (executionId) {
-          // Agent schedules ride the same execution_started envelope with a
-          // SCHEDULED status and the schedule id in execution_id.
-          if (status === "SCHEDULED") {
+          // A chat saved before schedules got their own reply holds one as a
+          // run's reply, with status SCHEDULED and its id in execution_id.
+          if (isLegacyScheduleReply(output)) {
             schedules.set(executionId, {
               scheduleId: executionId,
               name:
@@ -144,6 +148,7 @@ export function getSessionActivity(
       if (isCreatedSchedule && scheduleId) {
         const cron =
           str(output, "cron") ?? (toolInput ? str(toolInput, "cron") : null);
+        const workflowName = str(output, "graph_name");
         schedules.set(scheduleId, {
           scheduleId,
           name:
@@ -151,13 +156,17 @@ export function getSessionActivity(
             (part.type === "tool-schedule_followup" ? "Follow-up" : "Schedule"),
           nextRunTime: str(output, "next_run_time"),
           isRecurring: !!cron || output.is_recurring === true,
-          // A follow-up's payload is the message it will send — the single
-          // most useful thing to show, and only the input has it.
-          detail:
-            str(output, "message") ??
-            (toolInput ? str(toolInput, "message", "prompt") : null),
+          // A workflow's schedule says what it runs. A follow-up's payload is
+          // the message it will send — the single most useful thing to show,
+          // and only the input has it.
+          detail: workflowName
+            ? `Runs ${workflowName}`
+            : (str(output, "message") ??
+              (toolInput ? str(toolInput, "message", "prompt") : null)),
           cron,
-          timezone: toolInput ? str(toolInput, "timezone") : null,
+          timezone:
+            str(output, "timezone") ??
+            (toolInput ? str(toolInput, "timezone") : null),
         });
       }
     }

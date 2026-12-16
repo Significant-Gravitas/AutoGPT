@@ -190,6 +190,22 @@ DEFAULT_UNIFIED_WEIGHTS = UnifiedSearchWeights()
 DEFAULT_MIN_SCORE = 0.15  # For unified search (more permissive)
 DEFAULT_STORE_AGENT_MIN_SCORE = 0.20  # For store agent search (original threshold)
 
+# The longest query the search engines read. The search routes refuse a longer
+# one; text a tool or a block passes is cut to it.
+MAX_SEARCH_QUERY_LENGTH = 512
+# Query terms ``ts_rank_cd`` ranks a row by; the ``@@`` match still uses every
+# term. Measured on Dev, 2026-12-15: a whole search costs 0.02 s of ranking at
+# 20 terms against 0.06 s by a full 512-character query, over its 500-row
+# candidate cap and the longest rows that index actually holds. Re-measure
+# before raising it; the cost grows superlinearly in terms and in row length.
+MAX_LEXICAL_RANK_TERMS = 20
+# One message for every hit, so Sentry groups them; the detail goes in ``extra``.
+SEARCH_QUERY_TRUNCATED = "Search query longer than the engine's bound; it was cut"
+# Said to a caller whose query was cut, in one place so the wording cannot drift.
+SEARCH_QUERY_CUT_NOTICE = (
+    f"Only the first {MAX_SEARCH_QUERY_LENGTH} characters of the query were searched."
+)
+
 
 async def unified_hybrid_search(
     query: str,
@@ -237,14 +253,16 @@ async def unified_hybrid_search(
         Tuple of (results list, total count)
     """
     # Validate inputs
-    query = query.strip()
+    query, _ = bound_search_query(query, user_id=user_id)
     if not query:
         return [], 0
     # Default the lexical query to the semantic query for backwards-
     # compatibility; callers (e.g. library similarity search) override
     # when ``plainto_tsquery``'s AND semantics over a long natural goal
     # would zero out every match.
-    lexical_query = (lexical_query or query).strip() or query
+    # Silent: ``query`` above already reported, and the one caller that sets
+    # this cuts it itself, so a single search never reports two cuts.
+    lexical_query = truncate_search_text(lexical_query or query) or query
 
     # Lexical matching mode. ``plainto_tsquery`` matches whole words only,
     # which is wrong for search-as-you-type callers (e.g. /search/global):
@@ -255,11 +273,13 @@ async def unified_hybrid_search(
     # lexical hits and falls back to the semantic signal.
     lexical_fn = "plainto_tsquery"
     lexical_tsquery = lexical_query
+    lexical_rank_text = lexical_query
     if prefix_match:
         tokens = tokenize(lexical_query)
         if tokens:
             lexical_fn = "to_tsquery"
             lexical_tsquery = " & ".join(f"{t}:*" for t in tokens)
+            lexical_rank_text = " ".join(tokens)
 
     if page < 1:
         page = 1
@@ -321,6 +341,20 @@ async def unified_hybrid_search(
     params.append(lexical_tsquery)
     query_param = f"${param_idx}"
     param_idx += 1
+
+    # In prefix mode the rank reads the match's own tokens, so both sides derive
+    # the same lexemes. The built ``term:*`` string stems each word twice
+    # (``agreed`` matches as ``agre``, ranks as ``agr``), and the raw text emits
+    # lexemes the tokens never produce (``email-sender`` adds ``email-send``,
+    # which the rank would then require of every row the match accepted).
+    rank_param = query_param
+    if lexical_fn == "to_tsquery":
+        params.append(lexical_rank_text)
+        rank_param = f"${param_idx}"
+        param_idx += 1
+    rank_tsquery = lexical_rank_tsquery_sql(
+        rank_param, prefix_match=lexical_fn == "to_tsquery"
+    )
 
     # Query lowercase for category matching — keep tied to the
     # natural-language ``query`` so categories still match the user's
@@ -462,7 +496,7 @@ async def unified_hybrid_search(
                 -- Semantic score: cosine similarity (1 - distance)
                 COALESCE(1 - (uce.embedding <=> {embedding_param}::vector), 0) as semantic_score,
                 -- Lexical score: ts_rank_cd
-                COALESCE(ts_rank_cd(uce.search, {lexical_fn}('english', {query_param})), 0) as lexical_raw,
+                COALESCE(ts_rank_cd(uce.search, {rank_tsquery}), 0) as lexical_raw,
                 -- Category match from metadata
                 CASE
                     WHEN uce.metadata ? 'categories' AND EXISTS (
@@ -551,6 +585,75 @@ async def unified_hybrid_search(
     logger.info(f"Unified hybrid search: {len(results)} results, {total} total")
 
     return results, total
+
+
+def bound_search_query(query: str, *, user_id: str | None = None) -> tuple[str, bool]:
+    """Bound a query a person sent, and report the cut when there was one.
+
+    The engines call this again as a backstop, where an already-bounded query
+    reports nothing."""
+    stripped = query.strip()
+    bounded = truncate_search_text(stripped)
+    if bounded == stripped:
+        return bounded, False
+    logger.error(
+        SEARCH_QUERY_TRUNCATED,
+        extra={
+            "limit": "search_query_length",
+            "cap": MAX_SEARCH_QUERY_LENGTH,
+            "measured_length": len(stripped),
+            "user_id": user_id,
+        },
+    )
+    return bounded, True
+
+
+def truncate_search_text(text: str) -> str:
+    """Strip *text* and cut it to ``MAX_SEARCH_QUERY_LENGTH``, reporting nothing.
+
+    For text the product itself built, where reading the first
+    ``MAX_SEARCH_QUERY_LENGTH`` characters is the design rather than a limit
+    somebody ran into. Anything a person typed goes through
+    ``bound_search_query``, so that a cut reaches Sentry.
+
+    The cut falls back to a whole word, because a half word is a term
+    ``plainto_tsquery`` then requires of every row, which can empty the match.
+    """
+    text = text.strip()
+    if len(text) <= MAX_SEARCH_QUERY_LENGTH:
+        return text
+    cut = text[:MAX_SEARCH_QUERY_LENGTH]
+    if cut[-1].isspace() or text[MAX_SEARCH_QUERY_LENGTH].isspace():
+        return cut.rstrip()
+    # Scanned, not matched: a trailing-context pattern backtracks from every
+    # start position, which costs milliseconds even at this length.
+    return cut.rsplit(None, 1)[0]
+
+
+def lexical_rank_tsquery_sql(text_param: str, prefix_match: bool = False) -> str:
+    """SQL for the tsquery ``ts_rank_cd`` scores by: the first
+    ``MAX_LEXICAL_RANK_TERMS`` distinct lexemes of *text_param*, AND-ed (as
+    ``term:*`` with *prefix_match*); NULL when it has none.
+
+    Postgres picks the lexemes, as it does for the ``@@`` match: what reads as
+    one word can be several terms there (``a-b``, ``a_b``)."""
+    # Interpolated verbatim into SQL below, so it is a placeholder, never text.
+    if not re.fullmatch(r"\$\d+", text_param):
+        raise ValueError(f"text_param must be a SQL placeholder, got {text_param!r}")
+    prefix = " || ':*'" if prefix_match else ""
+    # Quoted as tsquery input reads a lexeme back: quote and backslash doubled.
+    return rf"""(
+                    SELECT string_agg(
+                        '''' || replace(replace(lexeme, '\', '\\'), '''', '''''') || ''''{prefix},
+                        ' & ' ORDER BY positions[1]
+                    )::tsquery
+                    FROM (
+                        SELECT lexeme, positions
+                        FROM unnest(to_tsvector('english', {text_param}::text))
+                        ORDER BY positions[1]
+                        LIMIT {MAX_LEXICAL_RANK_TERMS}
+                    ) first_terms
+                )"""
 
 
 # ============================================================================

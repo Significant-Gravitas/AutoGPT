@@ -3534,14 +3534,14 @@ enum APIKeyPermission {
   EXECUTE_BLOCK // Can execute individual blocks (v1 only)
   READ_BLOCK // Can get block information
   WRITE_LIBRARY // Can add agents to library
-  USE_TOOLS // Can use v1 chat tools, and v2 MCP tools that spend platform resources
+  USE_TOOLS // Can use the v1 chat tools; no v2 MCP tool needs it
   MANAGE_INTEGRATIONS // Can initiate OAuth flows and create credentials
   READ_INTEGRATIONS // Can list credentials and providers
   DELETE_INTEGRATIONS // Can delete credentials
 
   // V2 permissions
   READ_SCHEDULE // Can list schedules
-  WRITE_SCHEDULE // Can create and delete schedules
+  WRITE_SCHEDULE // Can create, pause, resume and delete schedules
   READ_STORE // Can read marketplace submissions (listings are public and accessible without this permission)
   WRITE_STORE // Can create, update, delete marketplace submissions
   READ_LIBRARY // Can list library agents and runs
@@ -3873,6 +3873,10 @@ model OrgInvitation {
   @@index([email])
   @@index([token])
   @@index([orgId])
+  // The organization access check (backend/data/org_access.py) finds an
+  // account's invitations by this id, or by lower("email"), whose index the
+  // migration creates (an expression, which this file can't declare).
+  @@index([targetUserId])
 }
 
 model Team {
@@ -4320,8 +4324,8 @@ model LlmModelMigration {
 }
 
 // An admin's grant of organizations to one account: the account may use them
-// and create team organizations. Each team organization it creates or converts
-// is switched on (OrganizationAccess) and stays on whoever owns it later; see
+// and create team organizations. Each team organization it creates is switched
+// on (OrganizationAccess) and stays on whoever owns it later; see
 // backend/data/org_access.py.
 model OrgAccessGrant {
   userId          String   @id
@@ -4333,8 +4337,8 @@ model OrgAccessGrant {
 }
 
 // A team organization an admin has switched on: its active members and
-// invitees may use organizations. Written when a granted account creates or
-// converts the organization, and by the admin switches; see
+// invitees may use organizations. Written when a granted account creates the
+// organization, and by the admin switches; see
 // backend/data/organization_access.py.
 model OrganizationAccess {
   organizationId  String       @id
