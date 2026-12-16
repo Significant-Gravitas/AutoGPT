@@ -8,12 +8,14 @@ import { createStyles, radius, spacing, type, useColors } from "@/lib/theme";
 
 import { messageFiles } from "../attachmentHelpers";
 import { messageNotice } from "../notice";
-import { groupParts } from "../steps";
+import { groupParts, splitLiveTail } from "../steps";
+import { DesktopCard } from "./DesktopCard/DesktopCard";
 import { Markdown } from "./Markdown";
 import { NoticeCard } from "./NoticeCard/NoticeCard";
 import { OnboardingCard } from "./OnboardingCard/OnboardingCard";
 import { SetupCard } from "./SetupCard/SetupCard";
 import { StepsBlock } from "./StepsBlock";
+import { VisualAnswer } from "./VisualAnswer/VisualAnswer";
 
 interface Props {
   message: UIMessage;
@@ -66,22 +68,15 @@ export function MessageBubble({
 
   // A notice has no parts of its own; a stream resumed onto it still shows.
   const notice = messageNotice(message.metadata);
-  const blocks = groupParts(message.parts);
+  const { visibleBlocks } = splitLiveTail(groupParts(message.parts), isLive);
   return (
     <View style={styles.assistant}>
       {notice ? (
         <NoticeCard notice={notice} sessionID={sessionID} expertID={expertID} onToast={onToast} />
       ) : null}
-      {blocks.map((block, index) => {
+      {visibleBlocks.map((block) => {
         if (block.kind === "text") {
           return <Markdown key={block.key} text={block.text} />;
-        }
-        if (block.kind === "thinking") {
-          return (
-            <Text key={block.key} style={styles.thinking}>
-              Thinking…
-            </Text>
-          );
         }
         if (block.kind === "onboarding") {
           return (
@@ -107,13 +102,24 @@ export function MessageBubble({
             />
           );
         }
-        return (
-          <StepsBlock
-            key={block.key}
-            steps={block.steps}
-            isLive={isLive && index === blocks.length - 1}
-          />
-        );
+        if (block.kind === "desktop") {
+          return <DesktopCard key={block.key} link={block.link} expertID={expertID} />;
+        }
+        if (block.kind === "visual") {
+          return (
+            <VisualAnswer
+              key={block.key}
+              blocks={block.blocks}
+              replyText={replyText}
+              isBusy={isBusy}
+              onSend={onSend}
+            />
+          );
+        }
+        if (block.kind === "steps") {
+          return <StepsBlock key={block.key} steps={block.steps} />;
+        }
+        return null;
       })}
     </View>
   );
@@ -142,5 +148,4 @@ const useStyles = createStyles((colors) => ({
   },
   fileName: { ...type.small, color: colors.textSecondary, flexShrink: 1 },
   assistant: { gap: spacing.sm },
-  thinking: { ...type.small, color: colors.textTertiary },
 }));

@@ -16,7 +16,16 @@ const DISPOSABLE_DOMAINS = new Set(list.domains);
 
 // Temporary-inbox services that rotate domains faster than the list: any
 // domain whose mail lands on one of these hosts is disposable too.
-export const DISPOSABLE_MX_HOSTS = new Set(["in.mail.tm"]);
+export const DISPOSABLE_MX_HOSTS = new Set([
+  "email-fake.com",
+  "email.chatgpt.org.uk",
+  "emailfake.com",
+  "generator.email",
+  "in.mail.tm",
+  "mx.add5000.com",
+  "mx.smtp.is",
+  "tempm.com",
+]);
 
 const DNS_TIMEOUT_MS = 2500;
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -77,6 +86,16 @@ export async function hasMailServer(
 // One MX lookup per domain for a whole check: sign-up asks both whether the
 // domain is disposable and whether it takes mail, under one deadline.
 export function sharedLookups(timeoutMs = DNS_TIMEOUT_MS): DnsLookups {
+  // Playwright generates sign-up domains. Give both checks the same local
+  // mail fixture so the test stack never needs public DNS for them.
+  if (process.env.NEXT_PUBLIC_PW_TEST === "true") {
+    return {
+      resolveMx: async () => [{ exchange: "mx.example.test" }],
+      resolve4: async () => [],
+      resolve6: async () => [],
+    };
+  }
+
   const dns = defaultLookups();
   const mx = new Map<string, Promise<Array<{ exchange: string }>>>();
   return {

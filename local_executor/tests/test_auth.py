@@ -932,7 +932,14 @@ def test_the_callback_binds_only_registered_ports(
     monkeypatch.setattr(auth_module, "_CallbackServer", busy)
     flow = OAuthFlow(_config(tmp_path, callback_port=first), token_store=object())
 
-    with pytest.raises(RuntimeError, match="Could not bind"):
+    with pytest.raises(RuntimeError, match="Could not bind") as busy_ports:
         flow._bind_callback_server(expected_state="state")
 
     assert attempts == tried
+    # The failure names the ports that were tried, for whoever says so to a
+    # person (connect), and reads as it did.
+    assert isinstance(busy_ports.value, auth_module.CallbackPortsBusy)
+    assert (busy_ports.value.first, busy_ports.value.last) == (tried[0], tried[-1])
+    assert str(busy_ports.value) == (
+        f"Could not bind OAuth callback on ports {tried[0]}-{tried[-1]}"
+    )
