@@ -239,6 +239,8 @@ class AIVideoGeneratorBlock(Block):
                     return video_url
 
                 elif status == "FAILED":
+                    # fal bills output, so a job that made none costs nothing.
+                    self.merge_stats(_clip_cost(input_data.model, -duration))
                     error_msg = status_data.get("error", "No error details provided")
                     raise RuntimeError(f"Video generation failed: {error_msg}")
                 elif status == "IN_QUEUE":

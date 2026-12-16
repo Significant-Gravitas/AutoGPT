@@ -193,14 +193,24 @@ async def test_the_block_asks_fal_for_the_nearest_length_the_model_makes(
     assert charged(block, data) == credits
 
 
-@pytest.mark.parametrize("then, credits", [("poll fails", 117), ("refused", 0)])
+@pytest.mark.parametrize(
+    "then, error, credits",
+    [
+        ("poll fails", "503 from the queue", 117),
+        ("refused", "503 from the queue", 0),
+        ("fails", "Video generation failed", 0),
+    ],
+)
 @pytest.mark.asyncio
-async def test_a_run_pays_for_the_clip_once_fal_has_the_job(then: str, credits: int):
-    """fal bills a clip it has accepted, whether or not the run gets it back."""
+async def test_a_run_pays_for_the_clip_once_fal_has_the_job(
+    then: str, error: str, credits: int
+):
+    """fal bills a clip it has accepted, whether or not the run gets it back, but
+    not one its job failed to make."""
     block = AIVideoGeneratorBlock()
     data = saved_inputs(LTX_2_5_FAST)
 
-    with pytest.raises(BlockExecutionError, match="503 from the queue"):
+    with pytest.raises(BlockExecutionError, match=error):
         await run_block(block, data, _FakeFalQueue(then))
 
     assert charged(block, data) == credits
@@ -283,6 +293,8 @@ class _FakeFalQueue:
                 raise RuntimeError("503 from the queue at the first poll")
             if self.then == "poll hangs":
                 await asyncio.Event().wait()
+            if self.then == "fails":
+                return _Answer({"status": "FAILED", "error": "model crashed"})
             return _Answer({"status": "COMPLETED"})
         return _Answer({"video": {"url": "data:video/mp4;base64,AAAA"}})
 
