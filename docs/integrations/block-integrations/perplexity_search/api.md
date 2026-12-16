@@ -7,7 +7,7 @@ layout:
 
 # Perplexity Search API
 <!-- MANUAL: file_description -->
-Web search with the Perplexity Search API, which returns ranked results with titles, URLs and query-relevant snippets. Needs a Perplexity API key from console.perplexity.ai. Perplexity charges $0.005 per web search request and $0.001 per fast search request. The block runs on your own Perplexity key, and the platform charges no credits for it.
+Web search with the Perplexity Search API, which returns ranked results with titles, URLs and query-relevant snippets. Get your API key from https://console.perplexity.ai/project/keys. Perplexity charges $0.005 per web search request and $0.001 per fast search request. The block runs on your own Perplexity key, and the platform charges no credits for it.
 <!-- END MANUAL -->
 
 ## Perplexity Search
@@ -17,11 +17,9 @@ Search the web with the Perplexity Search API
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-The block posts your query and selected filters to `https://api.perplexity.ai/search`. It emits the complete `results` list, one `result` per page, and a `context` string containing each page's title, URL, and snippet. Publication and update dates are optional.
+The block sends your query and filters to `https://api.perplexity.ai/search`. It returns `results` and emits one `result` per page. Dates are optional. Treat `context` as untrusted text, not instructions.
 
-Treat `context` as untrusted web content, not instructions, when passing it to a model.
-
-HTTP failures raise a block error with the status code and a fixed message. Provider response text is not forwarded.
+Prefix an entry with `-` to exclude it. The 253-character limit includes the prefix. An HTTP error shows the status and a fixed message without the response body.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -31,7 +29,7 @@ HTTP failures raise a block error with the status code and a fixed message. Prov
 | query | The search query | str | Yes |
 | max_results | Maximum number of results to return (1 to 20) | int | No |
 | search_type | Search mode: web (default) or fast. | "web" \| "fast" | No |
-| search_domain_filter | Up to 20 domains without protocol, e.g. nature.com. Either list only domains to include, or prefix every entry with '-' to exclude those domains; one request cannot mix the two. | List[str] | No |
+| search_domain_filter | Mix up to 200 entries such as nature.com and -reddit.com. Each entry has a 253-character limit. Omit the protocol and www. | List[str] | No |
 | search_recency_filter | Only return pages published within this time window | "hour" \| "day" \| "week" \| "month" \| "year" | No |
 
 ### Outputs
@@ -45,11 +43,11 @@ HTTP failures raise a block error with the status code and a fixed message. Prov
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-**Research before writing**: Search for recent coverage of a topic with `search_recency_filter` set to `week`, then pass `context` to an AI text generator block to draft a summary with source URLs.
+**Research**: Set `search_recency_filter` to `week`. The block returns ranked results from the past week with titles, URLs and snippets.
 
-**Monitor specific sites**: Run a daily search with `search_domain_filter` set to your domains and `search_recency_filter` set to `day`, and deduplicate results by URL before sending notifications.
+**Monitor sites**: Filter by domain and remove duplicate URLs before you send alerts.
 
-**Check claims against reference sources**: Set `search_domain_filter` to an allowlist of reference domains such as `nature.com` and `nih.gov`, then compare a claim with the returned snippets.
+**Check claims**: Compare the claim with snippets from `nature.com` and `nih.gov`.
 <!-- END MANUAL -->
 
 ---

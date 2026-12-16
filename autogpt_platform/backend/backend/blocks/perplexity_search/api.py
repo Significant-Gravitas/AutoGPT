@@ -14,7 +14,6 @@ from backend.sdk import (
     NodeExecutionStats,
     SchemaField,
 )
-from backend.util.exceptions import BlockExecutionError
 
 from ._api import (
     MAX_DOMAIN_FILTERS,
@@ -48,9 +47,8 @@ class PerplexitySearchBlock(Block):
         )
         search_domain_filter: list[str] = SchemaField(
             description=(
-                "Up to 20 domains without protocol, e.g. nature.com. Either list "
-                "only domains to include, or prefix every entry with '-' to "
-                "exclude those domains; one request cannot mix the two."
+                "Mix up to 200 entries such as nature.com and -reddit.com. "
+                "Each entry has a 253-character limit. Omit the protocol and www."
             ),
             default_factory=list,
             max_length=MAX_DOMAIN_FILTERS,
@@ -132,12 +130,7 @@ class PerplexitySearchBlock(Block):
         if input_data.search_recency_filter:
             payload["search_recency_filter"] = input_data.search_recency_filter.value
 
-        try:
-            response = await self._search(credentials, payload)
-        except ValueError as e:
-            raise BlockExecutionError(
-                message=str(e), block_name=self.name, block_id=self.id
-            ) from e
+        response = await self._search(credentials, payload)
 
         # A successful request is billed even when it returns no results.
         self.merge_stats(
