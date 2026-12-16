@@ -32,6 +32,7 @@ from backend.copilot.tasks.given import (
     work_row_unsaved,
 )
 from backend.copilot.tasks.opening import first_typed_row, work_text
+from backend.copilot.tasks.plain_titles import given_at_first_row
 from backend.copilot.tasks.rows import tool_calls
 from backend.copilot.tasks.signals import (
     FILE_TOOL,
@@ -39,7 +40,6 @@ from backend.copilot.tasks.signals import (
     TaskSignal,
     ask_text,
     detect_signals,
-    handoff_ref,
     is_typed_by_customer,
     start_message,
     turn_ref,
@@ -190,13 +190,7 @@ async def with_start_message(task: ExpertTask) -> ExpertTask:
 
 
 def _starts_at_first_row(task: ExpertTask) -> bool:
-    if task.origin == ExpertTaskOrigin.STARTER:
-        return True
-    return (
-        task.origin == ExpertTaskOrigin.HANDOFF
-        and task.from_session_id is not None
-        and task.origin_ref == handoff_ref(task.from_session_id)
-    )
+    return task.origin == ExpertTaskOrigin.STARTER or given_at_first_row(task)
 
 
 async def _create_task(

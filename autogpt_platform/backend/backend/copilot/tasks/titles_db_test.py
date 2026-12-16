@@ -207,6 +207,10 @@ async def test_a_delegated_threads_task_and_its_sidebar_title_are_the_same(
         turn_id="otto-turn",
     )
     assert task is not None
+    # The task's own title call fails (``no_title_model``) before the thread
+    # runs, so only the thread's title can name both.
+    [writing] = title_writes
+    await asyncio.wait_for(writing, _HANG_S)
     first = _sent(
         0, otto_chat, "Check the numbers in last week's sales sheet against the bank"
     )

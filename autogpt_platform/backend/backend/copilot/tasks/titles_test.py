@@ -1,7 +1,9 @@
 """A task's short title: the chat's own title for its first task, the same
 cheap call for any other, and nothing at all while tasks are off."""
 
+import asyncio
 import logging
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -11,7 +13,8 @@ from pytest_mock import MockerFixture
 from backend.copilot.tasks import plain_titles, titles
 from backend.copilot.tasks.chat_rows_fixtures import user_row
 from backend.copilot.tasks.keeper_fixtures import make_task
-from backend.copilot.tasks.title_fixtures import title_response
+from backend.copilot.tasks.signals import handoff_ref
+from backend.copilot.tasks.title_fixtures import title_answer, title_response
 from backend.copilot.tasks.words import GETTING_STARTED, UNTITLED, fallback_title
 from backend.data.expert_task_fixtures import task_draft
 
@@ -22,6 +25,11 @@ ASK = (
     "client and put last week's notes in it"
 )
 CUT = fallback_title([], ASK)
+# A chat that began with a plain question; the task starts at a later message.
+QUESTION = "What do two and two make?"
+LATER = "Compare three invoicing apps for a small studio on price and support"
+# Only stops a hung test: every wait here is expected to finish quickly.
+_HANG_S = 30
 
 
 @pytest.fixture
@@ -159,6 +167,77 @@ async def test_the_chat_title_never_lands_on_a_task_that_started_at_a_later_mess
     await titles.chat_title_landed("chat-1", "user-1", "Client Folders")
 
     db.update_expert_task.assert_not_awaited()
+
+
+async def test_a_first_task_at_a_later_message_not_saved_yet_names_its_own_request(
+    db, first_row, title_model, title_writes, mocker: MockerFixture
+):
+    """During the reply the turn's own message may not be saved yet, so the
+    task has no start row. Its plain title, cut from that later message, says
+    it did not start at the chat's first one: it never takes the chat's
+    title, and its short title is asked from its own request."""
+    first_row.return_value = user_row(0, QUESTION)
+    chat = mocker.patch.object(titles, "chat_db")
+    chat.return_value.get_chat_session_metadata = AsyncMock(
+        return_value=MagicMock(title="Two And Two")
+    )
+    draft = task_draft("user-1", "chat-1", title=fallback_title([], LATER))
+    create = AsyncMock(side_effect=lambda made: make_task(title=made.title))
+
+    task = await titles.create_titled(draft, ask=LATER, create=create)
+    await asyncio.wait_for(asyncio.gather(*title_writes), _HANG_S)
+
+    assert draft.start_sequence is None
+    [made] = create.await_args_list
+    assert task.title == made.args[0].title == fallback_title([], LATER)
+    title_model.assert_awaited_once_with(LATER, "user-1", "chat-1")
+
+
+async def test_a_handed_over_task_and_its_chat_both_take_a_title_that_came_late(
+    db, title_model, title_writes, mocker: MockerFixture
+):
+    """The title call answers near its limit. The chat it runs in and the
+    task are both named, never the chat alone, which would leave the two
+    on different titles for good."""
+    mocker.patch.object(titles.config, "task_title_timeout_s", 0.5)
+
+    async def answers_late(*args: Any) -> Any:
+        await asyncio.sleep(0.3)
+        return title_answer("Weekly Sales Report")
+
+    title_model.side_effect = answers_late
+    claim = mocker.patch.object(
+        titles, "update_session_title", AsyncMock(return_value=True)
+    )
+    chat = mocker.patch.object(titles, "chat_db")
+    chat.return_value.get_chat_session_metadata = AsyncMock(
+        return_value=MagicMock(title=None)
+    )
+    written: list[str | None] = []
+
+    async def write(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(0.3)
+        title = kwargs["changes"].title
+        written.append(title)
+        return make_task(title=title)
+
+    db.update_expert_task.side_effect = write
+    given = {
+        "origin": ExpertTaskOrigin.HANDOFF,
+        "origin_ref": handoff_ref("otto-chat"),
+        "from_session_id": "otto-chat",
+    }
+    draft = task_draft("user-1", "chat-1", title=CUT, steps=(), **given)
+    create = AsyncMock(side_effect=lambda made: make_task(title=made.title, **given))
+
+    task = await titles.create_titled(draft, ask=ASK, create=create)
+    await asyncio.wait_for(asyncio.gather(*title_writes), _HANG_S)
+
+    claim.assert_awaited_once_with(
+        "chat-1", "user-1", "Weekly Sales Report", only_if_empty=True
+    )
+    assert written == ["Weekly Sales Report"]
+    assert not titles.short_title_pending(task.id)
 
 
 async def test_an_untitled_first_task_takes_the_chat_title(db, tasks_on, first_row):

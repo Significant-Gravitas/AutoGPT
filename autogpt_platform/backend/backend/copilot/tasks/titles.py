@@ -4,12 +4,18 @@ A task starts with a plain title (``words.fallback_title``: what was asked,
 cut to 60 characters). Right after, it gets a short one, so In motion, the
 chat's card and the sidebar never show a cut-off ask:
 
-- a chat's first task takes the chat's own title, the one the sidebar shows:
-  at creation when the chat has one, else the moment it lands
-  (``chat_title_landed``, which ``service._update_title_async`` calls after
-  saving it). A thread work was given to is named by its first message the
-  same way, so the thread and its task say the same;
-- any other task (a second one in a chat, a file reply in a chat that had a
+- a chat's first task that starts at the chat's first typed message takes
+  the chat's own title, the one the sidebar shows, since that title is made
+  from the same message: at creation when the chat has one, else the moment
+  it lands (``chat_title_landed``, which ``service._update_title_async``
+  calls after saving it). A first task that starts at a later message (the
+  chat began with a plain question) names its own request, as below;
+- the first work another chat gave this one (Otto's delegation or handoff)
+  is created before the chat it runs in has a title, so it makes its own
+  short title from the work and names that chat with it while the chat has
+  none; when the chat's own title came first, the task takes that one. The
+  task and the sidebar end on the same words;
+- any other task (a later one in a chat, a file reply in a chat that had a
   task) gets a short title from the same cheap call the chat's title makes
   (``short_title``), in the background with its own limit
   (``task_title_timeout_s``), so its creation never waits on it. A chat with
@@ -40,8 +46,10 @@ from backend.copilot.tasks.gating import tasks_enabled, tasks_may_be_on
 from backend.copilot.tasks.opening import first_typed_row
 from backend.copilot.tasks.plain_titles import (
     chat_title_for_task,
+    given_at_first_row,
     may_be_plain,
     plain_title,
+    starts_at_opening,
 )
 from backend.copilot.tasks.words import TITLE_MAX_CHARS, card_line
 from backend.data.db_accessors import chat_db, expert_tasks_db
@@ -69,26 +77,36 @@ async def create_titled(
     create: Callable[[ExpertTaskDraft], Awaitable[ExpertTask]],
 ) -> ExpertTask:
     """*draft*'s task, saved by *create*, with the short title it is owed:
-    the chat's title when it is the chat's first task and the chat has one;
-    else, for any other task, a short title from *ask* (what its plain title
-    was cut from), written in the background. A starter task and "Getting
-    started" are created with their own title. A task another writer
-    created first comes back as it is."""
+    the chat's title when it is the chat's first task, starts at the chat's
+    first typed message and the chat has a title; else a short title from
+    *ask* (what its plain title was cut from), written in the background,
+    which also names the chat it runs in when it is the first work another
+    chat gave this one. A starter task and "Getting started" are created
+    with their own title. A task another writer created first comes back as
+    it is."""
     if not may_be_plain(draft):
         return await create(draft)
     earlier = await expert_tasks_db().list_chat_tasks(draft.session_id, draft.user_id)
-    first = not earlier
-    chat_title = await _chat_title(draft.session_id) if first else None
+    given = given_at_first_row(draft)
+    opening = not earlier and (
+        given
+        or starts_at_opening(
+            draft, await first_typed_row(draft.session_id, draft.user_id)
+        )
+    )
+    chat_title = await _chat_title(draft.session_id) if opening else None
     if chat_title is not None:
         draft = draft.model_copy(update={"title": chat_title})
     task = await create(draft)
     if any(t.id == task.id for t in earlier) or task.title != draft.title:
         return task
-    if not first:
-        if ask.strip():
-            _title_soon(task, ask)
+    if chat_title is not None:
         return task
-    if chat_title is None and (landed := await _chat_title(draft.session_id)):
+    if given or not opening:
+        if ask.strip():
+            _title_soon(task, ask, names_chat=given)
+        return task
+    if landed := await _chat_title(draft.session_id):
         # The chat's title landed between the read and the create.
         return await _retitle(task, draft.title, landed) or task
     return task
@@ -159,18 +177,21 @@ async def _take_chat_title(session_id: str, user_id: str, title: str) -> None:
     if not tasks or not tasks[0].is_open:
         return
     first = tasks[0]
-    # The chat's title is the first message's, and so is its first task's
-    # ask, saved or not when the task started.
+    # The chat's title is made from its first typed message: only a task
+    # that starts there takes it, saved or not when the task started.
     opening = await first_typed_row(session_id, user_id)
+    if not starts_at_opening(first, opening):
+        return
     if not await plain_title(first, [opening] if opening else []):
         return
     await _retitle(first, first.title, named)
 
 
-def _title_soon(task: ExpertTask, ask: str) -> None:
-    """Write *task*'s short title off the caller's path."""
+def _title_soon(task: ExpertTask, ask: str, *, names_chat: bool) -> None:
+    """Write *task*'s short title off the caller's path; with *names_chat*,
+    the chat it runs in ends on the same title."""
     _writing.add(task.id)
-    write = _write_short_title(task, ask)
+    write = _write_short_title(task, ask, names_chat=names_chat)
     try:
         spawn_background_task(write, name=f"task-title-{task.id[:8]}")
     except Exception:
@@ -179,18 +200,26 @@ def _title_soon(task: ExpertTask, ask: str) -> None:
         logger.warning("Could not start a task's short title", exc_info=True)
 
 
-async def _write_short_title(task: ExpertTask, ask: str) -> None:
+async def _write_short_title(task: ExpertTask, ask: str, *, names_chat: bool) -> None:
     """The short title, written while the title is still the plain one;
-    with its own limit, never raising. A chat with no title takes it too."""
+    with its own limit, never raising. A chat with no title takes it too;
+    with *names_chat*, a chat that has one gives the task its title."""
     limit = config.task_title_timeout_s
     try:
         async with asyncio.timeout(limit):
             title = await short_title(ask, task.user_id, task.session_id)
-            if title is None or await _retitle(task, task.title, title) is None:
-                return
-            await update_session_title(
-                task.session_id, task.user_id, title, only_if_empty=True
-            )
+        # The writes get a limit of their own, so a call that answers near
+        # its limit never leaves the chat named and the task not.
+        async with asyncio.timeout(limit):
+            if names_chat:
+                await _name_with_chat(task, title)
+            elif (
+                title is not None
+                and await _retitle(task, task.title, title) is not None
+            ):
+                await update_session_title(
+                    task.session_id, task.user_id, title, only_if_empty=True
+                )
     except TimeoutError:
         logger.info(
             f"Task {task.id[:8]}: short title gave up after {limit}s; "
@@ -200,6 +229,21 @@ async def _write_short_title(task: ExpertTask, ask: str) -> None:
         logger.warning(f"Task {task.id[:8]}: short title failed", exc_info=True)
     finally:
         _writing.discard(task.id)
+
+
+async def _name_with_chat(task: ExpertTask, title: str | None) -> None:
+    """*task* (the first work another chat gave this one) and the chat it
+    runs in, named the same: *title* becomes the chat's while the chat has
+    none, else the task takes the chat's own. The chat's title is written
+    once (``only_if_empty``), so whichever of the two writers comes first
+    names both. A chat title no card may show leaves the task *title*."""
+    claimed = title is not None and await update_session_title(
+        task.session_id, task.user_id, title, only_if_empty=True
+    )
+    if not claimed:
+        title = await _chat_title(task.session_id) or title
+    if title is not None:
+        await _retitle(task, task.title, title)
 
 
 async def _retitle(task: ExpertTask, plain: str, title: str) -> ExpertTask | None:

@@ -46,7 +46,23 @@ async def plain_title(task: ExpertTask, rows: Sequence[ChatMessage] = ()) -> boo
     return is_fallback_title(task, asks_of(seen))
 
 
-def is_fallback_title(task: ExpertTask, asks: Iterable[str]) -> bool:
+def starts_at_opening(
+    task: ExpertTask | ExpertTaskDraft, opening: ChatMessage | None
+) -> bool:
+    """Whether *task* starts at the chat's first typed message (*opening*,
+    ``first_typed_row``), the one the chat's title is made from: the first
+    work another chat gave this one; a task whose start row is *opening*;
+    or, with no start saved yet (the turn's own message during the reply),
+    one whose plain title was cut from *opening*. A chat with no typed row
+    among its first few counts its tasks as starting there."""
+    if given_at_first_row(task) or opening is None:
+        return True
+    if task.start_sequence is not None:
+        return task.start_sequence == opening.sequence
+    return is_fallback_title(task, asks_of([opening]))
+
+
+def is_fallback_title(task: ExpertTask | ExpertTaskDraft, asks: Iterable[str]) -> bool:
     """Whether *task*'s title is "New task", or one of *asks* cut to a
     title. A starter task's picked title and "Getting started" never are."""
     if not may_be_plain(task):
@@ -76,7 +92,7 @@ async def _start_row(
     the task has no start of its own yet."""
     at = task.start_sequence
     if at is None:
-        if _given_at_first_row(task):
+        if given_at_first_row(task):
             return await first_typed_row(task.session_id, task.user_id)
         return None
     found = next((row for row in rows if row.sequence == at), None)
@@ -92,7 +108,9 @@ async def _start_row(
     return next(iter(page.messages), None) if page else None
 
 
-def _given_at_first_row(task: ExpertTask) -> bool:
+def given_at_first_row(task: ExpertTask | ExpertTaskDraft) -> bool:
+    """Whether *task* is the first work another chat gave this one, which
+    starts at this chat's first typed row."""
     return (
         task.origin == ExpertTaskOrigin.HANDOFF
         and task.from_session_id is not None

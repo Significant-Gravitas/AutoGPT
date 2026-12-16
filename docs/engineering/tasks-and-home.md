@@ -211,17 +211,28 @@ chat's reading point (`detect_signals`). Both paths act through
   from `start._create_task` and `given.py`, during the reply and after the
   turn alike) gives the task a short one right away:
   - A chat's first task takes the chat's own title, the one the sidebar
-    shows: at creation when the chat has one, else the moment it lands.
+    shows, only when it starts at the chat's first typed message, the one
+    that title is made from (`plain_titles.starts_at_opening`): at creation
+    when the chat has one, else the moment it lands.
     `service._update_title_async` saves the chat's title and then, only
     where tasks may be on (`tasks_may_be_on`), calls
     `titles.chat_title_landed`, which asks the account's switch, and gives
-    the chat's first task that title while the task is open and its title
-    is still the plain one. A create that read no chat title reads again
-    right after it, so a title that lands between the two still reaches
-    the task. Work given to a thread is the thread's first task, and the
-    thread's first message names the thread, so a delegated or handed-over
-    thread and its task say the same.
-  - Any other task (a second one in a chat, a file reply in a chat that had
+    the chat's first task that title while the task is open, starts at
+    that message and its title is still the plain one. A create that read
+    no chat title reads again right after it, so a title that lands
+    between the two still reaches the task. A first task that starts at a
+    later message (the chat began with a plain question) gets a short title
+    of its own, as below, and a chat title that lands late leaves it.
+  - The first work another chat gave this one (Otto's delegation or
+    handoff) is created before the thread it runs in has a title, so it
+    never waits for one. It makes its own short title from the work, in
+    the background, and names the thread with it while the thread has no
+    title (`update_session_title(only_if_empty=True)`, written once). When
+    the thread's own title came first, the task takes that one instead,
+    from the landing or from its own call. Either way the task and the
+    sidebar end on the same words. A thread title no card may show (too
+    long, or off the copy rules) leaves the task its own short title.
+  - Any other task (a later one in a chat, a file reply in a chat that had
     a task) gets a short title from the same cheap call the chat's title
     makes (`titles.short_title`: `_generate_session_title`, its cost
     recorded as that call's is, the answer cleaned with the `card_line`
@@ -325,7 +336,9 @@ Three writers start the same task, and the key makes them find each other:
   is not saved yet starts nothing: the keeper keys it after the turn.
 
 The title is the work as sent, without the bracketed notes the platform puts
-in front of it ("[Delegated task from Otto, ...]"); a row the person typed in
+in front of it ("[Delegated task from Otto, ...]", "[Context: ...]"). A note
+runs to the bracket that closes it, so Otto's background may hold blank lines
+and brackets of its own (`opening.work_text`); a row the person typed in
 a teammate's thread themselves starts a task of its own, with no pointer.
 Nothing wakes the chat that delegated when the work lands after its turn
 (see Not yet under Otto's email).

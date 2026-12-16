@@ -58,3 +58,32 @@ def test_work_another_chat_sent_is_read_without_notes_that_span_paragraphs():
 def test_work_text_reads_what_it_read_before(text: str, work: str):
     """Rows the notes reading already got right stay as they were."""
     assert opening.work_text(_sent(text)) == work
+
+
+@pytest.mark.parametrize(
+    "text, work",
+    [
+        (
+            "[Delegated task from Otto, a teammate.]\n\n"
+            "[Context: the list is in [1].\n\nKeep it short.]\n\n" + WORK,
+            WORK,
+        ),
+        (
+            "[Delegated task from Otto, a teammate.]\n\n"
+            "[Context: a smiley :] in the note]\n\n" + WORK,
+            WORK,
+        ),
+        (
+            "[Urgent] fix the invoice\n\nand the receipt]\n\nthen file them",
+            "[Urgent] fix the invoice\n\nand the receipt]\n\nthen file them",
+        ),
+    ],
+    ids=["nested-across-paragraphs", "unpaired-one-paragraph", "unpaired-typed"],
+)
+def test_a_note_ends_at_its_matching_bracket_or_else_its_first_paragraph(
+    text: str, work: str
+):
+    """A note runs to the bracket that closes it, past brackets and blank
+    lines of its own. One whose brackets do not pair up is read as before:
+    a first paragraph that ends with "]"."""
+    assert opening.work_text(_sent(text)) == work

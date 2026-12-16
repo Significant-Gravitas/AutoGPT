@@ -90,8 +90,13 @@ async def given_draft(
     if not from_id:
         return None
     if metadata.handed_off_from_expert_id:
-        first = await first_typed_row(draft.session_id, draft.user_id)
-        return _as_given(draft, from_id, handoff_ref(from_id), first or start)
+        first = await first_typed_row(draft.session_id, draft.user_id) or start
+        given = _as_given(draft, from_id, handoff_ref(from_id), first)
+        if first is None:
+            return given
+        # The work as sent, not the note in front of it.
+        title = fallback_title(draft.steps, work_text(first))
+        return given.model_copy(update={"title": title})
     if start is None or start.sequence is None or not _teammates_work(session, start):
         return None
     title = fallback_title(draft.steps, work_text(start))
