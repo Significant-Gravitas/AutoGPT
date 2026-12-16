@@ -897,7 +897,7 @@ class TestTaskNotes:
         line = (
             "- A repeat of a teammate's work is theirs: offer it with "
             "`offer_next_step`; if the user asks you to set one up, pass their "
-            "`expert_id` to `schedule_routine`, never as your own."
+            "`expert_id` to `tool:schedule_routine`, never as your own."
         )
 
         assert line in prompting.get_task_supplement(True, otto=True)

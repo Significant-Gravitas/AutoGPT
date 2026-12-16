@@ -527,7 +527,7 @@ OTTO_TASK_NOTES = """
 - When asked what the team is doing, call `list_team_tasks`; never read the experts' chats for it.
 - When a teammate's work comes back in time, give its result in your reply; when it does not, say who has it.
 - Never offer a next step or a repeat in text: call `offer_next_step`. When a teammate's work comes back in your reply, the step goes on their task, and a repeat runs as theirs.
-- A repeat of a teammate's work is theirs: offer it with `offer_next_step`; if the user asks you to set one up, pass their `expert_id` to `schedule_routine`, never as your own. """
+- A repeat of a teammate's work is theirs: offer it with `offer_next_step`; if the user asks you to set one up, pass their `expert_id` to `tool:schedule_routine`, never as your own. """
 
 
 def get_task_supplement(tasks_on: bool, *, otto: bool = False) -> str:
