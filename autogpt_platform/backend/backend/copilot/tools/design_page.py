@@ -29,6 +29,7 @@ from backend.api.features.pages.service import (
     resolve_record,
     stored_design,
 )
+from backend.api.features.pages.sources import PageSources
 from backend.copilot.gate.subject import NO_OP, Subject
 from backend.copilot.model import ChatSession
 from backend.data.collections.model import CollectionRowRecord
@@ -160,7 +161,7 @@ class DesignPageTool(BaseTool):
             return _error(_problems(problems), "invalid_page", session_id)
         if kwargs.get("save") is True:
             return await _save(
-                user_id, session, design, record, pin, kwargs.get("based_on")
+                user_id, session, design, sources, record, pin, kwargs.get("based_on")
             )
         page = await resolve_page(
             user_id,
@@ -175,6 +176,7 @@ class DesignPageTool(BaseTool):
             f"Preview shown to the user. Save it{based_on} only once they apply it.",
             session_id,
             page,
+            sources,
             saved=False,
         )
 
@@ -183,6 +185,7 @@ async def _save(
     user_id: str,
     session: ChatSession,
     design: PageDesign,
+    sources: PageSources,
     record: Any,
     pin: str | None,
     based_on: Any,
@@ -232,6 +235,7 @@ async def _save(
         f"Saved at revision {saved.revision}. The page is in Pages.{where}",
         session_id,
         page,
+        sources,
         saved=True,
     )
 
@@ -266,7 +270,12 @@ def catalogue() -> dict[str, Any]:
 
 
 def _page_response(
-    message: str, session_id: str, page: ResolvedPage, *, saved: bool
+    message: str,
+    session_id: str,
+    page: ResolvedPage,
+    sources: PageSources,
+    *,
+    saved: bool,
 ) -> ToolResponseBase:
     page, clipped = _clipped(page)
     return PageResponse(
@@ -275,10 +284,10 @@ def _page_response(
         page=page,
         saved=saved,
         clipped=clipped,
-    ).from_outside(*_outside_parts(page))
+    ).from_outside(*_outside_parts(page, sources))
 
 
-def _outside_parts(page: ResolvedPage) -> list[Any]:
+def _outside_parts(page: ResolvedPage, sources: PageSources) -> list[Any]:
     """Every value on *page* read from a run, a review or memory, not written by Otto."""
     parts: list[Any] = []
     for s in page.sections:
@@ -300,11 +309,11 @@ def _outside_parts(page: ResolvedPage) -> list[Any]:
         elif isinstance(s, PageCollectionTable):
             parts += [p for row in s.rows for p in _outside_row(row, s.key_field)]
             parts += [c.options for c in s.columns if c.options]
-            parts += _outside_names(s, _outside_fields(*s.columns))
+            parts += _outside_names(s, _named_from_outside(sources, s.collection_id))
         elif isinstance(s, PageCollectionCards):
             parts += [p for row in s.rows for p in _outside_row(row, None)]
             parts += [c.options for c in (s.card_title, *s.card_fields) if c.options]
-            parts += _outside_names(s, _outside_fields(s.card_title, *s.card_fields))
+            parts += _outside_names(s, _named_from_outside(sources, s.collection_id))
         elif isinstance(s, PageCollectionBoard):
             # A column is one of the grouping field's learned options.
             parts.append([c.option for c in s.columns if c.option])
@@ -312,10 +321,7 @@ def _outside_parts(page: ResolvedPage) -> list[Any]:
                 p for c in s.columns for r in c.rows for p in _outside_row(r, None)
             ]
             parts += [c.options for c in (s.card_title, *s.card_fields) if c.options]
-            group = [s.group_by] if s.group_named_from_outside else []
-            parts += _outside_names(
-                s, group + _outside_fields(s.card_title, *s.card_fields)
-            )
+            parts += _outside_names(s, _named_from_outside(sources, s.collection_id))
         elif isinstance(s, (PageCollectionNumbers, PageCollectionChart)):
             parts.append(s.block)
             parts += _outside_names(s, [])
@@ -338,8 +344,11 @@ def _outside_names(
     return [named + fields] if named or fields else []
 
 
-def _outside_fields(*columns: PageTableColumn) -> list[str]:
-    return [c.field for c in columns if c.named_from_outside]
+def _named_from_outside(sources: PageSources, collection_id: str) -> list[str]:
+    # A shown row names every field it was edited in, not only the shown ones.
+    collection = sources.collections.get(collection_id)
+    fields = collection.fields if collection else []
+    return [f.name for f in fields if f.named_from_outside]
 
 
 def _outside_row(row: CollectionRowRecord, key_field: str | None) -> list[Any]:

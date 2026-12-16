@@ -26266,10 +26266,11 @@
       "CollectionResponse": {
         "properties": {
           "collection": { "$ref": "#/components/schemas/CollectionInfo" },
+          "zone": { "type": "string", "title": "Zone" },
           "limits": { "$ref": "#/components/schemas/CollectionLimits" }
         },
         "type": "object",
-        "required": ["collection"],
+        "required": ["collection", "zone"],
         "title": "CollectionResponse"
       },
       "CollectionRowRecord": {
