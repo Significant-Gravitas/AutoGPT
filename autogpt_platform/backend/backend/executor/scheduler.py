@@ -203,6 +203,7 @@ from backend.util.exceptions import (
     GraphValidationError,
     NotAuthorizedError,
     NotFoundError,
+    ScheduleCreatorAccessRevoked,
     ScheduleLimitError,
     UserBannedError,
     UserPaywalledError,
@@ -3612,7 +3613,7 @@ def _require_creator_may_run_it(
             user_id, organization_id, team_id, "execute"
         )
     ):
-        raise NotAuthorizedError(
+        raise ScheduleCreatorAccessRevoked(
             "You can no longer run workflows in this workspace, so the "
             "schedule wasn't created."
         )

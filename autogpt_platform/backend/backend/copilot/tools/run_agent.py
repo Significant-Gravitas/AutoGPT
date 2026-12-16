@@ -30,7 +30,6 @@ from backend.copilot.tool_display import emit_tool_display_name
 from backend.copilot.tracking import track_chat_outcome
 from backend.copilot.tree import charge_credits
 from backend.data.db_accessors import (
-    LiveResourceAccessRevoked,
     execution_db,
     graph_db,
     library_db,
@@ -56,8 +55,8 @@ from backend.util.exceptions import (
     GraphValidationError,
     InvalidInputError,
     MissingConfigError,
-    NotAuthorizedError,
     NotFoundError,
+    ScheduleCreatorAccessRevoked,
     UserPaywalledError,
 )
 from backend.util.tenancy_urls import library_agent_path
@@ -1591,14 +1590,12 @@ class RunAgentTool(BaseTool):
             return ErrorResponse(
                 message=str(e), error="step_disabled", session_id=session_id
             ).from_outside()
-        except NotAuthorizedError as e:
-            if isinstance(e, LiveResourceAccessRevoked):
-                # A write refused in its own call names only why: answered
-                # as any other failure.
-                raise
+        except ScheduleCreatorAccessRevoked as e:
             # The scheduler's check of the creator's access refused the
             # schedule. Its message is written for the person, so it goes to
-            # them as it is, not as a failure to look into.
+            # them as it is, not as a failure to look into. Any other refusal
+            # here, a write's refused in its own call among them, is answered
+            # as any other failure.
             logger.info("Schedule refused: %s", e)
             return ErrorResponse(
                 message=str(e), error="not_authorized", session_id=session_id

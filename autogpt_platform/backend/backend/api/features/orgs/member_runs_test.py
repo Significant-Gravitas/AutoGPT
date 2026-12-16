@@ -45,7 +45,6 @@ def steps(mocker):
     org_db.member_team_ids = AsyncMock(return_value=[])
     org_db.assert_no_owned_schedules = AsyncMock()
     org_db.restore_org_member = AsyncMock()
-    org_db.revoke_member_keys = AsyncMock()
     mocker.patch(f"{removal}.stop_member_work_in_org", new=AsyncMock())
     mocker.patch(f"{removal}.hand_over_in_org", new=AsyncMock())
     mocker.patch(f"{removal}.delete_org_segment", new=step("deleted"))

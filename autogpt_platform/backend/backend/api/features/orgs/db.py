@@ -1187,7 +1187,10 @@ async def finalize_org_member_removal(
     requesting_user_id: str,
 ) -> None:
     """End the suspended membership once nothing of theirs is left in the
-    organization: their invitations are revoked and their memberships go."""
+    organization: their invitations are revoked, their memberships go, and
+    the keys they made there are revoked with them, in the same transaction,
+    so a removal that ends, however it ends, leaves none of their keys
+    acting in the organization."""
     user = await prisma.user.find_unique(where={"id": user_id})
     async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
         await _lock_authorized_org_action(
@@ -1228,6 +1231,8 @@ async def finalize_org_member_removal(
         await tx.orgmember.delete(
             where={"orgId_userId": {"orgId": org_id, "userId": user_id}}
         )
+        # Keys for the member's other organizations are kept.
+        await revoke_api_keys(tx, {"userId": user_id, "organizationId": org_id})
 
 
 async def member_team_ids(org_id: str, user_id: str) -> list[str]:
@@ -1255,14 +1260,6 @@ async def restore_org_member(
                 where={"orgId": org_id, "userId": user_id, "status": "SUSPENDED"},
                 data={"status": "ACTIVE"},
             )
-
-
-async def revoke_member_keys(org_id: str, user_id: str) -> None:
-    """A key acts in the organization it was made in, so it goes with the
-    membership. Revoked after the delete: from then on no key can be made
-    here, so this catches every one that was. Keys for the member's other
-    organizations are kept."""
-    await revoke_api_keys(prisma, {"userId": user_id, "organizationId": org_id})
 
 
 async def transfer_ownership(

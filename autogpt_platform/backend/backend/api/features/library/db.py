@@ -1446,11 +1446,19 @@ async def create_graph_in_library(
     built, so a resend checks no credential and refreshes no token."""
     if organization_id is None:
         organization_id, team_id = await orgs_db.get_user_default_team(user_id)
+
+    async def answer_with(
+        made: graph_db.GraphModel,
+    ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
+        """What a send that finds the workflow made answers: it, and its
+        library entry (`_library_entry_of_made_graph`)."""
+        return made, await _library_entry_of_made_graph(
+            made, user_id, folder_id, is_hidden, organization_id, team_id
+        )
+
     if made := await _workflow_made(new_graph_id, user_id, organization_id, team_id):
         async with checked_writes(user_id, organization_id, team_id, "create"):
-            return made, await _library_entry_of_made_graph(
-                made, user_id, folder_id, is_hidden, organization_id, team_id
-            )
+            return await answer_with(made)
     await refuse_without_access(user_id, organization_id, team_id, "create")
     graph_model = await _new_graph_model(graph, user_id, new_graph_id)
     async with checked_writes(user_id, organization_id, team_id, "create"):
@@ -1472,9 +1480,7 @@ async def create_graph_in_library(
             made = await _workflow_made(new_graph_id, user_id, organization_id, team_id)
             if made is None:
                 raise
-            return made, await _library_entry_of_made_graph(
-                made, user_id, folder_id, is_hidden, organization_id, team_id
-            )
+            return await answer_with(made)
 
 
 async def _workflow_made(
@@ -1692,8 +1698,10 @@ async def update_graph_in_library(
         graph_model = await _with_credentials_checked(graph_model, user_id)
 
     async def save(
-        saved: graph_db.GraphModel | None,
+        found: graph_db.GraphModel | None,
     ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
+        """Save the version, or finish *found*, the one a send of this save
+        stored (`_update_graph_in_library_locked`)."""
         return await _update_graph_in_library_locked(
             graph_model,
             user_id,
@@ -1701,7 +1709,8 @@ async def update_graph_in_library(
             team_id,
             move_webhook_presets=move_webhook_presets,
             save_key=save_key,
-            saved=saved,
+            saved=found,
+            asked_active=graph.is_active,
         )
 
     async with checked_writes(user_id, organization_id, team_id, "create"):
@@ -1771,13 +1780,16 @@ async def _update_graph_in_library_locked(
     move_webhook_presets: bool = True,
     save_key: str | None = None,
     saved: graph_db.GraphModel | None = None,
+    asked_active: bool = True,
 ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
     """Save *graph_model* as the graph's next version, under *save_key*, and
     point the library entry at it. *saved*, the version already saved under
     the key, is the one a send of this save made: it is pointed at, and
-    activated, as it would have been, and nothing more is saved. Unless a
-    later save has added a newer version since: that save's entry and active
-    version stand, and the answer is this save's version alone."""
+    activated, as it would have been, and nothing more is saved. Unless the
+    workflow has moved on since: a later save added a newer version, or,
+    for a save *asked_active*, another version was made active, as a
+    rollback does. Then the entry and the active version stand, and the
+    answer is this save's version alone."""
     organization_ids = (
         await writable_organization_ids(user_id, organization_id)
         if organization_id is not None
@@ -1819,6 +1831,16 @@ async def _update_graph_in_library_locked(
     elif any(v.version > saved.version for v in existing_versions):
         # A resend that arrives after a later save: pointing the entry back
         # at this version, or activating it, would undo that save.
+        return saved, target_library_agent
+    elif (
+        asked_active
+        and not saved.is_active
+        and any(v.is_active for v in existing_versions)
+    ):
+        # A resend that arrives after another version was made active, as a
+        # rollback does: the save asked for its version active, as it was
+        # until then, so pointing the entry back at it would undo the
+        # rollback.
         return saved, target_library_agent
     else:
         created_graph = saved
@@ -3910,7 +3932,12 @@ async def preset_made(
     user_id: str, preset_id: str | None, graph_id: str
 ) -> library_model.LibraryAgentPreset | None:
     """The preset a send of a create keyed *preset_id* made: *user_id*'s, of
-    the workflow *graph_id*, and not deleted since; None for no key."""
+    the workflow *graph_id*, and not deleted since; None for no key.
+
+    Unlike a folder's lookup, it names no scope: a preset's stored scope
+    needn't be the one its call names (an expert's preset is the expert's,
+    and one made without a scope takes its workflow's: `_create_preset_locked`),
+    and the id, minted for this one call, names it already."""
     if preset_id is None:
         return None
     made = await prisma.models.AgentPreset.prisma().find_first(

@@ -29,8 +29,6 @@ ADMIN = RequestContext(
 def _client() -> MagicMock:
     client = MagicMock()
     client.execute_raw = AsyncMock(return_value=1)
-    # A change reads its transaction's lock timeout before it bounds it.
-    client.query_raw = AsyncMock(return_value=[{"t": "0"}])
     client.user.find_first = AsyncMock(return_value=None)
     client.user.find_unique = AsyncMock(return_value=None)
     client.organization.find_unique = AsyncMock(

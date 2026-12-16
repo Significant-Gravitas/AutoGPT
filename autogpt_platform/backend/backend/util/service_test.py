@@ -2289,6 +2289,9 @@ _ANSWERED_SHARED_ERRORS = {
     "RequestSlotUnavailableError",
     "RoutineNotFoundError",
     "RoutineUnansweredAsksError",
+    # The scheduler's refusal of a schedule's creator: its message is
+    # written for the person who asked for the schedule.
+    "ScheduleCreatorAccessRevoked",
     "ScheduleLimitError",
     "SchedulerUnavailableError",
     "SharedCredentialsRefusedError",
