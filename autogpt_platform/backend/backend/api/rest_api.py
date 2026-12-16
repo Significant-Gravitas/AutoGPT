@@ -100,13 +100,13 @@ from backend.api.org_rollout import install_org_rollout_boundary
 from backend.api.session_auth import require_active_auth_session
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.api.utils.uvicorn_options import rest_api_uvicorn_options
-from backend.blocks.llm import DEFAULT_LLM_MODEL
 from backend.copilot.bot.adapters.base import WebhookAdapter
 from backend.copilot.bot.bot_backend import BotBackend
 from backend.copilot.bot.webhook_routes import (
     register_webhook_adapters,
     run_webhook_adapter_startup,
 )
+from backend.data.llm_registry.llm_models import DEFAULT_LLM_MODEL
 from backend.data.model import Credentials
 from backend.executor.direct_block_execution import start_run_parent, stop_run_parent
 from backend.integrations.providers import ProviderName
