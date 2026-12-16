@@ -735,11 +735,12 @@ def _build_catalog() -> CatalogPayload:
                 price_tier=1,
                 # Released 2024-12-05 and still served (OpenRouter via Bedrock,
                 # checked 2026-12-03), but switched off as too old to offer.
-                # Mistral Large 3 is newer, cheaper and, like Nova Pro, does not
-                # reason: $0.50/$1.50 per 1M vs $0.80/$3.20. (Mistral Large 4
-                # reasons by default, billing hidden output tokens.)
+                # Mistral Large 4 is newer and cheaper: $0.70/$2.10 per 1M vs
+                # $0.80/$3.20. It reasons by default; a small call asks for low
+                # effort. (Mistral Large 3 retires 2027-04-30, and a fallback
+                # must be a model the catalog keeps on.)
                 is_enabled=False,
-                fallback_model_slug="mistralai/mistral-large-2512",
+                fallback_model_slug="mistralai/mistral-large-4-0",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -1479,6 +1480,16 @@ def _build_catalog() -> CatalogPayload:
                 context_window=256000,
                 supports_pdf_input=True,
                 price_tier=1,
+                # Mistral retires it 2026-12-31 and lists no alternative
+                # (https://docs.mistral.ai/getting-started/models/, read
+                # 2026-12-10); OpenRouter's expiration_date is the same day.
+                # Mistral has no code model left, so it goes to Mistral Small 4
+                # ("unifying instruct, reasoning, and coding"), which is cheaper
+                # ($0.15/$0.60 per 1M vs $0.30/$0.90) but reads no PDF files: from
+                # that day a node that sends one fails, naming the model.
+                is_enabled=False,
+                fallback_model_slug="mistralai/mistral-small-2603",
+                shutdown_at=date(2026, 12, 31),
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=45.0,
@@ -1558,6 +1569,12 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 supports_pdf_input=True,
                 price_tier=2,
+                # Mistral retires it 2027-04-30, with Mistral Large 4 as the
+                # alternative (https://docs.mistral.ai/getting-started/models/,
+                # read 2026-12-09). Large 4 reads no PDF files.
+                is_enabled=False,
+                fallback_model_slug="mistralai/mistral-large-4-0",
+                shutdown_at=date(2027, 4, 30),
                 # Live OpenRouter rate as of 2026-09-25: $0.50/$1.50 per 1M
                 # (dropped from $2.00/$6.00; verified via check_openrouter_prices.py).
                 cost=CatalogModelCost(
@@ -1600,8 +1617,8 @@ def _build_catalog() -> CatalogPayload:
                 creator="mistral-ai",
                 context_window=131072,
                 price_tier=2,
-                # Retired by Mistral 2026-08-31. Medium 3.5 expires too
-                # (2027-01-31), so it goes to Mistral Large 4.
+                # Retired by Mistral 2026-08-31. Medium 3.5 retires too
+                # (2027-04-30), so it goes to Mistral Large 4.
                 is_enabled=False,
                 fallback_model_slug="mistralai/mistral-large-4-0",
                 cost=CatalogModelCost(
@@ -1620,11 +1637,15 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=209715,
                 price_tier=2,
-                # OpenRouter's expiration_date is 2027-01-31. Mistral Large 4 is
-                # newer and cheaper.
+                # Mistral retires it 2027-04-30, with Mistral Large 4 as the
+                # alternative (https://docs.mistral.ai/getting-started/models/,
+                # read 2026-12-09; OpenRouter lists no expiration_date). Large 4
+                # is newer and cheaper, but reads no PDF files: from that day a
+                # node that sends one fails, naming the model, before any call.
+                # No Mistral model that reads PDF files stays on past that day.
                 is_enabled=False,
                 fallback_model_slug="mistralai/mistral-large-4-0",
-                shutdown_at=date(2027, 1, 31),
+                shutdown_at=date(2027, 4, 30),
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
@@ -1983,15 +2004,16 @@ def _build_catalog() -> CatalogPayload:
                 supports_json_output=True,
                 supports_reasoning=True,
                 small_call_reasoning="off",
-                # OpenRouter live pricing: $0.113/$0.382 per Mtok, $0.014/Mtok
-                # cached input, $0.177/Mtok cache write — credit rates at the
-                # standard 1.5x margin (verified live 2026-12-09).
+                # OpenRouter live pricing (Alibaba first-party): $0.15/$0.47
+                # per Mtok, $0.016/Mtok cached input, $0.20/Mtok cache write
+                # — credit rates at the standard 1.5x margin (verified live
+                # 2026-12-12).
                 cost=CatalogModelCost(
                     run_credits=1,
-                    input_credits_per_1m=16.95,
-                    output_credits_per_1m=57.3,
-                    cache_read_credits_per_1m=2.1,
-                    cache_creation_credits_per_1m=26.55,
+                    input_credits_per_1m=22.5,
+                    output_credits_per_1m=70.5,
+                    cache_read_credits_per_1m=2.4,
+                    cache_creation_credits_per_1m=30.0,
                 ),
             ),
             CatalogModel(
@@ -2870,6 +2892,31 @@ def _build_catalog() -> CatalogPayload:
                 ),
             ),
             CatalogModel(
+                slug="gpt-6.3-astra",
+                display_name="GPT-6.3 Astra",
+                provider="openai",
+                # Same family and efforts as GPT-6.2 Astra, which rejects `none`.
+                small_call_reasoning="low",
+                creator="openai",
+                context_window=1050000,
+                supports_image_input=True,
+                supports_pdf_input=True,
+                # OpenAI bills prompts above 272K input tokens at $16/$60,
+                # above these credits, so the blocks stop there.
+                max_input_tokens=272000,
+                max_output_tokens=128000,
+                # $8/1M in, $40/1M out, $0.40/1M cache read -- live
+                # OpenRouter rate as of 2026-12-12, same price as
+                # gpt-6.2-astra (which stays listed). Tier 3 like it.
+                price_tier=3,
+                cost=CatalogModelCost(
+                    run_credits=16,
+                    input_credits_per_1m=1200.0,
+                    output_credits_per_1m=6000.0,
+                    cache_read_credits_per_1m=60.0,
+                ),
+            ),
+            CatalogModel(
                 slug="gpt-6-luna",
                 display_name="GPT-6 Luna",
                 provider="openai",
@@ -3421,13 +3468,14 @@ def _build_catalog() -> CatalogPayload:
                     # (still selectable, still billed) -- only the default
                     # moved.
                     "standard": "gpt-6-luna",
-                    # gpt-6-astra stays in the catalog (selectable, billed);
-                    # only the advanced default points at gpt-6.2-astra.
-                    "advanced": "gpt-6.2-astra",
+                    # gpt-6-astra and gpt-6.2-astra stay in the catalog
+                    # (selectable, billed); only the advanced default points
+                    # at gpt-6.3-astra.
+                    "advanced": "gpt-6.3-astra",
                 },
                 "thinking": {
                     "standard": "gpt-5.6-terra",
-                    "advanced": "gpt-6.2-astra",
+                    "advanced": "gpt-6.3-astra",
                 },
             },
         },

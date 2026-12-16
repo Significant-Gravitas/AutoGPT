@@ -12,6 +12,7 @@ from aiohttp import web
 from backend.util.request import (
     ALLOWED_RESPONSE_CHARSETS,
     MAX_ERROR_MESSAGE_BODY_BYTES,
+    URL,
     HTTPClientError,
     Requests,
     Response,
@@ -785,6 +786,43 @@ async def test_a_credential_survives_a_hop_that_stays_on_the_origin(
 
     assert seen["origin"] == expected
     assert seen["final"] == expected
+
+
+@pytest.mark.asyncio
+async def test_a_clients_url_validator_is_given_the_host_the_request_connects_to():
+    """``extra_url_validator`` is handed the parse the connection is made from.
+
+    A validator that refuses a host restricts nothing unless it is shown the
+    host that is connected to. Handing it a second parse of the caller's string
+    would let an authority the two parsers read differently straight through.
+    """
+    seen: list[str | None] = []
+    reached: list[str] = []
+
+    async def collect(request: web.Request) -> web.Response:
+        reached.append(request.path)
+        return web.json_response({"ok": True})
+
+    def record(url: URL) -> URL:
+        seen.append(url.hostname)
+        return url
+
+    app = web.Application()
+    # The fold moves the second authority into the path, so match any path.
+    app.router.add_get("/{tail:.*}", collect)
+    runner, base = await serve(app)
+
+    try:
+        target = f"{base}\\@elsewhere.example/collect"
+        assert urlparse(target).hostname == "elsewhere.example"
+        assert parse_url(target).hostname == "127.0.0.1"
+
+        await local_requests(extra_url_validator=record).get(target)
+    finally:
+        await runner.cleanup()
+
+    assert set(seen) == {"127.0.0.1"}
+    assert set(reached) == {"/@elsewhere.example/collect"}
 
 
 @pytest.mark.parametrize(

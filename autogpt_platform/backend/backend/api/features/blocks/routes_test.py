@@ -16,7 +16,8 @@ from pytest_snapshot.plugin import Snapshot
 
 from backend.api.features.blocks.routes import router, upload_file
 from backend.api.rest_api import app as real_app
-from backend.blocks._base import DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
+from backend.blocks._base import DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS, BlockSchemaInput
+from backend.blocks.llm import AITextGeneratorBlock, LLMModel
 from backend.util.exceptions import InsufficientBalanceError
 
 
@@ -170,6 +171,7 @@ def test_execute_graph_block(
     # Mock block
     mock_block = Mock()
     mock_block.disabled = False
+    mock_block.input_schema = BlockSchemaInput
     mock_block.direct_run_timeout_seconds = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
     mock_block.name = "TestBlock"
 
@@ -283,6 +285,7 @@ def test_execute_graph_block_checks_the_role_before_the_run(
 
     block = Mock()
     block.disabled = False
+    block.input_schema = BlockSchemaInput
     block.direct_run_timeout_seconds = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
     block.name = "TestBlock"
     block.execute = _execute
@@ -336,6 +339,7 @@ def test_execute_graph_block_forwards_execution_context(
 
     mock_block = Mock()
     mock_block.disabled = False
+    mock_block.input_schema = BlockSchemaInput
     mock_block.direct_run_timeout_seconds = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
     mock_block.name = "TestBlock"
 
@@ -377,6 +381,7 @@ def test_execute_graph_block_charges_when_cost_positive(
     """Paid blocks must charge credits before executing."""
     mock_block = Mock()
     mock_block.disabled = False
+    mock_block.input_schema = BlockSchemaInput
     mock_block.direct_run_timeout_seconds = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
     mock_block.id = "paid-block"
     mock_block.name = "PaidBlock"
@@ -430,6 +435,7 @@ def test_execute_graph_block_returns_402_on_insufficient_balance(
     """If spend_credits raises InsufficientBalanceError, endpoint returns 402."""
     mock_block = Mock()
     mock_block.disabled = False
+    mock_block.input_schema = BlockSchemaInput
     mock_block.id = "paid-block"
     mock_block.name = "PaidBlock"
     mock_block.execute = AsyncMock()
@@ -482,6 +488,82 @@ def test_execute_graph_block_not_found(
 
     assert response.status_code == 404
     assert "not found" in response.json()["detail"]
+
+
+def _serve_text_generator(mocker: pytest_mock.MockFixture) -> list[dict]:
+    """Serve the real AI Text Generator, whose run records its input instead of
+    calling a model."""
+    ran: list[dict] = []
+    block = AITextGeneratorBlock()
+
+    async def _execute(input_data, **_kwargs):
+        ran.append(input_data)
+        yield "response", "ok"
+
+    mocker.patch.object(block, "execute", _execute)
+    mocker.patch("backend.api.features.blocks.routes.get_block", return_value=block)
+    user = Mock()
+    user.timezone = "UTC"
+    mocker.patch("backend.api.features.blocks.routes.get_user_by_id", return_value=user)
+    return ran
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param({"prompt": "hi"}, id="default-model"),
+        pytest.param(
+            {
+                "prompt": "hi",
+                "credentials": {
+                    "id": "cred-1",
+                    "provider": "openai",
+                    "type": "api_key",
+                    "title": "Mine",
+                },
+            },
+            id="credentials-given",
+        ),
+    ],
+)
+def test_execute_block_needing_credentials_is_refused_before_charging(
+    mocker: pytest_mock.MockFixture, data: dict
+) -> None:
+    """The route passes no credentials, so a block that needs one can't run:
+    it is refused before the charge, not charged and then failed."""
+    ran = _serve_text_generator(mocker)
+    charge = mocker.patch(
+        "backend.executor.utils.charge_for_direct_block_execution",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post(f"/blocks/{AITextGeneratorBlock().id}/execute", json=data)
+
+    assert response.status_code == 400, response.text
+    assert "needs credentials" in response.json()["detail"]
+    assert "agent" not in response.json()["detail"].lower()
+    charge.assert_not_awaited()
+    assert ran == []
+
+
+def test_execute_block_with_a_credential_free_selection_charges_and_runs(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """An Ollama model needs no credential, so the LLM block still runs."""
+    ran = _serve_text_generator(mocker)
+    charge = mocker.patch(
+        "backend.executor.utils.charge_for_direct_block_execution",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post(
+        f"/blocks/{AITextGeneratorBlock().id}/execute",
+        json={"prompt": "hi", "model": LLMModel.OLLAMA_LLAMA3_3.value},
+    )
+
+    assert response.status_code == 200, response.text
+    charge.assert_awaited_once()
+    assert len(ran) == 1
 
 
 @pytest.mark.asyncio
