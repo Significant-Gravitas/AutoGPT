@@ -16,18 +16,20 @@ from collections.abc import Callable, Collection, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Awaitable, Optional, TypeVar
 
-from prisma.errors import UniqueViolationError
+from prisma.errors import DataError, UniqueViolationError
 from pydantic import BaseModel
 
 from backend.data.acting_for import access_to_act_for, acting_for
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
+    LiveResourceAccessRevoked,
     credit_db,
     require_exact_chat_session_scope,
     workspace_db,
     workspace_folder_db,
     workspace_skill_db,
 )
+from backend.data.db_errors import sqlstate
 from backend.data.entitlement_limits import get_workspace_storage_limit_bytes
 from backend.data.skill_capacity import skill_owner_folder
 from backend.data.tenancy import ResourceAccess
@@ -63,6 +65,29 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
+
+# How the file row's own trigger (`enforce_workspace_artifact_scope`) refuses
+# a row whose owner has lost the organization or team: a check violation, in
+# these words, copied from the trigger's definition in migration
+# `20260826180000_scope_workspace_artifacts`. A migration that rewords them must
+# change them here too, or these refusals go back to being raw `DataError`s.
+_CHECK_VIOLATION = "23514"
+_LOST_ACCESS_REFUSALS = (
+    "workspace artifact owner lacks live organization access",
+    "workspace artifact owner lacks live workspace access",
+)
+
+
+def _refused_for_lost_access(error: DataError) -> bool:
+    """Whether *error* is the file row's trigger refusing a row whose owner
+    has lost the organization or team."""
+    return sqlstate(error) == _CHECK_VIOLATION and any(
+        refusal in str(error) for refusal in _LOST_ACCESS_REFUSALS
+    )
+
+
+class WorkspaceFileExistsError(ValueError):
+    """The path holds a file this write may not replace."""
 
 
 class SkillPackageFile(BaseModel):
@@ -137,14 +162,22 @@ class WorkspaceManager:
         """*action*, under an access guard for this manager's scope at
         ``self.access``: checked before it starts, once a second while it
         runs, and after it ends, and stopped once access is gone. It holds no
-        lock, so a membership change never waits for it.
+        lock, so a membership change never waits for it. The check after it
+        ends can refuse an action whose write landed: the answer is then
+        `LiveResourceAccessRevoked`, though the write stands, so a caller
+        must not take that answer as "nothing written" and write again.
 
-        What it writes is checked in the call that writes it: it acts for
-        the user there (`acting_for`), at the strictest of what the writes
-        need (*writes*), ``self.access`` and what its caller already acts
-        for in this same scope (`access_to_act_for`), so a manager made to
-        view writes nothing a viewer couldn't, and a caller's stricter scope
-        is never loosened."""
+        What it writes is checked in the call that writes it. Through the
+        database manager, the call acts for the user there (`acting_for`),
+        at the strictest of what the writes need (*writes*), ``self.access``
+        and what its caller already acts for in this same scope
+        (`access_to_act_for`), so a manager made to view writes nothing a
+        viewer couldn't, and a caller's stricter scope is never loosened. In
+        a process with its own database connection, such as the API's,
+        nothing reads ``acting_for``: there the file row's own trigger
+        (``enforce_workspace_artifact_scope``) refuses a row whose owner has
+        lost the organization or team, which is answered as the guard's
+        refusal is (`LiveResourceAccessRevoked`)."""
         if self.user_global_config or self.organization_id is None:
             return await action
         scope = (self.user_id, self.organization_id, self.team_id)
@@ -161,7 +194,14 @@ class WorkspaceManager:
                 )
             handed_off = True
             with acting_for(*scope, access_to_act_for(*scope, *needs, self.access)):
-                return await guard.run(action, validated=True)
+                try:
+                    return await guard.run(action, validated=True)
+                except DataError as error:
+                    if not _refused_for_lost_access(error):
+                        raise
+                    raise LiveResourceAccessRevoked(
+                        "workspace_access_revoked"
+                    ) from error
         finally:
             # A refused action never starts; close it rather than leave it
             # unawaited. Once handed off, guard.run owns it.
@@ -356,6 +396,7 @@ class WorkspaceManager:
         metadata: Optional[dict] = None,
         scanned_checksums: Collection[str] = (),
         rename_on_conflict: bool = False,
+        replace_internal_only: bool = False,
     ) -> WorkspaceFile:
         return await self._run_scoped(
             self._write_file(
@@ -367,6 +408,7 @@ class WorkspaceManager:
                 metadata=metadata,
                 scanned_checksums=scanned_checksums,
                 rename_on_conflict=rename_on_conflict,
+                replace_internal_only=replace_internal_only,
             ),
             writes="create",
         )
@@ -381,6 +423,7 @@ class WorkspaceManager:
         metadata: Optional[dict] = None,
         scanned_checksums: Collection[str] = (),
         rename_on_conflict: bool = False,
+        replace_internal_only: bool = False,
     ) -> WorkspaceFile:
         """
         Write file to workspace.
@@ -402,6 +445,10 @@ class WorkspaceManager:
                 again. Never pass hashes a client supplied.
             rename_on_conflict: When the path is taken, store beside it as
                 ``name (n).ext`` instead of failing or replacing the file.
+            replace_internal_only: With ``overwrite``, replace only one of
+                Otto's own working files. A file of the user's at the path,
+                including one saved there while this write runs, is refused
+                with :class:`WorkspaceFileExistsError`.
 
         Returns:
             Created WorkspaceFile instance
@@ -473,6 +520,8 @@ class WorkspaceManager:
             raise existing
         if existing is not None and not overwrite:
             raise ValueError(f"File already exists at path: {path}")
+        if existing is not None and replace_internal_only and not existing.is_internal:
+            raise WorkspaceFileExistsError(f"File already exists at path: {path}")
         if existing is not None:
             current_usage = max(0, current_usage - existing.size_bytes)
 
@@ -557,6 +606,16 @@ class WorkspaceManager:
                     current = await db.get_workspace_file_by_path(
                         self.workspace_id, path, **self._scope_kwargs()
                     )
+                    # The insert retires only the file it is handed, so a file
+                    # saved here since the first look is checked like that one.
+                    if (
+                        replace_internal_only
+                        and current is not None
+                        and not current.is_internal
+                    ):
+                        raise WorkspaceFileExistsError(
+                            f"File already exists at path: {path}"
+                        ) from None
                     return await _persist_db_record(path, name, current, retries - 1)
                 if overwrite:
                     raise ValueError(
@@ -621,7 +680,7 @@ class WorkspaceManager:
                 file_id,
             )
             raise
-        except BaseException:
+        except Exception:
             # A failure the record's call answered: delete the blob unless the
             # record landed anyway (`_discard_unwritten`). Shielded so a
             # cancel can't interrupt the cleanup itself.
@@ -825,9 +884,9 @@ class WorkspaceManager:
         storage_paths: Sequence[str],
     ) -> None:
         """Delete the blobs a failed write stored for row *file_id*. A write
-        whose reply was lost, or that was cancelled once sent, may have
-        committed anyway: its row then exists and every blob it names must
-        stay."""
+        whose reply was lost may have committed anyway: its row then exists
+        and every blob it names must stay. (A write cancelled while its
+        record was on its way never comes here: it keeps its blob.)"""
         try:
             if await workspace_db().get_workspace_file(
                 file_id, self.workspace_id, **self._scope_kwargs()
@@ -931,9 +990,12 @@ class WorkspaceManager:
     def _schedule_embedding(self, file_id: str, name: str, path: str) -> None:
         """Workspace indexing stays disabled until the index carries tenant scope."""
 
-    async def list_folders(self) -> list["WorkspaceFolder"]:
+    async def list_folders(
+        self, include_internal: bool = True
+    ) -> list["WorkspaceFolder"]:
         """The folder tree; empty for a scope without the owner's files, whose
-        folders these are."""
+        folders these are. ``include_internal`` decides whether each folder's
+        ``file_count`` counts Otto's working files; see :meth:`list_files`."""
         if self.scope is not None and not self.scope.reads_user_files:
             return []
         return await self._run_scoped(
@@ -941,6 +1003,7 @@ class WorkspaceManager:
                 self.workspace_id,
                 organization_id=self.organization_id,
                 team_id=self.team_id,
+                include_internal=include_internal,
             )
         )
 
@@ -1226,6 +1289,7 @@ class WorkspaceManager:
         root_only: bool = False,
         allowed_path_prefixes: Optional[list[str]] = None,
         include_user_files: bool = False,
+        include_internal: bool = True,
     ) -> int:
         """
         Get number of files in workspace.
@@ -1240,6 +1304,7 @@ class WorkspaceManager:
             folder_id: See :meth:`list_files`.
             folder_ids: See :meth:`list_files`.
             root_only: See :meth:`list_files`.
+            include_internal: See :meth:`list_files`.
 
         Returns:
             Number of files
@@ -1253,6 +1318,7 @@ class WorkspaceManager:
                 folder_ids=folder_ids,
                 allowed_path_prefixes=allowed_path_prefixes,
                 include_user_files=include_user_files,
+                include_internal=include_internal,
             )
         )
 
@@ -1265,6 +1331,7 @@ class WorkspaceManager:
         folder_ids: Optional[list[str]] = None,
         allowed_path_prefixes: Optional[list[str]] = None,
         include_user_files: bool = False,
+        include_internal: bool = True,
     ) -> int:
         effective_path = self._get_effective_path(
             path,
@@ -1284,6 +1351,7 @@ class WorkspaceManager:
             root_only=root_only,
             allowed_path_prefixes=self._allowed_prefixes(allowed_path_prefixes),
             include_user_files=self._include_user_files(include_user_files),
+            include_internal=include_internal,
         )
 
 

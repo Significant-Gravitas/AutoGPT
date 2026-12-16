@@ -8,7 +8,7 @@ logger = logging.getLogger(__name__)
 
 
 def normalize_scopes(scopes: list[NotificationScope]) -> list[NotificationScope]:
-    keys = {(scope.organization_id, scope.team_id) for scope in scopes}
+    keys = scope_keys(scopes)
     return [
         NotificationScope(organization_id=organization_id, team_id=team_id)
         for organization_id, team_id in sorted(
@@ -17,8 +17,13 @@ def normalize_scopes(scopes: list[NotificationScope]) -> list[NotificationScope]
     ]
 
 
+def scope_key(scope: NotificationScope) -> tuple[str | None, str | None]:
+    """What tells one notification scope from another."""
+    return scope.organization_id, scope.team_id
+
+
 def scope_keys(scopes: list[NotificationScope]) -> set[tuple[str | None, str | None]]:
-    return {(scope.organization_id, scope.team_id) for scope in scopes}
+    return {scope_key(scope) for scope in scopes}
 
 
 async def authorized_notification_scopes(
@@ -50,8 +55,4 @@ async def authorized_notification_scopes(
             len(denied),
             user_id,
         )
-    return [
-        scope
-        for scope in normalized
-        if (scope.organization_id, scope.team_id) not in denied
-    ]
+    return [scope for scope in normalized if scope_key(scope) not in denied]

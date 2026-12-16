@@ -467,7 +467,8 @@ async def test_a_send_that_missed_the_new_workflow_before_it_was_saved_saves_it_
     assert {
         "answered": [first.id, second_saved.id],
         "versions": await _versions(key),
-    } == {"answered": [key, key], "versions": [(1, key)]}
+        "entries": await _entries(me, key),
+    } == {"answered": [key, key], "versions": [(1, key)], "entries": [1]}
 
 
 async def test_a_new_workflow_resent_after_a_later_save_keeps_its_one_entry(
@@ -582,6 +583,58 @@ async def test_a_save_resent_after_a_later_save_leaves_the_later_one_standing(
         "versions": [(1, None), (2, save_a), (3, save_b)],
         "entries": [3],
         "active": [3],
+    }
+
+
+async def test_a_save_resent_after_a_rollback_leaves_the_rollback_standing(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """Save A lands, then the person makes version 1 active again, as the
+    workflow's version picker does, and then A's resend arrives: it finds
+    A's version, which the rollback turned off, and answers with it, leaving
+    version 1 active and the entry on it, rather than pointing the entry
+    back at A's version."""
+    me = await accounts.personal()
+    workflow, _ = await library_db.create_graph_in_library(
+        graph_db.Graph(name="Saved", description=""),
+        me.user_id,
+        organization_id=me.org_id,
+        team_id=me.team_id,
+    )
+    monkeypatch.setattr(library_db, "on_graph_deactivate", AsyncMock())
+    key = str(uuid.uuid4())
+
+    async with database_manager(monkeypatch) as (client, _):
+        first, _ = await _save(client, me, workflow.id, key)
+        # What `PUT /graphs/{id}/versions/active` writes.
+        await graph_db.set_graph_active_version(
+            graph_id=workflow.id,
+            version=1,
+            user_id=me.user_id,
+            organization_id=me.org_id,
+            team_id=me.team_id,
+        )
+        await library_db.update_agent_version_in_library(
+            me.user_id,
+            workflow.id,
+            1,
+            organization_id=me.org_id,
+            team_id=me.team_id,
+        )
+        resent, entry = await _save(client, me, workflow.id, key)
+
+    assert {
+        "answered": [first.version, resent.version],
+        "entry answered": entry.graph_version,
+        "versions": await _versions(workflow.id),
+        "entries": await _entries(me, workflow.id),
+        "active": await _active(workflow.id),
+    } == {
+        "answered": [2, 2],
+        "entry answered": 1,
+        "versions": [(1, None), (2, key)],
+        "entries": [1],
+        "active": [1],
     }
 
 

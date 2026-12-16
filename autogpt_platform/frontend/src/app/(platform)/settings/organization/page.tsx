@@ -68,7 +68,6 @@ function OrganizationSettingsPageContent() {
         <PersonalOrgSettings
           org={org}
           isAdmin={isAdmin}
-          isOwner={isOwner}
           onOrgChanged={refetchOrg}
         />
       ) : (

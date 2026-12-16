@@ -171,7 +171,7 @@ async def test_migrate_updates_compatible_presets(mock_prisma, mocker):
         where={
             "id": {"in": ["p1", "p2"]},
             "userId": "user-123",
-            "agentGraphVersion": {"lt": 5},
+            "agentGraphVersion": 1,
             "isDeleted": False,
             "organizationId": "test-org",
             "teamId": None,
@@ -238,7 +238,7 @@ async def test_migrate_only_updates_compatible_in_mixed_set(mock_prisma, mocker)
         where={
             "id": {"in": ["ok1", "ok2"]},
             "userId": "user-123",
-            "agentGraphVersion": {"lt": 7},
+            "agentGraphVersion": 1,
             "isDeleted": False,
             "organizationId": "test-org",
             "teamId": None,

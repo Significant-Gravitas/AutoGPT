@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from typing import Any, LiteralString, cast
 
 import sentry_sdk
+from prisma import Prisma
 from prisma.enums import SharedVia
 from prisma.errors import ForeignKeyViolationError, UniqueViolationError
 from prisma.models import (
@@ -75,6 +76,8 @@ logger = logging.getLogger(__name__)
 _EXECUTION_STARTED_TYPE = "execution_started"
 _AGENT_OUTPUT_TYPE = "agent_output"
 _ERROR_TYPE = "error"
+# A schedule answers with its own `schedule_created` reply, which links no run;
+# chats saved before that reply existed hold `execution_started` with this status.
 _SCHEDULED_STATUS = "SCHEDULED"
 
 
@@ -388,28 +391,48 @@ async def disable_chat_session_share(
         )
         if session_tx is None:
             raise ValueError(f"Chat session {session_id} not found for user")
-        links = await ChatLinkedShare.prisma(tx).find_many(
-            where={"sessionId": session_id}
-        )
-        await _lock_execution_rows(tx, {row.executionId for row in links})
+        await revoke_chat_session_share(session_id, tx)
 
-        await PrismaChatSession.prisma(tx).update(
-            where={"id": session_id},
-            data={
-                "isShared": False,
-                "shareToken": None,
-                "sharedAt": None,
-                # Reset the auto-share preference so the next time the
-                # owner re-shares this chat the modal opens in its
-                # default state (toggle off until they flip it).
-                "autoShareExecutions": False,
-            },
-        )
 
-        await _cascade_revoke_chat_linked_executions(session_id=session_id, tx=tx)
+async def revoke_chat_session_share(session_id: str, tx: Prisma) -> None:
+    """``disable_chat_session_share``'s writes, in the caller's transaction."""
+    # Flip the session to ``isShared=False`` FIRST so any concurrent
+    # ``link_new_execution_to_chat_share`` racing this transaction
+    # sees the new state on its own in-tx re-read and bails before
+    # creating an orphan ``ChatLinkedShare`` row.  The cascade
+    # bookkeeping (read linkages → revoke executions → delete
+    # rows) all runs inside the same transaction so the window for
+    # a phantom row is reduced to the gap between two committed
+    # transactions — which the hook's in-tx re-check covers.
+    await PrismaChatSession.prisma(tx).update(
+        where={"id": session_id},
+        data={
+            "isShared": False,
+            "shareToken": None,
+            "sharedAt": None,
+            # Reset the auto-share preference so the next time the
+            # owner re-shares this chat the modal opens in its
+            # default state (toggle off until they flip it).
+            "autoShareExecutions": False,
+        },
+    )
 
-        await ChatLinkedShare.prisma(tx).delete_many(where={"sessionId": session_id})
-        await SharedChatFile.prisma(tx).delete_many(where={"sessionId": session_id})
+    # The linked runs are locked after the session row the flip just locked,
+    # in the order a share of one of them takes its locks, so no share or
+    # unshare of one changes it under the cascade below.
+    links = await ChatLinkedShare.prisma(tx).find_many(where={"sessionId": session_id})
+    await _lock_execution_rows(tx, {row.executionId for row in links})
+
+    # Walk the linkage table and disable only the chat-derived shares
+    # that aren't still referenced by another chat session's linkage.
+    # Reading INSIDE the tx ensures the pre-flip session update is
+    # visible and any concurrent linkage commit lands either fully
+    # before this read (and gets cascaded) or fully after (and is
+    # blocked by the in-tx session re-check).
+    await _cascade_revoke_chat_linked_executions(session_id=session_id, tx=tx)
+
+    await ChatLinkedShare.prisma(tx).delete_many(where={"sessionId": session_id})
+    await SharedChatFile.prisma(tx).delete_many(where={"sessionId": session_id})
 
 
 # ---------- Public read path -------------------------------------------------

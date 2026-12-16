@@ -162,6 +162,7 @@ from .utils import (
     LogMetadata,
     NodeExecutionProgress,
     create_execution_queue_config,
+    credentials_fit_field,
     validate_exec,
 )
 
@@ -957,6 +958,13 @@ async def _execute_node_authorized(
                 continue  # Block runs without credentials
 
             credentials_meta = input_type(**field_value)
+            field_info = credential_fields_info[field_name]
+            # A simulated step never runs the block, so it never uses the key.
+            if not simulate and not credentials_fit_field(credentials_meta, field_info):
+                raise ValueError(
+                    f"Credentials #{credentials_meta.id} in field '{field_name}' are "
+                    "not of a provider and type this block takes."
+                )
             if retired := retired_system_credential_message(credentials_meta.id):
                 if simulate:
                     # A simulated block never uses its key.
@@ -1024,7 +1032,9 @@ async def _execute_node_authorized(
                 )
             except ValueError:
                 # Credential was deleted or doesn't exist.
-                if input_model.model_fields[field_name].default is not None:
+                # If the field has a default, or the step is simulated, run without.
+                field = input_model.model_fields[field_name]
+                if simulate or (not field.is_required() and field.default is not None):
                     log_metadata.warning(
                         f"Credentials #{credentials_meta.id} not found, "
                         "running without (field has default)"

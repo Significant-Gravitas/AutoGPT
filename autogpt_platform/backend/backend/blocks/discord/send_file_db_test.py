@@ -399,6 +399,14 @@ class _LoggedInClient:
         self._on_ready = None
         self.close = AsyncMock()
 
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        # Like discord.py: exiting closes the client unless a handler already did.
+        if not self.close.await_count:
+            await self.close()
+
     def event(self, handler):
         self._on_ready = handler
         return handler

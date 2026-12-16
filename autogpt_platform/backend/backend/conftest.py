@@ -121,6 +121,8 @@ def no_org_access_grants(request: pytest.FixtureRequest, monkeypatch):
     """
     if request.node.get_closest_marker("real_org_access"):
         return
+    # Imported here, like SpinTestServer above: the gate's modules read
+    # DATABASE_URL on import, before load_dotenv has run at the top.
     from backend.api.features.orgs import rollout
 
     async def no_grant(_user_id: str) -> bool:
@@ -348,6 +350,19 @@ def every_lease_held(set_live_leases):
     """Tests run with ``all``, which holds every lease, as the lease suites
     expect. Tests of ``off`` and ``team_orgs`` set their own."""
     set_live_leases(LiveLeaseMode.ALL)
+
+
+@pytest.fixture(autouse=True)
+def no_given_up_alerts(monkeypatch: pytest.MonkeyPatch):
+    """A service call that gives up at its deadline posts a critical alert,
+    from a thread of its own through a real notification client, and counts
+    it in the process's alert limit (`backend.util.service._report_given_up`).
+    A test leaves neither behind: its alerts go nowhere, and the limit starts
+    fresh. Tests of the alerts collect them themselves."""
+    from backend.util import retry, service
+
+    monkeypatch.setattr(service, "_send_critical_alert", lambda _message: None)
+    monkeypatch.setattr(retry, "_alert_rate_limiter", {})
 
 
 @pytest.fixture(autouse=True)

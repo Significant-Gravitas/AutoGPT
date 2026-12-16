@@ -84,9 +84,11 @@ async def test_a_change_answers_busy_at_its_bound_and_the_writes_behind_it_go_on
     the exclusive side; a write sent after it queues behind the removal, as
     Postgres queues a shared request behind a waiting exclusive one. The
     removal answers busy at its bound, and the write then goes through while
-    the request still holds the scope. The bound is long here, so the write
-    queues while the removal still waits, however slow the runner."""
-    monkeypatch.setattr(tenancy, "CHANGE_LOCK_TIMEOUT", timedelta(seconds=30))
+    the request still holds the scope. The bound, 5 s, is many times what the
+    write takes to start and queue behind the removal, tens of milliseconds,
+    so it queues while the removal still waits; the guard is ten times the
+    bound and more."""
+    monkeypatch.setattr(tenancy, "CHANGE_LOCK_TIMEOUT", timedelta(seconds=5))
     organization_id = f"busy-org-{uuid4()}"
     key = f"tenancy:org:{organization_id}"
     holding, let_go = asyncio.Event(), asyncio.Event()
@@ -114,7 +116,7 @@ async def test_a_change_answers_busy_at_its_bound_and_the_writes_behind_it_go_on
 
     tasks = [asyncio.create_task(request_holding_the_scope())]
     try:
-        async with asyncio.timeout(120):
+        async with asyncio.timeout(60):
             await holding.wait()
             removing = asyncio.create_task(removal())
             tasks.append(removing)

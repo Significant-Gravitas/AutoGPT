@@ -233,7 +233,6 @@ async def probe(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespac
     monkeypatch.setattr(scoped_writes, "live_resource_access_barrier", barrier)
     monkeypatch.setattr(scoped_writes, "has_live_resource_access", plain_check)
     monkeypatch.setattr(service_module, "instrument_fastapi", lambda *_a, **_k: None)
-    monkeypatch.setattr(service_module, "api_comm_retry", 3)
     monkeypatch.setattr(service_module, "api_comm_max_wait", 0)
     transport = AnotherProcess(_ProbeManager().build_fastapi_app())
     client = get_service_client(_ProbeClient, request_retry=True)
@@ -362,14 +361,12 @@ async def test_a_write_whose_transaction_overran_answers_once_with_what_it_wrote
     ] == ["ERROR"]
 
 
-async def test_a_barrier_that_fails_to_end_fails_the_call(
-    probe, monkeypatch: pytest.MonkeyPatch
-):
+async def test_a_barrier_that_fails_to_end_fails_the_call(probe):
     """The check doesn't decide which failures are the call's: a barrier that
     fails to end fails it. Only a transaction that recorded its failure on the
     call lets the call answer, which it does when it was never handed out for
-    data (`backend.data.tenancy.live_request_transaction`)."""
-    monkeypatch.setattr(service_module, "api_comm_retry", 1)
+    data (`backend.data.tenancy.live_request_transaction`). Its 500 is the
+    call's answer, sent once."""
     probe.answers.append(True)
     probe.exit_errors.append(RuntimeError("Transaction already closed"))
     before = {outcome: _calls(outcome) for outcome in ("checked", "overran")}
@@ -420,13 +417,10 @@ async def test_a_write_that_fails_inside_its_check_is_answered_as_failed(probe):
     assert _calls("overran") == before
 
 
-async def test_a_lock_still_held_is_asked_again_only_a_few_times(
-    probe, monkeypatch: pytest.MonkeyPatch
-):
+async def test_a_lock_still_held_is_asked_again_only_a_few_times(probe):
     """A change stuck holding the scope's locks fails the write after a few
-    tries, rather than the write retrying for the whole budget, each try
-    holding one of the database manager's slots while it waits."""
-    monkeypatch.setattr(service_module, "api_comm_retry", 10)
+    tries, rather than the write being sent again until its deadline, each
+    try holding one of the database manager's slots while it waits."""
     probe.answers.extend([ScopeLocksBusyError("held")] * 10)
 
     with pytest.raises(ScopeLocksBusyError):

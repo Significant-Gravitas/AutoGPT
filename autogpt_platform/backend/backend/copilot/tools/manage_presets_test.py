@@ -24,6 +24,7 @@ from ._test_data import make_session
 
 _USER = "test-user-presets"
 _PATH = "backend.copilot.tools.manage_presets"
+_SCOPE_PATH = "backend.copilot.tools.external_scope"
 
 
 @pytest.fixture
@@ -85,10 +86,14 @@ async def test_list_empty(session):
 @pytest.mark.asyncio
 async def test_list_populated_with_graph_filter(session):
     ldb = MagicMock()
+    ldb.get_library_agent_id_in_tenant = AsyncMock(return_value="lib-1")
     ldb.list_presets = AsyncMock(
         return_value=MagicMock(presets=[_preset()], pagination=MagicMock(total_items=1))
     )
-    with patch(f"{_PATH}.library_db", return_value=ldb):
+    with (
+        patch(f"{_PATH}.library_db", return_value=ldb),
+        patch(f"{_SCOPE_PATH}.library_db", return_value=ldb),
+    ):
         result = await ListPresetsTool()._execute(
             user_id=_USER, session=session, graph_id="graph-1"
         )
@@ -97,6 +102,27 @@ async def test_list_populated_with_graph_filter(session):
     assert result.total_count == 1
     assert result.presets[0].webhook_url == "https://x/ingress"
     assert ldb.list_presets.await_args.kwargs["graph_id"] == "graph-1"
+
+
+@pytest.mark.parametrize("graph_id", ["graph-9", "", "   "])
+@pytest.mark.asyncio
+async def test_list_by_a_graph_id_not_in_the_library_is_an_error(session, graph_id):
+    """A graph_id filter naming no workflow in the library is graph_not_found,
+    not an empty list; an empty one names none either, and only omitting it
+    lists every preset."""
+    ldb = MagicMock()
+    ldb.get_library_agent_id_in_tenant = AsyncMock(return_value=None)
+    ldb.list_presets = AsyncMock()
+    with (
+        patch(f"{_PATH}.library_db", return_value=ldb),
+        patch(f"{_SCOPE_PATH}.library_db", return_value=ldb),
+    ):
+        result = await ListPresetsTool()._execute(
+            user_id=_USER, session=session, graph_id=graph_id
+        )
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "graph_not_found"
+    ldb.list_presets.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -19,8 +19,8 @@ again on.
 
 A statement timeout (SQLSTATE 57014) and an operation timeout (P1008) are left
 as they were, on purpose: they mostly mean the database is overloaded, and the
-database manager's client, retrying about a hundred times up to 30 s apart,
-would keep re-running the statement on it.
+database manager's client, asking again for up to five minutes, would keep
+re-running the statement on it.
 """
 
 import json

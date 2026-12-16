@@ -35,7 +35,11 @@ from backend.data.checked_calls import after_the_check
 from backend.data.credit_admin_lookup import search_history_keys, user_emails
 from backend.data.credit_history import get_credit_history
 from backend.data.db import query_raw_with_schema, transaction
-from backend.data.db_errors import UNIQUE_VIOLATION, sqlstate
+from backend.data.db_errors import (
+    UNIQUE_VIOLATION,
+    DatabaseConnectionError,
+    sqlstate,
+)
 from backend.data.includes import MAX_CREDIT_REFUND_REQUESTS_FETCH
 from backend.data.model import (
     AutoTopUpConfig,
@@ -92,7 +96,7 @@ from backend.util.json import SafeJson, dumps
 from backend.util.metrics import DiscordChannel, discord_send_alert
 from backend.util.models import Pagination
 from backend.util.posthog_events import PostHogEvent
-from backend.util.retry import func_retry
+from backend.util.retry import create_retry_decorator
 from backend.util.settings import Settings
 
 if TYPE_CHECKING:
@@ -106,6 +110,16 @@ if api_base := api_base_override(
 ):
     stripe.api_base = api_base
 logger = logging.getLogger(__name__)
+# Enabling a transaction is asked again only when its query's connection
+# was lost, refused or timed out (`DatabaseConnectionError`): a process with
+# its own database calls it with no retrying client around it, and anything
+# else it raises is its answer. It is safe to repeat: it enables only an
+# inactive transaction, so one its first try enabled is left as it is.
+_asked_again_on_a_lost_connection = create_retry_decorator(
+    max_attempts=5,
+    context="Enabling a credit transaction",
+    retry_if=lambda error: isinstance(error, DatabaseConnectionError),
+)
 base_url = settings.config.frontend_base_url or settings.config.platform_base_url
 
 # Constants for test compatibility
@@ -518,7 +532,7 @@ class UserCreditBase(ABC):
 
         return snapshot_balance, snapshot_time
 
-    @func_retry
+    @_asked_again_on_a_lost_connection
     async def _enable_transaction(
         self,
         transaction_key: str,

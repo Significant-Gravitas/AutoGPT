@@ -11,6 +11,10 @@ if TYPE_CHECKING:
     from backend.api.features.store.model import StoreAgent, StoreAgentDetails
 
 from backend.api.features.library.search import hybrid_search_library_agents
+from backend.api.features.search.hybrid_search import (
+    SEARCH_QUERY_CUT_NOTICE,
+    bound_search_query,
+)
 from backend.copilot.tracking import track_library_check_outcome
 from backend.data.db_accessors import graph_db, library_db, store_db
 from backend.util.exceptions import DatabaseError, NotFoundError
@@ -50,7 +54,7 @@ async def search_agents(
     ``external_scope``).
     """
     if source == "marketplace":
-        return await _search_marketplace(query, session_id)
+        return await _search_marketplace(query, session_id, user_id)
     else:
         return await _search_library(
             query,
@@ -63,9 +67,13 @@ async def search_agents(
         )
 
 
-async def _search_marketplace(query: str, session_id: str | None) -> ToolResponseBase:
+async def _search_marketplace(
+    query: str, session_id: str | None, user_id: str | None
+) -> ToolResponseBase:
     """Search marketplace agents, with direct creator/slug lookup fallback."""
-    query = query.strip()
+    # Bounded here, not left to the store, so the answer can say it was cut.
+    query, query_was_cut = bound_search_query(query, user_id=user_id)
+    cut_notice = f" {SEARCH_QUERY_CUT_NOTICE}" if query_was_cut else ""
     if not query:
         return ErrorResponse(
             message="Please provide a search query", session_id=session_id
@@ -83,7 +91,9 @@ async def _search_marketplace(query: str, session_id: str | None) -> ToolRespons
 
         if not agents:
             logger.info(f"Searching marketplace for: {query}")
-            results = await store_db().get_store_agents(search_query=query, page_size=5)
+            results = await store_db().get_store_agents(
+                search_query=query, page_size=5, user_id=user_id
+            )
             for agent in results.agents:
                 agents.append(_marketplace_agent_to_info(agent))
     except NotFoundError:
@@ -99,9 +109,10 @@ async def _search_marketplace(query: str, session_id: str | None) -> ToolRespons
     if not agents:
         return NoResultsResponse(
             message=(
-                f"No workflows found matching '{query}'. Let the user know they can "
-                "try different keywords or browse the marketplace. Also let them "
-                "know you can create a custom workflow for them based on their needs."
+                f"No workflows found matching '{query}'.{cut_notice} Let the user know "
+                "they can try different keywords or browse the marketplace. Also let "
+                "them know you can create a custom workflow for them based on their "
+                "needs."
             ),
             suggestions=[
                 "Try more general terms",
@@ -116,7 +127,8 @@ async def _search_marketplace(query: str, session_id: str | None) -> ToolRespons
             "Now you have found some options for the user to choose from. "
             "You can add a link to a recommended workflow at: /marketplace/agent/agent_id "
             "Please ask the user if they would like to use any of these workflows. "
-            "Let the user know we can create a custom workflow for them based on their needs."
+            "Let the user know we can create a custom workflow for them based on "
+            f"their needs.{cut_notice}"
         ),
         title=f"Found {len(agents)} workflow{'s' if len(agents) != 1 else ''} for '{query}'",
         agents=agents,
@@ -633,8 +645,9 @@ async def lookup_library_agent_by_id(
     """Strict direct resolution of one library agent by id.
 
     Resolves an exact ``library_agent_id`` or ``graph_id`` and never falls back
-    to a fuzzy name search — returns ``NoResultsResponse`` when the id doesn't
-    resolve. Backs ``find_library_agent``'s ``agent_id`` parameter.
+    to a fuzzy name search — an id that doesn't resolve is an error, as an
+    unknown id is in every tool, where an empty search is not. Backs
+    ``find_library_agent``'s ``agent_id`` parameter.
     """
     if not user_id:
         return ErrorResponse(
@@ -659,16 +672,13 @@ async def lookup_library_agent_by_id(
         )
 
     if agent is None:
-        return NoResultsResponse(
+        return ErrorResponse(
             message=(
                 f"No library workflow found with id '{agent_id}'. It may have been "
                 "deleted or you may not have access. Retry find_library_agent "
                 "with a name query, or create a custom workflow."
             ),
-            suggestions=[
-                "Retry find_library_agent with a name/description query",
-                "Check your library at /library",
-            ],
+            error="agent_not_found",
             session_id=session_id,
         )
 

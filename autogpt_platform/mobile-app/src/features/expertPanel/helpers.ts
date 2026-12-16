@@ -19,6 +19,11 @@ export function computerState(info: ComputerInfo) {
   return info.screen_on ? "Awake, screen on" : "Awake";
 }
 
+/** A screen that is on in a box that is awake: there is something to watch. */
+export function canWatchComputer(info: ComputerInfo) {
+  return info.e2b_active && info.box?.state === "running" && info.screen_on;
+}
+
 export type RunTone = "done" | "failed" | "running" | "other";
 
 export function runTone(status: ExpertRunStatus): RunTone {
@@ -50,7 +55,8 @@ interface ExpertSchedulesArgs {
 
 /**
  * The web's rule for workflow schedules (stamped with the expert, or the
- * schedule an installed workflow made), plus the expert's scheduled chats.
+ * schedule an installed workflow made), plus the expert's scheduled chats
+ * that are not a routine's (routines have a section of their own).
  * Soonest first; paused ones last.
  */
 export function expertSchedules({
@@ -69,7 +75,7 @@ export function expertSchedules({
       schedule.expert_id === expertID || workflowScheduleIDs.has(schedule.id),
   );
   const chats = followupSchedules.filter(
-    (schedule) => schedule.expert_id === expertID,
+    (schedule) => schedule.expert_id === expertID && !schedule.routine_id,
   );
   return [...graphs, ...chats].sort((a, b) => nextRunMs(a) - nextRunMs(b));
 }

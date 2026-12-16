@@ -301,9 +301,12 @@ async def list_graph_versions(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Graph #{graph_id} not found.",
         )
+    stripped_sub_graphs: dict[int, graph_db.BaseGraph] = {}
     return page.paged(
         [
-            Graph.from_internal(await _shared_if_not_owner(g, auth.user_id))
+            Graph.from_internal(
+                await _shared_if_not_owner(g, auth.user_id, stripped_sub_graphs)
+            )
             for g in graphs
         ],
         total_count,
@@ -602,13 +605,17 @@ async def _changeable_by_caller(
 
 
 async def _shared_if_not_owner(
-    graph: graph_db.GraphModel, user_id: str
+    graph: graph_db.GraphModel,
+    user_id: str,
+    stripped_sub_graphs: dict[int, graph_db.BaseGraph] | None = None,
 ) -> graph_db.GraphModel:
     """As the internal graph routes answer: anyone but the owner gets the copy
     without the owner's ids, credentials and secrets. A team's or
-    organization's graph reads whole to its members there."""
+    organization's graph reads whole to its members there. A list of versions
+    passes them all one *stripped_sub_graphs*, so a sub-graph they share is
+    stripped once."""
     if await graph_db.reads_as_owner(
         user_id, graph.owner_type, graph.user_id, graph.organization_id, graph.team_id
     ):
         return graph
-    return graph.shared_copy()
+    return graph.shared_copy(stripped_sub_graphs)
