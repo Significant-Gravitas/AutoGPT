@@ -31,7 +31,7 @@ def db(monkeypatch):
 
     kept = SimpleNamespace(id="listing-1", slug="weather", owningOrgId="org-of-user")
 
-    async def find_many(where):
+    async def find_many(where, order=None):
         # No other member published in the account's orgs.
         return [] if "owningOrgId" in where else [kept]
 

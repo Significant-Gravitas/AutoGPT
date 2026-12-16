@@ -59,6 +59,7 @@ from backend.data.account_erasure.marketplace import delete_marketplace
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
 from backend.data.account_erasure.preflight import find_blockers, load_subject
 from backend.data.account_erasure.shared_agents import (
+    _TRANSFER_LISTING,
     _rehome_other_members_listings,
     _transfer,
     plan_transfer,
@@ -794,12 +795,14 @@ async def test_a_departed_members_listing_takes_a_free_slug_in_their_personal_or
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("mover", ["transfer", "owners_own_erasure"])
 async def test_a_listing_transferred_out_after_the_read_keeps_the_transfer(
-    server: SpinTestServer,
+    server: SpinTestServer, mover: str
 ):
     """The departed members' listings are read before the rehome's transaction,
-    and a transfer both orgs approved can be executed in between: the listing and
-    its versions stay where the transfer left them."""
+    and a transfer both orgs approved, or the owner's own erasure handing the
+    listing to the placeholder, can land in between: the listing and its versions
+    stay where that left them."""
     user_id = await _account()
     colleague = await _account()
     receiver = await _account()
@@ -812,7 +815,22 @@ async def test_a_listing_transferred_out_after_the_read_keeps_the_transfer(
     read = await prisma.models.StoreListing.prisma().find_many(
         where={"owningOrgId": lapsed_org}
     )
-    moved = await _move_resource("StoreListing", read[0].id, lapsed_org, receiving_org)
+    listing = read[0]
+    if mover == "transfer":
+        moved = await _move_resource(
+            "StoreListing", listing.id, lapsed_org, receiving_org
+        )
+        expected = (colleague, receiving_org)
+    else:
+        moved = await execute_raw_with_schema(
+            _TRANSFER_LISTING,
+            DELETED_USER_ID,
+            lapsed_org,
+            listing.slug,
+            listing.id,
+            colleague,
+        )
+        expected = (DELETED_USER_ID, lapsed_org)
     assert moved == 1
 
     await _rehome_other_members_listings(read)
@@ -821,11 +839,13 @@ async def test_a_listing_transferred_out_after_the_read_keeps_the_transfer(
         where={"id": version_id}, include={"StoreListing": True}
     )
     assert version.StoreListing
-    assert (version.StoreListing.owningOrgId, version.organizationId) == (
-        receiving_org,
-        lapsed_org,
-    )
+    assert (
+        version.StoreListing.owningUserId,
+        version.StoreListing.owningOrgId,
+        version.organizationId,
+    ) == (*expected, lapsed_org)
 
+    await prisma.models.StoreListing.prisma().delete_many(where={"id": listing.id})
     for account in (user_id, colleague, receiver):
         await _erase_rows(account)
 
@@ -884,6 +904,7 @@ async def _a_listing_write_waits_on_a_lock() -> None:
     while not await query_raw_with_schema(
         "SELECT 1 FROM pg_stat_activity"
         " WHERE wait_event_type = 'Lock' AND query LIKE '%StoreListing%'"
+        " AND datname = current_database()"
     ):
         await asyncio.sleep(0.05)
 

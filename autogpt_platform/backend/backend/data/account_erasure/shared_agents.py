@@ -184,7 +184,9 @@ async def _other_members_listings(subject: Subject) -> list[StoreListing]:
         where={
             "owningOrgId": {"in": subject.sole_org_ids},
             "owningUserId": {"not": subject.user_id},
-        }
+        },
+        # The hand-over locks in id order too, so two erasures can't deadlock.
+        order={"id": "asc"},
     )
 
 
