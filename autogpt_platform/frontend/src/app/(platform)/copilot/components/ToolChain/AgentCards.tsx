@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { CARD, HALF, RESULT_GRID, StatusPill } from "./ResultCards";
 import { asObject, inline, resultItemKey, str } from "./resultHelpers";
 import { SubSessionLive, useSubSessionEffectiveStatus } from "./SubSessionLive";
+import { useCardExpertTitle } from "./useCardExpertTitle";
 import { BackgroundSubtaskStop } from "./BackgroundSubtaskStop";
 import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
 import { openSubWorkLabel, stepCountLabel, subWorkCardName } from "./cardWords";
@@ -227,7 +228,7 @@ export function SubSessionCard({
     typeof output.elapsed_seconds === "number" ? output.elapsed_seconds : null;
   const expert = asObject(output.expert);
   const avatarUrl = expert && str(expert, "avatar_url");
-  const role = expert && str(expert, "role");
+  const roleLabel = useCardExpertTitle(expert);
   const name =
     (expert && str(expert, "name")) ??
     subWorkCardName(background, tasksOn, teammate);
@@ -243,9 +244,9 @@ export function SubSessionCard({
           className="min-w-0 flex-1 truncate"
         >
           {name}
-          {role && (
+          {roleLabel && (
             <span className="ml-1.5 font-normal text-foreground-subtle">
-              {role}
+              {roleLabel}
             </span>
           )}
         </Text>

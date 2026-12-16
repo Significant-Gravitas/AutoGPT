@@ -8,6 +8,7 @@ import type { SessionDetailResponse } from "@/app/api/__generated__/models/sessi
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
+import { getExpertTitle } from "@/services/experts/expert-role-label";
 import { LinkSquare01Icon } from "@hugeicons/core-free-icons";
 import type { ToolUIPart } from "ai";
 import Link from "next/link";
@@ -314,6 +315,7 @@ export function SubSessionPendingCard({
   // Otto's own run names no Expert: with tasks on it is a part of the task.
   const name =
     expert?.name ?? subWorkCardName(false, tasksOn, Boolean(inputExpertId));
+  const roleLabel = getExpertTitle(expert?.jobTitle, expert?.role);
 
   return (
     <div className={cn(CARD, "w-full rounded-2xl p-2.5")}>
@@ -332,9 +334,9 @@ export function SubSessionPendingCard({
           className="min-w-0 flex-1 truncate"
         >
           {name}
-          {expert?.role && (
+          {roleLabel && (
             <span className="ml-1.5 font-normal text-foreground-subtle">
-              {expert.role}
+              {roleLabel}
             </span>
           )}
         </Text>
