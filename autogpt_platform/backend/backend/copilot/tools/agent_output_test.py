@@ -226,9 +226,35 @@ def test_a_running_result_tells_an_mcp_client_when_to_look_again(
         assert "wait_if_running" in response.message
 
 
-def _in_org(run: SimpleNamespace, organization_id: str) -> SimpleNamespace:
+def _in_org(
+    run: SimpleNamespace, organization_id: str, team_id: str | None = None
+) -> SimpleNamespace:
     run.organization_id = organization_id
+    run.team_id = team_id
     return run
+
+
+async def test_a_credential_restricted_to_a_team_is_timed_by_that_teams_runs():
+    """Its call reaches its team's runs alone (`tenancy.reaches`), so another
+    team's, or the organization's home ones, don't time its run."""
+    execution = SimpleNamespace(status=ExecutionStatus.RUNNING, graph_id="graph-1")
+    session = MagicMock(
+        external_caller=True,
+        expert_id=None,
+        organization_id="org-1",
+        external_team_id_restriction="team-1",
+    )
+    ours = _in_org(_past_run(ExecutionStatus.COMPLETED, 40), "org-1", "team-1")
+    others = [
+        _in_org(_past_run(ExecutionStatus.COMPLETED, 900), "org-1", "team-2"),
+        _in_org(_past_run(ExecutionStatus.COMPLETED, 900), "org-1"),
+    ]
+    executions = MagicMock(get_graph_executions=AsyncMock(return_value=[ours, *others]))
+
+    with patch(f"{_MODULE}.execution_db", return_value=executions):
+        runs = await _finished_runs(execution, [], "user-1", session)
+
+    assert runs == [ours]
 
 
 @pytest.mark.parametrize(
@@ -254,13 +280,18 @@ async def test_past_runs_are_fetched_only_for_an_mcp_clients_running_run(
     it are enough to time it by. The fetch is the caller's own runs of the
     workflow, its expert's when it is one; another organization's don't count."""
     execution = SimpleNamespace(status=status, graph_id="graph-1")
-    session = MagicMock(external_caller=external_caller, expert_id="expert-1")
+    session = MagicMock(
+        external_caller=external_caller,
+        expert_id="expert-1",
+        organization_id="org-1",
+        external_team_id_restriction=None,
+    )
     ours = _in_org(_past_run(ExecutionStatus.COMPLETED, 40), "org-1")
     theirs = _in_org(_past_run(ExecutionStatus.COMPLETED, 900), "org-2")
     executions = MagicMock(get_graph_executions=AsyncMock(return_value=[ours, theirs]))
 
     with patch(f"{_MODULE}.execution_db", return_value=executions):
-        runs = await _finished_runs(execution, held, "user-1", session, "org-1")
+        runs = await _finished_runs(execution, held, "user-1", session)
 
     assert runs == ([ours] if fetches else [])
     if fetches:
@@ -317,6 +348,7 @@ async def test_a_run_read_by_its_id_is_timed_by_its_workflows_past_runs(
         organization_id="org-1",
         team_id=None,
         expert_id=None,
+        external_team_id_restriction=None,
     )
 
     with (

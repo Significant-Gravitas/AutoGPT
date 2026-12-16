@@ -21,6 +21,7 @@ from backend.executor.scheduler import (
     GraphExecutionJobArgs,
     GraphExecutionJobInfo,
     Scheduler,
+    _visible_to,
 )
 
 
@@ -148,11 +149,12 @@ class InProcessScheduler:
     """The scheduler service's own listing, lookup and delete, run in this
     process over ``jobs``, which stand for its jobstore: a weekly schedule for
     each of the rows given. A schedule asked for is only recorded in
-    ``added``."""
+    ``added``, and one paused or resumed in ``toggled``."""
 
     def __init__(self, rows: Iterable[Rows]) -> None:
         self.jobs: dict[str, MagicMock] = {r.schedule: self._job(r) for r in rows}
         self.added: list[dict] = []
+        self.toggled: list[str] = []
         self.service = Scheduler(register_system_tasks=False)
         self.service.scheduler = MagicMock(
             get_jobs=lambda jobstore: list(self.jobs.values()),
@@ -169,6 +171,37 @@ class InProcessScheduler:
         return self.service.delete_graph_execution_schedule(
             schedule_id, user_id, **kwargs
         )
+
+    async def get_execution_schedules(
+        self,
+        graph_id: str | None = None,
+        user_id: str | None = None,
+        organization_id: str | None = None,
+        team_ids: list[str] | None = None,
+        **_: object,
+    ) -> list[GraphExecutionJobInfo]:
+        """The listing the Copilot schedule tools read, through the service's
+        own visibility rule; the service reads its jobstore's rows directly."""
+        infos = [
+            GraphExecutionJobInfo.from_db(
+                GraphExecutionJobArgs.model_validate(job.kwargs), job
+            )
+            for job in self.jobs.values()
+        ]
+        return [
+            info
+            for info in infos
+            if _visible_to(info, user_id, organization_id, team_ids)
+            and graph_id in (None, info.graph_id)
+        ]
+
+    async def pause_schedule(self, schedule_id: str, user_id: str) -> bool:
+        self.toggled.append(schedule_id)
+        return True
+
+    async def resume_schedule(self, schedule_id: str, user_id: str) -> bool:
+        self.toggled.append(schedule_id)
+        return True
 
     async def add_execution_schedule(self, **kwargs) -> GraphExecutionJobInfo:
         self.added.append(kwargs)

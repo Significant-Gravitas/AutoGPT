@@ -2823,22 +2823,31 @@ async def is_graph_version_owner(graph_id: str, version: int, user_id: str) -> b
     )
 
 
-async def get_owned_graph_organizations(
+async def get_owned_graph_scopes(
     user_id: str, graph_ids: list[str]
-) -> dict[str, str | None]:
-    """The organization of the version of each of these graphs that
-    ``get_graph(version=None)`` gives its owner, in one read of the tags.
+) -> dict[str, tuple[str | None, str | None]]:
+    """The organization and team of the version of each of these graphs that
+    ``get_graph(version=None)`` gives its owner: the user, or the team or
+    organization that owns it where they are an active member. One read of
+    the tags, after one of their memberships.
 
     Graphs the user has no version of are left out.
     """
     if not graph_ids:
         return {}
+    organization_ids = await ownership.member_organization_ids(user_id)
     graphs = await AgentGraph.prisma().find_many(
-        where={"id": {"in": graph_ids}, "userId": user_id},
+        where={
+            "id": {"in": graph_ids},
+            "OR": [
+                {"userId": user_id},
+                {"userId": None, "organizationId": {"in": organization_ids}},
+            ],
+        },
         order=_active_else_newest_order(None),
         distinct=["id"],
     )
-    return {graph.id: graph.organizationId for graph in graphs}
+    return {graph.id: (graph.organizationId, graph.teamId) for graph in graphs}
 
 
 async def assert_graph_within(

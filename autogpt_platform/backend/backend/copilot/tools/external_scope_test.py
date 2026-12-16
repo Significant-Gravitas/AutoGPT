@@ -100,7 +100,25 @@ async def test_a_graph_filter_reads_only_the_callers_entry_id(
     ):
         assert await graph_in_reach(USER, "graph-1", session) is in_reach
 
-    lookup.assert_awaited_once_with(USER, "graph-1", organization_id=tenant)
+    lookup.assert_awaited_once_with(
+        USER, "graph-1", organization_id=tenant, team_id_restriction=None
+    )
+
+
+async def test_a_graph_filter_of_a_credential_restricted_to_a_team_looks_there_alone():
+    """Its call reaches that team's entries alone (`tenancy.reaches`)."""
+    session = _external()
+    session.external_team_id_restriction = "team-1"
+    lookup = AsyncMock(return_value="lib-1")
+    with patch(
+        "backend.copilot.tools.external_scope.library_db",
+        return_value=MagicMock(get_library_agent_id_in_tenant=lookup),
+    ):
+        assert await graph_in_reach(USER, "graph-1", session)
+
+    lookup.assert_awaited_once_with(
+        USER, "graph-1", organization_id="org-1", team_id_restriction="team-1"
+    )
 
 
 def test_an_external_call_needs_no_earlier_call_in_its_session():

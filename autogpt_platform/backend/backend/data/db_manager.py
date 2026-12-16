@@ -22,13 +22,14 @@ from backend.api.features.library.db import (
     delete_folder,
     get_folder,
     get_folder_agents_map,
+    get_folder_scope,
     get_folder_tree,
     get_library_agent,
     get_library_agent_by_graph_id,
     get_library_agent_id_by_graph_id,
     get_library_agent_id_in_tenant,
-    get_library_agent_organizations_by_any_id,
     get_library_agent_refs_by_graph_ids,
+    get_library_agent_scopes_by_any_id,
     get_preset,
     get_root_agent_summaries,
     list_folders,
@@ -193,7 +194,7 @@ from backend.data.graph import (
     get_graph_metadata,
     get_graph_settings,
     get_node,
-    get_owned_graph_organizations,
+    get_owned_graph_scopes,
     get_store_listed_graphs,
     is_graph_version_owner,
     reads_as_owner,
@@ -648,7 +649,7 @@ class DatabaseManager(AppService):
     get_copied_graph_ids = _(get_copied_graph_ids)
     get_graph_metadata = _(get_graph_metadata)
     get_graph_settings = _(get_graph_settings)
-    get_owned_graph_organizations = _(get_owned_graph_organizations)
+    get_owned_graph_scopes = _(get_owned_graph_scopes)
     get_store_listed_graphs = _(get_store_listed_graphs)
     is_graph_version_owner = _(is_graph_version_owner)
     reads_as_owner = _(reads_as_owner)
@@ -737,9 +738,7 @@ class DatabaseManager(AppService):
     create_library_agent = _(create_library_agent)
     get_library_agent = _(get_library_agent)
     get_library_agent_by_graph_id = _(get_library_agent_by_graph_id)
-    get_library_agent_organizations_by_any_id = _(
-        get_library_agent_organizations_by_any_id
-    )
+    get_library_agent_scopes_by_any_id = _(get_library_agent_scopes_by_any_id)
     get_library_agent_id_in_tenant = _(get_library_agent_id_in_tenant)
     update_library_agent = _(update_library_agent)
     update_graph_in_library = _(update_graph_in_library)
@@ -755,6 +754,7 @@ class DatabaseManager(AppService):
     create_folder = _(create_folder)
     list_folders = _(list_folders)
     get_folder = _(get_folder)
+    get_folder_scope = _(get_folder_scope)
     get_folder_tree = _(get_folder_tree)
     update_folder = _(update_folder)
     move_folder = _(move_folder)
@@ -1428,7 +1428,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_copied_graph_ids = d.get_copied_graph_ids
     get_graph_metadata = d.get_graph_metadata
     get_graph_settings = d.get_graph_settings
-    get_owned_graph_organizations = d.get_owned_graph_organizations
+    get_owned_graph_scopes = d.get_owned_graph_scopes
     is_graph_version_owner = d.is_graph_version_owner
     reads_as_owner = d.reads_as_owner
     get_node = d.get_node
@@ -1550,9 +1550,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     create_library_agent = d.create_library_agent
     get_library_agent = d.get_library_agent
     get_library_agent_by_graph_id = d.get_library_agent_by_graph_id
-    get_library_agent_organizations_by_any_id = (
-        d.get_library_agent_organizations_by_any_id
-    )
+    get_library_agent_scopes_by_any_id = d.get_library_agent_scopes_by_any_id
     get_library_agent_id_in_tenant = d.get_library_agent_id_in_tenant
     update_library_agent = d.update_library_agent
     update_graph_in_library = d.update_graph_in_library
@@ -1569,6 +1567,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     create_folder = d.create_folder
     list_folders = d.list_folders
     get_folder = d.get_folder
+    get_folder_scope = d.get_folder_scope
     get_folder_tree = d.get_folder_tree
     update_folder = d.update_folder
     move_folder = d.move_folder

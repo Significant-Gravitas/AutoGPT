@@ -197,6 +197,16 @@ async def shared_access_in_team(
     return (None if refusal is not None else access), team
 
 
+async def member_organization_ids(user_id: str) -> list[str]:
+    """The organizations *user_id* is an active member of: the only places a
+    row a team or an organization owns, which names no user, can be theirs to
+    reach (`shared_role_refusal` decides what they may do with each)."""
+    members = await OrgMember.prisma().find_many(
+        where={"userId": user_id, "status": "ACTIVE"}
+    )
+    return [member.orgId for member in members]
+
+
 async def _decide(
     user_id: str,
     organization_id: str | None,

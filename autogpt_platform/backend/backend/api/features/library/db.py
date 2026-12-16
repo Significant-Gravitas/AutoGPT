@@ -728,46 +728,63 @@ async def get_library_agent_id_by_graph_id(
     return agent.id if agent else None
 
 
-async def get_library_agent_organizations_by_any_id(
+async def get_library_agent_scopes_by_any_id(
     user_id: str, agent_ids: list[str]
-) -> dict[str, list[str | None]]:
-    """The organization of every live library entry of the user's that each id
-    names, as the entry's own id or as its graph's, in one read of the tags.
+) -> dict[str, list[tuple[str | None, str | None]]]:
+    """The organization and team of every live library entry each id names,
+    as the entry's own id or as its graph's, of those the user may reach:
+    their own, and those a team or organization owns where they are an
+    active member. One read of the tags, after one of their memberships.
 
     Ids that name none are left out.
     """
     if not agent_ids:
         return {}
+    organization_ids = await ownership.member_organization_ids(user_id)
     rows = await prisma.models.LibraryAgent.prisma().find_many(
         where={
-            "userId": user_id,
             "isDeleted": False,
             "OR": [{"id": {"in": agent_ids}}, {"agentGraphId": {"in": agent_ids}}],
+            "AND": [
+                {
+                    "OR": [
+                        {"userId": user_id},
+                        {"userId": None, "organizationId": {"in": organization_ids}},
+                    ]
+                }
+            ],
         }
     )
     wanted = set(agent_ids)
-    organizations: dict[str, list[str | None]] = {}
+    scopes: dict[str, list[tuple[str | None, str | None]]] = {}
     for row in rows:
         for agent_id in wanted.intersection((row.id, row.agentGraphId)):
-            organizations.setdefault(agent_id, []).append(row.organizationId)
-    return organizations
+            scopes.setdefault(agent_id, []).append((row.organizationId, row.teamId))
+    return scopes
 
 
 async def get_library_agent_id_in_tenant(
-    user_id: str, graph_id: str, organization_id: str | None = None
+    user_id: str,
+    graph_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> str | None:
     """Whether the user's own library holds *graph_id*, by its entry's id
     alone: no relation includes, no schedule info, unlike the full getter.
 
     An archived entry counts. With ``organization_id`` only an entry in that
-    organization or an untagged one does, as an External API call sees them.
+    organization or an untagged one does, as an External API call sees them;
+    with ``team_id_restriction`` too, only one in that team of it.
     """
     where: prisma.types.LibraryAgentWhereInput = {
         "agentGraphId": graph_id,
         "userId": user_id,
         "isDeleted": False,
     }
-    if organization_id is not None:
+    if organization_id is not None and team_id_restriction is not None:
+        where["organizationId"] = organization_id
+        where["teamId"] = team_id_restriction
+    elif organization_id is not None:
         where["OR"] = [{"organizationId": organization_id}, {"organizationId": None}]
     agent = await prisma.models.LibraryAgent.prisma().find_first(where=where)
     return agent.id if agent else None
