@@ -10,7 +10,9 @@ behind.
 
 import asyncio
 import logging
+from datetime import datetime
 
+from prisma.bases import BasePendingHumanReview
 from prisma.enums import AlertCause, ReviewStatus
 from prisma.models import PendingHumanReview
 from prisma.types import PendingHumanReviewWhereInput
@@ -19,6 +21,7 @@ from backend.api.features.library.db import get_library_agent_id_by_graph_id
 from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_SESSION_PREFIX
 from backend.data import alerts as alerts_db
 from backend.data.alerts import LIVE_STATUSES
+from backend.data.db import transaction
 from backend.data.graph import get_graph_metadata
 from backend.notifications.alert_causes import AwaitingReviewCause
 from backend.notifications.push.triggers import push_review_waiting
@@ -67,20 +70,36 @@ async def sync_awaiting_review(
             return
         where["userId"] = user_id
         where["status"] = ReviewStatus.WAITING
-        waiting = await PendingHumanReview.prisma().find_many(
-            where=where,
-            # nodeExecId breaks ties, so parallel syncs agree on the newest.
-            order=[{"createdAt": "asc"}, {"nodeExecId": "asc"}],
-        )
-        if not waiting:
+        # One snapshot, so the count always includes the review a push claims.
+        async with transaction() as tx:
+            await tx.execute_raw("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            # Counted, not loaded: runs on every queue change, and rows carry payloads.
+            count = await PendingHumanReview.prisma(tx).count(where=where)
+            newest = await _QueueEnd.prisma(tx).find_first(
+                where=where,
+                # nodeExecId breaks ties, so parallel syncs agree on the newest.
+                order=[{"createdAt": "desc"}, {"nodeExecId": "desc"}],
+            )
+            first = await _QueueEnd.prisma(tx).find_first(
+                where=where, order={"createdAt": "asc"}
+            )
+            if first is None:
+                in_first_scope = 0
+            else:
+                # One alert's reviews all live in one organization and team:
+                # counted again within the first one's, they are all there.
+                scoped = where.copy()
+                scoped["organizationId"] = first.organizationId
+                scoped["teamId"] = first.teamId
+                in_first_scope = await PendingHumanReview.prisma(tx).count(where=scoped)
+        if not count or newest is None or first is None:
             await alerts_db.resolve_alert_condition(user_id, cause_key)
             return
 
-        oldest = waiting[0].createdAt
-        tenant_scopes = {(row.organizationId, row.teamId) for row in waiting}
-        if len(tenant_scopes) != 1:
+        if in_first_scope != count:
             raise ValueError("Pending reviews for one alert have mixed scopes")
-        organization_id, team_id = next(iter(tenant_scopes))
+        oldest = first.createdAt
+        organization_id, team_id = first.organizationId, first.teamId
         if chat_session_id:
             agent_name = AUTOPILOT_NAME
             cta_path = copilot_path(chat_session_id, organization_id, team_id)
@@ -110,7 +129,7 @@ async def sync_awaiting_review(
             else:
                 cta_path = builder_path(
                     graph_id,
-                    waiting[0].graphVersion,
+                    first.graphVersion,
                     organization_id,
                     team_id,
                     execution_id=graph_exec_id,
@@ -118,7 +137,7 @@ async def sync_awaiting_review(
         cause = AwaitingReviewCause(
             cta_path=cta_path,
             agent=agent_name,
-            count=len(waiting),
+            count=count,
             since_label=f"{oldest.day} {oldest.strftime('%b %Y')}, {oldest.strftime('%H:%M')} UTC",
         )
         previous_count = await _previous_count(user_id, cause_key)
@@ -133,7 +152,7 @@ async def sync_awaiting_review(
         )
         task = asyncio.create_task(
             push_review_waiting(
-                user_id, cause_key, cause, previous_count, waiting[-1].nodeExecId
+                user_id, cause_key, cause, previous_count, newest.nodeExecId
             )
         )
         _push_tasks.add(task)
@@ -163,3 +182,13 @@ async def _previous_count(user_id: str, cause_key: str) -> int:
     if existing and existing.status in LIVE_STATUSES:
         return existing.data.get("count", 0)
     return 0
+
+
+class _QueueEnd(BasePendingHumanReview):
+    """Prisma selects only the declared fields, so `payload` is never read."""
+
+    createdAt: datetime
+    nodeExecId: str
+    organizationId: str | None = None
+    teamId: str | None = None
+    graphVersion: int | None = None

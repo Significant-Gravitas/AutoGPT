@@ -13,6 +13,7 @@ from prisma.enums import APIKeyStatus
 
 from backend.api.live_auth import resolve_write_team_id as _resolve_write_team_id
 from backend.api.utils.exceptions import add_exception_handlers
+from backend.blocks._base import BlockSchemaInput
 from backend.data.auth.api_key import APIKeyInfo
 from backend.data.graph import GraphModel
 from backend.executor.scheduler import GraphExecutionJobInfo
@@ -147,7 +148,7 @@ def test_execute_graph_block_rechecks_live_permission_before_charge(
     async def denied(*_args, **_kwargs):
         yield False
 
-    block = Mock(disabled=False)
+    block = Mock(disabled=False, input_schema=BlockSchemaInput)
     block.execute = AsyncMock()
     mocker.patch("backend.api.features.blocks.routes.get_block", return_value=block)
     mocker.patch(
@@ -191,7 +192,9 @@ def test_execute_graph_block_releases_transaction_during_provider_iteration(
     async def charge(**_kwargs):
         assert active is True
 
-    block = Mock(disabled=False, direct_run_timeout_seconds=5)
+    block = Mock(
+        disabled=False, direct_run_timeout_seconds=5, input_schema=BlockSchemaInput
+    )
     block.execute = execute
     mocker.patch("backend.api.features.blocks.routes.get_block", return_value=block)
     mocker.patch(

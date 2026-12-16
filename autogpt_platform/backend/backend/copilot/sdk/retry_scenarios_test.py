@@ -80,7 +80,10 @@ from backend.copilot.transcript import (
     download_transcript,
 )
 from backend.copilot.turn_budget import TurnBudget
+from backend.data.db_errors import DatabaseConnectionError
 from backend.util import json
+from backend.util.exceptions import DatabaseError, ScopeLocksBusyError
+from backend.util.service import HTTPServerError
 
 from .conftest import build_test_transcript as _build_transcript
 from .service import (
@@ -2806,6 +2809,75 @@ class TestStreamChatCompletionRetryIntegration:
         assert errors, "Expected StreamError"
         assert errors[0].code == "sdk_stream_error"
         assert any(isinstance(e, StreamStart) for e in events)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            pytest.param(
+                DatabaseConnectionError(
+                    {
+                        "user_facing_error": {
+                            "error_code": "P1017",
+                            "message": "Server has closed the connection.",
+                        }
+                    }
+                ),
+                id="lost-connection",
+            ),
+            pytest.param(ScopeLocksBusyError("locks held"), id="busy-locks"),
+            pytest.param(
+                DatabaseError("canceling statement due to statement timeout"),
+                id="query-failed",
+            ),
+            pytest.param(
+                HTTPServerError(500, "Server error '500 Internal Server Error'"),
+                id="server-error",
+            ),
+        ],
+    )
+    async def test_a_database_failure_inside_an_attempt_starts_no_other(self, failure):
+        """How the stream loop takes a database failure, raised here by the SDK
+        query itself: it ends the turn with a stream error and starts no other
+        attempt, which would send the turn to the model again. Such a failure
+        reaches an attempt once the database manager's client stops sending
+        a call again (`backend.util.service`)."""
+        session = self._make_session()
+        attempts = 0
+
+        def failing_client(*_args, **_kwargs):
+            nonlocal attempts
+            attempts += 1
+            cm = self._make_client_mock()
+            cm.__aenter__.return_value.query.side_effect = failure
+            return cm
+
+        patches = _make_sdk_patches(
+            session,
+            original_transcript=_build_transcript(
+                [("user", "prior question"), ("assistant", "prior answer")]
+            ),
+            compacted_transcript="compacted",
+            client_side_effect=failing_client,
+        )
+
+        events = []
+        with contextlib.ExitStack() as stack:
+            for target, kwargs in patches:
+                stack.enter_context(patch(target, **kwargs))
+            async for event in stream_chat_completion_sdk(
+                session_id="test-session-id",
+                message="hello",
+                is_user_message=True,
+                user_id="test-user",
+                session=session,
+            ):
+                events.append(event)
+
+        assert attempts == 1
+        assert [e.code for e in events if isinstance(e, StreamError)] == [
+            "sdk_stream_error"
+        ]
 
     @pytest.mark.asyncio
     async def test_authentication_error_breaks_immediately(self):

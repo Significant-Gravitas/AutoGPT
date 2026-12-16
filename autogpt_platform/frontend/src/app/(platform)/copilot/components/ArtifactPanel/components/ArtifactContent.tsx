@@ -9,6 +9,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import type { ArtifactRef } from "../../../store";
 import type { ArtifactClassification } from "../helpers";
 import { ArtifactErrorBoundary } from "./ArtifactErrorBoundary";
+import { ArtifactNoPreview } from "./ArtifactNoPreview";
 import { ArtifactReactPreview } from "./ArtifactReactPreview";
 import { ArtifactSkeleton } from "./ArtifactSkeleton";
 import { ExpertArtifactContent } from "./ExpertArtifactContent";
@@ -385,6 +386,10 @@ export function ArtifactContent(props: Props) {
   const ownerId = useAuthStore((state) => state.user?.id);
   if (props.artifact.expert) {
     return <ExpertArtifactContent expert={props.artifact.expert} />;
+  }
+  // Whatever opened it, a file with no preview never has its bytes shown as text.
+  if (!props.classification.openable) {
+    return <ArtifactNoPreview artifact={props.artifact} />;
   }
   return (
     <Suspense fallback={<ArtifactSkeleton />}>

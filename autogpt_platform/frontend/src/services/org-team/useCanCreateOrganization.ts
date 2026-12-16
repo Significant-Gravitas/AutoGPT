@@ -6,7 +6,7 @@ interface Args {
   enabled?: boolean;
 }
 
-// Whether the account may create or convert an organization: only with
+// Whether the account may create an organization: only with
 // access of its own, not access inherited through someone else's team
 // organization. Anything but a yes from the backend reads as no.
 //

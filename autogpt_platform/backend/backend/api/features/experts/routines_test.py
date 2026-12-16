@@ -26,8 +26,10 @@ from backend.api.features.experts.routines import (
     _credential_pins,
     _session_mode,
     create_routine,
+    delete_routine,
     disable_routine,
     enable_routine,
+    get_owned_routine,
 )
 from backend.copilot.credential_selection import CredentialPin
 from backend.copilot.permissions import (
@@ -43,6 +45,7 @@ from backend.data.acting_for import ActingFor
 from backend.data.db_manager import DatabaseManager
 from backend.data.scoped_writes import ScopedWriteRefused
 from backend.executor.scheduler import CopilotTurnJobInfo
+from backend.util.exceptions import RoutineChangingError
 
 # Every routine the roster ships, as (expert, key). A routine fires unattended
 # once its owner switches it on, and what it says is written by whoever wrote
@@ -689,3 +692,65 @@ async def test_disable_routine_is_off_when_its_jobs_cannot_be_deleted(
     routines.update.assert_awaited_once()
     forgotten.assert_awaited_once_with("user-1", "routine-1")
     assert "Could not delete the jobs of switched-off routine" in caplog.text
+
+
+def _with_jobs(*schedule_ids: str) -> MagicMock:
+    row = _row()
+    row.scheduleIds = list(schedule_ids)
+    return row
+
+
+async def test_delete_routine_removes_jobs_a_switch_armed_mid_delete():
+    # A switch-on lands between the delete's read and its row delete: the row
+    # now names job B, so removing it there would leave B firing with no row.
+    scheduler = MagicMock(delete_schedule=AsyncMock())
+    table = MagicMock(delete_many=AsyncMock(side_effect=[0, 1]))
+    with (
+        patch(
+            f"{_ROUTINES}._owned_routine",
+            AsyncMock(side_effect=[_with_jobs("job-a"), _with_jobs("job-b")]),
+        ),
+        patch(f"{_ROUTINES}.get_scheduler_client", return_value=scheduler),
+        patch.object(prisma.models.ExpertRoutine, "prisma", return_value=table),
+        patch(f"{_ROUTINES}.forget_routine", AsyncMock()),
+    ):
+        await delete_routine("user-1", "expert-1", "routine-1")
+
+    deleted = [c.args[0] for c in scheduler.delete_schedule.await_args_list]
+    assert deleted == ["job-a", "job-b"]
+    assert table.delete_many.await_args_list[-1].kwargs["where"] == {
+        "id": "routine-1",
+        "scheduleIds": {"equals": ["job-b"]},
+    }
+
+
+async def test_delete_routine_gives_up_on_a_routine_that_keeps_changing():
+    table = MagicMock(delete_many=AsyncMock(return_value=0))
+    forget = AsyncMock()
+    with (
+        patch(f"{_ROUTINES}._owned_routine", AsyncMock(return_value=_with_jobs("j"))),
+        patch(
+            f"{_ROUTINES}.get_scheduler_client",
+            return_value=MagicMock(delete_schedule=AsyncMock()),
+        ),
+        patch.object(prisma.models.ExpertRoutine, "prisma", return_value=table),
+        patch(f"{_ROUTINES}.forget_routine", forget),
+        pytest.raises(RoutineChangingError),
+    ):
+        await delete_routine("user-1", "expert-1", "routine-1")
+
+    assert table.delete_many.await_count == 3
+    forget.assert_not_awaited()
+
+
+async def test_get_owned_routine_answers_the_owners_routine():
+    row = _row()
+    routine = MagicMock()
+    with (
+        patch(f"{_ROUTINES}._owned_routine", AsyncMock(return_value=row)) as owned,
+        patch(f"{_ROUTINES}.to_model", AsyncMock(return_value=routine)) as built,
+    ):
+        assert await get_owned_routine("user-1", "expert-1", "routine-1") is routine
+
+    owned.assert_awaited_once_with("user-1", "expert-1", "routine-1")
+    built.assert_awaited_once_with(row)

@@ -236,9 +236,9 @@ async def test_agent_id_resolves_by_direct_lookup(tool, session):
 
 
 @pytest.mark.asyncio
-async def test_agent_id_missing_returns_no_results(tool, session):
-    """An agent_id that resolves to nothing returns NoResults — never a fuzzy
-    name-search fallback."""
+async def test_agent_id_missing_is_an_error(tool, session):
+    """An agent_id that resolves to nothing is an error, as an unknown id is in
+    every tool — never a fuzzy name-search fallback."""
     lib_db = MagicMock()
     lib_db.get_library_agent_by_graph_id = AsyncMock(return_value=None)
     lib_db.get_library_agent = AsyncMock(return_value=None)
@@ -253,7 +253,8 @@ async def test_agent_id_missing_returns_no_results(tool, session):
             agent_id="does-not-exist",
         )
 
-    assert isinstance(result, NoResultsResponse)
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "agent_not_found"
 
 
 @pytest.mark.asyncio
@@ -279,7 +280,8 @@ async def test_agent_id_does_not_fall_back_to_query_search(tool, session):
             query="weather",
         )
 
-    assert isinstance(result, NoResultsResponse)
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "agent_not_found"
     list_all.assert_not_awaited()
 
 

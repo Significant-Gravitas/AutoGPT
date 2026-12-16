@@ -165,6 +165,7 @@ from backend.copilot.sandbox_status import build_sandbox_replaced_notice
 from backend.copilot.service import (
     _build_system_prompt,
     _get_main_client,
+    _set_expert_kickoff_title,
     _update_title_async,
     config,
     inject_user_context,
@@ -2405,7 +2406,17 @@ async def stream_chat_completion_baseline(
             ]
             if len(user_messages) == 1:
                 first_message = user_messages[0].content or message or ""
-                if first_message:
+                # A hire's kickoff is a prompt the server wrote: the chat is
+                # titled after the expert instead of from that prompt.
+                if is_expert_kickoff_turn(session):
+                    task = asyncio.create_task(
+                        _set_expert_kickoff_title(
+                            session_id, user_id, session.expert_id
+                        )
+                    )
+                    _background_tasks.add(task)
+                    task.add_done_callback(_background_tasks.discard)
+                elif first_message:
                     task = asyncio.create_task(
                         _update_title_async(
                             session_id,

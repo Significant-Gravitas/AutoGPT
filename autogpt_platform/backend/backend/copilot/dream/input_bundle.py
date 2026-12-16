@@ -10,7 +10,7 @@ portable and debuggable.
 from datetime import datetime
 from typing import Any
 
-from .fetch import DreamInput, EpisodeRow, FactRow, SessionRow
+from .fetch_models import DreamInput, EpisodeRow, FactRow, SessionRow
 
 
 def input_bundle_to_dict(input_bundle: DreamInput) -> dict[str, Any]:

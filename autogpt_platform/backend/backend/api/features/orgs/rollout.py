@@ -1,5 +1,5 @@
 """The gates on organizations: whether an account may use them, and whether
-it may create or convert one itself."""
+it may create one itself."""
 
 from fastapi import HTTPException
 
@@ -8,22 +8,17 @@ from backend.data.org_access import (
     has_org_access_now,
     has_own_org_access,
 )
-from backend.util.feature_flag import (
-    Flag,
-    _env_flag_override,
-    evaluate_feature_flag,
-    is_feature_enabled,
-)
+from backend.util.feature_flag import Flag, _env_flag_override, evaluate_feature_flag
+
+# The one refusal both the route checks and the request boundary give.
+COLLABORATION_REFUSED = "Organization collaboration is not enabled for this account"
 
 
 async def require_org_collaboration(
     user_id: str, *, recheck_refusal: bool = False
 ) -> None:
     if not await org_collaboration_enabled(user_id, recheck_refusal=recheck_refusal):
-        raise HTTPException(
-            status_code=403,
-            detail="Organization collaboration is not enabled for this account",
-        )
+        raise HTTPException(status_code=403, detail=COLLABORATION_REFUSED)
 
 
 async def org_collaboration_enabled(
@@ -32,10 +27,11 @@ async def org_collaboration_enabled(
     """Whether *user_id* may use organizations.
 
     An explicit ``FORCE_FLAG_SHOW_ORG_SETTINGS`` decides for every account on
-    an installation (the flag read applies it). Otherwise an admin turns
-    organizations on (the account's own grant, or a switched-on team
-    organization it belongs to or is invited to), and the rollout flag decides
-    the rest.
+    an installation (the flag read applies it), before any grant is read.
+    Otherwise an admin turns organizations on (the account's own grant, or a
+    switched-on team organization it belongs to or is invited to), and the
+    rollout flag decides the rest. A flag read PostHog couldn't answer, or
+    answered without the account's details, is a no.
 
     With *recheck_refusal*, a no is asked again of the database before it
     stands, for an invitee answering an invitation: the cached answer may be
@@ -43,7 +39,7 @@ async def org_collaboration_enabled(
     """
     if await org_access_granted(user_id):
         return True
-    if await is_feature_enabled(Flag.SHOW_ORG_SETTINGS, user_id, default=False):
+    if await _flag_on(user_id):
         return True
     return recheck_refusal and await org_access_granted_now(user_id)
 
@@ -84,8 +80,7 @@ async def require_org_creation(user_id: str) -> None:
 
 
 async def org_creation_enabled(user_id: str) -> bool:
-    """Whether *user_id* may create a team organization, or convert its
-    personal one, on its own account.
+    """Whether *user_id* may create a team organization on its own account.
 
     Its own grant counts, as do the installation override forced on and the
     rollout flag for the account. Access inherited through someone else's team
@@ -93,7 +88,7 @@ async def org_creation_enabled(user_id: str) -> bool:
     """
     if await own_org_access_granted(user_id):
         return True
-    return await is_feature_enabled(Flag.SHOW_ORG_SETTINGS, user_id, default=False)
+    return await _flag_on(user_id)
 
 
 async def own_org_access_granted(user_id: str) -> bool:
@@ -101,3 +96,12 @@ async def own_org_access_granted(user_id: str) -> bool:
     if _env_flag_override(Flag.SHOW_ORG_SETTINGS) is not None:
         return False
     return await has_own_org_access(user_id)
+
+
+async def _flag_on(user_id: str) -> bool:
+    """The rollout flag, on only when PostHog answered for this account (or an
+    env override decided)."""
+    enabled, authoritative = await evaluate_feature_flag(
+        Flag.SHOW_ORG_SETTINGS, user_id
+    )
+    return enabled and authoritative

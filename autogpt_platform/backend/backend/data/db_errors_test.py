@@ -214,8 +214,8 @@ async def test_the_database_manager_client_retries_a_query_the_database_dropped(
 
     assert active is False
     assert statuses == [503] * len(dropped) + [200]
-    # An outage retries up to ~100 times: a warning per attempt, never an
-    # error with a traceback.
+    # An outage is asked again for up to five minutes: a warning per attempt,
+    # never an error with a traceback.
     failures = [r for r in service_logs if "failed" in r.getMessage()]
     assert [r.levelno for r in failures] == [logging.WARNING] * len(dropped)
     assert all(r.exc_info is None for r in failures)

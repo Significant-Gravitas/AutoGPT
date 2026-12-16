@@ -1826,6 +1826,86 @@ async def test_a_scope_is_locked_in_one_statement_in_writer_order(
 
 
 @pytest.mark.asyncio
+async def test_a_held_actor_lock_is_left_out_wherever_its_key_comes(monkeypatch):
+    """The actor's org-user lock, which the caller holds already, is left out
+    by what it is, not by where it comes in the scope's keys."""
+    monkeypatch.setattr(
+        tenancy,
+        "scope_lock_keys",
+        lambda *_scope: [
+            "tenancy:org:org-1",
+            "tenancy:org-user:org-1:u1",
+            "tenancy:team:team-1",
+        ],
+    )
+    client = MagicMock()
+    client.execute_raw = AsyncMock()
+
+    await tenancy._lock_live_scope(
+        client, "u1", "org-1", "team-1", actor_scope_locked=True
+    )
+
+    keys = client.execute_raw.await_args.args[1:]
+    assert keys == ("tenancy:org:org-1", "tenancy:team:team-1")
+
+
+def _deadlock() -> DataError:
+    """What Prisma raises for a statement Postgres ended on a deadlock: a
+    database error, but not a wait past ``lock_timeout``."""
+    return RawQueryError(
+        {
+            "user_facing_error": {
+                "error_code": "P2010",
+                "message": "Raw query failed. Code: `40P01`. Message: `ERROR: "
+                "deadlock detected`",
+                "meta": {"code": "40P01", "message": "ERROR: deadlock detected"},
+            }
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_changes_lock_statement_passes_on_any_other_database_error():
+    """Only a wait past the bound answers busy: any other error of the
+    change's lock statement is raised as it is."""
+    error = _deadlock()
+    client = MagicMock(_tx_id="tx-1")
+    client.execute_raw = AsyncMock(side_effect=error)
+
+    with pytest.raises(RawQueryError) as raised:
+        await tenancy.lock_live_org_scope(client, "org-1")
+
+    assert raised.value is error
+
+
+@pytest.mark.asyncio
+async def test_a_change_outside_a_transaction_gives_each_lock_statement_a_whole_wait(
+    monkeypatch,
+):
+    """With no transaction for its statements to share a wait in, each lock
+    statement waits the whole bound, whatever the one before it took, and
+    leaves no wait behind for the task."""
+    now = [1000.0]
+    monkeypatch.setattr(tenancy, "_monotonic", lambda: now[0])
+    bounds: list[int] = []
+
+    async def lock_statement(_query: str, _keys: list[str], left_ms: int) -> int:
+        bounds.append(left_ms)
+        now[0] += 3.0
+        return 1
+
+    client = MagicMock(_tx_id=None)
+    client.execute_raw = lock_statement
+    before = tenancy._change_lock_wait.get()
+
+    await tenancy.lock_live_org_scope(client, "org-1")
+    await tenancy.lock_live_team_scope(client, "team-1")
+
+    whole = int(tenancy.CHANGE_LOCK_TIMEOUT.total_seconds() * 1000)
+    assert (bounds, tenancy._change_lock_wait.get()) == ([whole, whole], before)
+
+
+@pytest.mark.asyncio
 async def test_graph_barrier_rechecks_graph_after_lock(mocker):
     tx = MagicMock()
     tx.execute_raw = AsyncMock()

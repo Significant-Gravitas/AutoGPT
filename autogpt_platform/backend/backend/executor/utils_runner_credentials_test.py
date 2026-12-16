@@ -37,7 +37,14 @@ def _schema() -> MagicMock:
 
     credentials_type = MagicMock()
     credentials_type.model_validate.side_effect = _validate
-    field_info = MagicMock(credential_reference_only=False, discriminator=None)
+    # The field takes the keys' provider and type, so each is checked as the
+    # runner's or someone else's, not refused as the wrong kind.
+    field_info = MagicMock(
+        credential_reference_only=False,
+        discriminator=None,
+        provider=["prov"],
+        supported_types={"api_key"},
+    )
     field_info.requires_credentials.return_value = True
     schema = MagicMock()
     schema.get_credentials_fields.return_value = {"credentials": credentials_type}

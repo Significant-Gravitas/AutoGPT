@@ -430,6 +430,11 @@ describe("contextual tips — the first second chat", () => {
     rerender(<Page />);
 
     expect(await screen.findByText("You have two chats now")).toBeDefined();
+    expect(
+      screen.getByText(
+        "Each chat keeps its own work. Switch between them here.",
+      ),
+    ).toBeDefined();
   });
 
   it("says nothing to someone who already has several chats", async () => {

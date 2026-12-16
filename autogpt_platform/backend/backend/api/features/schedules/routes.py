@@ -538,20 +538,30 @@ async def delete_graph_execution_schedule(
                 organization_id=ctx.org_id,
                 team_ids=target_team_ids,
             )
+    except NotAuthorizedError:
+        # Another account's schedule: answered as a missing one is, as an
+        # edit of it is, and left as it is, its streak with it.
+        raise _schedule_not_found(schedule_id)
     except NotFoundError:
         # Gone already, perhaps by a delete whose streak cleanup failed: a
         # retry still clears the streak, or the chat stays listed as paused.
         # One that is only outside this workspace still runs, so its streak
-        # stays with it.
+        # stays with it. Only the caller's own streak is ever cleared.
         if not await _schedule_exists(user_id, schedule_id):
             await _forget_scheduled_chat(user_id, schedule_id)
-        raise HTTPException(
-            status_code=HTTP_404_NOT_FOUND,
-            detail=f"Schedule #{schedule_id} not found",
-        )
+        raise _schedule_not_found(schedule_id)
     # A follow-up's failure streak is keyed by its schedule id.
     await _forget_scheduled_chat(user_id, schedule_id)
     return {"id": schedule_id}
+
+
+def _schedule_not_found(schedule_id: str) -> HTTPException:
+    """The answer for a schedule the caller can't see, missing or another
+    account's alike."""
+    return HTTPException(
+        status_code=HTTP_404_NOT_FOUND,
+        detail=f"Schedule #{schedule_id} not found",
+    )
 
 
 async def _schedule_exists(user_id: str, schedule_id: str) -> bool:
@@ -623,10 +633,7 @@ async def update_graph_execution_schedule(
                 team_ids=[candidate.team_id] if candidate.team_id is not None else [],
             )
     except (NotFoundError, NotAuthorizedError):
-        raise HTTPException(
-            status_code=HTTP_404_NOT_FOUND,
-            detail=f"Schedule #{schedule_id} not found",
-        )
+        raise _schedule_not_found(schedule_id)
 
     if result.next_run_time:
         result.next_run_time = convert_utc_time_to_user_timezone(

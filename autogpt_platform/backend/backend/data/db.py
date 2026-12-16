@@ -81,7 +81,14 @@ def bound_pool_wait(seconds: int) -> None:
     It sets the client's ``_datasource``, which Prisma keeps private: its
     ``connect`` takes no URL, and this shared client is built at import,
     before the process knows it is the database manager, so neither the
-    constructor nor ``connect`` can be given the bounded URL."""
+    constructor nor ``connect`` can be given the bounded URL. A Prisma that
+    no longer has it fails here, as the database manager starts, rather
+    than leave its queries' wait unbounded."""
+    if not hasattr(prisma, "_datasource"):
+        raise RuntimeError(
+            "Prisma's client has no _datasource: the database manager's pool "
+            "wait can't be bounded (backend.data.db.bound_pool_wait)"
+        )
     prisma._datasource = {"url": add_param(DATABASE_URL, "pool_timeout", str(seconds))}
 
 

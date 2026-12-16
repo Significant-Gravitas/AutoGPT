@@ -11,11 +11,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from autogpt_libs.auth.models import RequestContext
 from fastapi import HTTPException
 
 from backend.api import org_rollout
-from backend.api.features.orgs import rollout, routes
+from backend.api.features.orgs import rollout
 from backend.util import feature_flag
 
 # The gate's own reads, grants included; each test sets their answers.
@@ -230,41 +229,3 @@ async def test_a_refusal_says_why_from_the_read_that_refused(
     )
 
     assert (refusal, flag.await_count) == (reason, 1)
-
-
-async def test_converting_its_personal_org_drops_the_cached_personal_scope(
-    rollout_row: RolloutRow, monkeypatch: pytest.MonkeyPatch
-):
-    """Converting gives the account a new personal org. The process that
-    converted it looks the personal scope up again at once: the old org, a
-    team org now, is asked of the rollout like any other, not read as
-    personal for the rest of the cache's minute."""
-    rollout_row(granted=False, flag_on=False, override=None)
-    user_id = f"user-{uuid.uuid4().hex[:8]}"
-    lookup = AsyncMock(
-        side_effect=[(PERSONAL_ORG, DEFAULT_TEAM), ("new-personal-org", "new-team")]
-    )
-    monkeypatch.setattr(
-        org_rollout, "orgs_db", lambda: SimpleNamespace(get_user_default_team=lookup)
-    )
-    monkeypatch.setattr(routes, "require_org_creation", AsyncMock())
-    monkeypatch.setattr(routes.org_db, "convert_personal_org", AsyncMock())
-    owner = RequestContext(
-        user_id=user_id,
-        org_id=PERSONAL_ORG,
-        team_id=None,
-        is_org_owner=True,
-        is_org_admin=True,
-        is_org_billing_manager=False,
-        is_team_admin=False,
-        is_team_billing_manager=False,
-        seat_status="ACTIVE",
-    )
-    try:
-        before = await org_rollout.background_start_refusal(user_id, PERSONAL_ORG, None)
-        await routes.convert_org(PERSONAL_ORG, owner)
-        after = await org_rollout.background_start_refusal(user_id, PERSONAL_ORG, None)
-    finally:
-        org_rollout._cached_personal_scope.cache_delete(user_id)
-
-    assert (before, after, lookup.await_count) == (None, "off", 2)

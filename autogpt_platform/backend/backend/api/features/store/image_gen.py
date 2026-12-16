@@ -6,16 +6,12 @@ import re
 import unicodedata
 from collections.abc import Awaitable
 from enum import Enum
-from typing import TypeGuard
+from typing import Any, TypeGuard
 
 import httpx
 from fastapi import HTTPException
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from prisma.models import AgentGraph
-from replicate.client import Client as ReplicateClient
-from replicate.client import RetryTransport
-from replicate.exceptions import ReplicateError
-from replicate.helpers import FileOutput
 
 from backend.data.graph import GraphBaseMeta
 from backend.data.redis_client import get_redis_async
@@ -26,6 +22,10 @@ from backend.util.settings import Settings
 
 logger = logging.getLogger(__name__)
 settings = Settings()
+# Lazily loaded on first v1 thumbnail generation (importing ``replicate`` pulls
+# in ``numpy`` across every backend service that imports ``library.db``). Kept
+# as a module attribute so tests can monkeypatch ``image_gen.ReplicateClient``.
+ReplicateClient: Any = None
 # Per-user cap on agent thumbnails generated with the platform's provider key.
 # Documented in docs/platform/rate-limits.md: update it with any change here.
 DAILY_LIMIT = 25
@@ -289,6 +289,8 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
     auth = {"Authorization": f"Bearer {settings.secrets.replicate_api_key}"}
     # Plain HTTP, not the replicate SDK: for official models Replicate answers
     # with "version": null, which replicate 1.x can't parse.
+    from replicate.client import RetryTransport
+
     transport = RetryTransport(
         _thumbnail_transport(),
         max_attempts=_RETRY_MAX_ATTEMPTS,
@@ -456,7 +458,14 @@ async def _generate_agent_image_v1(agent: GraphBaseMeta | AgentGraph) -> io.Byte
         )
 
         # Set up Replicate client
-        client = ReplicateClient(api_token=settings.secrets.replicate_api_key)
+        from replicate.exceptions import ReplicateError
+        from replicate.helpers import FileOutput
+
+        client_cls = ReplicateClient
+        if client_cls is None:
+            from replicate.client import Client as client_cls
+
+        client = client_cls(api_token=settings.secrets.replicate_api_key)
 
         # Model parameters
         input_data = {

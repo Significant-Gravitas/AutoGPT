@@ -1,3 +1,4 @@
+import asyncio
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -33,6 +34,7 @@ from backend.data.execution import (
 )
 from backend.data.graph import GraphSettings, Link, Node
 from backend.data.model import APIKeyCredentials, CredentialsMetaInput, User
+from backend.executor.run_started import reporting_started_runs
 from backend.executor.utils import (
     CRED_ERR_INVALID_PREFIX,
     CRED_ERR_INVALID_TYPE_MISMATCH,
@@ -1219,7 +1221,7 @@ async def test_stop_graph_execution_in_review_status_cancels_pending_reviews(
     mock_get_event_bus.return_value = mock_event_bus
 
     mock_get_child_executions = mocker.patch(
-        "backend.executor.utils._get_child_executions"
+        "backend.executor.utils._get_unfinished_child_execution_ids"
     )
     mock_get_child_executions.return_value = []  # No children
 
@@ -1253,7 +1255,9 @@ async def test_stop_graph_execution_rejects_before_any_cancel_side_effect(mocker
     mock_execution_db = mocker.patch("backend.executor.utils.execution_db")
     mock_execution_db.get_graph_execution_meta = mocker.AsyncMock(return_value=None)
     mock_get_queue = mocker.patch("backend.executor.utils.get_async_execution_queue")
-    mock_get_children = mocker.patch("backend.executor.utils._get_child_executions")
+    mock_get_children = mocker.patch(
+        "backend.executor.utils._get_unfinished_child_execution_ids"
+    )
 
     with pytest.raises(NotFoundError, match="Graph execution #foreign-exec not found"):
         await stop_graph_execution(
@@ -1314,7 +1318,7 @@ async def test_stop_graph_execution_with_database_manager_when_prisma_disconnect
     mock_get_event_bus.return_value = mock_event_bus
 
     mock_get_child_executions = mocker.patch(
-        "backend.executor.utils._get_child_executions"
+        "backend.executor.utils._get_unfinished_child_execution_ids"
     )
     mock_get_child_executions.return_value = []  # No children
 
@@ -1400,14 +1404,14 @@ async def test_stop_graph_execution_cascades_to_child_with_reviews(
     mock_event_bus.publish = mocker.AsyncMock()
     mock_get_event_bus.return_value = mock_event_bus
 
-    # Mock _get_child_executions to return the child
+    # Mock the child lookup to return the child
     mock_get_child_executions = mocker.patch(
-        "backend.executor.utils._get_child_executions"
+        "backend.executor.utils._get_unfinished_child_execution_ids"
     )
 
     def get_children_side_effect(parent_id):
         if parent_id == parent_exec_id:
-            return [mock_child_exec]
+            return [child_exec_id]
         return []
 
     mock_get_child_executions.side_effect = get_children_side_effect
@@ -1427,6 +1431,187 @@ async def test_stop_graph_execution_cascades_to_child_with_reviews(
 
     # Verify both parent and child status updates
     assert mock_execution_db.update_graph_execution_stats.call_count >= 1
+
+
+@pytest.fixture
+def child_stops(mocker: MockerFixture):
+    """A parent run with 12 unfinished children (no grandchildren), whose
+    cancels are recorded with how many are in flight at once."""
+    from backend.data.execution import ExecutionStatus
+    from backend.executor import utils
+
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
+    # Every run here is the caller's, which a stop reads before it sends
+    # anything.
+    mocker.patch.object(
+        utils.execution_db,
+        "get_graph_execution_meta",
+        new=mocker.AsyncMock(
+            return_value=mocker.MagicMock(status=ExecutionStatus.RUNNING)
+        ),
+    )
+    children = [f"child-{n}" for n in range(3 * utils.CHILD_STOP_CONCURRENCY)]
+    mocker.patch(
+        "backend.executor.utils._get_unfinished_child_execution_ids",
+        side_effect=lambda parent_id: children if parent_id == "parent" else [],
+    )
+    state = {"in_flight": 0, "most": 0, "cancelled": [], "failing": None}
+
+    async def publish_message(*, message: str, **_: object) -> None:
+        run_id = utils.CancelExecutionEvent.model_validate_json(message).graph_exec_id
+        state["in_flight"] += 1
+        state["most"] = max(state["most"], state["in_flight"])
+        await asyncio.sleep(0)
+        state["in_flight"] -= 1
+        if run_id == state["failing"]:
+            raise RuntimeError("queue unavailable")
+        state["cancelled"].append(run_id)
+
+    queue = mocker.AsyncMock()
+    queue.publish_message.side_effect = publish_message
+    mocker.patch("backend.executor.utils.get_async_execution_queue", return_value=queue)
+    state["children"] = children
+    return state
+
+
+@pytest.mark.asyncio
+async def test_a_runs_children_are_stopped_a_few_at_a_time(child_stops):
+    from backend.executor.utils import CHILD_STOP_CONCURRENCY, stop_graph_execution
+
+    await stop_graph_execution(user_id="u", graph_exec_id="parent", wait_timeout=0)
+
+    assert sorted(child_stops["cancelled"]) == sorted(
+        child_stops["children"] + ["parent"]
+    )
+    assert child_stops["most"] == CHILD_STOP_CONCURRENCY
+
+
+@pytest.mark.asyncio
+async def test_a_child_that_fails_to_stop_does_not_stop_the_parents_cancel(
+    child_stops,
+):
+    from backend.executor.utils import stop_graph_execution
+
+    child_stops["failing"] = child_stops["children"][0]
+
+    await stop_graph_execution(user_id="u", graph_exec_id="parent", wait_timeout=0)
+
+    assert "parent" in child_stops["cancelled"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait_timeout,child_wait", [(15.0, 1.0), (0, 0)])
+async def test_a_child_stop_waits_at_most_briefly(
+    mocker: MockerFixture, child_stops, wait_timeout: float, child_wait: float
+):
+    from backend.data.execution import ExecutionStatus
+    from backend.executor import utils
+
+    stop = utils.stop_graph_execution
+    child_waits: dict[str, float] = {}
+
+    async def record_child(*, graph_exec_id: str, wait_timeout: float, **_) -> None:
+        child_waits[graph_exec_id] = wait_timeout
+
+    mocker.patch.object(utils, "stop_graph_execution", side_effect=record_child)
+    mocker.patch.object(
+        utils.execution_db,
+        "get_graph_execution_meta",
+        new=mocker.AsyncMock(
+            return_value=mocker.MagicMock(status=ExecutionStatus.TERMINATED)
+        ),
+    )
+    bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
+    bus.return_value.publish = mocker.AsyncMock()
+
+    await stop(user_id="u", graph_exec_id="parent", wait_timeout=wait_timeout)
+
+    assert child_waits == {child: child_wait for child in child_stops["children"]}
+
+
+@pytest.mark.asyncio
+async def test_a_queued_child_stopped_by_its_parent_is_cancelled_again_once_written(
+    mocker: MockerFixture,
+):
+    """A child the cascade stops gets the same stop as a run stopped directly:
+    written TERMINATED, then cancelled again, before the parent's cancel."""
+    from backend.data.execution import ExecutionStatus, GraphExecutionMeta
+    from backend.executor import utils
+
+    statuses = {"parent": ExecutionStatus.TERMINATED, "child": ExecutionStatus.QUEUED}
+    events: list[tuple[str, str]] = []
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
+    mocker.patch(
+        "backend.executor.utils._get_unfinished_child_execution_ids",
+        side_effect=lambda parent_id: ["child"] if parent_id == "parent" else [],
+    )
+
+    async def publish_message(*, message: str, **_: object) -> None:
+        run_id = utils.CancelExecutionEvent.model_validate_json(message).graph_exec_id
+        events.append(("cancel", run_id))
+
+    queue = mocker.AsyncMock()
+    queue.publish_message.side_effect = publish_message
+    mocker.patch("backend.executor.utils.get_async_execution_queue", return_value=queue)
+
+    def read(*, execution_id: str, user_id: str) -> GraphExecutionMeta:
+        run = mocker.MagicMock(spec=GraphExecutionMeta)
+        run.id = execution_id
+        run.status = statuses[execution_id]
+        return run
+
+    def write(*, graph_exec_id: str, status: ExecutionStatus) -> None:
+        statuses[graph_exec_id] = status
+        events.append((status.value, graph_exec_id))
+
+    execution_db = mocker.patch("backend.executor.utils.execution_db")
+    execution_db.get_graph_execution_meta = mocker.AsyncMock(side_effect=read)
+    execution_db.update_graph_execution_stats = mocker.AsyncMock(side_effect=write)
+    bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
+    bus.return_value.publish = mocker.AsyncMock()
+
+    await utils.stop_graph_execution(user_id="u", graph_exec_id="parent")
+
+    assert events == [
+        ("cancel", "child"),
+        ("TERMINATED", "child"),
+        ("cancel", "child"),
+        ("cancel", "parent"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prisma_connected", [True, False])
+async def test_the_child_lookup_goes_through_the_database_manager_without_prisma(
+    mocker: MockerFixture, prisma_connected: bool
+):
+    from backend.data.db_manager import DatabaseManagerAsyncClient
+    from backend.executor import utils
+
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = (
+        prisma_connected
+    )
+    client = mocker.MagicMock(spec_set=DatabaseManagerAsyncClient)
+    mocker.patch.object(
+        client,
+        "get_unfinished_child_graph_execution_ids",
+        new=mocker.AsyncMock(return_value=["via-database-manager"]),
+    )
+    mocker.patch(
+        "backend.executor.utils.get_database_manager_async_client",
+        return_value=client,
+    )
+    mocker.patch.object(
+        utils.execution_db,
+        "get_unfinished_child_graph_execution_ids",
+        new=mocker.AsyncMock(return_value=["via-prisma"]),
+    )
+
+    child_ids = await utils._get_unfinished_child_execution_ids("parent")
+
+    assert child_ids == (
+        ["via-prisma"] if prisma_connected else ["via-database-manager"]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -3844,13 +4029,20 @@ async def test_expert_execution_at_threshold_is_parked_unpublished(
     _mock_expert_personal_tenancy(mocker)
     needed = _spend_needed()
     required, park, queue = _mock_spend_gate(mocker, needed)
+    reported: list[str] = []
 
-    result = await add_graph_execution(
-        graph_id="g", user_id="owner", expert_id="expert-1"
-    )
+    async def report(run_id: str) -> None:
+        reported.append(run_id)
+
+    with reporting_started_runs(report):
+        result = await add_graph_execution(
+            graph_id="g", user_id="owner", expert_id="expert-1"
+        )
 
     required.assert_awaited_once_with("owner", "expert-1")
     assert result.status == ExecutionStatus.REVIEW
+    # Parked, it starts once approved, so a retry key must keep pointing at it.
+    assert reported == ["exec-id"]
     park_kwargs = park.await_args.kwargs
     assert park_kwargs["graph_exec_id"] == "exec-id"
     assert park_kwargs["needed"] is needed
@@ -5205,14 +5397,20 @@ def test_only_reviewed_blocks_override_the_input_check():
     }
     assert overriders == {
         ("AgentExecutorBlock", "get_mismatch_error"),
+        # Read a saved MusicGen version as Lyria 3.5, on a copy.
+        ("AIMusicGeneratorBlock", "validate_data"),
         # Read a saved retired Codex model as gpt-6.2-sol, on a copy (#17138).
         ("CodeGenerationBlock", "validate_data"),
         ("MCPToolBlock", "get_mismatch_error"),
         ("PerplexityBlock", "validate_data"),
+        # Read a saved deprecated model as its replacement, on a copy.
+        ("ReplicateFluxAdvancedModelBlock", "validate_data"),
         # Read a saved retired model as its replacement, on a copy (#17103).
         ("StagehandActBlock", "validate_data"),
         ("StagehandExtractBlock", "validate_data"),
         ("StagehandObserveBlock", "validate_data"),
+        # As the Flux block.
+        ("VideoNarrationBlock", "validate_data"),
     }
 
 
