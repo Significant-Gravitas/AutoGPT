@@ -15,7 +15,7 @@ from prisma.errors import DataError
 from prisma.models import Collection, CollectionRow
 
 from backend.data.db import query_raw_with_schema, transaction
-from backend.data.db_errors import sqlstate_of
+from backend.data.db_errors import DEADLOCK_DETECTED, sqlstate_of
 from backend.data.user import get_user_by_id
 from backend.util.json import SafeJson
 from backend.util.timezone_utils import get_user_timezone_or_utc
@@ -90,7 +90,6 @@ TITLE_RESULTS = 10
 # Rows listed per collection that links to a row.
 RELATED_ROWS = 20
 MAX_ACTIVITY = 30
-DEADLOCK_DETECTED = "40P01"  # Postgres SQLSTATE
 
 
 async def list_collections(user_id: str) -> list[CollectionInfo]:

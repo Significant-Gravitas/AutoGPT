@@ -4,17 +4,20 @@ through a link following that row, a changed formula recomputed in batches,
 and the schema changes the formulas no longer fit refused."""
 
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from prisma.errors import RawQueryError
 from prisma.models import (
     AgentGraph,
     AgentGraphExecution,
     Collection,
+    CollectionRow,
     CollectionRowChange,
     CollectionRule,
     CollectionRuleFire,
@@ -322,29 +325,80 @@ async def test_an_edit_landing_under_a_refresh_keeps_its_values_and_their_formul
     assert {k: annual.get(k) for k in [*expected, "total"]} == {**expected, "total": 0}
 
 
+@pytest.mark.parametrize(
+    "write, changed, change, expected",
+    [
+        (
+            {"employees": 55},
+            "deals",
+            SchemaChange(
+                change_formulas=[
+                    FormulaChange(field="size", formula="company.employees * 10")
+                ]
+            ),
+            {"size": 550},
+        ),
+        (
+            {"revenue": 7},
+            "deals",
+            SchemaChange(
+                change_formulas=[
+                    FormulaChange(field="size", formula="company.revenue * 10")
+                ]
+            ),
+            {"size": 70},
+        ),
+        (
+            {"employees": 55},
+            "lines",
+            SchemaChange(rename_fields=[FieldRename(field="amount", to="value")]),
+            {"size": 55, "total": 100},
+        ),
+    ],
+    ids=[
+        "its formula, on the value written",
+        "its formula, on a value only it reads",
+        "a field it sums, renamed",
+    ],
+)
 async def test_a_refresh_crossing_a_formula_change_ends_with_the_new_formula(
-    user_id: str, crm: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    user_id: str,
+    crm: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    write: dict[str, Any],
+    changed: str,
+    change: SchemaChange,
+    expected: dict[str, Any],
 ):
-    """Annual's size is refreshed for its company's new headcount while the owner
-    changes size's formula: whichever runs second reads the other's result."""
+    """Annual is refreshed for its company's write while the owner changes size's
+    formula or renames the field total sums: whichever runs second reads the
+    other's result."""
+    await db.write_rows(
+        user_id,
+        "Companies",
+        [{"domain": "tidewell.com", "revenue": 1}],
+        writer=SYNC,
+        match_on_key=True,
+    )
     await db.write_rows(
         user_id, "Deals", [{"deal": "Annual", "company": "tidewell.com"}], writer=SYNC
     )
-    change = SchemaChange(
-        change_formulas=[FormulaChange(field="size", formula="company.employees * 10")]
+    await db.write_rows(
+        user_id, "Lines", [{"line": "L1", "amount": 100, "deal": "Annual"}], writer=SYNC
     )
 
-    # The first rows worked out are the refresh's, with the formula it read.
+    # The first rows worked out are the refresh's, with the formulas it read.
     async with _racing(
         monkeypatch,
         "work_out_rows",
-        lambda: db.change_schema(user_id, crm["deals"], change, writer=OWNER),
+        lambda: db.change_schema(user_id, crm[changed], change, writer=OWNER),
     ):
         await db.update_row(
-            user_id, "Companies", {"employees": 55}, writer=SYNC, key="tidewell.com"
+            user_id, "Companies", write, writer=SYNC, key="tidewell.com"
         )
 
-    assert (await _values(user_id, "Deals", "Annual"))["size"] == 550
+    annual = await _values(user_id, "Deals", "Annual")
+    assert {name: annual.get(name) for name in expected} == expected
 
 
 async def test_a_formula_collection_made_during_a_retype_of_its_source_waits_for_it(
@@ -449,8 +503,19 @@ async def test_a_deals_rule_starts_on_its_own_change_or_its_total_not_on_a_looku
     assert entry.looked_up == looked_up
 
 
+@pytest.mark.parametrize(
+    "landed, tries, gave_up",
+    [(3, 3, False), (1, 1 + computed.RECOMPUTE_TRIES, True)],
+    ids=["every batch", "a batch that deadlocks on every try"],
+)
 async def test_a_changed_formula_recomputes_in_batches_behind_a_marker(
-    user_id: str, crm: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    user_id: str,
+    crm: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    landed: int,
+    tries: int,
+    gave_up: bool,
 ):
     await db.write_rows(
         user_id,
@@ -469,21 +534,72 @@ async def test_a_changed_formula_recomputes_in_batches_behind_a_marker(
         return await batch(user, collection_id, after)
 
     monkeypatch.setattr(computed, "_recompute_batch", watched)
+    execute = computed.execute_raw_with_schema
+    writes = 0
 
-    info = await db.change_schema(
-        user_id,
-        crm["deals"],
-        SchemaChange(
-            change_formulas=[FormulaChange(field="weighted", formula="amount * 2")]
-        ),
-        writer=OWNER,
+    async def deadlocking(query: str, *args: Any, **kwargs: Any) -> int:
+        nonlocal writes
+        done = await execute(query, *args, **kwargs)
+        if "jsonb_to_recordset" in query and args[0] == crm["deals"]:
+            writes += 1
+            if writes > landed:
+                # After the write, so the abort has a batch of its own to undo.
+                raise RawQueryError(_DEADLOCK)
+        return done
+
+    monkeypatch.setattr(computed, "execute_raw_with_schema", deadlocking)
+
+    with pytest.raises(RawQueryError) if gave_up else nullcontext():
+        await db.change_schema(
+            user_id,
+            crm["deals"],
+            SchemaChange(
+                change_formulas=[FormulaChange(field="weighted", formula="amount * 2")]
+            ),
+            writer=OWNER,
+        )
+
+    assert batches == [True] * tries
+    marker = await Collection.prisma().find_unique(where={"id": crm["deals"]})
+    assert marker and marker.recomputing is False
+    in_batches = await CollectionRow.prisma().find_many(
+        where={"collectionId": crm["deals"]}, order={"id": "asc"}
+    )
+    for done, row in enumerate(in_batches):
+        found = await db.get_row(user_id, "Deals", row_id=row.id)
+        assert found is not None
+        amount = found.values["amount"]
+        weighted = amount * 2 if done < landed * 2 else amount
+        assert (found.values["weighted"], found.values["label"]) == (
+            weighted,
+            f"{found.values['deal']}: {weighted}",
+        )
+    stopped = [
+        (r.getMessage(), r.__dict__.get("collection_id"), r.__dict__.get("tries"))
+        for r in caplog.records
+        if r.name == computed.__name__ and r.levelno == logging.ERROR
+    ]
+    assert stopped == (
+        [
+            (
+                "A formula recompute batch deadlocked on every try",
+                crm["deals"],
+                computed.RECOMPUTE_TRIES,
+            )
+        ]
+        if gave_up
+        else []
     )
 
-    assert batches == [True, True, True]
-    assert info.recomputing is False
-    for i in range(5):
-        values = await _values(user_id, "Deals", f"D{i}")
-        assert (values["weighted"], values["label"]) == (i * 2, f"D{i}: {i * 2}")
+
+# What the engine sends for a raw query Postgres stopped to break a deadlock.
+_DEADLOCK = {
+    "user_facing_error": {
+        "error_code": "P2010",
+        "message": "Raw query failed. Code: `40P01`. Message: `deadlock detected`",
+        "meta": {"code": "40P01", "message": "deadlock detected"},
+    }
+}
 
 
 async def test_a_schema_change_the_formulas_no_longer_fit_is_refused(

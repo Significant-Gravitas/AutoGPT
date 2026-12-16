@@ -7,9 +7,11 @@ import json
 import logging
 from typing import Any
 
+from prisma.errors import DataError
 from prisma.models import Collection, CollectionRow, CollectionRowLink
 
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
+from backend.data.db_errors import DEADLOCK_DETECTED, sqlstate_of
 from backend.data.redis_client import get_redis_async
 from backend.util.json import SafeJson
 
@@ -26,6 +28,8 @@ RECOMPUTE_BATCH = 500
 # A recompute renews its claim on the collection each batch; one that died lets
 # go after this long.
 RECOMPUTE_CLAIM_SECONDS = 120
+# Tries at a batch Postgres keeps stopping for a deadlock, before the change fails.
+RECOMPUTE_TRIES = 3
 # How often a refresh re-reads a row another write keeps changing; after that the
 # row's formulas wait for its next write, which works them out again.
 REFRESH_TRIES = 3
@@ -286,13 +290,15 @@ async def refresh_rows(
             locked = await _share(tx, user_id, collection.id)
             if locked is None:
                 return
-            moved = formulas_moved(collection, locked)
             collection, shared = locked, True
-            if moved:
-                plan = await plan_for(
-                    tx, user_id, collection, FieldSet(stored_fields(collection.fields))
-                )
-                continue
+            # Planned and worked out again under it: a schema change the first read
+            # missed, here or in a collection the formulas read, is in what it saves.
+            plan = await plan_for(
+                tx, user_id, collection, FieldSet(stored_fields(collection.fields))
+            )
+            if not plan:
+                return
+            changed = await _changed_rows(tx, user_id, collection.id, plan, pending)
         pending = []
         for row, data in changed:
             updated = await _write_formulas(tx, row, data, plan)
@@ -392,10 +398,25 @@ async def _recompute_batches(user_id: str, collection_id: str) -> None:
     redis = await get_redis_async()
     await _set_recomputing(collection_id, True)
     try:
-        after = ""
+        after: str | None = ""
+        tried = 0
         while after is not None:
             await redis.set(_claim_key(collection_id), "1", ex=RECOMPUTE_CLAIM_SECONDS)
-            after = await _recompute_batch(user_id, collection_id, after)
+            try:
+                after = await _recompute_batch(user_id, collection_id, after)
+                tried = 0
+            except DataError as e:
+                # Two collections that read each other, recomputed at once, each share
+                # the other before their own lock: no order prevents it, so try again.
+                tried += 1
+                if sqlstate_of(e) != DEADLOCK_DETECTED:
+                    raise
+                if tried == RECOMPUTE_TRIES:
+                    logger.error(
+                        "A formula recompute batch deadlocked on every try",
+                        extra={"collection_id": collection_id, "tries": tried},
+                    )
+                    raise
     finally:
         await _set_recomputing(collection_id, False)
         await release_recompute(collection_id)
@@ -404,6 +425,9 @@ async def _recompute_batches(user_id: str, collection_id: str) -> None:
 async def _recompute_batch(user_id: str, collection_id: str, after: str) -> str | None:
     """One batch from the row after *after*; the last id done, or None at the end."""
     async with transaction() as tx:
+        # Before its own lock, so a write in flight to a collection it reads commits
+        # first and is read here; the other order deadlocks with that write's refresh.
+        await _share_read(tx, user_id, collection_id)
         collection = await _lock(tx, user_id, collection_id)
         if collection is None:
             return None
@@ -447,6 +471,23 @@ async def _lock(tx: Any, user_id: str, collection_id: str) -> Collection | None:
     if not found:
         return None
     return await Collection.prisma(tx).find_unique(where={"id": collection_id})
+
+
+async def _share_read(tx: Any, user_id: str, collection_id: str) -> None:
+    """The collections *collection_id*'s formulas read, other than itself, shared."""
+    found = await Collection.prisma(tx).find_first(
+        where={"id": collection_id, "userId": user_id}
+    )
+    fields = stored_fields(found.fields) if found else []
+    read = sorted({r for f in fields for r in f.reads if r != collection_id})
+    if read:
+        await query_raw_with_schema(
+            'SELECT "id" FROM {schema_prefix}"Collection" '
+            'WHERE "id" = ANY($1::text[]) AND "userId" = $2 ORDER BY "id" FOR KEY SHARE',
+            read,
+            user_id,
+            client=tx,
+        )
 
 
 async def _share(tx: Any, user_id: str, collection_id: str) -> Collection | None:
