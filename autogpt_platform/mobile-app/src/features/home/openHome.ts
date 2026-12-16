@@ -1,6 +1,6 @@
 import { router } from "expo-router";
 
-import { setHomeDraft, type HomeDraft } from "./homeDraft";
+import { clearHomeDraft, setHomeDraft, type HomeDraft } from "./homeDraft";
 
 const OTTO = "otto";
 
@@ -13,6 +13,7 @@ const OTTO = "otto";
 export function openHome(expertID: string | null, draft?: HomeDraft) {
   const at = String(Date.now());
   if (draft) setHomeDraft(at, draft);
+  else clearHomeDraft();
   router.navigate({
     pathname: "/",
     params: { recipient: expertID ?? OTTO, at },

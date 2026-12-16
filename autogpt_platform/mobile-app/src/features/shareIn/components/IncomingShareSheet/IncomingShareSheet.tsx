@@ -8,16 +8,17 @@ import { createStyles, type } from "@/lib/theme";
 import type { SharedContent } from "../../helpers";
 import { RecipientChips } from "./components/RecipientChips";
 import { SharedPreview } from "./components/SharedPreview";
-import { useIncomingShareSheet } from "./useIncomingShareSheet";
+import { useIncomingShareSheet, type SendResult } from "./useIncomingShareSheet";
 
 interface Props {
   content: SharedContent;
-  onSend: (send: () => Promise<void>) => void;
+  onSend: (send: () => Promise<SendResult>) => void;
   onDone: () => void;
+  previousSendInterrupted: boolean;
 }
 
 /** A link, text, photo or file shared from another app: who it goes to, a note, Send. */
-export function IncomingShareSheet({ content, onSend, onDone }: Props) {
+export function IncomingShareSheet({ content, onSend, onDone, previousSendInterrupted }: Props) {
   const styles = useStyles();
   const share = useIncomingShareSheet(content, onDone);
 
@@ -30,6 +31,11 @@ export function IncomingShareSheet({ content, onSend, onDone }: Props) {
       <Text accessibilityRole="header" style={styles.heading}>
         Send to
       </Text>
+      {previousSendInterrupted ? (
+        <Text accessibilityLiveRegion="polite" style={styles.message}>
+          {"The previous share didn't send. Share it again to retry."}
+        </Text>
+      ) : null}
       <RecipientChips
         experts={share.experts}
         selectedID={share.recipientID}

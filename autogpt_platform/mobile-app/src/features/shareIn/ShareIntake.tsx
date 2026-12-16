@@ -2,6 +2,7 @@ import { useShareIntentContext, type ShareIntent } from "expo-share-intent";
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { IncomingShareSheet } from "./components/IncomingShareSheet/IncomingShareSheet";
+import type { SendResult } from "./components/IncomingShareSheet/useIncomingShareSheet";
 import { sharedContent, type SharedContent } from "./helpers";
 import { discardSharedCopies, shareCopyFolders } from "./sharedCopies";
 
@@ -20,7 +21,8 @@ export function ShareIntake() {
   }
   const delivery = intent ? tracked.delivery : null;
   const current = useRef<Delivery | null>(null);
-  const inFlight = useRef(new WeakMap<Delivery, Promise<void>>());
+  const inFlight = useRef(new WeakMap<Delivery, Promise<SendResult>>());
+  const [interruptedDelivery, setInterruptedDelivery] = useState<number | null>(null);
   useLayoutEffect(() => {
     const previous = current.current;
     current.current = delivery;
@@ -29,7 +31,12 @@ export function ShareIntake() {
       const copies = previous.content.files.filter((file) => !retained.has(file.uri));
       const sending = inFlight.current.get(previous);
       if (sending) {
-        void sending.finally(() => discardSharedCopies(copies));
+        void sending.then((result) => {
+          discardSharedCopies(copies);
+          if (result === "interrupted" && current.current === delivery) {
+            setInterruptedDelivery(delivery.key);
+          }
+        });
       } else {
         discardSharedCopies(copies);
       }
@@ -41,6 +48,7 @@ export function ShareIntake() {
     <IncomingShareSheet
       key={delivery.key}
       content={delivery.content}
+      previousSendInterrupted={interruptedDelivery === delivery.key}
       onSend={(send) => {
         if (current.current === delivery && !inFlight.current.has(delivery)) {
           const sending = send().finally(() => inFlight.current.delete(delivery));

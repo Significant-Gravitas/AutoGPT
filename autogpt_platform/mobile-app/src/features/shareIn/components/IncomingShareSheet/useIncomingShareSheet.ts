@@ -26,6 +26,8 @@ type Upload =
   | { status: "ready"; file: UploadedFile }
   | { status: "failed" };
 
+export type SendResult = "interrupted" | void;
+
 export function useIncomingShareSheet(content: SharedContent, onDone: () => void) {
   // null is Otto.
   const [recipientID, setRecipientID] = useState<string | null>(null);
@@ -90,7 +92,7 @@ export function useIncomingShareSheet(content: SharedContent, onDone: () => void
     return failure ? null : done;
   }
 
-  async function send() {
+  async function send(): Promise<SendResult> {
     if (!mounted.current || !hasSomething || isSendingRef.current) return;
     const generation = sessionGeneration();
     const isCurrent = () => mounted.current && sessionGeneration() === generation;
@@ -99,7 +101,8 @@ export function useIncomingShareSheet(content: SharedContent, onDone: () => void
     setError(null);
     try {
       const files = await uploadAll(isCurrent);
-      if (!files || !isCurrent()) return;
+      if (!isCurrent()) return "interrupted";
+      if (!files) return;
       await startChat(
         shareMessage(note, content.text),
         recipientID ?? undefined,
@@ -107,7 +110,7 @@ export function useIncomingShareSheet(content: SharedContent, onDone: () => void
       );
       if (isCurrent()) finish();
     } catch (caught) {
-      if (!isCurrent()) return;
+      if (!isCurrent()) return "interrupted";
       if (isSessionGone(caught)) {
         void signOut();
         return;

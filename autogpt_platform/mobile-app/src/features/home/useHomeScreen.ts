@@ -55,6 +55,9 @@ export function useHomeScreen() {
     if (next) {
       setDraft(next);
       files.replace(next.files);
+    } else if (draft) {
+      setDraft(null);
+      files.clear();
     }
   }
   // Asked once, the first time Home opens after sign-in; Settings changes it later.

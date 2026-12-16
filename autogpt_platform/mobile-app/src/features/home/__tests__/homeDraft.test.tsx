@@ -160,3 +160,21 @@ it("clears the submitted draft's attachment warning after sending", async () => 
   expect(startChat).toHaveBeenCalledWith("Check this", undefined, []);
   expect(screen.queryByText("That file is too large to attach.")).toBeNull();
 });
+
+it("opens a new chat without text or files from the previous share", async () => {
+  setHomeDraft("45", {
+    text: "Private report",
+    files: [{ id: "file-3", name: "private.pdf", isImage: false }],
+  });
+  mockParams = { recipient: "first-expert", at: "45" };
+  const client = newClient();
+  const view = await render(homeTree(client));
+  expect(screen.getByText("Composer: Private report")).toBeTruthy();
+  expect(screen.getByText("private.pdf (ready)")).toBeTruthy();
+
+  mockParams = { recipient: "second-expert", at: "46" };
+  await view.rerender(homeTree(client));
+
+  expect(screen.getByText("Composer: ")).toBeTruthy();
+  expect(screen.queryByText("private.pdf (ready)")).toBeNull();
+});

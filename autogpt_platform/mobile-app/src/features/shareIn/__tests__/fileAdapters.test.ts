@@ -50,12 +50,14 @@ test("does not upload after a photo finishes shrinking under a stale session", a
 
 test("removes a resized copy after upload failure and keeps the original for retry", async () => {
   const photo = { ...pdf, isImage: true, shrinkFirst: true, mimeType: "image/jpeg" };
+  let deletionsBeforeUpload: number | undefined;
   jest.mocked(shrinkPhoto).mockResolvedValueOnce({ ...photo, uri: resized, shrinkFirst: false });
   jest.mocked(uploadSessionFile).mockImplementationOnce(async () => {
-    expect(mockDelete).not.toHaveBeenCalled();
+    deletionsBeforeUpload = mockDelete.mock.calls.length;
     throw new Error("offline");
   });
   await expect(uploadShared(photo, () => true)).resolves.toMatchObject({ ok: false });
+  expect(deletionsBeforeUpload).toBe(0);
   expect(mockDelete).toHaveBeenCalledTimes(1);
   expect(mockDelete).toHaveBeenCalledWith(resized);
 });

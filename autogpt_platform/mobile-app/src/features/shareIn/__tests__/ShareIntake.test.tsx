@@ -209,6 +209,7 @@ it("keeps a new share open when the earlier upload finishes", async () => {
     complete({ ok: true, file: { id: "file-1", name: "report.pdf", isImage: false } });
   });
   expect(screen.getByDisplayValue("Keep this")).toBeTruthy();
+  expect(screen.getByText("The previous share didn't send. Share it again to retry.")).toBeTruthy();
   expect(startChat).not.toHaveBeenCalled();
   expect(mockReset).not.toHaveBeenCalled();
   expect(discardSharedCopies).toHaveBeenCalledWith([
