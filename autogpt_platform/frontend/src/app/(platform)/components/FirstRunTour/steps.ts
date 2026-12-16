@@ -42,7 +42,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     id: "chats",
     icon: BubbleChatIcon,
-    title: "Every task gets its own chat",
+    title: "Every request gets its own chat",
     body: "Ask Otto for something and it starts a new chat. They all stay here, so you can pick any of them back up.",
     targets: ["chats"],
     inSidebar: true,

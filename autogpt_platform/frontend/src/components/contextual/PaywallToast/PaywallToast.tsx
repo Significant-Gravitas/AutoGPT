@@ -49,19 +49,34 @@ export function PlanRequiredDescription({ detail }: PlanRequiredProps) {
     : "Ask whoever runs this server to set one up.";
 }
 
-export function PaywallToastAction() {
+export function MaxRequiredDescription() {
+  const isBillingEnabled = useIsBillingEnabled();
+  return isBillingEnabled
+    ? "Use your ChatGPT subscription on Max or higher."
+    : "Ask whoever runs this server to set one up.";
+}
+
+interface ActionProps {
+  label?: string;
+  href?: string;
+}
+
+export function PaywallToastAction({
+  label = "See plans",
+  href = BILLING_PATH,
+}: ActionProps) {
   const isBillingEnabled = useIsBillingEnabled();
   const { isTeamOrg } = useActiveOrgWallet();
   if (!isBillingEnabled || isTeamOrg) return null;
   return (
     <Button
       as="NextLink"
-      href={BILLING_PATH}
+      href={href}
       size="small"
       variant="secondary"
       onClick={() => sonnerToast.dismiss(PAYWALL_TOAST_KEY)}
     >
-      See plans
+      {label}
     </Button>
   );
 }

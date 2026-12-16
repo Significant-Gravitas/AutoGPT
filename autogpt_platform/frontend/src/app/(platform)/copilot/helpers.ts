@@ -6,6 +6,7 @@ import {
   ORG_HEADER_NAME,
   TEAM_HEADER_NAME,
 } from "@/services/org-team/header-names";
+import { AuthTokenUnavailableError } from "@/lib/autogpt-server-api/helpers";
 import type { ChatStatus, UIMessage } from "ai";
 
 import { deleteV2DisconnectSessionStream } from "@/app/api/__generated__/endpoints/chat/chat";
@@ -46,9 +47,10 @@ export async function getCopilotAuthHeaders(
   scope?: CopilotTenantScope,
 ): Promise<Record<string, string>> {
   const { token, error, retryable } = await getWebSocketToken();
+  if (error && retryable) throw new AuthTokenUnavailableError();
   if (error || !token) {
     console.warn("[Copilot] Failed to get auth token:", error);
-    throw new CopilotAuthError({ retryable: retryable === true });
+    throw new CopilotAuthError();
   }
   return {
     Authorization: `Bearer ${token}`,
@@ -65,18 +67,11 @@ export async function getCopilotAuthHeaders(
   };
 }
 
-/**
- * No usable session token. Without `retryable`, the server answered that
- * there is no session: signed out, not offline. With it, the token service
- * failed instead, and a later lookup may work.
- */
+/** The server answered and has no session token: signed out, not offline. */
 export class CopilotAuthError extends Error {
-  readonly retryable: boolean;
-
-  constructor({ retryable = false }: { retryable?: boolean } = {}) {
+  constructor() {
     super("Authentication failed — please sign in again.");
     this.name = "CopilotAuthError";
-    this.retryable = retryable;
   }
 }
 

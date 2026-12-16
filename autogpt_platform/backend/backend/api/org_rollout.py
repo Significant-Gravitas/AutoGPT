@@ -8,6 +8,12 @@ without its user, is asked what a request there is
 (`background_start_refusal`). Explicit shared scopes are rejected, never
 rewritten.
 
+With organizations off for the caller, a request that names an organization
+(``X-Org-Id``) or a team (``X-Team-Id``) may name only the caller's own
+personal organization and, if it names a team, that organization's default
+team. Routes marked :func:`org_rollout_cleanup` skip the check, so an account
+whose organizations were switched off can still leave and tidy up.
+
 API keys and OAuth tokens are persisted with their scope too, so the flag does
 not gate them: ``credential_scope`` says where one acts, which is where it was
 issued, as upstream's organization-scoped credentials do. Whether its owner is
@@ -29,6 +35,7 @@ from pydantic import BaseModel, Field
 
 from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.orgs.rollout import (
+    COLLABORATION_REFUSED,
     org_collaboration_answer,
     org_collaboration_enabled,
 )
@@ -40,6 +47,7 @@ from backend.util.feature_flag import posthog as flag_backend
 
 _Endpoint = TypeVar("_Endpoint", bound=Callable[..., object])
 _cleanup_endpoints: set[Callable[..., object]] = set()
+_SCOPE_HEADERS = ("X-Org-Id", "X-Team-Id")
 # The caller's personal org and its default team.
 DefaultTeamLookup = Callable[[str], Awaitable[tuple[str | None, str | None]]]
 # What background work was starting when the gate refused it: a workflow's
@@ -81,6 +89,8 @@ def install_org_rollout_boundary(app: FastAPI) -> None:
 
 
 def org_rollout_cleanup(endpoint: _Endpoint) -> _Endpoint:
+    """Mark a route that stays open with organizations off: leaving, removing
+    and declining, so nobody is stuck in an organization they can't use."""
     _cleanup_endpoints.add(endpoint)
     return endpoint
 
@@ -91,11 +101,16 @@ async def get_rollout_request_context(
     jwt_payload: dict = Security(get_unbanned_jwt_payload),
 ) -> RequestContext:
     ctx = await resolve_request_context(request, jwt_payload)
-    if request.scope.get("endpoint") not in _cleanup_endpoints and any(
-        request.headers.get(header, "").strip() for header in ("X-Org-Id", "X-Team-Id")
-    ):
+    named = {
+        header: request.headers.get(header, "").strip() for header in _SCOPE_HEADERS
+    }
+    if request.scope.get("endpoint") not in _cleanup_endpoints and any(named.values()):
+        # The team as the request names it: the resolver drops a team that
+        # isn't usable in the organization, and a named scope is refused,
+        # never rewritten. A request that names no team is checked in the
+        # team it resolved to, which the context read.
         await require_personal_scope_without_collaboration(
-            ctx.user_id, ctx.org_id, ctx.team_id, context=ctx
+            ctx.user_id, ctx.org_id, named["X-Team-Id"] or ctx.team_id, context=ctx
         )
     # Recorded once every check has passed: the live-tenancy barriers this
     # request reaches answer from it when its scope needs no locks
@@ -129,10 +144,7 @@ async def require_personal_scope_without_collaboration(
         )
     if known:
         return
-    raise HTTPException(
-        status_code=403,
-        detail="Organization collaboration is not enabled for this account",
-    )
+    raise HTTPException(status_code=403, detail=COLLABORATION_REFUSED)
 
 
 async def background_start_refusal(
@@ -205,23 +217,12 @@ async def _personal_scope_of(user_id: str) -> tuple[str | None, str | None]:
     return await _cached_personal_scope(user_id) or (None, None)
 
 
-def forget_personal_scope(user_id: str) -> None:
-    """Drop this process's cached personal scope of *user_id*
-    (`_cached_personal_scope`), once the account has converted its personal
-    org into a team org and so has a new one: its next start looks it up
-    again. Another process's catches up within the minute it is kept."""
-    _cached_personal_scope.cache_delete(user_id)
-
-
 @cached(maxsize=4096, ttl_seconds=ACCESS_CACHE_SECONDS, cache_none=False)
 async def _cached_personal_scope(user_id: str) -> tuple[str, str | None] | None:
-    """`_personal_scope_of`, kept a minute in this process. Neither changes
-    but by converting the personal org into a team org, which gives the
-    account a new one: the process that converts it forgets the old one at
-    once (`forget_personal_scope`), and another may read it as personal for
-    up to that minute, which an account that converted, and so may use
-    organizations, would pass anyway. None, not cached, when the account has
-    none and making one failed."""
+    """`_personal_scope_of`, kept a minute in this process. An account's
+    personal org and its default team don't change: converting a personal
+    org into a team org, which would give it a new one, isn't served. None,
+    not cached, when the account has none and making one failed."""
     org_id, team_id = await orgs_db().get_user_default_team(user_id)
     return (org_id, team_id) if org_id is not None else None
 

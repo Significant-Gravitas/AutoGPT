@@ -18,6 +18,7 @@ from backend.api.external.middleware import (
     require_resource_permission,
 )
 from backend.api.external.rate_limit import EXECUTION_LIMIT, READ_LIMIT
+from backend.api.features.search.hybrid_search import bound_search_query
 from backend.api.utils.json_body import json_body_response
 from backend.blocks._base import AnyBlockSchema
 from backend.copilot.capabilities.block_meta import is_graph_only_block
@@ -39,6 +40,8 @@ from backend.executor.direct_block_execution import (
     DirectBlockExecutionBusyError,
     DirectBlockExecutionLimitError,
     DirectBlockExecutionTimeoutError,
+    DirectBlockNeedsCredentialsError,
+    check_direct_block_credentials,
     claim_direct_block_execution_slot,
     run_block_in_child,
 )
@@ -164,6 +167,12 @@ async def _execute_graph_block_live(
             status_code=403,
             detail=f"Block #{block_id} can only run inside a workflow.",
         )
+    try:
+        check_direct_block_credentials(obj, data)
+    except DirectBlockNeedsCredentialsError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+        ) from e
 
     user = await user_db.get_user_by_id(auth.user_id)
     if not user:
@@ -479,13 +488,13 @@ async def get_graph_execution_results(
 @v1_router.get(
     path="/store/agents",
     tags=["store"],
-    dependencies=[
-        Security(require_auth),  # data is public; auth required as anti-DDoS
-        READ_LIMIT,
-    ],
+    dependencies=[READ_LIMIT],
     response_model=store_model.StoreAgentsResponse,
 )
 async def get_store_agents(
+    # Data is public; auth is required as anti-DDoS, and names whoever asked
+    # when their query is too long for the search engine.
+    auth: APIAuthorizationInfo = Security(require_auth),
     featured: bool = False,
     creator: str | None = None,
     sorted_by: store_db.StoreAgentsSortOptions | None = None,
@@ -518,6 +527,11 @@ async def get_store_agents(
     # page_size stays uncapped in v1, but the query's offset and limit are 64-bit.
     if page * page_size >= 2**63:
         raise HTTPException(status_code=422, detail="Page size is too large")
+
+    # Bounded here rather than inside the cached call, whose key is its
+    # arguments: a user id there would fragment a cache of public listings.
+    if search_query:
+        search_query, _ = bound_search_query(search_query, user_id=auth.user_id)
 
     agents = await store_cache.get_cached_store_agents(
         featured=featured,

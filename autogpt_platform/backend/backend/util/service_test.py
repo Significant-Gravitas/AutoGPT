@@ -2287,6 +2287,7 @@ _ANSWERED_SHARED_ERRORS = {
     # A request refused at admission: its caller is told to come back, not
     # retried by the client.
     "RequestSlotUnavailableError",
+    "RoutineChangingError",
     "RoutineNotFoundError",
     "RoutineUnansweredAsksError",
     # The scheduler's refusal of a schedule's creator: its message is
@@ -2295,6 +2296,7 @@ _ANSWERED_SHARED_ERRORS = {
     "ScheduleLimitError",
     "SchedulerUnavailableError",
     "SharedCredentialsRefusedError",
+    "SubGraphsTooLargeError",
     "UserBannedError",
     "UserPaywalledError",
     "WebhookRegistrationError",

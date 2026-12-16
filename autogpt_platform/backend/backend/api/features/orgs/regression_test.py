@@ -1281,6 +1281,7 @@ class TestRegressionStore:
         mock_graph.id = GRAPH_ID
         mock_graph.organizationId = None
         mock_graph.teamId = None
+        mock_graph.userId = USER_ID
         mock_graph.User = MagicMock()
         mock_graph.User.Profile = MagicMock()
         self.mock_agent_graph_actions.find_first = AsyncMock(return_value=mock_graph)

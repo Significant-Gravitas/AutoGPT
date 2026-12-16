@@ -26,6 +26,7 @@ from backend.copilot.tools.create_agent import CreateAgentTool
 from backend.copilot.tools.external_scope import (
     external_tenancy,
     external_tenant,
+    graph_in_reach,
     in_tenant,
 )
 from backend.copilot.tools.helpers import require_guide_read, require_library_check
@@ -77,6 +78,31 @@ def test_in_tenant(organization_id: str | None, tenant: str | None, visible: boo
     assert in_tenant(organization_id, tenant) is visible
 
 
+@pytest.mark.parametrize(
+    "session, tenant",
+    [(_external(), "org-1"), (_chat(), None)],
+    ids=["mcp call", "chat"],
+)
+@pytest.mark.parametrize("entry_id, in_reach", [("lib-1", True), (None, False)])
+async def test_a_graph_filter_reads_only_the_callers_entry_id(
+    session: ChatSession,
+    tenant: str | None,
+    entry_id: str | None,
+    in_reach: bool,
+):
+    """An MCP call looks only in its organization; a chat anywhere. The lookup
+    reads the id alone, archived entries included (see the library's
+    `graph_lookup_db_test.py`), not the entry with its schedules."""
+    lookup = AsyncMock(return_value=entry_id)
+    with patch(
+        "backend.copilot.tools.external_scope.library_db",
+        return_value=MagicMock(get_library_agent_id_in_tenant=lookup),
+    ):
+        assert await graph_in_reach(USER, "graph-1", session) is in_reach
+
+    lookup.assert_awaited_once_with(USER, "graph-1", organization_id=tenant)
+
+
 def test_an_external_call_needs_no_earlier_call_in_its_session():
     """Each MCP call gets a fresh session, so a history check could never pass."""
     assert require_guide_read(_external(), "create_agent") is None
@@ -116,11 +142,6 @@ def test_an_external_call_needs_no_earlier_call_in_its_session():
             "validate_agent_graph",
             {"agent_json_ref": "agent.json"},
             [APIKeyPermission.READ_FILES],
-        ),
-        (
-            "fix_agent_graph",
-            {"agent_json": {"nodes": [{"id": "n1"}]}, "write_to": "fixed.json"},
-            [APIKeyPermission.WRITE_FILES],
         ),
         (
             "find_library_agent",
@@ -216,7 +237,7 @@ async def test_run_outputs_of_an_agent_in_another_organization_are_not_found():
     )
 
     with patch("backend.copilot.tools.agent_output.library_db", return_value=lib):
-        agent, error = await AgentOutputTool()._resolve_agent(
+        agent, miss = await AgentOutputTool()._resolve_agent(
             user_id=USER,
             agent_name=None,
             library_agent_id="agent-1",
@@ -225,7 +246,9 @@ async def test_run_outputs_of_an_agent_in_another_organization_are_not_found():
         )
 
     assert agent is None
-    assert error == "Library workflow 'agent-1' not found"
+    assert miss is not None
+    assert miss.message == "Library workflow 'agent-1' not found"
+    assert miss.error == "agent_not_found"
 
 
 @pytest.mark.parametrize("external_caller", [True, False])
@@ -238,7 +261,7 @@ async def test_a_failed_agent_name_search_tells_an_external_caller_no_internals(
     )
 
     with patch("backend.copilot.tools.agent_output.library_db", return_value=lib):
-        agent, error = await AgentOutputTool()._resolve_agent(
+        agent, miss = await AgentOutputTool()._resolve_agent(
             user_id=USER,
             agent_name="Mailer",
             library_agent_id=None,
@@ -248,8 +271,8 @@ async def test_a_failed_agent_name_search_tells_an_external_caller_no_internals(
         )
 
     assert agent is None
-    assert error is not None
-    assert ("LibraryAgent" in error) is not external_caller
+    assert miss is not None
+    assert ("LibraryAgent" in miss.message) is not external_caller
 
 
 @pytest.mark.parametrize(

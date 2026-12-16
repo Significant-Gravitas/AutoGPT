@@ -36,11 +36,13 @@ async def test_unavailable_flag_defaults_to_disabled(monkeypatch):
     # The shared-memory gate is the organization gate; without an override
     # or a grant it is the rollout flag.
     monkeypatch.delenv("FORCE_FLAG_SHOW_ORG_SETTINGS")
+    # PostHog gave no answer for the account, so the default stood in: a no,
+    # whatever that default said.
     with patch.object(
-        org_rollout, "is_feature_enabled", AsyncMock(return_value=False)
+        org_rollout, "evaluate_feature_flag", AsyncMock(return_value=(True, False))
     ) as flag:
         assert not await rollout.shared_memory_enabled("user-1")
-        flag.assert_awaited_once_with(Flag.SHOW_ORG_SETTINGS, "user-1", default=False)
+        flag.assert_awaited_once_with(Flag.SHOW_ORG_SETTINGS, "user-1")
         flag.reset_mock()
         assert not await rollout.shared_memory_enabled(None)
         flag.assert_not_awaited()

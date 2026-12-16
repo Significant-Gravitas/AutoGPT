@@ -494,16 +494,16 @@ async def get_workspace_file_by_path(
     return WorkspaceFile.from_db(file) if file else None
 
 
-async def list_internal_file_ids(user_id: str, file_ids: list[str]) -> set[str]:
-    """Which of these files, in the user's own workspace, are Otto's working
-    files (``isInternal``). Soft-deleted rows still answer."""
+async def list_hidden_file_ids(user_id: str, file_ids: list[str]) -> set[str]:
+    """Which of these files, in the user's own workspace, the user's file lists
+    leave out: deleted ones, and Otto's working files (``isInternal``)."""
     if not file_ids:
         return set()
     rows = await UserWorkspaceFile.prisma().find_many(
         where={
             "id": {"in": file_ids},
-            "isInternal": True,
             "Workspace": {"is": {"userId": user_id}},
+            "OR": [{"isDeleted": True}, {"isInternal": True}],
         }
     )
     return {row.id for row in rows}
@@ -577,72 +577,30 @@ async def list_workspace_files(
     Returns:
         List of WorkspaceFile instances
     """
-    scope_branches = _scope_branches(allowed_path_prefixes, include_user_files)
-    if scope_branches is not None and not scope_branches:
+    where = _files_where(
+        workspace_id,
+        path_prefix=path_prefix,
+        path_not_starts_with=path_not_starts_with,
+        include_deleted=include_deleted,
+        name_contains=name_contains,
+        metadata_equals=metadata_equals,
+        metadata_not_equals=metadata_not_equals,
+        folder_id=folder_id,
+        folder_ids=folder_ids,
+        root_only=root_only,
+        organization_id=organization_id,
+        team_id=team_id,
+        user_global_config=user_global_config,
+        allowed_path_prefixes=allowed_path_prefixes,
+        include_user_files=include_user_files,
+        include_internal=include_internal,
+        created_after=created_after,
+        created_before=created_before,
+    )
+    if where is None:
         return []
-    where_clause: UserWorkspaceFileWhereInput = {
-        "workspaceId": workspace_id,
-        **_workspace_scope_where(
-            organization_id,
-            team_id,
-            user_global_config=user_global_config,
-        ),
-    }
-
-    if not include_deleted:
-        where_clause["isDeleted"] = False
-
-    if not include_internal:
-        where_clause["isInternal"] = False
-
-    if folder_id:
-        where_clause["folderId"] = folder_id
-    elif folder_ids is not None:
-        if not folder_ids:
-            return []
-        where_clause["folderId"] = {"in": folder_ids}
-    elif root_only:
-        where_clause["folderId"] = None
-
-    if path_prefix:
-        # Normalize prefix
-        if not path_prefix.startswith("/"):
-            path_prefix = f"/{path_prefix}"
-        where_clause["path"] = {"startswith": escape_like(path_prefix)}
-
-    not_clause: list[UserWorkspaceFileWhereInput] = []
-    if path_not_starts_with:
-        if not path_not_starts_with.startswith("/"):
-            path_not_starts_with = f"/{path_not_starts_with}"
-        not_clause.append({"path": {"startswith": escape_like(path_not_starts_with)}})
-
-    if metadata_equals is not None:
-        where_clause["metadata"] = {"equals": SafeJson(metadata_equals)}
-
-    if metadata_not_equals is not None:
-        not_clause.append({"metadata": {"equals": SafeJson(metadata_not_equals)}})
-
-    if not_clause:
-        where_clause["NOT"] = not_clause
-
-    if name_contains:
-        where_clause["name"] = {
-            "contains": escape_like(name_contains),
-            "mode": "insensitive",
-        }
-
-    if created_after is not None and created_before is not None:
-        where_clause["createdAt"] = {"gte": created_after, "lt": created_before}
-    elif created_after is not None:
-        where_clause["createdAt"] = {"gte": created_after}
-    elif created_before is not None:
-        where_clause["createdAt"] = {"lt": created_before}
-
-    if scope_branches:
-        where_clause["AND"] = [{"OR": scope_branches}]
-
     files = await UserWorkspaceFile.prisma().find_many(
-        where=where_clause,
+        where=where,
         order={"createdAt": "desc"},
         take=limit,
         skip=offset,
@@ -713,9 +671,54 @@ async def count_workspace_files(
     Returns:
         Number of files
     """
+    where = _files_where(
+        workspace_id,
+        path_prefix=path_prefix,
+        include_deleted=include_deleted,
+        folder_id=folder_id,
+        folder_ids=folder_ids,
+        root_only=root_only,
+        organization_id=organization_id,
+        team_id=team_id,
+        user_global_config=user_global_config,
+        all_scopes=all_scopes,
+        allowed_path_prefixes=allowed_path_prefixes,
+        include_user_files=include_user_files,
+        include_internal=include_internal,
+    )
+    if where is None:
+        return 0
+    return await UserWorkspaceFile.prisma().count(where=where)
+
+
+def _files_where(
+    workspace_id: str,
+    *,
+    path_prefix: Optional[str] = None,
+    path_not_starts_with: Optional[str] = None,
+    include_deleted: bool = False,
+    name_contains: Optional[str] = None,
+    metadata_equals: Optional[dict] = None,
+    metadata_not_equals: Optional[dict] = None,
+    folder_id: Optional[str] = None,
+    folder_ids: Optional[list[str]] = None,
+    root_only: bool = False,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    user_global_config: bool = False,
+    all_scopes: bool = False,
+    allowed_path_prefixes: Optional[list[str]] = None,
+    include_user_files: bool = False,
+    include_internal: bool = True,
+    created_after: Optional[datetime] = None,
+    created_before: Optional[datetime] = None,
+) -> Optional[UserWorkspaceFileWhereInput]:
+    """The filter :func:`list_workspace_files` documents, or ``None`` when it
+    can match nothing; built once so a count always totals the listing. The
+    organization and team scope it, unless *all_scopes* (a count across them)."""
     scope_branches = _scope_branches(allowed_path_prefixes, include_user_files)
     if scope_branches is not None and not scope_branches:
-        return 0
+        return None
     where_clause: UserWorkspaceFileWhereInput = {"workspaceId": workspace_id}
     if not all_scopes:
         where_clause.update(
@@ -727,6 +730,7 @@ async def count_workspace_files(
         )
     if not include_deleted:
         where_clause["isDeleted"] = False
+
     if not include_internal:
         where_clause["isInternal"] = False
 
@@ -734,7 +738,7 @@ async def count_workspace_files(
         where_clause["folderId"] = folder_id
     elif folder_ids is not None:
         if not folder_ids:
-            return 0
+            return None
         where_clause["folderId"] = {"in": folder_ids}
     elif root_only:
         where_clause["folderId"] = None
@@ -745,10 +749,38 @@ async def count_workspace_files(
             path_prefix = f"/{path_prefix}"
         where_clause["path"] = {"startswith": escape_like(path_prefix)}
 
+    not_clause: list[UserWorkspaceFileWhereInput] = []
+    if path_not_starts_with:
+        if not path_not_starts_with.startswith("/"):
+            path_not_starts_with = f"/{path_not_starts_with}"
+        not_clause.append({"path": {"startswith": escape_like(path_not_starts_with)}})
+
+    if metadata_equals is not None:
+        where_clause["metadata"] = {"equals": SafeJson(metadata_equals)}
+
+    if metadata_not_equals is not None:
+        not_clause.append({"metadata": {"equals": SafeJson(metadata_not_equals)}})
+
+    if not_clause:
+        where_clause["NOT"] = not_clause
+
+    if name_contains:
+        where_clause["name"] = {
+            "contains": escape_like(name_contains),
+            "mode": "insensitive",
+        }
+
+    if created_after is not None and created_before is not None:
+        where_clause["createdAt"] = {"gte": created_after, "lt": created_before}
+    elif created_after is not None:
+        where_clause["createdAt"] = {"gte": created_after}
+    elif created_before is not None:
+        where_clause["createdAt"] = {"lt": created_before}
+
     if scope_branches:
         where_clause["AND"] = [{"OR": scope_branches}]
 
-    return await UserWorkspaceFile.prisma().count(where=where_clause)
+    return where_clause
 
 
 async def rename_workspace_file(

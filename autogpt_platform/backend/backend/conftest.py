@@ -121,6 +121,8 @@ def no_org_access_grants(request: pytest.FixtureRequest, monkeypatch):
     """
     if request.node.get_closest_marker("real_org_access"):
         return
+    # Imported here, like SpinTestServer above: the gate's modules read
+    # DATABASE_URL on import, before load_dotenv has run at the top.
     from backend.api.features.orgs import rollout
 
     async def no_grant(_user_id: str) -> bool:

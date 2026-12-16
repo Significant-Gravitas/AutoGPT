@@ -5,10 +5,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import orjson
 import pytest
 import pytest_asyncio
+from prisma.models import AgentPreset
 from pydantic import SecretStr
 
 from backend.api.features.library import db as library_db_module
+from backend.api.features.orgs.db import get_user_default_team
 from backend.copilot.context import set_turn_unattended
+from backend.copilot.model import ChatSession
 from backend.data.execution import (
     ExecutionStatus,
     GraphExecutionMeta,
@@ -26,6 +29,7 @@ from backend.util.exceptions import (
     ExpertPrivateTenancyNotFoundError,
     GraphValidationError,
     NotAuthorizedError,
+    NotFoundError,
     ScheduleCreatorAccessRevoked,
 )
 
@@ -233,10 +237,60 @@ async def test_run_agent_invalid_agent_id(setup_test_data):
     assert isinstance(response.output, str)
     result_data = orjson.loads(response.output)
     assert "message" in result_data
-    # Should get an error about failed setup or not found
-    assert any(
-        phrase in result_data["message"].lower() for phrase in ["not found", "failed"]
+    assert "not found" in result_data["message"].lower()
+    # A slug naming no workflow is an error with the code every tool uses.
+    assert result_data.get("error") == "agent_not_found"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_run_agent_unavailable_store_version_is_agent_not_found(setup_test_data):
+    """A listing whose version is no longer available names no workflow: the
+    same agent_not_found as an unknown slug, not a failure."""
+    user = setup_test_data["user"]
+
+    with patch(
+        "backend.copilot.tools.run_agent.fetch_graph_from_store_slug",
+        AsyncMock(side_effect=NotFoundError("version unavailable")),
+    ):
+        response = await RunAgentTool().execute(
+            user_id=user.id,
+            session_id=str(uuid.uuid4()),
+            tool_call_id=str(uuid.uuid4()),
+            username_agent_slug="alice/digest",
+            inputs={},
+            dry_run=False,
+            session=make_session(user_id=user.id),
+        )
+
+    assert isinstance(response.output, str)
+    result_data = orjson.loads(response.output)
+    assert result_data.get("type") == "error"
+    assert result_data.get("error") == "agent_not_found"
+    assert "alice/digest" in result_data["message"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_run_agent_unknown_library_agent_id(setup_test_data):
+    """A library_agent_id naming nothing is agent_not_found, as in
+    view_agent_output."""
+    user = setup_test_data["user"]
+    unknown = str(uuid.uuid4())
+
+    response = await RunAgentTool().execute(
+        user_id=user.id,
+        session_id=str(uuid.uuid4()),
+        tool_call_id=str(uuid.uuid4()),
+        library_agent_id=unknown,
+        inputs={},
+        dry_run=False,
+        session=make_session(user_id=user.id),
     )
+
+    assert isinstance(response.output, str)
+    result_data = orjson.loads(response.output)
+    assert result_data.get("type") == "error"
+    assert result_data.get("error") == "agent_not_found"
+    assert unknown in result_data["message"]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -484,6 +538,7 @@ async def test_run_agent_invalid_slug_format(setup_test_data):
     # Should return error
     assert result_data.get("type") == "error"
     assert "username/agent-name" in result_data["message"]
+    assert result_data.get("error") == "missing_identifier"
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1275,7 +1330,11 @@ async def test_schedule_rejects_invalid_explicit_timezone(setup_test_data):
 
 
 async def _schedule_with_timezone(
-    setup_test_data, *, stored_timezone: str, **run_agent_kwargs
+    setup_test_data,
+    *,
+    stored_timezone: str,
+    session: ChatSession | None = None,
+    **run_agent_kwargs,
 ):
     """Schedule an agent and hand back (response, scheduler mock, library-agent spy)."""
     user = setup_test_data["user"]
@@ -1320,7 +1379,7 @@ async def _schedule_with_timezone(
             schedule_name="My Schedule",
             cron="0 10 * * *",
             dry_run=False,
-            session=make_session(user_id=user.id),
+            session=session or make_session(user_id=user.id),
             **run_agent_kwargs,
         )
     return response, fake_scheduler, library_agent_spy
@@ -1332,6 +1391,45 @@ def _fake_user_db(stored_timezone: str):
     fake = MagicMock()
     fake.get_user_by_id = AsyncMock(return_value=MagicMock(timezone=stored_timezone))
     return MagicMock(return_value=fake)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_schedule_answers_with_its_schedule_and_still_saves_a_preset(
+    setup_test_data,
+):
+    """A scheduling call answered as a run, so a client polled the schedule's
+    id as one; it now answers with the schedule. Saving a preset, which only
+    a started run or schedule does, still happens."""
+    # In the user's personal team, where the workflow and its library entry
+    # are: a preset is saved only for a workflow reached in the chat's scope.
+    user = setup_test_data["user"]
+    organization_id, team_id = await get_user_default_team(user.id)
+    response, fake_scheduler, _ = await _schedule_with_timezone(
+        setup_test_data,
+        stored_timezone="UTC",
+        session=make_session(
+            user_id=user.id, organization_id=organization_id, team_id=team_id
+        ),
+        save_as_preset=True,
+    )
+
+    assert isinstance(response.output, str)
+    result_data = orjson.loads(response.output)
+    try:
+        assert result_data["type"] == "schedule_created"
+        assert (
+            result_data["schedule_id"]
+            == fake_scheduler.add_execution_schedule.return_value.id
+        )
+        assert "execution_id" not in result_data
+        assert result_data["name"] == "My Schedule"
+        assert result_data["cron"] == "0 10 * * *"
+        assert result_data["timezone"] == "UTC"
+        assert result_data["saved_preset_id"]
+    finally:
+        # The preset is real: leave nothing for the session's later tests.
+        if preset_id := result_data.get("saved_preset_id"):
+            await AgentPreset.prisma().delete_many(where={"id": preset_id})
 
 
 @pytest.mark.asyncio(loop_scope="session")

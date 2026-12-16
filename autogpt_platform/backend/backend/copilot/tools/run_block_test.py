@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from contextlib import contextmanager, nullcontext
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -73,9 +74,6 @@ def make_mock_block(
     mock.input_schema.get_credentials_fields_info.return_value = {}
     mock.input_schema.get_credentials_fields.return_value = {}
 
-    async def _no_review(input_data, **kwargs):
-        return False, input_data
-
     mock.is_block_exec_need_review = _no_review
     return mock
 
@@ -112,12 +110,7 @@ def make_mock_block_with_schema(
     mock.output_schema = MagicMock()
     mock.output_schema.jsonschema.return_value = output_schema
 
-    # Default: no review needed, pass through input_data unchanged
-    async def _no_review(input_data, **kwargs):
-        return False, input_data
-
     mock.is_block_exec_need_review = _no_review
-
     return mock
 
 
@@ -135,14 +128,7 @@ class TestRunBlockFiltering:
             "backend.copilot.tools.helpers.get_block",
             return_value=input_block,
         ):
-            tool = RunBlockTool()
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="input-block-id",
-                input_data={},
-                dry_run=False,
-            )
+            response = await _run_block(session, "input-block-id", {}, dry_run=False)
 
         assert isinstance(response, ErrorResponse)
         assert "cannot be run directly" in response.message
@@ -162,14 +148,7 @@ class TestRunBlockFiltering:
             "backend.copilot.tools.helpers.get_block",
             return_value=smart_block,
         ):
-            tool = RunBlockTool()
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id=orchestrator_id,
-                input_data={},
-                dry_run=False,
-            )
+            response = await _run_block(session, orchestrator_id, {}, dry_run=False)
 
         assert isinstance(response, ErrorResponse)
         assert "cannot be run directly" in response.message
@@ -190,14 +169,7 @@ class TestRunBlockFiltering:
                 "backend.copilot.tools.helpers.get_block",
                 return_value=standard_block,
             ):
-                tool = RunBlockTool()
-                response = await tool._execute(
-                    user_id=_TEST_USER_ID,
-                    session=session,
-                    block_id=block_id,
-                    input_data={},
-                    dry_run=False,
-                )
+                response = await _run_block(session, block_id, {}, dry_run=False)
         finally:
             _current_permissions.reset(token)
 
@@ -220,23 +192,8 @@ class TestRunBlockFiltering:
         perms = CopilotPermissions(providers=["github"], providers_exclude=True)
         token = _current_permissions.set(perms)
         try:
-            with (
-                patch(
-                    "backend.copilot.tools.helpers.get_block",
-                    return_value=github_block,
-                ),
-                patch(
-                    "backend.copilot.tools.helpers.match_credentials_to_requirements",
-                    return_value=({}, []),
-                ),
-            ):
-                response = await RunBlockTool()._execute(
-                    user_id=_TEST_USER_ID,
-                    session=session,
-                    block_id=block_id,
-                    input_data={},
-                    dry_run=False,
-                )
+            with _patched_block(github_block):
+                response = await _run_block(session, block_id, {}, dry_run=False)
         finally:
             _current_permissions.reset(token)
 
@@ -254,24 +211,8 @@ class TestRunBlockFiltering:
         perms = CopilotPermissions(blocks=[block_id], blocks_exclude=False)
         token = _current_permissions.set(perms)
         try:
-            with (
-                patch(
-                    "backend.copilot.tools.helpers.get_block",
-                    return_value=standard_block,
-                ),
-                patch(
-                    "backend.copilot.tools.helpers.match_credentials_to_requirements",
-                    return_value=({}, []),
-                ),
-            ):
-                tool = RunBlockTool()
-                response = await tool._execute(
-                    user_id=_TEST_USER_ID,
-                    session=session,
-                    block_id=block_id,
-                    input_data={},
-                    dry_run=False,
-                )
+            with _patched_block(standard_block):
+                response = await _run_block(session, block_id, {}, dry_run=False)
         finally:
             _current_permissions.reset(token)
 
@@ -293,24 +234,8 @@ class TestRunBlockFiltering:
             required_fields=["url"],
         )
 
-        with (
-            patch(
-                "backend.copilot.tools.helpers.get_block",
-                return_value=standard_block,
-            ),
-            patch(
-                "backend.copilot.tools.helpers.match_credentials_to_requirements",
-                return_value=({}, []),
-            ),
-        ):
-            tool = RunBlockTool()
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="standard-id",
-                input_data={},
-                dry_run=False,
-            )
+        with _patched_block(standard_block):
+            response = await _run_block(session, "standard-id", {}, dry_run=False)
 
         assert isinstance(response, BlockDetailsResponse)
 
@@ -348,22 +273,11 @@ class TestRunBlockInputValidation:
             output_properties={"response": {"type": "string"}},
         )
 
-        with (
-            patch(
-                "backend.copilot.tools.helpers.get_block",
-                return_value=mock_block,
-            ),
-            patch(
-                "backend.copilot.tools.helpers.match_credentials_to_requirements",
-                return_value=({}, []),
-            ),
-        ):
-            tool = RunBlockTool()
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="ai-text-gen-id",
-                input_data={
+        with _patched_block(mock_block):
+            response = await _run_block(
+                session,
+                "ai-text-gen-id",
+                {
                     "prompt": "Write a haiku about coding",
                     "LLM_Model": "claude-opus-4-6",
                 },
@@ -392,22 +306,11 @@ class TestRunBlockInputValidation:
             required_fields=["prompt"],
         )
 
-        with (
-            patch(
-                "backend.copilot.tools.helpers.get_block",
-                return_value=mock_block,
-            ),
-            patch(
-                "backend.copilot.tools.helpers.match_credentials_to_requirements",
-                return_value=({}, []),
-            ),
-        ):
-            tool = RunBlockTool()
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="ai-text-gen-id",
-                input_data={
+        with _patched_block(mock_block):
+            response = await _run_block(
+                session,
+                "ai-text-gen-id",
+                {
                     "prompt": "Hello",
                     "llm_model": "claude-opus-4-6",
                     "system_prompt": "Be helpful",
@@ -429,32 +332,13 @@ class TestRunBlockInputValidation:
         """Unknown fields are caught before the missing-required-fields check."""
         session = make_session(user_id=_TEST_USER_ID)
 
-        mock_block = make_mock_block_with_schema(
-            block_id="ai-text-gen-id",
-            name="AI Text Generator",
-            input_properties={
-                "prompt": {"type": "string"},
-                "model": {"type": "string", "default": "gpt-4o-mini"},
-            },
-            required_fields=["prompt"],
-        )
+        mock_block = _text_generator_block()
 
-        with (
-            patch(
-                "backend.copilot.tools.helpers.get_block",
-                return_value=mock_block,
-            ),
-            patch(
-                "backend.copilot.tools.helpers.match_credentials_to_requirements",
-                return_value=({}, []),
-            ),
-        ):
-            tool = RunBlockTool()
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="ai-text-gen-id",
-                input_data={
+        with _patched_block(mock_block):
+            response = await _run_block(
+                session,
+                "ai-text-gen-id",
+                {
                     "LLM_Model": "claude-opus-4-6",
                 },
                 dry_run=False,
@@ -468,47 +352,18 @@ class TestRunBlockInputValidation:
         """Correct input field names pass validation and the block executes."""
         session = make_session(user_id=_TEST_USER_ID)
 
-        mock_block = make_mock_block_with_schema(
-            block_id="ai-text-gen-id",
-            name="AI Text Generator",
-            input_properties={
-                "prompt": {"type": "string"},
-                "model": {"type": "string", "default": "gpt-4o-mini"},
-            },
-            required_fields=["prompt"],
-        )
+        mock_block = _text_generator_block()
 
         async def mock_execute(input_data, **kwargs):
             yield "response", "Generated text"
 
         mock_block.execute = mock_execute
 
-        mock_workspace_db = MagicMock()
-        mock_workspace_db.get_or_create_workspace = AsyncMock(
-            return_value=MagicMock(id="test-workspace-id")
-        )
-
-        with (
-            patch(
-                "backend.copilot.tools.helpers.get_block",
-                return_value=mock_block,
-            ),
-            patch(
-                "backend.copilot.tools.helpers.match_credentials_to_requirements",
-                return_value=({}, []),
-            ),
-            patch(
-                "backend.copilot.tools.helpers.workspace_db",
-                return_value=mock_workspace_db,
-            ),
-        ):
-            tool = RunBlockTool()
-
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="ai-text-gen-id",
-                input_data={
+        with _patched_block(mock_block, workspace=_workspace_db("test-workspace-id")):
+            response = await _run_block(
+                session,
+                "ai-text-gen-id",
+                {
                     "prompt": "Write a haiku",
                     "model": "gpt-4o-mini",
                 },
@@ -523,33 +378,13 @@ class TestRunBlockInputValidation:
         """Missing required fields returns BlockDetailsResponse with schema."""
         session = make_session(user_id=_TEST_USER_ID)
 
-        mock_block = make_mock_block_with_schema(
-            block_id="ai-text-gen-id",
-            name="AI Text Generator",
-            input_properties={
-                "prompt": {"type": "string"},
-                "model": {"type": "string", "default": "gpt-4o-mini"},
-            },
-            required_fields=["prompt"],
-        )
+        mock_block = _text_generator_block()
 
-        with (
-            patch(
-                "backend.copilot.tools.helpers.get_block",
-                return_value=mock_block,
-            ),
-            patch(
-                "backend.copilot.tools.helpers.match_credentials_to_requirements",
-                return_value=({}, []),
-            ),
-        ):
-            tool = RunBlockTool()
-
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="ai-text-gen-id",
-                input_data={
+        with _patched_block(mock_block):
+            response = await _run_block(
+                session,
+                "ai-text-gen-id",
+                {
                     "model": "gpt-4o-mini",
                 },
                 dry_run=False,
@@ -571,27 +406,13 @@ class TestRunBlockInputValidation:
         )
 
         with (
-            patch(
-                "backend.copilot.tools.helpers.get_block",
-                return_value=mock_block,
-            ),
-            patch(
-                "backend.copilot.tools.helpers.match_credentials_to_requirements",
-                return_value=({}, []),
-            ),
+            _patched_block(mock_block),
             patch(
                 "backend.copilot.tools.run_block.execute_block",
                 new_callable=AsyncMock,
             ) as mock_exec,
         ):
-            tool = RunBlockTool()
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="noop-id",
-                input_data={},
-                validate_only=True,
-            )
+            response = await _run_block(session, "noop-id", {}, validate_only=True)
 
         assert isinstance(response, BlockDetailsResponse)
         assert "all required inputs provided" in response.message
@@ -610,26 +431,14 @@ class TestRunBlockInputValidation:
         )
 
         with (
-            patch(
-                "backend.copilot.tools.helpers.get_block",
-                return_value=mock_block,
-            ),
-            patch(
-                "backend.copilot.tools.helpers.match_credentials_to_requirements",
-                return_value=({}, []),
-            ),
+            _patched_block(mock_block),
             patch(
                 "backend.copilot.tools.run_block.execute_block",
                 new_callable=AsyncMock,
             ) as mock_exec,
         ):
-            tool = RunBlockTool()
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="needs-prompt-id",
-                input_data={},
-                validate_only=True,
+            response = await _run_block(
+                session, "needs-prompt-id", {}, validate_only=True
             )
 
         assert isinstance(response, BlockDetailsResponse)
@@ -659,25 +468,16 @@ class TestRunBlockInputValidation:
         )
 
         with (
-            patch(
-                "backend.copilot.tools.helpers.get_block",
-                return_value=mock_block,
-            ),
-            patch(
-                "backend.copilot.tools.helpers.match_credentials_to_requirements",
-                return_value=({}, []),
-            ),
+            _patched_block(mock_block),
             patch(
                 "backend.copilot.tools.run_block.execute_block",
                 new_callable=AsyncMock,
             ) as mock_exec,
         ):
-            tool = RunBlockTool()
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="sheets-read-id",
-                input_data={"range": "Sheet1!A1:Z100"},
+            response = await _run_block(
+                session,
+                "sheets-read-id",
+                {"range": "Sheet1!A1:Z100"},
                 validate_only=True,
             )
 
@@ -714,24 +514,9 @@ class TestRunBlockInputValidation:
             required_fields=["spreadsheet", "range"],
         )
 
-        with (
-            patch(
-                "backend.copilot.tools.helpers.get_block",
-                return_value=mock_block,
-            ),
-            patch(
-                "backend.copilot.tools.helpers.match_credentials_to_requirements",
-                return_value=({}, []),
-            ),
-        ):
-            tool = RunBlockTool()
-
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="sheets-read-id",
-                input_data={"range": "Sheet1!A1:Z100"},
-                dry_run=False,
+        with _patched_block(mock_block):
+            response = await _run_block(
+                session, "sheets-read-id", {"range": "Sheet1!A1:Z100"}, dry_run=False
             )
 
         assert isinstance(response, SetupRequirementsResponse)
@@ -791,12 +576,8 @@ class TestRunBlockInputValidation:
                 return_value=({}, [MagicMock()]),
             ),
         ):
-            tool = RunBlockTool()
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="github-search-id",
-                input_data={"term": "login bug"},
+            response = await _run_block(
+                session, "github-search-id", {"term": "login bug"}
             )
 
         assert isinstance(response, SetupRequirementsResponse)
@@ -851,12 +632,8 @@ class TestRunBlockInputValidation:
                 return_value=({}, [MagicMock()]),
             ),
         ):
-            tool = RunBlockTool()
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="sheets-read-id",
-                input_data={"range": "Sheet1!A1:Z100"},
+            response = await _run_block(
+                session, "sheets-read-id", {"range": "Sheet1!A1:Z100"}
             )
 
         assert isinstance(response, SetupRequirementsResponse)
@@ -894,23 +671,9 @@ class TestRunBlockSensitiveAction:
             return_value=(True, input_data)
         )
 
-        with (
-            patch(
-                "backend.copilot.tools.helpers.get_block",
-                return_value=mock_block,
-            ),
-            patch(
-                "backend.copilot.tools.helpers.match_credentials_to_requirements",
-                return_value=({}, []),
-            ),
-        ):
-            tool = RunBlockTool()
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="delete-branch-id",
-                input_data=input_data,
-                dry_run=False,
+        with _patched_block(mock_block):
+            response = await _run_block(
+                session, "delete-branch-id", input_data, dry_run=False
             )
 
         assert isinstance(response, ReviewRequiredResponse)
@@ -933,18 +696,11 @@ class TestRunBlockSensitiveAction:
         mock_block.is_block_exec_need_review = AsyncMock(
             return_value=(True, input_data)
         )
-        with (
-            patch("backend.copilot.tools.helpers.get_block", return_value=mock_block),
-            patch(
-                "backend.copilot.tools.helpers.match_credentials_to_requirements",
-                return_value=({}, []),
-            ),
-        ):
-            response = await RunBlockTool()._execute(
-                user_id=_TEST_USER_ID,
-                session=session or make_session(user_id=_TEST_USER_ID),
-                block_id="gmail-send-id",
-                input_data=input_data,
+        with _patched_block(mock_block):
+            response = await _run_block(
+                session or make_session(user_id=_TEST_USER_ID),
+                "gmail-send-id",
+                input_data,
                 dry_run=False,
             )
         assert isinstance(response, ReviewRequiredResponse)
@@ -1020,32 +776,9 @@ class TestRunBlockSensitiveAction:
 
         mock_block.execute = mock_execute
 
-        mock_workspace_db = MagicMock()
-        mock_workspace_db.get_or_create_workspace = AsyncMock(
-            return_value=MagicMock(id="test-workspace-id")
-        )
-
-        with (
-            patch(
-                "backend.copilot.tools.helpers.get_block",
-                return_value=mock_block,
-            ),
-            patch(
-                "backend.copilot.tools.helpers.match_credentials_to_requirements",
-                return_value=({}, []),
-            ),
-            patch(
-                "backend.copilot.tools.helpers.workspace_db",
-                return_value=mock_workspace_db,
-            ),
-        ):
-            tool = RunBlockTool()
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="delete-branch-id",
-                input_data=input_data,
-                dry_run=False,
+        with _patched_block(mock_block, workspace=_workspace_db("test-workspace-id")):
+            response = await _run_block(
+                session, "delete-branch-id", input_data, dry_run=False
             )
 
         assert isinstance(response, BlockOutputResponse)
@@ -1075,32 +808,9 @@ class TestRunBlockSensitiveAction:
 
         mock_block.execute = mock_execute
 
-        mock_workspace_db = MagicMock()
-        mock_workspace_db.get_or_create_workspace = AsyncMock(
-            return_value=MagicMock(id="test-workspace-id")
-        )
-
-        with (
-            patch(
-                "backend.copilot.tools.helpers.get_block",
-                return_value=mock_block,
-            ),
-            patch(
-                "backend.copilot.tools.helpers.match_credentials_to_requirements",
-                return_value=({}, []),
-            ),
-            patch(
-                "backend.copilot.tools.helpers.workspace_db",
-                return_value=mock_workspace_db,
-            ),
-        ):
-            tool = RunBlockTool()
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="http-request-id",
-                input_data=input_data,
-                dry_run=False,
+        with _patched_block(mock_block, workspace=_workspace_db("test-workspace-id")):
+            response = await _run_block(
+                session, "http-request-id", input_data, dry_run=False
             )
 
         assert isinstance(response, BlockOutputResponse)
@@ -1139,15 +849,10 @@ class TestExecuteBlockTimeout:
 
         mock_block.execute = _hang
 
-        mock_workspace_db = MagicMock()
-        mock_workspace_db.get_or_create_workspace = AsyncMock(
-            return_value=MagicMock(id="ws-1")
-        )
-
         with (
             patch(
                 "backend.copilot.tools.helpers.workspace_db",
-                return_value=mock_workspace_db,
+                return_value=_workspace_db("ws-1"),
             ),
             patch(
                 "backend.copilot.tools.helpers.block_usage_cost",
@@ -1215,15 +920,10 @@ class TestExecuteBlockTimeout:
             async def spend_credits(self, **kwargs):
                 charged["last"] = kwargs
 
-        mock_workspace_db = MagicMock()
-        mock_workspace_db.get_or_create_workspace = AsyncMock(
-            return_value=MagicMock(id="ws-1")
-        )
-
         with (
             patch(
                 "backend.copilot.tools.helpers.workspace_db",
-                return_value=mock_workspace_db,
+                return_value=_workspace_db("ws-1"),
             ),
             patch(
                 "backend.copilot.tools.helpers.credit_db",
@@ -1298,15 +998,10 @@ class TestExecuteBlockTimeout:
                 await asyncio.sleep(0)
                 spend_calls.append(kwargs)
 
-        mock_workspace_db = MagicMock()
-        mock_workspace_db.get_or_create_workspace = AsyncMock(
-            return_value=MagicMock(id="ws-1")
-        )
-
         with (
             patch(
                 "backend.copilot.tools.helpers.workspace_db",
-                return_value=mock_workspace_db,
+                return_value=_workspace_db("ws-1"),
             ),
             patch(
                 "backend.copilot.tools.helpers.credit_db",
@@ -1367,24 +1062,9 @@ class TestRunBlockCredentialsHidden:
             "credentials": MagicMock()
         }
 
-        with (
-            patch(
-                "backend.copilot.tools.helpers.get_block",
-                return_value=mock_block,
-            ),
-            patch(
-                "backend.copilot.tools.helpers.match_credentials_to_requirements",
-                return_value=({}, []),
-            ),
-        ):
-            tool = RunBlockTool()
-            response = await tool._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="replicate-block-id",
-                input_data={},
-                dry_run=False,
-                validate_only=True,
+        with _patched_block(mock_block):
+            response = await _run_block(
+                session, "replicate-block-id", {}, dry_run=False, validate_only=True
             )
 
         assert isinstance(response, BlockDetailsResponse)
@@ -1473,11 +1153,6 @@ class TestExecuteBlockUserTimezoneAccessor:
             return_value=MagicMock(timezone="America/New_York")
         )
 
-        mock_workspace_db = MagicMock()
-        mock_workspace_db.get_or_create_workspace = AsyncMock(
-            return_value=MagicMock(id="ws-tz")
-        )
-
         with (
             patch(
                 "backend.copilot.tools.helpers.user_db",
@@ -1485,7 +1160,7 @@ class TestExecuteBlockUserTimezoneAccessor:
             ) as mock_user_db,
             patch(
                 "backend.copilot.tools.helpers.workspace_db",
-                return_value=mock_workspace_db,
+                return_value=_workspace_db("ws-tz"),
             ),
             patch(
                 "backend.copilot.tools.helpers.credit_db",
@@ -1992,16 +1667,12 @@ class TestExecuteBlockExpertAttribution:
 
         rpc_client = MagicMock()
         rpc_client.get_user_by_id = AsyncMock(return_value=MagicMock(timezone="UTC"))
-        mock_workspace_db = MagicMock()
-        mock_workspace_db.get_or_create_workspace = AsyncMock(
-            return_value=MagicMock(id="ws-scope")
-        )
 
         with (
             patch("backend.copilot.tools.helpers.user_db", return_value=rpc_client),
             patch(
                 "backend.copilot.tools.helpers.workspace_db",
-                return_value=mock_workspace_db,
+                return_value=_workspace_db("ws-scope"),
             ),
             patch(
                 "backend.copilot.tools.helpers.credit_db",
@@ -2105,12 +1776,8 @@ class TestSpendApproval:
         with ExitStack() as stack:
             for p in self._patches(block, gate, **kw):
                 stack.enter_context(p)
-            return await RunBlockTool()._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                block_id="paid-block",
-                input_data={"prompt": "hi"},
-                dry_run=False,
+            return await _run_block(
+                session, "paid-block", {"prompt": "hi"}, dry_run=False
             )
 
     @pytest.mark.asyncio(loop_scope="session")
@@ -2242,12 +1909,8 @@ class TestRunBlockOptionalCredentials:
                 return_value=creds_manager,
             ),
         ):
-            return await RunBlockTool()._execute(
-                user_id=_TEST_USER_ID,
-                session=make_session(user_id=_TEST_USER_ID),
-                block_id=block.id,
-                input_data=input_data,
-                dry_run=False,
+            return await _run_block(
+                make_session(user_id=_TEST_USER_ID), block.id, input_data, dry_run=False
             )
 
     @staticmethod
@@ -2367,6 +2030,59 @@ class TestRunBlockOptionalCredentials:
         else:
             assert isinstance(response, SetupRequirementsResponse), response
             assert seen == []
+
+
+async def _run_block(session, block_id: str, input_data: dict, **kwargs):
+    return await RunBlockTool()._execute(
+        user_id=_TEST_USER_ID,
+        session=session,
+        block_id=block_id,
+        input_data=input_data,
+        **kwargs,
+    )
+
+
+@contextmanager
+def _patched_block(block, workspace: MagicMock | None = None):
+    """``get_block`` serves ``block`` and no credentials are missing; ``workspace``
+    stands in for the workspace store when given."""
+    with (
+        patch("backend.copilot.tools.helpers.get_block", return_value=block),
+        patch(
+            "backend.copilot.tools.helpers.match_credentials_to_requirements",
+            return_value=({}, []),
+        ),
+        (
+            patch("backend.copilot.tools.helpers.workspace_db", return_value=workspace)
+            if workspace is not None
+            else nullcontext()
+        ),
+    ):
+        yield
+
+
+def _workspace_db(workspace_id: str) -> MagicMock:
+    workspace_db = MagicMock()
+    workspace_db.get_or_create_workspace = AsyncMock(
+        return_value=MagicMock(id=workspace_id)
+    )
+    return workspace_db
+
+
+def _text_generator_block():
+    return make_mock_block_with_schema(
+        block_id="ai-text-gen-id",
+        name="AI Text Generator",
+        input_properties={
+            "prompt": {"type": "string"},
+            "model": {"type": "string", "default": "gpt-4o-mini"},
+        },
+        required_fields=["prompt"],
+    )
+
+
+async def _no_review(input_data, **kwargs):
+    return False, input_data
 
 
 def _optional_schemas():

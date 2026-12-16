@@ -141,6 +141,11 @@ class RoutineNotFoundError(NotFoundError):
     """No such routine on this owner."""
 
 
+class RoutineChangingError(Exception):
+    """A delete kept finding the routine's jobs rewritten under it; trying
+    again finishes it."""
+
+
 class RoutineUnansweredAsksError(ValueError):
     """The routine still has questions nobody answered.
 
@@ -152,6 +157,10 @@ class RoutineUnansweredAsksError(ValueError):
 
 class GraphNotFoundError(NotFoundError):
     """The requested Agent Graph was not found, resulting in an error condition"""
+
+
+class SubGraphsTooLargeError(ValueError):
+    """A workflow's sub-workflows are more than one read may load."""
 
 
 class GraphInUseError(Exception):

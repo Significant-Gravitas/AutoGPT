@@ -515,6 +515,10 @@ async def create_org(
 ) -> OrgResponse:
     """Create a team organization and make the user the owner.
 
+    The organizations journey makes its team organizations with the same rows
+    (``TEAM_ORG_INSERT`` in ``frontend/src/playwright/journeys/organizations.ts``)
+    while creating one is off in hosted CI; change both together.
+
     Raises:
         ValueError: If the slug is already taken by another org or alias.
     """
@@ -729,7 +733,7 @@ async def delete_org(org_id: str, actor_user_id: str | None = None) -> None:
         if org is None:
             raise NotFoundError(f"Organization {org_id} not found")
         if org.isPersonal:
-            raise ValueError("Cannot delete a personal organization. Convert it first.")
+            raise ValueError("Cannot delete a personal organization.")
         if org.deletedAt is not None:
             raise ValueError("Organization is already deleted")
 
@@ -1265,7 +1269,8 @@ async def restore_org_member(
 async def transfer_ownership(
     org_id: str, current_owner_id: str, new_owner_id: str
 ) -> None:
-    """Transfer org ownership atomically."""
+    """Hand ownership to another member, who becomes an admin too; the old
+    owner stays in the organization as an admin."""
     if current_owner_id == new_owner_id:
         raise ValueError("Cannot transfer ownership to the same user")
 

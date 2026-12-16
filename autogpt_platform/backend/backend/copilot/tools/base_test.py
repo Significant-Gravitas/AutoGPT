@@ -66,6 +66,7 @@ from backend.data.db_accessors import (
 from backend.data.pro_activation import UsageActivationState
 from backend.data.subscription_trial import TrialState
 from backend.data.workspace import WorkspaceFile
+from backend.util.exceptions import DatabaseError
 
 
 class _HugeOutputTool(BaseTool):
@@ -1463,15 +1464,60 @@ class TestPostHogToolSpans:
         assert email_subject not in repr(properties)
 
     @pytest.mark.asyncio
-    async def test_a_tool_that_answers_with_an_error_failed(self, capture):
-        tool = self._tool(ErrorResponse(message="no such label", session_id="s1"))
+    @pytest.mark.parametrize(
+        "error, reason",
+        [
+            ("missing_url", "missing_url"),
+            ("No label named 'Invoices from Bob'", "ErrorResponse"),
+            ("label_invoices_bob", "ErrorResponse"),
+            (None, "ErrorResponse"),
+        ],
+    )
+    async def test_a_tool_that_answers_with_an_error_failed_with_its_code_only(
+        self, capture, error, reason
+    ):
+        """Only a code a tool declares says why it failed; anything else, even
+        shaped like a code, can quote the user's mail."""
+        tool = self._tool(
+            ErrorResponse(message="no such label", error=error, session_id="s1")
+        )
 
         await tool.execute("u1", MagicMock(session_id="s1"), "call-1")
 
         properties = capture.call_args.args[2]
         assert properties["$ai_is_error"] is True
-        assert "$ai_error" not in properties
-        assert "no such label" not in repr(properties)
+        assert properties["$ai_error"] == reason
+        assert "label" not in repr(properties)
+
+    @pytest.mark.asyncio
+    async def test_a_real_tool_failing_in_its_own_words_sends_only_its_type(
+        self, capture
+    ):
+        store = MagicMock()
+        store.get_store_agents = AsyncMock(side_effect=DatabaseError("invoice_2026"))
+
+        with patch("backend.copilot.tools.agent_search.store_db", return_value=store):
+            result = await TOOL_REGISTRY["find_agent"].execute(
+                "u1", MagicMock(session_id="s1", expert_id=None), "call-1", query="q"
+            )
+
+        assert "invoice_2026" in result.output
+        properties = capture.call_args.args[2]
+        assert properties["$ai_is_error"] is True
+        assert properties["$ai_error"] == "ErrorResponse"
+        assert "invoice_2026" not in repr(properties)
+
+    @pytest.mark.asyncio
+    async def test_a_tool_the_session_disabled_failed_with_that_code(self, capture):
+        tool = self._tool(ToolResponseBase(type=ResponseType.NO_RESULTS, message=""))
+
+        with patch("backend.copilot.tools.base.gate_denied", return_value=True):
+            result = await tool.execute("u1", MagicMock(session_id="s1"), "call-1")
+
+        assert result.success is False
+        properties = capture.call_args.args[2]
+        assert properties["$ai_is_error"] is True
+        assert properties["$ai_error"] == "tool_disabled"
 
     @pytest.mark.asyncio
     async def test_a_call_waiting_for_an_approval_did_not_fail(self, capture):

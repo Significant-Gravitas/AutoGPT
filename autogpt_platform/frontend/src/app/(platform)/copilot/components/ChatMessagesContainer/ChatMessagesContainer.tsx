@@ -213,8 +213,11 @@ export function LoadMoreSentinel({
     if (!sentinelRef.current || !hasMore || isLoading) return;
     if (autoFillRoundsRef.current >= MAX_AUTO_FILL_ROUNDS) return;
     const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry.isIntersecting) return;
+      // A busy page can hand over several queued reports in one call,
+      // oldest first, and no later report repeats them while the sentinel
+      // stays put, so only the newest says where the list is now.
+      (entries) => {
+        if (!entries.at(-1)?.isIntersecting) return;
         if (autoFillRoundsRef.current >= MAX_AUTO_FILL_ROUNDS) return;
         captureAndLoad(true);
       },

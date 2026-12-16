@@ -97,6 +97,7 @@ from .models import (
     ExecutionOutputInfo,
     ExecutionStartedResponse,
     InputValidationErrorResponse,
+    ScheduleCreatedResponse,
     SetupInfo,
     SetupRequirementsResponse,
     ToolResponseBase,
@@ -161,7 +162,6 @@ async def _safe_link_to_chat_share(session_id: str, execution_id: str) -> None:
 # Constants for response messages
 MSG_DO_NOT_RUN_AGAIN = "Do not run again unless explicitly requested."
 MSG_DO_NOT_SCHEDULE_AGAIN = "Do not schedule again unless explicitly requested."
-SCHEDULED_STATUS = "SCHEDULED"
 MSG_ASK_USER_FOR_VALUES = (
     "Ask the user what values to use, or call again with use_defaults=true "
     "to run with default values."
@@ -432,6 +432,7 @@ class RunAgentTool(BaseTool):
                     "Please provide either a username_agent_slug "
                     "(format 'username/agent-name') or a library_agent_id"
                 ),
+                error="missing_identifier",
                 session_id=session_id,
             ).from_outside()
 
@@ -472,6 +473,7 @@ class RunAgentTool(BaseTool):
             if has_library_id and library_agent is None:
                 return ErrorResponse(
                     message=f"Library workflow '{params.library_agent_id}' not found",
+                    error="agent_not_found",
                     session_id=session_id,
                 ).from_outside()
             if not graph:
@@ -482,6 +484,7 @@ class RunAgentTool(BaseTool):
                 )
                 return ErrorResponse(
                     message=f"Workflow '{identifier}' not found",
+                    error="agent_not_found",
                     session_id=session_id,
                 ).from_outside()
             scope_error = await require_installed_workflow(
@@ -577,7 +580,7 @@ class RunAgentTool(BaseTool):
             # Step 4: persist the validated config as a reusable preset — only
             # after the run/schedule actually started, so a failed operation
             # (e.g. schedule validation, credential race) doesn't orphan a preset.
-            if isinstance(result, ExecutionStartedResponse):
+            if isinstance(result, (ExecutionStartedResponse, ScheduleCreatedResponse)):
                 try:
                     saved_preset_id = await self._maybe_save_preset(
                         user_id=user_id,
@@ -1553,7 +1556,7 @@ class RunAgentTool(BaseTool):
             # writes the job (`add_graph_execution_schedule`).
             library_agent, result, duplicate = await attach_and_schedule()
             if duplicate:
-                return ExecutionStartedResponse(
+                return ScheduleCreatedResponse(
                     message=(
                         f"Already scheduled: '{result.name}' runs workflow "
                         f"'{library_agent.name}' on '{cron}' with these inputs, so "
@@ -1562,7 +1565,15 @@ class RunAgentTool(BaseTool):
                         f"{MSG_DO_NOT_SCHEDULE_AGAIN}"
                     ),
                     session_id=session_id,
-                    execution_id=result.id,
+                    schedule_id=result.id,
+                    next_run_time=_in_user_timezone(
+                        result.next_run_time, user_timezone
+                    ),
+                    is_recurring=True,
+                    already_scheduled=True,
+                    name=result.name,
+                    cron=result.cron,
+                    timezone=user_timezone,
                     graph_id=library_agent.graph_id,
                     graph_name=library_agent.name,
                     library_agent_id=library_agent.id,
@@ -1571,7 +1582,6 @@ class RunAgentTool(BaseTool):
                         library_agent.organization_id,
                         library_agent.team_id,
                     ),
-                    status=SCHEDULED_STATUS,
                 ).from_outside()
 
         except GraphValidationError as e:
@@ -1601,12 +1611,6 @@ class RunAgentTool(BaseTool):
                 message=str(e), error="not_authorized", session_id=session_id
             ).from_outside()
 
-        # Convert next_run_time to user timezone for display
-        if result.next_run_time:
-            result.next_run_time = convert_utc_time_to_user_timezone(
-                result.next_run_time, user_timezone
-            )
-
         # Track successful schedule
         session.successful_agent_schedules[library_agent.graph_id] = (
             session.successful_agent_schedules.get(library_agent.graph_id, 0) + 1
@@ -1627,20 +1631,33 @@ class RunAgentTool(BaseTool):
             library_agent.organization_id,
             library_agent.team_id,
         )
-        return ExecutionStartedResponse(
+        return ScheduleCreatedResponse(
             message=(
                 f"Workflow '{library_agent.name}' scheduled successfully as '{schedule_name}'. "
                 f"View at {library_agent_link}. "
                 f"{MSG_DO_NOT_SCHEDULE_AGAIN}"
             ),
             session_id=session_id,
-            execution_id=result.id,
+            schedule_id=result.id,
+            next_run_time=_in_user_timezone(result.next_run_time, user_timezone),
+            # run_agent schedules only by cron, so every schedule it makes recurs.
+            is_recurring=True,
+            name=schedule_name,
+            cron=cron,
+            timezone=user_timezone,
             graph_id=library_agent.graph_id,
             graph_name=library_agent.name,
             library_agent_id=library_agent.id,
             library_agent_link=library_agent_link,
-            status=SCHEDULED_STATUS,
         ).from_outside()
+
+
+def _in_user_timezone(next_run_time: str | None, user_timezone: str) -> str:
+    """A schedule's next run, which the scheduler gives in UTC, in the user's
+    timezone; empty for a schedule with no next run, such as a paused one."""
+    if not next_run_time:
+        return ""
+    return convert_utc_time_to_user_timezone(next_run_time, user_timezone)
 
 
 def _input_defaults(graph: GraphModel) -> dict[str, Any]:
@@ -1742,7 +1759,11 @@ async def _agent_graph(
     username, agent_name = params.username_agent_slug.split("/", 1)
     # Only an approved listing resolves by slug, and a listing is public: the
     # caller's own workflow runs from here too, whichever org it belongs to.
-    graph, _ = await fetch_graph_from_store_slug(username, agent_name)
+    try:
+        graph, _ = await fetch_graph_from_store_slug(username, agent_name)
+    except NotFoundError:
+        # The listing names a version that is no longer available.
+        return None, None
     return graph, None
 
 

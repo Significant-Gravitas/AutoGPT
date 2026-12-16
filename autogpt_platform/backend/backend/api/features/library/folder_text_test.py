@@ -110,12 +110,14 @@ async def _write(writer: str, **supplied: str):
 def _queries(write: Exception, ownership: Exception | None = None):
     """The folder write raises *write*; a folder read raises *ownership*, or
     answers as if the folder were the user's, in the write's own organization
-    and team, and had no subfolders."""
+    and team, had no subfolders, and left the user under the folder count
+    limit."""
     client = MagicMock(
         create=AsyncMock(side_effect=write),
         update=AsyncMock(side_effect=write),
         update_many=AsyncMock(side_effect=write),
         find_many=AsyncMock(return_value=[]),
+        count=AsyncMock(return_value=0),
     )
     folder = MagicMock(organization_id=None, team_id=None)
     with (

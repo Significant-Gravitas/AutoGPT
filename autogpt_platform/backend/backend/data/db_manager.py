@@ -26,6 +26,8 @@ from backend.api.features.library.db import (
     get_library_agent,
     get_library_agent_by_graph_id,
     get_library_agent_id_by_graph_id,
+    get_library_agent_id_in_tenant,
+    get_library_agent_organizations_by_any_id,
     get_library_agent_refs_by_graph_ids,
     get_preset,
     get_root_agent_summaries,
@@ -172,6 +174,7 @@ from backend.data.execution import (
     get_node_execution,
     get_node_executions,
     get_schedules_run_since,
+    get_unfinished_child_graph_execution_ids,
     has_exact_graph_execution_scope,
     mark_node_executions_moderated,
     set_execution_kv_data,
@@ -190,6 +193,7 @@ from backend.data.graph import (
     get_graph_metadata,
     get_graph_settings,
     get_node,
+    get_owned_graph_organizations,
     get_store_listed_graphs,
     is_graph_version_owner,
     reads_as_owner,
@@ -206,6 +210,8 @@ from backend.data.human_review import (
     get_pending_reviews_for_execution,
     get_pending_reviews_for_user,
     get_reviews_by_node_exec_ids,
+    get_waiting_card_chat,
+    get_waiting_review_ids_for_execution,
     has_pending_reviews_for_graph_exec,
     process_all_reviews_for_execution,
     record_gate_approval,
@@ -607,6 +613,9 @@ class DatabaseManager(AppService):
 
     # ============ Graph Executions ============ #
     get_child_graph_executions = _(get_child_graph_executions)
+    get_unfinished_child_graph_execution_ids = _(
+        get_unfinished_child_graph_execution_ids
+    )
     get_graph_executions = _(get_graph_executions)
     get_graph_executions_count = _(get_graph_executions_count)
     get_schedules_run_since = _(get_schedules_run_since)
@@ -639,6 +648,7 @@ class DatabaseManager(AppService):
     get_copied_graph_ids = _(get_copied_graph_ids)
     get_graph_metadata = _(get_graph_metadata)
     get_graph_settings = _(get_graph_settings)
+    get_owned_graph_organizations = _(get_owned_graph_organizations)
     get_store_listed_graphs = _(get_store_listed_graphs)
     is_graph_version_owner = _(is_graph_version_owner)
     reads_as_owner = _(reads_as_owner)
@@ -708,6 +718,8 @@ class DatabaseManager(AppService):
     get_pending_reviews_for_chat_session = _(get_pending_reviews_for_chat_session)
     get_pending_reviews_for_user = _(get_pending_reviews_for_user)
     get_reviews_by_node_exec_ids = _(get_reviews_by_node_exec_ids)
+    get_waiting_card_chat = _(get_waiting_card_chat)
+    get_waiting_review_ids_for_execution = _(get_waiting_review_ids_for_execution)
     has_pending_reviews_for_graph_exec = _(has_pending_reviews_for_graph_exec)
     process_all_reviews_for_execution = _(process_all_reviews_for_execution)
     record_gate_approval = _(record_gate_approval)
@@ -725,6 +737,10 @@ class DatabaseManager(AppService):
     create_library_agent = _(create_library_agent)
     get_library_agent = _(get_library_agent)
     get_library_agent_by_graph_id = _(get_library_agent_by_graph_id)
+    get_library_agent_organizations_by_any_id = _(
+        get_library_agent_organizations_by_any_id
+    )
+    get_library_agent_id_in_tenant = _(get_library_agent_id_in_tenant)
     update_library_agent = _(update_library_agent)
     update_graph_in_library = _(update_graph_in_library)
     validate_graph_execution_permissions = _(validate_graph_execution_permissions)
@@ -1385,6 +1401,9 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     # ============ Graph Executions ============ #
     create_graph_execution = d.create_graph_execution
     get_child_graph_executions = d.get_child_graph_executions
+    get_unfinished_child_graph_execution_ids = (
+        d.get_unfinished_child_graph_execution_ids
+    )
     get_connected_output_nodes = d.get_connected_output_nodes
     get_latest_node_execution = d.get_latest_node_execution
     get_graph_execution = d.get_graph_execution
@@ -1409,6 +1428,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_copied_graph_ids = d.get_copied_graph_ids
     get_graph_metadata = d.get_graph_metadata
     get_graph_settings = d.get_graph_settings
+    get_owned_graph_organizations = d.get_owned_graph_organizations
     is_graph_version_owner = d.is_graph_version_owner
     reads_as_owner = d.reads_as_owner
     get_node = d.get_node
@@ -1453,6 +1473,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_pending_reviews_for_chat_session = d.get_pending_reviews_for_chat_session
     get_pending_reviews_for_user = d.get_pending_reviews_for_user
     get_reviews_by_node_exec_ids = d.get_reviews_by_node_exec_ids
+    get_waiting_card_chat = d.get_waiting_card_chat
+    get_waiting_review_ids_for_execution = d.get_waiting_review_ids_for_execution
     process_all_reviews_for_execution = d.process_all_reviews_for_execution
     record_gate_approval = d.record_gate_approval
     release_review_claim = d.release_review_claim
@@ -1528,6 +1550,10 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     create_library_agent = d.create_library_agent
     get_library_agent = d.get_library_agent
     get_library_agent_by_graph_id = d.get_library_agent_by_graph_id
+    get_library_agent_organizations_by_any_id = (
+        d.get_library_agent_organizations_by_any_id
+    )
+    get_library_agent_id_in_tenant = d.get_library_agent_id_in_tenant
     update_library_agent = d.update_library_agent
     update_graph_in_library = d.update_graph_in_library
     validate_graph_execution_permissions = d.validate_graph_execution_permissions

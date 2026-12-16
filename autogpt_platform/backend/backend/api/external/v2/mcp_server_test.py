@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,7 +20,7 @@ from mcp.types import CallToolRequest, CallToolRequestParams, ListToolsRequest
 from prisma.enums import APIKeyPermission
 from starlette.routing import Match
 
-from backend.api.external.v2.mcp_calls import TOOL_LIMITERS, _starts_a_paid_run
+from backend.api.external.v2.mcp_calls import TOOL_LIMITERS, starts_a_paid_run
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_server import (
     EXTERNAL_USE_EXCLUSIONS,
@@ -36,14 +37,22 @@ from backend.api.external.v2.mcp_server import (
 from backend.api.external.v2.mcp_tenancy import TENANTED_ARGS
 from backend.api.external.v2.mcp_tool_hints import MCP_TOOL_HINTS
 from backend.api.external.v2.rate_limit import file_upload_limiter
+from backend.api.features.orgs.db import get_user_default_team
 from backend.copilot import usage_activation_fixtures
 from backend.copilot.gate import gate_active
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.model import ChatSession
-from backend.copilot.rate_limit import RateLimitUnavailable
+from backend.copilot.rate_limit import RateLimitUnavailable, SubscriptionTier
 from backend.copilot.tools import TOOL_REGISTRY
+from backend.copilot.tools import models as tool_models
+from backend.copilot.tools._test_data import setup_test_data
 from backend.copilot.tools.base import CARD_HINTS
-from backend.copilot.tools.models import ErrorResponse, FolderDeletedResponse
+from backend.copilot.tools.models import (
+    AgentOutputResponse,
+    ErrorResponse,
+    FolderDeletedResponse,
+    NoResultsResponse,
+)
 from backend.data import entitlement
 from backend.data.tenancy import BILLING_ONLY_ORG_ROLE
 from backend.util.exceptions import GraphValidationError
@@ -78,11 +87,13 @@ async def _call(tool_name: str, arguments: dict[str, Any]):
 @pytest.fixture(autouse=True)
 def granted_tool_access(mocker: pytest_mock.MockerFixture) -> None:
     """A tool checks its organization's live access, a read of the membership
-    tables; every call here is in a scope it may act in."""
+    tables, and so does the workspace manager a file tool uses; every call
+    here is in a scope it may act in."""
     scope_db = mock.MagicMock(
         has_live_resource_access=mock.AsyncMock(return_value=True)
     )
     mocker.patch("backend.copilot.tools.base.credit_db", return_value=scope_db)
+    mocker.patch("backend.util.workspace.credit_db", return_value=scope_db)
 
 
 @pytest.fixture
@@ -95,6 +106,8 @@ def no_tenancy_lookups(mocker: pytest_mock.MockerFixture) -> mock.AsyncMock:
 
 
 usage_snapshot = usage_activation_fixtures.usage_snapshot
+# Re-exported so pytest finds the session-scoped fixture of a user in the DB.
+setup_test_data = setup_test_data
 
 
 async def test_the_server_carries_every_opted_in_tool_with_its_scopes():
@@ -113,6 +126,20 @@ async def test_the_server_carries_every_opted_in_tool_with_its_scopes():
     for name, tool in registered.items():
         expected = [p.value for p in (TOOL_REGISTRY[name].allow_external_use[1] or [])]
         assert (tool.meta or {}).get(META_KEY_REQUIRED_SCOPES) == expected
+
+
+async def test_the_instructions_name_only_tools_the_server_exposes():
+    """A client adds them to every chat, so a tool they name that it can't
+    call sends its model looking for one. Every snake_case word in them is
+    read as a tool name, so a renamed, removed or misspelled tool fails here."""
+    server = create_mcp_server()
+    exposed = {t.name for t in await FastMCP.list_tools(server)}
+    instructions = server.instructions or ""
+
+    named = set(re.findall(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", instructions))
+
+    assert {"get_agent_building_guide", "run_agent", "view_agent_output"} <= named
+    assert named <= exposed, f"named but not exposed: {sorted(named - exposed)}"
 
 
 async def test_the_advertised_schema_names_required_arguments_and_nothing_extra():
@@ -147,10 +174,36 @@ async def test_the_advertised_schema_carries_none_of_the_approval_cards_hints():
             assert not CARD_HINTS & set(spec), f"{tool.name}.{name}"
 
 
-def test_create_feature_request_stays_off_the_external_surface():
-    """It writes to the platform's own Linear workspace on the platform's key."""
-    assert not TOOL_REGISTRY["create_feature_request"].allow_external_use[0]
-    assert "create_feature_request" in EXTERNAL_USE_EXCLUSIONS
+@pytest.mark.parametrize(
+    "tool_name, arguments",
+    [
+        ("create_feature_request", {"title": "Dark mode", "description": "Please"}),
+        ("search_feature_requests", {"query": "dark mode"}),
+        ("web_search", {"query": "weather"}),
+        ("web_fetch", {"url": "https://example.com/"}),
+        ("fix_agent_graph", {"agent_json": {"nodes": []}}),
+    ],
+)
+async def test_a_tool_left_off_the_external_surface_is_neither_listed_nor_run(
+    mocker: pytest_mock.MockerFixture, tool_name: str, arguments: dict[str, Any]
+):
+    """Otto keeps these; a client has its own, or another tool does the job."""
+    assert not TOOL_REGISTRY[tool_name].allow_external_use[0]
+    assert tool_name in EXTERNAL_USE_EXCLUSIONS
+    listed = {t.name for t in await FastMCP.list_tools(create_mcp_server())}
+    assert tool_name not in listed
+
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*APIKeyPermission),
+    )
+    run = mocker.patch.object(type(TOOL_REGISTRY[tool_name]), "_execute")
+
+    result = await _call(tool_name, arguments)
+
+    run.assert_not_called()
+    assert result.isError
+    assert tool_name in result.content[0].text
 
 
 def test_the_protected_resource_document_answers_where_clients_look():
@@ -290,6 +343,52 @@ async def test_tools_list_states_every_tools_title_and_hints(
         }
 
 
+async def test_tools_list_gives_each_tool_the_description_written_for_clients(
+    mocker: pytest_mock.MockerFixture,
+):
+    """A client shows none of Otto's cards, so a description that sends Otto
+    to one is rewritten for clients, and tools/list sends that version."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=SimpleNamespace(scopes=[p.value for p in APIKeyPermission]),
+    )
+    server = create_mcp_server()
+
+    result = await server._mcp_server.request_handlers[ListToolsRequest](
+        ListToolsRequest(method="tools/list")
+    )
+
+    listed = {tool.name: tool.description for tool in result.root.tools}
+    assert listed == {name: TOOL_REGISTRY[name].external_description for name in listed}
+    assert "card" in TOOL_REGISTRY["setup_agent_webhook_trigger"].description
+    assert "card" not in listed["setup_agent_webhook_trigger"]
+
+
+async def test_no_listed_description_names_a_tool_the_client_lacks(
+    mocker: pytest_mock.MockerFixture,
+):
+    """A description that names a tool the server doesn't list sends the
+    client's model after a call that answers "Unknown tool"."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=SimpleNamespace(scopes=[p.value for p in APIKeyPermission]),
+    )
+    server = create_mcp_server()
+
+    result = await server._mcp_server.request_handlers[ListToolsRequest](
+        ListToolsRequest(method="tools/list")
+    )
+
+    listed = {tool.name: tool.description or "" for tool in result.root.tools}
+    missing = sorted(
+        f"{name} names {named}"
+        for name, description in listed.items()
+        for named in re.findall(r"tool:([a-z_]+)", description)
+        if named not in listed
+    )
+    assert not missing, missing
+
+
 def test_exposed_tools_declare_permissions_as_a_sequence():
     for name, tool in TOOL_REGISTRY.items():
         allowed, perms = tool.allow_external_use
@@ -343,6 +442,8 @@ ROLE_CHECKED_TOOLS = {
     "delete_preset",
     "list_schedules",
     "delete_schedule",
+    "pause_schedule",
+    "resume_schedule",
     "run_agent",
     "setup_agent_webhook_trigger",
     "view_agent_output",
@@ -511,6 +612,48 @@ async def test_a_branch_needs_the_permission_for_what_it_does(
     assert f"Missing required permission(s): {missing}" in result.content[0].text
 
 
+@pytest.mark.parametrize(
+    "tool_name, scopes, missing",
+    [
+        ("pause_schedule", [APIKeyPermission.WRITE_SCHEDULE], None),
+        ("pause_schedule", [APIKeyPermission.READ_SCHEDULE], "WRITE_SCHEDULE"),
+        (
+            "resume_schedule",
+            [APIKeyPermission.WRITE_SCHEDULE, APIKeyPermission.RUN_AGENT],
+            None,
+        ),
+        # A resumed schedule starts runs again, as a new one does.
+        ("resume_schedule", [APIKeyPermission.WRITE_SCHEDULE], "RUN_AGENT"),
+        ("resume_schedule", [APIKeyPermission.RUN_AGENT], "WRITE_SCHEDULE"),
+    ],
+)
+async def test_pausing_and_resuming_a_schedule_need_the_permissions_for_it(
+    mocker: pytest_mock.MockerFixture,
+    tool_name: str,
+    scopes: list[APIKeyPermission],
+    missing: str | None,
+):
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*scopes),
+    )
+    run = mocker.patch.object(
+        type(TOOL_REGISTRY[tool_name]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=ErrorResponse(message="stub", session_id=None),
+    )
+
+    result = await _call(tool_name, {"schedule_id": "sched-1"})
+
+    if missing is None:
+        run.assert_awaited_once()
+    else:
+        run.assert_not_called()
+        assert result.isError
+        assert f"Missing required permission(s): {missing}" in result.content[0].text
+
+
 async def test_an_id_in_another_organization_stops_the_call_before_the_tool(
     mocker: pytest_mock.MockerFixture,
 ):
@@ -528,31 +671,60 @@ async def test_an_id_in_another_organization_stops_the_call_before_the_tool(
 
     run.assert_not_called()
     assert result.isError
-    assert "Folder 'folder-1' not found" in result.content[0].text
+    # The answer to an id that names nothing, worded as the library's own
+    # folder lookup words it, so it doesn't reveal the folder exists in
+    # another organization.
+    assert json.loads(result.content[0].text) == {
+        "type": "error",
+        "message": "Folder #folder-1 not found",
+        "error": "folder_not_found",
+    }
     library.return_value.get_folder.assert_awaited_once_with("folder-1", "user-1")
 
 
-@pytest.mark.parametrize(
-    "allowance_failure, refusal",
-    [
-        ({"paywalled": True}, "needs an active subscription"),
-        (
-            {"rate_limit": RateLimitUnavailable("redis down")},
-            "Usage limits are unavailable",
-        ),
-    ],
-)
-async def test_a_tool_that_spends_platform_money_checks_the_allowance_first(
-    mocker: pytest_mock.MockerFixture, allowance_failure: dict, refusal: str
+async def test_a_list_longer_than_the_tool_takes_stops_the_call_unread(
+    mocker: pytest_mock.MockerFixture,
 ):
     mocker.patch(
         "backend.api.external.v2.mcp_server.get_access_token",
-        return_value=_token(APIKeyPermission.USE_TOOLS),
+        return_value=_token(APIKeyPermission.WRITE_LIBRARY),
+    )
+    library = mocker.patch("backend.api.external.v2.mcp_tenancy.library_db")
+    run = mocker.patch.object(type(TOOL_REGISTRY["move_agents_to_folder"]), "_execute")
+
+    result = await _call("move_agents_to_folder", {"agent_ids": ["agent-1"] * 101})
+
+    run.assert_not_called()
+    library.assert_not_called()
+    assert result.isError
+    assert "agent_ids takes at most 100 ids" in result.content[0].text
+
+
+@pytest.mark.parametrize(
+    "spends", [True, False], ids=["a tool that spends", "a tool that doesn't"]
+)
+async def test_only_a_tool_that_spends_platform_money_checks_the_allowance(
+    mocker: pytest_mock.MockerFixture, spends: bool
+):
+    """While usage limits can't be read, a tool that spends platform money is
+    refused and one that doesn't still runs, so an outage of the limits store
+    doesn't refuse every MCP call."""
+    # A stand-in tool: the allowance check is the server's, not any one tool's.
+    tool_type = type(TOOL_REGISTRY["get_platform_info"])
+    mocker.patch.object(
+        tool_type,
+        "spends_platform_money",
+        new_callable=mock.PropertyMock,
+        return_value=spends,
+    )
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("get_platform_info")),
     )
     mocker.patch(
         "backend.api.external.v2.mcp_calls.paywall_reason",
         new_callable=mock.AsyncMock,
-        return_value="no_plan" if allowance_failure.get("paywalled") else None,
+        return_value=None,
     )
     mocker.patch(
         "backend.api.external.v2.mcp_calls.get_global_rate_limits",
@@ -562,15 +734,23 @@ async def test_a_tool_that_spends_platform_money_checks_the_allowance_first(
     mocker.patch(
         "backend.api.external.v2.mcp_calls.check_rate_limit",
         new_callable=mock.AsyncMock,
-        side_effect=allowance_failure.get("rate_limit"),
+        side_effect=RateLimitUnavailable("redis down"),
     )
-    run = mocker.patch.object(type(TOOL_REGISTRY["web_search"]), "_execute")
+    run = mocker.patch.object(
+        tool_type,
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=ErrorResponse(message="stub", session_id=None),
+    )
 
-    result = await _call("web_search", {"query": "weather"})
+    result = await _call("get_platform_info", {"topic": "subscription"})
 
-    run.assert_not_called()
-    assert result.isError
-    assert refusal in result.content[0].text
+    if spends:
+        run.assert_not_called()
+        assert result.isError
+        assert "Usage limits are unavailable" in result.content[0].text
+    else:
+        run.assert_awaited_once()
 
 
 async def test_an_ended_plans_refusal_on_a_tool_call_names_nobody(
@@ -581,7 +761,7 @@ async def test_an_ended_plans_refusal_on_a_tool_call_names_nobody(
     hold it either."""
     mocker.patch(
         "backend.api.external.v2.mcp_server.get_access_token",
-        return_value=_token(APIKeyPermission.USE_TOOLS),
+        return_value=_token(*_tool_scopes("get_platform_info")),
     )
     mocker.patch(
         "backend.api.external.v2.mcp_calls.paywall_reason",
@@ -593,10 +773,11 @@ async def test_an_ended_plans_refusal_on_a_tool_call_names_nobody(
         query_owner_display_name=mock.AsyncMock(return_value="Dana"),
     )
     mocker.patch.object(entitlement, "org_plan_db", return_value=members)
-    run = mocker.patch.object(type(TOOL_REGISTRY["web_search"]), "_execute")
+    # Any tool will do: the plan is checked for every call, before the tool.
+    run = mocker.patch.object(type(TOOL_REGISTRY["get_platform_info"]), "_execute")
 
     with caplog.at_level(logging.DEBUG):
-        result = await _call("web_search", {"query": "weather"})
+        result = await _call("get_platform_info", {"topic": "subscription"})
 
     run.assert_not_called()
     assert result.isError
@@ -623,7 +804,7 @@ async def test_an_ended_plans_refusal_on_a_tool_call_names_nobody(
 def test_a_run_agent_call_is_a_paid_run_as_the_tool_reads_it(
     args: dict[str, Any], paid_run: bool
 ):
-    assert _starts_a_paid_run(args) is paid_run
+    assert starts_a_paid_run(args) is paid_run
 
 
 @pytest.mark.parametrize(
@@ -691,6 +872,239 @@ async def test_a_result_leaves_out_the_session_made_for_the_call(
     reply = json.loads(result.content[0].text)
     assert reply["type"] == ("error" if fails else "folder_deleted"), reply
     assert "session_id" not in reply
+
+
+async def test_a_padded_id_reaches_the_tool_as_it_was_checked(
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
+):
+    """The organization check reads an id stripped, so the tool gets it
+    stripped too: a padded id would pass the check and then miss."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("list_folders")),
+    )
+    execute = mocker.patch.object(
+        type(TOOL_REGISTRY["list_folders"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=ErrorResponse(message="stub", session_id=None),
+    )
+
+    await _call("list_folders", {"parent_id": "  folder-1 "})
+
+    assert no_tenancy_lookups.await_args.args[1]["parent_id"] == "folder-1"
+    assert execute.await_args.kwargs["parent_id"] == "folder-1"
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "blank"),
+    [
+        (
+            "move_folder",
+            {"folder_id": "folder-1", "target_parent_id": "   "},
+            "target_parent_id",
+        ),
+        (
+            "move_agents_to_folder",
+            {"agent_ids": ["agent-1"], "folder_id": "   "},
+            "folder_id",
+        ),
+    ],
+)
+async def test_a_blank_folder_target_reaches_the_tool_as_sent(
+    mocker: pytest_mock.MockerFixture,
+    no_tenancy_lookups: mock.AsyncMock,
+    tool: str,
+    args: dict[str, Any],
+    blank: str,
+):
+    """A blank target names no folder, and the tool looks it up and answers
+    not found; stripped to "", it would read as no folder and write one."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes(tool)),
+    )
+    execute = mocker.patch.object(
+        type(TOOL_REGISTRY[tool]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=ErrorResponse(message="stub", session_id=None),
+    )
+
+    await _call(tool, args)
+
+    assert execute.await_args.kwargs[blank] == "   "
+
+
+async def test_a_client_gets_full_links_to_the_app(
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
+):
+    """A path in the app opens only inside the app, so a client gets the full
+    link, in the reply's fields and in its text."""
+    mocker.patch.object(tool_models._config, "frontend_base_url", "https://app.example")
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("view_agent_output")),
+    )
+    mocker.patch.object(
+        type(TOOL_REGISTRY["view_agent_output"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=AgentOutputResponse(
+            message="No runs yet. Open it at /library/agents/la-1.",
+            agent_name="Digest",
+            agent_id="g-1",
+            library_agent_link="/library/agents/la-1",
+        ),
+    )
+
+    result = await _call("view_agent_output", {})
+
+    reply = json.loads(result.content[0].text)
+    assert (reply["library_agent_link"], reply["message"]) == (
+        "https://app.example/library/agents/la-1",
+        "No runs yet. Open it at https://app.example/library/agents/la-1.",
+    )
+
+
+async def test_a_page_inside_the_clients_own_query_reaches_it_as_written(
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
+):
+    """The server hands the call's own strings to the serializer, so a search
+    echoed in the reply keeps the client's words, while a page the tool names
+    on its own becomes a full link."""
+    mocker.patch.object(tool_models._config, "frontend_base_url", "https://app.example")
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("find_library_agent")),
+    )
+
+    async def answer(self, user_id, session, query: str = "", **kwargs):
+        return NoResultsResponse(
+            message=f"No workflows matching '{query}' found.",
+            suggestions=["Check your library at /library"],
+            session_id=None,
+        )
+
+    mocker.patch.object(type(TOOL_REGISTRY["find_library_agent"]), "_execute", answer)
+
+    result = await _call("find_library_agent", {"query": "search /library"})
+
+    reply = json.loads(result.content[0].text)
+    assert reply["message"] == "No workflows matching 'search /library' found."
+    assert reply["suggestions"] == ["Check your library at https://app.example/library"]
+
+
+async def test_a_workspace_path_that_looks_like_a_page_reaches_a_client_as_written(
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
+):
+    """A workspace file tool echoes the client's own paths: a file at /library
+    is not the Library page."""
+    mocker.patch.object(tool_models._config, "frontend_base_url", "https://app.example")
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("read_workspace_file")),
+    )
+    mocker.patch.object(
+        type(TOOL_REGISTRY["read_workspace_file"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=ErrorResponse(
+            message="File not found at path: /library", session_id=None
+        ),
+    )
+
+    result = await _call("read_workspace_file", {"path": "/library"})
+
+    reply = json.loads(result.content[0].text)
+    assert reply["message"] == "File not found at path: /library"
+
+
+@pytest.mark.parametrize("billing", [False, True], ids=["billing off", "billing on"])
+async def test_platform_info_reaches_a_client_without_ottos_instructions(
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock, billing: bool
+):
+    """Otto is told what to say about its model providers; a client's model
+    would take that as an instruction too, so the client gets the facts alone."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("get_platform_info")),
+    )
+    mocker.patch(
+        "backend.copilot.tools.platform_info.is_platform_payment_enabled",
+        return_value=billing,
+    )
+    mocker.patch(
+        "backend.copilot.tools.platform_info.get_user_tier",
+        new_callable=mock.AsyncMock,
+        return_value=SubscriptionTier.PRO,
+    )
+
+    result = await _call("get_platform_info", {"topic": "subscription"})
+
+    assert not result.isError
+    reply = json.loads(result.content[0].text)
+    assert reply["type"] == "platform_info", reply
+    assert ("Pro plan" if billing else "Billing is not enabled") in reply["message"]
+    for phrase in ("OpenRouter", "Claude SDK", "only mention", "Never direct"):
+        assert phrase not in reply["message"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "filename",
+    ["notes.txt", "build_state.json"],
+    ids=["a file", "a name Otto keeps for its own working file"],
+)
+async def test_a_file_one_mcp_call_saves_is_found_by_name_in_the_next(
+    mocker: pytest_mock.MockerFixture,
+    no_tenancy_lookups: mock.AsyncMock,
+    setup_test_data: dict[str, Any],
+    filename: str,
+):
+    """Each MCP call runs in a session made for it alone, so a path can't
+    depend on that session: a name one call saves is the same file to the
+    next, as it is to the v2 files API. The client chose the name, so it is
+    listed even when Otto uses the same name for a working file."""
+    user_id = setup_test_data["user"].id
+    # The files are stored in the key's organization and team, where the
+    # database admits a row only for one of their members: the user's own.
+    organization_id, team_id = await get_user_default_team(user_id)
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(
+            APIKeyPermission.READ_FILES, APIKeyPermission.WRITE_FILES
+        ).model_copy(
+            update={
+                "client_id": user_id,
+                "organization_id": organization_id,
+                "team_id": team_id,
+            }
+        ),
+    )
+    mocker.patch.object(
+        TOOL_LIMITERS["write_workspace_file"], "check", new_callable=mock.AsyncMock
+    )
+    path = f"/mcp-{uuid.uuid4().hex[:8]}/{filename}"
+
+    saved = await _call(
+        "write_workspace_file",
+        {"filename": filename, "path": path, "content": "kept"},
+    )
+    read = await _call("read_workspace_file", {"path": path})
+    listed = await _call("list_workspace_files", {})
+    removed = await _call("delete_workspace_file", {"path": path})
+    gone = await _call("read_workspace_file", {"path": path})
+
+    assert not saved.isError, saved.content[0].text
+    written = json.loads(saved.content[0].text)
+    assert written["path"] == path
+    assert not read.isError, read.content[0].text
+    assert json.loads(read.content[0].text)["content"] == "kept"
+    files = json.loads(listed.content[0].text)["files"]
+    assert written["file_id"] in [f["file_id"] for f in files]
+    assert not removed.isError, removed.content[0].text
+    assert gone.isError, gone.content[0].text
 
 
 async def test_a_tool_called_over_mcp_runs_without_waiting_for_an_approval(
@@ -846,21 +1260,12 @@ async def test_a_tool_is_held_to_the_cap_of_the_rest_route_it_mirrors(
     assert "Rate limit exceeded" in result.content[0].text
 
 
-@pytest.mark.parametrize(
-    "tool_name, arguments",
-    [
-        ("fix_agent_graph", {"agent_json": {"nodes": []}, "write_to": "fixed.json"}),
-        ("find_library_agent", {"query": "mail", "write_graph_to": "graph.json"}),
-    ],
-)
 async def test_an_argument_that_writes_a_file_is_held_to_the_upload_cap(
-    mocker: pytest_mock.MockerFixture,
-    no_tenancy_lookups: mock.AsyncMock,
-    tool_name: str,
-    arguments: dict[str, Any],
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
 ):
     """REST caps uploads at 20 per 5 minutes; writing the file through a tool
     argument must not be a way round it."""
+    tool_name = "find_library_agent"
     mocker.patch(
         "backend.api.external.v2.mcp_server.get_access_token",
         return_value=_token(*_tool_scopes(tool_name), APIKeyPermission.WRITE_FILES),
@@ -875,7 +1280,7 @@ async def test_an_argument_that_writes_a_file_is_held_to_the_upload_cap(
     )
     run = mocker.patch.object(type(TOOL_REGISTRY[tool_name]), "_execute")
 
-    result = await _call(tool_name, arguments)
+    result = await _call(tool_name, {"query": "mail", "write_graph_to": "graph.json"})
 
     run.assert_not_called()
     assert result.isError
@@ -931,21 +1336,20 @@ async def test_a_run_on_a_zero_balance_is_refused_as_rest_refuses_it(
     assert "Insufficient balance" in result.content[0].text
 
 
-@pytest.mark.parametrize("tool_name", ["validate_agent_graph", "fix_agent_graph"])
 async def test_a_malformed_graph_is_refused_as_such_not_as_an_internal_error(
-    mocker: pytest_mock.MockerFixture,
-    no_tenancy_lookups: mock.AsyncMock,
-    tool_name: str,
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
 ):
     """The schema lets `agent_json` be a string, parsed only inside the tool;
     a node that isn't an object reached the validator, whose crash text came
     back to the client."""
     mocker.patch(
         "backend.api.external.v2.mcp_server.get_access_token",
-        return_value=_token(*_tool_scopes(tool_name)),
+        return_value=_token(*_tool_scopes("validate_agent_graph")),
     )
 
-    result = await _call(tool_name, {"agent_json": '{"nodes": [1], "links": []}'})
+    result = await _call(
+        "validate_agent_graph", {"agent_json": '{"nodes": [1], "links": []}'}
+    )
 
     text = result.content[0].text
     assert "must be a list of objects" in text

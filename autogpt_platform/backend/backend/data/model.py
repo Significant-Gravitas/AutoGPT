@@ -32,6 +32,7 @@ from pydantic import (
     SecretStr,
     TypeAdapter,
     field_serializer,
+    field_validator,
     model_validator,
 )
 from pydantic_core import (
@@ -41,12 +42,11 @@ from pydantic_core import (
     ValidationError,
     core_schema,
 )
-from typing_extensions import TypedDict
 
 from backend.data.credential_scope import ServerTarget, scope_rule
 from backend.data.onboarding_steps import OnboardingStep
 from backend.data.onboarding_wizard import OnboardingWizardProgress
-from backend.integrations.providers import ProviderName
+from backend.integrations.providers import ProviderName, canonical_provider
 from backend.util.exceptions import CredentialsExpiredError, ExecutionFailureReason
 from backend.util.json import loads as json_loads
 from backend.util.request import parse_url
@@ -429,6 +429,12 @@ class _BaseCredentials(BaseModel):
     is_managed: bool = False
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    # Rows saved under Python 3.13 carry "ProviderName.X"; every reader sees one form.
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _canonical_provider(cls, provider: Any) -> Any:
+        return canonical_provider(provider) if isinstance(provider, str) else provider
+
     @field_serializer("*")
     def dump_secret_strings(value: Any, _info):
         if isinstance(value, SecretStr):
@@ -625,13 +631,6 @@ class UserMetadata(BaseModel):
     """⚠️ Deprecated; use `UserIntegrations.oauth_states` instead"""
 
 
-class UserMetadataRaw(TypedDict, total=False):
-    integration_credentials: list[dict]
-    """⚠️ Deprecated; use `UserIntegrations.credentials` instead"""
-    integration_oauth_states: list[dict]
-    """⚠️ Deprecated; use `UserIntegrations.oauth_states` instead"""
-
-
 class UserIntegrations(BaseModel):
     class ManagedCredentials(BaseModel):
         """Integration credentials managed by us, rather than by the user"""
@@ -675,11 +674,7 @@ class CredentialsMetaInput(BaseModel, Generic[CP, CT]):
         if isinstance(data, dict):
             prov = data.get("provider", "")
             if isinstance(prov, str) and prov.startswith("ProviderName."):
-                member = prov.removeprefix("ProviderName.")
-                try:
-                    data = {**data, "provider": ProviderName[member].value}
-                except KeyError:
-                    pass
+                data = {**data, "provider": canonical_provider(prov)}
         return data
 
     @classmethod
@@ -1235,24 +1230,6 @@ class GraphExecutionStats(BaseModel):
         default=False,
         description="Whether this execution was a dry-run simulation",
     )
-
-
-class UserExecutionSummaryStats(BaseModel):
-    """Summary of user statistics for a specific user."""
-
-    model_config = ConfigDict(
-        extra="allow",
-        arbitrary_types_allowed=True,
-    )
-
-    total_credits_used: float = Field(default=0)
-    total_executions: int = Field(default=0)
-    successful_runs: int = Field(default=0)
-    failed_runs: int = Field(default=0)
-    most_used_agent: str = Field(default="")
-    total_execution_time: float = Field(default=0)
-    average_execution_time: float = Field(default=0)
-    cost_breakdown: dict[str, float] = Field(default_factory=dict)
 
 
 class UserOnboarding(BaseModel):
