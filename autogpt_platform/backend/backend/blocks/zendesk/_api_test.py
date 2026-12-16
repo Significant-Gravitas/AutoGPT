@@ -182,12 +182,20 @@ def _create_input(**fields) -> ZendeskCreateTicketBlock.Input:
     "fields, requester",
     [
         ({}, None),
-        ({"requester_email": "jo@example.com"}, "jo@example.com"),
+        (
+            {"requester_email": " jo.smith@example.com "},
+            {"name": "jo.smith", "email": "jo.smith@example.com"},
+        ),
         (
             {"requester_email": "jo@example.com", "requester_name": "Jo"},
             {"name": "Jo", "email": "jo@example.com"},
         ),
+        (
+            {"requester_email": "jo@example.com", "requester_name": "  "},
+            {"name": "jo", "email": "jo@example.com"},
+        ),
     ],
+    ids=["none", "email-only", "email-and-name", "blank-name"],
 )
 def test_a_new_ticket_names_its_requester_only_when_given(fields, requester):
     body = new_ticket_body(_create_input(**fields))

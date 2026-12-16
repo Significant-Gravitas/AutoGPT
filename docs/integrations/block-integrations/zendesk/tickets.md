@@ -27,7 +27,7 @@ Sends one create request to Zendesk's Tickets API with the subject and the body 
 | subject | The ticket's subject | str | Yes |
 | body | The first message on the ticket, which the requester sees | str | Yes |
 | requester_email | Who the ticket is for; Zendesk adds them as a user if they are new. Empty makes you the requester | str | No |
-| requester_name | The requester's name, used when Zendesk adds them | str | No |
+| requester_name | The requester's name, used when Zendesk adds them; empty uses the part of the email before the @ | str | No |
 | priority | The ticket's priority | "low" \| "normal" \| "high" \| "urgent" | No |
 | tags | Tags to put on the ticket | List[str] | No |
 

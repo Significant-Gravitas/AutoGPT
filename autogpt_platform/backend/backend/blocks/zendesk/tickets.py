@@ -242,7 +242,8 @@ class ZendeskCreateTicketBlock(Block):
             default="",
         )
         requester_name: str = SchemaField(
-            description="The requester's name, used when Zendesk adds them",
+            description="The requester's name, used when Zendesk adds them; "
+            "empty uses the part of the email before the @",
             default="",
             advanced=True,
         )
@@ -298,10 +299,10 @@ def new_ticket_body(data: ZendeskCreateTicketBlock.Input) -> dict[str, Any]:
     """The create-ticket request; the first comment is the ticket's description."""
     body: dict[str, Any] = {"subject": data.subject, "comment": {"body": data.body}}
     email = data.requester_email.strip()
-    if email and data.requester_name.strip():
-        body["requester"] = {"name": data.requester_name.strip(), "email": email}
-    elif email:
-        body["requester"] = email
+    if email:
+        # Zendesk needs a name to add a new requester, and changes no existing user.
+        name = data.requester_name.strip() or email.split("@", 1)[0]
+        body["requester"] = {"name": name, "email": email}
     if data.priority:
         body["priority"] = data.priority
     if data.tags:
