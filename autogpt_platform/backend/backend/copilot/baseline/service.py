@@ -228,7 +228,7 @@ from backend.copilot.transcript import (
     validate_transcript,
 )
 from backend.copilot.transcript_builder import TranscriptBuilder
-from backend.data.db_accessors import context_without_live_leases
+from backend.data.db_accessors import detached_context
 from backend.data.entitlement_limits import build_budget_ctx
 from backend.util import json as util_json
 from backend.util.exceptions import NotFoundError
@@ -2424,7 +2424,7 @@ async def stream_chat_completion_baseline(
                             user_id,
                             bridge_origin=session.metadata.source_platform is not None,
                         ),
-                        context=context_without_live_leases(),
+                        context=detached_context(),
                     )
                     _background_tasks.add(task)
                     task.add_done_callback(_background_tasks.discard)
@@ -3667,7 +3667,7 @@ async def stream_chat_completion_baseline(
                     session_id,
                     message,
                 ),
-                context=context_without_live_leases(),
+                context=detached_context(),
             )
             _background_tasks.add(_ingest_task)
             _ingest_task.add_done_callback(_background_tasks.discard)

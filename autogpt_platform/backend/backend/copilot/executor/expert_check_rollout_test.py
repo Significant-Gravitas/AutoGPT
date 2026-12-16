@@ -626,7 +626,7 @@ async def _run_turn(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("live_workspace_leases")
+@pytest.mark.usefixtures("live_workspace_access")
 async def test_an_expert_turn_on_a_previous_release_manager_starts_at_once(
     monkeypatch: pytest.MonkeyPatch, fake_clock: _FakeClock
 ):
@@ -641,7 +641,7 @@ async def test_an_expert_turn_on_a_previous_release_manager_starts_at_once(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("live_workspace_leases")
+@pytest.mark.usefixtures("live_workspace_access")
 async def test_an_archived_experts_turn_on_a_previous_release_manager_is_refused(
     monkeypatch: pytest.MonkeyPatch, fake_clock: _FakeClock
 ):

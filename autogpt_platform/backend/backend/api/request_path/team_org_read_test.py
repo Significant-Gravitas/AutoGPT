@@ -11,8 +11,7 @@ runs waits for it, and one already under way when it starts stops it.
 
 Inside a read, a barrier that only views answers from the read's check
 (`backend.data.request_scopes.checked_context`); one that creates, runs or
-deletes takes the locks again, and a lease takes locks of its own. Only a
-read keeps such checks: in any other request a view barrier takes the locks
+deletes takes the locks again. Only a read keeps such checks: in any other request a view barrier takes the locks
 and holds them, and a write sits under a barrier that creates, runs or
 deletes on the scope it writes into, as the External API's fork does.
 """
@@ -20,7 +19,6 @@ deletes on the scope it writes into, as the External API's fork does.
 import asyncio
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from datetime import timedelta
 from typing import Literal
 from unittest.mock import AsyncMock, MagicMock
 
@@ -62,14 +60,9 @@ from backend.data.round_trip_count import (
     RoundTrips,
 )
 from backend.data.tenancy import (
-    acquire_live_resource_lease,
-    connect_live_transaction_lease_database,
-    disconnect_live_transaction_lease_database,
     live_agent_graph_access_barrier,
     live_resource_access_barrier,
-    release_live_resource_lease,
 )
-from backend.util.settings import LiveLeaseMode
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -327,118 +320,6 @@ async def test_past_a_reads_check_a_view_answers_from_it_and_a_create_checks_aga
     # The read's check, the create barrier's, and the last view's.
     assert counted.lock_statements_on("tenancy") == 3, made
     assert sum(call.startswith(MEMBERSHIP_READ) for call in counted.calls) == 3, made
-
-
-class _LeaseSteps:
-    def __init__(self) -> None:
-        self.held = asyncio.Event()
-        self.release = asyncio.Event()
-        self.released = asyncio.Event()
-        self.finish = asyncio.Event()
-
-    def let_go(self) -> None:
-        self.release.set()
-        self.finish.set()
-
-
-_LEASE_STEPS: dict[str, _LeaseSteps] = {}
-
-
-async def _lease_past_the_check(
-    ctx: RequestContext = requires_live_resource_permission(
-        OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS
-    ),
-) -> bool:
-    """A read whose handler, past its check, takes a resource lease on the
-    request's scope, lets it go, and then still runs a while."""
-    steps = _LEASE_STEPS["now"]
-    lease_id = await acquire_live_resource_lease(
-        ctx.user_id, ctx.org_id, ctx.team_id, "view"
-    )
-    if lease_id is None:
-        return False
-    try:
-        steps.held.set()
-        await steps.release.wait()
-    finally:
-        await release_live_resource_lease(lease_id)
-    steps.released.set()
-    await steps.finish.wait()
-    return True
-
-
-@pytest.fixture
-def lease_route() -> Iterator[_LeaseSteps]:
-    _LEASE_STEPS["now"] = _LeaseSteps()
-    try:
-        with _route(
-            "/api/request-path/lease-past-the-check", _lease_past_the_check, "GET"
-        ):
-            yield _LEASE_STEPS["now"]
-    finally:
-        _LEASE_STEPS["now"].let_go()
-        _LEASE_STEPS.clear()
-
-
-async def _lock_exclusively(key: str) -> None:
-    """Take the exclusive side of *key*, as a membership change does, and
-    commit as soon as it is granted."""
-    async with prisma.tx(timeout=timedelta(seconds=LOCK_WAIT * 2)) as tx:
-        await tx.execute_raw(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key
-        )
-
-
-async def test_a_lease_taken_past_a_reads_check_holds_locks_of_its_own(
-    api: httpx.AsyncClient,
-    accounts: Accounts,
-    monkeypatch: pytest.MonkeyPatch,
-    set_live_leases,
-    lease_route: _LeaseSteps,
-):
-    """Under ``all``, so the lease is held. With the read's locks let go, the
-    lease takes its own: a change waits for the lease, and once the lease is
-    let go the change commits while the handler still runs, since the
-    request itself holds nothing."""
-    set_live_leases(LiveLeaseMode.ALL)
-    me, org_id, team_id = await _team_member(accounts, monkeypatch)
-    org_user = _scope_locks(me, org_id, team_id)[0]
-    steps = lease_route
-    connected_here = await connect_live_transaction_lease_database()
-    change: asyncio.Task | None = None
-    try:
-        reading = asyncio.create_task(
-            api.get(
-                "/api/request-path/lease-past-the-check",
-                headers=me.headers(org_id=org_id, team_id=team_id),
-            )
-        )
-        try:
-            async with asyncio.timeout(LOCK_WAIT):
-                await steps.held.wait()
-            change = asyncio.create_task(_lock_exclusively(org_user))
-            waited_for_the_lease = await _waits(change, [org_user])
-            steps.release.set()
-            async with asyncio.timeout(LOCK_WAIT):
-                await steps.released.wait()
-            done, _ = await asyncio.wait({change}, timeout=LOCK_WAIT)
-            committed_while_the_handler_ran = change in done
-        finally:
-            # The request, if it holds anything, goes first.
-            steps.let_go()
-            async with asyncio.timeout(LOCK_WAIT):
-                response = await reading
-            if change is not None:
-                async with asyncio.timeout(LOCK_WAIT):
-                    await change
-    finally:
-        if connected_here:
-            await disconnect_live_transaction_lease_database()
-
-    assert waited_for_the_lease, "the lease held no lock of its own"
-    assert committed_while_the_handler_ran, "the read still held its locks"
-    assert response.status_code == 200, response.text
-    assert response.json() is True
 
 
 def _folder_name(user_id: str) -> str:

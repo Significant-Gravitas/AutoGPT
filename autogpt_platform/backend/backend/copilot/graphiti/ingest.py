@@ -23,8 +23,8 @@ from backend.copilot.chat_platform_header import (
 from backend.copilot.dream.ratification import _promote_if_tentative
 from backend.copilot.dream.registry import ensure_scope_scheduled
 from backend.data.db_accessors import (
-    context_without_live_leases,
     credit_db,
+    detached_context,
     memory_db,
 )
 from backend.util.background import spawn_background_task
@@ -562,7 +562,7 @@ async def _ingestion_worker(group_id: str, queue: asyncio.Queue) -> None:
                     state.group_workers[group_id] = asyncio.create_task(
                         _ingestion_worker(group_id, queue),
                         name=f"graphiti-ingest-{group_id[:12]}",
-                        context=context_without_live_leases(),
+                        context=detached_context(),
                     )
 
 
@@ -1070,7 +1070,7 @@ async def _enqueue_payload(
             state.group_workers[group_id] = asyncio.create_task(
                 _ingestion_worker(group_id, queue),
                 name=f"graphiti-ingest-{group_id[:12]}",
-                context=context_without_live_leases(),
+                context=detached_context(),
             )
         try:
             payload["_actor_user_id"] = user_id

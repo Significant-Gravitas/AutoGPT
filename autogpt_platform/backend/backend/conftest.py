@@ -1,6 +1,5 @@
 import inspect
 import logging
-import math
 import os
 import sys
 from collections.abc import Iterator
@@ -20,13 +19,7 @@ from dotenv import load_dotenv
 from sentry_sdk.envelope import Envelope
 from sentry_sdk.transport import Transport
 
-from backend.data import (
-    lease_holder,
-    lease_mode,
-    redis_client,
-    request_slots,
-    versioned_cache,
-)
+from backend.data import redis_client, request_slots, versioned_cache
 from backend.data.subscription_lookup_cache import ACTIVE_SUBSCRIPTIONS
 from backend.data.subscription_lookup_unconfirmed import UnconfirmedInvalidations
 from backend.data.subscription_pending_cache import PENDING_CHANGES
@@ -37,7 +30,7 @@ from backend.util.logging import configure_logging
 from backend.util.platform_payment import settings as platform_payment_settings
 from backend.util.redis_client_guard import RedisClientGuard
 from backend.util.redis_client_guard import left_open_report as redis_left_open_report
-from backend.util.settings import LiveLeaseMode, Settings
+from backend.util.settings import Settings
 from backend.util.testing import unreachable_tcp_endpoints
 from backend.util.tracing import traces_sampler
 
@@ -60,12 +53,9 @@ os.environ["DATABASE_URL"] = _with_query_param(
     "application_name",
     f"autogpt-tests-{uuid4().hex[:8]}",
 )
-# The server fixture's service processes hold every lease, as the lease suites
-# expect (see every_lease_held); a test that starts a process of its own with
-# another setting passes it in that process's environment.
-os.environ["LIVE_LEASES"] = LiveLeaseMode.ALL.value
-# And refuse a task that asks for a request slot while its request holds one,
-# as this process does (see nested_request_slot_waits_fail).
+# The server fixture's service processes refuse a task that asks for a request
+# slot while its request holds one, as this process does (see
+# nested_request_slot_waits_fail).
 os.environ["FAIL_NESTED_REQUEST_SLOT_WAITS"] = "true"
 
 #  NOTE: You can run tests like with the --log-cli-level=INFO to see the logs
@@ -316,42 +306,6 @@ def no_force_all_flags(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("NEXT_PUBLIC_FORCE_ALL_FLAGS", raising=False)
 
 
-class _NoHolderPins(dict):
-    """Every lease client pinned to no holder, until a test pins its own."""
-
-    def get(self, key, default=None):
-        return super().get(key, (None, math.inf))
-
-
-@pytest.fixture(autouse=True)
-def leases_name_no_holder(monkeypatch: pytest.MonkeyPatch):
-    """A lease is named after the database manager that will hold it, asked
-    of the lease client first (`backend.data.lease_holder`). The stub clients
-    tests give stand in for a single replica, so leases name none, as where
-    the database manager advertises no address. Tests of the routing pin a
-    holder themselves."""
-    monkeypatch.setattr(lease_holder, "_pins", _NoHolderPins())
-
-
-@pytest.fixture
-def set_live_leases(monkeypatch: pytest.MonkeyPatch):
-    """Set ``LIVE_LEASES`` for one test (`backend.data.lease_mode`): for this
-    process's lease clients and the database manager code it runs in-process
-    alike."""
-
-    def set_mode(mode: LiveLeaseMode) -> None:
-        monkeypatch.setattr(lease_mode.settings.config, "live_leases", mode)
-
-    return set_mode
-
-
-@pytest.fixture(autouse=True)
-def every_lease_held(set_live_leases):
-    """Tests run with ``all``, which holds every lease, as the lease suites
-    expect. Tests of ``off`` and ``team_orgs`` set their own."""
-    set_live_leases(LiveLeaseMode.ALL)
-
-
 @pytest.fixture(autouse=True)
 def no_given_up_alerts(monkeypatch: pytest.MonkeyPatch):
     """A service call that gives up at its deadline posts a critical alert,
@@ -371,18 +325,6 @@ def nested_request_slot_waits_fail(monkeypatch: pytest.MonkeyPatch):
     its test (`backend.data.request_slots.nested_slot_wait`), where
     production only counts it."""
     monkeypatch.setattr(request_slots, "FAIL_NESTED_SLOT_WAITS", True)
-
-
-@pytest.fixture
-def kubernetes_replica_without_address(monkeypatch: pytest.MonkeyPatch) -> None:
-    """This process starts as a database manager replica does in Kubernetes
-    when its deployment gives it no pod address: it refuses every lease it
-    would hold (`lease_holder.refuse_unroutable_leases`)."""
-    monkeypatch.setattr(lease_holder, "_refusing_leases", False)
-    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
-    monkeypatch.delenv(lease_holder.LEASE_HOST_ENV, raising=False)
-    lease_holder.refuse_unroutable_leases()
-    assert lease_holder._refusing_leases
 
 
 @pytest.fixture(autouse=True)

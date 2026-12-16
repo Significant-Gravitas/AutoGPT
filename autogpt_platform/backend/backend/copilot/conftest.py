@@ -52,7 +52,7 @@ class _NoCLIPrelaunch:
 
 
 @pytest.fixture
-def live_workspace_leases(mocker) -> MagicMock:
+def live_workspace_access(mocker) -> MagicMock:
     """A turn ``CoPilotProcessor`` runs starts after a check of its user's
     access to its chat's workspace (``credit_db``) and streams under checks
     of that access (``_guard_stream_with_live_access``). Both are granted

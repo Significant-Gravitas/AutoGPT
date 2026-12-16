@@ -692,31 +692,26 @@ def _stub_boundaries(mocker: pytest_mock.MockerFixture, user_id: str) -> _World:
     return world
 
 
-class _HeldLease:
-    """A live lease on the chat's workspace that stays held."""
-
-    async def validate(self) -> None:
-        return None
-
-
 def _hold_live_access(mocker: pytest_mock.MockerFixture) -> None:
     """The routes and the follow-up buffer re-check live, against the
     membership tables, that the caller may still act in the chat's
     workspace; that access holds throughout here."""
-
-    @asynccontextmanager
-    async def held(*_args, **_kwargs):
-        yield _HeldLease()
-
-    mocker.patch.object(chat_routes, "live_resource_lease", held)
-    mocker.patch.object(
-        pending_message_helpers,
-        "credit_db",
-        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
-    )
+    for module in (chat_routes, pending_message_helpers):
+        mocker.patch.object(
+            module,
+            "credit_db",
+            return_value=MagicMock(
+                has_live_resource_access=AsyncMock(return_value=True)
+            ),
+        )
     for module in (chat_routes, pending_message_helpers):
         mocker.patch.object(module, "require_exact_chat_session_scope", new=AsyncMock())
     mocker.patch.object(
         chat_routes, "has_live_resource_access", new=AsyncMock(return_value=True)
     )
+
+    @asynccontextmanager
+    async def held(*_args, **_kwargs):
+        yield True
+
     mocker.patch("backend.api.live_auth.live_resource_permission_barrier", held)

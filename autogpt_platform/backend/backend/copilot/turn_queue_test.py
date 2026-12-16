@@ -356,7 +356,7 @@ async def test_enqueue_turn_rejects_revoked_workspace_before_any_write(
 async def test_enqueue_turn_checks_access_then_writes_acting_for_the_user(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A check first, as the lease's was; then the row and the status flip are
+    """A check first; then the row and the status flip are
     sent acting for the user there, so the database manager checks the row in
     the call that writes it (`backend.data.acting_for`)."""
     sent: list[tuple[str, dict[str, str]]] = []

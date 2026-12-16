@@ -2,7 +2,7 @@
 stream really takes: the engine, the heartbeat, the registry's publishing and
 the processor's loop, up to ``TurnTrace.set_outcome`` and
 ``copilot_executor_turns_total``. Only Redis, the chat store, the workspace
-leases and the engine behind the stream are stood in for."""
+access checks and the engine behind the stream are stood in for."""
 
 import threading
 from collections.abc import AsyncGenerator, Callable
@@ -35,7 +35,7 @@ _LABELS = ("outcome", "engine", "origin", "load_test")
 
 Counted = Callable[[], dict[tuple[str, ...], float]]
 
-pytestmark = pytest.mark.usefixtures("live_workspace_leases")
+pytestmark = pytest.mark.usefixtures("live_workspace_access")
 
 
 @pytest.fixture(autouse=True)

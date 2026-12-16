@@ -20,10 +20,6 @@ from backend.api.features.orgs.db import create_org
 from backend.copilot import db as chat_db
 from backend.copilot.model import ChatMessage, append_and_save_message
 from backend.data.db import prisma
-from backend.data.tenancy import (
-    connect_live_transaction_lease_database,
-    disconnect_live_transaction_lease_database,
-)
 from backend.util.exceptions import NotFoundError
 
 pytestmark = [
@@ -84,7 +80,6 @@ async def chat():
     connected_here = not prisma.is_connected()
     if connected_here:
         await prisma.connect()
-    lease_connected_here = await connect_live_transaction_lease_database()
     users = [
         await prisma.user.create(
             data={"id": str(uuid4()), "email": f"{uuid4()}@example.invalid"}
@@ -116,8 +111,6 @@ async def chat():
         await prisma.chatsession.delete_many(where={"userId": alice})
         await prisma.organization.delete_many(where={"id": org.id})
         await prisma.user.delete_many(where={"id": {"in": [u.id for u in users]}})
-        if lease_connected_here:
-            await disconnect_live_transaction_lease_database()
         if connected_here:
             await prisma.disconnect()
 

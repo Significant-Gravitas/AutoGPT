@@ -2,8 +2,7 @@ import asyncio
 import io
 import json
 from collections import Counter
-from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import httpx
 import pytest
@@ -42,12 +41,11 @@ def _ctx(user_id: str) -> RequestContext:
 def live_workspace(monkeypatch):
     """The caller's workspace stays live through every write these tests make."""
 
-    @asynccontextmanager
-    async def lease(user_id, organization_id, team_id, access):
-        yield True
+    def granted():
+        return MagicMock(has_live_resource_access=AsyncMock(return_value=True))
 
-    monkeypatch.setattr(routes, "live_resource_lease", lease)
-    monkeypatch.setattr(library_db, "live_resource_lease", lease)
+    monkeypatch.setattr(routes, "credit_db", granted)
+    monkeypatch.setattr(library_db, "credit_db", granted)
 
 
 @pytest.fixture

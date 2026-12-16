@@ -62,12 +62,12 @@ def _test_request_context(team_id: str | None = None, org_id: str = TEST_ORG_ID)
 async def test_submission_media_rechecks_live_workspace_before_upload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    @asynccontextmanager
-    async def denied(*_args, **_kwargs):
-        yield False
-
     upload = AsyncMock()
-    monkeypatch.setattr(store_routes, "live_resource_lease", denied)
+    monkeypatch.setattr(
+        store_routes,
+        "credit_db",
+        lambda: MagicMock(has_live_resource_access=AsyncMock(return_value=False)),
+    )
     monkeypatch.setattr(store_routes.store_media, "upload_media", upload)
 
     with pytest.raises(fastapi.HTTPException) as exc:
@@ -83,34 +83,33 @@ async def test_submission_media_rechecks_live_workspace_before_upload(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("team_id", [None, "team-456"])
-async def test_submission_media_holds_live_workspace_through_upload(
+async def test_submission_media_checks_the_callers_workspace_then_uploads(
     monkeypatch: pytest.MonkeyPatch,
     team_id: str | None,
 ) -> None:
-    active = False
+    steps: list[str] = []
 
-    @asynccontextmanager
-    async def lease(user_id, organization_id, team_id, access):
-        nonlocal active
-        assert (user_id, organization_id, team_id, access) == (
+    async def has_live_resource_access(user_id, organization_id, checked, access):
+        assert (user_id, organization_id, checked, access) == (
             "test-user-id",
             TEST_ORG_ID,
             team_id,
             "create",
         )
-        active = True
-        try:
-            yield True
-        finally:
-            active = False
+        steps.append("check")
+        return True
 
     async def upload(**kwargs):
-        assert active is True
+        steps.append("upload")
         # The uploader's own storage, as upstream keeps submission media.
         assert kwargs == {"user_id": "test-user-id", "file": ANY, "is_avatar": False}
         return "https://example.test/media.png"
 
-    monkeypatch.setattr(store_routes, "live_resource_lease", lease)
+    monkeypatch.setattr(
+        store_routes,
+        "credit_db",
+        lambda: MagicMock(has_live_resource_access=has_live_resource_access),
+    )
     monkeypatch.setattr(
         store_routes.store_media, "upload_media", AsyncMock(side_effect=upload)
     )
@@ -122,7 +121,7 @@ async def test_submission_media_holds_live_workspace_through_upload(
     )
 
     assert result == "https://example.test/media.png"
-    assert active is False
+    assert steps == ["check", "upload"]
 
 
 @pytest.mark.parametrize(
@@ -153,22 +152,25 @@ async def test_generate_image_reads_the_workflow_in_scope_and_stores_it_as_the_u
     monkeypatch: pytest.MonkeyPatch,
     team_id: str | None,
 ) -> None:
-    @asynccontextmanager
-    async def lease(user_id, organization_id, leased_team_id, access):
-        assert (user_id, organization_id, leased_team_id, access) == (
+    async def has_live_resource_access(user_id, organization_id, checked, access):
+        assert (user_id, organization_id, checked, access) == (
             "test-user-id",
             TEST_ORG_ID,
             team_id,
             "create",
         )
-        yield True
+        return True
 
     graph = MagicMock()
     get_graph = AsyncMock(return_value=graph)
     check_media_exists = AsyncMock(return_value=None)
     generate_agent_image = AsyncMock(return_value=io.BytesIO(b"\xff\xd8\xffimage"))
     upload_media = AsyncMock(return_value="/api/store/media/generated.jpeg")
-    monkeypatch.setattr(store_routes, "live_resource_lease", lease)
+    monkeypatch.setattr(
+        store_routes,
+        "credit_db",
+        lambda: MagicMock(has_live_resource_access=has_live_resource_access),
+    )
     monkeypatch.setattr(store_routes.backend.data.graph, "get_graph", get_graph)
     monkeypatch.setattr(
         store_routes.store_media, "check_media_exists", check_media_exists

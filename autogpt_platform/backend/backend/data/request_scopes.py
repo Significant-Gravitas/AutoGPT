@@ -5,7 +5,7 @@ reads the caller's membership once, with whether the org is personal and the
 team its default (`autogpt_libs.auth.models.RequestContext`). It records that
 answer here under the scope it is for, and under the org's home, which the same
 org membership proves. A live-tenancy barrier on a recorded scope that needs no
-locks (`backend.data.lease_policy.request_needs_locks`) answers from the record
+locks (`backend.data.lock_policy.request_needs_locks`) answers from the record
 and doesn't touch the database (`backend.data.tenancy`).
 
 A request that only views keeps a second record: what its barriers read under
@@ -13,7 +13,7 @@ a scope's locks (`record_checked_read`). Its live check opens that record
 (`answer_views_from_checks`) and lets go of its locks once it has checked
 (`backend.api.live_auth`); from then on a barrier that only views a scope
 checked there answers from that read (`checked_context`), and one that creates,
-runs or deletes, and a lease, take the locks again. Every other request, one
+runs or deletes takes the locks again. Every other request, one
 that writes or one of the External API's, never opens it: each of its barriers
 takes its scope's locks and holds them while it is open, so a write under any
 of them, a view barrier's included, holds them while it writes.

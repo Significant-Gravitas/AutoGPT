@@ -73,10 +73,6 @@ from backend.copilot.turn_pause import TurnPause
 from backend.data import db
 from backend.data.db_accessors import chat_db
 from backend.data.redis_client import get_redis_async
-from backend.data.tenancy import (
-    connect_live_transaction_lease_database,
-    disconnect_live_transaction_lease_database,
-)
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -1403,8 +1399,6 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
     connected = db.is_connected()
     if not connected:
         await db.connect()
-    # The chat's work holds live leases on its scope, on the lease database.
-    lease_connected = await connect_live_transaction_lease_database()
     user_id = str(uuid4())
     await User.prisma().create(
         data={"id": user_id, "email": f"{user_id}@example.invalid"}
@@ -1457,8 +1451,6 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
         )
     finally:
         await User.prisma().delete(where={"id": user_id})
-        if lease_connected:
-            await disconnect_live_transaction_lease_database()
         if not connected:
             await db.disconnect()
 

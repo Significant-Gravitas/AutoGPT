@@ -2,25 +2,13 @@ import asyncio
 import inspect
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
-from contextvars import Context, ContextVar
+from collections.abc import Awaitable, Callable
+from contextvars import Context
 from time import monotonic
-from typing import Literal, TypeVar
-
-import httpx
-from pydantic import BaseModel, ConfigDict
+from typing import TypeVar
 
 from backend.data import db
 from backend.data.acting_for import forget_acting_for
-from backend.data.lease_holder import (
-    WrongLeaseHolder,
-    drop_pin,
-    named_lease,
-    pinned_holder,
-    pinned_holder_sync,
-)
-from backend.data.lease_mode import is_unheld, leases_off, new_unheld_lease_id
 from backend.data.tenancy import ResourceAccess, context_without_live_tenancy_scopes
 from backend.util.dropped_cancel import raise_a_dropped_cancel
 from backend.util.exceptions import NotFoundError
@@ -28,23 +16,11 @@ from backend.util.rpc_metrics import answering_attempt
 
 logger = logging.getLogger(__name__)
 
-LIVE_LEASE_IDLE_SECONDS = 10.0
-"""How long the database manager keeps a named lease its holder stopped
-renewing (`backend.data.live_leases`)."""
-
-UNRENEWED_LIVE_LEASE_IDLE_SECONDS = 60.0
-"""The same for a holder that can't renew, such as synchronous code: a resource
-lease's own limit (`backend.data.tenancy.LIVE_RESOURCE_LEASE_TIMEOUT_SECONDS`)."""
-
-HEARTBEAT_FAILURE_GRACE_SECONDS = LIVE_LEASE_IDLE_SECONDS / 2
-"""How long after its last good check a lease's guard keeps going through
-checks that fail rather than answer: well inside the idle window, so the
-database manager still holds the lease, and its locks, all that time."""
 
 ACCESS_CONFIRMATION_WINDOW_SECONDS = 10.0
-"""How long work under an access guard, which holds no lease, goes on through
-checks that fail rather than answer: access confirmed within this long, or the
-work stops. An answer that access is gone stops it at once."""
+"""How long work under an access guard goes on through checks that fail rather
+than answer: access confirmed within this long, or the work stops. An answer
+that access is gone stops it at once."""
 
 
 class LiveResourceAccessRevoked(RuntimeError):
@@ -53,12 +29,10 @@ class LiveResourceAccessRevoked(RuntimeError):
 
 class LiveResourceAccessUnconfirmed(LiveResourceAccessRevoked):
     """A guard's check got no answer, as when the database manager is out of
-    reach: no sign yet that the lease, or the access, is gone."""
+    reach: no sign yet that the access is gone."""
 
 
 T = TypeVar("T")
-
-_releases_in_flight: set[asyncio.Task[bool]] = set()
 
 
 class _LiveGuard(ABC):
@@ -80,7 +54,7 @@ class _LiveGuard(ABC):
 
     def start_heartbeat(self) -> None:
         """Check from now until `stop_heartbeat`, whether or not anything runs
-        under the guard. A lease's checks renew it in the database manager."""
+        under the guard."""
         self._heartbeat = asyncio.create_task(self._check_until_lost())
 
     def on_loss(self, callback: Callable[[], object]) -> None:
@@ -198,8 +172,7 @@ class _LiveGuard(ABC):
         a check dropped (`raise_a_dropped_cancel`): whoever stops the checks
         waits for them to end. A check that gets no answer, or hangs, is
         tried again while the last good one was sent within
-        `unanswered_grace_seconds`: for a lease, recently enough that the
-        database manager still holds it and its locks."""
+        `unanswered_grace_seconds`."""
         confirmed = monotonic()
         while True:
             raise_a_dropped_cancel()
@@ -230,74 +203,11 @@ class _LiveGuard(ABC):
             raise LiveResourceAccessUnconfirmed(self.unanswered_reason) from exc
 
 
-class LiveResourceLeaseGuard(_LiveGuard):
-    check_interval = 0.5
-    unanswered_grace_seconds = HEARTBEAT_FAILURE_GRACE_SECONDS
-    unanswered_reason = "workspace_lease_lost"
-
-    def __init__(self, lease_db, lease_id: str) -> None:
-        self._lease_db = lease_db
-        self.lease_id = lease_id
-        self._checked = f"lease {lease_id}"
-
-    def __bool__(self) -> Literal[True]:
-        return True
-
-    async def validate(self) -> None:
-        if is_unheld(self.lease_id):
-            return
-        try:
-            active = await self._lease_db.is_live_resource_lease_active(self.lease_id)
-        except Exception as exc:
-            raise LiveResourceAccessUnconfirmed(self.unanswered_reason) from exc
-        if not active:
-            raise LiveResourceAccessRevoked("workspace_lease_lost")
-
-    async def _run(
-        self,
-        action: Awaitable[T],
-        context: Context | None,
-        *,
-        before: bool,
-        after: bool,
-    ) -> T:
-        if not is_unheld(self.lease_id):
-            return await super()._run(action, context, before=before, after=after)
-        # Nothing is held, so there is nothing to check or to watch for. The
-        # action still runs in a task of its own, as under a held lease, so
-        # it runs the same way whether or not its lease is held. Either way
-        # it shares the request transaction its caller holds, if any
-        # (`backend.data.tenancy.live_request_transaction`).
-        action_started = False
-
-        async def run_action() -> T:
-            nonlocal action_started
-            action_started = True
-            return await action
-
-        try:
-            return await asyncio.create_task(run_action(), context=context)
-        finally:
-            if not action_started and inspect.iscoroutine(action):
-                action.close()
-
-    async def _check_until_lost(self) -> None:
-        if is_unheld(self.lease_id):
-            # Nothing is held, so there is nothing to renew or to lose: this
-            # waits until it is cancelled.
-            await asyncio.Event().wait()
-        else:
-            await super()._check_until_lost()
-
-
 class LiveResourceAccessGuard(_LiveGuard):
-    """Recheck long-running work without reserving a database transaction.
-
-    Mutations inside the work still acquire their own short resource leases.
-    It isn't a `LiveResourceLeaseGuard`, so it is never registered for a
-    nested lease to reuse: one taken inside its work is a real lease, with
-    its own locks.
-    """
+    """Recheck long-running work without reserving a database transaction:
+    once a second, stopping the work at the first check that says no. What
+    the work writes is checked in the call that writes it
+    (`backend.data.acting_for`)."""
 
     check_interval = 1.0
     unanswered_grace_seconds = ACCESS_CONFIRMATION_WINDOW_SECONDS
@@ -327,7 +237,7 @@ class LiveResourceAccessGuard(_LiveGuard):
 class ChatSessionAccessGuard(LiveResourceAccessGuard):
     """Access to one chat: the reader's access to its workspace, and the chat
     still theirs, or one they are in, in that org and team. For a stream or
-    read of a chat, checked without a lease."""
+    read of a chat."""
 
     def __init__(
         self,
@@ -368,9 +278,8 @@ class PlatformLinkOwnerGuard(_LiveGuard):
     """Work done through a chat platform link for its owner, such as a
     delivery to the platform, while the link is still theirs: checked once a
     second (*is_owner*), and going on through checks that get no answer for
-    `ACCESS_CONFIRMATION_WINDOW_SECONDS`, as an access guard does. It holds
-    no lease, so an unlink waits for nothing; the work stops within a check
-    of it."""
+    `ACCESS_CONFIRMATION_WINDOW_SECONDS`, as an access guard does. An unlink
+    waits for nothing; the work stops within a check of it."""
 
     check_interval = 1.0
     unanswered_grace_seconds = ACCESS_CONFIRMATION_WINDOW_SECONDS
@@ -389,148 +298,18 @@ class PlatformLinkOwnerGuard(_LiveGuard):
             raise PlatformLinkLost("platform_link_revoked")
 
 
-class _ActiveLiveResourceLease(BaseModel):
-    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
-
-    user_id: str
-    organization_id: str | None
-    team_id: str | None
-    access: ResourceAccess
-    guard: LiveResourceLeaseGuard
-
-
-_active_live_resource_leases: ContextVar[tuple[_ActiveLiveResourceLease, ...]] = (
-    ContextVar("active_live_resource_leases", default=())
-)
-
-
-def context_without_live_leases() -> Context:
+def detached_context() -> Context:
     """This context for work that outlives what started it: without the
-    leases, the barriers and the request's record held around it
+    barriers and the request's record held around it
     (`context_without_live_tenancy_scopes`), and without the scope its
     writes were made for (`backend.data.acting_for`), so the work names its
     own. Nor is it the resend of the call it was started in
     (`backend.data.keyed_writes.answering_a_resend`): its writes are first
     sends of their own."""
     context = context_without_live_tenancy_scopes()
-    context.run(_active_live_resource_leases.set, ())
     context.run(forget_acting_for)
     context.run(answering_attempt.set, 1)
     return context
-
-
-async def run_with_live_resource_lease_guard(
-    guard: LiveResourceLeaseGuard,
-    *,
-    user_id: str,
-    organization_id: str | None,
-    team_id: str | None,
-    access: ResourceAccess,
-    action: Awaitable[T],
-) -> T:
-    active = _ActiveLiveResourceLease(
-        user_id=user_id,
-        organization_id=organization_id,
-        team_id=team_id,
-        access=access,
-        guard=guard,
-    )
-    token = _active_live_resource_leases.set(
-        (*_active_live_resource_leases.get(), active)
-    )
-    try:
-        return await guard.run(action)
-    finally:
-        _active_live_resource_leases.reset(token)
-
-
-class AgentGraphAttachmentLeaseGuard:
-    def __init__(self, lease_db, lease_id: str) -> None:
-        self._lease_db = lease_db
-        self.lease_id = lease_id
-
-    async def validate(self) -> None:
-        try:
-            active = await self._lease_db.is_agent_graph_attachment_lease_active(
-                self.lease_id
-            )
-        except Exception as exc:
-            raise LiveResourceAccessRevoked("graph_attachment_lease_lost") from exc
-        if not active:
-            raise LiveResourceAccessRevoked("graph_attachment_lease_lost")
-
-    async def _wait_for_loss(self) -> None:
-        """Ends when a check fails, or when it is cancelled, even by a cancel
-        a check dropped: `run` waits for it to end before its lease can be
-        released."""
-        while True:
-            raise_a_dropped_cancel()
-            await asyncio.sleep(0.1)
-            await self.validate()
-
-    async def run(self, action: Awaitable[T]) -> T:
-        if is_unheld(self.lease_id):
-            # Nothing is held, so there is nothing to lose while it runs.
-            return await action
-        start = asyncio.Event()
-        action_started = False
-
-        async def run_after_initial_validation() -> T:
-            nonlocal action_started
-            await start.wait()
-            action_started = True
-            return await action
-
-        action_task = asyncio.create_task(run_after_initial_validation())
-        loss_task = asyncio.create_task(self._wait_for_loss())
-        try:
-            await self.validate()
-            start.set()
-            done, _ = await asyncio.wait(
-                (action_task, loss_task),
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if loss_task in done:
-                action_task.cancel()
-                await asyncio.gather(action_task, return_exceptions=True)
-                await loss_task
-            result = await action_task
-            await self.validate()
-            return result
-        finally:
-            if not action_task.done():
-                action_task.cancel()
-            if not loss_task.done():
-                loss_task.cancel()
-            await asyncio.gather(action_task, loss_task, return_exceptions=True)
-            if not action_started and inspect.iscoroutine(action):
-                action.close()
-
-
-class AlertConditionDeliveryLeaseGuard(AgentGraphAttachmentLeaseGuard):
-    async def validate(self) -> None:
-        try:
-            active = await self._lease_db.is_alert_condition_delivery_lease_active(
-                self.lease_id
-            )
-        except Exception as exc:
-            raise LiveResourceAccessRevoked("alert_condition_lease_lost") from exc
-        if not active:
-            raise LiveResourceAccessRevoked("alert_condition_lease_lost")
-
-
-class StoreListingVersionDeliveryLeaseGuard(AgentGraphAttachmentLeaseGuard):
-    async def validate(self) -> None:
-        try:
-            active = (
-                await self._lease_db.is_store_listing_version_delivery_lease_active(
-                    self.lease_id
-                )
-            )
-        except Exception as exc:
-            raise LiveResourceAccessRevoked("store_listing_version_lease_lost") from exc
-        if not active:
-            raise LiveResourceAccessRevoked("store_listing_version_lease_lost")
 
 
 async def require_exact_chat_session_scope(
@@ -561,361 +340,6 @@ async def require_exact_chat_session_scope(
     ):
         return
     raise LiveResourceAccessRevoked("workspace_access_revoked")
-
-
-@asynccontextmanager
-async def live_resource_lease(
-    user_id: str,
-    organization_id: str | None,
-    team_id: str | None,
-    access: ResourceAccess,
-) -> AsyncIterator[LiveResourceLeaseGuard | Literal[False]]:
-    for active in reversed(_active_live_resource_leases.get()):
-        if (
-            active.user_id,
-            active.organization_id,
-            active.team_id,
-            active.access,
-        ) == (user_id, organization_id, team_id, access):
-            await active.guard.validate()
-            yield active.guard
-            return
-
-    lease_db = credit_db()
-    lease_id = await acquire_named_live_resource_lease(
-        lease_db,
-        user_id,
-        organization_id,
-        team_id,
-        access,
-        idle_seconds=LIVE_LEASE_IDLE_SECONDS,
-    )
-    if lease_id is None:
-        yield False
-        return
-    guard = LiveResourceLeaseGuard(lease_db, lease_id)
-    active = _ActiveLiveResourceLease(
-        user_id=user_id,
-        organization_id=organization_id,
-        team_id=team_id,
-        access=access,
-        guard=guard,
-    )
-    token = _active_live_resource_leases.set(
-        (*_active_live_resource_leases.get(), active)
-    )
-    guard.start_heartbeat()
-    try:
-        yield guard
-    finally:
-        try:
-            if not await end_live_lease(guard, lease_db.release_live_resource_lease):
-                raise LiveResourceAccessRevoked("workspace_lease_lost")
-        finally:
-            _active_live_resource_leases.reset(token)
-
-
-async def acquire_named_live_resource_lease(
-    lease_db,
-    user_id: str,
-    organization_id: str | None,
-    team_id: str | None,
-    access: ResourceAccess,
-    *,
-    idle_seconds: float = UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
-) -> str | None:
-    """`acquire_live_resource_lease` under a name of this caller's
-    (`acquire_named_lease`). A holder that renews the lease (a heartbeat, or a
-    guard's checks) passes the short *idle_seconds*, `LIVE_LEASE_IDLE_SECONDS`."""
-    return await acquire_named_lease(
-        lease_db,
-        lambda lease_id: lease_db.acquire_live_resource_lease(
-            user_id,
-            organization_id,
-            team_id,
-            access,
-            lease_id=lease_id,
-            idle_seconds=idle_seconds,
-        ),
-        lease_db.release_live_resource_lease,
-    )
-
-
-def acquire_named_live_resource_lease_sync(
-    lease_db,
-    user_id: str,
-    organization_id: str | None,
-    team_id: str | None,
-    access: ResourceAccess,
-) -> str | None:
-    """`acquire_named_live_resource_lease` for synchronous code, which can't
-    renew its lease, so it gets the unrenewed idle window."""
-    return acquire_named_lease_sync(
-        lease_db,
-        lambda lease_id: lease_db.acquire_live_resource_lease(
-            user_id,
-            organization_id,
-            team_id,
-            access,
-            lease_id=lease_id,
-            idle_seconds=UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
-        ),
-        lease_db.release_live_resource_lease,
-    )
-
-
-async def acquire_named_live_resource_scopes_lease(
-    lease_db,
-    user_id: str,
-    scopes: list[tuple[str, str | None]],
-    access: ResourceAccess,
-    *,
-    idle_seconds: float = UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
-) -> tuple[str, list[tuple[str, str | None]]]:
-    """`acquire_live_resource_scopes_lease` under a name of this caller's, as
-    `acquire_named_live_resource_lease` is."""
-    return await acquire_named_lease(
-        lease_db,
-        lambda lease_id: lease_db.acquire_live_resource_scopes_lease(
-            user_id, scopes, access, lease_id=lease_id, idle_seconds=idle_seconds
-        ),
-        lease_db.release_live_resource_lease,
-    )
-
-
-async def acquire_named_lease(
-    lease_db,
-    acquire: Callable[[str], Awaitable[T]],
-    release: Callable[[str], Awaitable[bool]],
-) -> T:
-    """*acquire* under a name of this caller's, which names the database
-    manager that will hold the lease, so every later call about it reaches
-    that process (`backend.data.lease_holder`). If the acquire fails or is
-    cancelled, the name is released in a task of its own, so a lease granted
-    anyway doesn't stay held. A holder that can't be reached, or turns out to
-    be another, is dropped, and the acquire is tried once more with a fresh
-    one. With leases off the name says the lease isn't to be held
-    (`backend.data.lease_mode`), and no holder is asked for."""
-    if leases_off():
-        return await _acquire_under_name(acquire, release, new_unheld_lease_id())
-    holder = await pinned_holder(lease_db)
-    try:
-        return await _acquire_under_name(acquire, release, named_lease(holder))
-    except (WrongLeaseHolder, httpx.TransportError):
-        drop_pin(holder)
-    return await _acquire_under_name(
-        acquire, release, named_lease(await pinned_holder(lease_db))
-    )
-
-
-def acquire_named_lease_sync(
-    lease_db,
-    acquire: Callable[[str], T],
-    release: Callable[[str], bool],
-) -> T:
-    """`acquire_named_lease` for synchronous code. If the acquire fails, the
-    name is released before the error goes on."""
-    if leases_off():
-        return _acquire_under_name_sync(acquire, release, new_unheld_lease_id())
-    holder = pinned_holder_sync(lease_db)
-    try:
-        return _acquire_under_name_sync(acquire, release, named_lease(holder))
-    except (WrongLeaseHolder, httpx.TransportError):
-        drop_pin(holder)
-    return _acquire_under_name_sync(
-        acquire, release, named_lease(pinned_holder_sync(lease_db))
-    )
-
-
-async def _acquire_under_name(
-    acquire: Callable[[str], Awaitable[T]],
-    release: Callable[[str], Awaitable[bool]],
-    lease_id: str,
-) -> T:
-    try:
-        return await acquire(lease_id)
-    except BaseException:
-        release_live_lease_in_background(release, lease_id)
-        raise
-
-
-def _acquire_under_name_sync(
-    acquire: Callable[[str], T],
-    release: Callable[[str], bool],
-    lease_id: str,
-) -> T:
-    try:
-        return acquire(lease_id)
-    except BaseException:
-        try:
-            release_live_lease_sync(release, lease_id)
-        except Exception as error:
-            logger.warning("Releasing live lease %s failed: %s", lease_id, error)
-        raise
-
-
-async def release_live_lease(
-    release: Callable[[str], Awaitable[bool]], lease_id: str
-) -> bool:
-    """*release* of *lease_id*, which a cancel of the caller doesn't stop:
-    the caller stops waiting, and the release still runs to its end. A lease
-    granted unheld (`backend.data.lease_mode`) has nothing to release, so it
-    takes no call. Every release of a lease goes through here or
-    `release_live_lease_sync`."""
-    return await asyncio.shield(release_live_lease_in_background(release, lease_id))
-
-
-def release_live_lease_sync(release: Callable[[str], bool], lease_id: str) -> bool:
-    """`release_live_lease` for synchronous code."""
-    return is_unheld(lease_id) or release(lease_id)
-
-
-def release_live_lease_in_background(
-    release: Callable[[str], Awaitable[bool]], lease_id: str
-) -> asyncio.Task[bool]:
-    """Release *lease_id* in a task of its own, kept until it ends: a cancel
-    of the caller, asyncio's or an anyio scope's, doesn't stop it."""
-    task = asyncio.create_task(_release_live_lease(release, lease_id))
-    _releases_in_flight.add(task)
-    task.add_done_callback(_release_settled)
-    return task
-
-
-async def _release_live_lease(
-    release: Callable[[str], Awaitable[bool]], lease_id: str
-) -> bool:
-    if is_unheld(lease_id):
-        return True
-    return await release(lease_id)
-
-
-def _release_settled(task: asyncio.Task[bool]) -> None:
-    _releases_in_flight.discard(task)
-    if not task.cancelled() and (error := task.exception()) is not None:
-        logger.warning("Releasing live lease failed: %s", error)
-
-
-async def end_live_lease(
-    guard: LiveResourceLeaseGuard, release: Callable[[str], Awaitable[bool]]
-) -> bool:
-    """Release *guard*'s lease and stop renewing it. The release starts first,
-    in a task of its own, so a cancel here can't stop it."""
-    releasing = release_live_lease_in_background(release, guard.lease_id)
-    await guard.stop_heartbeat()
-    return await asyncio.shield(releasing)
-
-
-@asynccontextmanager
-async def live_resource_scopes_lease(
-    user_id: str,
-    scopes: list[tuple[str, str | None]],
-    access: ResourceAccess,
-) -> AsyncIterator[list[tuple[str, str | None]]]:
-    normalized = sorted(set(scopes), key=lambda scope: (scope[0], scope[1] or ""))
-    if not normalized:
-        yield []
-        return
-
-    lease_db = credit_db()
-    lease_id, authorized = await acquire_named_live_resource_scopes_lease(
-        lease_db, user_id, normalized, access, idle_seconds=LIVE_LEASE_IDLE_SECONDS
-    )
-    guard = LiveResourceLeaseGuard(lease_db, lease_id)
-    active = tuple(
-        _ActiveLiveResourceLease(
-            user_id=user_id,
-            organization_id=organization_id,
-            team_id=team_id,
-            access=access,
-            guard=guard,
-        )
-        for organization_id, team_id in authorized
-    )
-    token = _active_live_resource_leases.set(
-        (*_active_live_resource_leases.get(), *active)
-    )
-    guard.start_heartbeat()
-    try:
-        yield authorized
-    finally:
-        try:
-            if not await end_live_lease(guard, lease_db.release_live_resource_lease):
-                raise LiveResourceAccessRevoked("workspace_lease_lost")
-        finally:
-            _active_live_resource_leases.reset(token)
-
-
-@asynccontextmanager
-async def agent_graph_attachment_lease(
-    graph_ids: list[str], *, organization_ids: list[str | None]
-) -> AsyncIterator[AgentGraphAttachmentLeaseGuard]:
-    """A lease on *graph_ids*' attachments, for work in *organization_ids*:
-    the orgs that decide whether it is held (`backend.data.lease_policy`)."""
-    lease_db = credit_db()
-    lease_id = await acquire_named_lease(
-        lease_db,
-        lambda name: lease_db.acquire_agent_graph_attachment_lease(
-            graph_ids, lease_id=name, organization_ids=organization_ids
-        ),
-        lease_db.release_agent_graph_attachment_lease,
-    )
-    guard = AgentGraphAttachmentLeaseGuard(lease_db, lease_id)
-    try:
-        yield guard
-    finally:
-        if not await release_live_lease(
-            lease_db.release_agent_graph_attachment_lease, lease_id
-        ):
-            raise LiveResourceAccessRevoked("graph_attachment_lease_lost")
-
-
-@asynccontextmanager
-async def alert_condition_delivery_lease(
-    condition_ids: list[str], *, organization_ids: list[str | None]
-) -> AsyncIterator[AlertConditionDeliveryLeaseGuard]:
-    """A lease on *condition_ids*, delivered in *organization_ids*: the orgs
-    that decide whether it is held (`backend.data.lease_policy`)."""
-    lease_db = credit_db()
-    lease_id = await acquire_named_lease(
-        lease_db,
-        lambda name: lease_db.acquire_alert_condition_delivery_lease(
-            condition_ids, lease_id=name, organization_ids=organization_ids
-        ),
-        lease_db.release_alert_condition_delivery_lease,
-    )
-    guard = AlertConditionDeliveryLeaseGuard(lease_db, lease_id)
-    try:
-        yield guard
-    finally:
-        if not await release_live_lease(
-            lease_db.release_alert_condition_delivery_lease, lease_id
-        ):
-            raise LiveResourceAccessRevoked("alert_condition_lease_lost")
-
-
-@asynccontextmanager
-async def store_listing_version_delivery_lease(
-    version_id: str, *, organization_ids: list[str | None]
-) -> AsyncIterator[StoreListingVersionDeliveryLeaseGuard]:
-    """A lease on the listing version *version_id*, its verdict delivered in
-    *organization_ids*: the orgs that decide whether it is held
-    (`backend.data.lease_policy`)."""
-    lease_db = credit_db()
-    lease_id = await acquire_named_lease(
-        lease_db,
-        lambda name: lease_db.acquire_store_listing_version_delivery_lease(
-            version_id, lease_id=name, organization_ids=organization_ids
-        ),
-        lease_db.release_store_listing_version_delivery_lease,
-    )
-    guard = StoreListingVersionDeliveryLeaseGuard(lease_db, lease_id)
-    try:
-        yield guard
-    finally:
-        if not await release_live_lease(
-            lease_db.release_store_listing_version_delivery_lease, lease_id
-        ):
-            raise LiveResourceAccessRevoked("store_listing_version_lease_lost")
 
 
 def auth_session_db():

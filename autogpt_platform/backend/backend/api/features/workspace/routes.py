@@ -23,7 +23,7 @@ from backend.api.features.workspace.service import store_workspace_upload
 from backend.copilot.db import get_chat_session_expert_ids
 from backend.copilot.tools.skills import invalidate_skills_index_for_path
 from backend.data import workspace as workspace_db
-from backend.data.db_accessors import LiveResourceAccessRevoked, live_resource_lease
+from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
 from backend.data.entitlement import enforce_payment_paywall
 from backend.data.entitlement_limits import get_workspace_storage_limit_bytes
 from backend.data.skill_capacity import SkillLimitError
@@ -293,21 +293,14 @@ async def download_file(
 
     manager = _manager(ctx, workspace.id, access="view")
     try:
-        async with live_resource_lease(
+        if not await credit_db().has_live_resource_access(
             ctx.user_id, ctx.org_id, ctx.team_id, "view"
-        ) as guard:
-            if not guard:
-                raise LiveResourceAccessRevoked("workspace_access_revoked")
-
-            async def create_response():
-                file = await manager.get_file_info(file_id)
-                if file is None:
-                    raise fastapi.HTTPException(
-                        status_code=404, detail="File not found"
-                    )
-                return await create_file_download_response(file)
-
-            return await guard.run(create_response())
+        ):
+            raise LiveResourceAccessRevoked("workspace_access_revoked")
+        file = await manager.get_file_info(file_id)
+        if file is None:
+            raise fastapi.HTTPException(status_code=404, detail="File not found")
+        return await create_file_download_response(file)
     except LiveResourceAccessRevoked as exc:
         raise fastapi.HTTPException(status_code=404, detail="File not found") from exc
 
@@ -337,21 +330,14 @@ async def preview_file(
 
     manager = _manager(ctx, workspace.id, access="view")
     try:
-        async with live_resource_lease(
+        if not await credit_db().has_live_resource_access(
             ctx.user_id, ctx.org_id, ctx.team_id, "view"
-        ) as guard:
-            if not guard:
-                raise LiveResourceAccessRevoked("workspace_access_revoked")
-
-            async def create_response():
-                file = await manager.get_file_info(file_id)
-                if file is None:
-                    raise fastapi.HTTPException(
-                        status_code=404, detail="File not found"
-                    )
-                return await build_preview_response(file, width=w, max_bytes=bytes_)
-
-            return await guard.run(create_response())
+        ):
+            raise LiveResourceAccessRevoked("workspace_access_revoked")
+        file = await manager.get_file_info(file_id)
+        if file is None:
+            raise fastapi.HTTPException(status_code=404, detail="File not found")
+        return await build_preview_response(file, width=w, max_bytes=bytes_)
     except LiveResourceAccessRevoked as exc:
         raise fastapi.HTTPException(status_code=404, detail="File not found") from exc
 
@@ -414,20 +400,17 @@ async def rename_workspace_file_route(
     if file is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
     try:
-        async with live_resource_lease(
+        if not await credit_db().has_live_resource_access(
             ctx.user_id, ctx.org_id, ctx.team_id, "create"
-        ) as guard:
-            if not guard:
-                raise LiveResourceAccessRevoked("workspace_access_revoked")
-            renamed = await guard.run(
-                rename_workspace_file(
-                    file_id,
-                    workspace.id,
-                    payload.name,
-                    organization_id=ctx.org_id,
-                    team_id=ctx.team_id,
-                )
-            )
+        ):
+            raise LiveResourceAccessRevoked("workspace_access_revoked")
+        renamed = await rename_workspace_file(
+            file_id,
+            workspace.id,
+            payload.name,
+            organization_id=ctx.org_id,
+            team_id=ctx.team_id,
+        )
     except LiveResourceAccessRevoked as exc:
         raise fastapi.HTTPException(status_code=404, detail="File not found") from exc
     except UniqueViolationError:
@@ -497,30 +480,23 @@ async def get_storage_usage(
     """
     workspace = await get_or_create_workspace(ctx.user_id)
 
-    async with live_resource_lease(
+    if not await credit_db().has_live_resource_access(
         ctx.user_id, ctx.org_id, ctx.team_id, "view"
-    ) as guard:
-        if not guard:
-            raise fastapi.HTTPException(status_code=404, detail="Workspace not found")
-
-        async def load_usage():
-            return await asyncio.gather(
-                _scope_size_breakdown(ctx, workspace.id),
-                # Bytes count every file in the scope, since all of them use
-                # the quota, and name the share the user cannot see in Files;
-                # the count is of the files the user can see.
-                count_workspace_files(
-                    workspace.id,
-                    organization_id=ctx.org_id,
-                    team_id=ctx.team_id,
-                    include_internal=False,
-                ),
-                get_workspace_storage_limit_bytes(ctx.user_id, ctx.org_id),
-            )
-
-        (used_bytes, internal_bytes), file_count, limit_bytes = await guard.run(
-            load_usage()
-        )
+    ):
+        raise fastapi.HTTPException(status_code=404, detail="Workspace not found")
+    (used_bytes, internal_bytes), file_count, limit_bytes = await asyncio.gather(
+        _scope_size_breakdown(ctx, workspace.id),
+        # Bytes count every file in the scope, since all of them use the
+        # quota, and name the share the user cannot see in Files; the count
+        # is of the files the user can see.
+        count_workspace_files(
+            workspace.id,
+            organization_id=ctx.org_id,
+            team_id=ctx.team_id,
+            include_internal=False,
+        ),
+        get_workspace_storage_limit_bytes(ctx.user_id, ctx.org_id),
+    )
 
     return StorageUsageResponse(
         used_bytes=used_bytes,

@@ -96,8 +96,8 @@ from backend.copilot.turn_tracing import (
 from backend.data.acting_for import acting_for, set_acting_for
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
-    context_without_live_leases,
     credit_db,
+    detached_context,
 )
 from backend.data.user import account_refusal
 from backend.executor.cluster_lock import ClusterLock
@@ -175,10 +175,9 @@ async def _guard_stream_with_live_access(
 ) -> AsyncGenerator[StreamBaseResponse, None]:
     """*stream*'s events while the user may still run things in the session's
     workspace: checked before the first, then once a second, and stopped at
-    the first check that says no. Checks, not a lease: a turn can wait on the
-    model and its tools for minutes, and a lease held that long holds up
-    membership changes and the lease slots. The stream runs without the
-    caller's leases, so a lease it takes is a real one.
+    the first check that says no. Checks, not held locks: a turn can wait on
+    the model and its tools for minutes, and locks held that long would hold
+    up membership changes.
 
     The stream acts for the user there (`set_acting_for`), its clean-up too: each
     write it makes on the database manager's list, its messages among them,
@@ -188,7 +187,7 @@ async def _guard_stream_with_live_access(
     guard = LiveResourceAccessGuard(
         credit_db(), user_id, organization_id, team_id, "execute"
     )
-    provider_context = context_without_live_leases()
+    provider_context = detached_context()
     set_acting_for(provider_context, user_id, organization_id, team_id, "execute")
     try:
         await guard.validate()

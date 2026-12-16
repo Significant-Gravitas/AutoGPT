@@ -1,13 +1,12 @@
 """An API key's live check follows the rule the web app's requests follow
-(`backend.data.lease_policy.scope_needs_locks`), end to end through the
+(`backend.data.lock_policy.scope_needs_locks`), end to end through the
 External API's v1 on the real app.
 
 A key acting in its owner's own personal scope is read once, with no row
-lock and no transaction, under ``off`` and ``team_orgs``: no change can end
-the owner's access there, so nothing waits on its requests, and a revocation
-is refused from its next request on. Any other key takes ``FOR SHARE`` on its
-row in the request's transaction, which a revocation waits for, and so does a
-personal key under ``all``.
+lock and no transaction: no change can end the owner's access there, so
+nothing waits on its requests, and a revocation is refused from its next
+request on. Any other key takes ``FOR SHARE`` on its row in the request's
+transaction, which a revocation waits for.
 """
 
 import inspect
@@ -24,7 +23,6 @@ from backend.data.auth import api_key
 from backend.data.db import prisma
 from backend.data.round_trip_count import RoundTrips
 from backend.util.cache import cached
-from backend.util.settings import LiveLeaseMode
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -148,23 +146,6 @@ async def test_a_team_org_key_still_locks_its_row(
     me = await accounts.personal()
     org_id, team_id = await accounts.team_org(me)
     _, plaintext = await _key(me, org_id, team_id)
-
-    counted = await _identity(api, round_trips, plaintext)
-
-    made = str(counted)
-    assert counted.calls.count(KEY_ROW_LOCK) == 1, made
-    assert counted.transactions == 1, made
-
-
-async def test_under_all_a_personal_key_locks_its_row(
-    api: httpx.AsyncClient,
-    accounts: Accounts,
-    round_trips: CountRoundTrips,
-    set_live_leases,
-):
-    set_live_leases(LiveLeaseMode.ALL)
-    me = await accounts.personal()
-    _, plaintext = await _key(me)
 
     counted = await _identity(api, round_trips, plaintext)
 

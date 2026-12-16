@@ -2,7 +2,6 @@ import asyncio
 import io
 import posixpath
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -62,16 +61,12 @@ def setup_app_auth(mock_jwt_user):
 
 
 @pytest.fixture(autouse=True)
-def mock_live_resource_lease(mocker):
-    class Guard:
-        async def run(self, action):
-            return await action
-
-    @asynccontextmanager
-    async def lease(*args, **kwargs):
-        yield Guard()
-
-    mocker.patch("backend.api.features.workspace.routes.live_resource_lease", new=lease)
+def live_workspace_access(mocker):
+    """The caller may still act in their workspace."""
+    mocker.patch(
+        "backend.api.features.workspace.routes.credit_db",
+        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
+    )
 
 
 def _make_workspace(user_id: str = "test-user-id") -> Workspace:

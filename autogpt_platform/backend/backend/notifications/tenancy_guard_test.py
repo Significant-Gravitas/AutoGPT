@@ -3,7 +3,10 @@ from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
-from backend.data.db_accessors import LiveResourceAccessRevoked, LiveResourceLeaseGuard
+from backend.data.db_accessors import (
+    LiveResourceAccessGuard,
+    LiveResourceAccessRevoked,
+)
 from backend.data.notifications import NotificationScope
 from backend.notifications import tenancy as notification_tenancy
 from backend.notifications.tenancy import authorized_notification_scopes
@@ -11,11 +14,17 @@ from backend.notifications.tenancy import authorized_notification_scopes
 _TEAM_SCOPE = NotificationScope(organization_id="org-1", team_id="team-1")
 
 
+def _guard(client: MagicMock) -> LiveResourceAccessGuard:
+    guard = LiveResourceAccessGuard(client, "user-1", "org-1", "team-1", "execute")
+    guard.check_interval = 0.01
+    return guard
+
+
 @pytest.mark.asyncio
-async def test_inactive_guard_never_starts_the_protected_action() -> None:
+async def test_a_refused_guard_never_starts_the_protected_action() -> None:
     client = MagicMock()
-    client.is_live_resource_lease_active = AsyncMock(return_value=False)
-    guard = LiveResourceLeaseGuard(client, "lease-1")
+    client.has_live_resource_access = AsyncMock(return_value=False)
+    guard = _guard(client)
     started = False
 
     async def action() -> None:
@@ -29,10 +38,10 @@ async def test_inactive_guard_never_starts_the_protected_action() -> None:
 
 
 @pytest.mark.asyncio
-async def test_guard_cancels_action_when_lease_is_lost() -> None:
+async def test_guard_cancels_action_when_access_is_lost() -> None:
     client = MagicMock()
-    client.is_live_resource_lease_active = AsyncMock(side_effect=[True, False])
-    guard = LiveResourceLeaseGuard(client, "lease-1")
+    client.has_live_resource_access = AsyncMock(side_effect=[True, False])
+    guard = _guard(client)
     cancelled = asyncio.Event()
 
     async def action() -> None:
@@ -72,7 +81,6 @@ async def test_notification_scopes_are_those_whose_access_stands(mocker) -> None
         call("user-1", "org-1", "team-1", "execute"),
         call("user-1", "org-2", None, "execute"),
     ]
-    client.acquire_live_resource_scopes_lease.assert_not_called()
 
 
 @pytest.mark.asyncio

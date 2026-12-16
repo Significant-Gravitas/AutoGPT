@@ -29,7 +29,6 @@ from backend.api.utils.exceptions import REQUEST_SLOT_RETRY_AFTER_SECONDS
 from backend.blocks.basic import StoreValueBlock
 from backend.data import request_slots, tenancy
 from backend.data.round_trip_count import RoundTrips
-from backend.util.settings import LiveLeaseMode
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -198,18 +197,29 @@ async def test_a_team_org_members_read_makes_its_round_trips(
     ), made
 
 
+async def _team_org_members_headers(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, str]:
+    """A team-org member's request headers: their requests take the
+    live-tenancy locks, so each takes a request slot
+    (`backend.data.lock_policy`)."""
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    owner, me = await accounts.personal(), await accounts.personal()
+    org_id, team_id = await accounts.team_org(owner)
+    await accounts.join(me, org_id, team_id)
+    return me.headers(org_id=org_id, team_id=team_id)
+
+
 async def test_a_request_refused_a_slot_answers_503_and_the_next_one_is_served(
     api: httpx.AsyncClient,
     accounts: Accounts,
     monkeypatch: pytest.MonkeyPatch,
-    set_live_leases,
 ):
     """Every slot is held past the wait's bound: the request is refused with
     503 and ``Retry-After``, not queued for as long as the slots are held, and
-    once they are free the same request is served. Under ``all``, so the
-    personal account's request takes a slot."""
-    set_live_leases(LiveLeaseMode.ALL)
-    me = await accounts.personal()
+    once they are free the same request is served. A team-org member's, so
+    the request takes a slot."""
+    headers = await _team_org_members_headers(accounts, monkeypatch)
     monkeypatch.setattr(request_slots, "LIVE_REQUEST_SLOT_WAIT_SECONDS", 0.2)
     slots = request_slots.loop_request_slots()
     held = 0
@@ -218,7 +228,7 @@ async def test_a_request_refused_a_slot_answers_503_and_the_next_one_is_served(
             await slots.acquire()
             held += 1
         refused = await asyncio.wait_for(
-            api.get("/api/library/agents", headers=me.headers()), timeout=30
+            api.get("/api/library/agents", headers=headers), timeout=30
         )
     finally:
         for _ in range(held):
@@ -226,7 +236,7 @@ async def test_a_request_refused_a_slot_answers_503_and_the_next_one_is_served(
 
     assert refused.status_code == 503, refused.text
     assert refused.headers["Retry-After"] == str(REQUEST_SLOT_RETRY_AFTER_SECONDS)
-    served = await api.get("/api/library/agents", headers=me.headers())
+    served = await api.get("/api/library/agents", headers=headers)
     assert served.status_code == 200, served.text
 
 
@@ -235,15 +245,13 @@ async def test_a_block_that_has_run_waits_for_its_access_check_instead_of_a_503(
     accounts: Accounts,
     monkeypatch: pytest.MonkeyPatch,
     mocker: MockerFixture,
-    set_live_leases,
 ):
     """While the block runs, every slot is taken and stays taken past the
     wait's bound. The block has run and been charged by then, so the access
     check before its output is returned waits for a slot, and the caller gets
-    the output rather than a 503 asking them to run it again. Under ``all``,
-    so the personal account's checks take a slot."""
-    set_live_leases(LiveLeaseMode.ALL)
-    me = await accounts.personal()
+    the output rather than a 503 asking them to run it again. A team-org
+    member's, so its checks take a slot."""
+    headers = await _team_org_members_headers(accounts, monkeypatch)
     monkeypatch.setattr(request_slots, "LIVE_REQUEST_SLOT_WAIT_SECONDS", 0.05)
     # No run parent here; the block's own run is stubbed below.
     mocker.patch.object(
@@ -297,7 +305,7 @@ async def test_a_block_that_has_run_waits_for_its_access_check_instead_of_a_503(
         response = await asyncio.wait_for(
             api.post(
                 f"/api/blocks/{StoreValueBlock().id}/execute",
-                headers=me.headers(),
+                headers=headers,
                 json={},
             ),
             timeout=30,

@@ -32,7 +32,7 @@ from backend.api.features.store.store_listing_versions import (
 from backend.api.utils.validation_errors import bounded_validation_errors
 from backend.data.checked_calls import after_the_check
 from backend.data.db import get_database_schema, transaction
-from backend.data.db_accessors import LiveResourceLeaseGuard, live_resource_lease
+from backend.data.db_accessors import credit_db
 from backend.data.execution import get_graph_execution
 from backend.data.expert_attribution import resolve_attributable_expert
 from backend.data.grants import grant_covers_version, resolve_graph_grants
@@ -1051,14 +1051,11 @@ async def add_generated_agent_image(
         return await prisma.models.LibraryAgent.prisma().find_first(where=exact_scope)
 
     try:
-        async with live_resource_lease(
+        if not await credit_db().has_live_resource_access(
             user_id, organization_id, team_id, "create"
-        ) as lease:
-            if not lease:
-                return None
-            if isinstance(lease, LiveResourceLeaseGuard):
-                return await lease.run(generate_and_attach())
-            return await generate_and_attach()
+        ):
+            return None
+        return await generate_and_attach()
     except Exception as e:
         logger.warning(f"Error generating and uploading agent image: {e}")
         return None

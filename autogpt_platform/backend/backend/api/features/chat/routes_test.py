@@ -172,12 +172,7 @@ def setup_app_auth(mock_jwt_user, mocker: pytest_mock.MockerFixture):
         new=AsyncMock(return_value=True),
     )
 
-    @asynccontextmanager
-    async def allowed_lease(*_args, **_kwargs):
-        yield True
-
-    mocker.patch.object(chat_routes, "live_resource_lease", allowed_lease)
-    # Streams and reads check access through a guard rather than a lease.
+    # Streams, reads and actions on a chat check access through `credit_db`.
     mocker.patch.object(
         chat_routes,
         "credit_db",
@@ -190,8 +185,13 @@ def setup_app_auth(mock_jwt_user, mocker: pytest_mock.MockerFixture):
         "backend.copilot.pending_message_helpers.credit_db",
         return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
     )
+
+    @asynccontextmanager
+    async def allowed_barrier(*_args, **_kwargs):
+        yield True
+
     mocker.patch(
-        "backend.api.live_auth.live_resource_permission_barrier", allowed_lease
+        "backend.api.live_auth.live_resource_permission_barrier", allowed_barrier
     )
     mocker.patch.object(
         chat_routes,
@@ -7763,7 +7763,7 @@ def test_a_refused_message_writes_nothing_first(
 def test_a_turn_stream_stops_once_the_readers_access_goes(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
-    """A turn's stream holds no lease per frame: it checks the reader's access
+    """A turn's stream holds no locks per frame: it checks the reader's access
     once a second (here far more often) and ends, without the turn's finish,
     once it is gone, even while it waits for the next chunk."""
     _mock_stream_internals(mocker)
@@ -7847,7 +7847,7 @@ def test_a_turn_stream_stops_once_the_readers_access_goes(
 def test_a_read_refuses_a_reader_who_has_lost_the_chat(
     mocker: pytest_mock.MockerFixture, method: str, path: str, read: str
 ) -> None:
-    """A read holds no lease: it checks first, once, that the reader may still
+    """A read holds no locks: it checks first, once, that the reader may still
     see the chat, and reads nothing when they can't."""
     mocker.patch(
         "backend.api.features.chat.routes._validate_and_get_session",

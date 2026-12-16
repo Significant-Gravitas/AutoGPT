@@ -4,9 +4,7 @@
 A request's live dependency holds its transaction, on a slot, until the handler
 returns. Tasks the handler starts share that transaction: a child that asked
 for a slot of its own would wait for the request's, which waits for the child,
-and with every slot held that way nothing would ever come free. A lease taken
-inside the request has a transaction of its own, on the lease pool, but its
-holder still reads the scope the request holds from the request.
+and with every slot held that way nothing would ever come free.
 """
 
 import asyncio
@@ -25,16 +23,8 @@ from backend.api.request_path.conftest import LOCK_WAIT, Accounts, waiting_on
 from backend.api.rest_api import app
 from backend.data import request_slots
 from backend.data.db import prisma
-from backend.data.request_scopes import request_scope_record
 from backend.data.round_trip_count import RoundTrips
-from backend.data.tenancy import (
-    acquire_live_resource_lease,
-    connect_live_transaction_lease_database,
-    disconnect_live_transaction_lease_database,
-    live_resource_access_barrier,
-    release_live_resource_lease,
-)
-from backend.util.settings import LiveLeaseMode
+from backend.data.tenancy import live_resource_access_barrier
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -122,48 +112,6 @@ async def _lock_exclusively(key: str) -> None:
         await tx.execute_raw(
             "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key
         )
-
-
-async def test_a_lease_inside_a_request_is_granted_while_a_change_waits_for_it(
-    accounts: Accounts,
-    set_live_leases,
-):
-    """Under ``all`` a request holds its scope's shared locks, and a
-    membership change waits for the exclusive side. A resource lease the
-    request takes on the same scope is still granted: its holder reads the
-    scope from the request. Asked for again from the lease pool's own
-    session, the shared locks would queue behind the waiting change, which
-    waits for the request, which waits for the lease, until the lease's
-    acquisition timed out."""
-    set_live_leases(LiveLeaseMode.ALL)
-    owner, me = await accounts.personal(), await accounts.personal()
-    org_id, team_id = await accounts.team_org(owner)
-    await accounts.join(me, org_id, team_id)
-    org_user = f"tenancy:org-user:{org_id}:{me.user_id}"
-    connected_here = await connect_live_transaction_lease_database()
-    change: asyncio.Task | None = None
-    try:
-        with request_scope_record():
-            async with live_resource_access_barrier(
-                me.user_id, org_id, team_id, "view"
-            ) as allowed:
-                assert allowed
-                change = asyncio.create_task(_lock_exclusively(org_user))
-                assert await waiting_on([org_user]) == org_user
-                lease_id = await acquire_live_resource_lease(
-                    me.user_id, org_id, team_id, "view"
-                )
-                assert lease_id is not None
-                assert await release_live_resource_lease(lease_id)
-        # The request's locks are released here, so the change goes ahead.
-        async with asyncio.timeout(LOCK_WAIT):
-            await change
-    finally:
-        if change is not None and not change.done():
-            change.cancel()
-            await asyncio.gather(change, return_exceptions=True)
-        if connected_here:
-            await disconnect_live_transaction_lease_database()
 
 
 WRITE_AND_FAIL = "/api/request-path/gather-a-write-and-a-failure"

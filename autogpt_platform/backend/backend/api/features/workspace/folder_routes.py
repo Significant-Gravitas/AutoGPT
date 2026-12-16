@@ -15,7 +15,7 @@ from autogpt_libs.auth.models import RequestContext
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from backend.data.db_accessors import LiveResourceAccessRevoked, live_resource_lease
+from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
 from backend.data.tenancy import ResourceAccess
 from backend.data.workspace import WorkspaceFile, get_or_create_workspace
 from backend.data.workspace_folder import (
@@ -40,13 +40,14 @@ async def _run_scoped(
     access: ResourceAccess,
     action: Callable[[], Awaitable[T]],
 ) -> T:
+    """*action*, once a check says the caller may still take it in their
+    workspace. A refusal, then or from the action, is a 404."""
     try:
-        async with live_resource_lease(
+        if not await credit_db().has_live_resource_access(
             ctx.user_id, ctx.org_id, ctx.team_id, access
-        ) as guard:
-            if not guard:
-                raise LiveResourceAccessRevoked("workspace_access_revoked")
-            return await guard.run(action())
+        ):
+            raise LiveResourceAccessRevoked("workspace_access_revoked")
+        return await action()
     except LiveResourceAccessRevoked as exc:
         raise fastapi.HTTPException(status_code=404, detail="Folder not found") from exc
 

@@ -650,8 +650,8 @@ class BaseTool:
                 user_id, session, tool_call_id, **kwargs
             )
         # The tool's accesses are checked before it runs and once a second while
-        # it does; a tool can run for minutes, and a lease held that long would
-        # hold up membership changes and the lease slots. What the tool writes
+        # it does; a tool can run for minutes, and locks held that long would
+        # hold up membership changes. What the tool writes
         # is checked in the call that writes it: it acts for the user there
         # (`acting_for`), for the strictest of its accesses and its turn's own,
         # execute, which the turn needs to run at all (`access_to_act_for`; of

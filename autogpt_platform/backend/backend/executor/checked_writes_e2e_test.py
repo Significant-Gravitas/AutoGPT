@@ -1,6 +1,5 @@
-"""A workflow run, end to end, on an executor pod, now that the executor
-takes no lease and each of its writes is checked in the call that makes it
-(`backend.data.scoped_writes`).
+"""A workflow run, end to end, on an executor pod, each of its writes checked
+in the call that makes it (`backend.data.scoped_writes`).
 
 The run is queued the way a user's is, and an executor pod runs it: a fresh
 process running the executor and the database manager it calls. The test then

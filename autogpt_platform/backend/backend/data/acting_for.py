@@ -161,7 +161,7 @@ def acting_for_headers() -> dict[str, str]:
 
 def forget_acting_for() -> None:
     """For work that outlives what started it: it starts without the scope
-    (`backend.data.db_accessors.context_without_live_leases`). Run it only in
+    (`backend.data.db_accessors.detached_context`). Run it only in
     a copied `Context` (`Context.run`): it keeps no token to undo, so in the
     caller's own context it would drop the scope for the rest of the caller's
     `acting_for` block."""

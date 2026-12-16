@@ -10,7 +10,6 @@ Prisma upgrade that changes the error format fails here.
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -30,10 +29,6 @@ from backend.copilot import turn_queue
 from backend.copilot.duplicate_message_id import is_duplicate_chat_message_id_error
 from backend.copilot.model import ChatMessage, append_and_save_message
 from backend.data.db import prisma as db_client
-from backend.data.tenancy import (
-    connect_live_transaction_lease_database,
-    disconnect_live_transaction_lease_database,
-)
 from backend.util.test import SpinTestServer
 
 logger = logging.getLogger(__name__)
@@ -220,16 +215,6 @@ async def database(server: SpinTestServer):
             raise
 
 
-@pytest_asyncio.fixture
-async def lease_database(database: None) -> AsyncIterator[None]:
-    """``enqueue_turn`` leases the session's workspace on the lease database's
-    own client, the way the database manager does, which this process connects."""
-    connected = await connect_live_transaction_lease_database()
-    yield
-    if connected:
-        await disconnect_live_transaction_lease_database()
-
-
 async def _create_user(user_id: str) -> None:
     await User.prisma().create(
         data={
@@ -406,7 +391,7 @@ async def test_append_and_save_message_skips_a_real_duplicate_id(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_enqueue_turn_skips_a_real_duplicate_id(lease_database: None):
+async def test_enqueue_turn_skips_a_real_duplicate_id(database: None):
     user_id = f"duplicate-id-{uuid4()}"
     await _create_user(user_id)
     try:

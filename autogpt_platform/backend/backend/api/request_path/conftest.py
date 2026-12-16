@@ -32,7 +32,6 @@ from backend.data import graph as graph_db
 from backend.data.block import initialize_blocks
 from backend.data.db import prisma
 from backend.data.org_migration import create_personal_org
-from backend.util.settings import LiveLeaseMode
 
 USER_HEADER = "X-Test-User"
 # Bounds far above anything a test here waits for, so a wrong answer fails
@@ -255,11 +254,10 @@ class Accounts:
 
 
 @pytest.fixture(autouse=True)
-def deployed_settings(monkeypatch: pytest.MonkeyPatch, set_live_leases, mocker):
-    """Organizations off, ``LIVE_LEASES`` at its default, and a scheduler
-    with no schedules. A test that needs another setting sets it itself."""
+def deployed_settings(monkeypatch: pytest.MonkeyPatch, mocker):
+    """Organizations off, and a scheduler with no schedules. A test that
+    needs another setting sets it itself."""
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "false")
-    set_live_leases(LiveLeaseMode.OFF)
     scheduler = MagicMock()
     scheduler.get_graph_execution_schedules = AsyncMock(return_value=[])
     mocker.patch.object(_schedule_info, "get_scheduler_client", return_value=scheduler)
