@@ -284,6 +284,7 @@ async def get_cost_summary(
         until=until,
         top_runs_limit=top_runs_limit,
         organization_id=auth.organization_id,
+        team_id_restriction=auth.team_id_restriction,
     )
     return AutomationCostSummary.from_internal(summary)
 

@@ -38,6 +38,7 @@ from .tenancy import (
     require_paid_resource_permission,
     require_permission,
     require_resource_permission,
+    within_tenant,
 )
 
 logger = logging.getLogger(__name__)
@@ -84,11 +85,12 @@ async def list_reviews(
         page=page.page,
         page_size=page.limit,
         organization_id=auth.organization_id,
+        team_id_restriction=auth.team_id_restriction,
         graph_runs_only=True,
     )
 
     return page.paged(
-        [AgentRunReview.from_internal(r) for r in reviews],
+        [AgentRunReview.from_internal(r) for r in within_tenant(reviews, auth)],
         total_count=pagination.total_items,
     )
 
@@ -179,10 +181,14 @@ async def list_runs(
         page=page.page,
         page_size=page.limit,
         organization_id=auth.organization_id,
+        team_id_restriction=auth.team_id_restriction,
     )
 
     return page.paged(
-        [AgentGraphRun.from_internal(e) for e in result.executions],
+        [
+            AgentGraphRun.from_internal(e)
+            for e in within_tenant(result.executions, auth)
+        ],
         total_count=result.pagination.total_items,
     )
 
@@ -204,15 +210,9 @@ async def get_run(
         execution_id=run_id,
         include_node_executions=True,
         organization_id=auth.organization_id,
+        team_id_restriction=auth.team_id_restriction,
     )
-
-    if not result:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Run #{run_id} not found",
-        )
-
-    return AgentGraphRunDetails.from_internal(result)
+    return AgentGraphRunDetails.from_internal(in_tenant(result, auth, f"Run #{run_id}"))
 
 
 @runs_router.post(
@@ -345,6 +345,7 @@ async def _assert_run_in_tenant(run_id: str, auth: TenantContext) -> GraphExecut
             user_id=auth.user_id,
             execution_id=run_id,
             organization_id=auth.organization_id,
+            team_id_restriction=auth.team_id_restriction,
         ),
         auth,
         f"Run #{run_id}",

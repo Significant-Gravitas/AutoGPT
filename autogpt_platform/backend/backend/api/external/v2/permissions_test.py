@@ -22,6 +22,7 @@ from backend.api.external.v2.errors import add_v2_exception_handlers
 from backend.api.external.v2.models import SearchContentType
 from backend.api.external.v2.pagination import PageRequest
 from backend.api.external.v2.tenancy import TenantContext, require_auth
+from backend.api.org_rollout import CredentialScope
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.auth.oauth import ACCESS_TOKEN_PREFIX
 from backend.data.model import APIKeyCredentials, is_sdk_default
@@ -392,11 +393,17 @@ async def search_with(
         new_callable=mock.AsyncMock,
         return_value=None,
     )
-    # Every library agent a row names is the caller's, in this organization.
+    # Every library agent and file a row names is the caller's, in this
+    # organization.
     mocker.patch(
-        "backend.api.external.v2.search.library_db.get_library_agent_organizations",
+        "backend.api.external.v2.search.library_db.get_library_agent_scopes",
         new_callable=mock.AsyncMock,
-        side_effect=lambda _user, ids: {i: ORG_ID for i in ids},
+        side_effect=lambda _user, ids: {i: (ORG_ID, None) for i in ids},
+    )
+    mocker.patch(
+        "backend.api.external.v2.search.get_workspace_file_scopes",
+        new_callable=mock.AsyncMock,
+        side_effect=lambda _user, ids: {i: (ORG_ID, None) for i in ids},
     )
     return await search(
         response=fastapi.Response(),
@@ -494,7 +501,9 @@ def _offline(mocker: pytest_mock.MockFixture) -> None:
         return_value=False,
     )
     mocker.patch(
-        "backend.api.external.v2.tenancy.resolve_credential_tenancy",
+        "backend.api.external.v2.tenancy.resolve_credential_scope_of",
         new_callable=mock.AsyncMock,
-        return_value=(ORG_ID, None),
+        return_value=CredentialScope(
+            organization_id=ORG_ID, team_id=None, in_owners_personal_scope=False
+        ),
     )

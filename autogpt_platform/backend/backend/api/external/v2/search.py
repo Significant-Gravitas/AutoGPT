@@ -4,6 +4,7 @@ V2 External API - Search Endpoints
 Cross-domain hybrid search across agents, blocks, and documentation.
 """
 
+import asyncio
 import logging
 from typing import Optional
 
@@ -18,11 +19,17 @@ from backend.api.features.search.hybrid_search import (
     bound_search_query,
     unified_hybrid_search,
 )
+from backend.data.workspace import get_workspace_file_scopes
 
 from .models import MarketplaceSearchResult, SearchContentType
 from .pagination import Page, PageRequest, page_request
 from .rate_limit import enforce, search_limiter
-from .tenancy import TenantContext, assert_resource_role, require_paid_permission
+from .tenancy import (
+    TenantContext,
+    assert_resource_role,
+    reaches,
+    require_paid_permission,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -105,31 +112,43 @@ async def search(
 async def _in_tenant_results(
     results: list[HybridSearchRow], auth: TenantContext
 ) -> list[HybridSearchRow]:
-    """Drop library agents the credential's organization can't see.
+    """Drop the library agents and workspace files the credential can't reach.
 
-    The search index records whose a row is but not its organization, so a
-    match from the user's other organization (or a deleted entry) is removed
-    here, as a direct read of it would answer 404.
+    The search index records whose a row is but not where it lives, so a match
+    from the user's other organization, or another team than the one a key is
+    pinned to (`reaches`), or a deleted entry, is removed here.
     """
-    agent_ids = [
-        r["content_id"]
-        for r in results
-        if r["content_type"] == SearchContentType.LIBRARY_AGENT.value
-    ]
-    if not agent_ids:
-        return results
-    organizations = await library_db.get_library_agent_organizations(
-        auth.user_id, agent_ids
+    agent_scopes, file_scopes = await asyncio.gather(
+        library_db.get_library_agent_scopes(
+            auth.user_id, _ids_of(results, SearchContentType.LIBRARY_AGENT)
+        ),
+        get_workspace_file_scopes(
+            auth.user_id, _ids_of(results, SearchContentType.WORKSPACE_FILE)
+        ),
     )
-    return [
-        r
-        for r in results
-        if r["content_type"] != SearchContentType.LIBRARY_AGENT.value
-        or (
-            r["content_id"] in organizations
-            and organizations[r["content_id"]] in (None, auth.organization_id)
-        )
-    ]
+    scopes = {
+        SearchContentType.LIBRARY_AGENT.value: agent_scopes,
+        SearchContentType.WORKSPACE_FILE.value: file_scopes,
+    }
+    return [r for r in results if _reached(r, scopes, auth)]
+
+
+def _reached(
+    row: HybridSearchRow,
+    scopes: dict[str, dict[str, tuple[Optional[str], Optional[str]]]],
+    auth: TenantContext,
+) -> bool:
+    """Public content always; the caller's own rows where they live."""
+    if (of_type := scopes.get(row["content_type"])) is None:
+        return True
+    scope = of_type.get(row["content_id"])
+    return scope is not None and reaches(auth, *scope)
+
+
+def _ids_of(
+    results: list[HybridSearchRow], content_type: SearchContentType
+) -> list[str]:
+    return [r["content_id"] for r in results if r["content_type"] == content_type.value]
 
 
 # Searching these reaches the caller's own rows, so each costs the permission

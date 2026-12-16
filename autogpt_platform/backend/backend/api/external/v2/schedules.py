@@ -28,6 +28,7 @@ from .tenancy import (
     TenantContext,
     require_paid_resource_permission,
     require_resource_permission,
+    within_tenant,
 )
 
 logger = logging.getLogger(__name__)
@@ -57,11 +58,7 @@ async def list_all_schedules(
     A paused schedule is listed with no `next_run_time`.
     """
     schedules = await _visible_schedules(auth, graph_id=graph_id)
-    # The scheduler keeps a schedule the caller owns even when it belongs to
-    # another org, so the org filter is applied here rather than trusted there.
-    return page.slice(
-        [AgentRunSchedule.from_internal(s) for s in schedules if _in_tenant(s, auth)]
-    )
+    return page.slice([AgentRunSchedule.from_internal(s) for s in schedules])
 
 
 @schedules_router.delete(
@@ -112,13 +109,17 @@ async def create_schedule(
     version = request.graph_version
     if version is None:
         version = await graph_db.get_active_graph_version(
-            graph_id, auth.user_id, organization_id=auth.organization_id
+            graph_id,
+            auth.user_id,
+            organization_id=auth.organization_id,
+            team_id=auth.team_id_restriction,
         )
     graph = await graph_db.get_graph(
         graph_id=graph_id,
         version=version,
         user_id=auth.user_id,
         organization_id=auth.organization_id,
+        team_id=auth.team_id_restriction,
     )
     if not graph:
         raise HTTPException(
@@ -158,32 +159,44 @@ async def _visible_schedules(
 ) -> list[GraphExecutionJobInfo]:
     """The schedules the internal routes show: paused ones included, except
     those an archived expert's removal paused, which only a re-hire may touch.
+
+    Of those, only the ones the credential reaches (`within_tenant`): the
+    scheduler keeps a schedule the caller owns even when it belongs to another
+    org, and the org's home schedules beside a team's, so the rule is applied
+    here rather than trusted there.
     """
     schedules = await get_scheduler_client().get_graph_execution_schedules(
         user_id=auth.user_id,
         graph_id=graph_id,
         organization_id=auth.organization_id,
-        team_ids=await get_user_team_ids(auth.user_id, auth.organization_id),
+        team_ids=await _reached_team_ids(auth),
         include_paused=True,
     )
-    return await visible_graph_schedules(schedules, auth.user_id)
+    return within_tenant(await visible_graph_schedules(schedules, auth.user_id), auth)
 
 
 async def _assert_schedule_in_tenant(schedule_id: str, auth: TenantContext) -> None:
-    """404 for a schedule outside the organization the credentials act in."""
+    """404 for a schedule the credentials cannot reach: one `_visible_schedules`
+    would not list.
+
+    The scheduler deletes by user id alone, so this is the delete's guard.
+    """
     schedule = await get_scheduler_client().get_graph_execution_schedule(
         schedule_id=schedule_id,
         user_id=auth.user_id,
         organization_id=auth.organization_id,
-        team_ids=await get_user_team_ids(auth.user_id, auth.organization_id),
+        team_ids=await _reached_team_ids(auth),
     )
     visible = (
         await visible_graph_schedules([schedule], auth.user_id) if schedule else []
     )
-    if not (visible and _in_tenant(visible[0], auth)):
+    if not within_tenant(visible, auth):
         raise NotFoundError(f"Schedule #{schedule_id} not found")
 
 
-def _in_tenant(schedule: GraphExecutionJobInfo, auth: TenantContext) -> bool:
-    """Schedules store an untagged org as "", so normalise before comparing."""
-    return (schedule.organization_id or None) in (None, auth.organization_id)
+async def _reached_team_ids(auth: TenantContext) -> list[str]:
+    """The teams whose schedules the scheduler returns for the credential: the
+    one it is pinned to, or each of its owner's in the organization."""
+    if auth.team_id_restriction is not None:
+        return [auth.team_id_restriction]
+    return await get_user_team_ids(auth.user_id, auth.organization_id)

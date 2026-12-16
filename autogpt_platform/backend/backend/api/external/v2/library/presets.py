@@ -53,8 +53,10 @@ from ..rate_limit import enforce, graph_exec_limiter
 from ..tenancy import (
     TenantContext,
     in_tenant,
+    pinned_scope,
     require_paid_resource_permission,
     require_resource_permission,
+    within_tenant,
 )
 from .helpers import assert_can_pay, assert_inputs_match
 
@@ -76,16 +78,22 @@ async def list_presets(
     ),
 ) -> Page[AgentPreset]:
     """List presets in the user's library, optionally filtered by graph ID."""
+    _, team_id, held = _pinned_preset_scope(auth)
     result = await library_db.list_presets(
         user_id=auth.user_id,
         page=page.page,
         page_size=page.limit,
         graph_id=graph_id,
         organization_id=auth.organization_id,
+        team_id=team_id,
+        enforce_team_scope=held,
     )
 
     return page.paged(
-        [AgentPreset.from_internal(p, secret_trigger_inputs()) for p in result.presets],
+        [
+            AgentPreset.from_internal(p, secret_trigger_inputs())
+            for p in within_tenant(result.presets, auth)
+        ],
         total_count=result.pagination.total_items,
     )
 
@@ -142,6 +150,9 @@ async def create_preset(
         await execution_utils._enforce_expert_credential_scope(
             auth.user_id, expert_id, request.credentials_inputs
         )
+    # A key pinned to a team saves the preset in its team, as the web app does
+    # with that team selected; any other key where its graph is.
+    organization_id, team_id, held = _pinned_preset_scope(auth)
     preset = await library_db.create_preset(
         user_id=auth.user_id,
         preset=LibraryAgentPresetCreatable(
@@ -154,6 +165,9 @@ async def create_preset(
             is_active=request.is_active,
         ),
         expert_id=expert_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        enforce_scope=held,
     )
     return AgentPreset.from_internal(preset)
 
@@ -184,6 +198,8 @@ async def setup_trigger(
     """
     await _graph_in_tenant(request.graph_id, request.graph_version, auth)
 
+    # As `create_preset`: a key pinned to a team sets the trigger up there.
+    organization_id, team_id = pinned_scope(auth)
     preset = await triggers.setup_triggered_preset(
         user_id=auth.user_id,
         graph_id=request.graph_id,
@@ -196,6 +212,8 @@ async def setup_trigger(
         expert_id=await experts_db.resolve_expert_for_graph(
             auth.user_id, request.graph_id
         ),
+        organization_id=organization_id,
+        team_id=team_id,
     )
     return AgentPreset.from_internal(preset)
 
@@ -419,24 +437,41 @@ def _run_permission_missing() -> HTTPException:
 
 
 async def _preset_in_tenant(preset_id: str, auth: TenantContext) -> LibraryAgentPreset:
-    """The caller's preset, or 404 if it is missing or in another organization."""
+    """The caller's preset, or 404 if the credentials cannot reach it."""
+    organization_id, team_id, held = _pinned_preset_scope(auth)
     return in_tenant(
-        await library_db.get_preset(user_id=auth.user_id, preset_id=preset_id),
+        await library_db.get_preset(
+            user_id=auth.user_id,
+            preset_id=preset_id,
+            organization_id=organization_id,
+            team_id=team_id,
+            enforce_team_scope=held,
+        ),
         auth,
         f"Preset #{preset_id}",
     )
 
 
+def _pinned_preset_scope(
+    auth: TenantContext,
+) -> tuple[Optional[str], Optional[str], bool]:
+    """`pinned_scope`, and whether a preset lookup or write holds the key to
+    it: one pinned to a team finds and saves presets in its team only."""
+    organization_id, team_id = pinned_scope(auth)
+    return organization_id, team_id, team_id is not None
+
+
 async def _graph_in_tenant(
     graph_id: str, graph_version: int, auth: TenantContext
 ) -> graph_db.GraphModel:
-    """404 for a graph the credentials' organization can't see: a preset takes
-    its graph's organization, so this keeps it from landing in another one."""
+    """404 for a graph the credentials can't see: a preset takes its graph's
+    organization, so this keeps it from landing in another one."""
     graph = await graph_db.get_graph(
         graph_id=graph_id,
         version=graph_version,
         user_id=auth.user_id,
         organization_id=auth.organization_id,
+        team_id=auth.team_id_restriction,
     )
     if not graph:
         raise NotFoundError(f"Graph #{graph_id} v{graph_version} not found")
