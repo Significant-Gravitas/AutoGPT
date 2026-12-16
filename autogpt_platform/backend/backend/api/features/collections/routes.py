@@ -246,15 +246,21 @@ async def upload_file(
     collection's folder; the row holds a reference to it."""
     await _require_flag(user_id)
     owned = await _owned(user_id, collection_id)
+    # Named by the folder it goes in, so its free name is picked among that folder's.
+    folder, unfiled = await files.upload_folder(user_id, owned.id)
     stored = await store_workspace_upload(
-        user_id, file, folder=f"/Collections/{_file_name(owned.name)}"
+        user_id,
+        file,
+        folder=f"/Collections/{_file_name(folder.name if folder else owned.name)}",
     )
+    if folder is not None:
+        unfiled = await files.file_upload(folder, stored.id)
     return CollectionFileUpload(
         file_id=stored.id,
         name=stored.name,
         mime=stored.mime_type,
         size=stored.size_bytes,
-        unfiled=await files.file_upload(user_id, owned.id, stored.id),
+        unfiled=unfiled,
     )
 
 

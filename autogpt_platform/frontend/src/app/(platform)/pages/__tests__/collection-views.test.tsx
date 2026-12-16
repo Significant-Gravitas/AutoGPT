@@ -716,6 +716,11 @@ test("a card's picture is its file field's first image, from the owner's files",
     "/api/proxy/api/workspace/files/f-cover/preview?w=400",
   );
   expect(screen.getAllByRole("img")).toHaveLength(1);
+
+  // The card doesn't list the field, so a picture that can't be drawn shows its name.
+  fireEvent.error(picture);
+  expect(await screen.findByText("cover.png")).toBeDefined();
+  expect(screen.queryAllByRole("img")).toHaveLength(0);
 });
 
 test("a button in the row panel reads its field one link away", async () => {

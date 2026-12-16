@@ -25,18 +25,23 @@ from prisma.models import (
 from backend.api.features.collections import routes
 from backend.api.features.library.exceptions import FolderValidationError
 from backend.api.rest_api import app as rest_app
+from backend.blocks.collections import AddToCollectionBlock
+from backend.data.execution import ExecutionContext
 from backend.data.user import get_or_create_user
 from backend.data.workspace import WorkspaceFile
+from backend.data.workspace_scope import WorkspaceScope
 from backend.util.test import SpinTestServer
 
 from . import db, files, rule_dispatch
 from .model import (
+    OTTO,
     OWNER,
     CollectionError,
     Condition,
     FieldSpec,
     FieldType,
     RowQuery,
+    expert_writer,
     workflow_writer,
 )
 from .schema import SchemaChange, TypeChange
@@ -137,6 +142,72 @@ async def test_another_users_file_is_refused(expenses, written):
     assert await db.get_row(expenses["user"], "Expenses", key="Payslip") is None
 
 
+@pytest.mark.parametrize(
+    "path, writer, refused",
+    [
+        ("/sessions/chat-b/secret.pdf", expert_writer("expert-a"), True),
+        ("/sessions/chat-a/notes.pdf", expert_writer("expert-a"), False),
+        ("/receipts/lunch.png", expert_writer("expert-a"), False),
+        ("/sessions/chat-b/secret.pdf", OTTO, False),
+        ("/sessions/chat-b/secret.pdf", "a workflow expert-a runs", True),
+    ],
+)
+async def test_an_expert_writes_only_files_in_its_scope(
+    expenses, monkeypatch: pytest.MonkeyPatch, path: str, writer: str, refused: bool
+):
+    """Expert A, in its chat-a, reads its own conversations and Noor's own files,
+    never another expert's conversation in chat-b."""
+    scope = WorkspaceScope(
+        expert_id="expert-a", session_ids=["chat-a"], reads_user_files=True
+    )
+    monkeypatch.setattr(
+        db, "resolve_expert_workspace_scope", AsyncMock(return_value=scope)
+    )
+    monkeypatch.setattr(AddToCollectionBlock, "_guard", AsyncMock())
+    user = expenses["user"]
+    workspace = await UserWorkspace.prisma().find_unique(where={"userId": user})
+    assert workspace is not None
+    made = await UserWorkspaceFile.prisma().create(
+        data={
+            "workspaceId": workspace.id,
+            "name": path.rsplit("/", 1)[1],
+            "path": path,
+            "storagePath": f"local://{uuid.uuid4().hex}",
+            "mimeType": "application/pdf",
+            "sizeBytes": 1200,
+        }
+    )
+    row = {"item": "Taxi", "receipt": f"workspace://{made.id}"}
+
+    async def write() -> None:
+        if writer.startswith("expert:") or writer == OTTO:
+            await db.write_rows(
+                user, "Expenses", [row], writer=writer, session="chat-a"
+            )
+            return
+        block = AddToCollectionBlock()
+        async for _ in block.run(
+            block.input_schema(collection="Expenses", row=row),
+            user_id=user,
+            graph_id=str(uuid.uuid4()),
+            graph_version=1,
+            node_exec_id=str(uuid.uuid4()),
+            execution_context=ExecutionContext(
+                user_id=user, expert_id="expert-a", session_id="chat-a"
+            ),
+        ):
+            pass
+
+    if refused:
+        with pytest.raises(CollectionError, match="outside this expert's scope"):
+            await write()
+        assert await db.get_row(user, "Expenses", key="Taxi") is None
+        return
+    await write()
+    taxi = await db.get_row(user, "Expenses", key="Taxi")
+    assert taxi is not None and taxi.values["receipt"][0]["file_id"] == made.id
+
+
 async def test_five_files_fit_in_a_cell_and_a_sixth_is_refused(expenses):
     user, mine = expenses["user"], expenses["mine"]
     refs = [f"workspace://{f}" for f in mine[:6]]
@@ -176,10 +247,15 @@ async def test_a_deleted_file_reads_as_removed_and_clearing_a_cell_keeps_it(
     await UserWorkspaceFile.prisma().update(
         where={"id": mine[0]}, data={"isDeleted": True}
     )
+    await UserWorkspaceFile.prisma().update(
+        where={"id": mine[1]}, data={"name": "taxi.pdf"}
+    )
 
     hotel = await db.get_row(user, "Expenses", key="Hotel")
     assert hotel is not None
     assert [r["removed"] for r in hotel.values["receipt"]] == [True, False]
+    # A live file reads as it is in Files now; a deleted one as it was stored.
+    assert [r["name"] for r in hotel.values["receipt"]] == ["receipt-0.pdf", "taxi.pdf"]
 
     kept = await db.edit_row(
         user,
@@ -196,6 +272,49 @@ async def test_a_deleted_file_reads_as_removed_and_clearing_a_cell_keeps_it(
     assert cleared.values.get("receipt") is None
     still = await UserWorkspaceFile.prisma().find_unique(where={"id": mine[1]})
     assert still is not None and not still.isDeleted
+
+
+async def test_accepting_a_held_file_the_owner_deleted_is_refused(expenses):
+    user, mine = expenses["user"], expenses["mine"]
+    await db.write_rows(user, "Expenses", [{"item": "Taxi"}], writer=INTAKE)
+    taxi = await db.get_row(user, "Expenses", key="Taxi")
+    assert taxi is not None
+    taxi = await db.edit_row(
+        user,
+        expenses["id"],
+        taxi.id,
+        {"receipt": f"workspace://{mine[0]}"},
+        based_on=taxi.revision,
+    )
+    await db.write_rows(
+        user,
+        "Expenses",
+        [{"item": "Taxi", "receipt": f"workspace://{mine[1]}"}],
+        writer=INTAKE,
+        match_on_key=True,
+    )
+    await UserWorkspaceFile.prisma().update(
+        where={"id": mine[1]}, data={"isDeleted": True}
+    )
+    held = await db.get_row(user, "Expenses", key="Taxi")
+    assert held is not None
+
+    with pytest.raises(CollectionError, match="There's no file 'receipt-1.pdf'"):
+        await db.accept_pending_values(
+            user, expenses["id"], held.id, ["receipt"], based_on=held.revision
+        )
+    kept = await db.get_row(user, "Expenses", key="Taxi")
+    assert kept is not None
+    assert [r["file_id"] for r in kept.values["receipt"]] == [mine[0]]
+    assert [r["file_id"] for r in kept.pending["receipt"]] == [mine[1]]
+
+    await UserWorkspaceFile.prisma().update(
+        where={"id": mine[1]}, data={"isDeleted": False}
+    )
+    accepted = await db.accept_pending_values(
+        user, expenses["id"], held.id, ["receipt"], based_on=held.revision
+    )
+    assert [r["file_id"] for r in accepted.values["receipt"]] == [mine[1]]
 
 
 async def test_history_names_the_files_added_and_removed(expenses):
@@ -373,10 +492,13 @@ async def test_an_upload_lands_in_the_collections_folder_beside_a_namesake(
 
 
 @pytest.fixture
-def real_uploads(expenses) -> Iterator[None]:
-    """Each upload is a row in the owner's files, as storing one makes it."""
+def real_uploads(expenses) -> Iterator[list[str]]:
+    """Each upload is a row in the owner's files, as storing one makes it; the
+    paths it was stored under, in order."""
+    paths: list[str] = []
 
-    async def write_file(_content: bytes, filename: str, **_kwargs: Any):
+    async def write_file(_content: bytes, filename: str, **kwargs: Any):
+        paths.append(kwargs["path"])
         workspace = await UserWorkspace.prisma().find_unique(
             where={"userId": expenses["user"]}
         )
@@ -395,7 +517,7 @@ def real_uploads(expenses) -> Iterator[None]:
 
     with patch("backend.api.features.workspace.service.WorkspaceManager") as manager:
         manager.return_value.write_file = AsyncMock(side_effect=write_file)
-        yield
+        yield paths
 
 
 async def test_an_upload_is_filed_in_collections_under_the_collections_name(
@@ -448,6 +570,11 @@ async def test_a_renamed_collection_keeps_its_folder_and_its_old_name_gets_anoth
     assert kept is not None and later is not None and theirs is not None
     assert (later.id, later.name) == (kept.id, "Expenses")
     assert theirs.id != kept.id and theirs.name == "Expenses (2)"
+    # A free name is picked among the files of the folder each upload goes in.
+    assert real_uploads[1:] == [
+        "/Collections/Expenses/receipt.pdf",
+        "/Collections/Expenses _2_/receipt.pdf",
+    ]
 
 
 async def test_an_upload_stays_at_the_top_of_files_when_no_folder_can_be_made(
