@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import Any, Literal, cast
 
 from prisma.enums import ContentType
+from pydantic import BaseModel
 from rank_bm25 import BM25Okapi
 
 # Source TypedDict/NotRequired from typing_extensions: pydantic's TypeAdapter
@@ -50,6 +51,16 @@ ContentTypeValue = Literal[
 Raw query rows carry the bare enum value (e.g. ``"STORE_AGENT"``), not a
 ``ContentType`` member — so this, not the enum, is the honest row type.
 """
+
+
+class SearchReach(BaseModel):
+    """Where a v2 credential reaches the user's own library agents and
+    workspace files (`api.external.v2.tenancy.reaches`): its organization's,
+    and those from before organizations existed; or, restricted to a team of
+    its organization, that team's only."""
+
+    organization_id: str
+    team_id_restriction: str | None = None
 
 
 class HybridSearchRow(TypedDict):
@@ -221,6 +232,7 @@ async def unified_hybrid_search(
     lexical_query: str | None = None,
     prefix_match: bool = False,
     public_search: bool = False,
+    reach: SearchReach | None = None,
 ) -> tuple[list[HybridSearchRow], int]:
     """
     Unified hybrid search across all content types.
@@ -248,6 +260,9 @@ async def unified_hybrid_search(
             ``query`` when None.
         public_search: Count a new query embedding against store search's
             per-minute budget, and rank by text alone once it is spent.
+        reach: With ``user_id``, keep the user's own library agents and
+            workspace files to those this credential reaches, before the
+            candidates are scored, counted and paged.
 
     Returns:
         Tuple of (results list, total count)
@@ -416,6 +431,21 @@ async def unified_hybrid_search(
             'AND uce."userId" IS NULL)))'
         )
         param_idx += 1
+    elif user_id is not None and reach is not None:
+        params.append(user_id)
+        user_id_param = f"${param_idx}"
+        param_idx += 1
+        params.append(reach.organization_id)
+        organization_id_param = f"${param_idx}"
+        param_idx += 1
+        team_id_param = None
+        if reach.team_id_restriction is not None:
+            params.append(reach.team_id_restriction)
+            team_id_param = f"${param_idx}"
+            param_idx += 1
+        user_filter = _reach_filter(
+            user_id_param, organization_id_param, team_id_param, _USER_SCOPED_TYPES_SQL
+        )
     elif user_id is not None:
         params.append(user_id)
         user_filter = (
@@ -735,3 +765,37 @@ async def _log_vector_error_diagnostics(error: Exception) -> None:
         )
     except Exception as diag_error:
         logger.error(f"Failed to collect vector error diagnostics: {diag_error}")
+
+
+def _reach_filter(
+    user: str, organization: str, team: str | None, user_scoped_types: str
+) -> str:
+    """The user's own rows and the public ones, as without a reach, but a
+    library agent or workspace file only where the credential reaches it
+    (`SearchReach`), as the post-filter of `api.external.v2.search` keeps it.
+    *user*, *organization* and *team* are the query's parameter markers."""
+
+    def reached(row: str) -> str:
+        if team is None:
+            return (
+                f'({row}."organizationId" = {organization} '
+                f'OR {row}."organizationId" IS NULL)'
+            )
+        return f'{row}."organizationId" = {organization} AND {row}."teamId" = {team}'
+
+    return (
+        f'AND (uce."userId" = {user} OR uce."userId" IS NULL) '
+        f'AND NOT (uce."contentType" IN {user_scoped_types} AND uce."userId" IS NULL) '
+        'AND (uce."contentType" NOT IN ('
+        "'LIBRARY_AGENT'::{schema_prefix}\"ContentType\", "
+        "'WORKSPACE_FILE'::{schema_prefix}\"ContentType\") "
+        'OR (uce."contentType" = \'LIBRARY_AGENT\'::{schema_prefix}"ContentType" '
+        'AND EXISTS (SELECT 1 FROM {schema_prefix}"LibraryAgent" la '
+        f'WHERE la.id = uce."contentId" AND la."userId" = {user} '
+        f'AND NOT la."isDeleted" AND {reached("la")})) '
+        'OR (uce."contentType" = \'WORKSPACE_FILE\'::{schema_prefix}"ContentType" '
+        'AND EXISTS (SELECT 1 FROM {schema_prefix}"UserWorkspaceFile" f '
+        'JOIN {schema_prefix}"UserWorkspace" w ON w.id = f."workspaceId" '
+        f'WHERE f.id = uce."contentId" AND w."userId" = {user} '
+        f'AND NOT f."isDeleted" AND {reached("f")})))'
+    )

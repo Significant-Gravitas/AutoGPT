@@ -12,6 +12,7 @@ from prisma.enums import APIKeyPermission
 from backend.api.features.search.hybrid_search import (
     MAX_SEARCH_QUERY_LENGTH,
     SEARCH_QUERY_TRUNCATED,
+    SearchReach,
 )
 
 from .models import SearchContentType
@@ -209,3 +210,23 @@ async def test_a_refused_request_reports_no_cut(
     assert refused.value.status_code == 403
     engine.assert_not_awaited()
     assert [r for r in caplog.records if r.getMessage() == SEARCH_QUERY_TRUNCATED] == []
+
+
+@pytest.mark.parametrize("auth", [_AUTH, _PINNED], ids=["unpinned", "pinned"])
+async def test_the_engine_keeps_to_the_keys_reach(
+    engine: AsyncMock, auth: TenantContext
+) -> None:
+    """So it scores, counts and pages only the library agents and workspace
+    files the key reaches, not a page the answer then thins out."""
+    await search(
+        response=Response(),
+        query="report",
+        content_types=[SearchContentType.WORKSPACE_FILE],
+        category=None,
+        page=PageRequest(limit=25),
+        auth=auth,
+    )
+
+    assert engine.await_args.kwargs["reach"] == SearchReach(
+        organization_id="org-a", team_id_restriction=auth.team_id_restriction
+    )
