@@ -22,6 +22,7 @@ from backend.data.tenancy import lock_live_org_permission_scope
 from backend.data.user import get_user_email_verification
 from backend.util.exceptions import NotFoundError
 
+from . import general_team
 from .db import check_membership_count, lock_org_membership
 from .invitation_email import invitation_join_url, send_invitation_email
 from .invitation_limits import check_invitation_rate
@@ -583,7 +584,7 @@ async def join_from_invitation(
             raise HTTPException(409, detail="Invitation is no longer available")
 
         if continue_accept:
-            await tx.orgmember.upsert(
+            org_member = await tx.orgmember.upsert(
                 where={
                     "orgId_userId": {
                         "orgId": invitation.orgId,
@@ -607,26 +608,33 @@ async def join_from_invitation(
                     },
                 },
             )
-        for team_id in active_team_ids if continue_accept else []:
-            await tx.teammember.upsert(
-                where={"teamId_userId": {"teamId": team_id, "userId": user_id}},
-                data={
-                    "create": {
-                        "teamId": team_id,
-                        "userId": user_id,
-                        "isAdmin": invitation.isAdmin,
-                        "isBillingManager": invitation.isBillingManager,
-                        "status": "ACTIVE",
-                        "invitedByUserId": invitation.invitedByUserId,
+            for team in sorted(teams, key=lambda team: team.id):
+                # The default team's roles are the organization's
+                # (`general_team`); another team's are the invitation's.
+                is_admin, is_billing_manager = (
+                    (general_team.is_admin(org_member), org_member.isBillingManager)
+                    if team.isDefault
+                    else (invitation.isAdmin, invitation.isBillingManager)
+                )
+                await tx.teammember.upsert(
+                    where={"teamId_userId": {"teamId": team.id, "userId": user_id}},
+                    data={
+                        "create": {
+                            "teamId": team.id,
+                            "userId": user_id,
+                            "isAdmin": is_admin,
+                            "isBillingManager": is_billing_manager,
+                            "status": "ACTIVE",
+                            "invitedByUserId": invitation.invitedByUserId,
+                        },
+                        "update": {
+                            "isAdmin": is_admin,
+                            "isBillingManager": is_billing_manager,
+                            "status": "ACTIVE",
+                            "invitedByUserId": invitation.invitedByUserId,
+                        },
                     },
-                    "update": {
-                        "isAdmin": invitation.isAdmin,
-                        "isBillingManager": invitation.isBillingManager,
-                        "status": "ACTIVE",
-                        "invitedByUserId": invitation.invitedByUserId,
-                    },
-                },
-            )
+                )
 
     if already_member:
         raise HTTPException(409, detail="This user is already a member")
