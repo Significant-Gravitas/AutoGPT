@@ -22,6 +22,7 @@ from . import db
 from .fields import FieldSet
 from .model import (
     MAX_GROUPS,
+    OWNER,
     SORT_PREFIX_CHARS,
     Aggregate,
     Condition,
@@ -106,6 +107,7 @@ async def _tickets(user_id: str, count: int) -> str:
             FieldSpec(name="points", type=FieldType.NUMBER),
         ],
         key_field="ticket",
+        writer=OWNER,
     )
     rows: list[dict[str, Any]] = []
     for n in range(count):
@@ -241,7 +243,7 @@ async def test_text_sorts_by_its_first_200_characters_then_newest_first(
     user_id: str,
 ):
     created = await db.create_collection(
-        user_id, "Notes", [FieldSpec(name="note", type=FieldType.TEXT)]
+        user_id, "Notes", [FieldSpec(name="note", type=FieldType.TEXT)], writer=OWNER
     )
     # Four UTF-8 bytes a character: the cursor passes the old 1,024-character limit.
     shared = "🦊" * SORT_PREFIX_CHARS
@@ -287,6 +289,7 @@ async def test_a_later_page_reads_today_as_its_first_page_did(user_id: str):
             FieldSpec(name="due", type=FieldType.DATE),
         ],
         key_field="chore",
+        writer=OWNER,
     )
     await db.write_rows(
         user_id,
@@ -412,6 +415,7 @@ async def test_a_summary_cut_at_the_group_limit_says_so(user_id: str):
             FieldSpec(name="visit", type=FieldType.TEXT),
             FieldSpec(name="day", type=FieldType.DATE),
         ],
+        writer=OWNER,
     )
     first = date(2031, 1, 1)
     await db.write_rows(

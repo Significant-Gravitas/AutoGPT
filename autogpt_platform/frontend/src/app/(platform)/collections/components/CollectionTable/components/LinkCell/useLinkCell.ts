@@ -14,6 +14,8 @@ interface Args {
 export function useLinkCell({ column, row, onSave }: Args) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
+  // A write is built from the links shown, so the next waits until the row refreshes.
+  const [isWriting, setIsWriting] = useState(false);
   const linked = linkedRows(row, column.field);
   const ids = linked.map((ref) => ref.id);
 
@@ -31,14 +33,23 @@ export function useLinkCell({ column, row, onSave }: Args) {
 
   async function choose(id: string) {
     const next = column.many ? [...ids.filter((i) => i !== id), id] : id;
-    if (await onSave(next)) {
+    if (await write(next)) {
       setOpen(false);
       setSearch("");
     }
   }
 
   function remove(id: string) {
-    return onSave(column.many ? ids.filter((i) => i !== id) : null);
+    return write(column.many ? ids.filter((i) => i !== id) : null);
+  }
+
+  async function write(value: unknown) {
+    setIsWriting(true);
+    try {
+      return await onSave(value);
+    } finally {
+      setIsWriting(false);
+    }
   }
 
   return {
@@ -47,6 +58,7 @@ export function useLinkCell({ column, row, onSave }: Args) {
     search,
     setSearch,
     linked,
+    isWriting,
     choose,
     remove,
     options: (results.data ?? []).filter((ref) => !ids.includes(ref.id)),

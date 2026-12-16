@@ -184,15 +184,16 @@ function renderSharedChat(messages: Messages) {
 }
 
 /** Opens the finished chain, then the run's row, the way a user reaches the
- *  run card after the turn. Returns the card. */
-function openRunCard() {
+ *  run card after the turn. Returns the card, or the schedule card a
+ *  scheduling call shows instead. */
+function openRunCard(testID = "execution-card") {
   const thread = screen.getByRole("log");
   const [chainToggle] = within(thread).getAllByRole("button", {
     expanded: false,
   });
   fireEvent.click(chainToggle);
   fireEvent.click(within(thread).getByRole("button", { expanded: false }));
-  return within(thread).getByTestId("execution-card");
+  return within(thread).getByTestId(testID);
 }
 
 class MockResizeObserver {
@@ -264,15 +265,15 @@ describe("run card in the chat thread", () => {
     expect(within(card).getByText(RUN_ERROR)).toBeDefined();
   });
 
-  it("makes no request for a scheduled run, whose id is the schedule's", async () => {
+  it("shows a scheduled run as its schedule, and asks for no run by the schedule's id", async () => {
     const requests = serveRuns([makeRun("FAILED", "should not show")]);
     renderMainChat(transcript("SCHEDULED"));
-    const card = openRunCard();
+    const card = openRunCard("schedule-card");
 
     await act(() => vi.advanceTimersByTimeAsync(LIVE_STATUS_POLL_MS * 2));
 
     expect(requests).toHaveLength(0);
-    expect(within(card).getByText("scheduled")).toBeDefined();
+    expect(within(card).getByText("Flux Image")).toBeDefined();
   });
 
   it("makes no request for a run that had already ended", async () => {

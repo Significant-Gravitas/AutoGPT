@@ -155,6 +155,37 @@ test("each rule says what runs it, how often it ran, and why it paused", async (
   ).toBe("false");
 });
 
+test("a rule on a time shows that time in the collection's zone, as the table does", async () => {
+  serve([]);
+  const call = { name: "call", type: "date" };
+  server.use(
+    http.get(`${API}/deals`, () =>
+      HttpResponse.json({
+        collection: { ...DEALS, fields: [...DEALS.fields, call] },
+        limits: { collections: 50, rows: 5000, fields: 30, row_bytes: 8192 },
+        zone: "America/New_York",
+      }),
+    ),
+    http.get(`${API}/deals/rules`, () =>
+      HttpResponse.json([
+        { ...WON, field: "call", value: "2026-12-14T08:00:00Z" },
+      ]),
+    ),
+    // The profile's zone is not the one the server reads edits in.
+    http.get("/api/proxy/api/auth/user/timezone", () =>
+      HttpResponse.json({ timezone: "Asia/Tokyo" }),
+    ),
+  );
+  render(<CollectionViewPage />);
+
+  const rules = within(await screen.findByRole("region", { name: "Rules" }));
+  expect(
+    await rules.findByText(
+      "When call changes to 2026-12-14 03:00 EST, run Send welcome pack",
+    ),
+  ).toBeDefined();
+});
+
 test("rules that fail to load say so rather than that there are none", async () => {
   serve([]);
   server.use(

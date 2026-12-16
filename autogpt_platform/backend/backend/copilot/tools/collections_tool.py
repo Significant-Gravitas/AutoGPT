@@ -1,14 +1,18 @@
 """CollectionTool - Otto and experts read and write the user's collections."""
 
+from collections.abc import Iterable
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
-from backend.copilot.gate.policy import Effect
-from backend.copilot.gate.subject import Subject
+from backend.copilot.context import is_unattended_turn
+from backend.copilot.gate.policy import Effect, is_irreversible
+from backend.copilot.gate.subject import Subject, workflow_subject
 from backend.copilot.model import ChatSession
+from backend.data.collections.fields import FieldSet
 from backend.data.collections.formula import ALLOWED as FORMULA_ALLOWED
 from backend.data.collections.model import (
+    KEY_TYPES,
     MAX_COLLECTIONS_PER_USER,
     MAX_CONDITIONS,
     MAX_FIELDS,
@@ -31,6 +35,7 @@ from backend.data.collections.model import (
     FieldSpec,
     FieldType,
     GroupValue,
+    OwnedRowsError,
     RowDetail,
     RowNote,
     RowQuery,
@@ -47,12 +52,18 @@ from backend.data.collections.rule_model import (
     RuleSpec,
 )
 from backend.data.collections.schema import SchemaChange
+from backend.data.collections.titles import UNTITLED, title_text
 from backend.data.db_accessors import collection_rules_db, collections_db
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
 
 from .base import BaseTool
-from .collection_rule_prep import rule_workflow
+from .collection_rule_prep import (
+    AccountsMissing,
+    accounts_card,
+    rule_graph,
+    rule_workflow,
+)
 from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 COLLECTION_TOOL = "collection"
@@ -64,12 +75,24 @@ _ROW_WRITES = frozenset({"create", "add", "update", "add_note"})
 # The newest notes and changes describe_row returns with the row.
 ROW_NOTES_SHOWN = 20
 ROW_CHANGES_SHOWN = 10
-# Deletes, shape changes and rules go through the approval gate as platform
-# edits: a rule spends money unattended.
+# Deletes, shape changes and rule deletes go through the approval gate as
+# platform edits; setting a rule asks as scheduling its workflow does.
 _OWNER_CHANGES = frozenset(
     {"delete_rows", "change_schema", "delete_collection", "set_rule", "delete_rule"}
 )
 ACTIONS = sorted(a for a in _READS | _ROW_WRITES | _OWNER_CHANGES if a is not None)
+# What each owner change's "always allow" names: a rule on a rename must not
+# also delete the collection or drop a field from every row.
+_OWNER_RULES = {
+    "delete_rows": "Delete rows from a collection",
+    "delete_rows_with_children": (
+        "Delete rows from a collection, with the rows that belong to them"
+    ),
+    "change_schema": "Change a collection's name, fields or key",
+    "remove_fields": "Remove a collection's fields",
+    "delete_collection": "Delete a collection",
+    "delete_rule": "Delete a collection's rule",
+}
 
 
 class CollectionsResponse(ToolResponseBase):
@@ -178,6 +201,10 @@ class CollectionTool(BaseTool):
                     "description": "delete_rows: the rows' ids.",
                     "entity": None,
                 },
+                "with_children": {
+                    "type": "boolean",
+                    "description": "delete_rows: also the rows that belong to them.",
+                },
                 "rule": {
                     "type": "object",
                     "description": "set_rule, delete_rule: see catalogue.",
@@ -188,14 +215,27 @@ class CollectionTool(BaseTool):
     async def gate_subject(
         self, user_id: str, session: ChatSession, args: dict[str, Any]
     ) -> Subject | None:
-        """A read asks nothing and a row write is a workspace write; deletes and
-        schema changes fall to the tool's platform effect."""
+        """A read asks nothing and a row write is a workspace write; deletes,
+        schema changes and rule deletes are platform edits, each with a rule of
+        its own. A rule starts runs nobody watches, so it asks as a schedule of
+        its workflow does."""
         action = args.get("action")
         name = str(args.get("collection") or "collections")
         if action in _READS:
             return Subject(key=COLLECTION_TOOL, name=name, effect=Effect.READ)
         if action in _ROW_WRITES:
             return Subject(key=COLLECTION_TOOL, name=name, effect=Effect.WORKSPACE)
+        if action == "set_rule":
+            return await _rule_subject(user_id, args)
+        if action in _OWNER_CHANGES:
+            rule = _owner_rule(action, args)
+            return Subject(
+                key=f"{COLLECTION_TOOL}:{rule}",
+                name=_OWNER_RULES[rule],
+                effect=Effect.PLATFORM,
+                irreversible=is_irreversible(COLLECTION_TOOL, args),
+                tool_card=True,
+            )
         return None
 
     async def _execute(
@@ -227,7 +267,7 @@ async def _list(user_id: str, _a: dict, _w: str, session_id: str) -> ToolRespons
     found = await collections_db().list_collections(user_id)
     return CollectionsResponse(
         message=f"{len(found)} collections.", session_id=session_id, collections=found
-    ).from_outside(*_options(*found))
+    ).from_outside(*_outside_names(*found))
 
 
 async def _describe_one(
@@ -245,11 +285,15 @@ async def _describe_one(
 
 
 async def _create(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, writer: str, session_id: str
 ) -> ToolResponseBase:
     specs = [FieldSpec.model_validate(f) for f in _list_arg(args, "fields")]
     created = await collections_db().create_collection(
-        user_id, _required(args, "collection"), specs, args.get("key_field") or None
+        user_id,
+        _required(args, "collection"),
+        specs,
+        args.get("key_field") or None,
+        writer=writer,
     )
     return CollectionsResponse(
         message=f"Made '{created.name}'.", session_id=session_id, collection=created
@@ -303,8 +347,10 @@ async def _update(
     held = (
         f" Kept the person's value in: {', '.join(row.pending)}." if row.pending else ""
     )
+    # The row names more fields than Otto sent: declare the collection's names.
+    collection = await collections_db().get_collection(user_id, args["collection"])
     return _rows_response(
-        f"Updated the row.{held}", session_id, None, [row], None, sent=[values]
+        f"Updated the row.{held}", session_id, collection, [row], None, sent=[values]
     )
 
 
@@ -321,11 +367,19 @@ async def _describe_row(
     )
     if detail is None:
         raise NotFoundError("No such row")
+    collection = await _collection(user_id, args)
+    wanted = {r.collection_id for r in detail.related}
+    # One read: the list holds every collection the user has (the cap is 50).
+    linking = (
+        [c for c in await collections_db().list_collections(user_id) if c.id in wanted]
+        if wanted
+        else []
+    )
     return CollectionsResponse(
         message=f"The row, {len(detail.notes)} notes and its newest changes.",
         session_id=session_id,
         row=detail,
-    ).from_outside(*_detail_outside(detail))
+    ).from_outside(*_detail_outside(detail, collection, linking))
 
 
 async def _add_note(
@@ -350,24 +404,39 @@ async def _rules(
     found = await collection_rules_db().list_rules(
         user_id, _required(args, "collection")
     )
-    return CollectionsResponse(
-        message=f"{len(found)} rules.", session_id=session_id, rules=found
-    ).from_outside()
+    return await _rules_response(f"{len(found)} rules.", user_id, session_id, found)
+
+
+async def _rule_subject(user_id: str, args: dict[str, Any]) -> Subject | None:
+    """The rule's workflow, asked about as scheduling it is; None where it can't
+    be read, so the tool's own effect asks."""
+    rule = args.get("rule")
+    workflow = rule.get("workflow") if isinstance(rule, dict) else None
+    graph = await rule_graph(user_id, workflow) if isinstance(workflow, str) else None
+    return workflow_subject(graph, schedules=True) if graph else None
 
 
 async def _set_rule(
     user_id: str, args: dict, writer: str, session_id: str
 ) -> ToolResponseBase:
+    # Standing paid work is set where the user can refuse it, as schedules are.
+    if is_unattended_turn():
+        raise CollectionError(_UNATTENDED_RULE)
     spec = RuleSpec.model_validate(args.get("rule") or {})
-    workflow = await rule_workflow(user_id, spec.workflow, expert_of(writer))
+    expert_id = expert_of(writer)
+    try:
+        workflow = await rule_workflow(user_id, spec.workflow, expert_id, session_id)
+    except AccountsMissing as e:
+        return await accounts_card(user_id, expert_id, e, session_id)
     rule = await collection_rules_db().set_rule(
         user_id, _required(args, "collection"), spec, workflow
     )
-    return CollectionsResponse(
-        message=f"Set the rule '{rule.name}' to run {rule.workflow_name}.",
-        session_id=session_id,
-        rules=[rule],
-    ).from_outside()
+    return await _rules_response(
+        f"Set the rule '{rule.name}' to run {rule.workflow_name}.",
+        user_id,
+        session_id,
+        [rule],
+    )
 
 
 async def _delete_rule(
@@ -378,7 +447,7 @@ async def _delete_rule(
     if not isinstance(name, str) or not name.strip():
         raise CollectionError("Pass rule {name}")
     if not await collection_rules_db().delete_rule(
-        user_id, _required(args, "collection"), name
+        user_id, _required(args, "collection"), name=name
     ):
         raise NotFoundError(f"No rule named '{name}'")
     return CollectionsResponse(
@@ -456,28 +525,35 @@ async def _delete_rows(
     user_id: str, args: dict, writer: str, session_id: str
 ) -> ToolResponseBase:
     ids = [str(i) for i in _list_arg(args, "row_ids")][:MAX_ROWS_PER_CALL]
-    deleted = await collections_db().delete_rows(
-        user_id,
-        _required(args, "collection"),
-        row_ids=ids,
-        writer=writer,
-        session=session_id,
-    )
+    try:
+        deleted = await collections_db().delete_rows(
+            user_id,
+            _required(args, "collection"),
+            row_ids=ids,
+            with_children=args.get("with_children") is True,
+            writer=writer,
+            session=session_id,
+        )
+    except OwnedRowsError as e:
+        raise CollectionError(
+            f"{e}. Tell the user how many, and call again with with_children "
+            "true only if they want those deleted too."
+        ) from e
     return CollectionsResponse(
         message=f"Deleted {deleted} rows.", session_id=session_id
     ).from_outside()
 
 
 async def _change_schema(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, writer: str, session_id: str
 ) -> ToolResponseBase:
     change = SchemaChange.model_validate(args.get("change") or {})
     changed = await collections_db().change_schema(
-        user_id, _required(args, "collection"), change
+        user_id, _required(args, "collection"), change, writer=writer
     )
     return CollectionsResponse(
         message=f"Changed '{changed.name}'.", session_id=session_id, collection=changed
-    ).from_outside(*_options(changed))
+    ).from_outside(*_outside_names(changed))
 
 
 async def _delete_collection(
@@ -490,6 +566,11 @@ async def _delete_collection(
         message=f"Deleted '{name}' and its rows.", session_id=session_id
     ).from_outside()
 
+
+_UNATTENDED_RULE = (
+    "A rule can't be set from a run nobody is watching, so nothing was set. Say "
+    "it can be set from a chat with the user."
+)
 
 _ACTIONS = {
     "list": _list,
@@ -529,8 +610,8 @@ def catalogue() -> dict[str, Any]:
             "collection, summarize rather than page through find",
             "find": "collection, find {conditions [{field, op, value}], sort "
             "{field, direction}, limit}",
-            "delete_rows": "collection, row_ids; asks the user first; rows that "
-            "belong to them go too",
+            "delete_rows": "collection, row_ids, with_children?; asks the user "
+            "first; a row others belong to is refused unless with_children",
             "change_schema": "collection, change {rename?, add_fields?, "
             "remove_fields?, rename_fields [{field, to}]?, change_types "
             "[{field, type}]?, change_formulas [{field, formula}]?, key_field?, "
@@ -541,10 +622,12 @@ def catalogue() -> dict[str, Any]:
             "| field_set_to, field?, value?, workflow (library agent id), inputs "
             "{workflow input: field or link_field.field}, hourly_cap?, daily_cap?}; "
             "runs the workflow when a row changes; replaces the rule of the same "
-            "name; asks the user first",
+            "name; asks the user first, so not from a routine or a workflow's "
+            "AutoPilot step",
             "delete_rule": "collection, rule {name}; asks the user first",
         },
         "field_types": [t.value for t in FieldType],
+        "key_field_types": [t.value for t in FieldType if t in KEY_TYPES],
         "ops": [
             "is",
             "is_not",
@@ -587,7 +670,8 @@ def catalogue() -> dict[str, Any]:
             "A link field points at rows of another collection (target, by name): "
             "write the other row's key or id, a list when many; a row reads back "
             "with links {field: [{id, title}]}. With owns, its rows belong to the "
-            "row they link to and are deleted with it. Filter a link with is and "
+            "row they link to and go with it when it is deleted with_children. "
+            "Filter a link with is and "
             "the other row's key or title.",
             f"A rule runs its workflow as the user within 15 seconds of the change, "
             f"never on a change its own run made; a chain of rules stops "
@@ -630,44 +714,125 @@ def _rows_response(
         collection=collection,
         rows=rows,
         total=total,
-    ).from_outside(*_outside(rows, sent or []), *_options(collection))
+    ).from_outside(*_outside(rows, sent or []), *_outside_names(collection))
 
 
-def _detail_outside(detail: RowDetail) -> list[Any]:
-    """The row as a read declares it, the notes others wrote, and its history
-    but for fields only the owner ever wrote: an owner's accept records a
-    workflow's value under the owner, so the record's writer can't tell."""
-    typed = set(detail.row.typed_fields)
-    owner_text = {str(v) for f, v in detail.row.values.items() if f in typed}
-    for change in detail.history:
-        for name, c in change.changes.items():
-            if name in typed:
-                owner_text |= {str(v) for v in (c.old, c.new) if v is not None}
+def _detail_outside(
+    detail: RowDetail, collection: CollectionInfo, linking: list[CollectionInfo]
+) -> list[Any]:
+    """The row as a read declares it, the notes others wrote, its history but
+    what only the owner wrote, and the names the owner didn't give."""
     parts: list[Any] = [*_outside([detail.row], [])]
     parts += [note.body for note in detail.notes if note.author != OWNER]
+    history = _history_outside(detail, collection)
+    return parts + history + _detail_names(detail, collection, linking)
+
+
+def _history_outside(detail: RowDetail, collection: CollectionInfo) -> list[Any]:
+    """A row's history but for fields only the owner ever wrote, under any name
+    they had, and the titles those gave it. Typed alone can't tell: a field removed
+    and added again keeps the old one's records, and a link's are other rows' titles."""
+    typed = set(detail.row.typed_fields)
+    names_of = {f.name: {f.name, *f.aliases} for f in collection.fields}
+    mine = {
+        name
+        for names in (names_of.get(field, {field}) for field in typed)
+        if all(
+            change.writer == OWNER
+            and change.kind in ("created", "changed")
+            and change.changes[old].stored is None
+            for change in detail.history
+            for old in names & change.changes.keys()
+        )
+        for name in names
+    }
+    owner_text = {UNTITLED} | _texts(
+        v for f, v in detail.row.values.items() if f in typed
+    )
+    owner_text |= _texts(
+        v
+        for change in detail.history
+        for name, c in change.changes.items()
+        if name in mine
+        for v in (c.old, c.new)
+    )
+    parts: list[Any] = []
     for change in detail.history:
         if change.row_title not in owner_text:
             parts.append(change.row_title)
         parts += [
             v
             for name, c in change.changes.items()
-            if name not in typed
+            if name not in mine
             for v in (c.old, c.new)
         ]
     return parts
 
 
+def _texts(values: Iterable[Any]) -> set[str]:
+    """Each value as text and as the title a history record stores for it."""
+    return {
+        text
+        for v in values
+        if v is not None
+        for text in (str(v), title_text(v))
+        if text
+    }
+
+
+def _detail_names(
+    detail: RowDetail, collection: CollectionInfo, linking: list[CollectionInfo]
+) -> list[Any]:
+    """The field and collection names in a row's detail the owner didn't give;
+    one no field of theirs has now, as a removed field's, counts."""
+    row = detail.row
+    shown = [
+        *row.values,
+        *row.pending,
+        *row.pending_from,
+        *row.links,
+        *row.manual_fields,
+        *row.typed_fields,
+        *(name for change in detail.history for name in change.changes),
+    ]
+    owners = _owner_names(collection)
+    named = {name for name in shown if name not in owners}
+    by_id = {c.id: c for c in linking}
+    for related in detail.related:
+        other = by_id.get(related.collection_id)
+        if other is None or other.named_from_outside:
+            named.add(related.collection_name)
+        owners = _owner_names(other)
+        named |= {
+            name
+            for name in (related.field, related.title_field)
+            if name and name not in owners
+        }
+    return [sorted(named)] if named else []
+
+
+def _owner_names(collection: CollectionInfo | None) -> set[str]:
+    """The names, earlier ones included, of the fields the owner named."""
+    if collection is None:
+        return set()
+    return {
+        name
+        for f in collection.fields
+        if not f.named_from_outside
+        for name in (f.name, *f.aliases)
+    }
+
+
 def _outside(rows: list[CollectionRowRecord], sent: list[Any]) -> list[Any]:
     """What of *rows* is outside content: every value but those the owner typed
-    in the app, and those this call sent, which Otto already holds; and the
-    title of every row they link to, which is that row's value."""
+    in the app, and those this call sent, which Otto already holds; and what
+    they show of other rows, which is those rows' values."""
     parts: list[Any] = []
     for i, row in enumerate(rows):
         own = _by_name(sent[i]) if i < len(sent) else {}
         values = {k: v for k, v in row.outside_values().items() if not _sent(own, k, v)}
         pending = {k: v for k, v in row.pending.items() if not _sent(own, k, v)}
-        titles = [ref.title for refs in row.links.values() for ref in refs]
-        parts += [part for part in (values, pending, titles) if part]
+        parts += [part for part in (values, pending) if part] + row.linked_values()
     return parts
 
 
@@ -682,10 +847,91 @@ def _sent(own: dict[str, Any], name: str, value: Any) -> bool:
     return key in own and own[key] == value
 
 
-def _options(*collections: CollectionInfo | None) -> list[list[str]]:
-    """Each field's select options, which a workflow's values add to as it
-    writes; none for a field without, so a list of plain fields is not judged."""
-    return [f.options for c in collections if c for f in c.fields if f.options]
+def _outside_names(*collections: CollectionInfo | None) -> list[Any]:
+    """The names someone other than the owner gave a collection and its fields,
+    and each field's select options, which a workflow's values add to as it
+    writes; nothing for a collection the owner named and shaped."""
+    parts: list[Any] = []
+    for c in (c for c in collections if c):
+        named = [
+            name
+            for f in c.fields
+            if f.named_from_outside
+            for name in (f.name, *f.aliases)
+        ]
+        if c.named_from_outside:
+            named.insert(0, c.name)
+        parts += [named] if named else []
+        parts += [f.options for f in c.fields if f.options]
+    return parts
+
+
+async def _rules_response(
+    message: str, user_id: str, session_id: str, found: list[CollectionRuleInfo]
+) -> ToolResponseBase:
+    # One read: the list holds every collection the user has (the cap is 50).
+    collections = await collections_db().list_collections(user_id) if found else []
+    return CollectionsResponse(
+        message=message, session_id=session_id, rules=found
+    ).from_outside(*_rules_outside(found, collections))
+
+
+def _rules_outside(
+    found: list[CollectionRuleInfo], collections: list[CollectionInfo]
+) -> list[Any]:
+    """What a rule shows that the owner didn't give: a field named from outside,
+    here or across a link, a value on such a field or among a select's options,
+    and why the rule paused, which can quote a field or the workflow's refusal."""
+    by_id = {c.id: c for c in collections}
+    parts: list[Any] = []
+    for rule in found:
+        own = by_id.get(rule.collection_id)
+        named = [
+            source
+            for source in (rule.field, *rule.inputs.values())
+            if source and not _named_by_owner(source, own, by_id)
+        ]
+        parts += [named] if named else []
+        if isinstance(rule.value, str) and _value_outside(rule, own):
+            parts.append(rule.value)
+        if rule.paused_reason:
+            parts.append(rule.paused_reason)
+    return parts
+
+
+def _named_by_owner(
+    source: str, own: CollectionInfo | None, by_id: dict[str, CollectionInfo]
+) -> bool:
+    """A field the owner named, or a link of theirs to a field they named; a
+    field's whole name wins over a link path, as the rule reads it."""
+    whole = _fields(own).find(source)
+    if whole is not None or "." not in source:
+        return whole is not None and not whole.named_from_outside
+    link_name, _, hop = source.partition(".")
+    link = _fields(own).find(link_name)
+    if link is None or link.named_from_outside or link.target is None:
+        return False
+    read = _fields(by_id.get(link.target)).find(hop)
+    return read is not None and not read.named_from_outside
+
+
+def _value_outside(rule: CollectionRuleInfo, own: CollectionInfo | None) -> bool:
+    field = _fields(own).find(rule.field or "")
+    return field is None or field.named_from_outside or rule.value in field.options
+
+
+def _fields(collection: CollectionInfo | None) -> FieldSet:
+    return FieldSet(collection.fields if collection else [])
+
+
+def _owner_rule(action: str, args: dict[str, Any]) -> str:
+    change = args.get("change")
+    if action == "change_schema" and isinstance(change, dict):
+        if change.get("remove_fields"):
+            return "remove_fields"
+    if action == "delete_rows" and args.get("with_children") is True:
+        return "delete_rows_with_children"
+    return action
 
 
 def _required(args: dict, name: str) -> str:
