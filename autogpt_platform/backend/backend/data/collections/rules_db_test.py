@@ -25,6 +25,7 @@ from prisma.models import (
 )
 from pydantic import ValidationError
 
+from backend.copilot.background_task import BACKGROUND_STAGE_KEY, BACKGROUND_TASK_KEY
 from backend.data.db import query_raw_with_schema
 from backend.data.user import get_or_create_user
 from backend.util.feature_flag import Flag
@@ -228,13 +229,13 @@ async def test_an_autopilot_step_in_a_rules_run_never_fires_it_again(
     assert fired == 1
 
 
-@pytest.mark.parametrize("background", [False, True], ids=["foreground", "background"])
+@pytest.mark.parametrize("via", ["foreground", "background", "follow-up"])
 async def test_a_sub_session_otto_opens_in_a_rules_run_never_fires_it_again(
-    user_id: str, deals: str, workflow: RuleWorkflow, background: bool
+    user_id: str, deals: str, workflow: RuleWorkflow, via: str
 ):
-    """A foreground sub's turn names the chat that sent it, and a background
-    subtask's chat names the chat that started it; that chat's turn names the
-    run."""
+    """A foreground sub's turn names the chat that sent it, a background subtask's
+    chat names the chat that started it, and the follow-up its result wakes goes on
+    with the turn that started it; that turn names the run."""
     await _add(user_id, "Annual plan", stage="Lead")
     rule = await _rule(
         user_id, workflow, "Score it", "field_changed", field="stage", inputs={}
@@ -244,11 +245,12 @@ async def test_a_sub_session_otto_opens_in_a_rules_run_never_fires_it_again(
     (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
     run = await _start(start)
     step = await _chat(user_id, run=run)
-    sub = await (
-        _chat(user_id, run=None, delegated_by=step)
-        if background
-        else _chat(user_id, run=None, sent_from=step)
-    )
+    if via == "foreground":
+        sub = await _chat(user_id, run=None, sent_from=step)
+    elif via == "background":
+        sub = await _chat(user_id, run=None, delegated_by=step)
+    else:
+        sub = await _followed_up(step)
     await db.update_row(
         user_id, "Deals", {"stage": "Lead"}, writer=OTTO, key="Annual plan", session=sub
     )
@@ -1065,6 +1067,22 @@ async def _chat(
         }
     )
     return chat.id
+
+
+async def _followed_up(chat: str) -> str:
+    """*chat* with a finished background subtask's report as its latest turn, as
+    background_task_db appends one."""
+    followup = {BACKGROUND_TASK_KEY: "task-1", BACKGROUND_STAGE_KEY: "followup"}
+    await ChatMessage.prisma().create(
+        data={
+            "sessionId": chat,
+            "role": "user",
+            "sequence": 1,
+            "content": "Background subtask completed.",
+            "metadata": SafeJson(followup),
+        }
+    )
+    return chat
 
 
 async def _rule_name(start: RuleStart) -> str:

@@ -30,6 +30,9 @@ TURN_RUN_KEY = "graph_run_id"
 # On a turn another chat sent (a sub-session, a delegated task, a message), the
 # sending chat, as expert_delegation.sent_from_metadata writes it.
 SENT_FROM_KEY = "from_session_id"
+# A finished background subtask's report, which background_task.task_metadata
+# stamps on the chat that launched it; its turn goes on with the launching turn.
+STAGE_KEY, FOLLOW_UP = "background_task_stage", "followup"
 
 
 async def cause_of_write(
@@ -146,15 +149,7 @@ async def _run_of_turn(tx: Any, user_id: str, session: str) -> str | None:
     seen: set[str] = set()
     while session not in seen:
         seen.add(session)
-        message = await ChatMessage.prisma(tx).find_first(
-            where={
-                "sessionId": session,
-                "role": "user",
-                "Session": {"is": {"userId": user_id}},
-            },
-            order={"sequence": "desc"},
-            include={"Session": True},
-        )
+        message = await _turn_message(tx, user_id, session)
         if message is None:
             return None
         metadata = message.metadata if isinstance(message.metadata, dict) else {}
@@ -168,6 +163,29 @@ async def _run_of_turn(tx: Any, user_id: str, session: str) -> str | None:
             return None
         session = sender
     return None
+
+
+async def _turn_message(tx: Any, user_id: str, session: str) -> ChatMessage | None:
+    """The chat's latest user message, past any background follow-ups to the turn
+    that launched their task."""
+    before: dict[str, Any] = {}
+    while True:
+        message = await ChatMessage.prisma(tx).find_first(
+            where={
+                "sessionId": session,
+                "role": "user",
+                "Session": {"is": {"userId": user_id}},
+                **before,
+            },
+            order={"sequence": "desc"},
+            include={"Session": True},
+        )
+        if message is None:
+            return None
+        metadata = message.metadata
+        if not isinstance(metadata, dict) or metadata.get(STAGE_KEY) != FOLLOW_UP:
+            return message
+        before = {"sequence": {"lt": message.sequence}}
 
 
 def _delegated_by(chat: ChatSession | None) -> str | None:
