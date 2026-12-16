@@ -249,7 +249,8 @@ class AsanaClient:
                 await self._request("GET", path, params=page_params)
             )
             items.extend(model.model_validate(item) for item in page.data)
-            if len(items) >= limit or page.next_page is None:
+            # Asana sends next_page only with a full page; stop on an empty one.
+            if not page.data or len(items) >= limit or page.next_page is None:
                 return items[:limit]
             offset = {"offset": page.next_page.offset}
 

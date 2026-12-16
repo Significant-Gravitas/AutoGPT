@@ -103,7 +103,15 @@ async def test_only_reads_and_repeatable_writes_are_retried():
     assert once == [f"{API}/tasks", f"{API}/tasks/1/subtasks", f"{API}/tasks/1/stories"]
 
 
-async def test_a_list_follows_next_page_until_it_has_enough():
+@pytest.mark.parametrize(
+    "second_page, listed",
+    [
+        ({"data": [{"gid": str(i)} for i in range(100, 150)], "next_page": None}, 120),
+        ({"data": [], "next_page": {"offset": "o1"}}, 100),
+    ],
+    ids=["enough", "empty-page-with-a-next-page"],
+)
+async def test_a_list_follows_next_page_until_it_has_enough(second_page, listed):
     client, request = _client(
         _response(
             200,
@@ -112,15 +120,12 @@ async def test_a_list_follows_next_page_until_it_has_enough():
                 "next_page": {"offset": "o1"},
             },
         ),
-        _response(
-            200,
-            {"data": [{"gid": str(i)} for i in range(100, 150)], "next_page": None},
-        ),
+        _response(200, second_page),
     )
 
     projects = await client.list_projects("401", include_archived=False, limit=120)
 
-    assert len(projects) == 120
+    assert len(projects) == listed
     first, second = (call.kwargs["params"] for call in request.await_args_list)
     assert first["limit"] == "100" and "offset" not in first
     assert second["limit"] == "20" and second["offset"] == "o1"
