@@ -11,14 +11,14 @@ from backend.sdk import APIKeyCredentials, BaseModel, Requests, SchemaField
 
 PERPLEXITY_API_URL = "https://api.perplexity.ai"
 
-# Identifies this integration to Perplexity; the platform's default
-# User-Agent (AutoGPT-Platform/...) is sent alongside it.
+# Keep the platform User-Agent. Perplexity reads the integration name separately.
 INTEGRATION_HEADER = {"X-Pplx-Integration": "autogpt"}
 
 # Reject forbidden header control characters before aiohttp serializes the key.
 _FORBIDDEN_HEADER_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
-MAX_DOMAIN_FILTERS = 20
+MAX_DOMAIN_FILTERS = 200
+MAX_DOMAIN_FILTER_LENGTH = 253
 
 # Published Search API prices per successful request, by search_type.
 WEB_SEARCH_COST_USD = 0.005
@@ -57,15 +57,13 @@ class PerplexitySearchResult(BaseModel):
 
 
 def check_domain_filter(domains: list[str]) -> None:
-    """Reject blank entries and mixed include/exclude modes."""
-    if any(not domain.lstrip("-").strip() for domain in domains):
+    """Reject blank and overlong entries. A list can include and exclude domains."""
+    if any(not domain.replace("-", "").strip() for domain in domains):
         raise ValueError("search_domain_filter entries cannot be blank")
-    excluded = sum(1 for domain in domains if domain.startswith("-"))
-    if 0 < excluded < len(domains):
+    if any(len(domain) > MAX_DOMAIN_FILTER_LENGTH for domain in domains):
         raise ValueError(
-            "search_domain_filter cannot mix included and excluded domains: "
-            "list only domains to include, or prefix every entry with '-' to "
-            "exclude them"
+            "Each search_domain_filter entry must have at most "
+            f"{MAX_DOMAIN_FILTER_LENGTH} characters"
         )
 
 
@@ -127,11 +125,11 @@ async def search(
     try:
         return PerplexitySearchResponse.model_validate(response.json())
     except ValueError:
-        # Covers JSON decoding and pydantic ValidationError, whose text quotes
-        # the offending input; the body is not forwarded.
+        # Covers JSON decoding and pydantic ValidationError. Their text quotes
+        # the offending input, so the body is not forwarded.
         raise ValueError(
-            "Perplexity Search returned an invalid response. Retry the request; "
-            "if it persists, contact Perplexity support."
+            "Perplexity Search returned an invalid response. Retry the request. "
+            "If the error persists, contact Perplexity support."
         ) from None
 
 
