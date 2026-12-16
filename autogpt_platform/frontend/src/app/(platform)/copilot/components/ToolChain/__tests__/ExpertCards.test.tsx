@@ -156,6 +156,34 @@ describe("expert change cards", () => {
     expect(screen.queryByText("You group the morning inbox.")).toBeNull();
   });
 
+  it("opens the side panel under the same title the card shows", async () => {
+    const user = userEvent.setup();
+    render(
+      <ExpertChangeCard
+        artifactId="call-raise"
+        output={{
+          type: "expert_change_proposed",
+          applied: false,
+          preview: {
+            kind: "raise",
+            name: "Nadia",
+            role: "Operations",
+            job_title: "Chief of Staff",
+            tagline: "Keeps the week on track.",
+            about: "You run the weekly plan.",
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByText("Chief of Staff")).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Details" }));
+
+    expect(
+      useCopilotUIStore.getState().artifactPanel.activeArtifact?.expert?.role,
+    ).toBe("Chief of Staff");
+  });
+
   it("keeps the charter under Show more when the panel is unavailable", async () => {
     const user = userEvent.setup();
     render(

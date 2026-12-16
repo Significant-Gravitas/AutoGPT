@@ -86,7 +86,11 @@ export function ThreadHeader({
                 <div
                   tabIndex={0}
                   aria-label={
-                    isResolving ? "Loading expert" : `${name} — ${roleLabel}`
+                    isResolving
+                      ? "Loading expert"
+                      : roleLabel
+                        ? `${name} — ${roleLabel}`
+                        : name
                   }
                   className={cn(
                     "flex min-w-0 items-center gap-2 rounded-pill whitespace-nowrap",
@@ -116,7 +120,7 @@ export function ThreadHeader({
                   )}
                 </div>
               </TooltipTrigger>
-              {isResolving ? null : (
+              {isResolving || !roleLabel ? null : (
                 <TooltipContent side="bottom">{roleLabel}</TooltipContent>
               )}
             </Tooltip>

@@ -6,6 +6,7 @@ import { swatchClassFor } from "@/app/(platform)/raise/components/ColorStep/help
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
 import type { ExpertArtifact } from "../../../store";
+import { getExpertTitle } from "@/services/experts/expert-role-label";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
@@ -50,7 +51,7 @@ function useCharterFallback(artifact: ExpertArtifact): ExpertArtifact {
   if (!record) return artifact;
   return {
     ...artifact,
-    role: artifact.role ?? record.role,
+    role: artifact.role ?? getExpertTitle(record.job_title, record.role),
     tagline: artifact.tagline ?? record.tagline ?? null,
     about: record.identity || null,
     boundaries: record.boundaries || null,
