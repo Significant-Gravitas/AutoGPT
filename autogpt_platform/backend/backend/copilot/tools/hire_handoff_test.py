@@ -287,9 +287,7 @@ class TestHireAndHandOffInOneApproval:
         # Otto reports the result here itself; the user is never sent to the
         # expert's chat to fetch it (SECRT-3419).
         assert "follow along" not in resp.message
-        assert "you'll report the result here when they next write" in (
-            resp.message
-        )
+        assert "you'll report the result here when they next write" in resp.message
         assert "report it here in your own words" in resp.message
         assert "Never send them to James's chat to get it" in resp.message
 
