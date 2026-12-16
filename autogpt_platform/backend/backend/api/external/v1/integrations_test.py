@@ -173,3 +173,15 @@ def test_completed_oauth_is_reported(
     assert connected["credential_type"] == "oauth2"
     assert connected["method"] == "oauth"
     assert connected["surface"] == "api"
+
+
+def test_disallowed_callback_detail_is_a_string():
+    resp = client.post(
+        "/integrations/github/oauth/initiate",
+        json={"callback_url": "https://evil.example/cb"},
+    )
+
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert isinstance(detail, str)
+    assert "Callback URL origin is not allowed" in detail
