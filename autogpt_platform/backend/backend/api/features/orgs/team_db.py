@@ -25,6 +25,7 @@ from backend.data.tenancy import (
     lock_live_org_membership_scopes,
     lock_live_org_or_team_permission_scope,
     lock_live_org_permission_scope,
+    lock_live_org_scope,
     lock_live_team_scope,
 )
 from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
@@ -328,6 +329,12 @@ async def update_team(
                 TeamAction.MANAGE_SETTINGS,
             )
         else:
+            if "name" in update_data:
+                # A rename holds its organization's lock, as
+                # `_lock_team_manager` takes it (`_check_new_name`).
+                team = await tx.team.find_unique(where={"id": ws_id})
+                if team is not None:
+                    await lock_live_org_scope(tx, team.orgId)
             await lock_live_team_scope(tx, ws_id)
         current = await tx.team.find_unique(where={"id": ws_id})
         if (
@@ -340,7 +347,9 @@ async def update_team(
             return await _team_response_after_write(tx, current, actor_user_id)
         new_name = update_data.get("name")
         if new_name is not None and new_name != current.name:
-            await _check_new_name(tx, current, new_name)
+            new_name = update_data["name"] = await _check_new_name(
+                tx, current, new_name
+            )
         if "joinPolicy" in update_data and current.isDefault:
             raise ValueError("Cannot change the default workspace's join policy")
         try:
@@ -356,17 +365,24 @@ async def update_team(
         return await _team_response_after_write(tx, updated, actor_user_id)
 
 
-async def _check_new_name(tx: Prisma, team: Team, new_name: str) -> None:
-    """Refuse *new_name* for *team*: General's, for any other team; and for a
-    company's default team any name but General, or General while another
-    team has it in any case or spacing (`general_team`). A personal
-    organization's default team keeps its name."""
+async def _check_new_name(tx: Prisma, team: Team, new_name: str) -> str:
+    """The name to save for *team* when it is renamed *new_name*: *new_name*,
+    or General for a company's default team, given in any case or spacing.
+
+    Refuse General's name, in any such spelling, for any other team; and for a
+    company's default team any other name, or General while another team has
+    it (`general_team`). A personal organization's default team keeps its
+    name. Every create and rename in the organization holds the
+    organization's lock from before it reads names (`_lock_team_manager`, the
+    fallback in `update_team`, and `lock_org_membership` in `create_team`), so
+    they check names one at a time: of two that would each make a team
+    General, the second reads the first's."""
     if not team.isDefault:
         if general_team.is_reserved_name(new_name):
             raise ValueError(general_team.RESERVED_NAME_REFUSAL)
-        return
+        return new_name
     is_personal = await _is_personal_org(tx, team.orgId)
-    if is_personal or new_name != general_team.GENERAL_TEAM_NAME:
+    if is_personal or not general_team.is_reserved_name(new_name):
         raise ValueError(general_team.rename_refusal(team.name, is_personal))
     # Archived teams count, as in `general_team.name_default_team_general`.
     others = await query_raw_with_schema(
@@ -378,6 +394,7 @@ async def _check_new_name(tx: Prisma, team: Team, new_name: str) -> None:
     for other in others:
         if general_team.is_reserved_name(other["name"]):
             raise ValueError(general_team.general_taken_refusal(other["name"]))
+    return general_team.GENERAL_TEAM_NAME
 
 
 async def _is_personal_org(client: Prisma, org_id: str) -> bool:
