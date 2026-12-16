@@ -88,11 +88,10 @@ describe("MainMarketplacePage", () => {
     onboarding.ready = true;
     window.history.replaceState(null, "", MARKETPLACE_EXPERTS_HREF);
 
-    const { unmount } = render(<MainMarkeplacePage />);
+    const { unmount } = await act(async () => render(<MainMarkeplacePage />));
     expect(
-      await screen.findByRole("heading", { name: /hire an AI expert/i }),
+      screen.getByRole("heading", { name: /hire an AI expert/i }),
     ).toBeDefined();
-    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
     expect(screen.queryByTestId("tab-intro-overlay")).toBeNull();
     expect(
       screen.queryByRole("dialog", { name: "Workflows ready to work." }),
