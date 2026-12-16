@@ -168,6 +168,18 @@ async def create_preset(
     )
 
 
+def _trigger_refusal(failure: str, error: WebhookRegistrationError) -> str:
+    """*error*'s message for a trigger setup or update the provider refused,
+    led by *failure* unless it already says what failed: `triggers._set_up`
+    leads its own with "Could not ...", while a provider's refusal ("Failed to
+    register webhook: ...", or Telegram's bot already being in use) doesn't
+    say whether setup or update failed. Otto reads it too."""
+    message = str(error)
+    if message.startswith("Could not "):
+        return message
+    return f"{failure}: {message}"
+
+
 @router.post(
     "/presets/setup-trigger",
     dependencies=[
@@ -232,9 +244,10 @@ async def setup_trigger(
             detail=f"Trigger setup is temporarily unavailable: {e}",
         )
     except WebhookRegistrationError as e:
-        # Its message says what failed already (`triggers._set_up`), as Otto
-        # reads it too.
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_trigger_refusal("Could not set up the trigger", e),
+        )
 
 
 @router.patch(
@@ -295,7 +308,10 @@ async def update_preset(
             detail=f"Trigger update is temporarily unavailable: {e}",
         )
     except WebhookRegistrationError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_trigger_refusal("Could not update the trigger", e),
+        )
 
 
 @router.delete(

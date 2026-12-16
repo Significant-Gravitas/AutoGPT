@@ -68,7 +68,9 @@ T = TypeVar("T")
 
 # How the file row's own trigger (`enforce_workspace_artifact_scope`) refuses
 # a row whose owner has lost the organization or team: a check violation, in
-# these words.
+# these words, copied from the trigger's definition in migration
+# `20260826180000_scope_workspace_artifacts`. A migration that rewords them must
+# change them here too, or these refusals go back to being raw `DataError`s.
 _CHECK_VIOLATION = "23514"
 _LOST_ACCESS_REFUSALS = (
     "workspace artifact owner lacks live organization access",

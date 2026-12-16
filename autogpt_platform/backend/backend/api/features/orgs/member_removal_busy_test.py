@@ -201,6 +201,9 @@ async def test_an_undo_that_fails_after_a_second_cancel_is_reported_once(
     # What asyncio reports once the task is collected, unless something read
     # its exception (`Future.exception`): checked here, since the task lives
     # on with the removal's traceback past any collection the test can force.
+    # `_log_traceback` is CPython's private flag on `asyncio.Future`; if a
+    # Python renames it, this line fails with an AttributeError, not a wrong
+    # value.
     assert (task.done(), task._log_traceback) == (True, False)
     assert ["left suspended" in record.getMessage() for record in errors] == [True]
 

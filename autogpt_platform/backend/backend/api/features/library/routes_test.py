@@ -283,6 +283,68 @@ def test_a_trigger_setup_the_provider_refuses_says_what_failed_once(
     )
 
 
+def test_a_trigger_setup_a_provider_refuses_says_it_was_the_setup(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """A provider's own refusal doesn't say whether setup or update failed,
+    so the answer leads with it."""
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    presets = "backend.api.features.library.routes.presets"
+    mocker.patch(
+        f"{presets}.graph_db.get_graph", new_callable=AsyncMock, return_value=object()
+    )
+    mocker.patch(
+        f"{presets}.experts_db.resolve_expert_for_graph",
+        new_callable=AsyncMock,
+        return_value=None,
+    )
+    mocker.patch(
+        f"{presets}.setup_triggered_preset",
+        new_callable=AsyncMock,
+        side_effect=WebhookRegistrationError(
+            "This Telegram bot already has a webhook in another tenancy"
+        ),
+    )
+
+    response = client.post(
+        "/presets/setup-trigger",
+        json={
+            "name": "On push",
+            "graph_id": "graph-1",
+            "graph_version": 1,
+            "trigger_config": {},
+        },
+    )
+
+    assert (response.status_code, response.json()["detail"]) == (
+        400,
+        "Could not set up the trigger: "
+        "This Telegram bot already has a webhook in another tenancy",
+    )
+
+
+def test_a_trigger_update_a_provider_refuses_says_it_was_the_update(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """As at setup: a provider's own refusal is led by what failed."""
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    mocker.patch(
+        "backend.api.features.library.routes.presets.update_triggered_preset",
+        new_callable=AsyncMock,
+        side_effect=WebhookRegistrationError(
+            "Failed to register webhook: repository not found"
+        ),
+    )
+
+    response = client.patch("/presets/p-1", json={})
+
+    assert (response.status_code, response.json()["detail"]) == (
+        400,
+        "Could not update the trigger: "
+        "Failed to register webhook: repository not found",
+    )
+
+
 @pytest.mark.parametrize(
     "page,page_size,refused",
     [

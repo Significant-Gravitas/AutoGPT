@@ -273,7 +273,10 @@ async def test_a_post_the_platform_took_is_recorded_though_the_check_after_it_ti
     and reported as sent all the same, as one whose check said the link was
     lost is. The bound is near zero, so the test waits on no clock: the post
     is taken in the action's first step, which is queued before the bound's
-    timer can run, however slow the runner, and the check never answers."""
+    timer can run, however slow the runner, and the check never answers. That
+    relies on `_LiveGuard._run` (`data/db_accessors.py`) starting the action
+    before its first await when `validated=True`; an await added on that path
+    would turn this test into a race with the timer."""
     monkeypatch.setattr(outbound, "OUTBOUND_ACTION_TIMEOUT_SECONDS", 0.001)
     never = asyncio.Event()
 
