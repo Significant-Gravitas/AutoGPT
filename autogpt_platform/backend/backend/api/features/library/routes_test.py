@@ -699,3 +699,59 @@ def test_create_preset_for_a_workflow_of_no_expert_reads_no_grants(
     assert response.status_code == 200, response.text
     grants.assert_not_called()
     assert create.await_args.kwargs["expert_id"] is None
+
+
+@pytest.mark.parametrize(
+    "version,refused",
+    [
+        (1, False),
+        (2_147_483_647, False),
+        (0, True),
+        (-1, True),
+        (-2_147_483_649, True),
+        (2_147_483_648, True),
+        (2**63, True),
+    ],
+)
+def test_get_library_agent_by_graph_id_refuses_out_of_range_version(
+    version: int,
+    refused: bool,
+    mocker: pytest_mock.MockFixture,
+    test_user_id: str,
+) -> None:
+    agent = library_model.LibraryAgent(
+        id="agent-1",
+        graph_id="graph-1",
+        graph_version=1,
+        name="Test Agent",
+        description="Test Description",
+        image_url=None,
+        creator_name="Test Creator",
+        creator_image_url="",
+        input_schema={"type": "object", "properties": {}},
+        output_schema={"type": "object", "properties": {}},
+        credentials_input_schema={"type": "object", "properties": {}},
+        has_external_trigger=False,
+        has_human_in_the_loop=False,
+        has_sensitive_action=False,
+        status=library_model.LibraryAgentStatus.COMPLETED,
+        recommended_schedule_cron=None,
+        new_output=False,
+        can_access_graph=True,
+        is_latest_version=True,
+        is_favorite=False,
+        created_at=FIXED_NOW,
+        updated_at=FIXED_NOW,
+    )
+    get_by_graph = mocker.patch(
+        "backend.api.features.library.routes.agents.library_db.get_library_agent_by_graph_id",
+        new_callable=AsyncMock,
+        return_value=agent,
+    )
+
+    response = client.get("/agents/by-graph/graph-1", params={"version": version})
+
+    assert response.status_code == (422 if refused else 200)
+    assert get_by_graph.await_count == (0 if refused else 1)
+    if not refused:
+        assert get_by_graph.await_args.args == (test_user_id, "graph-1", version)

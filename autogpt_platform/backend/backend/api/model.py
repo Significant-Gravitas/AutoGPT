@@ -6,6 +6,7 @@ import pydantic
 
 from backend.data.graph import Graph
 from backend.data.onboarding_steps import OnboardingStep
+from backend.util.models import GraphVersion
 from backend.util.timezone_name import TimeZoneName
 
 
@@ -81,7 +82,7 @@ class CreateGraph(pydantic.BaseModel):
 
 
 class SetGraphActiveVersion(pydantic.BaseModel):
-    active_graph_version: int
+    active_graph_version: GraphVersion
 
 
 class RequestTopUp(pydantic.BaseModel):

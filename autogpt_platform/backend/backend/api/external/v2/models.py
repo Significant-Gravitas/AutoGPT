@@ -26,6 +26,7 @@ from pydantic import (
 import backend.blocks._base as block_types
 from backend.data.credential_scope import scope_error
 from backend.data.model import CredentialsMetaInput
+from backend.util.models import MAX_GRAPH_VERSION
 from backend.util.text_limits import (
     MAX_CRON_LENGTH,
     MAX_DESCRIPTION_LENGTH,
@@ -311,7 +312,11 @@ class GraphSettings(BaseModel):
 class GraphSetActiveVersionRequest(BaseModel):
     """Request to set the active graph version."""
 
-    active_graph_version: int = Field(description="Version number to set as active")
+    active_graph_version: int = Field(
+        ge=1,
+        le=MAX_GRAPH_VERSION,
+        description="Version number to set as active",
+    )
 
 
 # ============================================================================

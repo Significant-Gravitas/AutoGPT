@@ -1612,3 +1612,117 @@ def test_set_active_version_checks_the_role_where_both_versions_live(
     assert role_where_versions_live.await_args.args[1] == "o"
     assert role_where_versions_live.await_args.args[2] in {"t1", "t2"}
     activate.assert_not_awaited()
+
+
+_VERSION_BOUNDS_CASES = [
+    (1, False),
+    (2_147_483_647, False),
+    (0, True),
+    (-1, True),
+    (-2_147_483_649, True),
+    (2_147_483_648, True),
+    (2**63, True),
+]
+
+
+def _minimal_graph_model(user_id: str, version: int = 1) -> GraphModel:
+    return GraphModel(
+        id="graph-123",
+        version=version,
+        is_active=True,
+        name="Test Graph",
+        description="",
+        user_id=user_id,
+        created_at=datetime(2025, 9, 4, 13, 37),
+    )
+
+
+@pytest.mark.parametrize("version,refused", _VERSION_BOUNDS_CASES)
+def test_get_graph_query_version_refuses_out_of_range_values(
+    version: int,
+    refused: bool,
+    mocker: pytest_mock.MockFixture,
+    test_user_id: str,
+) -> None:
+    get_graph = mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.get_graph",
+        new=AsyncMock(return_value=_minimal_graph_model(test_user_id)),
+    )
+
+    response = client.get("/graphs/graph-123", params={"version": version})
+
+    assert response.status_code == (422 if refused else 200)
+    assert get_graph.await_count == (0 if refused else 1)
+
+
+@pytest.mark.parametrize("version,refused", _VERSION_BOUNDS_CASES)
+def test_get_graph_path_version_refuses_out_of_range_values(
+    version: int,
+    refused: bool,
+    mocker: pytest_mock.MockFixture,
+    test_user_id: str,
+) -> None:
+    get_graph = mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.get_graph",
+        new=AsyncMock(return_value=_minimal_graph_model(test_user_id)),
+    )
+
+    response = client.get(f"/graphs/graph-123/versions/{version}")
+
+    assert response.status_code == (422 if refused else 200)
+    assert get_graph.await_count == (0 if refused else 1)
+
+
+@pytest.mark.parametrize("version,refused", _VERSION_BOUNDS_CASES)
+def test_set_active_graph_version_refuses_out_of_range_values(
+    version: int,
+    refused: bool,
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    get_graph = mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.get_graph",
+        new=AsyncMock(return_value=None),
+    )
+    activate = mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.set_graph_active_version",
+        new=AsyncMock(),
+    )
+
+    response = client.put(
+        "/graphs/graph-123/versions/active", json={"active_graph_version": version}
+    )
+
+    assert response.status_code == (422 if refused else 404)
+    if refused:
+        get_graph.assert_not_awaited()
+    else:
+        assert get_graph.await_args.args[1] == version
+    activate.assert_not_awaited()
+
+
+@pytest.mark.parametrize("version,refused", _VERSION_BOUNDS_CASES)
+def test_execute_graph_version_refuses_out_of_range_values(
+    version: int,
+    refused: bool,
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    credit_model = Mock()
+    credit_model.get_credits = AsyncMock(return_value=100)
+    get_credit = mocker.patch(
+        "backend.api.features.graphs.routes.get_credit_model",
+        new=AsyncMock(return_value=credit_model),
+    )
+    add_exec = mocker.patch(
+        "backend.api.features.graphs.routes.execution_utils.add_graph_execution",
+        new=AsyncMock(return_value=_execution_meta()),
+    )
+    mocker.patch("backend.api.features.graphs.routes.record_graph_operation", Mock())
+
+    response = client.post(f"/graphs/graph-123/execute/{version}", json={})
+
+    assert response.status_code == (422 if refused else 200)
+    if refused:
+        get_credit.assert_not_awaited()
+        add_exec.assert_not_awaited()
+    else:
+        add_exec.assert_awaited_once()
