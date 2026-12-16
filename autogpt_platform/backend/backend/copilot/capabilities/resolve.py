@@ -9,9 +9,8 @@ from backend.copilot.capabilities.models import CapabilityEntry
 from backend.copilot.capabilities.ranking import ConnectionState, normalize_server_url
 from backend.copilot.capabilities.text import normalize_name
 from backend.data.model import Credentials, HostScopedCredentials, OAuth2Credentials
-from backend.integrations.credentials_store import canonical_provider
 from backend.integrations.creds_manager import IntegrationCredentialsManager
-from backend.integrations.providers import ProviderName
+from backend.integrations.providers import ProviderName, canonical_provider
 
 logger = logging.getLogger(__name__)
 
