@@ -551,6 +551,55 @@ async def test_a_pinned_key_makes_presets_and_schedules_in_its_team(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_key_that_isnt_pinned_makes_presets_where_the_request_acts(
+    v2: httpx.AsyncClient, world: World
+):
+    """As the app makes them: on team A's workflow in team A, when the
+    request selects it; on the home's workflow at the home; and not on team
+    A's workflow from the home."""
+    a, home = world.rows[A], world.rows[HOME]
+    in_team_a = {**world.unpinned, "X-Team-Id": a.team or ""}
+    made: list[str] = []
+    try:
+        in_team = await v2.post(
+            "/library/presets", headers=in_team_a, json=_preset_on(a)
+        )
+        at_home = await v2.post(
+            "/library/presets", headers=world.unpinned, json=_preset_on(home)
+        )
+        refused = await v2.post(
+            "/library/presets", headers=world.unpinned, json=_preset_on(a)
+        )
+        made = [
+            answer.json()["id"]
+            for answer in (in_team, at_home)
+            if answer.status_code == 201
+        ]
+
+        assert in_team.status_code == 201, in_team.text
+        assert (in_team.json()["organization_id"], in_team.json()["team_id"]) == (
+            world.org,
+            a.team,
+        )
+        assert at_home.status_code == 201, at_home.text
+        assert (at_home.json()["organization_id"], at_home.json()["team_id"]) == (
+            world.org,
+            None,
+        )
+        assert refused.status_code == 404, refused.text
+    finally:
+        await prisma.agentpreset.delete_many(where={"id": {"in": made}})
+
+
+def _preset_on(rows: Rows) -> dict:
+    return {
+        "name": _name(),
+        "graph_id": rows.graph,
+        "graph_version": rows.graph_version,
+    }
+
+
+@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("path", list(LISTS))
 async def test_a_key_that_isnt_pinned_still_lists_every_place(
     v2: httpx.AsyncClient, world: World, path: str
