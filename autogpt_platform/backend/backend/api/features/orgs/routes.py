@@ -16,6 +16,7 @@ from fastapi.responses import StreamingResponse
 
 from backend.api.features.store import exceptions as store_exceptions
 from backend.api.features.store import media as store_media
+from backend.api.features.store import submission_media
 from backend.api.live_auth import (
     requires_live_org_permission,
     requires_live_spend_view,
@@ -25,6 +26,7 @@ from backend.data import org_spend
 from backend.data.entitlement import covering_org_to_open
 from backend.data.spend_view import SpendView
 from backend.data.tenancy import live_org_permission_barrier
+from backend.util.settings import Settings
 
 from . import db as org_db
 from . import member_removal
@@ -311,26 +313,45 @@ async def get_org_avatar(
     extension = os.path.splitext(safe_filename)[1].lower()
     if extension not in _AVATAR_ALLOWED_EXTENSIONS:
         raise HTTPException(404, detail="Avatar not found")
-    media_root = store_media.get_local_media_root()
-    path = os.path.realpath(
-        os.path.join(media_root, "orgs", safe_org_id, "images", safe_filename)
-    )
-    if not path.startswith(os.path.join(media_root, "")):
-        raise HTTPException(404, detail="Avatar not found")
-    if not os.path.isfile(path):
-        raise HTTPException(404, detail="Avatar not found")
-    try:
-        file = open(path, "rb")
-    except OSError as error:
-        raise HTTPException(404, detail="Avatar not found") from error
+    body: AsyncIterator[bytes] | Iterator[bytes]
+    bucket_name = Settings().config.resolved_private_user_data_bucket
+    if bucket_name:
+        storage_path = f"orgs/{safe_org_id}/images/{safe_filename}"
+        size = await _stored_avatar_size(bucket_name, storage_path)
+        body = submission_media.stream_object(bucket_name, storage_path)
+    else:
+        media_root = store_media.get_local_media_root()
+        path = os.path.realpath(
+            os.path.join(media_root, "orgs", safe_org_id, "images", safe_filename)
+        )
+        if not path.startswith(os.path.join(media_root, "")):
+            raise HTTPException(404, detail="Avatar not found")
+        if not os.path.isfile(path):
+            raise HTTPException(404, detail="Avatar not found")
+        try:
+            file = open(path, "rb")
+        except OSError as error:
+            raise HTTPException(404, detail="Avatar not found") from error
+        size = os.fstat(file.fileno()).st_size
+        body = _stream_open_file(file)
     return StreamingResponse(
-        _stream_open_file(file),
+        body,
         media_type=mimetypes.guess_type(safe_filename)[0],
         headers={
             "Cache-Control": "private, no-store",
-            "Content-Length": str(os.fstat(file.fileno()).st_size),
+            "Content-Length": str(size),
         },
     )
+
+
+async def _stored_avatar_size(bucket_name: str, storage_path: str) -> int:
+    """The size of an avatar kept in the private bucket other uploaded media
+    use, which every server reads alike; 404 when it is not there."""
+    try:
+        metadata = await submission_media.object_metadata(bucket_name, storage_path)
+        return int(str(metadata["size"]))
+    except (FileNotFoundError, KeyError, ValueError) as error:
+        raise HTTPException(404, detail="Avatar not found") from error
 
 
 @router.delete(
