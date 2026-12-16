@@ -78,22 +78,25 @@ async def test_a_node_saved_on_a_retired_model_runs_on_ltx_2_5_fast(saved_model:
 
 
 @pytest.mark.parametrize(
-    "stored, shown",
-    [(MOCHI, LTX_2_5_FAST), (LUMA_DREAM_MACHINE, LTX_2_5_FAST), (VEO3, VEO3)],
+    "stored, shown, length",
+    [
+        ({"model": MOCHI}, LTX_2_5_FAST, 6),
+        ({"model": LUMA_DREAM_MACHINE}, LTX_2_5_FAST, 6),
+        ({"model": LTX_2_5_FAST}, LTX_2_5_FAST, 6),
+        ({"model": VEO3}, VEO3, 8),
+        ({"model": VEO3, "duration": 4}, VEO3, 4),
+    ],
 )
-def test_the_builder_shows_a_saved_node_on_the_model_it_runs(stored: str, shown: str):
-    row = AgentNode.model_validate(
-        {
-            "id": "node",
-            "agentBlockId": AIVideoGeneratorBlock().id,
-            "agentGraphId": "graph",
-            "agentGraphVersion": 1,
-            "constantInput": json.dumps(saved_inputs(stored)),
-            "metadata": json.dumps({}),
-        }
-    )
+def test_the_builder_shows_a_saved_node_on_the_model_and_length_it_runs(
+    stored: dict, shown: str, length: int
+):
+    """A Veo 3 node saved without a length keeps the 8 s FAL made it; any other
+    without one shows the field's default, as the builder's form fills it in."""
+    default = AIVideoGeneratorBlock.Input.jsonschema()["properties"]["duration"]
+    saved = NodeModel.from_db(saved_row({**saved_inputs(MOCHI), **stored}))
 
-    assert NodeModel.from_db(row).input_default["model"] == shown
+    assert saved.input_default["model"] == shown
+    assert saved.input_default.get("duration", default["default"]) == length
 
 
 @pytest.mark.parametrize(
@@ -173,7 +176,7 @@ async def test_the_block_asks_fal_for_the_nearest_length_the_model_makes(
         saved["duration"] = duration
     block = AIVideoGeneratorBlock()
     data, error = validate_exec(
-        Node(block_id=block.id, input_default=saved), {}, resolve_input=False
+        NodeModel.from_db(saved_row(saved)), {}, resolve_input=False
     )
     assert data is not None, error
     fal = _FakeFalQueue()
@@ -238,6 +241,20 @@ def saved_inputs(model: str) -> dict:
         "model": model,
         "credentials": TEST_CREDENTIALS_INPUT,
     }
+
+
+def saved_row(inputs: dict) -> AgentNode:
+    """A video node as the database stores it, for ``NodeModel.from_db`` to read."""
+    return AgentNode.model_validate(
+        {
+            "id": "node",
+            "agentBlockId": AIVideoGeneratorBlock().id,
+            "agentGraphId": "graph",
+            "agentGraphVersion": 1,
+            "constantInput": json.dumps(inputs),
+            "metadata": json.dumps({}),
+        }
+    )
 
 
 def charged(block: AIVideoGeneratorBlock, data: dict) -> int:

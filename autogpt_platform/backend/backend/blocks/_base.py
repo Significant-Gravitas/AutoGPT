@@ -510,6 +510,12 @@ class BlockSchema(BaseModel):
         return data  # Return as is, by default.
 
     @classmethod
+    def read_saved_input(cls, data: BlockInput) -> BlockInput:
+        """A saved node's input as the builder and the executor read it
+        (``NodeModel.from_db``): as stored, by default."""
+        return data
+
+    @classmethod
     def get_missing_links(cls, data: BlockInput, links: list["Link"]) -> set[str]:
         input_fields_from_nodes = {link.sink_name for link in links}
         return input_fields_from_nodes - set(data)

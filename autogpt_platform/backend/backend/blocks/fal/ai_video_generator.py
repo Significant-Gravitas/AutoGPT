@@ -90,7 +90,7 @@ class AIVideoGeneratorBlock(Block):
         credentials: FalCredentialsInput = FalCredentialsField()
 
         @classmethod
-        def get_input_defaults(cls, data: BlockInput) -> BlockInput:
+        def read_saved_input(cls, data: BlockInput) -> BlockInput:
             """A Veo 3 node saved without a length keeps the 8 s FAL made it."""
             if "duration" in data or data.get("model") != FalModel.VEO3:
                 return data
