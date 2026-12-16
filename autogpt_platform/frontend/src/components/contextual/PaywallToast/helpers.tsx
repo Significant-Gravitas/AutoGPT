@@ -14,12 +14,10 @@ const MAX_UPGRADE_PATH = "/settings/billing?upgrade=MAX";
 
 // Named so the user knows which connect was refused; anything not listed is a
 // plain service. Microsoft 365 Copilot connects through the account's one
-// Microsoft connection (`microsoft`), which also covers mail, calendar and
-// files, so that one names Microsoft.
+// Microsoft connection, which also covers mail, calendar and files, so the
+// title names Microsoft.
 const NAMED_CONNECT_TITLES: Record<string, string> = {
   microsoft: "Connecting Microsoft needs an active plan",
-  microsoft_365_copilot:
-    "Connecting Microsoft 365 Copilot needs an active plan",
 };
 
 export const PAYWALL_TOAST_DURATION_MS = 15_000;
