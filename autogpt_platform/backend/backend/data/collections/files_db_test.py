@@ -132,13 +132,12 @@ async def test_a_reference_is_checked_and_reads_back_as_the_owners_file(expenses
     ids=["reference", "made-up details"],
 )
 async def test_another_users_file_is_refused(expenses, written):
+    row = {"item": "Payslip", "receipt": written(expenses["theirs"])}
     with pytest.raises(CollectionError, match="There's no file"):
-        await db.write_rows(
-            expenses["user"],
-            "Expenses",
-            [{"item": "Payslip", "receipt": written(expenses["theirs"])}],
-            writer=INTAKE,
-        )
+        await db.write_rows(expenses["user"], "Expenses", [row], writer=INTAKE)
+    # The owner's own add from the app is checked the same way.
+    with pytest.raises(CollectionError, match="There's no file"):
+        await db.add_row(expenses["user"], expenses["id"], row)
     assert await db.get_row(expenses["user"], "Expenses", key="Payslip") is None
 
 
@@ -373,6 +372,14 @@ async def test_a_file_field_filters_by_empty_and_is_never_a_key_title_or_retyped
     for change, refusal in [
         (SchemaChange(key_field="receipt"), "can't be the key"),
         (SchemaChange(title_field="receipt"), "can't be titled"),
+        (
+            SchemaChange(
+                add_fields=[
+                    FieldSpec(name="cost", type=FieldType.NUMBER, formula="receipt")
+                ]
+            ),
+            "holds files",
+        ),
         (
             SchemaChange(
                 change_types=[TypeChange(field="receipt", type=FieldType.TEXT)]

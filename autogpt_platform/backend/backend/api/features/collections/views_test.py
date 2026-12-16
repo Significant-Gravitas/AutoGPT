@@ -256,6 +256,7 @@ async def test_a_board_cards_and_a_chart_say_whose_names_they_show(desk, by_work
         [
             FieldSpec(name="stage", type=FieldType.SELECT, options=["New", "Won"]),
             FieldSpec(name="deal", type=FieldType.TEXT),
+            FieldSpec(name="photo", type=FieldType.FILE),
         ],
         writer=workflow_writer(desk["graph"]) if by_workflow else OWNER,
     )
@@ -270,12 +271,14 @@ async def test_a_board_cards_and_a_chart_say_whose_names_they_show(desk, by_work
                 "source": source,
                 "group_by": "stage",
                 "card_title": "deal",
+                "image_field": "Photo",
             },
             {
                 "kind": "collection_cards",
                 "source": source,
                 "card_title": "deal",
                 "card_fields": ["stage"],
+                "image_field": "Photo",
             },
             {"kind": "collection_chart", "source": source, "group_by": "stage"},
         ),
@@ -294,6 +297,7 @@ async def test_a_board_cards_and_a_chart_say_whose_names_they_show(desk, by_work
         cards.card_fields[0].named_from_outside,
         chart.collection_named_from_outside,
     ] == [by_workflow] * 6
+    assert (board.image_field, cards.image_field) == ("photo", "photo")
 
 
 async def test_a_chart_draws_its_latest_50_groups_and_clips_a_long_label(desk):
@@ -353,6 +357,23 @@ async def test_a_chart_draws_its_latest_50_groups_and_clips_a_long_label(desk):
             {
                 "kind": "collection_cards",
                 "card_title": "keyword",
+                "image_field": "keyword",
+            },
+            "a card's picture comes from a file field",
+        ),
+        (
+            {
+                "kind": "collection_board",
+                "group_by": "status",
+                "card_title": "keyword",
+                "image_field": "keyword",
+            },
+            "a card's picture comes from a file field",
+        ),
+        (
+            {
+                "kind": "collection_cards",
+                "card_title": "keyword",
                 "buttons": [
                     {
                         "label": "Go",
@@ -395,6 +416,8 @@ async def test_a_chart_draws_its_latest_50_groups_and_clips_a_long_label(desk):
     ids=[
         "board on text",
         "chart on number",
+        "cards pictured by text",
+        "board pictured by text",
         "missing input",
         "workflow off the page",
         "required input left out",
