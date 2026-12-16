@@ -41,7 +41,10 @@ describe("a page a translator has rewritten", () => {
     }
 
     renderInErrorBoundary(<Task />);
-    translateText(screen.getByTestId("task"), "Draft the weekly report");
+    translateTextLikeChrome(
+      screen.getByTestId("task"),
+      "Draft the weekly report",
+    );
 
     act(() => hideNote());
 
@@ -64,7 +67,10 @@ describe("a page a translator has rewritten", () => {
     }
 
     renderInErrorBoundary(<Task />);
-    translateText(screen.getByTestId("task"), "Draft the weekly report");
+    translateTextLikeChrome(
+      screen.getByTestId("task"),
+      "Draft the weekly report",
+    );
 
     act(() => showBadge());
 
@@ -140,7 +146,24 @@ describe("toleratePageTranslators", () => {
     expect(() =>
       Reflect.apply(Node.prototype.insertBefore, parent, [span]),
     ).toThrow(TypeError);
+    expect(() => Reflect.apply(Node.prototype.removeChild, parent, [])).toThrow(
+      TypeError,
+    );
     expect(parent.childNodes.length).toBe(0);
+  });
+
+  it("names the call it skipped in the report", async () => {
+    const parent = document.createElement("p");
+    const moved = document.createTextNode("Draft the weekly report");
+
+    parent.insertBefore(document.createElement("span"), moved);
+
+    await vi.waitFor(() =>
+      expect(capturePostHogEvent).toHaveBeenCalledWith("dom_call_skipped", {
+        call: "insertBefore",
+        path: window.location.pathname,
+      }),
+    );
   });
 });
 
@@ -152,7 +175,7 @@ function listItem(text: string) {
 
 // Chrome's translator swaps each text node for nested <font> elements holding
 // the translation; React keeps the original, now detached, node.
-function translateText(container: HTMLElement, text: string) {
+function translateTextLikeChrome(container: HTMLElement, text: string) {
   const original = Array.from(container.childNodes).find(
     (node) => node.nodeType === Node.TEXT_NODE && node.textContent === text,
   );

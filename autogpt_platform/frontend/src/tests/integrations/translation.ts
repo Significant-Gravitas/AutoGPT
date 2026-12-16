@@ -15,8 +15,9 @@ export function translateText(
   throw new Error(`Could not find text to translate: ${original}`);
 }
 
-// happy-dom throws a plain DOMException where a browser's removeChild and
-// insertBefore throw a NotFoundError for a node that isn't the parent's child.
+// happy-dom (20.8.9) throws a plain DOMException where a browser's removeChild
+// and insertBefore throw a NotFoundError for a node that isn't the parent's
+// child. It sets no name or code to tell that case apart, so its message does.
 export function throwNotFoundErrorsLikeBrowsers() {
   const { removeChild, insertBefore } = Node.prototype;
   Node.prototype.removeChild = function <T extends Node>(
