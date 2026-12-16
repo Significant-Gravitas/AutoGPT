@@ -16,7 +16,7 @@ from backend.executor import scheduler as scheduler_module
 from backend.executor import utils as execution_utils
 from backend.executor.scheduler import Scheduler
 from backend.executor.scheduler import _require_creator_may_run_it as _the_check
-from backend.util.exceptions import NotAuthorizedError
+from backend.util.exceptions import ScheduleCreatorAccessRevoked
 
 _CREATE = {
     "user_id": "user-1",
@@ -92,7 +92,7 @@ def test_a_job_is_written_only_while_its_creator_may_run_workflows_there(
         if may_run:
             scheduler.add_graph_execution_schedule(**_CREATE)
         else:
-            with pytest.raises(NotAuthorizedError):
+            with pytest.raises(ScheduleCreatorAccessRevoked):
                 scheduler.add_graph_execution_schedule(**_CREATE)
 
     access.assert_awaited_once_with("user-1", "org-1", "team-1", "execute")

@@ -11,6 +11,8 @@ lists or finds on its own, such as a search by name.
 from prisma.enums import APIKeyPermission
 
 from backend.copilot.model import ChatSession
+from backend.copilot.tools.models import ErrorResponse
+from backend.data.db_accessors import library_db
 
 
 def external_tenant(session: ChatSession) -> str | None:
@@ -54,3 +56,28 @@ def in_tenant(organization_id: str | None, tenant: str | None) -> bool:
     owner, as they do in the REST API.
     """
     return tenant is None or organization_id is None or organization_id == tenant
+
+
+async def graph_in_reach(user_id: str, graph_id: str, session: ChatSession) -> bool:
+    """Whether the user's library holds a workflow with this graph id that the
+    caller can see. An archived one counts, since archiving keeps its
+    schedules and presets; one only in another organization doesn't.
+
+    Reads the entry's id alone: the full getter also loads sub-graphs and asks
+    the scheduler for schedule info."""
+    entry_id = await library_db().get_library_agent_id_in_tenant(
+        user_id, graph_id, organization_id=external_tenant(session)
+    )
+    return entry_id is not None
+
+
+def graph_not_found(graph_id: str, listed: str, session: ChatSession) -> ErrorResponse:
+    """The reply to a graph_id filter `graph_in_reach` refused: filtered by a
+    workflow that isn't there, the list would read as one with no `listed`.
+    A deleted workflow's leftovers still list without the filter."""
+    return ErrorResponse(
+        message=f"No workflow with graph_id '{graph_id}' in your library. "
+        f"Omit graph_id to list every {listed}.",
+        error="graph_not_found",
+        session_id=session.session_id,
+    )

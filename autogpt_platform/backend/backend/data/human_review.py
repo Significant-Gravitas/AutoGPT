@@ -8,6 +8,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional
 
+from prisma.bases import BasePendingHumanReview
 from prisma.enums import ReviewStatus
 from prisma.models import (
     AgentGraphExecution,
@@ -431,38 +432,6 @@ def _scope_columns(
         "graphId": graph_id,
         "graphVersion": graph_version,
     }
-
-
-async def get_pending_review_by_node_exec_id(
-    node_exec_id: str, user_id: str
-) -> Optional[PendingHumanReviewModel]:
-    """
-    Get a pending review by its node execution ID.
-
-    Args:
-        node_exec_id: The node execution ID to look up
-        user_id: User ID for authorization (only returns if review belongs to this user)
-
-    Returns:
-        The pending review if found and belongs to user, None otherwise
-    """
-    review = await PendingHumanReview.prisma().find_first(
-        where={
-            "nodeExecId": node_exec_id,
-            "userId": user_id,
-            "status": ReviewStatus.WAITING,
-        }
-    )
-
-    if not review:
-        return None
-
-    # Local import to avoid event loop conflicts in tests
-    from backend.data.execution import get_node_execution
-
-    node_exec = await get_node_execution(review.nodeExecId)
-    node_id = node_exec.node_id if node_exec else review.nodeExecId
-    return PendingHumanReviewModel.from_db(review, node_id=node_id)
 
 
 async def get_reviews_by_node_exec_ids(
@@ -1137,13 +1106,7 @@ async def cancel_pending_reviews_for_execution(graph_exec_id: str, user_id: str)
             f"Graph execution {graph_exec_id} not found or doesn't belong to user {user_id}"
         )
 
-    waiting = await PendingHumanReview.prisma().find_many(
-        where={
-            "graphExecId": graph_exec_id,
-            "userId": user_id,
-            "status": ReviewStatus.WAITING,
-        }
-    )
+    waiting = await get_waiting_review_ids_for_execution(graph_exec_id, user_id)
     result = await PendingHumanReview.prisma().update_many(
         where={
             "graphExecId": graph_exec_id,
@@ -1161,14 +1124,60 @@ async def cancel_pending_reviews_for_execution(graph_exec_id: str, user_id: str)
     if waiting:
         await PendingHumanReview.prisma().delete_many(
             where={
-                "nodeExecId": {
-                    "in": [step_card_id(user_id, r.nodeExecId) for r in waiting]
-                },
+                "nodeExecId": {"in": [step_card_id(user_id, s) for s in waiting]},
                 "userId": user_id,
             }
         )
     await sync_awaiting_review(user_id, graph_exec.graph_id, graph_exec_id)
     return result
+
+
+async def get_waiting_review_ids_for_execution(
+    graph_exec_id: str, user_id: str
+) -> list[str]:
+    """The node execution ids of one graph execution's waiting reviews."""
+    rows = await _WaitingReviewID.prisma().find_many(
+        where={
+            "graphExecId": graph_exec_id,
+            "userId": user_id,
+            "status": ReviewStatus.WAITING,
+        }
+    )
+    return [row.nodeExecId for row in rows]
+
+
+async def get_waiting_card_chat(node_exec_ids: list[str], user_id: str) -> str | None:
+    """The chat one of these reviews waits in, if any of them waits in a chat."""
+    if not node_exec_ids:
+        return None
+    cards = await _CardChat.prisma().find_many(
+        where={
+            "nodeExecId": {"in": node_exec_ids},
+            "userId": user_id,
+            "status": ReviewStatus.WAITING,
+        }
+    )
+    return next(
+        (
+            chat
+            for card in cards
+            if (chat := card.chatSessionId or legacy_chat_session_id(card.graphExecId))
+        ),
+        None,
+    )
+
+
+class _WaitingReviewID(BasePendingHumanReview):
+    """Prisma selects only the declared fields, so `payload` is never read."""
+
+    nodeExecId: str
+
+
+class _CardChat(BasePendingHumanReview):
+    """Prisma selects only the declared fields, so `payload` is never read."""
+
+    chatSessionId: Optional[str]
+    graphExecId: Optional[str]
 
 
 async def reopen_review(node_exec_id: str, user_id: str) -> int:

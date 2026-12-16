@@ -75,12 +75,26 @@ LOOP_LAG = Histogram(
 )
 
 
+# Every way a client attempt can end (`attempt_outcome`).
+ATTEMPT_OUTCOMES = (
+    "answered",
+    "lost",
+    "unavailable",
+    "server_error",
+    "client_error",
+    "bad_answer",
+    "cancelled",
+    "failed",
+)
+
+
 def attempt_outcome(error: BaseException | None, status: int | None) -> str:
     """How a client attempt ended, in a word: "answered"; "lost" when no
     answer came back (a connect or transport error, or a timeout);
-    "unavailable" for a 503; "server_error" and "client_error" for the other
-    error answers; "cancelled"; and "failed" for an error raised before
-    anything was sent."""
+    "unavailable" for a 503; "server_error" for the other 5xx and
+    "client_error" for a 4xx; "bad_answer" for any other answer the client
+    failed on, such as a 200 it couldn't read; "cancelled"; and "failed" for
+    an error raised before anything was sent."""
     if error is None:
         return "answered"
     if isinstance(error, asyncio.CancelledError):
@@ -89,7 +103,9 @@ def attempt_outcome(error: BaseException | None, status: int | None) -> str:
         return "lost" if isinstance(error, httpx.TransportError) else "failed"
     if status == 503:
         return "unavailable"
-    return "server_error" if status >= 500 else "client_error"
+    if status >= 500:
+        return "server_error"
+    return "client_error" if status >= 400 else "bad_answer"
 
 
 def count_attempt(
@@ -114,16 +130,27 @@ class CallsInFlight:
     (`report_calls_in_flight_at_shutdown`). Each call is answered with its
     attempt in `answering_attempt`."""
 
-    def __init__(self, app: ASGIApp, service: str, in_flight: list[str]) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        service: str,
+        in_flight: list[str],
+        methods: frozenset[str],
+    ) -> None:
         self.app = app
         self.service = service
         self.in_flight = in_flight
+        # The service's methods: a call to any other path is counted under
+        # "unknown", so the method label holds the service's methods alone.
+        self.methods = methods
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         method = scope["path"].lstrip("/") if scope["type"] == "http" else ""
         if not method or method in _NOT_CALLS:
             await self.app(scope, receive, send)
             return
+        if method not in self.methods:
+            method = "unknown"
         attempt = _attempt_of(scope)
         if attempt > 1:
             REPLAYED_CALLS.labels(self.service, method).inc()

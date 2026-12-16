@@ -129,13 +129,15 @@ async def test_unavailable_flag_rejects_shared_subscription(
     kind,
 ):
     monkeypatch.delenv("FORCE_FLAG_SHOW_ORG_SETTINGS")
+    # PostHog gave no answer for the account, so the default stood in: a no,
+    # whatever that default said.
     flag = mocker.patch(
-        "backend.api.features.orgs.rollout.is_feature_enabled",
-        AsyncMock(return_value=False),
+        "backend.api.features.orgs.rollout.evaluate_feature_flag",
+        AsyncMock(return_value=(True, False)),
     )
     with pytest.raises(HTTPException):
         await subscribe(subscriptions, kind, "shared", "shared-team")
-    assert flag.await_args.kwargs["default"] is False
+    flag.assert_awaited()
     subscriptions[3].assert_not_awaited()
 
 

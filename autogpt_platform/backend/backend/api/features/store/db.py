@@ -11,6 +11,10 @@ import prisma.models
 import prisma.types
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 
+from backend.api.features.search.hybrid_search import (
+    bound_search_query,
+    lexical_rank_tsquery_sql,
+)
 from backend.blocks.agent import AgentExecutorBlock
 from backend.data.account_deletion import is_account_closed
 from backend.data.db import get_database_schema, query_raw_with_schema, transaction
@@ -42,6 +46,7 @@ from backend.util.exceptions import (
     DatabaseError,
     NotFoundError,
     PreconditionFailed,
+    SubGraphsTooLargeError,
 )
 from backend.util.settings import Settings
 from backend.util.sql import escape_like
@@ -256,9 +261,13 @@ async def get_store_agents(
     page: int = 1,
     page_size: int = 20,
     public_search: bool = False,
+    user_id: str | None = None,
 ) -> store_model.StoreAgentsResponse:
     """
     Get PUBLIC store agents from the StoreAgent view.
+
+    ``user_id`` names whoever asked, for the log when their query is too long;
+    the marketplace itself is public, so callers without one simply omit it.
 
     Search behavior:
     - With search_query: Uses hybrid search (semantic + lexical)
@@ -284,6 +293,11 @@ async def get_store_agents(
     # Before the try below, which would turn this 400 into a DatabaseError.
     if search_query and "\x00" in search_query:
         raise ValueError("Search text must not contain NUL characters")
+
+    # Once, above both search paths: each bounds its own input as a backstop, so
+    # a query bounded here reports one cut rather than one per path it reaches.
+    if search_query:
+        search_query, _ = bound_search_query(search_query, user_id=user_id)
 
     try:
         # If search_query is provided, use hybrid search (embeddings + tsvector)
@@ -423,7 +437,8 @@ async def _fallback_store_agent_search(
         return [store_model.StoreAgent.from_db(a) for a in db_agents], total
 
     # Text search using ad-hoc tsvector on StoreAgent view fields
-    params: list[Any] = [search_query]
+    bounded_query, _ = bound_search_query(search_query)
+    params: list[Any] = [bounded_query]
     filters = ["sa.is_available = true"]
     param_idx = 2
 
@@ -454,7 +469,7 @@ async def _fallback_store_agent_search(
                         COALESCE(sa.sub_heading, '') || ' ' ||
                         COALESCE(sa.description, '')
                     ),
-                    plainto_tsquery('english', $1)
+                    {lexical_rank_tsquery_sql("$1")}
                 ) AS rank,
                 COUNT(*) OVER () AS total_count
             FROM {{schema_prefix}}"StoreAgent" sa
@@ -685,7 +700,9 @@ async def get_available_graph(
         graph.clear_auto_credentials()
         return graph
 
-    except NotFoundError:
+    except (NotFoundError, SubGraphsTooLargeError):
+        # Both are answered by the global handlers, as 404 and 400; wrapping
+        # either in a DatabaseError would answer 500 and log a second event.
         raise
     except Exception as e:
         logger.error(f"Error getting agent: {e}")
@@ -2175,7 +2192,9 @@ async def review_store_submission(
             reviewed_submission
         )
 
-    except (NotFoundError, PreconditionFailed, ConflictError):
+    except (NotFoundError, PreconditionFailed, ConflictError, SubGraphsTooLargeError):
+        # Each has a global handler; wrapping one in a DatabaseError would answer
+        # 500 instead and log a second event.
         raise
     except Exception as e:
         logger.error(f"Could not create store submission review: {e}")

@@ -25,7 +25,7 @@ export const TIPS: Record<TipID, Tip> = {
     step: "CHATS_TIP",
     targets: ["chats", "menu"],
     title: "You have two chats now",
-    body: "Each task keeps its own chat. Switch between them here.",
+    body: "Each chat keeps its own work. Switch between them here.",
   },
   "first-cost": {
     step: "COST_TIP",

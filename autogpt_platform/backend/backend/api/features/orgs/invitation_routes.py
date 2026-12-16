@@ -46,7 +46,7 @@ INVITATION_TTL_DAYS = 7
 # never run anything there.
 PERSONAL_ORG_INVITE_REFUSED = (
     "A personal organization has a single member. Create a team "
-    "organization, or convert this one, to invite people."
+    "organization to invite people."
 )
 PERSONAL_ORG_JOIN_REFUSED = (
     "This invitation is to a personal organization, which has a single "

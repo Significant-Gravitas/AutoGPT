@@ -364,8 +364,9 @@ async def test_a_personal_owners_lock_free_graph_view_fills_in_its_sub_workflows
     round_trips: Callable[[], AbstractContextManager[RoundTrips]],
     path: str,
 ):
-    """Read once, without the lock, the view still carries the workflows its
-    workflow runs."""
+    """Read once, without the lock, the graph view still carries the workflows
+    its workflow runs. The version list reads them only to build each
+    version's credentials inputs, and leaves them out of its answer."""
     me = await accounts.personal()
     runs = await accounts.workflow(me)
     workflow = await accounts.workflow(me)
@@ -388,8 +389,10 @@ async def test_a_personal_owners_lock_free_graph_view_fills_in_its_sub_workflows
     assert counted.lock_statements == 0, str(counted)
     assert counted.transactions == 0, str(counted)
     body = response.json()
-    for graph in body if isinstance(body, list) else [body]:
-        assert [sub["id"] for sub in graph["sub_graphs"]] == [runs.graph_id], body
+    if isinstance(body, list):
+        assert body and all("sub_graphs" not in graph for graph in body), body
+    else:
+        assert [sub["id"] for sub in body["sub_graphs"]] == [runs.graph_id], body
 
 
 @pytest.mark.parametrize(

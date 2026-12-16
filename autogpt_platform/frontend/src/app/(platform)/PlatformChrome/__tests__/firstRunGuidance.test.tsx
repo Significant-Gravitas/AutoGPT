@@ -137,7 +137,7 @@ describe("first run, as the user sees it", () => {
 
     expect(
       await screen.findByRole("dialog", {
-        name: "Every task gets its own chat",
+        name: "Every request gets its own chat",
       }),
     ).toBeDefined();
     expect(screen.getByText("1 of 5")).toBeDefined();
@@ -154,7 +154,9 @@ describe("first run, as the user sees it", () => {
   it("does not come back once it is skipped", async () => {
     setIntroPath("B");
     renderInApp(<Home />);
-    await screen.findByRole("dialog", { name: "Every task gets its own chat" });
+    await screen.findByRole("dialog", {
+      name: "Every request gets its own chat",
+    });
 
     await userEvent.click(screen.getByRole("button", { name: "Skip tour" }));
 
@@ -208,7 +210,7 @@ describe("first run, as the user sees it", () => {
 
     expect(
       await screen.findByRole("dialog", {
-        name: "Every task gets its own chat",
+        name: "Every request gets its own chat",
       }),
     ).toBeDefined();
   });

@@ -52,6 +52,7 @@ from backend.notifications.queue import (
     OPS_NOTIFICATIONS_QUEUE,
     PASS_WORK_QUEUE,
     USER_NOTIFICATIONS_QUEUE,
+    RunAgain,
     create_notification_config,
     queue_notification_async,
 )
@@ -815,11 +816,14 @@ class NotificationManager(AppService):
             if attempt == MAX_CONSUMER_RETRY_ATTEMPTS - 1:
                 break
             delay = CONSUMER_RETRY_BACKOFF_SECONDS * (2**attempt)
-            logger.warning(
-                f"Transient failure on attempt {attempt + 1}/"
-                f"{MAX_CONSUMER_RETRY_ATTEMPTS} in {queue_name}: {last_error}. "
-                f"Retrying in {delay}s.",
+            retrying = (
+                f"on attempt {attempt + 1}/{MAX_CONSUMER_RETRY_ATTEMPTS} in "
+                f"{queue_name}: {last_error}. Retrying in {delay}s."
             )
+            if isinstance(last_error, RunAgain):
+                logger.info(f"Running again {retrying}")
+            else:
+                logger.warning(f"Transient failure {retrying}")
             await sleep(delay)
         logger.exception(
             f"Sending message to DLQ from {queue_name} after "

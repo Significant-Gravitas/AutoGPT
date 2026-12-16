@@ -165,25 +165,38 @@ async def _visible_schedules(
     org, and the org's home schedules beside a team's, so the rule is applied
     here rather than trusted there.
     """
-    team_ids = (
-        [auth.team_id_restriction]
-        if auth.team_id_restriction is not None
-        else await get_user_team_ids(auth.user_id, auth.organization_id)
-    )
     schedules = await get_scheduler_client().get_graph_execution_schedules(
         user_id=auth.user_id,
         graph_id=graph_id,
         organization_id=auth.organization_id,
-        team_ids=team_ids,
+        team_ids=await _reached_team_ids(auth),
         include_paused=True,
     )
     return within_tenant(await visible_graph_schedules(schedules, auth.user_id), auth)
 
 
 async def _assert_schedule_in_tenant(schedule_id: str, auth: TenantContext) -> None:
-    """404 for a schedule the credentials cannot reach (`_visible_schedules`).
+    """404 for a schedule the credentials cannot reach: one `_visible_schedules`
+    would not list.
 
     The scheduler deletes by user id alone, so this is the delete's guard.
     """
-    if not any(s.id == schedule_id for s in await _visible_schedules(auth)):
+    schedule = await get_scheduler_client().get_graph_execution_schedule(
+        schedule_id=schedule_id,
+        user_id=auth.user_id,
+        organization_id=auth.organization_id,
+        team_ids=await _reached_team_ids(auth),
+    )
+    visible = (
+        await visible_graph_schedules([schedule], auth.user_id) if schedule else []
+    )
+    if not within_tenant(visible, auth):
         raise NotFoundError(f"Schedule #{schedule_id} not found")
+
+
+async def _reached_team_ids(auth: TenantContext) -> list[str]:
+    """The teams whose schedules the scheduler returns for the credential: the
+    one it is pinned to, or each of its owner's in the organization."""
+    if auth.team_id_restriction is not None:
+        return [auth.team_id_restriction]
+    return await get_user_team_ids(auth.user_id, auth.organization_id)

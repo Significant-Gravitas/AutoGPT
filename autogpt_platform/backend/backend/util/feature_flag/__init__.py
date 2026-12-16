@@ -30,7 +30,6 @@ ANONYMOUS_USER = "anonymous"
 
 
 class Flag(str, Enum):
-    SHOW_ORG_SETTINGS = "SHOW_ORG_SETTINGS"
     """
     Centralized enum for all feature flags.
 
@@ -39,6 +38,10 @@ class Flag(str, Enum):
     (docs/engineering/feature-flags.md, "Adding a flag").
     """
 
+    # Organizations: an account uses them only with this on for it or an
+    # admin's grant, and creates a team organization only with its own
+    # (``api/features/orgs/rollout.py``).
+    SHOW_ORG_SETTINGS = "SHOW_ORG_SETTINGS"
     AUTOMOD = "AutoMod"
     CHAT_MODE_OPTION = "chat-mode-option"
     COPILOT_BACKGROUND_SUBTASKS = "copilot-background-subtasks"

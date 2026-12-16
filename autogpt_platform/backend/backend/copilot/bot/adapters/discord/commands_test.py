@@ -13,6 +13,7 @@ import pytest
 
 from backend.util.exceptions import LinkAlreadyExistsError, PlatformLinkUnconfirmedError
 
+from ... import failures
 from ...bot_backend import ChatSummary, LinkTokenResult
 from .commands import (
     _handle_help,
@@ -377,18 +378,26 @@ class TestHandleResume:
     @pytest.mark.asyncio
     async def test_an_unanswered_link_check_says_to_try_again(self):
         """The link check got no answer: the user is told to try again, not
-        that their DMs aren't linked."""
+        that their DMs aren't linked, and the failure is reported once, as a
+        link check that failed, under the reference the reply gives."""
         interaction = _interaction(guild=False)
         api = MagicMock()
-        api.list_user_chats = AsyncMock(
-            side_effect=PlatformLinkUnconfirmedError("no answer")
-        )
-        await _handle_resume(interaction, api)
+        unanswered = PlatformLinkUnconfirmedError("no answer")
+        api.list_user_chats = AsyncMock(side_effect=unanswered)
+        with patch.object(failures, "report_failure") as report:
+            await _handle_resume(interaction, api)
 
         reply = interaction.followup.send.await_args.args[0]
         assert "the account link couldn't be checked. Try again" in reply
         assert "aren't linked" not in reply
-        assert re.search(r"\(ref [0-9a-f]{8}\)$", reply)
+        reference = re.search(r"\(ref ([0-9a-f]{8})\)$", reply)
+        assert reference is not None
+        report.assert_called_once_with(
+            unanswered,
+            failures.LINK_CHECK_FAILED,
+            reference.group(1),
+            platform="discord",
+        )
 
     @pytest.mark.asyncio
     async def test_resume_to_session_sets_the_dm_session_cache(self):

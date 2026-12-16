@@ -1,7 +1,7 @@
 """Which accounts may use organizations.
 
 An admin grants organizations to an account: it may use them and create team
-organizations. Each team organization it creates or converts is switched on
+organizations. Each team organization it creates is switched on
 (``organization_access``), and passes the access on to its active members and
 to the people it has invited, whoever owns it later, so a customer's whole team
 can join without an admin enabling each person and a transfer of ownership
@@ -30,6 +30,7 @@ from backend.data.db_accessors import org_access_db
 from backend.util.cache import cached
 from backend.util.exceptions import NotFoundError
 from backend.util.json import SafeJson
+from backend.util.sql import escape_like
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +172,13 @@ async def get_org_access_status(user_id: str) -> OrgAccessStatus:
 async def list_org_access_grants(
     search: str | None, page: int, page_size: int
 ) -> OrgAccessGrantPage:
-    term = (search or "").strip()
+    """Grants, newest first, whose account's email or name holds *search*
+    literally: an ``_`` or ``%`` in it matches only itself.
+
+    Raises:
+        ValueError: if *search* holds a NUL character (the API answers 400).
+    """
+    term = escape_like((search or "").strip())
     where: prisma.types.OrgAccessGrantWhereInput = {}
     if term:
         where["User"] = {
@@ -224,7 +231,9 @@ async def grant_org_access(
         switched = await organization_access.set_owned_orgs(
             tx, user_id, admin_user_id, True, kept_note
         )
-    forget_org_access(user_id)
+    # Off the event loop, and a failure doesn't undo the committed grant: the
+    # cached answers then catch up within ACCESS_CACHE_SECONDS.
+    await forget_org_access_best_effort(user_id)
     await organization_access.forget_members_best_effort(switched)
     logger.info(f"Admin {admin_user_id} enabled organizations for user {user_id}")
     return await get_org_access_status(user_id)
@@ -234,6 +243,8 @@ async def revoke_org_access(user_id: str, admin_user_id: str) -> OrgAccessStatus
     """Take back *user_id*'s grant and switch off the team organizations it owns
     now. Organizations it only belongs to, or has handed to someone else, stay
     on; memberships and data stay as they are."""
+    if await User.prisma().find_unique(where={"id": user_id}) is None:
+        raise NotFoundError(f"User #{user_id} not found")
     async with transaction() as tx:
         await organization_access.lock_account_orgs(tx, user_id)
         deleted = await OrgAccessGrant.prisma(tx).delete_many(where={"userId": user_id})
@@ -242,17 +253,30 @@ async def revoke_org_access(user_id: str, admin_user_id: str) -> OrgAccessStatus
         switched = await organization_access.set_owned_orgs(
             tx, user_id, admin_user_id, False, None
         )
-    forget_org_access(user_id)
+    await forget_org_access_best_effort(user_id)
     await organization_access.forget_members_best_effort(switched)
     logger.info(f"Admin {admin_user_id} disabled organizations for user {user_id}")
     return await get_org_access_status(user_id)
 
 
 async def find_user_id_by_email(email: str) -> str | None:
-    user = await User.prisma().find_first(
-        where={"email": {"equals": email.strip(), "mode": "insensitive"}}
+    """The account that signs in with *email*, matched without regard to case
+    and literally: an ``_`` or ``%`` in it matches only itself.
+
+    Raises:
+        ValueError: if more than one account matches (addresses that differ
+            only in case); only the account's id can tell them apart.
+    """
+    users = await User.prisma().find_many(
+        where={"email": {"equals": escape_like(email.strip()), "mode": "insensitive"}},
+        take=2,
     )
-    return user.id if user else None
+    if len(users) > 1:
+        raise ValueError(
+            "More than one account uses that email. Turn organizations on "
+            "for the account by its id instead."
+        )
+    return users[0].id if users else None
 
 
 async def _grant_infos(

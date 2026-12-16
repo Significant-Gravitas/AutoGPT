@@ -126,7 +126,7 @@ return 1
 """
 
 
-def _daily_send_keys(
+def _counted_send_keys(
     user_id: str, on_day: date, delivery_id: str, counter: str = "daily_send"
 ) -> tuple[str, str]:
     slot_tag = f"{user_id}:{on_day.isoformat()}"
@@ -156,12 +156,14 @@ async def claim_daily_send(
     if limit <= 0:
         return False
     return await _claim_counted_send(
-        _daily_send_keys(user_id, on_day, delivery_id or str(uuid4())), limit, user_id
+        _counted_send_keys(user_id, on_day, delivery_id or str(uuid4())), limit, user_id
     )
 
 
 async def release_daily_send(user_id: str, on_day: date, delivery_id: str) -> None:
-    await _release_counted_send(_daily_send_keys(user_id, on_day, delivery_id), user_id)
+    await _release_counted_send(
+        _counted_send_keys(user_id, on_day, delivery_id), user_id
+    )
 
 
 async def claim_alert_send(
@@ -175,7 +177,7 @@ async def claim_alert_send(
     does; the stamps' count still caps the alerts then
     (`backend.notifications.alerts.build_alert_email`)."""
     return await _claim_counted_send(
-        _daily_send_keys(user_id, on_day, delivery_id, counter="alert_send"),
+        _counted_send_keys(user_id, on_day, delivery_id, counter="alert_send"),
         limit,
         user_id,
     )
@@ -184,7 +186,7 @@ async def claim_alert_send(
 async def release_alert_send(user_id: str, on_day: date, delivery_id: str) -> None:
     """Give an alert email's claim back once it wasn't delivered."""
     await _release_counted_send(
-        _daily_send_keys(user_id, on_day, delivery_id, counter="alert_send"), user_id
+        _counted_send_keys(user_id, on_day, delivery_id, counter="alert_send"), user_id
     )
 
 

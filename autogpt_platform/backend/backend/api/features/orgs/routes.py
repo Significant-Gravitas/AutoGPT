@@ -20,7 +20,7 @@ from backend.api.live_auth import (
     requires_live_org_permission,
     requires_live_spend_view,
 )
-from backend.api.org_rollout import forget_personal_scope, org_rollout_cleanup
+from backend.api.org_rollout import org_rollout_cleanup
 from backend.data import org_spend
 from backend.data.entitlement import covering_org_to_open
 from backend.data.spend_view import SpendView
@@ -100,9 +100,14 @@ async def create_org(
 async def list_orgs(
     user_id: Annotated[str, Security(get_user_id)],
 ) -> list[OrgResponse]:
-    if not await org_collaboration_enabled(user_id):
-        return [await _personal_org(user_id)]
-    return await org_db.list_user_orgs(user_id)
+    orgs = await org_db.list_user_orgs(user_id)
+    # A personal-only list is returned without asking the gate, so the common
+    # case reads nothing more.
+    if all(org.is_personal for org in orgs):
+        return orgs
+    if await org_collaboration_enabled(user_id):
+        return orgs
+    return [org for org in orgs if org.is_personal]
 
 
 @router.get(
@@ -149,13 +154,6 @@ async def _covering_org_id(user_id: str, personal_org_id: str) -> str | None:
             exc_info=True,
         )
         return None
-
-
-async def _personal_org(user_id: str) -> OrgResponse:
-    org_id, _ = await org_db.get_user_default_team(user_id)
-    if org_id is None:
-        raise HTTPException(503, detail="Personal workspace is temporarily unavailable")
-    return await org_db.get_org(org_id)
 
 
 @router.get(
@@ -351,27 +349,6 @@ async def delete_org(
 ) -> None:
     _verify_org_path(ctx, org_id)
     await org_db.delete_org(org_id, actor_user_id=ctx.user_id)
-
-
-@router.post(
-    "/{org_id}/convert",
-    summary="Convert personal org to team org",
-    tags=["orgs"],
-)
-async def convert_org(
-    org_id: str,
-    ctx: Annotated[
-        RequestContext,
-        Security(requires_org_permission(OrgAction.DELETE_ORG)),
-    ],
-) -> OrgResponse:
-    _verify_org_path(ctx, org_id)
-    await require_org_creation(ctx.user_id)
-    converted = await org_db.convert_personal_org(org_id, ctx.user_id)
-    # The account has a new personal org: the background start gate looks it
-    # up again rather than reading this one as personal.
-    forget_personal_scope(ctx.user_id)
-    return converted
 
 
 # --- Members ---

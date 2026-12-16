@@ -825,7 +825,8 @@ async def _lock_live_scope(
     this one would miss a change it waited for."""
     keys = scope_lock_keys(user_id, organization_id, team_id)
     if actor_scope_locked:
-        keys = keys[1:]
+        # The caller holds the actor's org-user lock: whichever key that is.
+        keys = [key for key in keys if not key.startswith("tenancy:org-user:")]
     if len(keys) > len(_SHARED_LOCKS):
         raise RuntimeError(f"No lock column for {keys[len(_SHARED_LOCKS)]}")
     locks = ", ".join(_SHARED_LOCKS[: len(keys)])
@@ -913,7 +914,10 @@ class _ChangeLockWait:
 
 # The wait a transaction's change has left for its locks, by the
 # transaction's id: its lock statements share it (`_wait_left_for_a_change`).
-# The id, not the client, so an ended transaction is held by nothing.
+# The id, not the client, so an ended transaction is held by nothing. Each
+# task has its own value: one started from the change's context before its
+# first lock statement sets this would start a whole wait of its own; no
+# caller takes a change's locks from another task.
 _change_lock_wait: ContextVar[_ChangeLockWait | None] = ContextVar(
     "change_lock_wait", default=None
 )

@@ -1,12 +1,4 @@
 import {
-  getGetV2ListUserOrganizationsMockHandler,
-  getPostV2ConvertPersonalOrgToTeamOrgMockHandler,
-  getPostV2ConvertPersonalOrgToTeamOrgMockHandler422,
-} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
-import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
-import { server } from "@/mocks/mock-server";
-import { useOrgTeamStore } from "@/services/org-team/store";
-import {
   render,
   screen,
   waitFor,
@@ -21,7 +13,6 @@ import {
   PENDING_INVITATION_FROM_OTHER_ORG,
   PERSONAL_ORG,
   mockOrg,
-  mockOrgDetails,
   seedActiveOrg,
 } from "./fixtures";
 
@@ -46,30 +37,12 @@ vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => {
   };
 });
 
-const CONVERTED_ORG: OrgResponse = { ...PERSONAL_ORG, is_personal: false };
-
-const NEW_PERSONAL_ORG: OrgResponse = {
-  ...PERSONAL_ORG,
-  id: "org-personal-new",
-  slug: "jane-personal-1",
-};
-
 function mockPersonalOrg(canCreateOrganization = true) {
   mockOrg({
     org: PERSONAL_ORG,
     members: [OWNER_MEMBER],
     canCreateOrganization,
   });
-}
-
-async function openConvertDialog() {
-  const section = await screen.findByTestId("org-convert-section");
-  await userEvent.click(
-    within(section).getByRole("button", {
-      name: "Convert to a team organization",
-    }),
-  );
-  return screen.findByRole("dialog");
 }
 
 afterEach(() => {
@@ -115,7 +88,7 @@ describe("Personal organization settings", () => {
     ).toBeDefined();
   });
 
-  it("hides creating and converting from an account that can't create organizations", async () => {
+  it("hides creating a team organization from an account that can't create one", async () => {
     mockPersonalOrg(false);
     render(<OrganizationSettingsPage />);
 
@@ -123,7 +96,6 @@ describe("Personal organization settings", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("create-team-org-prompt")).toBeNull();
     });
-    expect(screen.queryByTestId("org-convert-section")).toBeNull();
   });
 
   it("still shows pending invitations, each with Accept and Decline", async () => {
@@ -146,94 +118,5 @@ describe("Personal organization settings", () => {
         name: "Decline the invitation to Other Corp",
       }),
     ).toBeDefined();
-  });
-
-  it("says what converting does before it happens", async () => {
-    mockPersonalOrg();
-    render(<OrganizationSettingsPage />);
-
-    const dialog = await openConvertDialog();
-    expect(
-      within(dialog).getByText(
-        "Your workflows and store listings move into the new team organization.",
-      ),
-    ).toBeDefined();
-    expect(
-      within(dialog).getByText("You get a fresh personal organization."),
-    ).toBeDefined();
-    expect(
-      within(dialog).getByText(
-        "The team organization starts with an empty wallet. It needs a team plan, set by an AutoGPT admin, before people can use it.",
-      ),
-    ).toBeDefined();
-  });
-
-  it("converts the org, refreshes the org list and keeps the user in the converted org", async () => {
-    let convertedPath: string | null = null;
-    let isConverted = false;
-    mockPersonalOrg();
-    mockOrgDetails(() => (isConverted ? CONVERTED_ORG : PERSONAL_ORG));
-    server.use(
-      getPostV2ConvertPersonalOrgToTeamOrgMockHandler((info) => {
-        convertedPath = new URL(info.request.url).pathname;
-        isConverted = true;
-        return CONVERTED_ORG;
-      }),
-      getGetV2ListUserOrganizationsMockHandler([
-        CONVERTED_ORG,
-        NEW_PERSONAL_ORG,
-      ]),
-    );
-    render(<OrganizationSettingsPage />);
-
-    const dialog = await openConvertDialog();
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Convert organization" }),
-    );
-
-    await waitFor(() => {
-      expect(convertedPath).toBe(
-        `/api/proxy/api/orgs/${PERSONAL_ORG.id}/convert`,
-      );
-    });
-    await waitFor(() => {
-      const orgs = useOrgTeamStore.getState().orgs;
-      expect(orgs.map((org) => [org.id, org.isPersonal])).toEqual([
-        [PERSONAL_ORG.id, false],
-        [NEW_PERSONAL_ORG.id, true],
-      ]);
-    });
-    const state = useOrgTeamStore.getState();
-    expect(state.activeOrgID).toBe(PERSONAL_ORG.id);
-    expect(state.isLoaded).toBe(true);
-
-    // The page now shows the converted org's team settings.
-    expect(await screen.findByRole("tab", { name: "Members" })).toBeDefined();
-    expect(screen.queryByTestId("org-convert-section")).toBeNull();
-    expect(toastSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ variant: "success" }),
-    );
-  });
-
-  it("shows a failure toast and stays personal when converting fails", async () => {
-    mockPersonalOrg();
-    server.use(getPostV2ConvertPersonalOrgToTeamOrgMockHandler422());
-    render(<OrganizationSettingsPage />);
-
-    const dialog = await openConvertDialog();
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Convert organization" }),
-    );
-
-    await waitFor(() => {
-      expect(toastSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          title: "Couldn't convert this organization",
-          variant: "destructive",
-        }),
-      );
-    });
-    expect(useOrgTeamStore.getState().orgs[0].isPersonal).toBe(true);
-    expect(screen.getByTestId("org-convert-section")).toBeDefined();
   });
 });
