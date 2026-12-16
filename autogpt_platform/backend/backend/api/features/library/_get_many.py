@@ -53,13 +53,25 @@ async def get_library_agents_by_ids(
     )
 
     by_id: dict[str, library_model.LibraryAgent] = {}
+    # A sub-graph several cards share is converted once for all of them.
+    converted_sub_graphs: dict[tuple[str, int, str], graph_db.GraphModel] = {}
     for detail in details:
         if detail is None:
+            continue
+        if not detail.row.AgentGraph:
+            # Reported here because the guard replaced the read that used to
+            # raise, and a card whose workflow row is gone needs saying.
+            logger.error(f"Error loading LibraryAgent #{detail.row.id}: no AgentGraph")
             continue
         try:
             by_id[detail.row.id] = library_model.LibraryAgent.from_db(
                 detail.row,
-                sub_graphs=detail.sub_graphs,
+                graph=graph_db.graph_model_reusing_sub_graph_models(
+                    detail.row.AgentGraph,
+                    detail.sub_graphs,
+                    converted_sub_graphs,
+                    user_id,
+                ),
                 store_listing=detail.store_listing,
                 schedule_info=schedule_info,
                 execution_count_override=execution_counts.get(detail.row.agentGraphId),
