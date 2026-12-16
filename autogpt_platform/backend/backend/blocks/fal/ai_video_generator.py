@@ -29,14 +29,14 @@ logger = logging.getLogger(__name__)
 
 
 class FalModel(str, Enum):
+    LTX_2_5_FAST = "lightricks/ltx-2.5/text-to-video/fast"
+    VEO3 = "fal-ai/veo3"
+
     @classmethod
     def _missing_(cls, value: object) -> "FalModel | None":
         """A node saved on a model FAL no longer serves runs on its replacement
         (``RETIRED_FAL_MODELS``)."""
         return _replacement_for(value)
-
-    LTX_2_5_FAST = "lightricks/ltx-2.5/text-to-video/fast"
-    VEO3 = "fal-ai/veo3"
 
 
 # Models this block offered that FAL has removed (its queue answers 404 for
@@ -53,7 +53,8 @@ MODEL_DURATIONS: dict[FalModel, tuple[int, ...]] = {
     FalModel.VEO3: (4, 6, 8),
 }
 
-# What FAL made a Veo 3 node saved before the block took a length: its own default.
+# The length a Veo 3 run given none asks for: FAL's own default, so a node saved
+# or linked before the block took a length makes the same clip.
 VEO3_SAVED_DURATION = 8
 
 # fal's price in cents per second of video, for what this block asks each model
@@ -90,8 +91,9 @@ class AIVideoGeneratorBlock(Block):
         credentials: FalCredentialsInput = FalCredentialsField()
 
         @classmethod
-        def read_saved_input(cls, data: BlockInput) -> BlockInput:
-            """A Veo 3 node saved without a length shows the 8 s it runs."""
+        def fill_omitted_input(cls, data: BlockInput) -> BlockInput:
+            """A Veo 3 node or run given no length shows, is held for and runs
+            the 8 s it made before the block took one."""
             if "duration" in data or data.get("model") != FalModel.VEO3:
                 return data
             return {**data, "duration": VEO3_SAVED_DURATION}
@@ -160,7 +162,7 @@ class AIVideoGeneratorBlock(Block):
         # Submit generation request
         submit_url = f"{base_url}/{input_data.model.value}"
         submit_data: dict[str, str | int | bool] = {"prompt": input_data.prompt}
-        duration = _sent_duration(input_data.model, _asked_duration(input_data))
+        duration = _sent_duration(input_data.model, input_data.duration)
         if input_data.model == FalModel.LTX_2_5_FAST:
             submit_data |= {"duration": duration, "resolution": "1080p"}
         elif input_data.model == FalModel.VEO3:
@@ -293,14 +295,6 @@ class AIVideoGeneratorBlock(Block):
 def _replacement_for(value: object) -> FalModel | None:
     """The current model a saved retired value runs as; None for any other."""
     return RETIRED_FAL_MODELS.get(value) if isinstance(value, str) else None
-
-
-def _asked_duration(input_data: "AIVideoGeneratorBlock.Input") -> int:
-    """The length a run asks for: its own, else on Veo 3 the 8 s FAL made a node
-    saved, or a model linked in, before the block took a length."""
-    if "duration" in input_data.model_fields_set or input_data.model != FalModel.VEO3:
-        return input_data.duration
-    return VEO3_SAVED_DURATION
 
 
 def _sent_duration(model: FalModel, asked: int) -> int:
