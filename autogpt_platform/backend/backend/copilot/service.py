@@ -1020,16 +1020,24 @@ async def _set_expert_kickoff_title(
         expert = await experts_db().get_expert(
             user_id, expert_id, include_workflows=False
         )
-        if expert is None:
+        title = _expert_kickoff_title(expert.name) if expert else None
+        if title is None:
             return
-        await update_session_title(
-            session_id,
-            user_id,
-            f"Getting started with {expert.name}",
-            only_if_empty=True,
-        )
+        await update_session_title(session_id, user_id, title, only_if_empty=True)
     except Exception as e:
         logger.warning("Failed to set the kickoff title for %s: %s", session_id, e)
+
+
+def _expert_kickoff_title(name: str) -> str | None:
+    """``Getting started with <name>``, on one line and within the title cap;
+    ``None`` for a blank name, so the chat keeps no title."""
+    name = " ".join(name.split())
+    if not name:
+        return None
+    title = f"Getting started with {name}"
+    if len(title) > _TITLE_MAX_CHARS:
+        title = title[:_TITLE_TRUNCATED_MAX_CHARS] + _TITLE_ELLIPSIS
+    return title
 
 
 def _normalize_title_model_for_aux() -> str:

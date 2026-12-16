@@ -20,6 +20,7 @@ from backend.copilot.sdk import retry_scenarios_test as scenarios
 from backend.copilot.sdk import service as sdk
 from backend.copilot.sdk.conftest import build_test_transcript
 from backend.copilot.sdk.service import stream_chat_completion_sdk
+from backend.copilot.service import _set_expert_kickoff_title
 
 __all__ = ["baseline_io"]
 
@@ -30,8 +31,9 @@ EXPERT_ID = "expert-1"
 TYPED = "Plan my week"
 
 
-def _session(*, kickoff: bool) -> ChatSession:
-    """A new chat whose only row is the hire's kickoff or a typed message."""
+def _session(*, kickoff: bool, expert_chat: bool = False) -> ChatSession:
+    """A new chat whose only row is the hire's kickoff or a typed message,
+    in an expert's chat or a plain one."""
     message = EXPERT_KICKOFF_PROMPT if kickoff else TYPED
     return ChatSession(
         session_id="sess-title",
@@ -40,7 +42,7 @@ def _session(*, kickoff: bool) -> ChatSession:
         started_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
         title=None,
-        expert_id=EXPERT_ID if kickoff else None,
+        expert_id=EXPERT_ID if kickoff or expert_chat else None,
         messages=[
             ChatMessage(
                 role="user",
@@ -86,6 +88,7 @@ async def _baseline_turn(
     )
     for name in (
         "build_expert_identity_suffix",
+        "build_matched_skills_notice",
         "build_budget_ctx",
         "build_session_context",
         "build_skills_context",
@@ -132,6 +135,7 @@ async def _sdk_turn(session: ChatSession) -> tuple[AsyncMock, AsyncMock]:
             "persist_and_record_usage",
             "build_builder_system_prompt_suffix",
             "build_expert_identity_suffix",
+            "build_matched_skills_notice",
             "capture_chat_turn",
         ):
             stack.enter_context(
@@ -162,8 +166,6 @@ def _assert_title(
     generate_title: AsyncMock, save_title: AsyncMock, *, kickoff: bool
 ) -> None:
     if kickoff:
-        for call in generate_title.call_args_list:
-            assert EXPERT_KICKOFF_PROMPT not in call.args
         generate_title.assert_not_called()
         save_title.assert_awaited_once_with(
             "sess-title", "user-1", "Getting started with Ada", only_if_empty=True
@@ -174,21 +176,91 @@ def _assert_title(
     assert generate_title.call_args.args[:3] == ("sess-title", TYPED, "user-1")
 
 
+# The hire's kickoff; a typed first message in a plain chat; and a typed
+# first message in an expert's chat, which still gets a generated title.
+_CHATS = pytest.mark.parametrize(
+    "kickoff, expert_chat",
+    [(True, True), (False, False), (False, True)],
+    ids=["kickoff", "typed", "typed-in-expert-chat"],
+)
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kickoff", [True, False])
+@_CHATS
 async def test_the_baseline_engine_titles_a_hire_after_the_expert(
-    monkeypatch: pytest.MonkeyPatch, baseline_io: list[ChatSession], kickoff: bool
+    monkeypatch: pytest.MonkeyPatch,
+    baseline_io: list[ChatSession],
+    kickoff: bool,
+    expert_chat: bool,
 ) -> None:
     generate_title, save_title = await _baseline_turn(
-        monkeypatch, _session(kickoff=kickoff)
+        monkeypatch, _session(kickoff=kickoff, expert_chat=expert_chat)
     )
 
     _assert_title(generate_title, save_title, kickoff=kickoff)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kickoff", [True, False])
-async def test_the_sdk_engine_titles_a_hire_after_the_expert(kickoff: bool) -> None:
-    generate_title, save_title = await _sdk_turn(_session(kickoff=kickoff))
+@_CHATS
+async def test_the_sdk_engine_titles_a_hire_after_the_expert(
+    kickoff: bool, expert_chat: bool
+) -> None:
+    generate_title, save_title = await _sdk_turn(
+        _session(kickoff=kickoff, expert_chat=expert_chat)
+    )
 
     _assert_title(generate_title, save_title, kickoff=kickoff)
+
+
+async def _kickoff_title_for(expert: object) -> AsyncMock:
+    """Run the kickoff title for one expert lookup result (a value, ``None``
+    or an exception) and return the title save."""
+    experts = MagicMock()
+    experts.get_expert = AsyncMock(
+        side_effect=expert if isinstance(expert, Exception) else None,
+        return_value=expert,
+    )
+    with (
+        patch(f"{_SERVICE}.update_session_title", new=AsyncMock()) as save_title,
+        patch(f"{_SERVICE}.experts_db", new=MagicMock(return_value=experts)),
+    ):
+        await _set_expert_kickoff_title("sess-title", "user-1", EXPERT_ID)
+    return save_title
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name, title",
+    [
+        ("Ada", "Getting started with Ada"),
+        ("  Ada \n\t Lovelace  ", "Getting started with Ada Lovelace"),
+        (
+            "A" * 100,
+            ("Getting started with " + "A" * 100)[:47] + "...",
+        ),
+    ],
+    ids=["plain", "odd-whitespace", "long"],
+)
+async def test_the_kickoff_title_is_one_line_within_the_title_cap(
+    name: str, title: str
+) -> None:
+    save_title = await _kickoff_title_for(SimpleNamespace(name=name))
+
+    save_title.assert_awaited_once_with(
+        "sess-title", "user-1", title, only_if_empty=True
+    )
+    assert len(title) <= 50
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "expert",
+    [None, RuntimeError("database down"), SimpleNamespace(name=" \n\t ")],
+    ids=["expert-missing", "lookup-error", "blank-name"],
+)
+async def test_the_kickoff_title_leaves_the_chat_untitled_without_a_name(
+    expert: object,
+) -> None:
+    save_title = await _kickoff_title_for(expert)
+
+    save_title.assert_not_called()
