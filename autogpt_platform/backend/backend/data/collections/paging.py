@@ -5,7 +5,8 @@ or deleted meanwhile never repeat a row or skip one that was already there."""
 import base64
 import binascii
 import json
-from datetime import date
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 
 from pydantic import BaseModel, ValidationError
 
@@ -52,6 +53,7 @@ def after(
 ) -> str:
     """The rows after *mark* in the order rows are listed: by the sort value
     with empty values last, then newest first, then by id."""
+    _refuse_unreadable(mark, sortable[1] if sortable else None)
     created = f"{params.add(mark.created)}::timestamp"
     row_id = params.add(mark.id)
     tie = f'(r."createdAt" < {created} OR (r."createdAt" = {created} AND r."id" > {row_id}))'
@@ -65,3 +67,21 @@ def after(
     return (
         f"({expr} {beyond} {value} OR {expr} IS NULL OR ({expr} = {value} AND {tie}))"
     )
+
+
+def _refuse_unreadable(mark: Mark, cast: str | None) -> None:
+    """A mark whose time or sort value the database could not read as its type."""
+    try:
+        datetime.fromisoformat(mark.created)
+        if mark.value is not None and cast == "numeric":
+            readable = Decimal(mark.value).is_finite()
+        else:
+            readable = (
+                mark.value is None
+                or cast != "boolean"
+                or mark.value in ("true", "false")
+            )
+    except (ValueError, InvalidOperation):
+        readable = False
+    if not readable:
+        raise CollectionError("That cursor isn't one this list gave")
