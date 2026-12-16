@@ -3,7 +3,7 @@ Pod::Spec.new do |s|
   s.version = '1.0.0'
   s.summary = 'Writes the team snapshot used by AutoGPT Shortcuts.'
   s.homepage = 'https://github.com/Significant-Gravitas/AutoGPT'
-  s.license = 'MIT'
+  s.license = 'PolyForm Shield 1.0.0'
   s.author = 'Significant Gravitas'
   s.platforms = { :ios => '16.4' }
   s.swift_version = '5.9'
