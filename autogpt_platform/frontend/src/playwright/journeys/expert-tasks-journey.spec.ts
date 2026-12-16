@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import {
   chatTitle,
   currentSessionID,
@@ -80,6 +80,7 @@ import approvalsTen from "./model-scripts/task-approvals-ten.json";
 import approvalsDeclined from "./model-scripts/task-approvals-declined.json";
 import {
   approveButton,
+  expectHalfHome,
   expectHomeWide,
   expectOneTaskInMotion,
   holdHomeFeed,
@@ -725,11 +726,19 @@ test.describe("tasks, flag on", () => {
       });
     });
 
-    await test.step("J3.5 the chat shows the scheduled task with its next run", async () => {
+    await test.step("J3.5 the chat shows the scheduled task with its next run: the weekday, the date and the time", async () => {
+      const notice = scheduledNotice(taskCard(page, scheduledID));
       await expect(
-        scheduledNotice(taskCard(page, scheduledID)),
+        notice,
         "the new task's card should say when it runs",
       ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+      // Checked softly, so J3.6 also says how the team row words it.
+      await expect
+        .soft(
+          notice,
+          "the card names the weekday, the date and the time, as Next run Fri, Dec 18, 8:00 AM",
+        )
+        .toHaveText(SCHEDULED_CARD_NEXT_RUN);
       const { tasks } = await chatTasks(page, chat.sessionID);
       expect(
         tasks.map((t) => [t.id === chat.taskID ? "first" : t.id, t.status]),
@@ -756,9 +765,18 @@ test.describe("tasks, flag on", () => {
       await openTasksHome(page);
       await expect
         .poll(() => teamMemberLine(page, chat.expert.name), {
-          message: "Home's team row should say when the expert runs next",
+          message:
+            "Home's team row should say when the expert runs next as the day and time, with no Next",
         })
-        .toMatch(/^Next ./);
+        .toMatch(NEXT_RUN_TEXT);
+      const line = (await teamMemberLine(page, chat.expert.name))!;
+      const sameRun = line
+        .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        .replace(/\s/g, "\\s");
+      await expect(
+        homeSection(page, "Every week").getByRole("listitem"),
+        "Every week ends the repeat's row with the same day and time",
+      ).toContainText(new RegExp(`${sameRun}$`));
     });
 
     await test.step("J3.7 each model turn ran once and was charged as billed", async () => {
@@ -801,6 +819,8 @@ test.describe("tasks, flag on", () => {
     await test.step("J7.4 the person leaves for Home while the expert works: In motion lists the task with its step count; then the reply finishes", async () => {
       await openTasksHome(page);
       await expectOneTaskInMotion(page, 3);
+      // Checked softly, so J7.6b also says what Home shows once it is seen.
+      await expectMotionRowAtPhoneWidth(page);
       await heldReplies.release(held.nonce);
       await expectChatSettled(page, chat.sessionID);
     });
@@ -873,7 +893,7 @@ test.describe("tasks, flag on", () => {
       ).toEqual([chat.taskID]);
     });
 
-    await test.step("J7.6b back on Home from the chat, nothing from the last visit shows and the result is no longer new", async () => {
+    await test.step("J7.6b back on Home from the chat, nothing from the last visit shows, and the result seen today stays under Ready for you, no longer new", async () => {
       const read = await holdHomeFeed(page);
       try {
         // Through the sidebar, as a person goes back: a reload would empty
@@ -904,17 +924,19 @@ test.describe("tasks, flag on", () => {
         yourTasks(page).getByRole("status", { name: "Loading your tasks" }),
         "Home's tasks should finish loading",
       ).toHaveCount(0, { timeout: KEEPER_TIMEOUT });
+      expect((await taskDetail(page, chat.taskID)).seen).toBe(true);
       const feed = await homeFeed(page);
+      const card = feed.cards.find((c) => c.task.id === chat.taskID);
       expect(
-        feed.cards.map((card) => card.task.id),
-        "a seen result leaves Home's feed",
-      ).not.toContain(chat.taskID);
+        card ? [card.kind, card.task.seen] : null,
+        "a result seen today stays in Home's feed, marked seen",
+      ).toEqual(["result", true]);
+      await expectSeenResultStays(page, "Open report.md");
       await expect
         .poll(() => teamMemberLine(page, chat.expert.name), {
           message: "the expert no longer has a new result",
         })
         .not.toBe("New result");
-      expect((await taskDetail(page, chat.taskID)).seen).toBe(true);
     });
 
     await test.step("J7.7 each model turn ran once and was charged as billed", async () => {
@@ -1801,10 +1823,35 @@ test.describe("tasks, flag on", () => {
           timeout: KEEPER_TIMEOUT,
         })
         .toBe("Needs you");
-      await expect(
-        region.getByRole("article", { name: card!.ask }),
-        "Home's card names the expert",
-      ).toContainText(expert.name);
+      const article = region.getByRole("article", { name: card!.ask });
+      await expect(article, "Home's card names the expert").toContainText(
+        expert.name,
+      );
+      // Checked softly, so the card's width is checked too.
+      expect
+        .soft(card?.ask, "the card's headline is the expert's first question")
+        .toBe(outcome.question);
+      expect
+        .soft(card?.options ?? [], "its choices stay in the chat")
+        .toEqual([]);
+      await expect
+        .soft(
+          article.getByRole("button", {
+            name: "Answer in the chat",
+            exact: true,
+          }),
+          "the card is answered in the chat",
+        )
+        .toBeVisible();
+      await expect
+        .soft(
+          article.getByRole("button", { name: outcome.options[0] }),
+          "no choice is offered on Home",
+        )
+        .toHaveCount(0);
+      // With no steps it has nothing on its right: half of Home, as a lone
+      // result is.
+      await expectHalfHome(article, page);
     });
 
     await test.step("J19.5 answering the card with a reply that starts nothing closes the task quietly: no card, nothing finished, and Home asks nothing", async () => {
@@ -1903,6 +1950,10 @@ test.describe("tasks, flag on", () => {
         region.getByRole("button", { name: "Open report.md" }),
         "Home's result card lists the file",
       ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+      await expectHalfHome(
+        homeSection(page, "Ready for you").getByRole("article").first(),
+        page,
+      );
     });
 
     await test.step("J20.5 the chat's card is done and has the file", async () => {
@@ -1917,6 +1968,30 @@ test.describe("tasks, flag on", () => {
         taskResult(card).getByRole("button", { name: "Open report.md" }),
         "the card's result lists report.md",
       ).toBeVisible();
+    });
+
+    await test.step("J20.5b back on Home, the result seen today stays under Ready for you without New, and the quiet day's idea has compact buttons", async () => {
+      await expect
+        .poll(async () => (await taskDetail(page, task.id)).seen, {
+          message: "the result should read as seen",
+          timeout: KEEPER_TIMEOUT,
+        })
+        .toBe(true);
+      await openTasksHome(page);
+      const feed = await homeFeed(page);
+      const card = feed.cards.find((c) => c.task.id === task.id);
+      expect
+        .soft(
+          card ? [card.kind, card.task.seen] : null,
+          "a result seen today stays in Home's feed, marked seen",
+        )
+        .toEqual(["result", true]);
+      await expectSeenResultStays(page, "Open report.md", { soft: true });
+      expect(
+        feed.idea?.ask,
+        "nothing needs the person and nothing is new: the day offers an idea",
+      ).toBeTruthy();
+      await expectCompactIdeaButtons(page, feed.idea!.ask);
     });
 
     await test.step("J20.6 each model turn ran once and was charged as billed", async () => {
@@ -3321,4 +3396,129 @@ function pick(task: {
     steps: task.steps,
     standing: task.standing,
   };
+}
+
+// A next run as Home's team row and Every week say it: "Fri, 8:00 AM",
+// "Today, 8:00 AM", or past the week "Feb 29, 12:00 AM"; never "Next ...".
+const NEXT_RUN_TEXT =
+  /^(Today|Mon|Tue|Wed|Thu|Fri|Sat|Sun|[A-Z][a-z]{2} \d{1,2}), \d{1,2}:\d{2}\s(AM|PM)$/;
+// The chat's Scheduled card: "Next run Fri, Dec 18, 8:00 AM. Nothing to do
+// until then."
+const SCHEDULED_CARD_NEXT_RUN =
+  /^Next run (Mon|Tue|Wed|Thu|Fri|Sat|Sun), [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2}\s(AM|PM)\. Nothing to do until then\.$/;
+
+/** At 390 px, In motion's one row puts the meter under the words, as wide
+ *  as them, and holds the title to two lines; back at 1280 the meter sits
+ *  right of the words again. Checked softly, then the window is put back. */
+async function expectMotionRowAtPhoneWidth(page: Page) {
+  const motion = homeSection(page, "In motion");
+  const meter = motion.getByRole("progressbar");
+  const titleID = await meter.getAttribute("aria-labelledby");
+  const title = page.locator(`[id="${titleID}"]`);
+  const original = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  try {
+    await expect(meter).toBeVisible();
+    const [titleBox, meterBox] = await Promise.all([
+      title.boundingBox(),
+      meter.boundingBox(),
+    ]);
+    expect
+      .soft(
+        meterBox!.y,
+        "at 390 px the meter sits under the title, not beside it",
+      )
+      .toBeGreaterThanOrEqual(titleBox!.y + titleBox!.height);
+    expect
+      .soft(
+        Math.abs(meterBox!.width - titleBox!.width),
+        `at 390 px the meter (${meterBox!.width}px) is as wide as the words (${titleBox!.width}px)`,
+      )
+      .toBeLessThan(2);
+    expect
+      .soft(
+        await title.evaluate((el) => getComputedStyle(el).webkitLineClamp),
+        "at 390 px the title holds to two lines",
+      )
+      .toBe("2");
+  } finally {
+    if (original) await page.setViewportSize(original);
+  }
+  await expect(meter).toBeVisible();
+  const [titleBox, meterBox] = await Promise.all([
+    title.boundingBox(),
+    meter.boundingBox(),
+  ]);
+  expect
+    .soft(meterBox!.x, "at 1280 px the meter sits right of the words")
+    .toBeGreaterThanOrEqual(titleBox!.x + titleBox!.width);
+  expect
+    .soft(
+      await title.evaluate((el) => getComputedStyle(el).webkitLineClamp),
+      "at 1280 px the title is not clamped",
+    )
+    .not.toBe("2");
+}
+
+/** Home, read again after a result was seen: the result still shows under
+ *  Ready for you (its file row named *file*), with no New mark, and the
+ *  section does not count it as new. */
+async function expectSeenResultStays(
+  page: Page,
+  file: string,
+  { soft = false }: { soft?: boolean } = {},
+) {
+  function check(actual: Locator, message: string) {
+    return soft ? expect.soft(actual, message) : expect(actual, message);
+  }
+  const ready = homeSection(page, "Ready for you");
+  await check(
+    ready.getByRole("button", { name: file, exact: true }),
+    "the result seen today stays under Ready for you",
+  ).toBeVisible();
+  await check(
+    yourTasks(page).getByText("New", { exact: true }),
+    "a seen result has no New mark",
+  ).toHaveCount(0);
+  await check(
+    ready.getByText(/^\d+ new$/),
+    "Ready for you counts only new results",
+  ).toHaveCount(0);
+}
+
+/** The quiet day's idea card (named by its *ask*): "Yes, start" and
+ *  "Another idea" are as wide as their words, on one line, at 1280 and at
+ *  390 px, never stretched across the card. */
+async function expectCompactIdeaButtons(page: Page, ask: string) {
+  const card = yourTasks(page).getByRole("article", { name: ask, exact: true });
+  await expect(card, "the idea's card shows").toBeVisible();
+  const start = card.getByRole("button", { name: "Yes, start", exact: true });
+  const another = card.getByRole("button", {
+    name: "Another idea",
+    exact: true,
+  });
+  const original = page.viewportSize();
+  try {
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
+      await expect(start).toBeVisible();
+      const [cardBox, startBox, anotherBox] = await Promise.all([
+        card.boundingBox(),
+        start.boundingBox(),
+        another.boundingBox(),
+      ]);
+      expect
+        .soft(
+          Math.abs(startBox!.y - anotherBox!.y),
+          `at ${width} px the two buttons sit on one line`,
+        )
+        .toBeLessThan(2);
+      expect(
+        startBox!.width + anotherBox!.width,
+        `at ${width} px the buttons (${startBox!.width}px and ${anotherBox!.width}px) are as wide as their words, not the card (${cardBox!.width}px)`,
+      ).toBeLessThan(cardBox!.width * (width === 390 ? 0.8 : 0.6));
+    }
+  } finally {
+    if (original) await page.setViewportSize(original);
+  }
 }

@@ -120,7 +120,8 @@ describe("the task card in its chat", () => {
         next_run_at: new Date("2026-12-08T09:00:00Z"),
       },
       "Status: Scheduled",
-      null,
+      // The weekday, the date and the time (the tests run in UTC).
+      "Next run Tue, Dec 8, 9:00 AM. Nothing to do until then.",
     ],
     [
       { status: "CANCELLED", live_status: "CANCELLED" },

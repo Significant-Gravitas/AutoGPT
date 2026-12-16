@@ -1,6 +1,7 @@
 import { screen, within } from "@/tests/integrations/test-utils";
 import { describe, expect, test } from "vitest";
 import { tenEmails } from "../__fixtures__/cards";
+import { newResults } from "../__fixtures__/edges";
 import { emptyView, max, needsYou } from "../__fixtures__/people";
 import type { HomeTaskCardView } from "../types";
 import { renderHomeTasks } from "./renderHomeTasks";
@@ -83,5 +84,51 @@ describe("The decision card on a narrow Home", () => {
         name: "The 10 emails Max wrote",
       }),
     ).toBeDefined();
+  });
+});
+
+// An Expert's opening question: no steps and no choices, so nothing for a
+// right side to show.
+const openingQuestion: HomeTaskCardView = {
+  id: "q-opening",
+  kind: "question",
+  label: "Question",
+  expert: max,
+  ask: "Which product outcome should I start with?",
+  actions: [{ kind: "open_chat", label: "Answer in the chat" }],
+  work: null,
+};
+
+describe("A card with no right side", () => {
+  // Container queries do not run in jsdom: these read the classes that
+  // decide how wide the card is on a wide Home.
+  test("takes one column of the grid Ready for you uses, as a lone result does", () => {
+    const [result] = newResults.cards;
+    renderHomeTasks(
+      emptyView({ cards: [openingQuestion, result], team: [needsYou(max)] }),
+    );
+
+    const ask = screen.getByRole("article", { name: openingQuestion.ask });
+    expect(ask.querySelector("[data-slot='card-work']")).toBeNull();
+    const cell = ask.closest("[data-slot='card-cell']");
+    expect(cell, "the card sits in a cell of a grid").not.toBeNull();
+    expect(cell!.className).not.toMatch(/col-span-2/);
+    const grid = cell!.parentElement!;
+    expect(grid.className).toMatch(/@min-\[780px\]:grid-cols-2/);
+
+    const ready = screen.getByRole("region", { name: "Ready for you" });
+    const resultCard = within(ready).getByRole("article", { name: result.ask });
+    const resultGrid = resultCard.closest("[class*='grid-cols-2']");
+    expect(resultGrid).not.toBeNull();
+    expect(grid.className).toBe(resultGrid!.className);
+  });
+
+  test("a card with a right side still spans both columns", () => {
+    renderHomeTasks(emptyView({ cards: [tenEmails], team: [needsYou(max)] }));
+
+    const card = screen.getByRole("article", { name: tenEmails.ask });
+    const cell = card.closest("[data-slot='card-cell']");
+    expect(cell, "the card sits in a cell of a grid").not.toBeNull();
+    expect(cell!.className).toMatch(/@min-\[780px\]:col-span-2/);
   });
 });

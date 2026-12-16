@@ -240,6 +240,32 @@ describe("In motion", () => {
     expect(meter.className).toContain("[&>div]:motion-reduce:transition-none");
   });
 
+  // Container queries do not run in jsdom: this reads the classes that
+  // decide what a phone shows.
+  test("on a narrow Home the meter sits under the words at full width and the title holds to two lines", async () => {
+    serveFeeds(
+      homeFeed({
+        in_motion: [funnel],
+        team: [member(max, "working", { working: 1 })],
+      }),
+    );
+    renderTasksFeed();
+
+    const motion = await screen.findByRole("region", { name: "In motion" });
+    const title = within(motion).getByText("Trial-to-paid funnel");
+    expect(title.className).toMatch(/(^|\s)line-clamp-2(\s|$)/);
+    expect(title.className).toContain("@min-[580px]:line-clamp-none");
+    const meter = within(motion).getByRole("progressbar", {
+      name: "Trial-to-paid funnel",
+    });
+    const end = meter.parentElement!;
+    expect(end.className).toMatch(/(^|\s)w-full(\s|$)/);
+    expect(end.className).toContain("@min-[580px]:w-28");
+    const cell = meter.closest("[class*='col-start-2']");
+    expect(cell, "the meter sits in the words' column").not.toBeNull();
+    expect(within(motion).getByRole("listitem").contains(cell)).toBe(true);
+  });
+
   test("a task with no steps shows no progress", async () => {
     serveFeeds(
       homeFeed({
@@ -291,6 +317,25 @@ describe("Every week", () => {
     expect(push).toHaveBeenCalledWith(
       "/copilot?sessionId=chat-t-brief#task-t-brief",
     );
+  });
+
+  test("a repeat that runs later today ends its row with Today", async () => {
+    // NOW is Friday 3:00 PM UTC.
+    serveFeeds(
+      homeFeed({
+        scheduled: [
+          scheduled("t-brief", {
+            next_run_at: new Date("2026-12-04T17:00:00Z"),
+          }),
+        ],
+        team: [member(remy, "scheduled", { scheduled: 1 })],
+      }),
+    );
+    renderTasksFeed();
+
+    const week = await screen.findByRole("region", { name: "Every week" });
+    expect(within(week).getByText(/^Today, 5:00\sPM$/)).toBeDefined();
+    expect(within(week).queryByText(/^Fri, /)).toBeNull();
   });
 
   test("a scheduled task with a count under 2 shows no count", async () => {

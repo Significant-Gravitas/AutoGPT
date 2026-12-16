@@ -81,7 +81,7 @@ export const emptyHome: HomeTasksView = emptyView();
 export const scheduledOnly: HomeTasksView = emptyView({
   team: [
     ready(otto),
-    { expert: frankie, state: "scheduled", nextRun: "tomorrow 9:00 AM" },
+    { expert: frankie, state: "scheduled", nextRun: "Sat, 9:00 AM" },
   ],
   scheduled: [
     {

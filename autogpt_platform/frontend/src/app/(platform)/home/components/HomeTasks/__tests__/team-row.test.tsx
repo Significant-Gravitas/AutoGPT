@@ -77,11 +77,14 @@ describe("Your team", () => {
     ]);
   });
 
-  test("shows the next run of a scheduled teammate", () => {
+  test("shows the next run of a scheduled teammate as the day and time, with no Next", () => {
     renderHomeTasks(quietDay);
 
-    expect(memberNames()).toContain("Frankie, Next tomorrow 9:00 AM");
-    expect(memberNames()).toContain("Remy, Next Friday 10:00 AM");
+    expect(memberNames()).toContain("Frankie, Sat, 9:00 AM");
+    expect(memberNames()).toContain("Remy, Fri, 10:00 AM");
+    expect(memberNames().filter((name) => / Next /.test(name ?? ""))).toEqual(
+      [],
+    );
     expect(within(teamRow()).queryByText("Hire an Expert")).toBeNull();
   });
 

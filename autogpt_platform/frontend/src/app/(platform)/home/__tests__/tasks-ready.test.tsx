@@ -433,3 +433,111 @@ describe("Ready for you: a result card", () => {
     expect(mark.className).not.toMatch(/bg-|rounded-pill/);
   });
 });
+
+describe("Ready for you: a result seen today", () => {
+  // NOW is Friday 3:00 PM, and the tests run in UTC.
+  const TODAY_10AM = new Date("2026-12-04T10:00:00Z");
+  const YESTERDAY_10PM = new Date("2026-12-03T22:00:00Z");
+  const fresh = "Buffer is the best fit for a team of two.";
+  const earlier = "Every total in this week's numbers adds up.";
+  const lastNight = "The churn digest is in your inbox.";
+
+  /** The feed as the server sends it: the new result first, then those
+   *  seen in the last day, newest first. */
+  function seenTodayFeed() {
+    const newOne = finished("t-new", { found: fresh, files: [] }, fresh);
+    const seenToday = finished(
+      "t-seen-today",
+      { found: earlier, files: [] },
+      earlier,
+      {
+        title: "Weekly totals",
+        seen: true,
+        finished_at: TODAY_10AM,
+        next_step: null,
+      },
+    );
+    const seenYesterday = finished(
+      "t-seen-yesterday",
+      { found: lastNight, files: [] },
+      lastNight,
+      {
+        title: "Churn digest",
+        seen: true,
+        finished_at: YESTERDAY_10PM,
+        next_step: null,
+      },
+    );
+    return homeFeed({
+      cards: [
+        resultCardFor(newOne),
+        resultCardFor(seenToday),
+        resultCardFor(seenYesterday),
+      ],
+      team: [
+        member(remy, "new_result", { new_results: 1 }),
+        member(null, "ready"),
+      ],
+    });
+  }
+
+  test("stays under Ready for you after the new one, without New, and only the new one counts", async () => {
+    vi.stubGlobal("IntersectionObserver", ShownOnCue);
+    serveFeeds(seenTodayFeed());
+    const seen = capturePosts(/\/api\/tasks\/[^/]+\/seen$/);
+    renderTasksFeed();
+
+    const newCard = await readyCard(fresh);
+    const ready = screen.getByRole("region", { name: "Ready for you" });
+    expect(
+      within(ready)
+        .getAllByRole("article")
+        .map((card) => card.getAttribute("aria-labelledby"))
+        .map((id) => document.getElementById(id!)?.textContent),
+    ).toEqual([fresh, earlier]);
+    expect(
+      within(ready).queryByRole("article", { name: lastNight }),
+    ).toBeNull();
+
+    const seenCard = within(ready).getByRole("article", { name: earlier });
+    expect(within(newCard).getByText("New")).toBeDefined();
+    expect(within(seenCard).queryByText("New")).toBeNull();
+    expect(within(ready).getByText("1 new")).toBeDefined();
+    expect(
+      screen.getByRole("heading", { level: 2, name: "One result is ready" }),
+    ).toBeDefined();
+    const team = screen.getByRole("region", { name: "Your team" });
+    expect(
+      within(team).getByRole("button", { name: "Remy, New result" }),
+    ).toBeDefined();
+
+    await act(async () => scrollIntoView(seenCard));
+    await act(async () => scrollIntoView(newCard));
+    await waitFor(() => expect(seen.urls).toHaveLength(1));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(seen.urls).toHaveLength(1);
+    expect(seen.urls[0]).toMatch(/\/api\/tasks\/t-new\/seen$/);
+  });
+
+  test("with only a seen result, the section shows it with no count", async () => {
+    const [, seenToday] = seenTodayFeed().cards ?? [];
+    serveFeeds(
+      homeFeed({
+        cards: [seenToday],
+        team: [member(remy, "ready"), member(null, "ready")],
+      }),
+    );
+    capturePosts(/\/api\/tasks\/[^/]+\/seen$/);
+    renderTasksFeed();
+
+    const card = await readyCard(earlier);
+    expect(within(card).queryByText("New")).toBeNull();
+    const ready = screen.getByRole("region", { name: "Ready for you" });
+    expect(within(ready).queryByText(/\bnew\b/)).toBeNull();
+    expect(
+      screen.queryByRole("heading", { level: 2, name: /ready/ }),
+    ).toBeNull();
+  });
+});

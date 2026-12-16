@@ -57,6 +57,6 @@ export const allSections: HomeTasksView = emptyView({
     { expert: otto, state: "ready" },
     { expert: frankie, state: "working" },
     { expert: remy, state: "working" },
-    { expert: jules, state: "scheduled", nextRun: "Mon 8:00 AM" },
+    { expert: jules, state: "scheduled", nextRun: "Mon, 8:00 AM" },
   ],
 });

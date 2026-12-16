@@ -60,6 +60,29 @@ export async function expectHomeWide(card: Locator, page: Page) {
   ).toBeLessThan(2);
 }
 
+/** Checks the card takes one of the two columns Home's card grids have from
+ *  780 px of Home's width (two cards to a row, 14 px apart), as a lone
+ *  result does: a card with nothing on its right is never stretched across
+ *  Home with an empty half. Give or take a pixel of rounding each side. */
+export async function expectHalfHome(card: Locator, page: Page) {
+  const column = yourTasks(page).locator("> div").first();
+  const [cardBox, columnBox] = await Promise.all([
+    card.boundingBox(),
+    column.boundingBox(),
+  ]);
+  expect(cardBox, "the card should be on the page").not.toBeNull();
+  expect(columnBox, "Home's column should be on the page").not.toBeNull();
+  expect(
+    columnBox!.width,
+    "Home should be wide enough for two cards to a row",
+  ).toBeGreaterThanOrEqual(780);
+  const half = (columnBox!.width - 14) / 2;
+  expect(
+    Math.abs(cardBox!.width - half),
+    `the card (${cardBox!.width}px) should take half of Home (${half}px)`,
+  ).toBeLessThan(2);
+}
+
 /** Checks In motion lists one task, with its steps' meter out of `total`
  *  ("1 of 3 done", as the chat's card counts it), `done` of them done when
  *  given, and that the heading counts it, never "You're clear". */

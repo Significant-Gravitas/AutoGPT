@@ -11,6 +11,12 @@ from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession, ExpertTask, ExpertTaskEvent
 
 from backend.copilot import db as chat_db
+from backend.copilot.tools.models import (
+    ClarificationNeededResponse,
+    ClarifyingQuestion,
+    ExpertOnboardingResponse,
+    ExpertOnboardingStep,
+)
 from backend.data import expert_task_reads, expert_tasks
 from backend.data.expert_task_fixtures import (
     new_chat,
@@ -385,3 +391,75 @@ async def test_the_gates_rows_for_answers_come_back_by_chat_after_each_ones_row(
     assert [row.sequence for row in rows[other]] == [0]
     assert await expert_task_reads.get_gate_answer_rows(user_id, {chat: 4}) == {}
     assert await expert_task_reads.get_gate_answer_rows(user_id, {}) == {}
+
+
+def _opening_card(*questions: str) -> str:
+    """An Expert's opening question card as its tool row stores it."""
+    return ExpertOnboardingResponse(
+        message=questions[0],
+        expert_id="expert-1",
+        greeting="Hi, I'm here to clear the routine off your plate.",
+        steps=[
+            ExpertOnboardingStep(
+                question=question, keyword=f"k{n}", options=["One", "Two"]
+            )
+            for n, question in enumerate(questions)
+        ],
+    ).model_dump_json()
+
+
+def _asked(*questions: str) -> str:
+    """``ask_question``'s tool row for *questions*."""
+    return ClarificationNeededResponse(
+        message="; ".join(questions),
+        questions=[
+            ClarifyingQuestion(question=question, keyword=f"k{n}")
+            for n, question in enumerate(questions)
+        ],
+    ).model_dump_json()
+
+
+async def test_the_questions_each_chat_last_asked_come_back_in_order(
+    user_id, other_user_id
+):
+    """Each chat's newest asking row, an opening question card or an
+    ``ask_question``, read as the questions it asked, in order. A chat
+    that asked nothing, a row that does not parse and another user's chat
+    are absent."""
+    opening, asked_later, plain, broken, theirs = (
+        await new_chat(user_id),
+        await new_chat(user_id),
+        await new_chat(user_id),
+        await new_chat(user_id),
+        await new_chat(other_user_id),
+    )
+    await _row(
+        opening,
+        1,
+        "tool",
+        _opening_card(
+            "Which product outcome should I start with?",
+            "Which calendar should I read?",
+        ),
+    )
+    await _row(opening, 2, "assistant", "Tap an answer whenever you are ready.")
+    await _row(asked_later, 1, "tool", _opening_card("Which outcome first?"))
+    await _row(asked_later, 2, "user", "Weekly digest")
+    await _row(asked_later, 3, "tool", _asked("Which folder first?", "Which name?"))
+    await _row(plain, 0, "user", "What's a good subject line?")
+    await _row(plain, 1, "assistant", "Six to nine words.")
+    await _row(broken, 1, "tool", '{"type": "expert_onboarding", "steps": [')
+    await _row(theirs, 1, "tool", _opening_card("Their question?"))
+
+    questions = await expert_task_reads.get_asked_questions(
+        user_id, [opening, asked_later, plain, broken, theirs]
+    )
+
+    assert questions == {
+        opening: [
+            "Which product outcome should I start with?",
+            "Which calendar should I read?",
+        ],
+        asked_later: ["Which folder first?", "Which name?"],
+    }
+    assert await expert_task_reads.get_asked_questions(user_id, []) == {}

@@ -199,7 +199,7 @@ describe("the receipt's repeating list", () => {
         }),
       ),
     ).toEqual([
-      "Stock checkNext run tomorrow 11:00 AM",
+      "Stock checkNext run Sat, 11:00 AM",
       "Weekly reportRuns on its own",
     ]);
   });

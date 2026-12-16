@@ -101,9 +101,35 @@ describe("Your team", () => {
       "Max, Needs you",
       "Remy, New result",
       "Frankie, Working",
-      "Jules, Next tomorrow 9:00 AM",
+      "Jules, Sat, 9:00 AM",
       "Otto, Ready",
     ]);
+  });
+
+  test("a scheduled teammate says the day and time of the next run, and Today on the day, never Next", async () => {
+    // NOW is Friday 3:00 PM UTC: Wednesday is five days on, 5:00 PM today.
+    const wednesday8AM = new Date("2026-12-09T08:00:00Z");
+    const today5PM = new Date("2026-12-04T17:00:00Z");
+    serveFeeds(
+      homeFeed({
+        team: [
+          member(remy, "scheduled", {
+            scheduled: 1,
+            next_run_at: wednesday8AM,
+          }),
+          member(jules, "scheduled", { scheduled: 1, next_run_at: today5PM }),
+          member(null, "ready"),
+        ],
+      }),
+    );
+    renderTasksFeed();
+
+    await screen.findByRole("region", { name: "Your team" });
+    expect(memberNames()).toContain("Remy, Wed, 8:00 AM");
+    expect(memberNames()).toContain("Jules, Today, 5:00 PM");
+    expect(memberNames().filter((name) => /, Next /.test(name ?? ""))).toEqual(
+      [],
+    );
   });
 
   test("a working teammate's dot is the action role, size-2 on the face, and pulses; a new result's is info", async () => {
@@ -214,7 +240,7 @@ describe("Your team", () => {
 
     await screen.findByRole("region", { name: "Your team" });
     await user.click(
-      within(teamRow()).getByRole("button", { name: /^Jules, Next tomorrow/ }),
+      within(teamRow()).getByRole("button", { name: /^Jules, / }),
     );
     const sheet = await screen.findByRole("dialog", { name: /Jules/ });
     expect(within(sheet).getByText("Holiday posts")).toBeDefined();
@@ -236,7 +262,7 @@ describe("Your team", () => {
 
     await screen.findByRole("region", { name: "Your team" });
     const jules = within(teamRow()).getByRole("button", {
-      name: /^Jules, Next tomorrow/,
+      name: /^Jules, /,
     });
     jules.focus();
     await user.keyboard("{Enter}");

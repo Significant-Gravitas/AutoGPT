@@ -31,6 +31,17 @@ describe("A quiet day", () => {
     ).toBeDefined();
   });
 
+  test("the idea's two buttons are as wide as their words, as on every other card", () => {
+    renderHomeTasks(quietDay);
+
+    for (const name of ["Yes, start", "Another idea"]) {
+      const button = screen.getByRole("button", { name });
+      expect(button.className).not.toMatch(
+        /(^|\s)(flex-auto|flex-1|grow|w-full)(\s|$)/,
+      );
+    }
+  });
+
   test("Yes, start hands over the idea", async () => {
     const user = userEvent.setup();
     const { callbacks } = renderHomeTasks(quietDay);
@@ -106,7 +117,7 @@ describe("A quiet day", () => {
       ),
     ).toBeDefined();
     expect(
-      screen.getByRole("button", { name: "Frankie, Next tomorrow 9:00 AM" }),
+      screen.getByRole("button", { name: "Frankie, Sat, 9:00 AM" }),
     ).toBeDefined();
   });
 

@@ -78,6 +78,7 @@ export interface HomeCard {
   kind: string;
   task: Task;
   ask: string;
+  options?: string[];
   approvals: { review_id: string; tool_call_id: string; headline: string }[];
 }
 
@@ -96,6 +97,8 @@ export interface HomeFeed {
   finished_this_week?: number;
   scheduled: (Task & { weeks_in_a_row?: number })[];
   tasks_group: string | null;
+  /** A quiet day's one idea. */
+  idea?: { ask: string } | null;
 }
 
 // ── Turning tasks on for one account ───────────────────────────────────

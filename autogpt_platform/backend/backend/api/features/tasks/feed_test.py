@@ -149,14 +149,72 @@ def test_an_archived_chat_cancels_and_leaves_home():
     assert feed.cards == []
 
 
-def test_seen_results_are_not_cards_but_stay_in_the_finished_list():
-    seen = task_row("seen", S.DONE, finished_at=NOW, seen_at=NOW)
+def test_a_task_closed_with_nothing_to_show_is_no_card_but_stays_in_the_finished_list():
+    """Seen the moment it finished (``seen_at == finished_at``): the keeper
+    closed it quietly, so there is no result to show, today or later."""
+    quiet = task_row("quiet", S.DONE, finished_at=NOW, seen_at=NOW)
     new = task_row("new", S.DONE, finished_at=NOW - timedelta(hours=1))
-    feed = compose([], finished=[seen, new])
+    feed = compose([], finished=[quiet, new])
 
     assert [card.task.id for card in feed.cards] == ["new"]
-    assert [view.id for view in feed.finished] == ["seen", "new"]
+    assert [view.id for view in feed.finished] == ["quiet", "new"]
     assert feed.finished_this_week == 2
+
+
+def _finished_today():
+    """Four finished tasks of Max's: a new result, one seen since, one
+    closed with nothing to show, and one seen and finished yesterday."""
+    return [
+        task_row("new", S.DONE, finished_at=NOW - timedelta(hours=3)),
+        task_row(
+            "seen",
+            S.DONE,
+            finished_at=NOW - timedelta(hours=2),
+            seen_at=NOW - timedelta(hours=1),
+        ),
+        task_row(
+            "quiet",
+            S.DONE,
+            finished_at=NOW - timedelta(hours=4),
+            seen_at=NOW - timedelta(hours=4),
+        ),
+        task_row(
+            "old",
+            S.DONE,
+            finished_at=NOW - timedelta(hours=30),
+            seen_at=NOW - timedelta(hours=29),
+        ),
+    ]
+
+
+def test_a_result_seen_today_stays_after_the_new_ones_and_is_not_news():
+    """A result looked at once stays on Home for the day, after the new
+    ones and marked seen; only the new one counts as news."""
+    feed = compose([], finished=_finished_today())
+
+    assert [(card.task.id, card.task.seen) for card in feed.cards] == [
+        ("new", False),
+        ("seen", True),
+    ]
+    assert all(card.kind == "result" for card in feed.cards)
+    assert feed.summary.new_results == 1
+    assert _max_row(feed).new_results == 1
+    assert _max_row(feed).state == "new_result"
+
+
+def test_a_seen_result_alone_keeps_the_day_quiet():
+    """Nothing new and nothing to answer: the seen result stays, and the
+    day still offers its idea; Max has nothing new."""
+    [_, seen, *_] = _finished_today()
+    ideas = [idea(n) for n in range(5)]
+
+    feed = compose([], finished=[seen], ideas=ideas)
+
+    assert [card.task.id for card in feed.cards] == ["seen"]
+    assert feed.idea == ideas[0]
+    assert feed.other_ideas == ideas[1:4]
+    assert feed.summary.new_results == 0
+    assert _max_row(feed).state == "ready"
 
 
 def test_a_quiet_day_offers_one_idea_and_three_more():
@@ -433,14 +491,52 @@ def test_an_experts_opening_question_needs_the_person_and_names_them():
         title="Getting started",
         last_turn_at=NOW - timedelta(seconds=20),
     )
-    ended = chat_row("chat-k", updated_at=NOW - timedelta(seconds=30))
+    ended = chat_row(
+        "chat-k",
+        updated_at=NOW - timedelta(seconds=30),
+        questions=[
+            "Which product outcome should I start with?",
+            "Which calendar should I read?",
+        ],
+    )
 
     feed = compose([task], chats={"chat-k": ended})
 
     [card] = feed.cards
     assert card.kind == "question" and card.expert == MAX
-    assert card.ask == "I need your answer in the chat."
+    # The headline is the Expert's first question; the choices stay in the
+    # chat, so the card answers there.
+    assert card.ask == "Which product outcome should I start with?"
+    assert card.options == []
     assert (_max_row(feed).state, _max_row(feed).needs_you) == ("needs_you", 1)
+
+
+def test_an_opening_question_nobody_could_read_still_asks_for_the_answer():
+    """With the questions unknown (the read failed or found none), the card
+    keeps today's words."""
+    task = task_row("k", S.NEEDS_YOU, waiting_on=QUESTION, title="Getting started")
+
+    [card] = compose([task]).cards
+
+    assert card.ask == "I need your answer in the chat."
+
+
+def test_a_question_card_asking_several_leads_with_the_first():
+    """``ask_question`` with several questions stores them joined; the card
+    leads with the first, as asked, and the chat answers them all."""
+    task = task_row("q", S.NEEDS_YOU, waiting_on=QUESTION)
+    chat = chat_row(
+        "chat-q",
+        question="Which folder first?; Which name?",
+        question_asked_at=NOW - timedelta(minutes=5),
+        questions=["Which folder first?", "Which name?"],
+    )
+
+    [card] = compose([task], chats={"chat-q": chat}).cards
+
+    assert card.kind == "question"
+    assert card.ask == "Which folder first?"
+    assert card.options == []
 
 
 def test_in_motion_lists_the_tasks_being_worked_on_newest_first():
