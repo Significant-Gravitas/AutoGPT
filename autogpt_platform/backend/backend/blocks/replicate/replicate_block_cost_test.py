@@ -212,6 +212,14 @@ async def test_community_model_is_charged_by_run_time(fake_replicate):
             id="non-positive-cap-takes-the-default",
         ),
         pytest.param(
+            "anthropic/claude-sonnet-5",
+            {"prompt": "x" * 100, "max_tokens": 0},
+            {},
+            "hello",
+            100 * 2e-6 + 8192 * 10e-6,
+            id="non-positive-cap-takes-the-default-not-the-maximum",
+        ),
+        pytest.param(
             "bytedance/seedance-1.5-pro",
             {"resolution": "480p", "generate_audio": False, "duration": 5},
             {},
