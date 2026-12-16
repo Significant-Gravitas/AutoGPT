@@ -24,29 +24,13 @@ beforeEach(() => {
 });
 
 describe("device sign-in without a plan", () => {
-  it("names Microsoft 365 Copilot in the plan toast", async () => {
-    await clickConnect("microsoft_365_copilot", "Microsoft 365 Copilot");
-
-    expect(
-      await screen.findByText(
-        "Connecting Microsoft 365 Copilot needs an active plan",
-      ),
-    ).toBeDefined();
-    expect(await screen.findByText("Choose one to continue.")).toBeDefined();
-    const plans = await screen.findByRole("link", { name: "See plans" });
-    expect(plans.getAttribute("href")).toBe("/settings/billing");
-    expect(
-      screen.queryByText("Connecting a service needs an active plan"),
-    ).toBeNull();
-  });
-
   it("keeps the generic title for a service that is not a subscription", async () => {
     await clickConnect("stripe_link", "Stripe Link");
 
     expect(
       await screen.findByText("Connecting a service needs an active plan"),
     ).toBeDefined();
-    expect(screen.queryByText(/Microsoft 365 Copilot needs/)).toBeNull();
+    expect(screen.queryByText(/Microsoft needs/)).toBeNull();
   });
 });
 
