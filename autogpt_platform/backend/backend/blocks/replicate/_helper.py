@@ -307,8 +307,8 @@ async def model_makes_files(
                 return _has_file(await _output_schemas(http, model_name, version))
     except Exception:
         logger.warning(
-            "Could not read the output schema of Replicate model %s",
-            _shorten(model_name),
+            f"Could not read the output schema of Replicate model "
+            f"{_shorten(model_name)}",
             exc_info=True,
         )
         return True
@@ -386,15 +386,24 @@ async def save_output_files(
                     )
                 except VirusDetectedError as e:
                     if e.threat_name.startswith(LIMITS_EXCEEDED):
-                        logger.warning("Could not save a Replicate file: %s", e)
+                        logger.warning(f"Could not save a Replicate file: {e}")
                         continue
                     raise ValueError(str(e)) from e
-                except Exception:
-                    logger.warning("Could not save a Replicate file", exc_info=True)
+                except Exception as e:
+                    # Only the host and the kind of error: the error, and the
+                    # ones it was raised from, carry the link and its signature.
+                    status = getattr(e, "status_code", None)
+                    error = (
+                        f"{type(e).__name__} {status}" if status else type(e).__name__
+                    )
+                    logger.warning(
+                        f"Could not save a Replicate file from {_link_host(url)}: "
+                        f"{error}"
+                    )
                     continue
                 saved.append(file)
     except TimeoutError:
-        logger.warning("Saving Replicate files took over %ds", _SAVE_TIMEOUT_SECONDS)
+        logger.warning(f"Saving Replicate files took over {_SAVE_TIMEOUT_SECONDS}s")
     return saved
 
 
@@ -405,9 +414,10 @@ async def _file_urls(
     unknown = {url: host for url, host in hosts.items() if not _is_file_host(host)}
     if makes_files and unknown and not await makes_files():
         # Only the hosts: a link can carry a signature.
+        hosts_skipped = ", ".join(sorted(set(unknown.values())))
         logger.warning(
-            "Not saving links on %s: the Replicate model declares no files",
-            ", ".join(sorted(set(unknown.values()))),
+            f"Not saving links on {hosts_skipped}: "
+            "the Replicate model declares no files"
         )
         return [url for url in hosts if url not in unknown]
     return list(hosts)
