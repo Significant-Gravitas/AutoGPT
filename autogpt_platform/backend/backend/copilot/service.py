@@ -25,7 +25,7 @@ from backend.copilot.chat_platform_header import strip_chat_platform_header
 from backend.copilot.onboarding_interview import INTERVIEW_STATE_TAG
 from backend.copilot.prompting import VOICE_TURN_TAG
 from backend.copilot.sandbox_status import SANDBOX_STATUS_TAG
-from backend.data.db_accessors import chat_db, understanding_db
+from backend.data.db_accessors import chat_db, experts_db, understanding_db
 from backend.data.understanding import (
     BusinessUnderstanding,
     format_understanding_for_prompt,
@@ -1004,6 +1004,32 @@ def _is_expert_kickoff_turn(session_messages: list[ChatMessage]) -> bool:
         if session_msg.role == "user":
             return is_expert_kickoff_message(session_msg)
     return False
+
+
+async def _set_expert_kickoff_title(
+    session_id: str, user_id: str | None, expert_id: str | None
+) -> None:
+    """Title a hire's opening chat after the expert.
+
+    The kickoff is a prompt the server wrote, so the title model must never
+    read it. Best effort: a failed lookup leaves the chat untitled.
+    """
+    if not user_id or not expert_id:
+        return
+    try:
+        expert = await experts_db().get_expert(
+            user_id, expert_id, include_workflows=False
+        )
+        if expert is None:
+            return
+        await update_session_title(
+            session_id,
+            user_id,
+            f"Getting started with {expert.name}",
+            only_if_empty=True,
+        )
+    except Exception as e:
+        logger.warning("Failed to set the kickoff title for %s: %s", session_id, e)
 
 
 def _normalize_title_model_for_aux() -> str:
