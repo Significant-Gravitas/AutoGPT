@@ -402,3 +402,27 @@ async def test_a_claim_refused_while_another_is_held_takes_none_of_the_cap(
         "refused": refused,
         "next": await claim(user_id, 2, day, "next"),
     } == {"refused": False, "next": True}
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [dedupe.claim_alert_send, dedupe.claim_daily_send],
+    ids=["alert cap", "daily limit"],
+)
+async def test_a_send_retried_under_its_delivery_id_takes_one_of_the_cap(
+    claim: Any, cap_day: date
+):
+    """Against Redis, two sends a day: a send claimed, then claimed again
+    under the same delivery id, as a redelivered message does, is allowed
+    and takes one of the two, so the next send still goes and the one after
+    is refused."""
+    user_id, day = f"cap-{uuid4()}", cap_day
+
+    claims = [
+        await claim(user_id, 2, day, "retried"),
+        await claim(user_id, 2, day, "retried"),
+        await claim(user_id, 2, day, "next"),
+        await claim(user_id, 2, day, "over"),
+    ]
+
+    assert claims == [True, True, True, False]

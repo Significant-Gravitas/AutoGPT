@@ -41,7 +41,7 @@ from backend.notifications.dedupe import (
     release_alert_send,
     release_claim,
 )
-from backend.notifications.queue import queue_pass_work
+from backend.notifications.queue import RunAgain, queue_pass_work
 from backend.notifications.tenancy import (
     authorized_notification_scopes,
     normalize_scopes,
@@ -204,17 +204,18 @@ async def _flush_user_alerts(
         )
         await _db().mark_alert_conditions_deferred(built.condition_ids)
         return
+    delivered = False
     try:
         delivered = await deliver_notification(
             alerts.alert_event(
                 user_id, built.data, built.authorization_scopes, delivery_id
             )
         )
-    except BaseException:
-        await release_alert_send(user_id, on_day, delivery_id)
-        raise
+    finally:
+        # A send that raised, or that delivered nothing, gives its claim back.
+        if not delivered:
+            await release_alert_send(user_id, on_day, delivery_id)
     if not delivered:
-        await release_alert_send(user_id, on_day, delivery_id)
         return
     await _db().finalize_alert_delivery(
         user_id,
@@ -225,13 +226,13 @@ async def _flush_user_alerts(
     )
 
 
-class BriefingScopeLost(Exception):
+class BriefingScopeLost(RunAgain):
     """A briefing dropped just before its send: the user lost a scope it
     speaks for while it was built. Raised, not returned, so `run_pass_work`
     gives its claim back and the consumer runs the pass again, which builds
-    it for the scopes left. No other pass would come for it this period:
-    `send_due_briefings` publishes once an hour, and only in the user's
-    briefing hour (`is_briefing_due`)."""
+    it for the scopes left, logged at info (`RunAgain`). No other pass would
+    come for it this period: `send_due_briefings` publishes once an hour, and
+    only in the user's briefing hour (`is_briefing_due`)."""
 
 
 async def _build_and_send_briefing(

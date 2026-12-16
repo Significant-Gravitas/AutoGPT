@@ -901,7 +901,10 @@ async def test_delete_uses_exact_org_home_scope():
 
 
 @pytest.mark.asyncio
-async def test_delete_shared_chat_fails_closed_when_share_cascade_fails():
+async def test_a_shared_chat_is_deleted_even_when_revoking_its_shares_fails():
+    """The user asked for the delete, so a failed revoke doesn't refuse it:
+    Sentry reports the shares to clean up, and a run the chat shared stops
+    being served once no shared chat links it."""
     from backend.copilot.db import delete_chat_session
 
     session = _make_session("shared-session", "user-abc").model_copy(
@@ -916,13 +919,17 @@ async def test_delete_shared_chat_fails_closed_when_share_cascade_fails():
         delete_many=delete_many,
         find_first=AsyncMock(return_value=session),
     )
-    cascade = AsyncMock(side_effect=RuntimeError("temporary failure"))
+    revoke = AsyncMock(side_effect=RuntimeError("temporary failure"))
+
+    @asynccontextmanager
+    async def transaction():
+        yield client
+
     with (
         patch.object(PrismaChatSession, "prisma", return_value=client),
-        patch(
-            "backend.copilot.sharing.db.disable_chat_session_share",
-            cascade,
-        ),
+        patch("backend.copilot.db.db.transaction", transaction),
+        patch("backend.copilot.sharing.db.revoke_chat_session_share", revoke),
+        patch("backend.copilot.db.sentry_sdk.capture_exception") as reported,
     ):
         deleted = await delete_chat_session(
             "shared-session",
@@ -931,14 +938,12 @@ async def test_delete_shared_chat_fails_closed_when_share_cascade_fails():
             team_id="team-a",
         )
 
-    assert deleted is False
-    cascade.assert_awaited_once_with(
-        session_id="shared-session",
-        user_id="user-abc",
-        organization_id="org-1",
-        team_id="team-a",
-    )
-    delete_many.assert_not_awaited()
+    assert deleted is True
+    revoke.assert_awaited_once()
+    reported.assert_called_once()
+    where = delete_many.call_args.kwargs["where"]
+    assert where["userId"] == "user-abc"
+    assert where["AND"] == [{"organizationId": "org-1"}, {"teamId": "team-a"}]
 
 
 @pytest.mark.asyncio

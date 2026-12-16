@@ -1,5 +1,6 @@
 """Scheduling and queue hand-off tests for alerts and Briefings."""
 
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -22,7 +23,7 @@ def server() -> None:
 
 
 @pytest.fixture(autouse=True)
-def alert_claims() -> SimpleNamespace:
+def alert_claims() -> Iterator[SimpleNamespace]:
     """The alert cap's claim at delivery (`claim_alert_send`), granted, with
     nothing kept: every flush here is one stand-in account's, so the real
     counter would cap them across tests. The claim itself is

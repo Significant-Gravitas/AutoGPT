@@ -4,7 +4,7 @@ from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 
 from backend.blocks.mcp.block import MCPToolBlock
 from backend.copilot.rate_limit import UserPaywalledError
@@ -170,7 +170,7 @@ async def test_missing_api_key_fails_the_node_unless_the_field_has_a_default(
     captured: dict[str, object] = {}
     block = _block_with_credentials({"credentials": OpenAIKeyInput}, captured)
     block.input_schema.model_fields = {
-        "credentials": SimpleNamespace(default={} if field_has_default else None)
+        "credentials": Field(default={} if field_has_default else None)
     }
     run = execute_node(
         _node(block),
@@ -258,7 +258,10 @@ async def test_a_run_queued_to_use_its_owners_credentials_reads_only_its_runner(
     manager = MagicMock()
     manager.acquire_lease = AsyncMock(side_effect=ValueError("not theirs"))
     block = _block_with_credentials({"credentials": CodexCredentialsInput}, {})
-    block.input_schema.model_fields = {"credentials": SimpleNamespace(default=None)}
+    # Required, without a default: the node can't run without the connection.
+    block.input_schema.model_fields = {
+        "credentials": SimpleNamespace(default=None, is_required=lambda: True)
+    }
     owners = _credential_metadata("owner-cred")
     queued = ExecutionContext.model_validate(
         {
@@ -368,6 +371,9 @@ async def test_a_field_with_a_default_runs_without_only_when_nothing_shared_matc
     manager.acquire_lease = AsyncMock(side_effect=ValueError("not theirs"))
     captured: dict[str, object] = {}
     block = _block_with_credentials({"credentials": CodexCredentialsInput}, captured)
+    block.input_schema.model_fields = {
+        "credentials": SimpleNamespace(default={}, is_required=lambda: False)
+    }
     source = AsyncMock(
         return_value=None,
         side_effect=(
@@ -702,13 +708,14 @@ def _block_with_credentials(
     # A real `CredentialsFieldInfo`, not a stand-in carrying only the one
     # attribute the test happens to need: `execute_node` reads whatever the
     # field declares, so a partial fake fails with an AttributeError the moment
-    # the executor consults another one.
+    # the executor consults another one. Like a real block's, it matches the
+    # field's annotation, which `execute_node` holds the credentials to.
     field_infos = {}
-    for field_name in credential_fields:
+    for field_name, input_type in credential_fields.items():
         discriminator = credential_discriminators.get(field_name)
         field_infos[field_name] = CredentialsFieldInfo(
-            credentials_provider=frozenset({ProviderName.CODEX}),
-            credentials_types=frozenset({"oauth2"}),
+            credentials_provider=frozenset(input_type.allowed_providers()),
+            credentials_types=frozenset(input_type.allowed_cred_types()),
             credential_reference_only=field_name in reference_only_fields,
             discriminator=discriminator[0] if discriminator else None,
             discriminator_mapping=discriminator[1] if discriminator else None,

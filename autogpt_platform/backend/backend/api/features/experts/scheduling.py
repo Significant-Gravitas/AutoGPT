@@ -26,7 +26,11 @@ from backend.data.model import CredentialsMetaInput
 from backend.data.tenancy import agent_graph_attachment_barrier
 from backend.data.user import get_user_by_id
 from backend.util.clients import get_scheduler_client
-from backend.util.exceptions import ExpertRunPausedError, NotFoundError
+from backend.util.exceptions import (
+    ExpertRunPausedError,
+    NotFoundError,
+    ScheduleCreatorAccessRevoked,
+)
 from backend.util.settings import Settings
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
@@ -111,6 +115,14 @@ async def create_workflow_schedule(
             user_timezone=user_timezone,
             expert_id=expert_id,
         )
+    except ScheduleCreatorAccessRevoked as e:
+        # The scheduler's own check of the owner's access refused it
+        # (`add_graph_execution_schedule`): access lost, not setup to finish.
+        logger.info(
+            f"Schedule for expert #{expert_id} workflow #{workflow_row_id} "
+            f"not created (access refused): {e}"
+        )
+        return False
     except Exception as e:
         logger.warning(
             f"Schedule for expert #{expert_id} workflow #{workflow_row_id} "
@@ -120,7 +132,8 @@ async def create_workflow_schedule(
     try:
         # Guarded write makes registration idempotent: only the first
         # concurrent registration claims the row; any loser's job is a
-        # duplicate that must be deleted, never left firing twice.
+        # duplicate that must be deleted, never left firing twice. The lock is
+        # taken again for the record only, never across the scheduler call.
         async with agent_graph_attachment_barrier(graph_id):
             updated = await prisma.models.ExpertWorkflow.prisma().update_many(
                 where={"id": workflow_row_id, "scheduleId": None},

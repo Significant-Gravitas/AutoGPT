@@ -478,6 +478,15 @@ class TestCreateScopedUserPasswordCredential:
         assert resp.status_code == 201
         assert resp.json()["scope"] is None
 
+    @pytest.mark.parametrize(
+        "provider", ["ProviderName.CODEX", "ProviderName.SMTP", "ProviderName.AIRTABLE"]
+    )
+    def test_provider_in_the_python_3_13_form_refused(self, provider: str):
+        resp, create = self._create(provider)
+
+        assert resp.status_code == 422
+        create.assert_not_called()
+
 
 class TestCreateCredentialRejectsBlankSecrets:
     """POST /{provider}/credentials must reject blank secrets and strip padding

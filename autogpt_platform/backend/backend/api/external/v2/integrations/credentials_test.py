@@ -103,6 +103,20 @@ def _api_key(api_key: str, title: str = "t") -> dict:
     return {"type": "api_key", "provider": "openai", "title": title, "api_key": api_key}
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        {**_api_key("sk-x"), "provider": "ProviderName.OPENAI"},
+        {**_login("smtp", None), "provider": "ProviderName.SMTP"},
+    ],
+)
+def test_provider_in_the_python_3_13_form_is_rejected(create: AsyncMock, body: dict):
+    response = client.post("/integrations/credentials", json=body)
+
+    assert response.status_code == 422
+    create.assert_not_awaited()
+
+
 def test_blank_secret_is_rejected_and_nothing_stored(create: AsyncMock):
     response = client.post("/integrations/credentials", json=_api_key("   "))
 

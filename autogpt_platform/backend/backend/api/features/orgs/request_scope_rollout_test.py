@@ -2,9 +2,15 @@ from datetime import UTC, datetime
 from unittest.mock import ANY, AsyncMock
 
 import pytest
+from autogpt_libs.auth import (
+    requires_org_permission,
+    requires_resource_permission,
+    requires_team_permission,
+)
 from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from autogpt_libs.auth.models import RequestContext
+from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from fastapi import FastAPI, HTTPException, Request, Security
 from httpx import ASGITransport, AsyncClient
 from prisma.enums import APIKeyPermission, APIKeyStatus
@@ -48,6 +54,30 @@ def rollout_boundary(monkeypatch, mocker):
     @app.delete("/resource")
     async def resource(ctx: RequestContext = Security(get_request_context)):
         return {"org": ctx.org_id, "team": ctx.team_id}
+
+    @app.get("/org-permission")
+    async def org_permission(
+        ctx: RequestContext = Security(requires_org_permission(OrgAction.VIEW_ORG)),
+    ):
+        return {"org": ctx.org_id}
+
+    @app.get("/team-permission")
+    async def team_permission(
+        ctx: RequestContext = Security(
+            requires_team_permission(TeamAction.VIEW_EXECUTIONS)
+        ),
+    ):
+        return {"org": ctx.org_id}
+
+    @app.get("/resource-permission")
+    async def resource_permission(
+        ctx: RequestContext = Security(
+            requires_resource_permission(
+                OrgAction.VIEW_RESOURCES, TeamAction.VIEW_EXECUTIONS
+            )
+        ),
+    ):
+        return {"org": ctx.org_id}
 
     @app.delete("/cleanup")
     @org_rollout.org_rollout_cleanup
@@ -106,6 +136,72 @@ async def test_disabled_boundary_preserves_personal_context(rollout_boundary, he
     assert response.status_code == 200
     assert response.json() == {"org": "personal", "team": headers.get("X-Team-Id")}
     auth.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path", ["/org-permission", "/team-permission", "/resource-permission"]
+)
+async def test_the_permission_dependencies_go_through_the_boundary(
+    rollout_boundary, path
+):
+    app, _, _ = rollout_boundary
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get(
+            path, headers={"X-Org-Id": "shared", "X-Team-Id": "shared-team"}
+        )
+    assert response.status_code == 403
+    assert "not enabled" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_a_named_team_the_resolver_dropped_is_still_refused(rollout_boundary):
+    """The check reads the team the request names, not the one the resolver
+    settled on: one it dropped as unusable there is refused, never
+    rewritten into the personal scope."""
+    app, auth, default = rollout_boundary
+
+    async def drop_the_team(request: Request, jwt_payload: dict):
+        return RequestContext(
+            user_id=jwt_payload["sub"],
+            org_id="personal",
+            team_id=None,
+            is_org_owner=True,
+            is_org_admin=True,
+            is_org_billing_manager=False,
+            is_team_admin=False,
+            is_team_billing_manager=False,
+            seat_status="ACTIVE",
+        )
+
+    auth.side_effect = drop_the_team
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/resource", headers={"X-Org-Id": "personal", "X-Team-Id": "shared-team"}
+        )
+    assert response.status_code == 403
+    default.assert_awaited_once_with("owner")
+
+
+@pytest.mark.asyncio
+async def test_no_header_reads_nothing(rollout_boundary, mocker):
+    app, auth, default = rollout_boundary
+    gate = mocker.patch.object(
+        org_rollout, "org_collaboration_enabled", AsyncMock(return_value=False)
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post("/resource")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"org": "personal", "team": None}
+    auth.assert_awaited_once()
+    default.assert_not_awaited()
+    gate.assert_not_awaited()
 
 
 @pytest.mark.asyncio

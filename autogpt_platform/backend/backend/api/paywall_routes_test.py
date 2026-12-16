@@ -91,7 +91,6 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/orgs/{org_id}",
     "GET /api/orgs/{org_id}/aliases",
     "POST /api/orgs/{org_id}/aliases",
-    "POST /api/orgs/{org_id}/convert",
     "GET /api/orgs/{org_id}/invitations",
     "POST /api/orgs/{org_id}/invitations",
     "DELETE /api/orgs/{org_id}/invitations/{invitation_id}",
@@ -129,11 +128,6 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/push/unsubscribe",
     "GET /api/store/profile",
     "POST /api/store/profile",
-    "GET /api/transfers",
-    "POST /api/transfers",
-    "POST /api/transfers/{transfer_id}/approve",
-    "POST /api/transfers/{transfer_id}/execute",
-    "POST /api/transfers/{transfer_id}/reject",
     # An organization's own administration, behind the org rollout gate: its
     # avatar and spend, sharing workflows with other organizations, invitation
     # resends and moderating its shared memory. None runs compute.
@@ -256,6 +250,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/copilot/executors",
     "GET /api/copilot/sessions/{session_id}/executor",
     "GET /api/desktop-preview",
+    "GET /api/desktop-preview/stream",
     "GET /api/executions",
     "GET /api/executions/cost-summary",
     "GET /api/experts",
@@ -269,6 +264,8 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/experts/{expert_id}/credentials",
     "GET /api/experts/{expert_id}/detach-preview",
     "GET /api/experts/{expert_id}/onboarding",
+    "GET /api/experts/{expert_id}/routines",
+    "GET /api/experts/{expert_id}/routines/{routine_id}/runs",
     "GET /api/experts/{expert_id}/runs",
     "GET /api/graphs",
     "GET /api/graphs/{graph_id}",
@@ -338,6 +335,10 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/experts/{expert_id}/reset",
     "DELETE /api/experts/{expert_id}/credentials/{credential_id}",
     "DELETE /api/experts/{expert_id}/workflows/{workflow_id}",
+    # Switching a routine off or removing it stops work; switching one on is
+    # what checks the paywall.
+    "POST /api/experts/{expert_id}/routines/{routine_id}/disable",
+    "DELETE /api/experts/{expert_id}/routines/{routine_id}",
     "DELETE /api/graphs/{graph_id}",
     "DELETE /api/graphs/{graph_id}/executions/{graph_exec_id}/share",
     "POST /api/graphs/{graph_id}/executions/{graph_exec_id}/stop",

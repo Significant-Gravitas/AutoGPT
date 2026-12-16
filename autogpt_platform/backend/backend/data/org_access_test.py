@@ -5,19 +5,18 @@ them on to their active members and to the people they have invited; an
 archived organization, a suspended member and a spent invitation pass nothing.
 """
 
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from prisma.models import AuditLog, Organization, OrgInvitation, OrgMember
+from prisma.models import AuditLog, Organization, OrgInvitation, OrgMember, User
 
 from backend.api.features.orgs.db import create_org, transfer_ownership
 from backend.data import org_access, organization_access
 from backend.data.user import get_or_create_user
+from backend.util.exceptions import NotFoundError
 from backend.util.test import SpinTestServer
-
-# These read the real grants (see `no_org_access_grants` in the conftest).
-pytestmark = pytest.mark.real_org_access
 
 
 async def _user(label: str) -> tuple[str, str]:
@@ -260,3 +259,74 @@ async def test_a_transfer_keeps_the_organization_on_for_everyone_in_it(
     await organization_access.set_organization_access(org_id, admin_id, False, None)
     for user_id in (new_owner_id, member_id, invitee_id):
         assert not await _access(user_id), user_id
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_finding_an_account_by_email_matches_the_address_literally(
+    server: SpinTestServer,
+):
+    """An ``_`` in the address asked for matches only an ``_``: support looking
+    up ``team_owner@…`` must not reach ``teamXowner@…``."""
+    suffix = uuid.uuid4().hex[:8]
+    near = await User.prisma().create(
+        data={"id": str(uuid.uuid4()), "email": f"teamXowner-{suffix}@example.com"}
+    )
+
+    assert (
+        await org_access.find_user_id_by_email(f"team_owner-{suffix}@example.com")
+        is None
+    )
+    assert (
+        await org_access.find_user_id_by_email(f"TEAMXOWNER-{suffix}@example.com")
+        == near.id
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_finding_an_account_by_an_email_two_accounts_use_is_refused(
+    server: SpinTestServer,
+):
+    """Two accounts whose addresses differ only in case: only an id can tell
+    which one support means."""
+    suffix = uuid.uuid4().hex[:8]
+    for email in (f"Twins-{suffix}@example.com", f"twins-{suffix}@example.com"):
+        await User.prisma().create(data={"id": str(uuid.uuid4()), "email": email})
+
+    with pytest.raises(ValueError, match="More than one account"):
+        await org_access.find_user_id_by_email(f"twins-{suffix}@example.com")
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_grant_list_matches_its_search_literally(server: SpinTestServer):
+    """An ``_`` in the search matches only an ``_``, as finding by email does."""
+    suffix = uuid.uuid4().hex[:8]
+    admin_id, _ = await _user("admin")
+    wanted, near = [
+        await User.prisma().create(
+            data={
+                "id": str(uuid.uuid4()),
+                "email": f"grant{gap}list-{suffix}@example.com",
+            }
+        )
+        for gap in ("_", "X")
+    ]
+    for user in (wanted, near):
+        await org_access.grant_org_access(user.id, admin_id, None)
+
+    page = await org_access.list_org_access_grants(f"GRANT_LIST-{suffix}", 1, 50)
+
+    assert [grant.user_id for grant in page.grants] == [wanted.id]
+    assert page.total == 1
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_revoking_an_unknown_account_changes_and_logs_nothing(
+    server: SpinTestServer, caplog: pytest.LogCaptureFixture
+):
+    admin_id, _ = await _user("admin")
+
+    with caplog.at_level(logging.INFO, logger=org_access.logger.name):
+        with pytest.raises(NotFoundError):
+            await org_access.revoke_org_access(str(uuid.uuid4()), admin_id)
+
+    assert "disabled organizations" not in caplog.text

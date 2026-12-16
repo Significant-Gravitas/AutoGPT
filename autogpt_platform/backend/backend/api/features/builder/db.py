@@ -19,7 +19,7 @@ from backend.blocks._base import (
     BlockSchema,
     BlockType,
 )
-from backend.blocks.llm import LLMModel
+from backend.data.llm_registry.llm_models import LLMModel
 from backend.data.tenancy import get_user_team_ids, visibility_filter
 from backend.integrations.providers import ProviderName
 from backend.util.cache import cached
@@ -355,7 +355,9 @@ async def _build_cached_search_results(
         )
     if include_marketplace_agents:
         branches.append(
-            _search_marketplace(list(by_creator), search_query, normalized_query)
+            _search_marketplace(
+                list(by_creator), search_query, normalized_query, user_id
+            )
         )
 
     scored_items: list[_ScoredItem] = []
@@ -428,12 +430,14 @@ async def _search_marketplace(
     by_creator: list[str],
     search_query: str,
     normalized_query: str,
+    user_id: str | None = None,
 ) -> _SearchBranchResult:
     marketplace_response = await store_db.get_store_agents(
         creators=by_creator or None,
         search_query=search_query or None,
         page=1,
         page_size=MAX_MARKETPLACE_AGENT_RESULTS,
+        user_id=user_id,
     )
     items = _build_marketplace_items(
         agents=marketplace_response.agents,

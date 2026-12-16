@@ -1,6 +1,8 @@
-"""Tools for listing and deleting scheduled jobs (agent runs + copilot turns)."""
+"""Tools for listing, pausing, resuming and deleting scheduled jobs (graph runs
+and copilot turns)."""
 
 import logging
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 from prisma.enums import APIKeyPermission
@@ -19,7 +21,12 @@ from backend.util.clients import get_scheduler_client
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
 from .base import BaseTool
-from .external_scope import external_tenant, in_tenant
+from .external_scope import (
+    external_tenant,
+    graph_in_reach,
+    graph_not_found,
+    in_tenant,
+)
 from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 logger = logging.getLogger(__name__)
@@ -228,6 +235,10 @@ class ListSchedulesTool(BaseTool):
                     session_id=session_id,
                 )
             graph_id = lib_agent.graph_id
+        elif graph_id is not None and not await graph_in_reach(
+            user_id, graph_id, session
+        ):
+            return graph_not_found(graph_id, "schedule", session)
 
         # include_paused: a paused schedule must stay listable so its id can
         # be handed to resume_schedule or delete_schedule later.
@@ -445,13 +456,22 @@ class _ToggleScheduleTool(BaseTool):
                 session_id=session_id,
             )
         scheduler = get_scheduler_client()
-        if (
-            await _find_scoped_schedule(scheduler, user_id, session, schedule_id)
-            is None
-        ):
+        job = await _find_scoped_schedule(scheduler, user_id, session, schedule_id)
+        if job is None:
             return ErrorResponse(
                 message=f"Schedule '{schedule_id}' not found.",
                 error="schedule_not_found",
+                session_id=session_id,
+            )
+        # Only a paused one: an active one past due is already resumed.
+        if not self._pause and not job.next_run_time and (due := _passed_one_shot(job)):
+            return ErrorResponse(
+                message=(
+                    f"Schedule '{schedule_id}' was due at {due.isoformat()}, which "
+                    "has passed, so resuming it would run it at once. Schedule a "
+                    "new one instead."
+                ),
+                error="schedule_expired",
                 session_id=session_id,
             )
         try:
@@ -459,6 +479,13 @@ class _ToggleScheduleTool(BaseTool):
                 changed = await scheduler.pause_schedule(schedule_id, user_id)
             else:
                 changed = await scheduler.resume_schedule(schedule_id, user_id)
+        except NotFoundError as e:
+            # Deleted since the lookup above.
+            return ErrorResponse(
+                message=f"Schedule not found: {e}",
+                error="schedule_not_found",
+                session_id=session_id,
+            )
         except NotAuthorizedError as e:
             return ErrorResponse(
                 message=f"Not authorized: {e}",
@@ -496,12 +523,32 @@ class _ToggleScheduleTool(BaseTool):
         )
 
 
+def _passed_one_shot(
+    job: GraphExecutionJobInfo | CopilotTurnJobInfo,
+) -> datetime | None:
+    """The time a one-time schedule was due, if that has passed; else None.
+
+    Only a copilot turn can be one-time (`run_at`); a graph schedule is always
+    a cron, so it resumes at its next time. Resumed, a passed one-time schedule
+    would fire at once, and missed fires are not replayed. A `run_at` with no
+    timezone is UTC, as the scheduler stores it.
+    """
+    if not isinstance(job, CopilotTurnJobInfo) or job.run_at is None:
+        return None
+    due = job.run_at if job.run_at.tzinfo else job.run_at.replace(tzinfo=timezone.utc)
+    return due if due <= datetime.now(timezone.utc) else None
+
+
 class PauseScheduleTool(_ToggleScheduleTool):
     _pause = True
 
     @property
     def name(self) -> str:
         return "pause_schedule"
+
+    @property
+    def allow_external_use(self):
+        return True, [APIKeyPermission.WRITE_SCHEDULE]
 
     @property
     def description(self) -> str:
@@ -514,6 +561,14 @@ class ResumeScheduleTool(_ToggleScheduleTool):
     @property
     def name(self) -> str:
         return "resume_schedule"
+
+    @property
+    def allow_external_use(self):
+        # A resumed schedule starts runs again, so it needs what creating one
+        # does: REST's POST /schedules asks for RUN_AGENT on top. That covers
+        # every schedule list_schedules lists, an expert's routines and Otto's
+        # follow-ups included, as delete_schedule reaches them too.
+        return True, [APIKeyPermission.WRITE_SCHEDULE, APIKeyPermission.RUN_AGENT]
 
     @property
     def description(self) -> str:

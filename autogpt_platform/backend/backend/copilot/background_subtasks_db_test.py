@@ -2142,6 +2142,21 @@ async def _made_the_oldest(task: BackgroundTask) -> None:
     )
 
 
+async def _taken_by_the_sweep(task: BackgroundTask) -> bool:
+    """Whether the sweep takes *task* again, however many rows other tests
+    left due before it: each pass takes the oldest due rows and puts them
+    behind the rest, so the passes go on until one takes it, or takes only
+    rows an earlier pass took, when every due row has had its turn."""
+    seen: set[str] = set()
+    while True:
+        swept = {each.id for each in await background_task_db.list_background_tasks()}
+        if task.id in swept:
+            return True
+        if swept <= seen:
+            return False
+        seen |= swept
+
+
 async def _put_off_for(task: BackgroundTask) -> timedelta:
     """How long until the sweep may take *task* (`list_background_tasks`),
     to the millisecond its row keeps."""
@@ -2156,7 +2171,7 @@ async def _put_off_for(task: BackgroundTask) -> timedelta:
 async def test_a_follow_up_put_off_is_left_out_of_the_sweep_until_then(world: World):
     """A follow-up waiting for its busy chat is in the sweep's batch, the
     first row it takes. Put off for an hour, it isn't, whatever else is
-    waiting. Put off for no time, it is due again."""
+    waiting. Put off for no time, the sweep takes it again."""
     task = await world.launch()
     await world.finish_child(task)
 
@@ -2165,7 +2180,7 @@ async def test_a_follow_up_put_off_is_left_out_of_the_sweep_until_then(world: Wo
     await background_task_db.defer_background_followup(task.id, world.user_id, 3600)
     while_put_off = await _in_the_sweep(task)
     await background_task_db.defer_background_followup(task.id, world.user_id, 0)
-    after = await _put_off_for(task) < timedelta(seconds=1)
+    after = await _taken_by_the_sweep(task)
 
     assert {"before": before, "put off": while_put_off, "after": after} == {
         "before": True,

@@ -18,12 +18,12 @@ from typing import TYPE_CHECKING, Any, get_args, get_origin
 from prisma.enums import ContentType
 
 from backend.blocks import get_blocks
-from backend.blocks.llm import LLMModel
 from backend.copilot.db import (
     exclude_dream_sessions_sql,
     exclude_onboarding_interview_sql,
 )
 from backend.data.db import query_raw_with_schema
+from backend.data.llm_registry.llm_models import LLMModel
 from backend.util.docs import get_docs_root
 from backend.util.text import split_camelcase
 

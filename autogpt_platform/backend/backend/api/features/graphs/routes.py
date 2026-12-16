@@ -278,6 +278,8 @@ async def get_graph(
 @router.get(
     path="/graphs/{graph_id}/versions",
     summary="Get all graph versions",
+    # Loaded only to build each version's credentials input schema.
+    response_model_exclude={"__all__": {"sub_graphs"}},
 )
 async def get_graph_all_versions(
     graph_id: str,
@@ -292,7 +294,10 @@ async def get_graph_all_versions(
             raise HTTPException(
                 status_code=404, detail=f"Workflow #{graph_id} not found."
             )
-        return [await _as_read_by(graph, user_id) for graph in graphs]
+        stripped_sub_graphs: dict[int, graph_db.BaseGraph] = {}
+        return [
+            await _as_read_by(graph, user_id, stripped_sub_graphs) for graph in graphs
+        ]
 
 
 @asynccontextmanager
@@ -326,14 +331,19 @@ async def _graph_versions_view(
         yield await read()
 
 
-async def _as_read_by(graph: graph_db.GraphModel, user_id: str) -> graph_db.GraphModel:
+async def _as_read_by(
+    graph: graph_db.GraphModel,
+    user_id: str,
+    stripped_sub_graphs: dict[int, graph_db.BaseGraph] | None = None,
+) -> graph_db.GraphModel:
     """The graph as *user_id* may read it: whole, or as a `shared_copy`
-    (`graph_db.reads_as_owner`)."""
+    (`graph_db.reads_as_owner`). A list of versions passes them all one
+    *stripped_sub_graphs*, so a sub-graph they share is stripped once."""
     if await graph_db.reads_as_owner(
         user_id, graph.owner_type, graph.user_id, graph.organization_id, graph.team_id
     ):
         return graph
-    return graph.shared_copy()
+    return graph.shared_copy(stripped_sub_graphs)
 
 
 @router.post(

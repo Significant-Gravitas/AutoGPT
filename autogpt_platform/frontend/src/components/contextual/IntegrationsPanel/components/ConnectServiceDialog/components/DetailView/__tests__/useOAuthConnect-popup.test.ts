@@ -21,7 +21,7 @@ vi.mock("@/lib/react-query/invalidateConnections", () => ({
 }));
 vi.mock("@/components/molecules/Toast/use-toast", () => ({ toast: vi.fn() }));
 vi.mock("@/components/contextual/PaywallToast/helpers", () => ({
-  toastIfPlanRequired: () => false,
+  toastIfConnectPlanRequired: () => false,
 }));
 vi.mock("@/providers/agent-credentials/credentials-provider", async () => {
   const { createContext } = await import("react");

@@ -27,6 +27,7 @@ from backend.util.exceptions import (
 )
 
 from .base import BaseTool
+from .external_scope import graph_in_reach, graph_not_found
 from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 logger = logging.getLogger(__name__)
@@ -243,6 +244,10 @@ class ListPresetsTool(BaseTool):
                     session_id=session_id,
                 )
             graph_id = lib_agent.graph_id
+        elif graph_id is not None and not await graph_in_reach(
+            user_id, graph_id, session
+        ):
+            return graph_not_found(graph_id, "preset", session)
 
         page_presets, total_count = await _list_scoped_presets(
             user_id, graph_id, session, page, page_size

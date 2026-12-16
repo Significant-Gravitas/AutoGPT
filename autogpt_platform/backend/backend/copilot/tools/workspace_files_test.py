@@ -27,6 +27,7 @@ from backend.copilot.tools.workspace_files import (
     WorkspaceWriteResponse,
     WriteWorkspaceFileTool,
     _read_local_tool_result,
+    _resolve_file,
     _resolve_write_content,
 )
 from backend.data.workspace import WorkspaceFile
@@ -70,6 +71,17 @@ def ephemeral_dir(tmp_path, monkeypatch):
 
 
 class TestValidateEphemeralPath:
+    def test_path_longer_than_any_host_path_is_refused_unresolved(
+        self, ephemeral_dir, mocker
+    ):
+        realpath = mocker.patch("backend.copilot.tools.workdir.os.path.realpath")
+        deep = str(ephemeral_dir) + "/a" * 2_100
+
+        result = validate_ephemeral_path(deep, param_name="test", session_id="s1")
+
+        assert isinstance(result, ErrorResponse)
+        realpath.assert_not_called()
+
     def test_valid_path(self, ephemeral_dir):
         target = ephemeral_dir / "file.txt"
         target.touch()
@@ -1263,6 +1275,87 @@ async def test_an_external_caller_cannot_read_from_deep_in_a_file():
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "external_caller", [False, True], ids=["a chat", "an MCP call"]
+)
+async def test_an_mcp_call_lists_what_the_files_page_shows(external_caller: bool):
+    """An MCP call has no chat of its own: it lists every file but Otto's
+    working ones, and gets no advice about this chat's files."""
+    manager = AsyncMock()
+    manager.list_folders = AsyncMock(return_value=[])
+    manager.list_files = AsyncMock(return_value=[])
+    manager.get_file_count = AsyncMock(return_value=0)
+    session = make_session("user-1")
+    session.external_caller = external_caller
+
+    with patch(
+        "backend.copilot.tools.workspace_files.get_workspace_manager",
+        AsyncMock(return_value=manager),
+    ):
+        resp = await ListWorkspaceFilesTool()._execute(
+            user_id="user-1", session=session
+        )
+
+    assert isinstance(resp, WorkspaceFileListResponse), resp.message
+    for call in (manager.list_folders, manager.list_files, manager.get_file_count):
+        assert call.await_args.kwargs["include_internal"] is not external_caller
+    assert ("Only this chat's files" in resp.message) is not external_caller
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "external_caller, overwrite, expected",
+    [
+        (False, False, (False, False)),
+        (True, False, (True, True)),
+        (True, True, (True, False)),
+    ],
+    ids=["a chat", "an MCP call", "an MCP call that overwrites"],
+)
+async def test_an_mcp_write_may_take_a_name_only_a_hidden_working_file_holds(
+    external_caller: bool, overwrite: bool, expected: tuple[bool, bool]
+):
+    """An MCP client can't see Otto's working files, so without overwrite its
+    write replaces one of those at the path, but never one of the user's."""
+    manager = AsyncMock()
+    manager.write_file = AsyncMock(return_value=_text_file(2))
+    session = make_session("user-1")
+    session.external_caller = external_caller
+
+    with patch(
+        "backend.copilot.tools.workspace_files.get_workspace_manager",
+        AsyncMock(return_value=manager),
+    ):
+        resp = await WriteWorkspaceFileTool()._execute(
+            user_id="user-1",
+            session=session,
+            filename="a.txt",
+            content="hi",
+            overwrite=overwrite,
+        )
+
+    assert isinstance(resp, WorkspaceWriteResponse), resp.message
+    write = manager.write_file.await_args.kwargs
+    assert (write["overwrite"], write["replace_internal_only"]) == expected
+
+
+def test_the_file_tools_tell_mcp_clients_paths_start_at_the_root():
+    """Otto's descriptions scope paths to the chat; an MCP client has none."""
+    tools = [
+        ListWorkspaceFilesTool(),
+        ReadWorkspaceFileTool(),
+        WriteWorkspaceFileTool(),
+        DeleteWorkspaceFileTool(),
+    ]
+    for tool in tools:
+        assert "workspace root" in tool.external_description, tool.name
+        assert "current session" not in tool.external_description, tool.name
+    listing = ListWorkspaceFilesTool().external_parameters["properties"]
+    assert "include_all_sessions" not in listing
+    assert "this chat" not in listing["folder_id"]["description"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_large_text_files_preview_reads_only_its_head():
     manager = AsyncMock()
     manager.get_file_info = AsyncMock(return_value=_text_file(50_000_000))
@@ -1455,3 +1548,48 @@ async def test_workspace_windows_stay_readable_without_another_saved_preview(
             chunks.append(chunk)
             offset += len(chunk)
     assert "".join(chunks) == content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "file_id, path",
+    [("file-9", None), (None, "/notes/missing.txt")],
+    ids=["by id", "by path"],
+)
+async def test_a_file_that_isnt_there_is_file_not_found(file_id, path):
+    """A file id or path naming nothing is an error with its code, as an
+    unknown id is in every tool."""
+    manager = AsyncMock()
+    manager.get_file_info = AsyncMock(return_value=None)
+    manager.get_file_info_by_path = AsyncMock(return_value=None)
+
+    result = await _resolve_file(manager, file_id, path, "s1")
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "file_not_found"
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_file_already_gone_is_file_not_found():
+    info = MagicMock(path="/notes/a.txt", size_bytes=3)
+    info.name = "a.txt"
+    manager = AsyncMock()
+    manager.delete_file = AsyncMock(return_value=False)
+    with (
+        patch(
+            "backend.copilot.tools.workspace_files._resolve_file",
+            AsyncMock(return_value=("file-1", info)),
+        ),
+        patch(
+            "backend.copilot.tools.workspace_files.get_workspace_manager",
+            AsyncMock(return_value=manager),
+        ),
+    ):
+        result = await DeleteWorkspaceFileTool()._execute(
+            user_id="user-1",
+            session=MagicMock(session_id="s1", external_caller=False),
+            file_id="file-1",
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "file_not_found"

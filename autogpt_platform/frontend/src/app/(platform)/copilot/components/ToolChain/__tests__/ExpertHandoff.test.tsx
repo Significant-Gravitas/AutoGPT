@@ -700,3 +700,38 @@ describe("hand-off parts follow the theme", () => {
     },
   );
 });
+
+describe("the title under a proposed expert's name", () => {
+  it("shows the job title the proposal gives", () => {
+    const part = hire("titled");
+    const output = part.output as Record<string, unknown>;
+    renderGroup([
+      {
+        ...part,
+        output: {
+          ...output,
+          preview: {
+            kind: "hire",
+            name: "James",
+            role: "Operations",
+            job_title: "Chief of Staff",
+            tagline: TAGLINE,
+          },
+        },
+      } as ToolUIPart,
+    ]);
+
+    expect(
+      screen.getByText("Chief of Staff · works on it in their own chat"),
+    ).toBeDefined();
+  });
+
+  it("shows a known role by its title when there is no job title", () => {
+    renderGroup([raise("labelled")]);
+
+    expect(
+      screen.getByText("SEO Content Manager · works on it in their own chat"),
+    ).toBeDefined();
+    expect(screen.queryByText(/SEO & Content/)).toBeNull();
+  });
+});

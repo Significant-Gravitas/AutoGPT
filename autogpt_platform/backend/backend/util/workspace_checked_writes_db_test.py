@@ -2,9 +2,11 @@
 database manager's own app and the retrying client Otto's executor and the
 block executor use (`WorkspaceManager._run_scoped`):
 - a member removed once the file is uploaded is refused at its record, and
-  the upload is deleted;
+  the upload is deleted; in a process with its own database connection, by
+  the file row's trigger, answered as the guard's refusal is;
 - a write cancelled while its record is being written keeps its blob, since
-  the database manager commits the record all the same;
+  the database manager commits the record all the same: a file's or a
+  skill's;
 - a team member who is no admin deletes their own file through Otto, until
   they are removed."""
 
@@ -128,6 +130,53 @@ async def test_a_member_removed_after_the_upload_is_refused_at_the_record(
     }
 
 
+async def test_in_process_a_member_removed_after_the_upload_is_refused_by_the_row(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """The same removal in a process with its own database connection, as
+    the API's: nothing there reads whom the write acts for, and the file
+    row's own trigger refuses the record. That refusal is answered as the
+    guard's is (`LiveResourceAccessRevoked`), not as a database error; the
+    blob is deleted and no row is left."""
+    owner, member = await accounts.personal(), await accounts.personal()
+    org_id, team_id = await accounts.team_org(owner)
+    await accounts.join(member, org_id, team_id)
+    workspace = await get_or_create_workspace(member.user_id)
+    storage = _Storage(member.user_id, org_id)
+
+    async def the_storage(**_: Any) -> _Storage:
+        return storage
+
+    monkeypatch.setattr(workspace_module, "get_workspace_storage", the_storage)
+    monkeypatch.setattr(LiveResourceAccessGuard, "check_interval", 600.0)
+    manager = WorkspaceManager(
+        member.user_id,
+        workspace.id,
+        organization_id=org_id,
+        team_id=team_id,
+        access="create",
+    )
+
+    with pytest.raises(LiveResourceAccessRevoked) as refused:
+        await manager.write_file(
+            _CONTENT,
+            "notes.txt",
+            scanned_checksums=[hashlib.sha256(_CONTENT).hexdigest()],
+        )
+
+    rows = await prisma.userworkspacefile.find_many(where={"workspaceId": workspace.id})
+    assert {
+        "refused by the row's trigger": "lacks live organization access"
+        in str(refused.value.__cause__),
+        "rows": rows,
+        "blobs deleted": storage.deleted,
+    } == {
+        "refused by the row's trigger": True,
+        "rows": [],
+        "blobs deleted": storage.stored,
+    }
+
+
 class _Blobs:
     """Blob storage that keeps what it is given, and what it was asked to
     delete."""
@@ -165,15 +214,20 @@ class _ServerKeepsGoing(AnotherProcess):
         self.inner = httpx.ASGITransport(app=apart, raise_app_exceptions=False)
 
 
-async def _until_an_advisory_lock_is_awaited() -> bool:
-    """Whether a session comes to wait for an advisory lock within 10 s,
-    read live from `pg_locks`."""
+async def _until_the_lock_is_awaited(key: str) -> bool:
+    """Whether a session comes to wait for the advisory lock *key* names
+    within 10 s, read live from `pg_locks`, where a 64-bit key is split in
+    two: ``classid`` its high half, ``objid`` its low one."""
     try:
         async with asyncio.timeout(10):
             while True:
                 (row,) = await prisma.query_raw(
                     "SELECT count(*)::int AS n FROM pg_locks "
-                    "WHERE locktype = 'advisory' AND NOT granted"
+                    "WHERE locktype = 'advisory' AND NOT granted "
+                    "AND objsubid = 1 "
+                    "AND ((classid::bigint << 32) | objid::bigint) "
+                    "= hashtextextended($1, 0)",
+                    key,
                 )
                 if row["n"]:
                     return True
@@ -182,14 +236,23 @@ async def _until_an_advisory_lock_is_awaited() -> bool:
         return False
 
 
+@pytest.mark.parametrize(
+    "path, lock",
+    [
+        (None, "workspace-storage:{workspace}"),
+        ("/skills/notes/SKILL.md", "skill-capacity:{workspace}:/skills"),
+    ],
+    ids=["a file", "a skill"],
+)
 async def test_a_write_cancelled_while_its_record_is_written_keeps_its_blob(
-    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch, path: str | None, lock: str
 ):
-    """The record's call is under way, its handler waiting on the
-    workspace's storage lock, when the write is cancelled, as its guard
-    stops one. The database manager's handler carries on and commits the
-    row, as it would in its own process, so the blob stays: the row names a
-    blob that exists."""
+    """The record's call is under way, its handler waiting on a lock it
+    takes, when the write is cancelled, as its guard stops one: a file's
+    call on the workspace's storage lock, a skill's publication on the
+    skill folder's. The database manager's handler carries on and commits
+    the row, as it would in its own process, so the blob stays: the row
+    names a blob that exists."""
     owner, member = await accounts.personal(), await accounts.personal()
     org_id, team_id = await accounts.team_org(owner)
     await accounts.join(member, org_id, team_id)
@@ -208,22 +271,23 @@ async def test_a_write_cancelled_while_its_record_is_written_keeps_its_blob(
     )
     monkeypatch.setattr(LiveResourceAccessGuard, "check_interval", 600.0)
     holding, release = asyncio.Event(), asyncio.Event()
+    key = lock.format(workspace=workspace.id)
 
-    async def hold_the_storage_lock() -> None:
+    async def hold_the_lock() -> None:
         async with prisma.tx() as tx:
             await tx.execute_raw(
-                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-                f"workspace-storage:{workspace.id}",
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key
             )
             holding.set()
             await release.wait()
 
     transport = _ServerKeepsGoing(DatabaseManager().build_fastapi_app())
-    holder = asyncio.create_task(hold_the_storage_lock())
+    holder = asyncio.create_task(hold_the_lock())
     write: asyncio.Task[Any] | None = None
     try:
         async with database_manager(monkeypatch, transport) as (client, _):
             monkeypatch.setattr(workspace_module, "workspace_db", lambda: client)
+            monkeypatch.setattr(workspace_module, "workspace_skill_db", lambda: client)
             monkeypatch.setattr(workspace_module, "credit_db", lambda: client)
             manager = WorkspaceManager(
                 member.user_id,
@@ -237,11 +301,12 @@ async def test_a_write_cancelled_while_its_record_is_written_keeps_its_blob(
             write = asyncio.create_task(
                 manager.write_file(
                     _CONTENT,
-                    "notes.txt",
+                    "SKILL.md" if path else "notes.txt",
+                    path=path,
                     scanned_checksums=[hashlib.sha256(_CONTENT).hexdigest()],
                 )
             )
-            waited = await _until_an_advisory_lock_is_awaited()
+            waited = await _until_the_lock_is_awaited(key)
             write.cancel()
             await asyncio.gather(write, return_exceptions=True)
             # Let the handler have its lock, and the row land.
@@ -260,11 +325,11 @@ async def test_a_write_cancelled_while_its_record_is_written_keeps_its_blob(
     )
 
     assert {
-        "handler waited on the storage lock": waited,
+        "handler waited on the lock": waited,
         "live rows": [row.storagePath for row in rows],
         "blobs deleted": blobs.deleted,
     } == {
-        "handler waited on the storage lock": True,
+        "handler waited on the lock": True,
         "live rows": blobs.stored,
         "blobs deleted": [],
     }

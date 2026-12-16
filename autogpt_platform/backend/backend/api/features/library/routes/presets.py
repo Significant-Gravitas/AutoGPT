@@ -168,6 +168,18 @@ async def create_preset(
     )
 
 
+def _trigger_refusal(failure: str, error: WebhookRegistrationError) -> str:
+    """*error*'s message for a trigger setup or update the provider refused,
+    led by *failure* unless it already says what failed: `triggers._set_up`
+    leads its own with "Could not ...", while a provider's refusal ("Failed to
+    register webhook: ...", or Telegram's bot already being in use) doesn't
+    say whether setup or update failed. Otto reads it too."""
+    message = str(error)
+    if message.startswith("Could not "):
+        return message
+    return f"{failure}: {message}"
+
+
 @router.post(
     "/presets/setup-trigger",
     dependencies=[
@@ -234,7 +246,7 @@ async def setup_trigger(
     except WebhookRegistrationError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Could not set up the trigger: {e}",
+            detail=_trigger_refusal("Could not set up the trigger", e),
         )
 
 
@@ -275,7 +287,8 @@ async def update_preset(
     # update_triggered_preset (see triggers.py) so the copilot update_preset tool
     # reuses the exact same logic. NotFoundError/InvalidInputError are mapped to
     # 404/400 by the global exception handlers; a webhook the provider
-    # wouldn't register (or confirm in time) is a 400, as at setup.
+    # wouldn't register (or confirm in time) is a 400, and setup that is out
+    # of reach a 503, as at setup.
     try:
         return await update_triggered_preset(
             user_id=user_id,
@@ -289,10 +302,15 @@ async def update_preset(
             team_id=ctx.team_id,
             enforce_team_scope=True,
         )
+    except WebhookSetupUnavailableError as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Trigger update is temporarily unavailable: {e}",
+        )
     except WebhookRegistrationError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Could not update the trigger: {e}",
+            detail=_trigger_refusal("Could not update the trigger", e),
         )
 
 

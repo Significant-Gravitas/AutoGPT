@@ -7,6 +7,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlparse
@@ -40,16 +41,32 @@ async def test_a_query_with_no_connection_free_raises_busy_at_the_pools_bound():
         await client.disconnect(db.DISCONNECT_TIMEOUT)
 
 
-def test_bounding_the_pool_wait_sets_it_on_the_connection_url(
+def test_bounding_the_pool_wait_sets_it_on_the_url_the_client_connects_with(
     monkeypatch: pytest.MonkeyPatch,
 ):
+    """The bound reaches the URL Prisma's ``connect`` uses
+    (`Prisma._prepare_connect_args`), not only the attribute it is set on, so
+    a Prisma that stops reading that attribute fails here."""
     monkeypatch.setattr(db.prisma, "_datasource", dict(db.prisma._datasource or {}))
 
     db.bound_pool_wait(10)
 
-    url = urlparse((db.prisma._datasource or {})["url"])
+    _, datasources = db.prisma._prepare_connect_args()
+    [datasource] = datasources or []
+    url = urlparse(datasource["url"])
     assert parse_qs(url.query)["pool_timeout"] == ["10"]
     assert url._replace(query="") == urlparse(db.DATABASE_URL)._replace(query="")
+
+
+def test_bounding_the_pool_wait_fails_loudly_without_prismas_datasource(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A Prisma whose client keeps its URL elsewhere stops the database
+    manager's start, rather than leave its pool wait unbounded."""
+    monkeypatch.setattr(db, "prisma", SimpleNamespace())
+
+    with pytest.raises(RuntimeError, match="_datasource"):
+        db.bound_pool_wait(10)
 
 
 class _Stop(Exception):

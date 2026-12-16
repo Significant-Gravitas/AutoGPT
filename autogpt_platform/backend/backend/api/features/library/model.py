@@ -12,6 +12,7 @@ from backend.data.graph import (
     GraphModel,
     GraphSettings,
     GraphTriggerInfo,
+    graph_model_reusing_sub_graph_models,
 )
 from backend.data.includes import MAX_NODE_INPUT_OUTPUT_FETCH
 from backend.data.model import (
@@ -386,21 +387,36 @@ class LibraryAgent(pydantic.BaseModel):
         execution_count_override: Optional[int] = None,
         schedule_info: Optional[ScheduleInfo] = None,
         store_listing_version_id: Optional[str] = None,
+        graph: Optional[GraphModel] = None,
     ) -> "LibraryAgent":
         """
         Factory method that constructs a LibraryAgent from a Prisma LibraryAgent
-        model instance.
+        model instance. A caller reading several agents passes `graph`, built by
+        `graph_model_reusing_sub_graph_models`, instead of `sub_graphs`. That graph
+        must already be this reader's view of it: the picked files are cleared
+        while it is built, not here.
         """
         if not agent.AgentGraph:
             raise ValueError("Associated Agent record is required.")
         next_runs = schedule_info.next_runs if schedule_info else {}
 
-        graph = GraphModel.from_db(agent.AgentGraph, sub_graphs=sub_graphs)
-        if agent.AgentGraph.userId != agent.userId:
-            # Someone else's agent in this user's library (e.g. from the
-            # marketplace): its input defaults mustn't carry the owner's
-            # picked files or the credentials embedded in them.
-            graph.clear_auto_credentials()
+        with_sub_graphs = graph is not None or sub_graphs is not None
+        if graph is None:
+            # Built by the same rule a batch read uses, so one decision covers
+            # the workflow and each of its sub-workflows: whoever does not own
+            # one sees none of the files picked in it, nor the credentials
+            # embedded in them. That is the case for someone else's agent in
+            # this user's library, e.g. one from the marketplace.
+            graph = graph_model_reusing_sub_graph_models(
+                agent.AgentGraph, sub_graphs or [], {}, agent.userId
+            )
+        elif (graph.id, graph.version) != (
+            agent.agentGraphId,
+            agent.agentGraphVersion,
+        ):
+            # Every field below is read off `graph`, so the wrong one would
+            # describe another workflow under this agent's name.
+            raise ValueError("The graph passed is not this library agent's graph")
 
         created_at = agent.createdAt
 
@@ -539,7 +555,7 @@ class LibraryAgent(pydantic.BaseModel):
             input_schema=graph.input_schema,
             output_schema=graph.output_schema,
             credentials_input_schema=(
-                graph.credentials_input_schema if sub_graphs is not None else None
+                graph.credentials_input_schema if with_sub_graphs else None
             ),
             has_external_trigger=graph.has_external_trigger,
             has_human_in_the_loop=graph.has_human_in_the_loop,
@@ -786,13 +802,6 @@ class WebhookPresetMigrationResult(pydantic.BaseModel):
 
     migrated_count: int = 0
     skipped_presets: list[SkippedWebhookPreset] = pydantic.Field(default_factory=list)
-
-
-class LibraryAgentFilter(str, Enum):
-    """Possible filters for searching library agents."""
-
-    IS_FAVOURITE = "isFavourite"
-    IS_CREATED_BY_USER = "isCreatedByUser"
 
 
 class LibraryAgentSort(str, Enum):
