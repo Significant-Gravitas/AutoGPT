@@ -9,13 +9,16 @@ import { listExperts, type Expert } from "@/lib/api/experts";
 import { startChat } from "../startChat";
 
 const mockClearAttachments = jest.fn();
+let mockQueryClient: QueryClient | undefined;
 
 jest.mock("expo-router", () => ({
   useLocalSearchParams: () => ({}),
   router: { navigate: jest.fn(), push: jest.fn() },
 }));
 jest.mock("@/lib/session", () => ({
-  queryClient: { cancelQueries: jest.fn(async () => {}), invalidateQueries: jest.fn() },
+  get queryClient() {
+    return mockQueryClient ?? { cancelQueries: async () => {}, invalidateQueries: () => {} };
+  },
   isSessionGone: () => false,
   signOut: jest.fn(),
 }));
@@ -139,6 +142,7 @@ async function renderHome() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
+  mockQueryClient = client;
   await render(
     <QueryClientProvider client={client}>
       <HomeScreen />
@@ -151,6 +155,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  mockQueryClient = undefined;
   releaseHeldPrompt();
   mockFiles.clear();
   jest.clearAllMocks();
@@ -264,4 +269,29 @@ test("a send that finishes after a new prompt leaves the new draft held", async 
   await cleanup();
   await renderHome();
   expect(screen.getByDisplayValue("Second")).toBeOnTheScreen();
+});
+
+test("a cancelled roster lookup cannot clear a new link for the same expert", async () => {
+  let finishRoster: (experts: Expert[]) => void = () => {};
+  jest.mocked(listExperts)
+    .mockReturnValueOnce(new Promise(() => {}))
+    .mockReturnValueOnce(new Promise((resolve) => {
+      finishRoster = resolve;
+    }));
+  openLink("autogpt-app://prompt?expert=expert-1&text=First");
+  await renderHome();
+  await fireEvent.press(screen.getByRole("button", { name: "Send" }));
+
+  await act(async () => {
+    openLink("autogpt-app://prompt?expert=expert-1&text=Second");
+  });
+  expect(screen.getByDisplayValue("Second")).toBeOnTheScreen();
+  expect(startChat).not.toHaveBeenCalled();
+
+  await act(async () => {
+    finishRoster([mina]);
+  });
+  expect(await screen.findByText("Talking to Mina")).toBeOnTheScreen();
+  await fireEvent.press(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(startChat).toHaveBeenCalledWith("Second", "expert-1", []));
 });

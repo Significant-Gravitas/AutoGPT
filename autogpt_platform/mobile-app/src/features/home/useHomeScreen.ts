@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useLocalSearchParams } from "expo-router";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { isUploading } from "@/features/chat/attachmentHelpers";
 import { PLAN_REQUIRED_MESSAGE } from "@/features/chat/chatErrors";
@@ -43,6 +43,10 @@ export function useHomeScreen() {
   const [selectedID, setSelectedID] = useState<string | null>(() =>
     recipientFromParam(params.recipient),
   );
+  const selectionVersion = useRef(0);
+  useLayoutEffect(() => {
+    selectionVersion.current += 1;
+  }, [selectedID, params.at]);
   // Home stays mounted, so a later "new chat with this expert" link arrives as
   // new params: pick its recipient once per request.
   const [handledAt, setHandledAt] = useState(params.at);
@@ -109,6 +113,7 @@ export function useHomeScreen() {
       });
 
   function select(expertID: string | null) {
+    selectionVersion.current += 1;
     setSelectedID(expertID);
     if (expertID) track(EVENTS.homeTeamMemberClicked, { expert_id: expertID });
   }
@@ -131,12 +136,16 @@ export function useHomeScreen() {
   async function recipientID() {
     if (selectedID === null || selected) return selected?.id ?? null;
     const asked = selectedID;
+    const version = selectionVersion.current;
     const fresh = await experts.refetch();
+    if (getHeldPrompt()?.id !== linked?.id || selectionVersion.current !== version) {
+      return undefined;
+    }
     const found = fresh.data?.find((expert) => expert.id === asked);
     if (found) return found.id;
     if (fresh.isError) {
       setError("Couldn't load your team. Try again.");
-    } else {
+    } else if (fresh.data) {
       // Gone from the team. Someone picked meanwhile keeps their place.
       setSelectedID((current) => (current === asked ? null : current));
       setError("That expert isn't on your team any more, so nothing was sent.");
@@ -156,7 +165,7 @@ export function useHomeScreen() {
     setError(null);
     try {
       const expertID = await recipientID();
-      if (expertID === undefined) return false;
+      if (expertID === undefined || getHeldPrompt()?.id !== linked?.id) return false;
       await startChat(text, expertID ?? undefined, files.readyFiles);
       if (getHeldPrompt()?.id === linked?.id) {
         files.clear();
