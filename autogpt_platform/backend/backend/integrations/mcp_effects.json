@@ -1955,7 +1955,6 @@
       "link-view-resources",
       "review-approval-request",
       "run-evaluation",
-      "start-experiment-iteration",
       "start-guarded-rollout",
       "stop-guarded-rollout",
       "toggle-alert",
@@ -2010,6 +2009,7 @@
       "delete-segment",
       "delete-view",
       "save-and-start-experiment-iteration",
+      "start-experiment-iteration",
       "stop-experiment-iteration"
     ]
   }

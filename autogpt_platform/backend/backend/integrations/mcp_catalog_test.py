@@ -446,6 +446,7 @@ def test_launchdarkly_deletes_and_experiment_stops_are_irreversible():
     for tool in (
         "delete-flag",
         "delete-segment",
+        "start-experiment-iteration",
         "stop-experiment-iteration",
         "copy-flag-config",
     ):
