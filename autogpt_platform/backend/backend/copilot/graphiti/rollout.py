@@ -5,7 +5,9 @@ from typing import Any
 
 from backend.api.features.orgs.rollout import org_collaboration_enabled
 
-SHARED_MEMORY_DISABLED = "Organization collaboration is not enabled for this account."
+# Worded to stay true for an account with organizations on, which
+# `SHARED_MEMORY` below refuses too.
+SHARED_MEMORY_DISABLED = "Shared memory isn't available for this account."
 
 # Shared memory is left out of the organizations rollout: it stays off
 # whatever the organization flag or a grant says, and its routes
