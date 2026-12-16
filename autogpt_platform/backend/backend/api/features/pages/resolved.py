@@ -255,7 +255,6 @@ class PageCollectionBoard(_CollectionSourced):
     kind: Literal["collection_board"]
     title: str | None = None
     group_by: str
-    group_named_from_outside: bool = False
     card_title: PageTableColumn
     card_fields: list[PageTableColumn]
     columns: list[BoardColumn]
