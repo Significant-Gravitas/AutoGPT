@@ -10,7 +10,7 @@ import { createStyles, spacing, type, useScheme } from "@/lib/theme";
 
 import { isUploading, type Attachment } from "../attachmentHelpers";
 import { appendDictation } from "../dictationHelpers";
-import { useDictation } from "../useDictation";
+import { useDictation, type DictationShortcut } from "../useDictation";
 import { AttachmentChips } from "./AttachmentChips";
 import { ComposerField } from "./ComposerField";
 import { DictationField } from "./DictationField";
@@ -28,7 +28,7 @@ interface Props {
   onRetryAttachment?: (id: string) => void;
   /** Starts the field with this text, focused, ready to finish and send. */
   initialText?: string;
-  takeDictationExpiry?: () => number | undefined;
+  takeDictationShortcut?: () => DictationShortcut | undefined;
 }
 
 export function Composer({
@@ -43,7 +43,7 @@ export function Composer({
   onRemoveAttachment,
   onRetryAttachment,
   initialText,
-  takeDictationExpiry,
+  takeDictationShortcut,
 }: Props) {
   const styles = useStyles();
   const scheme = useScheme();
@@ -57,8 +57,8 @@ export function Composer({
     onText: (dictated) => setText((prev) => appendDictation(prev, dictated)),
   });
   useMountEffect(() => {
-    const expiry = takeDictationExpiry?.();
-    if (expiry !== undefined) void dictation.start(expiry);
+    const shortcut = takeDictationShortcut?.();
+    if (shortcut) void dictation.start(shortcut);
   });
   const hasReadyFile = attachments.some((item) => item.status === "ready");
   // The main button dictates until there is something to send.

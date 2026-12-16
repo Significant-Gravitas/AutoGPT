@@ -27,9 +27,10 @@ afterEach(async () => {
 
 test("a composer opened by a dictation shortcut starts listening at once", async () => {
   const expiresAt = Date.now() + 1000;
-  await render(<Composer onSend={() => true} takeDictationExpiry={() => expiresAt} />);
+  const shortcut = { expiresAt, isFocused: () => true, onBlur: () => () => {} };
+  await render(<Composer onSend={() => true} takeDictationShortcut={() => shortcut} />);
 
-  expect(mockStart).toHaveBeenCalledWith(expiresAt);
+  expect(mockStart).toHaveBeenCalledWith(shortcut);
 });
 
 test("an ordinary composer waits for the mic button", async () => {

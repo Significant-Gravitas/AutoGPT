@@ -5,16 +5,18 @@ import HomeScreen from "@/app/(app)/index";
 import { redirectSystemPath } from "@/app/+native-intent";
 import { MARKER_MAX_AGE_MS } from "@/features/promptLink/dictationMarker";
 import { releaseHeldPrompt } from "@/features/promptLink/heldPrompt";
-import { listExperts, type Expert } from "@/lib/api/experts";
+import { expertKeys, listExperts, type Expert } from "@/lib/api/experts";
+import type { DictationShortcut } from "@/features/chat/useDictation";
 
 import { startChat } from "../startChat";
 
 const mockClearAttachments = jest.fn();
 let mockQueryClient: QueryClient | undefined;
-let mockParams: { recipient?: string } = {};
+let mockParams: { recipient?: string; at?: string } = {};
 
 jest.mock("expo-router", () => ({
   useLocalSearchParams: () => mockParams,
+  useNavigation: () => ({ isFocused: () => true, addListener: () => () => {} }),
   router: { navigate: jest.fn(), push: jest.fn() },
 }));
 jest.mock("@/lib/session", () => ({
@@ -63,18 +65,18 @@ jest.mock("@/features/chat/components/Composer", () => {
   return {
     Composer: ({
       initialText,
-      takeDictationExpiry,
+      takeDictationShortcut,
       onSend,
     }: {
       initialText?: string;
-      takeDictationExpiry?: () => number | undefined;
+      takeDictationShortcut?: () => DictationShortcut | undefined;
       onSend: (text: string) => Promise<boolean>;
     }) => {
       const [text] = useState(initialText ?? "");
       const [listening, setListening] = useState(false);
       useEffect(() => {
-        if (takeDictationExpiry?.() !== undefined) setListening(true);
-      }, [takeDictationExpiry]);
+        if (takeDictationShortcut?.()) setListening(true);
+      }, [takeDictationShortcut]);
       return (
         <View>
           <TextInput accessibilityLabel="Message" value={text} />
@@ -140,11 +142,12 @@ function openLink(url: string) {
   return redirectSystemPath({ path: url, initial: false });
 }
 
-async function renderHome() {
+async function renderHome(cachedTeam?: Expert[]) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
   mockQueryClient = client;
+  if (cachedTeam) client.setQueryData(expertKeys.list, cachedTeam, { updatedAt: 1 });
   await render(
     <QueryClientProvider client={client}>
       <HomeScreen />
@@ -313,4 +316,35 @@ test("a cancelled roster lookup cannot clear a new link for the same expert", as
   expect(await screen.findByText("Talking to Mina")).toBeOnTheScreen();
   await fireEvent.press(screen.getByRole("button", { name: "Send" }));
   await waitFor(() => expect(startChat).toHaveBeenCalledWith("Second", "expert-1", []));
+});
+
+test("a cached linked expert cannot receive a message before the roster refreshes", async () => {
+  let finishRoster: (experts: Expert[]) => void = () => {};
+  jest.mocked(listExperts).mockReturnValue(new Promise((resolve) => {
+    finishRoster = resolve;
+  }));
+  openLink("autogpt-app://prompt?expert=expert-1&text=Draft");
+  await renderHome([mina]);
+  expect(screen.getByText("Talking to Mina")).toBeOnTheScreen();
+  await fireEvent.press(screen.getByRole("button", { name: "Send" }));
+  expect(startChat).not.toHaveBeenCalled();
+
+  await act(async () => {
+    finishRoster([]);
+  });
+  expect(await screen.findByText("That expert isn't on your team, so this goes to Otto.")).toBeOnTheScreen();
+  await fireEvent.press(screen.getByRole("button", { name: "Send" }));
+  expect(startChat).toHaveBeenCalledWith("Draft", undefined, []);
+});
+
+test("opening a new chat clears the previous prompt link", async () => {
+  openLink("autogpt-app://prompt?text=Old%20Draft");
+  await renderHome();
+  expect(screen.getByDisplayValue("Old Draft")).toBeOnTheScreen();
+
+  await act(async () => {
+    mockParams = { recipient: "expert-1", at: "1" };
+    releaseHeldPrompt();
+  });
+  expect(screen.getByLabelText("Message")).toHaveDisplayValue("");
 });

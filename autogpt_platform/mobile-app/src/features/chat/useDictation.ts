@@ -29,6 +29,12 @@ const DICTATION_OPTIONS: RecordingOptions = {
 
 type Phase = "idle" | "recording" | "transcribing";
 
+export interface DictationShortcut {
+  expiresAt: number;
+  isFocused: () => boolean;
+  onBlur: (listener: () => void) => () => void;
+}
+
 let audioOwner: symbol | null = null;
 let audioMode = Promise.resolve();
 
@@ -58,6 +64,7 @@ export function useDictation({ getDraft, onText }: Args) {
   const isMounted = useRef(true);
   const owner = useRef(Symbol("dictation"));
   const autoStop = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stopWatchingBlur = useRef<(() => void) | undefined>(undefined);
 
   function setPhase(next: Phase) {
     phaseRef.current = next;
@@ -70,6 +77,8 @@ export function useDictation({ getDraft, onText }: Args) {
   }
 
   async function stopRecorder() {
+    stopWatchingBlur.current?.();
+    stopWatchingBlur.current = undefined;
     try {
       await recorder.stop();
     } catch {
@@ -81,13 +90,22 @@ export function useDictation({ getDraft, onText }: Args) {
     }
   }
 
-  async function start(expiresAt = Infinity) {
-    if (phaseRef.current !== "idle" || isAudioBusy.current || Date.now() >= expiresAt) return;
+  async function start(shortcut?: DictationShortcut) {
+    let lostFocus = false;
+    let didStart = false;
+    function canRecord() {
+      return !shortcut || (!lostFocus && shortcut.isFocused() && Date.now() < shortcut.expiresAt);
+    }
+    if (phaseRef.current !== "idle" || isAudioBusy.current || !canRecord()) return;
     isAudioBusy.current = true;
+    stopWatchingBlur.current = shortcut?.onBlur(() => {
+      lostFocus = true;
+      void cancel();
+    });
     setError(null);
     try {
       const permission = await requestRecordingPermissionsAsync();
-      if (!isMounted.current || Date.now() >= expiresAt) return;
+      if (!isMounted.current || !canRecord()) return;
       if (!permission.granted) {
         setError(MIC_DENIED_MESSAGE);
         return;
@@ -98,19 +116,24 @@ export function useDictation({ getDraft, onText }: Args) {
       if (
         !isMounted.current ||
         audioOwner !== owner.current ||
-        Date.now() >= expiresAt ||
+        !canRecord() ||
         AppState.currentState === "background"
       ) {
         await stopRecorder();
         return;
       }
       recorder.record();
+      didStart = true;
       setPhase("recording");
-      autoStop.current = setTimeout(() => void confirm(), MAX_DICTATION_MS);
+      autoStop.current = setTimeout(() => void (shortcut ? cancel() : confirm()), MAX_DICTATION_MS);
     } catch {
       setError(NOT_CAUGHT_MESSAGE);
       await stopRecorder();
     } finally {
+      if (!didStart) {
+        stopWatchingBlur.current?.();
+        stopWatchingBlur.current = undefined;
+      }
       isAudioBusy.current = false;
     }
   }
@@ -161,6 +184,8 @@ export function useDictation({ getDraft, onText }: Args) {
     return () => {
       isMounted.current = false;
       subscription.remove();
+      stopWatchingBlur.current?.();
+      stopWatchingBlur.current = undefined;
       clearAutoStop();
       if (phaseRef.current === "recording") {
         phaseRef.current = "idle";

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useLocalSearchParams } from "expo-router";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import { isUploading } from "@/features/chat/attachmentHelpers";
 import { PLAN_REQUIRED_MESSAGE } from "@/features/chat/chatErrors";
@@ -43,25 +43,23 @@ export function useHomeScreen() {
   const [selectedID, setSelectedID] = useState<string | null>(() =>
     recipientFromParam(params.recipient),
   );
-  const selectionVersion = useRef(0);
-  useLayoutEffect(() => {
-    selectionVersion.current += 1;
-  }, [selectedID, params.at]);
+  const linked = useHeldPrompt();
+  const files = useAttachments(null);
+  const [appliedLinkID, setAppliedLinkID] = useState<number | null>(null);
+  const [draft, setDraft] = useState<{ key: number; text: string } | null>(null);
   // Home stays mounted, so a later "new chat with this expert" link arrives as
   // new params: pick its recipient once per request.
   const [handledAt, setHandledAt] = useState(params.at);
   if (params.at !== handledAt) {
     setHandledAt(params.at);
     setSelectedID(recipientFromParam(params.recipient));
+    if (draft) {
+      setDraft(null);
+      files.clear();
+    }
   }
   // A prompt link (Siri, Shortcuts, any app) picks the recipient and fills
   // the composer once per link; a new key starts the composer afresh with it.
-  const linked = useHeldPrompt();
-  const files = useAttachments(null);
-  const [appliedLinkID, setAppliedLinkID] = useState<number | null>(null);
-  const [draft, setDraft] = useState<{ key: number; text: string } | null>(
-    null,
-  );
   if (linked && linked.id !== appliedLinkID) {
     setAppliedLinkID(linked.id);
     setSelectedID(linked.expertID);
@@ -85,15 +83,13 @@ export function useHomeScreen() {
   const suggested = (data ?? []).filter(Boolean).slice(0, 6).map(ottoWording);
   const team = experts.data ?? [];
   const selected = team.find((expert) => expert.id === selectedID) ?? null;
-  const isResolvingLinkedExpert = !!linked?.expertID && selectedID === linked.expertID && !selected;
+  const isLinkedSelection = linked !== null && selectedID !== null && selectedID === linked.expertID;
+  const hasFreshRoster =
+    experts.isSuccess && !experts.isFetching && experts.dataUpdatedAt >= (linked?.at ?? 0);
+  const isResolvingRecipient =
+    selectedID !== null && (!selected || (isLinkedSelection && !hasFreshRoster));
   // Only a list fetched since the link came in can say the expert has gone.
-  const isLinkedExpertGone =
-    linked !== null &&
-    selectedID !== null &&
-    selectedID === linked.expertID &&
-    experts.isSuccess &&
-    experts.dataUpdatedAt >= linked.at &&
-    !selected;
+  const isLinkedExpertGone = isLinkedSelection && hasFreshRoster && !selected;
   if (isLinkedExpertGone) {
     setSelectedID(null);
     setError(LINKED_EXPERT_GONE);
@@ -114,7 +110,6 @@ export function useHomeScreen() {
       });
 
   function select(expertID: string | null) {
-    selectionVersion.current += 1;
     setSelectedID(expertID);
     if (expertID) track(EVENTS.homeTeamMemberClicked, { expert_id: expertID });
   }
@@ -128,34 +123,10 @@ export function useHomeScreen() {
     }
   }
 
-  /**
-   * Who a send goes to: null for Otto, undefined when it can't go yet. A
-   * "new chat with this expert" link can name someone the team list doesn't
-   * have yet (still loading, or cached from before they were hired), so look
-   * again rather than send it to Otto.
-   */
-  async function recipientID() {
-    if (selectedID === null || selected) return selected?.id ?? null;
-    const asked = selectedID;
-    const version = selectionVersion.current;
-    const fresh = await experts.refetch();
-    if (getHeldPrompt()?.id !== linked?.id || selectionVersion.current !== version) {
-      return undefined;
-    }
-    const found = fresh.data?.find((expert) => expert.id === asked);
-    if (found) return found.id;
-    if (fresh.isError) {
-      setError("Couldn't load your team. Try again.");
-    } else if (fresh.data) {
-      // Gone from the team. Someone picked meanwhile keeps their place.
-      setSelectedID((current) => (current === asked ? null : current));
-      setError("That expert isn't on your team any more, so nothing was sent.");
-    }
-    return undefined;
-  }
-
   async function submit(text: string) {
-    if (isStartingRef.current || isResolvingLinkedExpert) return false;
+    if (isStartingRef.current || isResolvingRecipient || getHeldPrompt()?.id !== linked?.id) {
+      return false;
+    }
     // A starter row skips the composer's own check, and the send would leave the file behind.
     if (isUploading(files.attachments)) {
       setError("Wait for your files to finish uploading.");
@@ -165,9 +136,7 @@ export function useHomeScreen() {
     setIsStarting(true);
     setError(null);
     try {
-      const expertID = await recipientID();
-      if (expertID === undefined || getHeldPrompt()?.id !== linked?.id) return false;
-      await startChat(text, expertID ?? undefined, files.readyFiles);
+      await startChat(text, selected?.id, files.readyFiles);
       if (getHeldPrompt()?.id === linked?.id) {
         files.clear();
         if (linked) releaseHeldPrompt(linked.id);
@@ -204,8 +173,8 @@ export function useHomeScreen() {
     isStarting,
     error:
       error ??
-      (isResolvingLinkedExpert && experts.isError ? "Couldn't load your team. Pull to refresh." : null),
-    isResolvingLinkedExpert,
+      (isResolvingRecipient && experts.isError ? "Couldn't load your team. Pull to refresh." : null),
+    isResolvingRecipient,
     isRefreshing,
     refresh,
     submit,
