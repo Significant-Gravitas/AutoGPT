@@ -30,11 +30,13 @@ from backend.copilot.tasks.conclusion import reply_conclusion
 from backend.copilot.tasks.delegation import is_teammate_thread
 from backend.copilot.tasks.row_reads import (
     card_open,
+    filed_after,
     files_written,
+    open_sign_in,
     picked_on_home,
-    sign_in_needed,
 )
 from backend.copilot.tasks.rows import tool_calls
+from backend.copilot.tasks.sign_ins import app_named
 from backend.copilot.tasks.signals import is_typed_by_customer, latest_todo
 from backend.copilot.tasks.start import ChatRead
 from backend.copilot.tasks.words import GETTING_STARTED
@@ -87,6 +89,10 @@ class RowFacts(BaseModel):
     held: list[HeldAnswer] = Field(default_factory=list)
     files: list[ExpertTaskFile] = Field(default_factory=list)
     sign_in_needed: bool = False
+    sign_in_app: str | None = None
+    """The app the newest open sign-in names (``sign_ins.app_named``)."""
+    filed_after_sign_in: bool = False
+    """A file was saved after the newest open sign-in was asked for."""
     card_open: bool = False
     """The Expert's opening question card is waiting: it went through and
     the customer has not written since."""
@@ -192,12 +198,16 @@ def row_facts(
         (row for row in new if is_typed_by_customer(row)),
         key=lambda row: row.sequence or 0,
     )
+    sign_in = open_sign_in(new, calls)
     return RowFacts(
         fresh=True,
         latest_todo=latest_todo(calls),
         held=[answer for row in new if (answer := _held_answer(row)) is not None],
         files=files_written(calls),
-        sign_in_needed=sign_in_needed(new, calls),
+        sign_in_needed=sign_in is not None,
+        sign_in_app=app_named(sign_in) if sign_in else None,
+        filed_after_sign_in=sign_in is not None
+        and filed_after(calls, sign_in.sequence),
         card_open=card_open(new, calls),
         customer_wrote_at=(typed[-1].sequence or 0) if typed else None,
         answered_on_home=bool(typed) and picked_on_home(typed[0]),

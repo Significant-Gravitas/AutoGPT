@@ -306,7 +306,7 @@ def test_a_sign_in_names_the_app_it_asks_for(rows, app):
     what the task waits on."""
     found = row_facts(rows, after_sequence=0)
 
-    assert (found.sign_in_needed, found.model_dump().get("sign_in_app")) == (True, app)
+    assert (found.sign_in_needed, found.sign_in_app) == (True, app)
 
 
 @pytest.mark.parametrize(
@@ -333,7 +333,7 @@ def test_a_sign_in_names_the_app_it_asks_for(rows, app):
 def test_a_sign_in_that_names_no_app_a_card_may_show_names_none(rows):
     found = row_facts(rows, after_sequence=0)
 
-    assert (found.sign_in_needed, found.model_dump().get("sign_in_app")) == (
+    assert (found.sign_in_needed, found.sign_in_app) == (
         True,
         None,
     )
@@ -359,7 +359,7 @@ def test_the_rows_say_whether_a_file_was_saved_after_the_sign_in(rows, filed_aft
     without it."""
     found = row_facts(rows, after_sequence=0)
 
-    assert (found.sign_in_needed, found.model_dump().get("filed_after_sign_in")) == (
+    assert (found.sign_in_needed, found.filed_after_sign_in) == (
         True,
         filed_after,
     )
@@ -370,7 +370,7 @@ def test_a_sign_in_the_person_wrote_back_to_names_nothing():
 
     found = row_facts(rows, after_sequence=0)
 
-    assert (found.sign_in_needed, found.model_dump().get("sign_in_app")) == (
+    assert (found.sign_in_needed, found.sign_in_app) == (
         False,
         None,
     )

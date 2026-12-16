@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.service import strip_injected_context_for_display
 from backend.copilot.tasks.level1 import SETUP_CLOSED
+from backend.copilot.tasks.sign_ins import asked_during_the_reply
 from backend.copilot.tasks.words import (
     GETTING_STARTED,
     fallback_result,
@@ -217,12 +218,16 @@ def live_standing(
     task: ExpertTask, live: ExpertTaskStatus, carrying: TaskAnsweredView | None
 ) -> str | None:
     """Where the task stands now: the answer it carries ("3 approved. Max is
-    on it."); the step in progress while it works only because its chat runs
-    a turn, as its stored line still says what it waited on (a sign-in, a
-    pause, approvals), which no card asks while the chat runs; else its
-    stored line."""
+    on it."); what it waits on when a sign-in asked during the reply needs
+    the person ("Waiting on you to connect GitHub"), as its stored line
+    still names the step; the step in progress while it works only because
+    its chat runs a turn, as its stored line still says what it waited on
+    (a sign-in, a pause, approvals), which no card asks while the chat runs;
+    else its stored line."""
     if carrying is not None:
         return carrying.line
+    if live == ExpertTaskStatus.NEEDS_YOU and task.status == ExpertTaskStatus.WORKING:
+        return fallback_standing(task.steps, live, task.waiting_on)
     if live == ExpertTaskStatus.WORKING and task.status != ExpertTaskStatus.WORKING:
         return fallback_standing(task.steps, ExpertTaskStatus.WORKING, None)
     return shown_standing(task)
@@ -260,12 +265,16 @@ def live_status(
     task: ExpertTask, chat: TaskChat | None, answered: TaskAnswered | None = None
 ) -> ExpertTaskStatus:
     """The stored status, except: an open task in an archived chat reads as
-    cancelled, and one whose chat runs a turn, or that carries an answer no
-    keeper run has read yet, reads as working."""
+    cancelled; one stored Working with a sign-in asked during the reply
+    (``sign_ins.asked_during_the_reply``) needs the person at once, while
+    the reply goes on; and one whose chat runs a turn, or that carries an
+    answer no keeper run has read yet, reads as working."""
     if task.status not in OPEN_STATUSES:
         return task.status
     if chat is not None and chat.archived:
         return ExpertTaskStatus.CANCELLED
+    if asked_during_the_reply(task):
+        return ExpertTaskStatus.NEEDS_YOU
     if (chat is not None and chat.busy) or answered is not None:
         return ExpertTaskStatus.WORKING
     return task.status

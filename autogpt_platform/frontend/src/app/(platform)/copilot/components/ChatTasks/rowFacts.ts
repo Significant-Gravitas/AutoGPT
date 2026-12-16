@@ -14,6 +14,8 @@ const HANDOFF_PARTS = new Set([
   "tool-handoff_to_expert",
   "tool-delegate_to_expert",
 ]);
+// Tool answers that ask the person to sign in or connect an account first.
+const SIGN_IN_TYPES = new Set(["setup_requirements", "need_login"]);
 
 function metadataOf(row: ChatRow): Record<string, unknown> | null {
   const { metadata } = row;
@@ -91,4 +93,15 @@ export function handedOffChats(row: ChatRow): string[] {
     if (typeof sessionId === "string" && sessionId) chats.push(sessionId);
   }
   return chats;
+}
+
+/** The reply shows a sign-in: one of its tools answered that the person has
+ *  to connect an account first ("Connect your apps"). */
+export function showsSignIn(row: ChatRow | undefined) {
+  if (row?.role !== "assistant") return false;
+  return row.parts.some((part) => {
+    if (!part.type.startsWith("tool-") || !("output" in part)) return false;
+    const kind = asObject(part.output)?.type;
+    return typeof kind === "string" && SIGN_IN_TYPES.has(kind);
+  });
 }

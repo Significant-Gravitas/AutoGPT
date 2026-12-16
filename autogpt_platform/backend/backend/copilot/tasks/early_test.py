@@ -351,7 +351,7 @@ async def test_only_the_first_signal_starts_a_task_and_each_handoff_starts_one(
     ]
 
 
-async def test_once_the_task_started_only_a_handoff_or_a_to_do_list_is_handed_on(
+async def test_once_the_task_started_only_a_handoff_a_to_do_list_or_a_sign_in_is_handed_on(
     spawned, flag, started
 ):
     watch = _watch()

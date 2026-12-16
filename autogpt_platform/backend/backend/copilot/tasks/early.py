@@ -20,6 +20,16 @@ the turn (``signals.turn_ref``) here and in the keeper, so the two never make
 two. The start creates the task: links and status stay with the keeper, so
 an approval's link keeps the turn and place it was parked at.
 
+A sign-in ("Connect your apps") is written on the turn's task the moment it
+shows, first signal or not: the reply often goes on (the Expert tries
+another way), so the keeper would read it only once the turn ends. Its words
+name the app (``sign_ins``); the status is Working in the record, and the
+views read such a task as needing the person while the chat runs. A task the
+keeper left needing the person, or stuck, before a turn the person opened
+(they answered, approved or connected) goes back to Working with it, as Home
+already read it while the chat ran (``early_writes.sign_in_write``). The
+keeper decides it after the turn as for any sign-in.
+
 Each to-do list the turn streams also ticks the steps of the task the turn
 works on (the one it started, else the chat's newest open task, as the
 keeper ties it), so Home's count follows the chat card's during the reply.
@@ -34,7 +44,7 @@ before the turn, so it never judges its turn against this turn's list.
 import asyncio
 import logging
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from prisma.enums import ExpertTaskOrigin
@@ -47,10 +57,17 @@ from backend.copilot.response_model import (
     StreamToolOutputAvailable,
 )
 from backend.copilot.service import strip_user_context_tags
+from backend.copilot.tasks.early_writes import (
+    EarlyWrite,
+    TurnOpening,
+    sign_in_write,
+    tick_write,
+)
 from backend.copilot.tasks.gating import tasks_enabled, tasks_may_be_on
 from backend.copilot.tasks.given import start_given_work
-from backend.copilot.tasks.level1_events import task_event
-from backend.copilot.tasks.rows import SIGN_IN_TYPES, answered_call
+from backend.copilot.tasks.row_reads import picked_on_home
+from backend.copilot.tasks.rows import SIGN_IN_TYPES, ToolCall, answered_call
+from backend.copilot.tasks.sign_ins import app_named, sign_in_line
 from backend.copilot.tasks.signals import (
     APPROVAL_TYPE,
     DELEGATE_TOOL,
@@ -62,18 +79,12 @@ from backend.copilot.tasks.signals import (
     TODO_TOOL,
     TaskSignal,
     is_typed_by_customer,
-    merge_steps,
     signal_of,
     start_message,
 )
 from backend.copilot.tasks.start import ChatRead, signal_task, start_for_signal
-from backend.copilot.tasks.words import fallback_standing
 from backend.data.db_accessors import expert_tasks_db
-from backend.data.expert_task_models import (
-    ExpertTask,
-    ExpertTaskChanges,
-    ExpertTaskStep,
-)
+from backend.data.expert_task_models import ExpertTask, ExpertTaskStep
 from backend.util.background import spawn_background_task
 
 if TYPE_CHECKING:
@@ -98,7 +109,8 @@ _SIGNAL_TOOLS = frozenset(
 # Work given to another Expert: each starts a task, past the turn's first.
 _GIVEN_AWAY = frozenset({HANDOFF_TOOL, DELEGATE_TOOL})
 # Handed on past the turn's first signal: work given away, and to-do lists,
-# whose ticks are saved on the turn's task.
+# whose ticks are saved on the turn's task. A sign-in is too, from any tool
+# (``_asks_sign_in``).
 _AFTER_START = _GIVEN_AWAY | {TODO_TOOL}
 # Answers that wait on the person, from any tool (a gated call, a sign-in).
 _WAIT_TYPES = (APPROVAL_TYPE, QUESTION_TYPE, *sorted(SIGN_IN_TYPES))
@@ -169,7 +181,11 @@ class EarlyTaskStart:
             return
         kept = self._inputs.pop(chunk.toolCallId, None)
         name = chunk.toolName or (kept[0] if kept else "")
-        if self._started and name not in _AFTER_START:
+        if (
+            self._started
+            and name not in _AFTER_START
+            and not _asks_sign_in(chunk.output)
+        ):
             return
         if not _may_signal(name, chunk.output, chunk.success):
             return
@@ -223,6 +239,8 @@ class EarlyTaskStart:
                         self._task = await self._start_here(signal)
                     if signal.origin == ExpertTaskOrigin.TODO_LIST and self._task:
                         self._task = await self._tick(self._task, signal.steps)
+                    elif call.result_type in SIGN_IN_TYPES and self._task:
+                        self._task = await self._ask_sign_in(self._task, call)
         except TimeoutError:
             logger.warning(
                 f"Early task start gave up after {limit}s (turn "
@@ -245,32 +263,62 @@ class EarlyTaskStart:
         return started or signal_task(open_tasks)
 
     async def _tick(self, task: ExpertTask, steps: list[ExpertTaskStep]) -> ExpertTask:
-        """*task* with a to-do list's ticks saved; a lost write is tried once
-        more on the task read again. Left as it is while the last turn's
+        """*task* with a to-do list's ticks saved."""
+        return await self._write(
+            task, lambda current: tick_write(current, steps, self._turn_id)
+        )
+
+    async def _ask_sign_in(self, task: ExpertTask, call: ToolCall) -> ExpertTask:
+        """*task* waiting on the sign-in *call* asks for, by its app."""
+        words = sign_in_line(app_named(call))
+        opening = self._opening()
+        return await self._write(
+            task, lambda current: sign_in_write(current, words, opening)
+        )
+
+    def _opening(self) -> TurnOpening:
+        """What opened the turn: whether the person typed its message (the
+        newest row they typed is the turn's own), and picked it on Home."""
+        typed = next(
+            (
+                row
+                for row in self._read.rows
+                if row.sequence is None or row.sequence > self._kept_to
+            ),
+            None,
+        )
+        return TurnOpening(
+            turn_id=self._turn_id,
+            kept_to=self._kept_to,
+            typed=typed is not None,
+            on_home=typed is not None and picked_on_home(typed),
+        )
+
+    async def _write(
+        self, task: ExpertTask, write: Callable[[ExpertTask], EarlyWrite | None]
+    ) -> ExpertTask:
+        """*task* with what *write* makes of it saved; a lost write is tried
+        once more on the task read again. Left as it is while the last turn's
         keeper has not yet read the rows saved before this turn (read again
-        once per tick until it has), so that keeper never judges its turn
-        against this turn's ticks; and once the keeper has read past the
-        turn's start: the keeper kept the turn then."""
+        once until it has), so that keeper never judges its turn against this
+        turn's writes; and once the keeper has read past the turn's start:
+        the keeper kept the turn then."""
         db = expert_tasks_db()
         if task.last_sequence < self._kept_to:
             task = await db.get_expert_task(task.id, task.user_id) or task
             if task.last_sequence < self._kept_to:
                 return task
         for _ in range(2):
-            ticked = _ticked(task, steps)
-            if ticked is None or task.last_sequence > self._read.last_sequence:
+            made = write(task)
+            if made is None or task.last_sequence > self._read.last_sequence:
                 return task
-            done = sum(step.state == "done" for step in ticked)
+            changes, events = made
             written = await db.update_expert_task(
                 task.id,
                 task.user_id,
                 expected_version=task.version,
-                changes=_tick_changes(task, ticked),
-                events=[
-                    task_event(
-                        "step_changed", self._turn_id, done=done, total=len(ticked)
-                    )
-                ],
+                changes=changes,
+                events=events,
             )
             if written is not None:
                 return written
@@ -289,27 +337,12 @@ def _before_turn(session: ChatSession) -> int:
     return max((row.sequence for row in rows if row.sequence is not None), default=0)
 
 
-def _ticked(
-    task: ExpertTask, steps: list[ExpertTaskStep]
-) -> list[ExpertTaskStep] | None:
-    """An open *task*'s steps ticked with a to-do list, a step only moving
-    forward; None when nothing moves. A list that streamed no input names
-    no steps and clears none."""
-    if not steps or not task.is_open:
-        return None
-    merged = merge_steps(task.steps, steps)
-    return None if merged == task.steps else merged
-
-
-def _tick_changes(task: ExpertTask, steps: list[ExpertTaskStep]) -> ExpertTaskChanges:
-    """*steps* written on *task* with the plain standing line that goes with
-    them, as level 1 writes it (``level1._set_lines``)."""
-    standing = fallback_standing(steps, task.status, task.waiting_on) or None
-    if standing == task.standing:
-        return ExpertTaskChanges(steps=steps)
-    if standing is None:
-        return ExpertTaskChanges(steps=steps, clear=frozenset({"standing"}))
-    return ExpertTaskChanges(steps=steps, standing=standing)
+def _asks_sign_in(output: str | Mapping[str, Any]) -> bool:
+    """Whether an answer asks the person to sign in or connect an account
+    first: a type check, or a substring check on text, never a parse."""
+    if isinstance(output, Mapping):
+        return output.get("type") in SIGN_IN_TYPES
+    return any(kind in output for kind in SIGN_IN_TYPES)
 
 
 def _may_signal(name: str, output: str | Mapping[str, Any], success: bool) -> bool:

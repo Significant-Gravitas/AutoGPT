@@ -6,7 +6,9 @@ Rules, first match wins (``docs/engineering/tasks-and-home.md``, "The keeper"):
 2. a question is open (the chat's, or an Expert's opening question card),
    an approval of the task waits, or a sign-in is asked for -> NEEDS_YOU.
    The question comes first: answered approvals wait behind it, so it is
-   the one thing the customer is asked;
+   the one thing the customer is asked. A sign-in names its app; one the
+   work finished without (every step ticked, or no steps and a file saved
+   after it in a completed turn) is closed, and the rules below decide;
 3. an approved action "may have run" and the customer has not written in
    the chat since (``result.to_check``, kept across runs) -> NEEDS_YOU,
    never DONE by a guess;
@@ -68,11 +70,11 @@ from backend.copilot.tasks.level1_asks import UNCONFIRMED_ASK
 from backend.copilot.tasks.level1_events import status_events, task_event
 from backend.copilot.tasks.level1_models import Level1Decision, LinkState
 from backend.copilot.tasks.outcomes import finished_result, link_state, result_after
+from backend.copilot.tasks.sign_ins import finished_without_it, sign_in_line
 from backend.copilot.tasks.signals import merge_steps
 from backend.copilot.tasks.words import (
     PAUSED,
     QUESTION,
-    SIGN_IN,
     approvals_line,
     fallback_standing,
     fallback_title,
@@ -195,8 +197,13 @@ def _status(
         return S.NEEDS_YOU, QUESTION_ASK, QUESTION
     if facts.waiting_approvals:
         return S.NEEDS_YOU, APPROVAL_ASK, approvals_line(facts.waiting_approvals)
-    if facts.rows.sign_in_needed:
-        return S.NEEDS_YOU, "sign_in", SIGN_IN
+    rows = facts.rows
+    completed = facts.outcome == "completed"
+    filed = rows.filed_after_sign_in
+    if rows.sign_in_needed and not finished_without_it(
+        steps, completed=completed, filed_after=filed
+    ):
+        return S.NEEDS_YOU, "sign_in", sign_in_line(rows.sign_in_app)
     if to_check:
         return S.NEEDS_YOU, UNCONFIRMED_ASK, unconfirmed_line(to_check)
     if facts.outcome == "failed":

@@ -17,7 +17,7 @@ How the build works now is in [tasks-and-home.md](tasks-and-home.md). The final 
 - **home-9** A group of approvals asked "OK to create library folder, all 10?". Fixed in 6818ebd188: "OK to create these 10 library folders?".
 - **home-10** Result counts said "sent" for actions that send nothing. Fixed in f0ec5bf1db and a7371dafb9: the count uses the action's own past verb ("8 created, 2 not created").
 - **home-11** The grouped answer's confirmation said the actions were done when they had only been approved. Fixed in a7371dafb9: "8 folders approved. <name> is on it.", and the result card later says what came of them.
-- **home-12** A card with a generic ask did not say which task it was for, and a sign-in did not name the app. Partly fixed in a7371dafb9: sign-in, stuck and open-question cards name their task. Kept: naming the app needs each provider's setup answer read, a larger change.
+- **home-12** A card with a generic ask did not say which task it was for, and a sign-in did not name the app. Partly fixed in a7371dafb9: sign-in, stuck and open-question cards name their task. The app is named since the third pass: the card reads the app from the sign-in's answer ("Connect Reddit so I can read new posts?").
 - **home-13** Starter rows and the all-cards list cut titles to one line. Fixed in a7371dafb9, then r2-2: titles wrap.
 - **home-14** Long names and roles were cut in a card's byline. Fixed in a7371dafb9: they wrap.
 - **home-15** Team row lines lost their numbers on phones. Fixed in a7371dafb9: the line wraps to two lines.

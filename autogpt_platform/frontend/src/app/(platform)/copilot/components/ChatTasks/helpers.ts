@@ -47,21 +47,37 @@ export function hasWaitingApproval(view: TaskView) {
 
 /** What the card shows. While the chat runs a turn an open task is
  *  Working, as the server says once it reads the chat; one that waits for
- *  the person's OK stays their call, since nothing goes on without it. */
+ *  the person's OK stays their call, since nothing goes on without it, and
+ *  so does a sign-in asked during the reply, which the server reads as
+ *  needing them while the record still says Working. Once *steps* (the
+ *  record's, with the running turn's ticks over them) are all done, that
+ *  sign-in asks nothing: the work went on without it, as the server reads
+ *  it once the ticks reach it. */
 export function cardStatus(
   view: TaskView,
   chatRunning: boolean,
+  steps: ExpertTaskStep[] = recordSteps(view.steps),
 ): ExpertTaskStatus {
   if (view.status === "CANCELLED" || view.live_status === "CANCELLED")
     return "cancelled";
   if (view.status === "DONE") return "done";
   if (view.status === "NEEDS_YOU" && hasWaitingApproval(view))
     return "needs_you";
+  if (
+    view.status === "WORKING" &&
+    view.live_status === "NEEDS_YOU" &&
+    !allDone(steps)
+  )
+    return "needs_you";
   if (chatRunning || view.live_status === "WORKING") return "working";
   if (view.status === "NEEDS_YOU") return "needs_you";
   if (view.status === "SCHEDULED") return "scheduled";
   if (view.status === "STUCK") return "stuck";
   return "working";
+}
+
+function allDone(steps: ExpertTaskStep[]) {
+  return steps.length > 0 && steps.every((step) => step.state === "done");
 }
 
 /** Who has the task, with the roster's name, face and title when it has
@@ -161,8 +177,8 @@ export function waitingLine(words: string) {
 }
 
 /** What the task waits on, said by the Expert whose face the card shows:
- *  "Your answer" is "I need your answer.", "You to connect an account" is
- *  "I need you to connect an account.". Other words stay as they are. */
+ *  "Your answer" is "I need your answer.", "You to connect GitHub" is
+ *  "I need you to connect GitHub.". Other words stay as they are. */
 export function needLine(words: string) {
   const first = words.split(" ", 1)[0];
   if (first !== "You" && first !== "Your") return words;

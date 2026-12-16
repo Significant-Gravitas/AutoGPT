@@ -166,7 +166,8 @@ where tasks cannot be on), and hands it every chunk beside
   `start.start_for_signal`. Only the turn's first signal starts a task in the
   chat; each handoff and delegation is passed on. Once the first has gone
   through, `observe` drops every later answer at once but a handoff's, a
-  delegation's or a to-do list's. Errors and the limit are
+  delegation's, a to-do list's or a sign-in's (the same substring check for
+  `need_login` and `setup_requirements`). Errors and the limit are
   logged and swallowed: the keeper starts the task after the turn as before.
 - It creates the task (title, steps, start message, Expert,
   `lastSequence` at the turn's start, so the keeper counts every row of the
@@ -195,6 +196,28 @@ where tasks cannot be on), and hands it every chunk beside
   so that rare turn's ticks wait for the keeper after it. The keeper after
   the turn then finds the steps already ticked and writes no second `step_changed`. With tasks off nothing
   is read or written.
+- **A sign-in during the reply.** The moment an answer asks the person to
+  sign in or connect an account ("Connect your apps"), first signal or not,
+  the task the turn works on gets the sign-in's words
+  (`early_writes.sign_in_write`): "You to connect GitHub", naming the app
+  as the chat's "Connect your apps" card names it (`sign_ins.app_named`:
+  GitHub, OpenAI, X, the frontend's own spellings, else the name the answer
+  gives; one app or two; never an MCP server, a web request or a name a card
+  may not show), else "You to connect an account". The reply often goes on
+  (the Expert tries another way), so the keeper would read it only once the
+  turn ends. The status is Working in the record; the views read such a task
+  as needing the person at once (see the tasks API). A task stored Working
+  takes the words alone and nothing is logged. A task the keeper stored as
+  needing the person, or stuck, before a turn the person opened (it read no
+  row of the turn, and for a question the person typed the turn's message:
+  they answered, approved or connected) goes back to Working with the words
+  and its step as its standing line, as Home already read it while the chat
+  ran. That write logs `status_changed` (reason `sign_in_asked`) and, for a
+  question, the person's `answered` entry, which the keeper after the turn
+  no longer sees as waited on. A question a turn the person did not open
+  (a background job's result) is left waiting. Only a task with a step still
+  open is written, under the same keeper rules as a tick; the keeper decides
+  the sign-in after the turn as for any other.
 
 **After the turn**, the keeper reads the signals from the rows past the
 chat's reading point (`detect_signals`). Both paths act through
@@ -482,6 +505,16 @@ question's (`level1_answers.question_answered`). Otto's email does not tell
 it: the item of a question is the chat's open question, which the card
 never opens.
 
+A sign-in names its app (`RowFacts.sign_in_app`, from the newest sign-in
+the person has not written back to), so the task waits on "You to connect
+GitHub"; one that names no app waits on "You to connect an account". A
+sign-in the work finished without is closed (rule 2): every step ticked, or,
+for a task with no steps, a file saved after it in a completed turn
+(`RowFacts.filed_after_sign_in`). The rules after it then decide as usual,
+so a task never waits on a sign-in beside a full set of ticked steps. A task
+with no steps that finished without saving a file still waits on it: nothing
+on the record says the work finished.
+
 Level 1 closes a task as Done when every step is done and nothing is open or
 scheduled (rule 7). Two more rules close a task on its answers
 (`level1._answers_settle`). They come after the schedule checks, so a waiting
@@ -556,7 +589,7 @@ the chat that delegated it and Home's result card show them.
 Level 1 keeps an open task's standing line equal to the plain line for the
 task as decided (`words.fallback_standing`: the step in progress, or what
 the task waits on as one sentence: "Waiting on your answer", "Waiting on you
-to connect an account", "Waiting on your OK on 2 actions", and any other
+to connect GitHub", "Waiting on your OK on 2 actions", and any other
 words after "Waiting on you:"), from its first turn on, whatever the other
 levels do: it writes the line whenever the stored one differs, so a new task has
 one after its first turn and no line from before a change outlives it. A
@@ -1335,7 +1368,13 @@ chat never shows tasks.
   neither "New" on Home nor emailed.
 - **What the card says.** A task that needs the person for anything but an
   approval says so in its Expert's voice ("I need your answer.", "I need
-  you to connect an account."). The pointer card in the chat that handed it
+  you to connect GitHub."). A sign-in asked during the reply reads Needs you
+  at once on the card and the pointer, though the record still says
+  Working, and the chat reads its tasks every 3 seconds while its running
+  reply shows a sign-in, since the stream does not say what the task waits
+  on. Once the running reply has ticked every step, the card and the chip
+  read Working again before the next read, as the server does then
+  (`helpers.cardStatus` over the live ticks). The pointer card in the chat that handed it
   out states the fact instead ("Waiting on your answer"), since an Expert
   speaks only in its own chat, and once the task is done it says "The
   result is in Max's chat." with the result's lead, and the one next step
@@ -1608,7 +1647,13 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   handed out, for the pointer card), `GET /{task_id}` (one task and its newest
   50 events), `GET /home` (the feed). An open task's `live_status` shows
   WORKING while its chat runs or has queued a turn, or while it carries
-  answers in flight (below), and CANCELLED when its chat was archived.
+  answers in flight (below), and CANCELLED when its chat was archived. A
+  task stored WORKING whose record waits on a sign-in with a step still open
+  (written during the reply, see "What starts a task", also in a reply that
+  follows an answer to an earlier wait) shows NEEDS_YOU, even while its chat
+  runs: nothing it needs the account for runs until the person connects it
+  (`sign_ins.asked_during_the_reply`). Its `standing` is then the "Waiting
+  on you to connect GitHub" line.
   `chat_running` says whether its chat runs or has queued a turn now,
   whatever the status, since that is the only time the task is worked on;
   the chat's card and the pointer card are live only then.
@@ -1727,7 +1772,12 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   approval or a question a card already shows is left out.
 - **Cards.** One card per ask: grouped approvals (same task, same subject,
   same park turn; never across tasks), a question, a sign-in (`setup`), a
-  stuck task, a result. One approval asks its own headline ("OK to
+  stuck task, a result. A sign-in card names the app and what the
+  Expert needs it for, the step it is on when that starts with something to
+  do (`card_copy.setup_ask`: "Connect Reddit so I can read new posts?", else
+  "Connect GitHub so I can go on?"), and says "I'm waiting on it."; one that
+  names no app asks "Can you connect the account I need?". No sign-in card
+  shows beside a full set of ticked steps. One approval asks its own headline ("OK to
   create a library folder “Client notes”?"); a group names what it holds when
   the gate's table has a grouped wording for the tool
   (`gate/headline.group_ask`, looked up by the tool's name: "OK to create
@@ -1739,7 +1789,8 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   sign-in), then the oldest, skipped ones behind the rest, still shown and
   marked; then new results, newest first; then results already seen,
   newest first.
-  A task whose chat runs a turn asks nothing.
+  A task whose chat runs a turn asks nothing, but for a sign-in asked during
+  that turn.
 - **A question card leads with the question.** Its headline is the
   question as the Expert asked it, the first when it asked several, and the
   card is answered in the chat ("Answer in the chat"). The chat's stored
@@ -2471,9 +2522,11 @@ not sent later, and its tasks stay on Home.
 - **What it says.** Tasks that need the person first, then results, oldest
   first within each; at most `TASK_EMAIL_MAX_TASKS` (5) are listed and the rest
   counted. What a task waits on is in the words of its record, but for a
-  sign-in, whose words ("You to connect an account") read on from Home's
+  sign-in, whose words ("You to connect GitHub") read on from Home's
   "Waiting on": the email says them after a colon ("What Max needs from
-  you:", "Waiting on:"), so it names the thing, "A connected account". It
+  you:", "Waiting on:"), so it names the thing, "A connected GitHub
+  account" ("A connected account" when no app is named). A sign-in closed
+  in the same turn it was asked is never told. It
   names every item the email records: words counting approval cards count
   only the cards that still wait (none, no words), and one card that still waits is
   named by its headline, as Home and the chat ask it ("Your OK to create a

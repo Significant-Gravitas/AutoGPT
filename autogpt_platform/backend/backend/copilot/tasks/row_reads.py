@@ -1,7 +1,8 @@
 """What single rows and tool calls of a chat say, for the facts level 1
-reads (``facts.row_facts``): an answer picked on Home, the files saved, and
-an ask the customer has not written back to since (a sign-in, an Expert's
-opening question card). Pure."""
+reads (``facts.row_facts``): an answer picked on Home, the files saved (and
+whether one was saved after a sign-in was asked for), and an ask the
+customer has not written back to since (a sign-in, an Expert's opening
+question card). Pure."""
 
 from collections.abc import Sequence
 
@@ -37,10 +38,21 @@ def files_written(calls: Sequence[ToolCall]) -> list[ExpertTaskFile]:
     return list(files.values())
 
 
-def sign_in_needed(rows: Sequence[ChatMessage], calls: Sequence[ToolCall]) -> bool:
-    """A sign-in was asked for and the customer has not written since."""
-    asked = [call.sequence for call in calls if call.result_type in SIGN_IN_TYPES]
-    return _not_written_since(rows, asked)
+def open_sign_in(
+    rows: Sequence[ChatMessage], calls: Sequence[ToolCall]
+) -> ToolCall | None:
+    """The newest sign-in asked for (the calls are in the order they were
+    made), when the customer has not written since; None when none is
+    open."""
+    asked = [call for call in calls if call.result_type in SIGN_IN_TYPES]
+    if not _not_written_since(rows, [call.sequence for call in asked]):
+        return None
+    return asked[-1]
+
+
+def filed_after(calls: Sequence[ToolCall], sequence: int) -> bool:
+    """Whether a call after *sequence* saved a file to the workspace."""
+    return bool(files_written([call for call in calls if call.sequence > sequence]))
 
 
 def card_open(rows: Sequence[ChatMessage], calls: Sequence[ToolCall]) -> bool:

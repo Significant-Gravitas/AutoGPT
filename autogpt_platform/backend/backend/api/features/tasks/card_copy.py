@@ -7,19 +7,23 @@ from backend.api.features.graph_executions.review.model import PendingHumanRevie
 from backend.copilot.gate.headline import alone_ask, group_ask
 from backend.copilot.tasks.approvals import result_line
 from backend.copilot.tasks.level1 import PAUSED, QUESTION
-from backend.copilot.tasks.words import fallback_result, lower_first
+from backend.copilot.tasks.sign_ins import all_done, sign_in_app
+from backend.copilot.tasks.words import card_line, fallback_result, lower_first
 from backend.copilot.turn_pause import PauseReason, TurnPause
-from backend.data.expert_task_models import ExpertTask
+from backend.data.expert_task_models import ExpertTask, ExpertTaskStep
 from backend.data.expert_task_reads import AskingText, TaskChat
 
 from .answered import TaskAnswered
 from .models import ApprovalPart, HomeCardKind, TaskView
 
 SETUP_ASK = "Can you connect the account I need?"
+SETUP_ASK_MAX_CHARS = 120
+# What the Expert needs a named app for when its step says nothing to do.
+_GO_ON = "go on"
 WHY_NOW: dict[HomeCardKind, str] = {
     "approvals": "Nothing runs until you say so.",
     "question": "I can't go on until you answer.",
-    "setup": "I'm waiting on it to go on.",
+    "setup": "I'm waiting on it.",
     "stuck": "Nothing more runs until it's sorted.",
 }
 PAUSE_WHY = "Nothing more runs until you pick it up."
@@ -59,6 +63,12 @@ _VERBS = frozenset(
         *"have put".split(),
     }
 )
+# A step starting with one of these is something the Expert does, so a
+# sign-in's ask can say what the app is for ("so I can read new posts").
+_STEP_VERBS = _VERBS | frozenset(
+    "read collect search scan post update compare analyze fetch save share add "
+    "sort".split()
+)
 
 
 class CardHeadline(BaseModel):
@@ -85,6 +95,34 @@ def question_headline(chat: TaskChat) -> str | None:
     if first is not None and "; ".join(chat.questions) == chat.question:
         return first
     return chat.question
+
+
+def setup_ask(task: ExpertTask) -> str | None:
+    """What a task waiting on a sign-in asks: the app by name and what the
+    Expert needs it for, the step it is on when that names something to do
+    ("Connect Reddit so I can read new posts?"), else "go on"; the plain
+    ask when no app is named. None beside a full set of ticked steps: the
+    work finished without it."""
+    if all_done(task.steps):
+        return None
+    app = sign_in_app(task.waiting_on)
+    if app is None:
+        return SETUP_ASK
+    ask = f"Connect {app} so I can {_purpose(task.steps)}?"
+    return card_line(ask, SETUP_ASK_MAX_CHARS) or f"Connect {app} so I can {_GO_ON}?"
+
+
+def _purpose(steps: list[ExpertTaskStep]) -> str:
+    """The step in progress (else the first not done), for the middle of a
+    sentence, when its first word is something to do; else "go on"."""
+    step = next((s for s in steps if s.state == "doing"), None) or next(
+        (s for s in steps if s.state != "done"), None
+    )
+    text = step.name.strip().rstrip(".").strip() if step else ""
+    first = text.split(" ", 1)[0]
+    if first.lower() in _STEP_VERBS and first[1:].islower():
+        return lower_first(text)
+    return _GO_ON
 
 
 def waiting_ask(waiting_on: str | None) -> str:

@@ -5,10 +5,12 @@ import {
   decisionOf,
   overlayLiveSteps,
   personOf,
+  recordSteps,
   resultOf,
   taskChatHref,
 } from "../helpers";
 import { stuckReasonOf } from "../cardFacts";
+import { chipFacts } from "../chipFacts";
 import { MAX, taskView } from "./fixtures";
 
 describe("cardStatus", () => {
@@ -56,6 +58,33 @@ describe("a sign-in asked during the reply", () => {
     expect(currentLine(asked, status, null, "fact")).toBe(
       "Waiting on you to connect GitHub",
     );
+  });
+
+  test("works once the reply ticks every step, before the next read", () => {
+    // The server stops asking beside a full set of ticked steps: the work
+    // went on without the sign-in. The card follows the stream's ticks
+    // until the tasks are read again.
+    const ticked = overlayLiveSteps(recordSteps(asked.steps), [
+      { content: "Find the quotes nobody answered", status: "completed" },
+      { content: "Write a follow-up to each person", status: "completed" },
+      { content: "Send the follow-ups you approve", status: "completed" },
+    ]);
+    expect(cardStatus(asked, true, ticked)).toBe("working");
+    expect(cardStatus(asked, true, recordSteps(asked.steps))).toBe("needs_you");
+  });
+
+  test("the chip agrees with the card once every step is ticked", () => {
+    const todos = (asked.steps ?? []).map((step) => ({
+      content: step.name,
+      status: "completed" as const,
+    }));
+    const chip = chipFacts({
+      tasks: [asked],
+      live: { taskId: asked.id, todos },
+      chatRunning: true,
+    });
+    expect(chip?.label).not.toContain("needs you");
+    expect(chip?.tone).toBe("working");
   });
 });
 

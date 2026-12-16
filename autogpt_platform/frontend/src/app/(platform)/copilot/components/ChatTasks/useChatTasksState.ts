@@ -6,7 +6,7 @@ import { approvalsOnCards, asksAboveEnd, hiddenAsks } from "./asks";
 import { chipFacts } from "./chipFacts";
 import { placeTasks } from "./placement";
 import { quoteUpdates } from "./quotes";
-import type { ChatRow } from "./rowFacts";
+import { showsSignIn, type ChatRow } from "./rowFacts";
 import { useChatTasksQuery } from "./useChatTasksQuery";
 import { useLiveTodos } from "./useLiveTodos";
 import { useSidebarTitle } from "./useSidebarTitle";
@@ -42,7 +42,12 @@ export interface ChatTasksArgs {
  *  which asks for nothing. */
 export function useChatTasksState(args: ChatTasksArgs) {
   const { enabled, sessionId, rows, turnStats, chatRunning } = args;
-  const query = useChatTasksQuery({ sessionId, enabled, chatRunning });
+  const query = useChatTasksQuery({
+    sessionId,
+    enabled,
+    chatRunning,
+    signInShown: showsSignIn(args.lastMessage),
+  });
   const { roster, team } = useTaskTeam(enabled);
   const releaseScroll = useRef<(() => void) | null>(null);
   const scrollArea = useRef<(() => HTMLElement | null) | null>(null);

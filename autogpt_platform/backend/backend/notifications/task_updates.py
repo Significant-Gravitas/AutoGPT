@@ -22,8 +22,8 @@ from backend.copilot.tasks.card_link import (
     task_card_path,
     task_email_home_path,
 )
+from backend.copilot.tasks.sign_ins import is_sign_in, sign_in_app
 from backend.copilot.tasks.words import (
-    SIGN_IN,
     approvals_line,
     fallback_result,
     lower_first,
@@ -41,7 +41,8 @@ from backend.data.notifications import (
 
 TITLE_MAX_CHARS = 80
 # The record's sign-in words read on from Home's "Waiting on"; the email says
-# them after a colon ("What Max needs from you:"), so it names the thing.
+# them after a colon ("What Max needs from you:"), so it names the thing, and
+# the app when the record names it ("A connected GitHub account").
 SIGN_IN_WAIT = "A connected account"
 WAITING_ON_MAX_CHARS = 240
 SUMMARY_MAX_CHARS = 280
@@ -137,7 +138,11 @@ def _waiting_on(task: TaskEmailDue) -> str | None:
     that count cards say only those (nothing when none waits), and the words
     of another ask are followed by them. Words of no known kind of ask are
     the record's; a sign-in names the account it waits for."""
-    words = SIGN_IN_WAIT if task.waiting_on == SIGN_IN else task.waiting_on
+    words = (
+        _sign_in_wait(task.waiting_on)
+        if is_sign_in(task.waiting_on)
+        else task.waiting_on
+    )
     cards = _cards(task)
     if task.ask == APPROVAL_ASK:
         return cards
@@ -146,6 +151,17 @@ def _waiting_on(task: TaskEmailDue) -> str | None:
     if not words:
         return cards
     return _and(words, cards)
+
+
+def _sign_in_wait(waiting_on: str | None) -> str:
+    """The account a sign-in waits for: "A connected GitHub account", or,
+    for two apps, "Connected GitHub and Notion accounts"."""
+    app = sign_in_app(waiting_on)
+    if app is None:
+        return SIGN_IN_WAIT
+    if " and " in app:
+        return f"Connected {app} accounts"
+    return f"A connected {app} account"
 
 
 def _cards(task: TaskEmailDue) -> str | None:

@@ -4,6 +4,7 @@ the two never make two (against the real Postgres)."""
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -13,6 +14,7 @@ from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from prisma.models import ChatSession as PrismaChatSession
 from pytest_mock import MockerFixture
 
+from backend.api.features.tasks.sources import load_home_feed
 from backend.copilot.executor.utils import CoPilotExecutionEntry
 from backend.copilot.model import ChatSession
 from backend.copilot.response_model import (
@@ -25,6 +27,7 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     assistant_row,
     save_rows,
     setup_answer,
+    setup_card,
     todo_call,
     todos,
     user_row,
@@ -32,6 +35,7 @@ from backend.copilot.tasks.chat_rows_fixtures import (
 from backend.copilot.tasks.early import EarlyTaskStart
 from backend.copilot.tasks.keeper import keep_tasks_after_turn
 from backend.copilot.tasks.keeper_db_test import _ended, _turn
+from backend.copilot.tasks.words import QUESTION
 from backend.data import expert_tasks
 from backend.data.db_accessors import chat_db
 from backend.data.expert_task_fixtures import (
@@ -41,7 +45,7 @@ from backend.data.expert_task_fixtures import (
     task_draft,
     task_user,
 )
-from backend.data.expert_task_models import ExpertTaskStep
+from backend.data.expert_task_models import ExpertTaskChanges, ExpertTaskStep
 from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -469,6 +473,145 @@ async def test_a_sign_in_after_every_step_is_ticked_asks_nothing(user_id, spawne
 
     [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
     assert (task.status, task.waiting_on) == (ExpertTaskStatus.WORKING, None)
+
+
+_ANSWER = "The first week of May"
+
+
+async def _waiting_on_the_question(user_id: str) -> tuple[str, str]:
+    """A chat whose task the keeper left needing the person's answer to the
+    Expert's question, and the answer they typed since, which opens the next
+    turn: the chat and the task."""
+    chat_id = await new_chat(user_id)
+    await save_rows(
+        chat_id,
+        [
+            user_row(0, _ASK),
+            *todo_call(
+                1, "todo-1", ("Find flights", "in_progress"), ("Book it", "pending")
+            ),
+            assistant_row(3, "Which week works for you?"),
+            user_row(4, _ANSWER),
+        ],
+    )
+    task_id = await new_task(task_draft(user_id, chat_id, turn_id="turn-0"))
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    waiting = await expert_tasks.update_expert_task(
+        task_id,
+        user_id,
+        expected_version=task.version,
+        changes=ExpertTaskChanges(
+            status=ExpertTaskStatus.NEEDS_YOU,
+            waiting_on=QUESTION,
+            standing="Waiting on your answer",
+            last_sequence=3,
+        ),
+        events=[],
+    )
+    assert waiting is not None
+    return chat_id, task_id
+
+
+async def test_a_sign_in_in_the_reply_to_the_persons_answer_needs_them_at_once(
+    user_id, spawned
+):
+    """The person answered the Expert's question, so the chat runs again and
+    Home reads the task as Working. The reply asks for a sign-in: the task
+    needs them again at once, for the sign-in, while the chat still runs."""
+    chat_id, task_id = await _waiting_on_the_question(user_id)
+    watch = await _watch(chat_id, user_id, "turn-1", _ANSWER)
+
+    _sign_in_streamed(watch)
+    await asyncio.gather(*spawned)
+
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    assert (task.status, task.waiting_on) == (
+        ExpertTaskStatus.WORKING,
+        "You to connect GitHub",
+    )
+    await PrismaChatSession.prisma().update(
+        where={"id": chat_id}, data={"chatStatus": "running"}
+    )
+    feed = await load_home_feed(user_id, datetime.now(UTC))
+    assert [
+        (card.kind, card.ask) for card in feed.cards if card.task.id == task_id
+    ] == [("setup", "Connect GitHub so I can find flights?")]
+    assert feed.summary.needs_you == 1
+
+
+async def test_the_answer_a_sign_in_reopened_the_task_on_is_logged_once(
+    user_id, spawned
+):
+    """The write that takes the task back to Working logs the question's
+    answer, which the keeper after the turn no longer sees as waited on, so
+    it is logged once; the keeper then decides the sign-in as for any."""
+    chat_id, task_id = await _waiting_on_the_question(user_id)
+    watch = await _watch(chat_id, user_id, "turn-1", _ANSWER)
+    _sign_in_streamed(watch)
+    await asyncio.gather(*spawned)
+    await save_rows(
+        chat_id,
+        [
+            *setup_card(5, "call-run", ("github", "GitHub")),
+            assistant_row(7, "I need your GitHub account to go on."),
+        ],
+    )
+
+    await keep_tasks_after_turn(
+        _turn(user_id, chat_id, turn_id="turn-1", ended_at=_ended(7))
+    )
+
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    assert (task.status, task.waiting_on) == (
+        ExpertTaskStatus.NEEDS_YOU,
+        "You to connect GitHub",
+    )
+    events = await expert_tasks.list_task_events(task_id, user_id)
+    answered = [event.data for event in events if event.kind == "answered"]
+    assert answered == [{"kind": "question"}]
+    changed = [
+        (event.data["from"], event.data["to"])
+        for event in events
+        if event.kind == "status_changed"
+    ]
+    assert changed == [("NEEDS_YOU", "WORKING"), ("WORKING", "NEEDS_YOU")]
+
+
+async def test_a_question_the_person_has_not_answered_keeps_waiting(user_id, spawned):
+    """A turn the person did not open by writing (a background job's result)
+    leaves the question waiting: the keeper asks it first after the turn."""
+    chat_id = await new_chat(user_id)
+    await save_rows(
+        chat_id,
+        [
+            user_row(0, _ASK),
+            assistant_row(1, "Which week works for you?"),
+            user_row(2, "The search finished.", background_task_stage="followup"),
+        ],
+    )
+    task_id = await new_task(task_draft(user_id, chat_id, turn_id="turn-0"))
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    await expert_tasks.update_expert_task(
+        task_id,
+        user_id,
+        expected_version=task.version,
+        changes=ExpertTaskChanges(
+            status=ExpertTaskStatus.NEEDS_YOU, waiting_on=QUESTION, last_sequence=1
+        ),
+        events=[],
+    )
+    watch = await _watch(chat_id, user_id, "turn-1", "The search finished.")
+
+    _sign_in_streamed(watch)
+    await asyncio.gather(*spawned)
+
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    assert (task.status, task.waiting_on) == (ExpertTaskStatus.NEEDS_YOU, QUESTION)
 
 
 async def test_a_chat_with_an_open_task_starts_nothing_new(user_id, spawned):

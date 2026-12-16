@@ -19,7 +19,8 @@ from datetime import datetime, timedelta
 from prisma.enums import ExpertTaskStatus
 
 from backend.copilot.tasks.approvals import approval_group_key
-from backend.copilot.tasks.level1 import QUESTION, SIGN_IN
+from backend.copilot.tasks.level1 import QUESTION
+from backend.copilot.tasks.sign_ins import is_sign_in
 from backend.data.expert_task_models import ExpertTask
 from backend.data.expert_task_reads import AskingText, TaskChat
 
@@ -87,8 +88,10 @@ def _needs_cards(
     if chat is not None and question and claims and task.session_id not in asked_in:
         asked_in.add(task.session_id)
         cards.append(_question_card(task, view, chat, question, inputs.asking_texts))
-    elif not cards and task.waiting_on == SIGN_IN:
-        cards.append(_card("setup", view, card_copy.SETUP_ASK, _waiting_since(task)))
+    elif not cards and is_sign_in(task.waiting_on):
+        # None beside a full set of ticked steps: the work finished without it.
+        if ask := card_copy.setup_ask(task):
+            cards.append(_card("setup", view, ask, _waiting_since(task)))
     elif not cards and (pause := card_copy.pause_ask(task.waiting_on)):
         since = _waiting_since(task)
         cards.append(_card("question", view, pause, since, why_now=card_copy.PAUSE_WHY))

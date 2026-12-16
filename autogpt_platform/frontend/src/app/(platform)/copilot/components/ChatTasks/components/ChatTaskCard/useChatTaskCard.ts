@@ -4,7 +4,13 @@ import { useCopilotUIStore } from "../../../../store";
 import { defaultWorkspaceFileUrl } from "../../../ChatMessagesContainer/helpers";
 import { useChatTasks } from "../../ChatTasksContext";
 import { canTrackAgain, cardFacts, withoutFiles } from "../../cardFacts";
-import { cardStatus, personOf, teammatesFor } from "../../helpers";
+import {
+  cardStatus,
+  overlayLiveSteps,
+  personOf,
+  recordSteps,
+  teammatesFor,
+} from "../../helpers";
 import { cancelInfo } from "../../cancelInfo";
 import { useTaskActions } from "../../useTaskActions";
 import { useTaskEmailOn } from "../../useTaskEmailOn";
@@ -23,8 +29,12 @@ export function useChatTaskCard(view: TaskView, filesAbove: string[] = []) {
   const [stoppedHere, setStoppedHere] = useState(false);
   const chatRunning = tasks?.chatRunning ?? false;
   const roster = tasks?.roster ?? new Map();
-  const status = cardStatus(view, chatRunning);
   const live = tasks?.live?.taskId === view.id ? tasks.live.todos : null;
+  const status = cardStatus(
+    view,
+    chatRunning,
+    overlayLiveSteps(recordSteps(view.steps), live),
+  );
   const cancel = cancelInfo(view, roster, stoppedHere);
 
   async function handleStopTracking() {

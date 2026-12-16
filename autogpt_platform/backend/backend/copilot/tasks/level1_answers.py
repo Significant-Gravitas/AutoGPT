@@ -29,11 +29,17 @@ def answered_events(
         for answer in held
     ]
     if question_answered(facts):
-        data = {"kind": QUESTION_ASK}
-        if facts.rows.answered_on_home:
-            data["surface"] = "home"
-        events.append(ExpertTaskEventDraft(kind="answered", turn_id=turn_id, data=data))
+        events.append(question_answer(turn_id, on_home=facts.rows.answered_on_home))
     return events
+
+
+def question_answer(turn_id: str | None, *, on_home: bool) -> ExpertTaskEventDraft:
+    """The entry for the customer's answer to the question the task waited
+    on: picked on Home, or written in the chat (no surface)."""
+    data = {"kind": QUESTION_ASK}
+    if on_home:
+        data["surface"] = "home"
+    return ExpertTaskEventDraft(kind="answered", turn_id=turn_id, data=data)
 
 
 def question_answered(facts: TaskFacts) -> bool:

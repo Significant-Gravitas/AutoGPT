@@ -45,7 +45,7 @@ export function chipFacts({
   if (!view) return null;
   const todos = live?.taskId === view.id ? live.todos : null;
   const steps = overlayLiveSteps(recordSteps(view.steps), todos);
-  const status = cardStatus(view, chatRunning);
+  const status = cardStatus(view, chatRunning, steps);
   const title = bareTitle(view.title);
   return {
     taskId: view.id,
