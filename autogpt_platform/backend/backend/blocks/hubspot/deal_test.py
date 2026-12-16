@@ -55,11 +55,22 @@ async def test_create_and_update_send_the_properties(
     assert outputs == {"deal": {"id": "123"}, "status": status}
 
 
-async def test_update_without_a_deal_id_sends_nothing(hubspot):
+@pytest.mark.parametrize(
+    ("inputs", "match"),
+    [
+        ({"operation": "update"}, "Set deal_id"),
+        # Create is the default, so an update that leaves it must not duplicate a deal.
+        ({"operation": "create", "deal_id": "123"}, "operation to update"),
+    ],
+    ids=["update-without-id", "create-with-id"],
+)
+async def test_a_deal_id_that_does_not_fit_the_operation_sends_nothing(
+    hubspot, inputs, match
+):
     request = hubspot("patch", {})
 
-    with pytest.raises(ValueError, match="deal_id"):
-        await _run(HubSpotDealBlock(), operation="update", deal_data={"amount": "1"})
+    with pytest.raises(ValueError, match=match):
+        await _run(HubSpotDealBlock(), deal_data={"amount": "1"}, **inputs)
 
     request.assert_not_awaited()
 
@@ -119,13 +130,23 @@ async def test_get_reads_the_association_pages_past_the_first(hubspot):
     assert request.await_args.kwargs["params"] == {"after": "MTAw"}
 
 
-async def test_a_deal_id_cannot_leave_the_deal_path(hubspot):
+@pytest.mark.parametrize(
+    ("block", "inputs"),
+    [
+        (HubSpotGetDealBlock, {"deal_id": "1/../../companies/2"}),
+        (HubSpotGetDealBlock, {"deal_id": ".."}),
+        (HubSpotGetDealBlock, {"deal_id": ""}),
+        (HubSpotAssociateDealBlock, {"deal_id": "9", "object_id": ".."}),
+    ],
+    ids=["path", "dot-dot", "empty", "associate-object"],
+)
+async def test_an_id_that_is_not_a_number_sends_nothing(hubspot, block, inputs):
     request = hubspot("get", {"id": "2"})
 
-    await _run(HubSpotGetDealBlock(), deal_id="1/../../companies/2")
+    with pytest.raises(ValueError, match="record ID"):
+        await _run(block(), **inputs)
 
-    sent_url, _ = _sent(request)
-    assert sent_url == f"{DEALS}/1%2F..%2F..%2Fcompanies%2F2"
+    request.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

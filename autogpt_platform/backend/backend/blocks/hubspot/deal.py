@@ -1,5 +1,5 @@
+import re
 from typing import Any, Literal
-from urllib.parse import quote
 
 from pydantic import BaseModel
 
@@ -108,6 +108,11 @@ class HubSpotDealBlock(_HubSpotDealsAPI, Block):
     ) -> BlockOutput:
         body = {"properties": input_data.deal_data}
         if input_data.operation == "create":
+            if input_data.deal_id.strip():
+                raise ValueError(
+                    "deal_id is set, so set operation to update to change that deal, "
+                    "or clear deal_id to create a new one"
+                )
             yield "deal", await self.call_hubspot(
                 credentials, "POST", DEALS_URL, json=body
             )
@@ -346,8 +351,8 @@ class HubSpotAssociateDealBlock(_HubSpotDealsAPI, Block):
     async def run(
         self, input_data: Input, *, credentials: HubSpotCredentials, **kwargs
     ) -> BlockOutput:
-        deal_id = quote(input_data.deal_id, safe="")
-        object_id = quote(input_data.object_id, safe="")
+        deal_id = _record_id(input_data.deal_id, "deal_id")
+        object_id = _record_id(input_data.object_id, "object_id")
         result = await self.call_hubspot(
             credentials,
             "PUT",
@@ -449,8 +454,15 @@ def _headers(credentials: HubSpotCredentials) -> dict[str, str]:
 
 
 def _deal_url(deal_id: str) -> str:
-    # Quoted so an ID can never move the request off the deal's own path.
-    return f"{DEALS_URL}/{quote(deal_id, safe='')}"
+    return f"{DEALS_URL}/{_record_id(deal_id, 'deal_id')}"
+
+
+def _record_id(value: str, field: str) -> str:
+    # Digits only, so an ID can never move a request off its record's own path.
+    value = value.strip()
+    if not re.fullmatch(r"[0-9]+", value):
+        raise ValueError(f"{field} must be a HubSpot record ID, a number such as 1234")
+    return value
 
 
 def _search_body(input_data: HubSpotSearchDealsBlock.Input) -> dict[str, Any]:
