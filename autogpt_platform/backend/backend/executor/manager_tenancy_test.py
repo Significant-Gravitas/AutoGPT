@@ -135,7 +135,7 @@ def test_mismatched_queue_identity_is_rejected_before_authorization():
     "operation",
     [_moderate_execution_inputs, _moderate_execution_outputs],
 )
-async def test_denied_moderation_lease_never_reaches_automod(operation):
+async def test_denied_moderation_access_never_reaches_automod(operation):
     db_client = MagicMock()
     db_client.has_live_resource_access = AsyncMock(return_value=False)
 
@@ -158,7 +158,7 @@ async def test_denied_moderation_lease_never_reaches_automod(operation):
 
 
 @pytest.mark.asyncio
-async def test_denied_activity_lease_never_fetches_or_sends_execution_content():
+async def test_denied_activity_access_never_fetches_or_sends_execution_content():
     db_client = MagicMock()
     db_client.has_live_resource_access = AsyncMock(return_value=False)
 

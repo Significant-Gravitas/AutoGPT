@@ -107,7 +107,9 @@ def _a_library_entry(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _workspace_routes(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """The workspace routes' reads and writes, each recording its call."""
-    manager = MagicMock(get_file_info=AsyncMock(return_value=MagicMock()))
+    manager = MagicMock(
+        get_file_info=AsyncMock(return_value=SimpleNamespace(path="/notes/old.md"))
+    )
     calls = SimpleNamespace(
         manager=manager,
         rename=AsyncMock(),

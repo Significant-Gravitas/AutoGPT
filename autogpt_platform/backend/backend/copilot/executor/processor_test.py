@@ -1295,7 +1295,7 @@ async def test_guarded_driver_stream_never_asks_the_provider_once_access_is_gone
     ("organization_id", "team_id"),
     [(None, None), ("org-1", None), ("org-1", "team-1")],
 )
-async def test_guarded_driver_stream_does_not_leak_callers_leases_into_provider_tasks(
+async def test_guarded_driver_stream_does_not_leak_callers_live_scopes_into_provider_tasks(
     mocker,
     organization_id: str | None,
     team_id: str | None,
