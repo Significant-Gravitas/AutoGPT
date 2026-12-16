@@ -112,7 +112,7 @@ class WorkerFlagsTest(unittest.TestCase):
         self.assertEqual(args[5 + len(deny) :], ["--session-id", session_id])
         self.assertIn("Bash(gh pr merge:*)", deny)
 
-    def _run_guard_hook(self, command):
+    def _run_guard_hook(self, command, cwd=None):
         res = subprocess.run(
             ["bash", str(HERE / "worker-guard-hook.sh")],
             input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
@@ -120,6 +120,7 @@ class WorkerFlagsTest(unittest.TestCase):
             text=True,
             check=True,
             timeout=10,
+            cwd=cwd,
         )
         if not res.stdout.strip():
             return "allow"
@@ -159,6 +160,20 @@ class WorkerFlagsTest(unittest.TestCase):
             "cd ~ && cat .aws/credentials",
             'echo $(echo "$(echo \'a"b\')"; env) # \'',
             "echo $( (echo ok); env)",
+            # '#' after an escaped space is still part of the word, so the
+            # substitution runs. A real comment (space before '#') stays allowed.
+            "echo foo\\ #$(printenv)",
+            "echo foo\\ #$(",
+            "bash -xc 'gh -R o/r pr merge 1'",
+            "bash -xic 'env'",
+            "nice -n 10 gh -R o/r pr merge 1",
+            "nice --adjustment=10 env",
+            "command -p env",
+            "time -p env",
+            "exec -a runner gh -R o/r pr merge 1",
+            'target=dev; git push origin "HEAD:$target"',
+            'git push origin "HEAD:${target}"',
+            "python3 -c 'import os; print(os.getenv(\"AWS_SECRET_ACCESS_KEY\"))'",
         ]
         for cmd in blocked:
             with self.subTest(cmd=cmd):
@@ -176,11 +191,86 @@ class WorkerFlagsTest(unittest.TestCase):
             "rg -n 'os\\.environ' autogpt_platform/backend",
             "printf '%s\\n' \"$(printf '%s' ')')\"",
             "echo ok # $(",
+            "echo foo #$(printenv)",
             ("$(echo " * 25) + "ok" + (")" * 25),
+            "rg -F '~/.ssh/config' .",
+            "rg -e ~/.ssh/config .",
+            "printf '%s\\n' '" + "\n" + "' gh -R o/r pr merge 1",
+            "printf '%s' '' gh -R o/r pr merge 1",
+            "python3 -c 'print(1)'",
+            "git push origin 'HEAD:feat/x'",
+            "nice git status",
+            "bash -xc 'git status'",
+            "time -p git status",
+            # `command -v`/`-V` prints a description and does not run the command.
+            "command -v env",
+            "command -V printenv",
+            "command -pv env",
         ]
         for cmd in allowed:
             with self.subTest(cmd=cmd):
                 self.assertEqual(self._run_guard_hook(cmd), "allow")
+
+    def test_search_path_operands_still_deny_credential_files(self):
+        for cmd in ("rg foo ~/.ssh/config", "rg -f ~/.ssh/config", "grep pattern ~/.aws/credentials"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self._run_guard_hook(cmd), "deny")
+
+    def test_plain_git_push_uses_the_branch_push_remote(self):
+        repo = self.tmp / "repo"
+        subprocess.run(["git", "init", "-q", "-b", "feat/x", str(repo)], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True
+        )
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "i"],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(repo), "remote", "add", "origin", str(self.tmp / "origin.git")],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(repo), "remote", "add", "upstream", str(self.tmp / "upstream.git")],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(repo), "config", "remote.upstream.push", "HEAD:refs/heads/dev"],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(repo), "config", "branch.feat/x.pushRemote", "upstream"],
+            check=True,
+        )
+        self.assertEqual(self._run_guard_hook("git push", cwd=repo), "deny")
+        self.assertEqual(self._run_guard_hook("git push origin feat/x", cwd=repo), "allow")
+        subprocess.run(
+            ["git", "-C", str(repo), "config", "remote.upstream.push", "HEAD:refs/heads/feat/x"],
+            check=True,
+        )
+        self.assertEqual(self._run_guard_hook("git push", cwd=repo), "allow")
+        subprocess.run(
+            ["git", "-C", str(repo), "config", "--unset", "branch.feat/x.pushRemote"],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(repo), "config", "branch.feat/x.remote", "upstream"],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "config",
+                "remote.upstream.push",
+                "refs/heads/feat/x:refs/heads/master",
+            ],
+            check=True,
+        )
+        self.assertEqual(self._run_guard_hook("git push", cwd=repo), "deny")
+        self.assertEqual(self._run_guard_hook("git push origin", cwd=repo), "allow")
 
     def test_every_scripted_launch_uses_the_worker_flags(self):
         for script in ("spawn-agent.sh", "run-loop.sh"):
