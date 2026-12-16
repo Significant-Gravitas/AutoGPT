@@ -10,12 +10,10 @@ export function useStepFooter() {
   useEffect(() => {
     const sentinel = sentinelRef.current;
     if (!sentinel || typeof IntersectionObserver === "undefined") return;
-    // A busy page can hand over several queued reports in one call, oldest
-    // first, and no later report repeats them while the sentinel stays put,
-    // so only the newest says where the dialog is scrolled to now.
+    // Several queued reports can arrive in one call, oldest first, and none
+    // repeats while the sentinel stays put, so only the newest is current.
     const observer = new IntersectionObserver((entries) => {
-      const latest = entries.at(-1);
-      if (latest) setHasContentBelow(!latest.isIntersecting);
+      setHasContentBelow(!entries.at(-1)?.isIntersecting);
     });
     observer.observe(sentinel);
     return () => observer.disconnect();
