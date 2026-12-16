@@ -29,7 +29,6 @@ from backend.copilot.pending_messages import (
     REPORT_TTL_SECONDS,
     PendingMessage,
     PendingReport,
-    is_report_row,
     push_pending_report,
     report_block,
 )
@@ -191,7 +190,7 @@ def _this_turn(session: ChatSession) -> list[ChatMessage]:
 def _starts_a_turn(message: ChatMessage) -> bool:
     # "Keep going" and the resume at a budget reset run as a turn whose
     # message is a note rather than the user's; a report starts none.
-    return (message.role == "user" and not is_report_row(message.metadata)) or (
+    return message.is_typed_by_user() or (
         message.role == "assistant" and message.content in KICKOFF_NOTES
     )
 

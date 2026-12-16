@@ -26,7 +26,6 @@ from pydantic import BaseModel, ConfigDict
 from backend.copilot.context import get_current_envelope
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
 from backend.copilot.model import ChatSession, ChatSessionInfo, chat_of_origin
-from backend.copilot.pending_messages import is_report_row
 from backend.copilot.tree import raise_ceiling, spent_past_ceiling
 from backend.copilot.trial_cost_context import capture_cost_context
 from backend.platform_linking.models import Platform
@@ -677,10 +676,9 @@ def _typed_messages(session: ChatSession, upto: int | None = None) -> list[str]:
     typed = [
         strip_injected_context_for_display(message.content)
         for message in without_stored_first_turn_memory(session.messages[:upto])
-        if message.role == "user"
+        if message.is_typed_by_user()
         and message.content
         and not held.is_answer_row(message)
-        and not is_report_row(message.metadata)
     ]
     return [message for message in typed if message.strip()]
 

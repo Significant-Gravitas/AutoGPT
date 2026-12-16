@@ -22,7 +22,6 @@ import json
 import re
 
 from backend.copilot.model import ChatMessage
-from backend.copilot.pending_messages import is_report_row
 
 from .contract import EvidenceRef, OutcomeSignal, SignalKind
 
@@ -161,8 +160,7 @@ def extract_turn_signals(
         ):
             refs.append(EvidenceRef(kind="assistant", ref=ref, label="assistant reply"))
             continue
-        # Another chat's report is not the user confirming anything.
-        if message.role != "user" or is_report_row(message.metadata):
+        if not message.is_typed_by_user():
             continue
         text = message.content or ""
         refs.append(EvidenceRef(kind="user", ref=ref, label="user message"))

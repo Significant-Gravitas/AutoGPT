@@ -26,6 +26,11 @@ export function getChatReport(metadata: unknown): ChatReport | null {
   };
 }
 
+/** A user-role row the user wrote, not a report another chat left. */
+export function isTypedByUser(message: { role?: unknown; metadata?: unknown }) {
+  return message.role === "user" && !getChatReport(message.metadata);
+}
+
 export function getReportText(message: UIMessage): string {
   return message.parts
     .map((part) => (part.type === "text" ? part.text : ""))

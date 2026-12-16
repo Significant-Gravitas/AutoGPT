@@ -58,7 +58,7 @@ import type { SentFrom } from "../../sentFrom";
 import type { AutopilotMode } from "../../autopilotModeStore";
 import { AutopilotModeSelector } from "../ChatInput/components/AutopilotModeSelector/AutopilotModeSelector";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
-import { getChatReport } from "../../chatReport";
+import { isTypedByUser } from "../../chatReport";
 import { isHeldCallRow } from "../ChatMessagesContainer/heldCallRows";
 import {
   getKickoffAttemptToken,
@@ -448,10 +448,7 @@ export const ChatContainer = ({
     if (isRetryingRef.current) return;
     isRetryingRef.current = true;
     async function resend() {
-      // A report another chat left is not the user's: retry their own message.
-      const lastRow = [...messages]
-        .reverse()
-        .find((m) => m.role === "user" && !getChatReport(m.metadata));
+      const lastRow = [...messages].reverse().find(isTypedByUser);
       // A turn an answered card started failed after the call ran: resuming it
       // must not re-send the request that led to the call.
       if (lastRow && isHeldCallRow(lastRow)) {

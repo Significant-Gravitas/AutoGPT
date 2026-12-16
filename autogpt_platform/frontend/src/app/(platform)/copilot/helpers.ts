@@ -4,6 +4,7 @@ import { getWebSocketToken } from "@/lib/auth/actions";
 import type { ChatStatus, UIMessage } from "ai";
 
 import { deleteV2DisconnectSessionStream } from "@/app/api/__generated__/endpoints/chat/chat";
+import { isTypedByUser } from "./chatReport";
 import { TOOL_PART_PREFIX } from "./components/JobStatsBar/constants";
 import { parseSpecialMarkers } from "./helpers/messageMarkers";
 import { WORKSPACE_FOLDER_PART_TYPE } from "./helpers/workspaceAttachments";
@@ -359,7 +360,7 @@ export function getSendSuppressionReason({
   if (status === "error" || hasRetryableError) return null;
 
   if (text && lastSubmittedText === text) {
-    const lastUserMsg = messages.filter((m) => m.role === "user").pop();
+    const lastUserMsg = messages.filter(isTypedByUser).pop();
     const lastUserText = lastUserMsg?.parts
       ?.map((p) => ("text" in p ? p.text : ""))
       .join("")
@@ -376,7 +377,7 @@ export function getSendSuppressionReason({
     const stillBeingAnswered =
       status === "streaming" ||
       status === "submitted" ||
-      lastMessage?.role === "user";
+      (!!lastMessage && lastMessage === lastUserMsg);
     if (isResend && stillBeingAnswered) return "duplicate";
   }
 

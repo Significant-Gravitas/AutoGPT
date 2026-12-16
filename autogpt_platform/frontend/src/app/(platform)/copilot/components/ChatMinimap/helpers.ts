@@ -1,5 +1,5 @@
 import type { UIDataTypes, UIMessage, UITools } from "ai";
-import { getChatReport } from "../../chatReport";
+import { isTypedByUser } from "../../chatReport";
 import { isHeldCallRow } from "../ChatMessagesContainer/heldCallRows";
 
 export interface MinimapEntry {
@@ -50,11 +50,7 @@ export function haveSameMinimapRows(
 function isMinimapRow(
   message: UIMessage<unknown, UIDataTypes, UITools>,
 ): boolean {
-  return (
-    message.role === "user" &&
-    !isHeldCallRow(message) &&
-    !getChatReport(message.metadata)
-  );
+  return isTypedByUser(message) && !isHeldCallRow(message);
 }
 
 function messageText(
