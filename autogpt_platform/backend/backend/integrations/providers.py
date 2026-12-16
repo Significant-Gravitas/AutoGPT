@@ -72,6 +72,9 @@ class ProviderName(str, Enum):
         modifying the enum.
         """
         if isinstance(value, str):
+            # A name saved under Python 3.13 as "ProviderName.X" is that provider.
+            if value.startswith("ProviderName."):
+                return cls(canonical_provider(value))
             # Create a pseudo-member that behaves like an enum member
             pseudo_member = str.__new__(cls, value)
             pseudo_member._name_ = value.upper()

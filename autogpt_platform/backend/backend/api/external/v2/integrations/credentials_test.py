@@ -71,6 +71,8 @@ def _login(provider: str, scope: str | None) -> dict:
         ("database", None),
         ("database", "db.example.com:5432"),
         ("database", "smtp://db.example.com"),
+        ("ProviderName.SMTP", None),
+        ("ProviderName.DATABASE", None),
     ],
 )
 def test_login_without_a_valid_scope_is_rejected(

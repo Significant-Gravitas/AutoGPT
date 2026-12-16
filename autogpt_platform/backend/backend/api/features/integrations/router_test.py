@@ -422,6 +422,8 @@ class TestCreateScopedUserPasswordCredential:
             ("database", {"scope": "smtp://db.example.com"}),
             ("smtp", {"scope": "smtp://*.example.com"}),
             ("webshare_proxy", {"scope": "smtp://smtp.example.com"}),
+            ("ProviderName.SMTP", {}),
+            ("ProviderName.DATABASE", {}),
         ],
     )
     def test_missing_empty_or_malformed_scope_rejected(
