@@ -42,7 +42,6 @@ import {
   getGetV1CheckIfOnboardingIsCompletedMockHandler,
   getOnboardingMock,
 } from "@/app/api/__generated__/endpoints/onboarding/onboarding.msw";
-import { getOttoMock } from "@/app/api/__generated__/endpoints/otto/otto.msw";
 import { getPresetsMock } from "@/app/api/__generated__/endpoints/presets/presets.msw";
 import { getSchedulesMock } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import { getSearchMock } from "@/app/api/__generated__/endpoints/search/search.msw";
@@ -133,7 +132,6 @@ export const mockHandlers = [
   // wait for this, so a random answer would show or hide them by chance.
   getGetV1CheckIfOnboardingIsCompletedMockHandler({ is_completed: true }),
   ...getOnboardingMock(),
-  ...getOttoMock(),
   ...getPresetsMock(),
   ...getSchedulesMock(),
   ...getSearchMock(),

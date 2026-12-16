@@ -16976,44 +16976,6 @@
         }
       }
     },
-    "/api/otto/ask": {
-      "post": {
-        "tags": ["v2", "otto"],
-        "summary": "Proxy Otto Chat Request",
-        "description": "Proxy requests to Otto API while adding necessary security headers and logging.\nRequires an authenticated user.",
-        "operationId": "postV2Proxy otto chat request",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": { "$ref": "#/components/schemas/ChatRequest" }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/ApiResponse" }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
-              }
-            }
-          }
-        },
-        "security": [{ "HTTPBearerJWT": [] }]
-      }
-    },
     "/api/platform-config": {
       "get": {
         "tags": ["platform-config"],
@@ -23126,20 +23088,6 @@
         "required": ["bases"],
         "title": "AirtableBasesResponse"
       },
-      "ApiResponse": {
-        "properties": {
-          "answer": { "type": "string", "title": "Answer" },
-          "documents": {
-            "items": { "$ref": "#/components/schemas/Document" },
-            "type": "array",
-            "title": "Documents"
-          },
-          "success": { "type": "boolean", "title": "Success" }
-        },
-        "type": "object",
-        "required": ["answer", "documents", "success"],
-        "title": "ApiResponse"
-      },
       "AreaStarterSkills": {
         "properties": {
           "category": {
@@ -24799,29 +24747,6 @@
         "required": ["detail"],
         "title": "ChatRemovedResponse",
         "description": "The 410 body; FastAPI wraps an HTTPException's detail like this."
-      },
-      "ChatRequest": {
-        "properties": {
-          "query": { "type": "string", "title": "Query" },
-          "conversation_history": {
-            "items": { "$ref": "#/components/schemas/Message" },
-            "type": "array",
-            "title": "Conversation History"
-          },
-          "message_id": { "type": "string", "title": "Message Id" },
-          "include_graph_data": {
-            "type": "boolean",
-            "title": "Include Graph Data",
-            "default": false
-          },
-          "graph_id": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
-            "title": "Graph Id"
-          }
-        },
-        "type": "object",
-        "required": ["query", "conversation_history", "message_id"],
-        "title": "ChatRequest"
       },
       "ChatShareResponse": {
         "properties": {
@@ -27520,15 +27445,6 @@
         "required": ["message", "results", "count", "query"],
         "title": "DocSearchResultsResponse",
         "description": "Response for search_docs tool."
-      },
-      "Document": {
-        "properties": {
-          "url": { "type": "string", "title": "Url" },
-          "relevance_score": { "type": "number", "title": "Relevance Score" }
-        },
-        "type": "object",
-        "required": ["url", "relevance_score"],
-        "title": "Document"
       },
       "DreamDemotion": {
         "properties": {
@@ -34652,15 +34568,6 @@
         "type": "object",
         "title": "MemoryUnderstanding",
         "description": "What Otto keeps about the caller's work (``data/understanding.py``), from\nonboarding and chat; ``updated_at`` is None when nothing is kept."
-      },
-      "Message": {
-        "properties": {
-          "query": { "type": "string", "title": "Query" },
-          "response": { "type": "string", "title": "Response" }
-        },
-        "type": "object",
-        "required": ["query", "response"],
-        "title": "Message"
       },
       "MessageFeedbackRequest": {
         "properties": {

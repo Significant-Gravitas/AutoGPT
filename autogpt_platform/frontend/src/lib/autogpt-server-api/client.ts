@@ -42,8 +42,6 @@ import type {
   NodeExecutionResult,
   NotificationPreference,
   NotificationPreferenceDTO,
-  OttoQuery,
-  OttoResponse,
   RefundRequest,
   Schedule,
   ScheduleCreatable,
@@ -660,14 +658,6 @@ export default class BackendAPI {
     scheduleID: ScheduleID,
   ): Promise<{ id: ScheduleID }> {
     return this._request("DELETE", `/schedules/${scheduleID}`);
-  }
-
-  //////////////////////////////////
-  ////////////// OTTO //////////////
-  //////////////////////////////////
-
-  async askOtto(query: OttoQuery): Promise<OttoResponse> {
-    return this._request("POST", "/otto/ask", query);
   }
 
   ////////////////////////////////////////

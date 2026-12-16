@@ -60,7 +60,6 @@ UNBOUNDED_REQUEST_MODELS = frozenset(
         "backend.api.features.oauth.UpdateAppLogoRequest",
         "backend.api.features.onboarding_dump.models.FinalizeRequest",
         "backend.api.features.onboarding_dump.models.SuggestedTasksUpdate",
-        "backend.api.features.otto.models.ChatRequest",
         "backend.api.features.platform_linking.routes.ConfirmLinkRequest",
         "backend.api.features.schedules.model.ScheduleCreationRequest",
         "backend.api.features.schedules.model.ScheduleUpdateRequest",

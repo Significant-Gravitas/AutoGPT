@@ -971,26 +971,6 @@ export type Brand<T, Brand extends string> = T & {
   readonly [B in Brand as `__${B}_brand`]: never;
 };
 
-export interface OttoDocument {
-  url: string;
-  relevance_score: number;
-}
-
-export interface OttoResponse {
-  answer: string;
-  documents: OttoDocument[];
-  success: boolean;
-  error: boolean;
-}
-
-export interface OttoQuery {
-  query: string;
-  conversation_history: { query: string; response: string }[];
-  message_id: string;
-  include_graph_data: boolean;
-  graph_id?: string;
-}
-
 export enum CreditTransactionType {
   TOP_UP = "TOP_UP",
   USAGE = "USAGE",
