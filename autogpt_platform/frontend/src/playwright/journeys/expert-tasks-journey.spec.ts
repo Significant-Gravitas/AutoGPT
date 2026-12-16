@@ -61,6 +61,8 @@ import handoffExpert from "./model-scripts/task-handoff-expert.json";
 import handoffOtto from "./model-scripts/task-handoff-otto.json";
 import kickoffQuestion from "./model-scripts/task-kickoff-question.json";
 import fileReply from "./model-scripts/task-file-reply.json";
+import pickFinish from "./model-scripts/task-pick-finish.json";
+import pickStart from "./model-scripts/task-pick-start.json";
 import quickAnswer from "./model-scripts/task-quick-answer.json";
 import starterOn from "./model-scripts/task-starter-on.json";
 import ottoTodo from "./model-scripts/task-otto-todo.json";
@@ -1851,6 +1853,169 @@ test.describe("tasks, flag on", () => {
     await test.step("J20.6 each model turn ran once and was charged as billed", async () => {
       expectEachTurnOnce(await readJournal(run.nonce), fileReply);
       await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce]);
+    });
+  });
+  test("J21. a finished comparison leads with the expert's pick, its finding first and one caveat last", async ({
+    page,
+    context,
+    journeyUser,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const start = scriptedRun("task-pick-start");
+    const finish = scriptedRun("task-pick-finish");
+    // The test script's step 2 request.
+    const ask = `Research three tools for scheduling social posts, then write a one-page comparison as a file. Plan it as a to-do list first. ${start.marker}`;
+    // The expert's last words name the pick in bold; its next step gives
+    // three points (a caveat, a finding, a caveat) and no sentence of its own
+    // on what it found.
+    const pick = "My pick is Buffer.";
+    const given = (pickFinish as ModelScript).turns[2].tool_calls![0].input
+      .points as string[];
+    const points = [given[1], given[0]];
+    let expert = {} as Expert;
+    let sessionID = "";
+    let taskID = "";
+
+    await test.step("J21.1 tasks are on and an expert is hired", async () => {
+      await expectTasksOn(page);
+      expert = await hireExpert(page);
+    });
+
+    await test.step("J21.2 asked for the comparison, the expert writes a to-do list and the chat shows its task", async () => {
+      sessionID = await createChat(page, { expertID: expert.id });
+      await openChat(page, sessionID);
+      await sendMessage(page, ask);
+      await expect(
+        page.getByText(pickStart.turns[1].text!, { exact: true }),
+        "the expert should say it started",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await expectChatSettled(page, sessionID);
+      const task = await waitForTask(
+        page,
+        sessionID,
+        (t) => t.status === "WORKING" && t.steps_total === 3,
+        "the to-do list should start a working task with three steps",
+        KEEPER_TIMEOUT,
+      );
+      expect(task.expert?.id, "the task is the expert's").toBe(expert.id);
+      expect(task.start_text).toBe(ask);
+      taskID = task.id;
+      await waitForKeeper(
+        taskID,
+        "the keeper should keep the first turn before the next",
+      );
+    });
+
+    // The chat marks the result seen as its card shows Done; that post waits
+    // until Home has been read, so Home still has the result to show.
+    const chatSeen = await holdSeen(page, taskID);
+    try {
+      await test.step("J21.3 told to go on, the expert ticks every step, saves the comparison and names its pick in its last words", async () => {
+        await sendMessage(page, `Go on and finish it. ${finish.marker}`);
+        await expect(
+          page.getByText(/^I compared Buffer, Hootsuite and Later/),
+          "the expert's last words should show",
+        ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+        await expectChatSettled(page, sessionID);
+        const task = await waitForTask(
+          page,
+          sessionID,
+          (t) => t.status === "DONE",
+          "the task should be done",
+          KEEPER_TIMEOUT,
+        );
+        expect([task.steps_done, task.steps_total]).toEqual([3, 3]);
+        expect(task.result?.files.map((file) => file.name)).toEqual([
+          "scheduling-tools.md",
+        ]);
+        await expect
+          .poll(
+            async () =>
+              (await homeFeed(page)).cards.find(
+                (card) => card.task.id === taskID,
+              )?.kind ?? null,
+            {
+              message: "Home's feed should hold the result",
+              timeout: KEEPER_TIMEOUT,
+            },
+          )
+          .toBe("result");
+      });
+
+      await test.step("J21.4 Home's Ready for you leads the result with the expert's pick, then its finding and one caveat, last", async () => {
+        const home = await context.newPage();
+        try {
+          await openTasksHome(home);
+          const result = homeSection(home, "Ready for you")
+            .getByRole("article")
+            .filter({
+              has: home.getByRole("button", {
+                name: "Open scheduling-tools.md",
+                exact: true,
+              }),
+            });
+          await expect(
+            result,
+            "the result card lists the comparison",
+          ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+          await expect(
+            result.getByRole("heading", { level: 4 }),
+            "the card leads with the expert's pick, not that the task finished",
+          ).toHaveText(pick);
+          await expect(
+            result
+              .getByRole("list", { name: "What I found" })
+              .getByRole("listitem"),
+            "its finding first, then one caveat",
+          ).toHaveText(points);
+          await expect(result.getByText(/^I finished/)).toHaveCount(0);
+          await expect(
+            readyResult(home, pick),
+            "the card is named by the pick",
+          ).toBeVisible();
+        } finally {
+          await home.close();
+        }
+      });
+
+      await test.step("J21.5 the chat's card leads with the same pick and points", async () => {
+        const card = taskCard(page, taskID);
+        await expect(card, "the card should say Done").toHaveAttribute(
+          "data-status",
+          "done",
+        );
+        await expect(
+          resultLead(card),
+          "the card leads with the expert's pick, as Home does",
+        ).toHaveText(pick);
+        await expect(
+          taskResult(card)
+            .getByRole("list", { name: "What I found" })
+            .getByRole("listitem"),
+          "its finding first, then one caveat",
+        ).toHaveText(points);
+      });
+    } finally {
+      await chatSeen.release();
+    }
+
+    await test.step("J21.6 the record agrees: what was found is the pick, and the points are in that order", async () => {
+      const task = await taskDetail(page, taskID);
+      expect({
+        found: task.result?.found,
+        lead: task.result_lead,
+        points: task.result?.points,
+      }).toEqual({ found: pick, lead: pick, points });
+    });
+
+    await test.step("J21.7 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(start.nonce), pickStart);
+      expectEachTurnOnce(await readJournal(finish.nonce), pickFinish);
+      await expectChargedWhatWasBilled(
+        journeyUser.id!,
+        [start.nonce, finish.nonce],
+        { followUps: [finish.nonce] },
+      );
     });
   });
 });

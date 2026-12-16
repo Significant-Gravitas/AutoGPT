@@ -5,7 +5,9 @@ from datetime import UTC, datetime
 import pytest
 from prisma.enums import ExpertTaskStatus
 
-from backend.copilot.tasks.facts import HeldAnswer, RowFacts, TaskFacts
+from backend.copilot.model import ChatMessage
+from backend.copilot.tasks.chat_rows_fixtures import assistant_row, todo_call, user_row
+from backend.copilot.tasks.facts import HeldAnswer, RowFacts, TaskFacts, row_facts
 from backend.copilot.tasks.level1 import derive, link_states, task_changes
 from backend.data.expert_task_models import (
     ExpertTaskFile,
@@ -833,3 +835,126 @@ def test_closing_a_task_keeps_what_the_expert_found(rows, summary):
         _FOUND.found,
         _FOUND.points,
     )
+
+
+# The finishing reply of a comparison: the pick in bold after what was done.
+PICK_REPLY = (
+    "I compared Buffer, Hootsuite and Later and saved the comparison.\n\n"
+    "**My pick is Buffer.** It is the cheapest plan that covers every network "
+    "you use."
+)
+FINDING = "Buffer covers all six networks you use"
+
+
+def _closed_by(
+    rows: list[ChatMessage],
+    *,
+    after_sequence: int = 0,
+    result: ExpertTaskResult | None = None,
+):
+    """The write that closes a task with every step done, after a turn whose
+    saved *rows* past *after_sequence* the keeper reads."""
+    read = row_facts(rows, after_sequence=after_sequence)
+    facts = _facts(
+        steps=ALL_DONE, result=result, rows=read.model_dump(exclude={"fresh"})
+    )
+    decision = derive(facts)
+    assert decision is not None and decision.status == S.DONE
+    return task_changes(facts, decision, turn_id="t", last_sequence=9, now=NOW)
+
+
+def test_closing_a_task_leads_with_the_pick_in_its_finishing_reply():
+    """Nobody wrote what was found: the sentence in the finishing reply that
+    states the result leads, and the log says where it came from."""
+    changes, events = _closed_by(
+        [
+            user_row(1, "Go on and finish it."),
+            assistant_row(2, "Here is my plan."),
+            assistant_row(3, PICK_REPLY),
+        ],
+        result=ExpertTaskResult(points=[FINDING]),
+    )
+
+    assert changes.result is not None
+    assert (changes.result.found, changes.result.points) == (
+        "My pick is Buffer.",
+        [FINDING],
+    )
+    decided = [event for event in events if event.kind == "keeper_decision"]
+    assert [event.data.get("found") for event in decided] == ["reply"]
+
+
+@pytest.mark.parametrize(
+    "rows, after_sequence",
+    [
+        pytest.param(
+            [user_row(1, "Go on."), assistant_row(2, "All done! I saved the file.")],
+            0,
+            id="no conclusion in the reply",
+        ),
+        pytest.param(
+            [user_row(1, "My pick is Later. Is yours?"), assistant_row(2, "Done.")],
+            0,
+            id="the customer's own words",
+        ),
+        pytest.param(
+            [
+                assistant_row(1, "**My pick is Later.**"),
+                user_row(2, "Go on."),
+                assistant_row(3, "All done."),
+            ],
+            1,
+            id="before the reading point",
+        ),
+        pytest.param(
+            [user_row(1, "Go on."), assistant_row(2, "My pick is buffer.com today.")],
+            0,
+            id="an address",
+        ),
+        pytest.param(
+            [
+                user_row(1, "Go on."),
+                assistant_row(
+                    2, "My pick is plan 3f2a9c1e-7b4d-4c1a-9e2f-0a1b2c3d4e5f."
+                ),
+            ],
+            0,
+            id="an id",
+        ),
+        pytest.param(
+            [user_row(1, "Go on."), assistant_row(2, "My pick is the Buffer job.")],
+            0,
+            id="an off-copy word",
+        ),
+        pytest.param(
+            [
+                user_row(1, "Go on."),
+                *todo_call(
+                    2,
+                    "t",
+                    ("Find flights", "completed"),
+                    ("Book the hotel", "completed"),
+                ),
+                assistant_row(4, "My pick is TodoWrite for this."),
+            ],
+            0,
+            id="a tool the turn called",
+        ),
+    ],
+)
+def test_no_sentence_a_card_may_not_lead_with_is_taken(rows, after_sequence):
+    changes, _ = _closed_by(rows, after_sequence=after_sequence)
+
+    assert changes.result is not None
+    assert changes.result.found == ""
+
+
+def test_the_expert_s_own_conclusion_wins_over_the_reply():
+    own = ExpertTaskResult(found="Three venues are free that day.")
+
+    changes, _ = _closed_by(
+        [user_row(1, "Go on."), assistant_row(2, PICK_REPLY)], result=own
+    )
+
+    assert changes.result is not None
+    assert changes.result.found == own.found

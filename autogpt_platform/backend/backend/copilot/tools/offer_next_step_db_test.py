@@ -414,3 +414,27 @@ async def test_a_task_that_just_finished_keeps_its_result_line_and_gains_them(
     assert stored is not None and stored.result is not None
     assert stored.result.summary == "Checked 5 venues"
     assert (stored.result.found, stored.result.points) == (FOUND, POINTS[:1])
+
+
+async def test_a_later_step_with_points_but_no_found_keeps_the_found_it_has(user_id):
+    """The keeper led a finished task with the pick from its finishing reply;
+    a step offered on it within the hour that gives points alone keeps that
+    lead and takes the points."""
+    chat_id = await new_chat(user_id)
+    task_id = await _finished(user_id, chat_id, timedelta(minutes=5))
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    await expert_tasks.update_expert_task(
+        task_id,
+        user_id,
+        expected_version=task.version,
+        changes=ExpertTaskChanges(result=ExpertTaskResult(found=FOUND)),
+        events=[],
+    )
+
+    result = await _offer(user_id, chat_id, cron=None, points=POINTS[:2])
+
+    assert isinstance(result, NextStepOfferedResponse)
+    stored = await expert_tasks.get_expert_task(task_id, user_id)
+    assert stored is not None and stored.result is not None
+    assert (stored.result.found, stored.result.points) == (FOUND, POINTS[:2])

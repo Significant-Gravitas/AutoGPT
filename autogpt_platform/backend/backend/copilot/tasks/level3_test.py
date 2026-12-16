@@ -509,3 +509,60 @@ async def test_with_level_3_off_or_failing_no_step_is_written(
 
     assert result.next_step is None
     assert _offered(result) == []
+
+
+async def test_a_closed_task_with_no_conclusion_asks_the_model_for_it(small_model):
+    """Nobody wrote what was found: the words call that writes the result
+    line also asks for the Expert's conclusion, read from the finishing
+    reply, which it is given."""
+    small_model.return_value = words_reply(
+        result="Emailed all three venues", found="All three venues have the 12th free."
+    )
+
+    result = await run_levels_on(task=NAMED, decision=CLOSED)
+
+    assert result.decision.result is not None
+    assert result.decision.result.found == "All three venues have the 12th free."
+    asked = _asked(small_model)
+    assert "- found:" in asked
+    assert "<last_reply>" in asked and "All three are sent." in asked
+
+
+async def test_the_expert_s_own_conclusion_is_not_asked_again(small_model):
+    small_model.return_value = words_reply(
+        result="Emailed all three venues", found="Something else."
+    )
+    own = ExpertTaskResult(found="All three venues replied.")
+    done = CLOSED.model_copy(update={"result": own})
+
+    result = await run_levels_on(task=NAMED, decision=done)
+
+    assert "- found:" not in _asked(small_model)
+    assert result.decision.result is not None
+    assert result.decision.result.found == own.found
+
+
+@pytest.mark.parametrize(
+    "said, kept",
+    [
+        (
+            "**All three venues have the 12th free.**",
+            "All three venues have the 12th free.",
+        ),
+        ("My pick is https://venues.example.com", ""),
+        ("Book plan 3f2a9c1e-7b4d-4c1a-9e2f-0a1b2c3d4e5f.", ""),
+        ("f" * 141, ""),
+    ],
+)
+async def test_the_model_s_conclusion_is_one_plain_line_a_card_may_show(
+    small_model, said, kept
+):
+    small_model.return_value = words_reply(
+        result="Emailed all three venues", found=said
+    )
+
+    result = await run_levels_on(task=NAMED, decision=CLOSED)
+
+    assert result.decision.result is not None
+    assert result.decision.result.found == kept
+    assert result.decision.result.summary == "Emailed all three venues"

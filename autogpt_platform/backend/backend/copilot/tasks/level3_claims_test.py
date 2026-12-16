@@ -72,7 +72,9 @@ async def test_a_task_the_model_closed_keeps_the_plain_result_line(
     jev, small_model, claim
 ):
     jev.return_value = jev_result({"turn": choice("finished", 0.5)})
-    small_model.return_value = words_reply(title=claim, result=claim, finished="yes")
+    small_model.return_value = words_reply(
+        title=claim, result=claim, found=claim, finished="yes"
+    )
     task = make_task(steps=MOVED, last_sequence=1, last_turn_at=BASE_TIME)
     facts = make_facts(steps=MOVED)
 
@@ -90,3 +92,5 @@ async def test_a_task_the_model_closed_keeps_the_plain_result_line(
     asked = small_model.await_args.args[1][1]["content"]
     assert "- finished:" in asked
     assert "- result:" not in asked and "- title:" not in asked
+    assert "- found:" not in asked
+    assert not result.decision.result.found
