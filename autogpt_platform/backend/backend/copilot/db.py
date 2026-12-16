@@ -30,10 +30,13 @@ from backend.util.json import SafeJson, dumps, sanitize_string
 from backend.util.sql import escape_like
 
 from .duplicate_message_id import is_duplicate_chat_message_id_error
+from .limit_report import cut_to_limit
 from .model import (
+    CHAT_STATUS_IDLE,
     CHAT_STATUS_RUNNING,
     INTERVIEW_STAGES,
     ONBOARDING_INTERVIEW_KIND,
+    PENDING_QUESTION_MAX_LENGTH,
     ChatMessage,
     ChatSessionGroup,
     ChatSessionInfo,
@@ -858,14 +861,12 @@ async def add_chat_messages_batch(
                         _save_fields_input(**session_fields.model_dump())
                     )
 
-                # Run create_many and session update in parallel within transaction
-                # Both use the same timestamp for consistency
-                await asyncio.gather(
-                    PrismaChatMessage.prisma(tx).create_many(data=messages_data),
-                    PrismaChatSession.prisma(tx).update(
-                        where={"id": session_id},
-                        data=session_data,
-                    ),
+                # In turn, never gathered: a failed insert aborts the transaction, and an
+                # update in flight would then raise in place of the insert's error.
+                await PrismaChatMessage.prisma(tx).create_many(data=messages_data)
+                await PrismaChatSession.prisma(tx).update(
+                    where={"id": session_id},
+                    data=session_data,
                 )
 
             # Return the offset actually used so callers can back-fill
@@ -1239,8 +1240,11 @@ async def set_session_pending_question(
     metadata is otherwise immutable after creation, and a concurrent turn
     must not be able to clobber unrelated flags by round-tripping a stale
     copy of it. Scoped to *user_id* so a caller can never mark another
-    user's session.
+    user's session. *text* is cut to ``PENDING_QUESTION_MAX_LENGTH``.
     """
+    text = cut_to_limit(
+        text, PENDING_QUESTION_MAX_LENGTH, "pending_question_length", user_id
+    )
     await db.execute_raw_with_schema(
         'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
         "COALESCE(\"metadata\", '{{}}'::jsonb) || "
@@ -1366,7 +1370,10 @@ async def delete_chat_session(
     user_id: str | None = None,
     organization_id: str | None = None,
 ) -> bool:
-    """Delete a chat session and all its messages.
+    """Delete a chat session and all its messages, if no turn holds its slot.
+
+    A running or queued session is left in place: its ``chatStatus`` is the
+    user's turn slot, so callers stop the turn first.
 
     Args:
         session_id: The session ID to delete.
@@ -1380,47 +1387,30 @@ async def delete_chat_session(
         True if deleted successfully, False otherwise.
     """
     try:
-        # If the session is currently shared, run the share-cascade
-        # FIRST so CHAT_LINK execution shares get revoked + their file
-        # allowlists cleared.  ``ChatLinkedShare.Session`` has
-        # ``onDelete: Cascade`` so a flat ``delete_many`` would erase
-        # the linkage rows but leave the per-execution share tokens
-        # live with no owner-visible path to revoke them — orphan
-        # public shares.  Lazy import to avoid the copilot→sharing→
-        # copilot import cycle.
-        if user_id is not None:
-            existing = await PrismaChatSession.prisma().find_first(
-                where={"id": session_id, "userId": user_id}
-            )
-            if existing and existing.isShared:
-                from backend.copilot.sharing.db import disable_chat_session_share
-
-                try:
-                    await disable_chat_session_share(
-                        session_id=session_id, user_id=user_id
-                    )
-                except Exception as cascade_exc:
-                    # Cascade failure must not block the deletion path —
-                    # log + Sentry so an operator can manually clean up
-                    # the per-execution shares.  Better to delete the
-                    # chat (the user's clear intent) and leave a known
-                    # orphan to chase than to refuse the delete.
-                    logger.error(
-                        "Share cascade failed during chat delete for "
-                        "session=%s; deletion will proceed",
-                        session_id,
-                        exc_info=True,
-                    )
-                    sentry_sdk.capture_exception(cascade_exc)
-
-        # Build typed where clause with optional user_id validation
-        where_clause: ChatSessionWhereInput = {"id": session_id}
+        # In the statement itself, so a turn admitted since the caller looked
+        # keeps its row.
+        where_clause: ChatSessionWhereInput = {
+            "id": session_id,
+            "chatStatus": CHAT_STATUS_IDLE,
+        }
         if user_id is not None:
             where_clause["userId"] = user_id
         if org_scope := _own_org_scope(organization_id):
             where_clause["AND"] = org_scope
 
-        result = await PrismaChatSession.prisma().delete_many(where=where_clause)
+        # A shared session's linkage rows cascade on delete, so a flat delete
+        # would leave its CHAT_LINK execution shares live with no way to revoke.
+        existing = (
+            await PrismaChatSession.prisma().find_first(
+                where={"id": session_id, "userId": user_id}
+            )
+            if user_id is not None
+            else None
+        )
+        if existing and existing.isShared:
+            result = await _delete_shared_chat_session(session_id, where_clause)
+        else:
+            result = await PrismaChatSession.prisma().delete_many(where=where_clause)
         if result == 0:
             logger.warning(
                 f"No session deleted for {session_id} "
@@ -1432,6 +1422,43 @@ async def delete_chat_session(
     except Exception as e:
         logger.error(f"Failed to delete chat session {session_id}: {e}")
         return False
+
+
+async def _delete_shared_chat_session(
+    session_id: str, where_clause: ChatSessionWhereInput
+) -> int:
+    """Revoke a shared session's shares and delete it in one transaction.
+
+    The revocation's first write locks the row, so a turn admitted before it
+    refuses the delete and rolls the revocation back, and one admitted after it
+    finds the session gone.
+    """
+    # Lazy import to avoid the copilot→sharing→copilot import cycle.
+    from backend.copilot.sharing.db import revoke_chat_session_share
+
+    try:
+        async with db.transaction() as tx:
+            await revoke_chat_session_share(session_id, tx)
+            deleted = await PrismaChatSession.prisma(tx).delete_many(where=where_clause)
+            if deleted == 0:
+                raise _SessionBusy()
+        return deleted
+    except _SessionBusy:
+        return 0
+    except Exception as cascade_exc:
+        # The user asked for the delete; an operator cleans up the shares Sentry
+        # reports rather than the delete being refused.
+        logger.error(
+            f"Share cascade failed during chat delete for session={session_id}; "
+            "deletion will proceed",
+            exc_info=True,
+        )
+        sentry_sdk.capture_exception(cascade_exc)
+        return await PrismaChatSession.prisma().delete_many(where=where_clause)
+
+
+class _SessionBusy(Exception):
+    """Rolls a shared session's revocation back when a turn refuses its delete."""
 
 
 async def _forget_onboarding_interview(session_id: str) -> None:
