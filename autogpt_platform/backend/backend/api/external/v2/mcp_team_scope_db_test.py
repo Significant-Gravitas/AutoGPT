@@ -90,9 +90,10 @@ class Way(BaseModel):
 
 
 class Listing(BaseModel):
-    """A tool's listing of a team's rows, and team A's row it shows."""
+    """A tool's listing of a team's rows, asked for with team A's ids where it
+    takes one, and team A's row it shows."""
 
-    args: dict[str, Any]
+    args: Callable[[Place], dict[str, Any]]
     shows: Callable[[Place], str]
 
 
@@ -220,12 +221,27 @@ WAYS: dict[str, Way] = {
     ),
 }
 
+# Keyed by tool, with what tells two listings of one tool apart.
 LISTINGS: dict[str, Listing] = {
-    "find_library_agent": Listing(args={"query": ""}, shows=lambda p: p.name),
-    "list_folders": Listing(args={}, shows=lambda p: p.rows.folder),
-    "list_presets": Listing(args={}, shows=lambda p: p.rows.preset),
-    "list_schedules": Listing(args={}, shows=lambda p: p.rows.schedule),
-    "list_workspace_files": Listing(args={}, shows=lambda p: p.file),
+    "find_library_agent": Listing(args=lambda a: {"query": ""}, shows=lambda a: a.name),
+    "list_folders": Listing(args=lambda a: {}, shows=lambda a: a.rows.folder),
+    "list_presets": Listing(args=lambda a: {}, shows=lambda a: a.rows.preset),
+    "list_presets by workflow": Listing(
+        args=lambda a: {"graph_id": a.rows.graph}, shows=lambda a: a.rows.preset
+    ),
+    "list_presets by entry": Listing(
+        args=lambda a: {"library_agent_id": a.rows.entry},
+        shows=lambda a: a.rows.preset,
+    ),
+    "list_schedules": Listing(args=lambda a: {}, shows=lambda a: a.rows.schedule),
+    "list_schedules by workflow": Listing(
+        args=lambda a: {"graph_id": a.rows.graph}, shows=lambda a: a.rows.schedule
+    ),
+    "list_schedules by entry": Listing(
+        args=lambda a: {"library_agent_id": a.rows.entry},
+        shows=lambda a: a.rows.schedule,
+    ),
+    "list_workspace_files": Listing(args=lambda a: {}, shows=lambda a: a.file),
 }
 
 NOT_TEAM_OWNED: dict[str, str] = {
@@ -237,8 +253,8 @@ NOT_TEAM_OWNED: dict[str, str] = {
 }
 
 
-def _tool(way: str) -> str:
-    return way.split(".")[0]
+def _tool(key: str) -> str:
+    return key.split(" ")[0].split(".")[0]
 
 
 def test_every_tool_over_mcp_is_classified():
@@ -246,7 +262,7 @@ def test_every_tool_over_mcp_is_classified():
     exposed = {
         name for name, tool in TOOL_REGISTRY.items() if tool.allow_external_use[0]
     }
-    reaching = {_tool(way) for way in WAYS} | set(LISTINGS)
+    reaching = {_tool(key) for key in [*WAYS, *LISTINGS]}
 
     assert not reaching & set(NOT_TEAM_OWNED)
     assert reaching | set(NOT_TEAM_OWNED) == exposed
@@ -337,18 +353,20 @@ async def test_a_pinned_key_reaches_nothing_outside_its_team(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-@pytest.mark.parametrize("tool", list(LISTINGS))
+@pytest.mark.parametrize("listing", list(LISTINGS))
 async def test_a_pinned_key_lists_its_own_teams_rows_alone(
-    world: World, scheduler: InProcessScheduler, tool: str
+    world: World, scheduler: InProcessScheduler, listing: str
 ):
-    listing = LISTINGS[tool]
+    """Its team's rows, the team's own workflows and entries named included:
+    a company's are the team's, not the user's."""
+    args = LISTINGS[listing].args(world.places[A])
 
-    reply = await _call(tool, listing.args)
+    reply = await _call(_tool(listing), args)
 
     text = _text(reply)
     assert not reply.isError, text
-    assert listing.shows(world.places[A]) in text, text
-    assert not _leaked(world, text, listing.args), text
+    assert LISTINGS[listing].shows(world.places[A]) in text, text
+    assert not _leaked(world, text, args), text
 
 
 async def _call(tool: str, args: dict[str, Any]) -> Any:

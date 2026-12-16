@@ -740,19 +740,11 @@ async def get_library_agent_scopes_by_any_id(
     """
     if not agent_ids:
         return {}
-    organization_ids = await ownership.member_organization_ids(user_id)
     rows = await prisma.models.LibraryAgent.prisma().find_many(
         where={
             "isDeleted": False,
             "OR": [{"id": {"in": agent_ids}}, {"agentGraphId": {"in": agent_ids}}],
-            "AND": [
-                {
-                    "OR": [
-                        {"userId": user_id},
-                        {"userId": None, "organizationId": {"in": organization_ids}},
-                    ]
-                }
-            ],
+            "AND": [await _entries_reached_by(user_id)],
         }
     )
     wanted = set(agent_ids)
@@ -769,8 +761,10 @@ async def get_library_agent_id_in_tenant(
     organization_id: str | None = None,
     team_id_restriction: str | None = None,
 ) -> str | None:
-    """Whether the user's own library holds *graph_id*, by its entry's id
-    alone: no relation includes, no schedule info, unlike the full getter.
+    """Whether the user's library holds *graph_id*: an entry of their own, or
+    one a team or organization owns where they are an active member. By the
+    entry's id alone: no relation includes, no schedule info, unlike the full
+    getter.
 
     An archived entry counts. With ``organization_id`` only an entry in that
     organization or an untagged one does, as an External API call sees them;
@@ -778,8 +772,8 @@ async def get_library_agent_id_in_tenant(
     """
     where: prisma.types.LibraryAgentWhereInput = {
         "agentGraphId": graph_id,
-        "userId": user_id,
         "isDeleted": False,
+        "AND": [await _entries_reached_by(user_id)],
     }
     if organization_id is not None and team_id_restriction is not None:
         where["organizationId"] = organization_id
@@ -788,6 +782,18 @@ async def get_library_agent_id_in_tenant(
         where["OR"] = [{"organizationId": organization_id}, {"organizationId": None}]
     agent = await prisma.models.LibraryAgent.prisma().find_first(where=where)
     return agent.id if agent else None
+
+
+async def _entries_reached_by(user_id: str) -> prisma.types.LibraryAgentWhereInput:
+    """The library entries *user_id* may reach: their own, and those a team or
+    organization owns, which name no user, where they are an active member."""
+    organization_ids = await ownership.member_organization_ids(user_id)
+    return {
+        "OR": [
+            {"userId": user_id},
+            {"userId": None, "organizationId": {"in": organization_ids}},
+        ]
+    }
 
 
 async def resolve_unique_library_agent_scope(
