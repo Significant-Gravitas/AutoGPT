@@ -14,11 +14,11 @@ interface Props {
   content: SharedContent;
   onSend: (send: () => Promise<SendResult>) => void;
   onDone: () => void;
-  previousSendInterrupted: boolean;
+  interruptionNotice: string | null;
 }
 
 /** A link, text, photo or file shared from another app: who it goes to, a note, Send. */
-export function IncomingShareSheet({ content, onSend, onDone, previousSendInterrupted }: Props) {
+export function IncomingShareSheet({ content, onSend, onDone, interruptionNotice }: Props) {
   const styles = useStyles();
   const share = useIncomingShareSheet(content, onDone);
 
@@ -31,9 +31,9 @@ export function IncomingShareSheet({ content, onSend, onDone, previousSendInterr
       <Text accessibilityRole="header" style={styles.heading}>
         Send to
       </Text>
-      {previousSendInterrupted ? (
+      {interruptionNotice ? (
         <Text accessibilityLiveRegion="polite" style={styles.message}>
-          {"The previous share didn't send. Share it again to retry."}
+          {interruptionNotice}
         </Text>
       ) : null}
       <RecipientChips

@@ -20,6 +20,7 @@ import { applyAppearance, readAppearance } from "@/lib/appearance";
 import { useSession } from "@/lib/auth/nativeSession";
 import { CachePersistence } from "@/components/CachePersistence";
 import { usePlanGate } from "@/features/plan/usePlanGate";
+import { ShareIntake } from "@/features/shareIn/ShareIntake";
 import { shareIntentOptions } from "@/features/shareIn/shareIntent";
 import { useUpdateGate } from "@/features/update/useUpdateGate";
 import { queryClient, signOutIfSessionEnded } from "@/lib/session";
@@ -82,6 +83,7 @@ function RootStack() {
   // An app too old for the server stops before sign-in and the plan check.
   const update = useUpdateGate();
   const isCurrent = update === "ok";
+  const canEnterApp = isCurrent && !!session && gate === "open";
   return (
     <>
       {/* Keyed by user: a new account starts from its own saved copy, or none. */}
@@ -95,7 +97,7 @@ function RootStack() {
         <Stack.Protected guard={update === "required"}>
           <Stack.Screen name="update-required" />
         </Stack.Protected>
-        <Stack.Protected guard={isCurrent && !!session && gate === "open"}>
+        <Stack.Protected guard={canEnterApp}>
           <Stack.Screen name="(app)" />
           {/* A sign-in in the system browser comes back here. */}
           <Stack.Screen name="integrations/oauth" />
@@ -110,6 +112,7 @@ function RootStack() {
           <Stack.Screen name="login" />
         </Stack.Protected>
       </Stack>
+      <ShareIntake canOpen={canEnterApp} />
     </>
   );
 }

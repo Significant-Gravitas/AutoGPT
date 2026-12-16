@@ -1,10 +1,18 @@
 import { useShareIntentContext, type ShareIntent } from "expo-share-intent";
 import { useLayoutEffect, useRef, useState } from "react";
 
+import { Toast } from "@/components/Toast";
+
 import { IncomingShareSheet } from "./components/IncomingShareSheet/IncomingShareSheet";
 import type { SendResult } from "./components/IncomingShareSheet/useIncomingShareSheet";
 import { sharedContent, type SharedContent } from "./helpers";
 import { discardSharedCopies, shareCopyFolders } from "./sharedCopies";
+
+const INTERRUPTED_SEND = "The previous share didn't send. Share it again to retry.";
+
+interface Props {
+  canOpen: boolean;
+}
 
 interface Delivery {
   key: number;
@@ -12,7 +20,7 @@ interface Delivery {
 }
 
 /** Opens the share sheet over the app when another app has shared something. */
-export function ShareIntake() {
+export function ShareIntake({ canOpen }: Props) {
   const { hasShareIntent, shareIntent, resetShareIntent } = useShareIntentContext();
   const intent = hasShareIntent ? shareIntent : null;
   const [tracked, setTracked] = useState(() => ({ intent, delivery: makeDelivery(intent, 0) }));
@@ -22,7 +30,7 @@ export function ShareIntake() {
   const delivery = intent ? tracked.delivery : null;
   const current = useRef<Delivery | null>(null);
   const inFlight = useRef(new WeakMap<Delivery, Promise<SendResult>>());
-  const [interruptedDelivery, setInterruptedDelivery] = useState<number | null>(null);
+  const [didInterruptSend, setDidInterruptSend] = useState(false);
   useLayoutEffect(() => {
     const previous = current.current;
     current.current = delivery;
@@ -33,9 +41,7 @@ export function ShareIntake() {
       if (sending) {
         void sending.then((result) => {
           discardSharedCopies(copies);
-          if (result === "interrupted" && current.current === delivery) {
-            setInterruptedDelivery(delivery.key);
-          }
+          if (result === "interrupted") setDidInterruptSend(true);
         });
       } else {
         discardSharedCopies(copies);
@@ -43,12 +49,28 @@ export function ShareIntake() {
     }
   }, [delivery]);
 
-  if (!delivery) return null;
+  function dismissNotice() {
+    setDidInterruptSend(false);
+  }
+
+  if (!canOpen) return null;
+  if (!delivery) {
+    return didInterruptSend ? (
+      <Toast
+        toast={{
+          message: INTERRUPTED_SEND,
+          tone: "error",
+          actionLabel: "Dismiss",
+          onAction: dismissNotice,
+        }}
+      />
+    ) : null;
+  }
   return (
     <IncomingShareSheet
       key={delivery.key}
       content={delivery.content}
-      previousSendInterrupted={interruptedDelivery === delivery.key}
+      interruptionNotice={didInterruptSend ? INTERRUPTED_SEND : null}
       onSend={(send) => {
         if (current.current === delivery && !inFlight.current.has(delivery)) {
           const sending = send().finally(() => inFlight.current.delete(delivery));
@@ -56,7 +78,10 @@ export function ShareIntake() {
         }
       }}
       onDone={() => {
-        if (current.current === delivery) resetShareIntent();
+        if (current.current === delivery) {
+          dismissNotice();
+          resetShareIntent();
+        }
       }}
     />
   );

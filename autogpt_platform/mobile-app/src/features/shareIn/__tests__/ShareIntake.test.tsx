@@ -28,6 +28,11 @@ jest.mock("react-native-safe-area-context", () =>
 jest.mock("react-native-keyboard-controller", () =>
   jest.requireActual("react-native-keyboard-controller/jest"),
 );
+jest.mock("react-native-reanimated", () => {
+  const { View } = jest.requireActual<typeof import("react-native")>("react-native");
+  const transition = { duration: () => undefined };
+  return { __esModule: true, default: { View }, FadeInDown: transition, FadeOutDown: transition };
+});
 jest.mock("@/components/ExpertAvatar", () => ({ ExpertAvatar: () => null }));
 jest.mock("@/features/home/startChat", () => ({ startChat: jest.fn(async () => undefined) }));
 jest.mock("@/features/home/openHome", () => ({ openHome: jest.fn() }));
@@ -76,23 +81,23 @@ const PDF: ShareIntent = {
   ],
 };
 
-async function openShare(shareIntent: ShareIntent) {
+async function openShare(shareIntent: ShareIntent, canOpen = true) {
   mockShare = { hasShareIntent: true, shareIntent };
   const client = new QueryClient({
     defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(expertKeys.list, [expert]);
-  function tree() {
+  function tree(isOpen: boolean) {
     return (
       <QueryClientProvider client={client}>
-        <ShareIntake />
+        <ShareIntake canOpen={isOpen} />
       </QueryClientProvider>
     );
   }
-  const view = await render(tree());
-  return async (next: ShareIntent) => {
-    mockShare = { hasShareIntent: true, shareIntent: next };
-    await view.rerender(tree());
+  const view = await render(tree(canOpen));
+  return async (next: ShareIntent | null, isOpen = true) => {
+    mockShare = { hasShareIntent: next !== null, shareIntent: next ?? LINK };
+    await view.rerender(tree(isOpen));
   };
 }
 
@@ -117,7 +122,7 @@ it("turns sharing off where the app has no share module, as in Expo Go", () => {
 });
 
 it("shows nothing until something is shared", async () => {
-  await render(<ShareIntake />);
+  await render(<ShareIntake canOpen />);
   expect(screen.queryByText("Send to")).toBeNull();
 });
 
@@ -230,6 +235,38 @@ it("uploads a new delivery even when its attachment URI matches a failed send", 
   expect(startChat).toHaveBeenLastCalledWith("", undefined, [
     { id: "second", name: "report.pdf" },
   ]);
+});
+
+it("warns about an interrupted send after the replacement share has closed", async () => {
+  let complete: (result: UploadResult) => void = () => {};
+  jest.mocked(uploadShared).mockReturnValueOnce(new Promise((resolve) => {
+    complete = resolve;
+  }));
+  const replaceShare = await openShare(PDF);
+  await press("Send");
+  await replaceShare(LINK);
+  await press("Close");
+  await replaceShare(null);
+
+  await act(async () => {
+    complete({ ok: true, file: { id: "file-1", name: "report.pdf", isImage: false } });
+  });
+
+  expect(screen.getByText("The previous share didn't send. Share it again to retry.")).toBeTruthy();
+  await press("Dismiss");
+  expect(screen.queryByText("The previous share didn't send. Share it again to retry.")).toBeNull();
+});
+
+it("retires replaced copies even when sign-in still blocks the sheet", async () => {
+  const replaceShare = await openShare(PDF, false);
+  expect(screen.queryByText("Send to")).toBeNull();
+  await replaceShare(LINK, false);
+  expect(discardSharedCopies).toHaveBeenCalledWith([
+    expect.objectContaining({ uri: "file:///group/report.pdf" }),
+  ]);
+  expect(mockReset).not.toHaveBeenCalled();
+  await replaceShare(LINK, true);
+  expect(screen.getByText("https://example.com/post")).toBeTruthy();
 });
 
 it("keeps a file that uploaded when the chat couldn't start, and sends it on the retry", async () => {
