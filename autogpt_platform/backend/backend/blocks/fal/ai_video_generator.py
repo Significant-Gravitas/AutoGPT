@@ -53,11 +53,15 @@ MODEL_DURATIONS: dict[FalModel, tuple[int, ...]] = {
     FalModel.VEO3: (4, 6, 8),
 }
 
+# What FAL made a Veo 3 node saved before the block took a length: its own default.
+VEO3_SAVED_DURATION = 8
+
 # fal's price in cents per second of video, for what this block asks each model
-# for: LTX-2.5 Fast at 1080p, Veo 3 with sound (fal's model pages).
+# for: LTX-2.5 Fast at 1080p; Veo 3 with sound, the higher of the two figures its
+# model page gives, as fal's pricing API needs a key.
 MODEL_CENTS_PER_SECOND: dict[FalModel, int] = {
     FalModel.LTX_2_5_FAST: 13,
-    FalModel.VEO3: 40,
+    FalModel.VEO3: 75,
 }
 
 # Logged at ERROR, so Sentry sees each length a model can't make.
@@ -84,6 +88,13 @@ class AIVideoGeneratorBlock(Block):
             "Fast, 4, 6 or 8 on Veo 3. Any other length runs at the nearest one.",
         )
         credentials: FalCredentialsInput = FalCredentialsField()
+
+        @classmethod
+        def get_input_defaults(cls, data: BlockInput) -> BlockInput:
+            """A Veo 3 node saved without a length keeps the 8 s FAL made it."""
+            if "duration" in data or data.get("model") != FalModel.VEO3:
+                return data
+            return {**data, "duration": VEO3_SAVED_DURATION}
 
         @classmethod
         def validate_data(

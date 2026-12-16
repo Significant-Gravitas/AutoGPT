@@ -124,22 +124,33 @@ def test_the_builder_shows_a_saved_node_on_the_model_it_runs(stored: str, shown:
             id="ltx-30",
         ),
         pytest.param(
+            LTX_2_5_FAST,
+            None,
+            {"duration": 6, "resolution": "1080p"},
+            False,
+            117,
+            id="ltx-saved-without",
+        ),
+        pytest.param(
             VEO3,
             None,
-            {"duration": "6s", "generate_audio": True},
+            {"duration": "8s", "generate_audio": True},
             False,
-            360,
+            900,
             id="veo3-saved-without",
         ),
         pytest.param(
-            VEO3, 4, {"duration": "4s", "generate_audio": True}, False, 240, id="veo3-4"
+            VEO3, 6, {"duration": "6s", "generate_audio": True}, False, 675, id="veo3-6"
+        ),
+        pytest.param(
+            VEO3, 4, {"duration": "4s", "generate_audio": True}, False, 450, id="veo3-4"
         ),
         pytest.param(
             VEO3,
             12,
             {"duration": "8s", "generate_audio": True},
             True,
-            480,
+            900,
             id="veo3-12",
         ),
     ],
@@ -153,21 +164,25 @@ async def test_the_block_asks_fal_for_the_nearest_length_the_model_makes(
     credits: int,
     caplog: pytest.LogCaptureFixture,
 ):
-    """A node saved without a length asks for 6 s, a length the model can't make
-    runs at its nearest one, each such move reaches Sentry, and the run is held
-    and charged fal's price for the clip sent, at 150 credits per dollar."""
-    data = saved_inputs(model)
+    """A node saved without a length asks for 6 s, or 8 s on Veo 3 as before; a
+    length the model can't make runs at its nearest one, each such move reaches
+    Sentry, and the run is held and charged fal's price for the clip sent, at 150
+    credits per dollar."""
+    saved = saved_inputs(model)
     if duration is not None:
-        data["duration"] = duration
-    fal = _FakeFalQueue()
-
+        saved["duration"] = duration
     block = AIVideoGeneratorBlock()
+    data, error = validate_exec(
+        Node(block_id=block.id, input_default=saved), {}, resolve_input=False
+    )
+    assert data is not None, error
+    fal = _FakeFalQueue()
 
     with caplog.at_level(logging.ERROR, logger="backend.blocks.fal.ai_video_generator"):
         outputs = await run_block(block, data, fal)
 
     assert fal.submitted == [
-        (f"https://queue.fal.run/{model}", {"prompt": data["prompt"], **sent})
+        (f"https://queue.fal.run/{model}", {"prompt": saved["prompt"], **sent})
     ]
     assert [name for name, _ in outputs] == ["video_url"]
     logged = [r for r in caplog.records if r.getMessage() == DURATION_MOVED]

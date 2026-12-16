@@ -294,10 +294,10 @@ def test_fal_video_block_bills_the_clip_fal_charges_for():
             "type": fal_credentials.type,
         }
     }
-    # An 8s Veo 3 clip costs $3.20 at fal → 3.20 * 150 = 480 credits.
-    stats = NodeExecutionStats(provider_cost=3.2, provider_cost_type="cost_usd")
+    # An 8s Veo 3 clip costs $6.00 at fal → 6.00 * 150 = 900 credits.
+    stats = NodeExecutionStats(provider_cost=6.0, provider_cost_type="cost_usd")
     cost, _ = block_usage_cost(block, creds, stats=stats)
-    assert cost == 480
+    assert cost == 900
     # Pre-flight → 0.
     cost, _ = block_usage_cost(block, creds)
     assert cost == 0
