@@ -105,11 +105,15 @@ export function isRowOnScreen(scroller: HTMLElement | null, rowId: string) {
 
 /** Where a jump to a task that waits on the person's answer lands: the
  *  newest open ask in the chat (a question, an app to connect), marked
- *  `data-chat-ask` with tasks on. Null for a task waiting on an approval,
- *  which its card holds, and for every other task. */
+ *  `data-chat-ask` with tasks on. An app sign-in asked during the reply
+ *  waits on the person while the record still says Working. Null for a
+ *  task waiting on an approval, which its card holds, and for every other
+ *  task. */
 export function openAskFor(view: TaskView, scroller: HTMLElement | null) {
-  if (!scroller || view.status !== "NEEDS_YOU" || hasWaitingApproval(view))
-    return null;
+  const asking =
+    view.status === "NEEDS_YOU" ||
+    (view.status === "WORKING" && view.live_status === "NEEDS_YOU");
+  if (!scroller || !asking || hasWaitingApproval(view)) return null;
   const asks = scroller.querySelectorAll("[data-chat-ask]");
   return asks.length > 0 ? asks[asks.length - 1] : null;
 }

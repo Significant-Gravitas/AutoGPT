@@ -61,6 +61,21 @@ describe("openAskFor", () => {
     expect(openAskFor(view, scroller)).toBeNull();
   });
 
+  test("an app sign-in asked during the reply lands on the app to connect, though the record still says working", () => {
+    // The sign-in needs the person at once (live_status) while the stored
+    // status stays Working until the keeper runs after the reply.
+    const scroller = chat(
+      `<div data-chat-ask id="connect">Connect your apps</div>${CARD}`,
+    );
+    const view = taskView({
+      status: "WORKING",
+      live_status: "NEEDS_YOU",
+      waiting_on: "You to connect Reddit",
+      approvals: [],
+    });
+    expect(openAskFor(view, scroller)?.id).toBe("connect");
+  });
+
   test("a task that waits on nothing lands on its card", () => {
     const scroller = chat(
       `<div data-chat-ask id="question">Which region?</div>${CARD}`,
