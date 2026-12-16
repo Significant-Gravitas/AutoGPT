@@ -16,6 +16,7 @@ from backend.copilot.baseline.pending_recovery_test import _final_stream
 from backend.copilot.context import set_execution_context
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.model_router import ResolvedModel
+from backend.copilot.pending_messages import PendingMessage, PendingReport, report_block
 from backend.copilot.response_model import (
     StreamError,
     StreamFinish,
@@ -245,6 +246,54 @@ async def test_learning_capture_contains_tools_and_the_final_persisted_reply(
     assert sum(row.role == "tool" for row in rows) == 2
     assert rows[-1].content == "Both checks passed."
     assert all(row.content != "Earlier reply" for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_a_report_drained_at_turn_start_reaches_the_model_but_not_memory(
+    monkeypatch: pytest.MonkeyPatch, baseline_io: list[ChatSession]
+) -> None:
+    session = ChatSession.new("user-1", dry_run=False)
+    session.title = "Existing task"
+    session.messages = [
+        ChatMessage(role="user", content="Ask Bit for the client's budget"),
+        ChatMessage(role="assistant", content="Asked Bit."),
+    ]
+    report = PendingMessage(
+        content=report_block("Bit finished: the client's budget is $50k."),
+        report=PendingReport(
+            from_session_id="b", from_name="Bit", title="Bit finished"
+        ),
+    )
+    monkeypatch.setattr(service, "drain_pending_safe", AsyncMock(return_value=[report]))
+    monkeypatch.setattr(
+        service, "persist_pending_as_user_rows", AsyncMock(return_value=True)
+    )
+    provider = AsyncMock(return_value=_final_stream())
+    monkeypatch.setattr(service, "call_provider_stream", provider)
+    monkeypatch.setattr(service, "download_transcript", AsyncMock(return_value=None))
+    monkeypatch.setattr(service, "clear_pending_question", AsyncMock())
+    monkeypatch.setattr(
+        service, "build_skills_update_notice", AsyncMock(return_value="")
+    )
+    capture, ingest = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(service, "capture_chat_turn", capture)
+    monkeypatch.setattr(service, "_enqueue_graphiti_turn", ingest)
+
+    async with asyncio.timeout(10):
+        async for _ in service.stream_chat_completion_baseline(
+            session.session_id,
+            message="What did Bit find?",
+            user_id="user-1",
+            session=session,
+            is_user_message=True,
+        ):
+            pass
+        await asyncio.sleep(0)
+
+    assert "the client's budget" in str(provider.await_args.kwargs["messages"])
+    # Memory and skill learning record only what the user typed.
+    assert capture.await_args.args[3] == "What did Bit find?"
+    assert ingest.await_args.args[3] == "What did Bit find?"
 
 
 @pytest.mark.parametrize(

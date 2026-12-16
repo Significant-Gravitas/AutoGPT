@@ -36,10 +36,11 @@ from backend.copilot.model import (
 from backend.copilot.sdk.session_waiter import (
     SessionOutcome,
     SessionResult,
+    stored_turn_result,
+    tool_call_entries,
     wait_for_queued_session,
     wait_for_session_result,
 )
-from backend.copilot.sdk.stream_accumulator import ToolCallEntry
 from backend.copilot.tools.models import WorkspaceFileInfoData
 from backend.copilot.turn_queue import cancel_queued_turn, queued_turn_refusal
 from backend.data.db_accessors import background_task_db, experts_db
@@ -219,7 +220,7 @@ class GetSubSessionResultTool(BaseTool):
         turn_in_flight = registry_session is not None and (
             getattr(registry_session, "status", "") == "running"
         )
-        terminal_result = None if turn_in_flight else _already_terminal_result(sub)
+        terminal_result = None if turn_in_flight else stored_turn_result(sub)
         refusal = None if turn_in_flight else queued_turn_refusal(sub)
         # A background child is read from its record, not its transcript: its
         # answer comes from the turn recorded when it ended, so a later turn
@@ -345,7 +346,7 @@ def _recorded_result(
     if recorded.outcome == "completed":
         result = SessionResult()
         result.response_text = recorded.response_text
-        result.tool_calls = _tool_call_entries(recorded.tool_calls)
+        result.tool_calls = tool_call_entries(recorded.tool_calls)
         return "completed", result
     label = "timed out" if recorded.outcome == "timed_out" else recorded.outcome
     return "refused", SessionResult(
@@ -448,47 +449,6 @@ async def _delegated_expert_info(
         avatar_url=expert.avatar_url,
         color=expert.color,
     )
-
-
-def _already_terminal_result(sub: ChatSession) -> SessionResult | None:
-    """Rebuild the aggregated result from the sub's persisted last turn,
-    when the last message is a terminal assistant message.
-
-    Lets ``get_sub_session_result`` short-circuit the subscribe+wait
-    when the agent polls well after the sub actually finished (a common
-    case when the user pauses and later asks "what's the result?").
-    Returns ``None`` if the last message isn't terminal.
-    """
-    if not sub.messages:
-        return None
-    last = sub.messages[-1]
-    if last.role != "assistant":
-        return None
-    if not last.content and not last.tool_calls:
-        return None
-    result = SessionResult()
-    result.response_text = last.content or ""
-    result.tool_calls = _tool_call_entries(last.tool_calls or [])
-    return result
-
-
-def _tool_call_entries(raw_calls: list[dict[str, Any]]) -> list[ToolCallEntry]:
-    """Persisted tool calls are OpenAI-shape dicts; translate to
-    ``ToolCallEntry`` so the downstream ``response_from_outcome`` can
-    ``.model_dump()`` them uniformly with the live-drain path."""
-    entries: list[ToolCallEntry] = []
-    for tc in raw_calls:
-        fn = tc.get("function") or {}
-        entries.append(
-            ToolCallEntry(
-                tool_call_id=tc.get("id", ""),
-                tool_name=fn.get("name") or tc.get("name") or "",
-                input=fn.get("arguments") or tc.get("arguments") or tc.get("input"),
-                output=tc.get("output"),
-                success=tc.get("success"),
-            )
-        )
-    return entries
 
 
 async def _build_progress_snapshot(

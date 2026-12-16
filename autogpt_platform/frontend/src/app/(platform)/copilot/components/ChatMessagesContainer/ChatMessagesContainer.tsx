@@ -358,6 +358,9 @@ export function ChatMessagesContainer({
         (row) => row.role === "user" && !getChatReport(row.metadata),
       )?.id ?? null);
   const reviewTargets = extractReviewTargets(messages);
+  const reportRecipient = isResolvingExpertIdentity
+    ? null
+    : (expertIdentity?.name ?? "Otto");
 
   // The backend appends a persisted error marker to ``session.messages`` AND
   // yields a ``StreamError`` SSE event on final-failure paths. Both surface
@@ -536,6 +539,7 @@ export function ChatMessagesContainer({
         fileUrlBuilder={fileUrlBuilder}
         onRetry={isLastAssistant ? onRetry : undefined}
         expert={isLastAssistant ? expertIdentity : undefined}
+        reportRecipient={reportRecipient}
       />
     );
   }

@@ -34,7 +34,7 @@ from backend.copilot.pending_messages import (
     report_block,
 )
 from backend.copilot.turn_pause import pause_of
-from backend.data.db_accessors import experts_db, review_db
+from backend.data.db_accessors import background_task_db, experts_db, review_db
 from backend.data.redis_client import get_redis_async
 
 logger = logging.getLogger(__name__)
@@ -83,6 +83,12 @@ async def _draft(
     # A handoff gives the thread to the Expert; nobody is waiting for a report.
     if delegator_id is None or info.metadata.handed_off_from_expert_id:
         return None
+    # A background subtask's end already wakes its parent with a follow-up turn.
+    if (
+        await background_task_db().background_child_result(session_id, user_id)
+        is not None
+    ):
+        return None
     session = await get_chat_session(session_id, user_id)
     if session is None:
         return None
@@ -93,7 +99,12 @@ async def _draft(
         delegator_id=delegator_id,
         note_id=note_id,
         session_id=session_id,
-        expert_id=session.expert_id,
+        # A subtask carries the Expert that ran it, which is not its sender.
+        expert_id=(
+            None
+            if session.expert_id == info.metadata.delegated_by_expert_id
+            else session.expert_id
+        ),
         outcome=await _outcome(user_id, session, failed=failed),
     )
 

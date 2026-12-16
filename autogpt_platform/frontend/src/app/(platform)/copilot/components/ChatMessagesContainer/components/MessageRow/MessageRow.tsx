@@ -82,6 +82,8 @@ interface Props {
   onRetry?: () => void;
   /** Whose name a work check on this row carries; set on the last row only. */
   expert?: ExpertIdentity | null;
+  /** Whose chat a report row was sent to. */
+  reportRecipient?: string | null;
 }
 
 // memo-boundary: a transcript row. The transcript re-renders on every
@@ -109,6 +111,7 @@ export const MessageRow = memo(function MessageRow({
   fileUrlBuilder,
   onRetry,
   expert,
+  reportRecipient = "Otto",
 }: Props) {
   const {
     runMetadata,
@@ -166,7 +169,12 @@ export const MessageRow = memo(function MessageRow({
   if (report) {
     return (
       <Message from="assistant" data-message-id={message.id} entrance="rise">
-        <ReportRow report={report} content={reportText} readOnly={readOnly} />
+        <ReportRow
+          report={report}
+          content={reportText}
+          readOnly={readOnly}
+          recipient={reportRecipient}
+        />
       </Message>
     );
   }

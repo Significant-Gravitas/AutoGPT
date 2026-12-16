@@ -2639,13 +2639,16 @@ async def stream_chat_completion_baseline(
                     user_message_for_transcript,
                     request_arrival_at=request_arrival_at,
                 )
+                # Memory and skill learning take ``message`` as the user's own
+                # words, which a report from another chat is not.
+                users_words = [pm for pm in drained_at_start_pending if not pm.report]
                 message = combine_pending_with_current(
-                    drained_at_start_pending,
+                    users_words,
                     message,
                     request_arrival_at=request_arrival_at,
                 )
                 turn_text = combine_pending_with_current(
-                    drained_at_start_pending,
+                    users_words,
                     turn_text,
                     request_arrival_at=request_arrival_at,
                 )

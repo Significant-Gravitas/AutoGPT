@@ -38,6 +38,7 @@ from backend.copilot.limit_tracking import BlockedSurface, track_turn_cap
 from backend.copilot.llm_attribution import is_turn_impersonated
 from backend.copilot.model import (
     CHAT_STATUS_QUEUED,
+    ChatSession,
     _get_session_lock,
     get_chat_session,
 )
@@ -174,14 +175,24 @@ async def wait_for_session_result(
                 session_id=session_id,
                 subscriber_queue=queue,
             )
+        settled_by_status = False
         if outcome == "running":
-            outcome = await _outcome_at_deadline(session_id, queue, acc)
+            outcome, settled_by_status = await _outcome_at_deadline(
+                session_id, queue, acc
+            )
 
         result.response_text = "".join(acc.response_parts)
         result.tool_calls = list(acc.tool_calls)
         result.prompt_tokens = acc.prompt_tokens
         result.completion_tokens = acc.completion_tokens
         result.total_tokens = acc.total_tokens
+        if settled_by_status and outcome == "completed" and user_id:
+            # Its last events missed the listener; the stored reply is whole.
+            sub = await get_chat_session(session_id, user_id)
+            stored = stored_turn_result(sub) if sub is not None else None
+            if stored is not None:
+                result.response_text = stored.response_text
+                result.tool_calls = stored.tool_calls
         result.pause = pause = acc.pause
         if (
             outcome == "completed"
@@ -204,23 +215,65 @@ async def _outcome_at_deadline(
     session_id: str,
     queue: asyncio.Queue[stream_registry.StreamEntry],
     acc: EventAccumulator,
-) -> SessionOutcome:
+) -> tuple[SessionOutcome, bool]:
     """A turn ends in the registry before its finish reaches this listener,
     and the end reports to the delegator only when nobody waits, so a wait
-    that ran out reads what has arrived and the turn's status."""
+    that ran out reads what has arrived and the turn's status. The flag says
+    only the status settled it, with the turn's last events unseen."""
     while not queue.empty():
         _, event = queue.get_nowait()
         process_event(event, acc)
         if isinstance(event, StreamFinish):
-            return "completed"
+            return "completed", False
         if isinstance(event, StreamError):
-            return "failed"
+            return "failed", False
     status = await stream_registry.get_session_status(session_id)
     if status == "completed":
-        return "completed"
+        return "completed", True
     if status == "failed":
-        return "failed"
-    return "running"
+        return "failed", True
+    return "running", False
+
+
+def stored_turn_result(sub: ChatSession) -> SessionResult | None:
+    """Rebuild the aggregated result from the sub's persisted last turn,
+    when the last message is a terminal assistant message.
+
+    Lets ``get_sub_session_result`` short-circuit the subscribe+wait
+    when the agent polls well after the sub actually finished (a common
+    case when the user pauses and later asks "what's the result?").
+    Returns ``None`` if the last message isn't terminal.
+    """
+    if not sub.messages:
+        return None
+    last = sub.messages[-1]
+    if last.role != "assistant":
+        return None
+    if not last.content and not last.tool_calls:
+        return None
+    result = SessionResult()
+    result.response_text = last.content or ""
+    result.tool_calls = tool_call_entries(last.tool_calls or [])
+    return result
+
+
+def tool_call_entries(raw_calls: list[dict[str, Any]]) -> list[ToolCallEntry]:
+    """Persisted tool calls are OpenAI-shape dicts; translate to
+    ``ToolCallEntry`` so the downstream ``response_from_outcome`` can
+    ``.model_dump()`` them uniformly with the live-drain path."""
+    entries: list[ToolCallEntry] = []
+    for tc in raw_calls:
+        fn = tc.get("function") or {}
+        entries.append(
+            ToolCallEntry(
+                tool_call_id=tc.get("id", ""),
+                tool_name=fn.get("name") or tc.get("name") or "",
+                input=fn.get("arguments") or tc.get("arguments") or tc.get("input"),
+                output=tc.get("output"),
+                success=tc.get("success"),
+            )
+        )
+    return entries
 
 
 def _budget_refusal(pause: TurnPause) -> str:

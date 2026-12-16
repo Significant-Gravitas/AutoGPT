@@ -26,6 +26,7 @@ from backend.api.features.experts.models import (
     RaiseResult,
 )
 from backend.copilot.model import ChatSession
+from backend.copilot.pending_messages import is_report_row
 from backend.data.db_accessors import experts_db
 from backend.data.redis_client import AsyncRedisClient
 from backend.util.exceptions import (
@@ -175,7 +176,9 @@ def user_turn_watermark(session: ChatSession) -> int:
         (
             message.sequence
             for message in session.messages
-            if message.role == "user" and message.sequence is not None
+            if message.role == "user"
+            and message.sequence is not None
+            and not is_report_row(message.metadata)
         ),
         default=-1,
     )

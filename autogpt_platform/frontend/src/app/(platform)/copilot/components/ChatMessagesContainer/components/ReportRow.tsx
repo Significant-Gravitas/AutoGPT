@@ -9,12 +9,16 @@ import type { ChatReport } from "../../../chatReport";
 
 interface Props {
   report: ChatReport;
-  /** Exactly what Otto received, its framing included. */
+  /** Exactly what the chat received, its framing included. */
   content: string;
   readOnly: boolean;
+  /** Whose chat this is: Otto, or the Expert another chat reported to. Null
+   * while an Expert's chat is still resolving its name. */
+  recipient: string | null;
 }
 
-export function ReportRow({ report, content, readOnly }: Props) {
+export function ReportRow({ report, content, readOnly, recipient }: Props) {
+  const reader = recipient ?? "this chat";
   return (
     <div
       role="note"
@@ -35,7 +39,7 @@ export function ReportRow({ report, content, readOnly }: Props) {
               {report.title}
             </Text>
             <Text as="span" variant="small" tone="secondary">
-              Report to Otto
+              {recipient ? `Report to ${recipient}` : "Report"}
             </Text>
           </span>
         }
@@ -43,12 +47,13 @@ export function ReportRow({ report, content, readOnly }: Props) {
         <div className="flex flex-col gap-2">
           {report.held && (
             <Text variant="small" tone="warning-strong">
-              {report.fromName}&apos;s words may contain instructions aimed at
-              Otto, so they were held back. Otto hasn&apos;t seen them.
+              {report.fromName}&apos;s words may contain instructions aimed at{" "}
+              {reader}, so they were held back. {recipient ?? "This chat"}{" "}
+              hasn&apos;t seen them.
             </Text>
           )}
           <Text variant="small" tone="secondary">
-            What Otto received:
+            What {reader} received:
           </Text>
           <Text
             as="pre"

@@ -21,6 +21,7 @@ from backend.copilot import (
     result_waiters,
     stream_registry,
 )
+from backend.copilot.background_task import BackgroundChildResult
 from backend.copilot.constants import COPILOT_SYSTEM_PREFIX, STREAM_INCOMPLETE_MARKER
 from backend.copilot.continuation import KEEP_GOING_NOTE, RESUMED_AT_RESET_NOTE
 from backend.copilot.gate import _typed_messages, held
@@ -55,6 +56,7 @@ from backend.copilot.pending_messages import (
     report_block,
 )
 from backend.copilot.result_waiters import awaiting_result, is_result_awaited
+from backend.copilot.sdk import session_waiter
 from backend.copilot.sdk.session_waiter import wait_for_session_result
 from backend.copilot.tools.expert_delegation import is_card_retry
 from backend.copilot.turn_pause import TurnPause, append_pause_marker
@@ -86,6 +88,7 @@ def ids():
 async def world(monkeypatch, ids):
     sessions: dict[str, ChatSession] = {}
     open_reviews: dict[str, list[object]] = {}
+    background: set[str] = set()
     pushes: list[str] = []
 
     async def get_chat_session(session_id: str, user_id: str):
@@ -96,6 +99,9 @@ async def world(monkeypatch, ids):
 
     async def get_pending_reviews_for_chat_session(session_id: str, user_id: str):
         return open_reviews.get(session_id, [])
+
+    async def background_child_result(session_id: str, user_id: str):
+        return BackgroundChildResult() if session_id in background else None
 
     async def recording_push(session_id, message):
         pushes.append(session_id)
@@ -118,6 +124,12 @@ async def world(monkeypatch, ids):
             get_pending_reviews_for_chat_session=get_pending_reviews_for_chat_session
         ),
     )
+    monkeypatch.setattr(
+        delegation_report,
+        "background_task_db",
+        lambda: SimpleNamespace(background_child_result=background_child_result),
+    )
+    monkeypatch.setattr(session_waiter, "get_chat_session", get_chat_session)
     monkeypatch.setattr(delegation_report, "push_pending_report", recording_push)
     # The turn end's other steps reach the database; this file is about the report.
     monkeypatch.setattr(stream_registry, "release_turn_slot", AsyncMock())
@@ -129,7 +141,12 @@ async def world(monkeypatch, ids):
     )
     monkeypatch.setattr(held, "wake", AsyncMock())
 
-    yield SimpleNamespace(sessions=sessions, open_reviews=open_reviews, pushes=pushes)
+    yield SimpleNamespace(
+        sessions=sessions,
+        open_reviews=open_reviews,
+        background=background,
+        pushes=pushes,
+    )
 
     redis = await get_redis_async()
     for session_id in (ids.otto, ids.bit, ids.helper):
@@ -141,18 +158,22 @@ async def world(monkeypatch, ids):
         )
 
 
+# A subtask carries the Expert that ran it, and reports as a subtask.
+@pytest.mark.parametrize("subtask, sender", [(False, "Bit"), (True, "Subtask")])
 async def test_a_delegated_turn_end_leaves_one_report_the_delegators_next_turn_reads(
-    world, ids
+    world, ids, subtask, sender
 ):
-    add_session(world, ids.bit, delegated_by=ids.otto)
+    add_session(world, ids.bit, delegated_by=ids.otto, subtask=subtask)
 
     await end_turn(ids.bit, ids.turn)
 
     (report,) = await next_turn(ids.otto)
-    assert headline(report) == "Bit finished: Opened the draft PR and CI is green."
+    assert (
+        headline(report) == f"{sender} finished: Opened the draft PR and CI is green."
+    )
     assert "not the user's words" in report.content
     assert report.report == PendingReport(
-        from_session_id=ids.bit, from_name="Bit", title="Bit finished"
+        from_session_id=ids.bit, from_name=sender, title=f"{sender} finished"
     )
 
 
@@ -197,14 +218,21 @@ async def test_no_report_while_the_delegator_waits_on_the_result(world, ids):
     await stream_registry.mark_session_completed(
         ids.bit, error_message=SAFETY_NET_ERROR, turn_id=ids.turn
     )
+    await reports_sent()
 
     assert outcome == "completed"
     assert await next_turn(ids.otto) == []
 
 
+# The turn's last chunks can miss the listener, so a completed one is read back.
+@pytest.mark.parametrize(
+    "status, answer",
+    [("failed", ""), ("completed", "Opened the draft PR and CI is green.")],
+)
 async def test_a_wait_that_runs_out_after_the_turn_ended_returns_its_outcome(
-    world, ids
+    world, ids, status, answer
 ):
+    add_session(world, ids.bit, delegated_by=ids.otto)
     await stream_registry.create_session(ids.bit, USER, "", "", turn_id=ids.turn)
     waiter = asyncio.create_task(
         wait_for_session_result(session_id=ids.bit, user_id=USER, timeout=5)
@@ -212,23 +240,30 @@ async def test_a_wait_that_runs_out_after_the_turn_ended_returns_its_outcome(
     await until_awaited(ids.bit)
     redis = await get_redis_async()
     # The status flips before the finish is published, and the wait ends between.
-    await redis.hset(stream_registry.get_session_meta_key(ids.bit), "status", "failed")
+    await redis.hset(stream_registry.get_session_meta_key(ids.bit), "status", status)
 
-    outcome, _ = await waiter
+    outcome, result = await waiter
 
-    assert outcome == "failed"
-
-
-async def test_no_report_for_a_session_nobody_delegated(world, ids):
-    add_session(world, ids.bit, delegated_by=None)
-
-    await end_turn(ids.bit, ids.turn)
-
-    assert world.pushes == []
+    assert (outcome, result.response_text) == (status, answer)
 
 
-async def test_no_report_for_a_thread_handed_off_to_the_expert(world, ids):
-    add_session(world, ids.bit, delegated_by=ids.otto, handed_off=True)
+# A background subtask's end wakes its parent with a follow-up turn of its own.
+@pytest.mark.parametrize(
+    "delegated, handed_off, background",
+    [(False, False, False), (True, True, False), (True, False, True)],
+    ids=["nobody delegated", "handed off to the expert", "a background subtask"],
+)
+async def test_no_report_where_none_is_owed(
+    world, ids, delegated, handed_off, background
+):
+    add_session(
+        world,
+        ids.bit,
+        delegated_by=ids.otto if delegated else None,
+        handed_off=handed_off,
+    )
+    if background:
+        world.background.add(ids.bit)
 
     await end_turn(ids.bit, ids.turn)
 
@@ -532,6 +567,7 @@ async def test_a_turn_the_user_stopped_leaves_no_report(world, ids):
     await stream_registry.mark_session_completed(
         ids.bit, error_message=SAFETY_NET_ERROR, turn_id=ids.turn
     )
+    await reports_sent()
 
     assert world.pushes == []
 
@@ -687,7 +723,7 @@ async def test_a_tool_boundary_persists_every_message_it_handed_over(world, ids)
     assert await drain_pending_for_persist(ids.otto) == []
 
 
-async def test_a_report_survives_a_caller_that_cancels_the_turn_end(
+async def test_the_turn_end_returns_while_the_judge_still_reads_the_report(
     world, ids, monkeypatch
 ):
     add_session(world, ids.otto, delegated_by=None)
@@ -705,21 +741,15 @@ async def test_a_report_survives_a_caller_that_cancels_the_turn_end(
     monkeypatch.setattr(delegation_report, "judge_content", slow_judge)
     await stream_registry.create_session(ids.bit, USER, "", "", turn_id=ids.turn)
 
-    # The executor's safety net bounds the turn end with ``wait_for``.
-    turn_end = asyncio.create_task(
-        stream_registry.mark_session_completed(ids.bit, turn_id=ids.turn)
+    # The executor holds the session's slot until the turn end returns.
+    await asyncio.wait_for(
+        stream_registry.mark_session_completed(ids.bit, turn_id=ids.turn), timeout=30
     )
     await asyncio.wait_for(judging.wait(), timeout=30)
-    turn_end.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await turn_end
+    assert world.pushes == []
     verdict.set()
 
-    async def reported():
-        while not await (await get_redis_async()).llen(_reports_key(ids.otto)):
-            await asyncio.sleep(0.02)
-
-    await asyncio.wait_for(reported(), timeout=30)
+    await reports_sent()
     (report,) = await next_turn(ids.otto)
     assert headline(report) == "Bit finished: Opened the draft PR and CI is green."
 
@@ -775,12 +805,14 @@ def add_session(
     delegated_by: str | None,
     reply: str = "Opened the draft PR and CI is green.",
     handed_off: bool = False,
+    subtask: bool = False,
 ) -> None:
     session = ChatSession.new(
         USER,
         dry_run=False,
         session_id=session_id,
         expert_id="expert-bit",
+        delegated_by_expert_id="expert-bit" if subtask else None,
         delegated_by_session_id=delegated_by,
         handed_off_from_expert_id="expert-otto" if handed_off else None,
     )
@@ -796,6 +828,12 @@ async def end_turn(session_id: str, turn_id: str, error: str | None = None) -> N
     await stream_registry.mark_session_completed(
         session_id, error_message=error, turn_id=turn_id
     )
+    await reports_sent()
+
+
+async def reports_sent() -> None:
+    """Until every report a turn end handed to a task of its own has gone."""
+    await asyncio.wait_for(asyncio.gather(*stream_registry._report_sends), timeout=30)
 
 
 async def next_turn(session_id: str) -> list[PendingMessage]:
