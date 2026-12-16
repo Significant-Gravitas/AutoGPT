@@ -123,9 +123,14 @@ async def test_upload_media_success(mock_settings, mock_storage_client):
     mock_storage_client.upload.assert_called_once()
 
 
-async def test_upload_media_org_scoped_storage_path(mock_settings, mock_storage_client):
+async def test_upload_media_org_scoped_storage_path(
+    mock_settings, mock_storage_client, tmp_path
+):
     """With organization_id set, files land under orgs/{org_id}/ instead of
-    users/{user_id}/ — the org avatar upload path."""
+    users/{user_id}/ — the org avatar upload path — and only the authenticated
+    avatar endpoint serves them. The legacy single bucket also serves public
+    media, so beside it an avatar stays in the local media directory."""
+    mock_settings.config.media_storage_dir = str(tmp_path)
     test_file = fastapi.UploadFile(
         filename="logo.png",
         file=io.BytesIO(b"\x89PNG\r\n\x1a\n"),
@@ -136,12 +141,54 @@ async def test_upload_media_org_scoped_storage_path(mock_settings, mock_storage_
         "test-user", test_file, organization_id="org-123"
     )
 
-    assert result.startswith(
-        "https://storage.googleapis.com/test-bucket/orgs/org-123/images/"
+    filename = result.rsplit("/", 1)[-1]
+    assert result == f"/api/orgs/org-123/avatar/{filename}"
+    assert filename.endswith(".png")
+    assert (tmp_path / "orgs" / "org-123" / "images" / filename).read_bytes() == (
+        b"\x89PNG\r\n\x1a\n"
     )
-    assert result.endswith(".png")
-    assert "users/test-user" not in result
-    mock_storage_client.upload.assert_called_once()
+    mock_storage_client.upload.assert_not_called()
+
+
+async def test_org_avatar_goes_to_the_private_bucket_when_storage_is_split(
+    mock_settings, mock_storage_client
+):
+    mock_settings.config.public_site_media_bucket = "public-media"
+    mock_settings.config.private_user_data_bucket = "private-media"
+    test_file = fastapi.UploadFile(
+        filename="logo.png",
+        file=io.BytesIO(b"\x89PNG\r\n\x1a\n"),
+        headers=starlette.datastructures.Headers({"content-type": "image/png"}),
+    )
+
+    result = await store_media.upload_media(
+        "test-user", test_file, organization_id="org-123"
+    )
+
+    filename = result.rsplit("/", 1)[-1]
+    assert result == f"/api/orgs/org-123/avatar/{filename}"
+    bucket, path = mock_storage_client.upload.await_args.args[:2]
+    assert (bucket, path) == ("private-media", f"orgs/org-123/images/{filename}")
+
+
+async def test_org_avatar_storage_failure_is_reported(
+    mock_settings, mock_storage_client
+):
+    mock_settings.config.public_site_media_bucket = "public-media"
+    mock_settings.config.private_user_data_bucket = "private-media"
+    mock_storage_client.upload.side_effect = _gcs_http_error(503, _URL_CONTAINING_404)
+    test_file = fastapi.UploadFile(
+        filename="logo.png",
+        file=io.BytesIO(b"\x89PNG\r\n\x1a\n"),
+        headers=starlette.datastructures.Headers({"content-type": "image/png"}),
+    )
+
+    with pytest.raises(
+        store_exceptions.StorageUploadError, match="Failed to upload file to storage"
+    ):
+        await store_media.upload_media(
+            "test-user", test_file, organization_id="org-123"
+        )
 
 
 async def test_upload_media_org_scoped_local_storage(tmp_path, monkeypatch, mocker):
