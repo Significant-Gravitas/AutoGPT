@@ -184,12 +184,11 @@ What a request creates belongs to that organization, and its runs are billed to 
 
 A key works only while you are an active member of its organization, and of its team if it is restricted to one. Being removed from an organization revokes the keys you created in it. Leaving a team, or being removed from it, revokes your keys restricted to that team, and deleting a team revokes every key restricted to it.
 
-Two kinds of data belong to you rather than to an organization, so every key you create reaches them, whatever organization it acts in:
+**Integration credentials** (`/integrations/credentials`) belong to you rather than to an organization, so every key you create reaches them, whatever organization it acts in.
 
-* **Workspace files** (`/files`): one workspace per account.
-* **Integration credentials** (`/integrations/credentials`): stored per account.
+**Workspace files** (`/files`) belong to an organization and one of its teams, or its home outside any team. A request lists, reads and deletes the files of the organization its key acts in and the team it acts in (see [Act inside a team](#act-inside-a-team)), and what it uploads lands there. `GET /search` leaves out your files in other organizations, and for a key restricted to a team outside your personal organization, your files outside that team.
 
-Rows created before organizations existed carry no organization, and stay visible to their owner from every organization.
+Rows created before organizations existed carry no organization, and stay visible to their owner from every organization, except to a key restricted to a team outside your personal organization (see [Act inside a team](#act-inside-a-team)).
 
 Saving or activating a version of a graph needs every version of that graph to be yours and in the key's organization; otherwise the request gets `403`. A graph version with no organization counts as your personal organization's here, so only a key in your personal organization can change such a graph. Activating a version moves only that organization's library entry and webhook triggers onto it. `PATCH /library/agents/{agent_id}` with `graph_version` likewise answers `403` when the version is one of yours outside the key's organization, and `404` for a marketplace agent's version that isn't approved.
 
@@ -209,7 +208,7 @@ curl -s "$AUTOGPT_API_URL/library/agents" \
 
 Keys created on the API keys page act organization-wide until a request sends `X-Team-Id`. A key can also be restricted to a single team when it is created. A restricted key acts in its team on every request and rejects an `X-Team-Id` naming any other team with `403`; `GET /me` shows the team.
 
-A restricted key also reaches only its team's agents, graphs, runs, presets, folders and schedules, as the app shows them with that team selected: a graph in the team's library or shared with the team counts as the team's. Anything in another of the organization's teams, or at the organization's home outside any team, answers `404`, as if it did not exist, and lists and search leave it out.
+In an organization other than your personal one, a restricted key also reaches only its team's agents, graphs, runs, presets, folders, schedules and files, as the app shows them with that team selected: a graph in the team's library or shared with the team counts as the team's. Anything in another of the organization's teams, at the organization's home outside any team, or made before organizations existed, answers `404`, as if it did not exist, and lists and search leave it out. A key acting in your personal organization reaches all of your agents, graphs, runs, presets, folders and schedules there, including those you made before organizations existed, whether or not it is restricted to the personal organization's team.
 
 For a key that isn't restricted, a team decides where what a request creates lives and whose balance its runs are billed to. It doesn't narrow what the request can read: a key acting in a team that way still sees everything in the organization that you can see in the app.
 

@@ -21,6 +21,7 @@ from fastapi import HTTPException, Response
 from fastapi.routing import APIRoute
 from prisma.enums import APIKeyPermission
 
+from backend.api.org_rollout import CredentialScope
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.execution import ExecutionStatus, GraphExecutionMeta
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
@@ -468,9 +469,11 @@ async def test_a_team_header_selects_another_team_its_owner_is_in(
 @pytest.mark.asyncio
 async def test_team_pinned_key_resolves_to_its_team(
     mocker: pytest_mock.MockFixture,
+    _org_a_is_the_callers_personal_org: AsyncMock,
 ) -> None:
-    """And is restricted to it: the team is what it reaches, not only where
-    it writes."""
+    """In a company organization, and is restricted to it: the team is what
+    it reaches, not only where it writes."""
+    _org_a_is_the_callers_personal_org.return_value = (PERSONAL_ORG, "personal-team")
     _mock_membership(mocker, org_id=ORG_A)
 
     tenant = await resolve_tenant(
@@ -479,6 +482,23 @@ async def test_team_pinned_key_resolves_to_its_team(
 
     assert (tenant.organization_id, tenant.team_id) == (ORG_A, TEAM_A)
     assert tenant.team_id_restriction == TEAM_A
+
+
+@pytest.mark.asyncio
+async def test_a_key_pinned_to_its_owners_personal_team_is_not_restricted(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """The app stores every key made in a personal organization pinned to its
+    default team. It acts there, and reaches everything its owner has in the
+    personal organization, rows from before organizations existed included."""
+    _mock_membership(mocker, org_id=ORG_A)
+
+    tenant = await resolve_tenant(
+        _credential(organization_id=ORG_A, team_id_restriction=TEAM_A)
+    )
+
+    assert (tenant.organization_id, tenant.team_id) == (ORG_A, TEAM_A)
+    assert tenant.team_id_restriction is None
 
 
 @pytest.mark.asyncio
@@ -503,9 +523,11 @@ async def test_a_pinned_key_that_resolves_to_another_team_is_refused(
     """Rather than acting unrestricted: its reads would reach every team."""
     _mock_membership(mocker, org_id=ORG_A)
     mocker.patch(
-        "backend.api.external.v2.tenancy.credential_scope",
+        "backend.api.external.v2.tenancy.resolve_credential_scope",
         new_callable=AsyncMock,
-        return_value=(ORG_A, None),
+        return_value=CredentialScope(
+            organization_id=ORG_A, team_id=None, in_owners_personal_scope=False
+        ),
     )
 
     with pytest.raises(NotAuthorizedError):

@@ -13,51 +13,31 @@ scheduler's own methods run in this process, over jobs held in memory.
 
 import uuid
 from collections.abc import AsyncIterator
-from datetime import datetime, timezone
-from unittest.mock import MagicMock
 
 import httpx
 import pytest
 import pytest_asyncio
 import pytest_mock
-from prisma.enums import APIKeyPermission, OwnerType
 from pydantic import BaseModel
 
 from backend.api.external.v2.app import v2_app
-from backend.api.features.library._add_to_library import library_scope_key
-from backend.data import execution as execution_db
-from backend.data import graph as graph_db
-from backend.data.auth import api_key
 from backend.data.db import prisma
 from backend.data.org_migration import create_personal_org
-from backend.executor.scheduler import (
-    GraphExecutionJobArgs,
-    GraphExecutionJobInfo,
-    Scheduler,
+
+from .key_scope_test_support import (
+    InProcessScheduler,
+    Rows,
+    clean_up,
+    ids,
+    make_key,
+    make_rows,
+    secret,
 )
 
 # Where the rows are: team A, which the key is pinned to, team B, and the
 # organization's home, which has no team.
 A, B, HOME = "a", "b", "home"
 PLACES = (A, B, HOME)
-
-
-def secret(place: str) -> str:
-    """The input of the run in *place*, which only that place may read."""
-    return f"notes only {place} should read"
-
-
-class Rows(BaseModel):
-    """One of each row a team owns, in one place of the organization."""
-
-    team: str | None
-    graph: str
-    graph_version: int
-    entry: str
-    run: str
-    preset: str
-    folder: str
-    schedule: str
 
 
 class World(BaseModel):
@@ -86,7 +66,7 @@ async def world() -> AsyncIterator[World]:
     finally:
         try:
             if prisma.is_connected():
-                await _clean_up(users, orgs)
+                await clean_up(users, orgs)
         finally:
             if connected_here and prisma.is_connected():
                 await prisma.disconnect()
@@ -115,167 +95,24 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
     return World(
         org=org.id,
         user=user,
-        pinned={"X-API-Key": await _key(user, org.id, teams[A])},
-        unpinned={"X-API-Key": await _key(user, org.id)},
+        pinned={"X-API-Key": await make_key(user, org.id, teams[A])},
+        unpinned={"X-API-Key": await make_key(user, org.id)},
         rows={
-            place: await _rows(user, org.id, teams[place], place) for place in PLACES
+            place: await make_rows(user, org.id, teams[place], place, company=True)
+            for place in PLACES
         },
     )
-
-
-async def _rows(user: str, org: str, team: str | None, place: str) -> Rows:
-    graph = await graph_db.create_graph(
-        graph_db.make_graph_model(
-            graph_db.Graph(name=f"Workflow {place}", description=""), user
-        ),
-        user,
-        organization_id=org,
-        team_id=team,
-    )
-    # New work in a team organization belongs to its team or the organization.
-    entry = await prisma.libraryagent.create(
-        data={
-            "ownerType": OwnerType.TEAM if team else OwnerType.ORG,
-            "agentGraphId": graph.id,
-            "agentGraphVersion": graph.version,
-            "isCreatedByUser": True,
-            "organizationId": org,
-            "teamId": team,
-            "scopeKey": library_scope_key(org, team),
-        }
-    )
-    run = await execution_db.create_graph_execution(
-        graph_id=graph.id,
-        graph_version=graph.version,
-        starting_nodes_input=[],
-        inputs={"brief": secret(place)},
-        user_id=user,
-        organization_id=org,
-        team_id=team,
-    )
-    preset = await prisma.agentpreset.create(
-        data={
-            "userId": user,
-            "name": f"Preset {place}",
-            "description": "",
-            "agentGraphId": graph.id,
-            "agentGraphVersion": graph.version,
-            "organizationId": org,
-            "teamId": team,
-        }
-    )
-    folder = await prisma.libraryfolder.create(
-        data={
-            "userId": user,
-            "name": f"Folder {place}",
-            "organizationId": org,
-            "teamId": team,
-        }
-    )
-    return Rows(
-        team=team,
-        graph=graph.id,
-        graph_version=graph.version,
-        entry=entry.id,
-        run=run.id,
-        preset=preset.id,
-        folder=folder.id,
-        schedule=str(uuid.uuid4()),
-    )
-
-
-async def _key(user_id: str, organization_id: str, team_id: str | None = None) -> str:
-    _, plaintext = await api_key.create_api_key(
-        name="pinned keys",
-        user_id=user_id,
-        permissions=list(APIKeyPermission),
-        organization_id=organization_id,
-        team_id_restriction=team_id,
-    )
-    return plaintext
-
-
-async def _clean_up(users: list[str], orgs: list[str]) -> None:
-    mine = {"OR": [{"userId": {"in": users}}, {"organizationId": {"in": orgs}}]}
-    await prisma.agentpreset.delete_many(where=mine)
-    await prisma.libraryfolder.delete_many(where=mine)
-    await prisma.agentgraphexecution.delete_many(where=mine)
-    await prisma.libraryagent.delete_many(where=mine)
-    await prisma.agentgraph.delete_many(where=mine)
-    await prisma.user.delete_many(where={"id": {"in": users}})
-    await prisma.organization.delete_many(where={"id": {"in": orgs}})
-
-
-class InProcessScheduler:
-    """The scheduler service's own listing and delete, run in this process
-    over ``jobs``, which stand for its jobstore. A schedule asked for is only
-    recorded in ``added``."""
-
-    def __init__(self, jobs: dict[str, MagicMock]) -> None:
-        self.jobs = jobs
-        self.added: list[dict] = []
-        self.service = Scheduler(register_system_tasks=False)
-        self.service.scheduler = MagicMock(
-            get_jobs=lambda jobstore: list(jobs.values()),
-            get_job=lambda job_id, jobstore: jobs.get(job_id),
-        )
-
-    async def get_graph_execution_schedules(self, **kwargs):
-        return self.service.get_graph_execution_schedules(**kwargs)
-
-    async def delete_schedule(self, schedule_id: str, user_id: str, **kwargs):
-        return self.service.delete_graph_execution_schedule(
-            schedule_id, user_id, **kwargs
-        )
-
-    async def add_execution_schedule(self, **kwargs) -> GraphExecutionJobInfo:
-        self.added.append(kwargs)
-        return GraphExecutionJobInfo(
-            id=str(uuid.uuid4()),
-            name=kwargs["name"],
-            next_run_time="",
-            user_id=kwargs["user_id"],
-            graph_id=kwargs["graph_id"],
-            graph_version=kwargs["graph_version"],
-            cron=kwargs["cron"],
-            input_data=kwargs["input_data"],
-            organization_id=kwargs["organization_id"],
-            team_id=kwargs["team_id"],
-        )
 
 
 @pytest.fixture
 def scheduler(world: World, mocker: pytest_mock.MockFixture) -> InProcessScheduler:
     """A schedule in each place, made afresh for each test."""
-    jobs: dict[str, MagicMock] = {}
-    for rows in world.rows.values():
-        jobs[rows.schedule] = _job(jobs, rows, world.user, world.org)
-    in_process = InProcessScheduler(jobs)
+    in_process = InProcessScheduler(world.rows.values())
     mocker.patch(
         "backend.api.external.v2.schedules.get_scheduler_client",
         return_value=in_process,
     )
     return in_process
-
-
-def _job(jobs: dict[str, MagicMock], rows: Rows, user: str, org: str) -> MagicMock:
-    job = MagicMock()
-    job.id = rows.schedule
-    job.name = "Weekly"
-    job.kwargs = GraphExecutionJobArgs(
-        schedule_id=rows.schedule,
-        user_id=user,
-        graph_id=rows.graph,
-        graph_version=rows.graph_version,
-        cron="0 9 * * 1",
-        input_data={},
-        organization_id=org,
-        team_id=rows.team,
-    ).model_dump()
-    job.next_run_time = datetime(2027, 1, 4, 9, tzinfo=timezone.utc)
-    job.trigger.timezone = "UTC"
-    job.remove = lambda: jobs.pop(rows.schedule)
-    return job
 
 
 @pytest.fixture(autouse=True)
@@ -319,7 +156,7 @@ async def test_a_pinned_key_lists_only_its_teams_rows(
     listed = await v2.get(path, headers=world.pinned)
 
     assert listed.status_code == 200, listed.text
-    assert _ids(listed) == world.ids(LISTS[path], A)
+    assert ids(listed) == world.ids(LISTS[path], A)
     assert listed.json()["total_count"] == 1
     for place in (B, HOME):
         assert secret(place) not in listed.text
@@ -451,7 +288,7 @@ async def test_a_pinned_key_lists_and_deletes_only_its_teams_schedules(
     ]
 
     assert listed.status_code == 200, listed.text
-    assert _ids(listed) == world.ids("schedule", A)
+    assert ids(listed) == world.ids("schedule", A)
     for answer in others:
         assert answer.status_code == 404, answer.text
     assert set(scheduler.jobs) == world.ids("schedule", *PLACES)
@@ -504,9 +341,9 @@ async def test_a_key_that_isnt_pinned_still_lists_every_place(
 
     assert listed.status_code == 200, listed.text
     if kind == "folder":
-        assert _ids(listed) == world.ids(kind, HOME)
+        assert ids(listed) == world.ids(kind, HOME)
     else:
-        assert _ids(listed) == world.ids(kind, *PLACES)
+        assert ids(listed) == world.ids(kind, *PLACES)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -529,8 +366,4 @@ async def test_a_key_that_isnt_pinned_still_lists_every_schedule(
     listed = await v2.get("/schedules", headers=world.unpinned)
 
     assert listed.status_code == 200, listed.text
-    assert _ids(listed) == world.ids("schedule", *PLACES)
-
-
-def _ids(response: httpx.Response) -> set[str]:
-    return {item["id"] for item in response.json()["items"]}
+    assert ids(listed) == world.ids("schedule", *PLACES)

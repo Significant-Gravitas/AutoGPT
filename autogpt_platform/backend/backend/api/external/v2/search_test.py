@@ -33,6 +33,7 @@ _FILES = {
     "file-in-a": ("org-a", None),
     "file-in-team-1": ("org-a", "team-1"),
     "file-in-team-2": ("org-a", "team-2"),
+    "file-in-b": ("org-b", "team-b"),
     "file-untagged": (None, None),
 }
 
@@ -48,10 +49,8 @@ def _row(content_type: str, content_id: str) -> dict:
     }
 
 
-async def _found(
-    mocker: pytest_mock.MockFixture, auth: TenantContext
-) -> tuple[list[str], AsyncMock]:
-    """What the search answers, and the lookup of the files' scopes."""
+async def _found(mocker: pytest_mock.MockFixture, auth: TenantContext) -> list[str]:
+    """What the search answers."""
     rows = [
         *(_row("LIBRARY_AGENT", i) for i in [*_AGENTS, "deleted"]),
         *(_row("WORKSPACE_FILE", i) for i in _FILES),
@@ -68,7 +67,7 @@ async def _found(
         new_callable=AsyncMock,
         side_effect=lambda _user, ids: {i: _AGENTS[i] for i in ids if i in _AGENTS},
     )
-    file_scopes = mocker.patch(
+    mocker.patch(
         "backend.api.external.v2.search.get_workspace_file_scopes",
         new_callable=AsyncMock,
         side_effect=lambda _user, ids: {i: _FILES[i] for i in ids if i in _FILES},
@@ -85,25 +84,26 @@ async def _found(
         page=PageRequest(limit=25),
         auth=auth,
     )
-    return [r.content_id for r in found.items], file_scopes
+    return [r.content_id for r in found.items]
 
 
-async def test_library_agents_outside_the_organization_are_left_out(
+async def test_rows_outside_the_organization_are_left_out(
     mocker: pytest_mock.MockFixture,
 ) -> None:
-    """The index records the user, not the organization, of a library agent.
-    A key that isn't pinned to a team finds its owner's files as before."""
-    found, file_scopes = await _found(mocker, _AUTH)
-
-    assert found == [
+    """The index records the user, not the organization, of a library agent or
+    a workspace file, so a file in another organization is left out, as a
+    direct read of it would answer 404."""
+    assert await _found(mocker, _AUTH) == [
         "mine-in-a",
         "mine-in-team-1",
         "mine-in-team-2",
         "untagged",
-        *_FILES,
+        "file-in-a",
+        "file-in-team-1",
+        "file-in-team-2",
+        "file-untagged",
         "block-1",
     ]
-    file_scopes.assert_not_awaited()
 
 
 async def test_a_key_pinned_to_a_team_finds_only_that_teams_rows(
@@ -111,6 +111,8 @@ async def test_a_key_pinned_to_a_team_finds_only_that_teams_rows(
 ) -> None:
     """Library agents and workspace files alike: not the organization's home,
     another team's or untagged ones."""
-    found, _ = await _found(mocker, _PINNED)
-
-    assert found == ["mine-in-team-1", "file-in-team-1", "block-1"]
+    assert await _found(mocker, _PINNED) == [
+        "mine-in-team-1",
+        "file-in-team-1",
+        "block-1",
+    ]

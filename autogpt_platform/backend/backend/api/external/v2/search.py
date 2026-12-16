@@ -103,25 +103,20 @@ async def search(
 async def _in_tenant_results(
     results: list[HybridSearchRow], auth: TenantContext
 ) -> list[HybridSearchRow]:
-    """Drop the library agents the credential can't reach, and for a key pinned
-    to a team the workspace files outside that team.
+    """Drop the library agents and workspace files the credential can't reach.
 
     The search index records whose a row is but not where it lives, so a match
     from the user's other organization, or another team than the one a key is
-    pinned to (`reaches`), or a deleted entry, is removed here. A key that
-    isn't pinned finds its owner's workspace files as before.
+    pinned to (`reaches`), or a deleted entry, is removed here.
     """
     scopes = {
         SearchContentType.LIBRARY_AGENT.value: await library_db.get_library_agent_scopes(
             auth.user_id, _ids_of(results, SearchContentType.LIBRARY_AGENT)
-        )
+        ),
+        SearchContentType.WORKSPACE_FILE.value: await get_workspace_file_scopes(
+            auth.user_id, _ids_of(results, SearchContentType.WORKSPACE_FILE)
+        ),
     }
-    if auth.team_id_restriction is not None:
-        scopes[SearchContentType.WORKSPACE_FILE.value] = (
-            await get_workspace_file_scopes(
-                auth.user_id, _ids_of(results, SearchContentType.WORKSPACE_FILE)
-            )
-        )
     return [r for r in results if _reached(r, scopes, auth)]
 
 
