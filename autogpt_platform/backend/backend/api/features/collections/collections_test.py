@@ -1031,6 +1031,12 @@ async def test_each_owner_action_carries_its_own_rule_key_and_keeps_its_card():
             "collection": "Leads",
             "row_ids": ["r"],
         },
+        "delete rows and the rows they own": {
+            "action": "delete_rows",
+            "collection": "Leads",
+            "row_ids": ["r"],
+            "with_children": True,
+        },
         "rename": {
             "action": "change_schema",
             "collection": "Leads",

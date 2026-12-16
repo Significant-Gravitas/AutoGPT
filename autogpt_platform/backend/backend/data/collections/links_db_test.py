@@ -11,7 +11,7 @@ import pytest
 from prisma.errors import DataError
 from prisma.models import CollectionRow, CollectionRowLink
 
-from backend.data.db import query_raw_with_schema
+from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.data.db_errors import sqlstate_of
 from backend.data.user import get_or_create_user
 from backend.util.clients import get_database_manager_async_client
@@ -927,6 +927,102 @@ async def test_a_delete_deadlocked_by_a_row_that_starts_linking_in_is_tried_agai
     assert after is not None
     assert (after.values["company"], after.values["partners"]) == (None, [])
     assert await _link_triples(crm["deals"]) == set()
+
+
+async def test_two_rows_that_link_to_each_other_are_edited_at_once(
+    user_id: str, crm: dict[str, str], monkeypatch: pytest.MonkeyPatch
+):
+    lead = SchemaChange(add_fields=[FieldSpec(name="lead", type=LINK, target="Deals")])
+    await db.change_schema(user_id, "Companies", lead, writer=OWNER)
+    pilot = await _deal(user_id, {"deal": "Pilot", "company": "tidewell.com"})
+    await db.update_row(
+        user_id, "Companies", {"lead": "Pilot"}, writer=SYNC, key="tidewell.com"
+    )
+    real = db._one
+    both_hold_their_row = asyncio.Barrier(2)
+
+    async def wait_until_both_hold_their_row(tx: Any, *args: Any, **kw: Any):
+        row = await real(tx, *args, **kw)
+        await asyncio.wait_for(both_hold_their_row.wait(), timeout=10)
+        return row
+
+    monkeypatch.setattr(db, "_one", wait_until_both_hold_their_row)
+    edits = [
+        asyncio.create_task(
+            db.update_row(
+                user_id,
+                "Companies",
+                {"name": "Tidewell Ltd"},
+                writer=SYNC,
+                key="tidewell.com",
+            )
+        ),
+        asyncio.create_task(
+            db.update_row(user_id, "Deals", {"stage": "Won"}, writer=SYNC, key="Pilot")
+        ),
+    ]
+    try:
+        company, deal = await asyncio.wait_for(asyncio.gather(*edits), timeout=30)
+    finally:
+        await _settle(edits)
+
+    assert (company.values["name"], deal.values["stage"]) == ("Tidewell Ltd", "Won")
+    tidewell = crm["tidewell.com"]
+    assert await _link_triples(crm["deals"]) == {(pilot.id, "company", tidewell)}
+    assert await _link_triples(crm["companies"]) == {(tidewell, "lead", pilot.id)}
+
+
+async def test_a_line_linking_to_its_invoice_while_the_invoice_is_deleted_does_not_deadlock(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    await _invoices_with_lines(user_id)
+    corrects = FieldSpec(name="corrects", type=LINK, target="Invoices")
+    await db.change_schema(
+        user_id, "Lines", SchemaChange(add_fields=[corrects]), writer=OWNER
+    )
+    # Line 1b's id sorts after its invoice's, so an id-order lock takes INV-1 first.
+    await execute_raw_with_schema(
+        'UPDATE {schema_prefix}"CollectionRow" SET "id" = $1 '
+        'WHERE "userId" = $2 AND "key" = $3',
+        "ffffffff-ffff-4fff-bfff-ffffffffffff",
+        user_id,
+        "1b",
+    )
+    real_one, real_delete = db._one, links.delete_rows
+    deleting: list[asyncio.Task[int]] = []
+    failed: list[Exception] = []
+
+    async def delete_once_the_edit_holds_the_line(tx: Any, *args: Any, **kw: Any):
+        row = await real_one(tx, *args, **kw)
+        (me,) = await query_raw_with_schema("SELECT pg_backend_pid() AS pid", client=tx)
+        deleting.append(
+            asyncio.create_task(
+                db.delete_rows(user_id, "Invoices", keys=["INV-1"], with_children=True)
+            )
+        )
+        await asyncio.wait_for(_blocked_by(me["pid"], deleting[0]), timeout=10)
+        return row
+
+    async def delete_noting_failures(*args: Any, **kwargs: Any) -> int:
+        try:
+            return await real_delete(*args, **kwargs)
+        except Exception as e:
+            failed.append(e)
+            raise
+
+    monkeypatch.setattr(db, "_one", delete_once_the_edit_holds_the_line)
+    monkeypatch.setattr(links, "delete_rows", delete_noting_failures)
+    try:
+        await db.update_row(
+            user_id, "Lines", {"corrects": "INV-1"}, writer=SYNC, key="1b"
+        )
+        assert await asyncio.wait_for(deleting[0], timeout=10) == 3
+    finally:
+        await _settle(deleting)
+
+    assert failed == []
+    assert [r.key for r in await _rows(user_id, "Lines")] == ["2a"]
+    assert [r.key for r in await _rows(user_id, "Invoices")] == ["INV-2"]
 
 
 async def test_a_link_field_renamed_during_a_delete_is_still_cleared(

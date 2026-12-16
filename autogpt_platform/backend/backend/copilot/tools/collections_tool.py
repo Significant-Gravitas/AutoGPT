@@ -45,6 +45,9 @@ ACTIONS = sorted(a for a in _READS | _ROW_WRITES | _OWNER_CHANGES if a is not No
 # also delete the collection or drop a field from every row.
 _OWNER_RULES = {
     "delete_rows": "Delete rows from a collection",
+    "delete_rows_with_children": (
+        "Delete rows from a collection, with the rows that belong to them"
+    ),
     "change_schema": "Change a collection's name, fields or key",
     "remove_fields": "Remove a collection's fields",
     "delete_collection": "Delete a collection",
@@ -507,6 +510,8 @@ def _owner_rule(action: str, args: dict[str, Any]) -> str:
     if action == "change_schema" and isinstance(change, dict):
         if change.get("remove_fields"):
             return "remove_fields"
+    if action == "delete_rows" and args.get("with_children") is True:
+        return "delete_rows_with_children"
     return action
 
 
