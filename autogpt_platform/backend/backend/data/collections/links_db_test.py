@@ -859,8 +859,7 @@ async def test_a_delete_deadlocked_by_a_row_that_starts_linking_in_is_tried_agai
 ):
     pilot = await _deal(user_id, {"deal": "Pilot"})
     real_read, real_one, real_delete = links._links_into, db._one, links.delete_rows
-    deleting = asyncio.current_task()
-    assert deleting is not None
+    deleting: asyncio.Task[Any] | None = None
     editing: list[asyncio.Task[Any]] = []
     holds_the_deal = asyncio.Event()
     reads = 0
@@ -908,6 +907,9 @@ async def test_a_delete_deadlocked_by_a_row_that_starts_linking_in_is_tried_agai
         return row
 
     async def delete_noting_tries(*args: Any, **kwargs: Any) -> int:
+        nonlocal deleting
+        # Python 3.11's wait_for runs the delete in a task of its own.
+        deleting = asyncio.current_task()
         try:
             deleted = await real_delete(*args, **kwargs)
         except Exception as e:
