@@ -1,7 +1,9 @@
+import json
 import logging
 from unittest.mock import patch
 
 import pytest
+from prisma.models import AgentNode
 
 from backend.blocks.fal._auth import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from backend.blocks.fal.ai_video_generator import (
@@ -10,7 +12,7 @@ from backend.blocks.fal.ai_video_generator import (
     FalModel,
 )
 from backend.data.execution import ExecutionContext
-from backend.data.graph import Node
+from backend.data.graph import Node, NodeModel
 from backend.executor.utils import validate_exec
 from backend.util.file import remove_staged_copies_on_exit
 
@@ -62,6 +64,25 @@ async def test_a_node_saved_on_a_retired_model_runs_on_ltx_2_5_fast(saved_model:
     ]
     assert [name for name, _ in outputs] == ["video_url"]
     assert data["model"] == saved_model
+
+
+@pytest.mark.parametrize(
+    "stored, shown",
+    [(MOCHI, LTX_2_5_FAST), (LUMA_DREAM_MACHINE, LTX_2_5_FAST), (VEO3, VEO3)],
+)
+def test_the_builder_shows_a_saved_node_on_the_model_it_runs(stored: str, shown: str):
+    row = AgentNode.model_validate(
+        {
+            "id": "node",
+            "agentBlockId": AIVideoGeneratorBlock().id,
+            "agentGraphId": "graph",
+            "agentGraphVersion": 1,
+            "constantInput": json.dumps(saved_inputs(stored)),
+            "metadata": json.dumps({}),
+        }
+    )
+
+    assert NodeModel.from_db(row).input_default["model"] == shown
 
 
 @pytest.mark.parametrize(
