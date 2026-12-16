@@ -460,6 +460,14 @@ describe("ExpertTaskCard steps", () => {
     renderCard({ steps: [] });
     expect(screen.getByText("No to-do list yet.")).toBeDefined();
   });
+
+  test.each(["needs_you", "done", "stuck", "cancelled"] as const)(
+    "a %s card with no steps has no to-do line",
+    (status) => {
+      renderCard({ status, steps: [] });
+      expect(screen.queryByText("No to-do list yet.")).toBeNull();
+    },
+  );
 });
 
 describe("ExpertTaskCard steps when the status changes", () => {

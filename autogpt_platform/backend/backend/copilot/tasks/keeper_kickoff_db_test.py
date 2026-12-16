@@ -2,9 +2,10 @@
 kickoff turn opens the onboarding card ("Which outcome should I start
 with?"), which waits on the person as a task titled "Getting started", so
 Home shows the Expert as needing them, never Ready. The answer's reply
-either starts work (its to-do list names the task) or nothing, and a task
-closed with nothing to show is seen as it closes: no result card on Home
-and nothing in Otto's email."""
+either starts work (its to-do list names the task) or nothing. Skipped,
+or answered by a reply that starts nothing, it closes quietly: never
+counted or listed as finished, no card in the chat or on Home and nothing
+in Otto's email."""
 
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -14,10 +15,12 @@ import pytest_asyncio
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from prisma.models import ExpertTask, ExpertTaskEvent
 
+from backend.api.features.tasks import routes
 from backend.api.features.tasks.sources import load_home_feed
 from backend.copilot.tasks import keeper
 from backend.copilot.tasks.chat_rows_fixtures import (
     ONBOARDING_ANSWER,
+    SKIP_SETUP,
     assistant_row,
     kickoff_row,
     onboarding_card,
@@ -90,22 +93,26 @@ async def test_the_opening_question_keeps_getting_started_in_a_titled_chat(user_
     assert (task.status, task.title) == (S.WORKING, "Set up the weekly digest")
 
 
-async def test_an_answer_whose_reply_starts_nothing_closes_the_task_seen(user_id):
-    _, chat_id = await _kicked_off(user_id)
+async def test_an_answer_whose_reply_starts_nothing_closes_the_task_quietly(user_id):
+    expert_id, chat_id = await _kicked_off(user_id)
 
     reply = assistant_row(4, "Great, the weekly digest it is.")
     await turn_ends(user_id, chat_id, 2, [user_row(3, ONBOARDING_ANSWER), reply])
 
-    task = await _task(chat_id)
-    assert task.status == S.DONE
-    assert task.seenAt is not None and task.seenAt == task.finishedAt
-    answered = await ExpertTaskEvent.prisma().find_many(
-        where={"taskId": task.id, "kind": "answered"}
+    await _expect_closed_quietly(user_id, expert_id, chat_id)
+
+
+async def test_skipping_the_opening_questions_closes_the_task_quietly(user_id):
+    """The onboarding card's "Skip questions" sends a plain message; the
+    Expert's reply to it starts nothing, so there was no work to count."""
+    expert_id, chat_id = await _kicked_off(user_id)
+
+    reply = assistant_row(
+        4, "No problem. Tell me what you want done and I will start on it."
     )
-    assert [event.data for event in answered] == [{"kind": "question"}]
-    feed = await load_home_feed(user_id, datetime.now(UTC))
-    assert [card for card in feed.cards if card.task.id == task.id] == []
-    assert await emailed(user_id) == []
+    await turn_ends(user_id, chat_id, 2, [user_row(3, SKIP_SETUP), reply])
+
+    await _expect_closed_quietly(user_id, expert_id, chat_id)
 
 
 async def test_the_first_to_do_list_after_the_answer_names_the_task(user_id):
@@ -117,3 +124,28 @@ async def test_the_first_to_do_list_after_the_answer_names_the_task(user_id):
     task = await _task(chat_id)
     assert (task.status, task.title) == (S.WORKING, "Set up the weekly digest")
     assert task.seenAt is None
+
+
+async def _expect_closed_quietly(user_id: str, expert_id: str, chat_id: str) -> None:
+    """Closed as cancelled for its own reason, the answer still logged; not
+    finished this week, not in the finished list, no card on Home, nothing
+    in Otto's email and no card in the chat."""
+    task = await _task(chat_id)
+    assert task.status == S.CANCELLED
+    changed = await ExpertTaskEvent.prisma().find_many(
+        where={"taskId": task.id, "kind": "status_changed"}
+    )
+    closed = {"from": "NEEDS_YOU", "to": "CANCELLED", "reason": "setup_closed"}
+    assert closed in [event.data for event in changed]
+    answered = await ExpertTaskEvent.prisma().find_many(
+        where={"taskId": task.id, "kind": "answered"}
+    )
+    assert [event.data for event in answered] == [{"kind": "question"}]
+    feed = await load_home_feed(user_id, datetime.now(UTC))
+    assert feed.finished_this_week == 0
+    assert task.id not in [view.id for view in feed.finished]
+    assert [card for card in feed.cards if card.task.id == task.id] == []
+    [row] = [row for row in feed.team if row.expert and row.expert.id == expert_id]
+    assert row.state != "needs_you"
+    assert await emailed(user_id) == []
+    assert (await routes.list_chat_tasks(chat_id, user_id=user_id)).tasks == []

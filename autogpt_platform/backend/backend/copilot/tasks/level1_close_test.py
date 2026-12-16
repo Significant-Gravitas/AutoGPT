@@ -122,6 +122,39 @@ def test_a_task_closed_with_something_to_show_stays_new(changes):
     assert written.seen_at is None
 
 
+def test_the_opening_question_settled_with_nothing_started_closes_quietly():
+    """An Expert's opening question ("Getting started") that the person
+    skipped, or answered with a reply that starts nothing, was never work:
+    it closes as cancelled with its own reason, with no result and nothing
+    marked seen, so it is not counted, listed or emailed as finished."""
+    decision, changes = _written(_waited_on_its_question(placeholder_title=True))
+
+    assert (decision.status, decision.reason) == (S.CANCELLED, "setup_closed")
+    assert (changes.status, changes.seen_at, changes.result) == (
+        S.CANCELLED,
+        None,
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"rows": {"files": [ExpertTaskFile(id="f", name="report.md")]}},
+        {"next_step_offered": True},
+        {"result": ExpertTaskResult(sent=1, verb="sent")},
+    ],
+    ids=["a file", "a next step", "a count"],
+)
+def test_the_opening_question_with_something_to_show_still_closes_done(changes):
+    decision, written = _written(
+        _waited_on_its_question(placeholder_title=True, **changes)
+    )
+
+    assert decision.status == S.DONE
+    assert written.seen_at is None
+
+
 def test_a_task_that_stays_open_is_not_seen():
     _, changes = _written(_waited_on_its_question(question_open=True))
 

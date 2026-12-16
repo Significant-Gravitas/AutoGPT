@@ -60,6 +60,7 @@ import delegateOtto from "./model-scripts/task-delegate-otto-note.json";
 import handoffExpert from "./model-scripts/task-handoff-expert.json";
 import handoffOtto from "./model-scripts/task-handoff-otto.json";
 import kickoffQuestion from "./model-scripts/task-kickoff-question.json";
+import kickoffSkip from "./model-scripts/task-kickoff-skip.json";
 import fileReply from "./model-scripts/task-file-reply.json";
 import pickFinish from "./model-scripts/task-pick-finish.json";
 import pickStart from "./model-scripts/task-pick-start.json";
@@ -125,6 +126,8 @@ import {
   pointerCards,
   recordDoneSteps,
   recordedDoneSteps,
+  recordedLeaveAfterReply,
+  recordLeaveAfterReply,
   resultLead,
   scheduledNotice,
   sendMessage,
@@ -465,10 +468,13 @@ test.describe("tasks, flag on", () => {
       } finally {
         await home.close();
       }
+      // From here on, the card says the person can leave only while the
+      // reply runs (the message box shows Stop).
+      await recordLeaveAfterReply(page);
       await heldReplies.release(finish.nonce);
     });
 
-    await test.step("J2.3c the card's steps only moved forward while the expert worked", async () => {
+    await test.step("J2.3c the card's steps only moved forward while the expert worked, and it said they can leave only while the reply ran", async () => {
       const card = taskCard(page, taskID);
       await expect(card, "the card should say Done").toHaveAttribute(
         "data-status",
@@ -486,6 +492,10 @@ test.describe("tasks, flag on", () => {
       expect(seen.at(-1), "every step should end done").toBe(3);
       expect(await doneSteps(card)).toEqual([3, 3]);
       await expect(taskCards(page), "still one card").toHaveCount(1);
+      expect(
+        await recordedLeaveAfterReply(page),
+        "once the reply ended, the card should never say You can leave",
+      ).toEqual([]);
     });
 
     await test.step("J2.4 the card leads the result with what the expert found, its points, report.md and the next step as a quiet row", async () => {
@@ -1797,7 +1807,7 @@ test.describe("tasks, flag on", () => {
       ).toContainText(expert.name);
     });
 
-    await test.step("J19.5 answering the card in the chat clears it: the task ends and Home asks nothing", async () => {
+    await test.step("J19.5 answering the card with a reply that starts nothing closes the task quietly: no card, nothing finished, and Home asks nothing", async () => {
       await openChat(page, sessionID);
       const card = onboardingCard(page.getByRole("log"));
       await expectQuestion(card, "Question 1 of 2", outcome.question);
@@ -1810,25 +1820,7 @@ test.describe("tasks, flag on", () => {
         "the expert should reply to the answers",
       ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
       await expectChatSettled(page, sessionID);
-      const done = await waitForTask(
-        page,
-        sessionID,
-        (t) => t.id === task.id && t.status === "DONE",
-        "a reply that starts nothing should close the opening question",
-        KEEPER_TIMEOUT,
-      );
-      expect(done.seen, "closed with nothing to show, it is not news").toBe(
-        true,
-      );
-      const feed = await homeFeed(page);
-      expect(
-        feed.cards.filter((c) => c.task.id === task.id),
-        "Home has no card for it",
-      ).toEqual([]);
-      const row = feed.team.find((member) => member.expert?.id === expert.id);
-      expect(row?.state, "the expert no longer needs you").not.toBe(
-        "needs_you",
-      );
+      await expectClosedQuietly(page, sessionID, task.id, expert.id);
     });
 
     await test.step("J19.6 each model turn ran once and was charged as billed", async () => {
@@ -2093,6 +2085,113 @@ test.describe("tasks, flag on", () => {
         [start.nonce, finish.nonce],
         { followUps: [finish.nonce] },
       );
+    });
+  });
+
+  test("J26. skipping an expert's opening questions closes its task quietly", async ({
+    page,
+    journeyUser,
+    heldReplies,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const run = scriptedRun("task-kickoff-skip");
+    const script = kickoffSkip as ModelScript;
+    const [outcome] = script.turns[0].tool_calls![0].input.steps as {
+      question: string;
+      options: string[];
+    }[];
+    let expert = {} as Expert;
+    let sessionID = "";
+    let task = {} as Task;
+
+    await test.step("J26.1 tasks are on and an expert is hired that nobody has talked to yet", async () => {
+      await expectTasksOn(page);
+      expert = await hireExpert(page);
+      // The platform writes the kickoff message itself, so the script's
+      // marker rides in the expert's voice, which the system prompt carries.
+      await addToVoice(page, expert.id, run.marker);
+    });
+
+    await test.step("J26.2 the opening question is a task that needs you, and its card has no to-do line", async () => {
+      await page.goto(`/copilot?expertId=${expert.id}&kickoff=1`);
+      const onboarding = onboardingCard(page.getByRole("log"));
+      await expect(
+        onboarding.getByRole("progressbar", { name: "Setup progress" }),
+        "the kickoff should open the onboarding card",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await expectQuestion(onboarding, "Question 1 of 2", outcome.question);
+      sessionID = await currentSessionID(page);
+      await expectChatSettled(page, sessionID);
+      task = await waitForTask(
+        page,
+        sessionID,
+        (t) => t.status === "NEEDS_YOU",
+        "the opening question should start a task that needs you",
+        KEEPER_TIMEOUT,
+      );
+      expect(task.title).toBe("Getting started");
+      const card = taskCard(page, task.id);
+      await expect(
+        card,
+        "the chat's card should say Needs you",
+      ).toHaveAttribute("data-status", "needs_you", {
+        timeout: KEEPER_TIMEOUT,
+      });
+      // Soft, so the steps below still show what the skip does.
+      await expect
+        .soft(card, "a card that needs you has no to-do line")
+        .not.toContainText("No to-do list yet.");
+    });
+
+    await test.step("J26.3 back in the chat later, while the expert replies to Skip questions, the card reads Working and never says it waits on your answer", async () => {
+      // Coming back to the chat, the page reads its task list once and,
+      // with the task open, not again while the reply runs.
+      await openChat(page, sessionID);
+      const onboarding = onboardingCard(page.getByRole("log"));
+      await expectQuestion(onboarding, "Question 1 of 2", outcome.question);
+      await expect(
+        taskCard(page, task.id),
+        "the chat's card should say Needs you",
+      ).toHaveAttribute("data-status", "needs_you", {
+        timeout: KEEPER_TIMEOUT,
+      });
+      heldReplies.hold(run.nonce);
+      await onboarding.getByRole("button", { name: "Skip questions" }).click();
+      await expect(
+        page.getByText(/^No problem\./),
+        "the expert's reply to the skip should have started",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      const card = taskCard(page, task.id);
+      await expect(
+        card,
+        "while the reply runs the card reads Working",
+      ).toHaveAttribute("data-status", "working");
+      await expect
+        .soft(card, "a Working card never says it waits on your answer")
+        .not.toContainText("Waiting on");
+      await expect
+        .soft(card, "a Working card never asks for your answer")
+        .not.toContainText("I need your answer");
+    });
+
+    await test.step("J26.4 once the reply ends, the task closes quietly: no card, nothing finished, and Home asks nothing", async () => {
+      await heldReplies.release(run.nonce);
+      await expect(
+        page.getByText(script.turns[2].text!, { exact: true }),
+        "the expert's reply to the skip should finish",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await expectChatSettled(page, sessionID);
+      await expectClosedQuietly(page, sessionID, task.id, expert.id);
+    });
+
+    await test.step("J26.5 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(run.nonce), script);
+      // The kickoff message is the platform's, hidden, with no marker of its
+      // own (the marker rides in the voice), so no title request names the
+      // run: the chat's stored title shows it asked for one.
+      await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce], {
+        kickoffs: { [run.nonce]: sessionID },
+      });
     });
   });
 });
@@ -3019,6 +3118,59 @@ async function addToVoice(page: Page, expertID: string, text: string) {
     },
   );
   expect(saved.ok(), `saving the voice: ${saved.status()}`).toBe(true);
+}
+
+/**
+ * An expert's opening question closed quietly: cancelled for its own reason,
+ * gone from the chat, not finished this week and not on Home, and the expert
+ * no longer needs the person.
+ */
+async function expectClosedQuietly(
+  page: Page,
+  sessionID: string,
+  taskID: string,
+  expertID: string,
+) {
+  await expect
+    .poll(async () => (await taskDetail(page, taskID)).status, {
+      message: "the keeper should close the opening question",
+      timeout: KEEPER_TIMEOUT,
+    })
+    .toMatch(/^(DONE|CANCELLED)$/);
+  const closed = await taskDetail(page, taskID);
+  expect(
+    closed.status,
+    "the opening question closes quietly, never as a finished task",
+  ).toBe("CANCELLED");
+  expect(
+    closed.events
+      .filter((event) => event.kind === "status_changed")
+      .map((event) => event.data.reason),
+    "it closes for its own reason",
+  ).toContain("setup_closed");
+  expect(
+    (await chatTasks(page, sessionID)).tasks,
+    "the chat lists no task",
+  ).toEqual([]);
+  await expect(taskCards(page), "the chat shows no task card").toHaveCount(0, {
+    timeout: KEEPER_TIMEOUT,
+  });
+  const feed = await homeFeed(page);
+  expect(
+    {
+      finishedThisWeek: feed.finished_this_week,
+      listed: feed.finished.some((t) => t.id === taskID),
+      cards: feed.cards.filter((c) => c.task.id === taskID).map((c) => c.kind),
+    },
+    "Home counts nothing finished and shows nothing for it",
+  ).toEqual({ finishedThisWeek: 0, listed: false, cards: [] });
+  const row = feed.team.find((member) => member.expert?.id === expertID);
+  expect(row?.state, "the expert no longer needs you").not.toBe("needs_you");
+  const region = await openTasksHome(page);
+  await expect(
+    region.getByRole("button", { name: /finished this week/ }),
+    "Home says nothing was finished this week",
+  ).toHaveCount(0);
 }
 
 /** Hires the first roster expert by name, through the API, set up. */

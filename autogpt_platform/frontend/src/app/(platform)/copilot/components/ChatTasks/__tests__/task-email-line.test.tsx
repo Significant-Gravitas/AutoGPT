@@ -59,7 +59,8 @@ describe("where a running task's card says the result will be", () => {
           reachable,
         ),
       });
-      renderChat(ROWS);
+      // The line shows only while a reply runs.
+      renderChat(ROWS, { status: "streaming" });
 
       const card = await screen.findByRole("article", {
         name: "Follow up on 10 open quotes",

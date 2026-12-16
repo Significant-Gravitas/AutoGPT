@@ -139,6 +139,9 @@ ONBOARDING_ANSWER = (
     "**Here are my answers:**\n\n> Which outcome should I start with?\n\n"
     "Weekly digest\n\nPlease proceed."
 )
+# What the onboarding card's "Skip questions" sends (the frontend's
+# ``SKIP_MESSAGE``, word for word).
+SKIP_SETUP = "Let's skip the setup questions for now."
 
 
 def file_written(

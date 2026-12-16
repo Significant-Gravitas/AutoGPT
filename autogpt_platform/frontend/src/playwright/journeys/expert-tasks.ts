@@ -93,6 +93,7 @@ export interface HomeFeed {
   summary: { working: number; carrying_on?: number };
   in_motion?: Task[];
   finished: Task[];
+  finished_this_week?: number;
   scheduled: (Task & { weeks_in_a_row?: number })[];
   tasks_group: string | null;
 }

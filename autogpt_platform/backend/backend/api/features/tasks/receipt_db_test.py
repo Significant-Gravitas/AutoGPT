@@ -8,8 +8,17 @@ import pytest
 from prisma.enums import ExpertTaskStatus
 from prisma.models import ChatSession
 
+from backend.copilot.tasks import keeper
+from backend.copilot.tasks.chat_rows_fixtures import (
+    SKIP_SETUP,
+    assistant_row,
+    kickoff_row,
+    onboarding_card,
+    user_row,
+)
+from backend.copilot.tasks.keeper_asks_fixtures import turn_ends
 from backend.data import expert_task_reads, expert_tasks
-from backend.data.expert_task_fixtures import new_expert
+from backend.data.expert_task_fixtures import new_chat, new_expert
 
 from . import receipt
 from .receipt_fixtures import OFFER, home_feed, save_task, save_trial
@@ -121,6 +130,30 @@ async def test_an_empty_week_has_zero_counts_and_one_starter_task(
     assert shown["finished_tasks"] == [] and shown["scheduled_tasks"] == []
     assert shown["starter"] is not None
     assert shown["starter"]["ask"].startswith("Want me to")
+
+
+async def test_a_skipped_setup_question_is_no_work_of_the_trial(
+    user_id, client_for, tasks_on, mocker
+):
+    """An Expert's opening question the person skipped was never a task:
+    the receipt counts it neither as finished nor as started, and does not
+    say the team has had a task."""
+    mocker.patch.object(keeper, "tasks_enabled", return_value=True)
+    await save_trial(user_id, ends_in=_LAST_DAY)
+    expert_id = await new_expert(user_id)
+    chat_id = await new_chat(user_id, expert_id)
+    kickoff = [kickoff_row(0, expert_id), *onboarding_card(1, "card")]
+    await turn_ends(user_id, chat_id, 1, kickoff)
+    reply = assistant_row(
+        4, "No problem. Tell me what you want done and I will start on it."
+    )
+    await turn_ends(user_id, chat_id, 2, [user_row(3, SKIP_SETUP), reply])
+
+    shown = (await home_feed(client_for, user_id))["receipt"]
+
+    assert (shown["finished"], shown["started"]) == (0, 0)
+    assert shown["finished_tasks"] == []
+    assert shown["has_had_task"] is False
 
 
 async def test_tasks_from_before_the_trial_are_not_its_work_but_are_had(

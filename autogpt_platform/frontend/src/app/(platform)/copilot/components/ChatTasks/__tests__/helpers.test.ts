@@ -97,6 +97,33 @@ describe("card words", () => {
     expect(currentLine(view, "needs_you", null)).toBe("I need your approval.");
   });
 
+  test("a card that reads Working only because the chat runs a reply never says it waits", () => {
+    // The record still needs the person (read before they answered); the
+    // reply to their answer is running, so nothing waits on them now.
+    const waiting = {
+      status: "NEEDS_YOU",
+      live_status: "NEEDS_YOU",
+      waiting_on: "Your answer",
+      standing: "Waiting on your answer",
+    } as const;
+    expect(
+      currentLine(taskView({ ...waiting, steps: [] }), "working", null),
+    ).toBeNull();
+    expect(
+      currentLine(
+        taskView({
+          ...waiting,
+          steps: [
+            { name: "Find the new posts", state: "done" },
+            { name: "Draft the digest", state: "doing" },
+          ],
+        }),
+        "working",
+        null,
+      ),
+    ).toBe("Draft the digest");
+  });
+
   test("answers come to counts, and no counts is no decision", () => {
     expect(decisionOf({ sent: 8, not_sent: 2 })).toEqual({
       sent: 8,

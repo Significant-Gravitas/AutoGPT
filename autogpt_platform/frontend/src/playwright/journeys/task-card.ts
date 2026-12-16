@@ -162,6 +162,47 @@ export async function recordedDoneSteps(page: Page) {
   );
 }
 
+/**
+ * Starts logging each moment the first task card on the page says "You can
+ * leave" while the message box shows no Stop button, which is while no reply
+ * runs. Each entry is the card's status and its count of done steps.
+ */
+export async function recordLeaveAfterReply(page: Page) {
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    Object.defineProperty(window, "__journeyLeaveAfterReply", {
+      value: seen,
+      configurable: true,
+    });
+    function read() {
+      const card = document.querySelector('[data-testid="expert-task-card"]');
+      const text = card?.textContent ?? "";
+      if (!text.includes("You can leave")) return;
+      if (document.querySelector('button[aria-label="Stop"]')) return;
+      const count = /\d+ of \d+ done/.exec(text)?.[0] ?? "no list";
+      const entry = `${card?.getAttribute("data-status")}, ${count}`;
+      if (seen.at(-1) !== entry) seen.push(entry);
+    }
+    read();
+    new MutationObserver(read).observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["aria-label", "data-status"],
+    });
+  });
+}
+
+/** What `recordLeaveAfterReply` logged, in order. */
+export async function recordedLeaveAfterReply(page: Page) {
+  return page.evaluate(
+    () =>
+      (window as unknown as { __journeyLeaveAfterReply?: string[] })
+        .__journeyLeaveAfterReply ?? [],
+  );
+}
+
 /** Opens a chat by its id, and waits for its composer. */
 export async function openChat(page: Page, sessionID: string, hash = "") {
   await page.goto(`/copilot?sessionId=${sessionID}${hash}`);
