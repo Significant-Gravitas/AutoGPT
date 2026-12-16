@@ -70,7 +70,8 @@ class FamulorMakeCallBlock(Block):
         wait_for_capacity: bool = SchemaField(
             description=(
                 "Queue the call for up to 15 minutes if all lines are busy, "
-                "instead of failing."
+                "instead of failing. Uses the assistant's assigned number, so "
+                "leave Phone number ID empty."
             ),
             default=False,
             advanced=True,

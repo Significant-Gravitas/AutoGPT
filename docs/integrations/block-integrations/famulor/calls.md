@@ -39,7 +39,11 @@ Calls `GET /api/v1/calls/{id}` and returns the call with its status, the AI summ
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-After Make Call, an agent waits a few minutes, reads the call back, and writes the summary and the outcome into the customer's CRM record. If the status is `no_answer`, it schedules another attempt for the afternoon.
+**CRM follow-up**: After Make Call, an agent reads the call back and writes the summary and the outcome into the customer's CRM record.
+
+**Retry on no answer**: If the status is `no_answer` or `busy`, the agent schedules another attempt for the afternoon.
+
+**Transcript review**: A quality workflow passes the transcript to an LLM block to check whether the assistant confirmed the appointment.
 <!-- END MANUAL -->
 
 ---
@@ -78,7 +82,11 @@ Calls `GET /api/v1/calls`, newest first, with the filters you set: assistant, st
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-Every evening an agent lists the day's completed inbound calls for the support assistant, reads the summaries, and posts a digest of open customer requests to the team.
+**Daily digest**: Every evening an agent lists the day's completed inbound calls for the support assistant and posts a digest of open customer requests to the team.
+
+**Failed-call alert**: A scheduled workflow lists calls with status `failed` from the last hour and notifies whoever is on call.
+
+**Caller lookup**: When a customer emails, an agent searches calls by their phone number to see what was discussed on the phone.
 <!-- END MANUAL -->
 
 ---
@@ -90,7 +98,7 @@ Starts an outbound phone call in which a Famulor AI voice assistant talks to the
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Calls `POST /api/v1/calls` with the assistant ID and the destination number in E.164 format, plus optional per-call variables (strings, numbers or booleans the assistant can use in the conversation) and an optional caller ID from your Famulor numbers. The number and IDs are checked before anything is sent, and the request is sent once with no automatic retry, so a call is never placed twice. If `wait_for_capacity` is on and all lines are busy, Famulor queues the call for up to 15 minutes and the block returns `queued: true` with the queued call's ID instead of a call ID. The call is placed and billed in the workspace behind your API key, so the block only accepts your own key.
+Calls `POST /api/v1/calls` with the assistant ID and the destination number in E.164 format, plus optional per-call variables (strings, numbers or booleans the assistant can use in the conversation) and an optional caller ID from your Famulor numbers. The number and IDs are checked before anything is sent, and the request is sent once with no automatic retry, so a call is never placed twice. If `wait_for_capacity` is on and all lines are busy, Famulor queues the call for up to 15 minutes and the block returns `queued: true` with the queued call's ID instead of a call ID. Waiting uses the assistant's assigned number, so the block refuses a Phone number ID together with `wait_for_capacity`. The call is placed and billed in the workspace behind your API key, so the block only accepts your own key.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -101,7 +109,7 @@ Calls `POST /api/v1/calls` with the assistant ID and the destination number in E
 | to_number | Number to call, in E.164 format, e.g. +4930123456. | str | Yes |
 | variables | Values the assistant can use in this call, e.g. {"customer_name": "Anna", "appointment": "Friday 10:00"}. Strings, numbers and booleans only. | Dict[str, Any] | No |
 | phone_number_id | ID of one of your Famulor phone numbers to call from. Leave empty to use the assistant's default number. | str | No |
-| wait_for_capacity | Queue the call for up to 15 minutes if all lines are busy, instead of failing. | bool | No |
+| wait_for_capacity | Queue the call for up to 15 minutes if all lines are busy, instead of failing. Uses the assistant's assigned number, so leave Phone number ID empty. | bool | No |
 
 ### Outputs
 
@@ -115,7 +123,11 @@ Calls `POST /api/v1/calls` with the assistant ID and the destination number in E
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-When a lead fills in a form, an agent has a Famulor assistant call them within a minute, passing the lead's name and the product they asked about as variables. A Get Call block later reads the summary to decide whether to book a demo.
+**Speed-to-lead**: When a lead fills in a form, an agent has a Famulor assistant call them within a minute, passing the lead's name and product of interest as variables.
+
+**Appointment confirmation**: The day before a booking, a workflow calls each customer to confirm or reschedule, with the appointment time as a variable.
+
+**Busy-hour campaigns**: With Wait for capacity on, a batch of calls queues for a free line instead of failing when all lines are busy.
 <!-- END MANUAL -->
 
 ---

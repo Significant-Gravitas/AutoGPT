@@ -185,6 +185,17 @@ class TestCreateCall:
         assert started.scheduled_callback_id == "cb-1"
         assert started.call_id == ""
 
+    async def test_caller_id_with_wait_for_capacity_is_refused(self):
+        client, request = _client_with(_FakeResponse(payload={"data": {}}))
+        with pytest.raises(ValueError, match="assigned number"):
+            await client.create_call(
+                assistant_id=TEST_ASSISTANT_ID,
+                to_number="+4930654321",
+                phone_number_id="11111111-2222-4333-8444-555555555555",
+                wait_for_capacity=True,
+            )
+        request.assert_not_awaited()
+
     async def test_invalid_number_is_refused_before_any_request(self):
         client, request = _client_with(_FakeResponse(payload={"data": {}}))
         with pytest.raises(ValueError, match="E.164"):
@@ -230,6 +241,9 @@ class TestHelpers:
         assert require_e164(" +4930123456 ") == "+4930123456"
         with pytest.raises(ValueError):
             require_e164("030123456")
+        # Arabic-Indic digits are Unicode decimals but not E.164.
+        with pytest.raises(ValueError, match="E.164"):
+            require_e164("+49\u0663\u0660\u0661\u0662\u0663\u0664\u0665\u0666")
 
     def test_variables_reject_nested_and_long_values(self):
         assert normalize_variables({"a": 1, "b": "x"}) == {"a": 1, "b": "x"}

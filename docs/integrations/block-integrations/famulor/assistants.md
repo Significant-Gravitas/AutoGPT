@@ -38,7 +38,11 @@ Calls `GET /api/v1/assistants` on the Famulor REST API with your workspace API k
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-An agent that sends appointment reminders lists the workspace's assistants once, picks the one tagged `reminders`, and passes its ID to Make Call for every customer on the day's list.
+**Appointment reminders**: An agent lists the workspace's assistants once, picks the one tagged `reminders`, and passes its ID to Make Call for every customer on the day's list.
+
+**Active-assistant check**: Before a calling run, a workflow skips assistants with `is_active: false` and alerts the team instead of failing on every call.
+
+**Assistant picker**: A chat agent shows the assistant names to the user and uses the chosen ID for the next call blocks.
 <!-- END MANUAL -->
 
 ---

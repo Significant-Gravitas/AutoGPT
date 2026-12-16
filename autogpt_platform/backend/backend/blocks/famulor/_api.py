@@ -26,7 +26,8 @@ API_ROOT = f"{API_HOST}/api/v1"
 MAX_PAGE_SIZE = 200
 MAX_VARIABLE_LENGTH = 2000
 
-_E164 = re.compile(r"^\+[1-9]\d{7,14}$")
+# ASCII digits only: ``\d`` would also accept other Unicode decimal digits.
+_E164 = re.compile(r"^\+[1-9][0-9]{7,14}$")
 
 
 class FamulorAPIError(ValueError):
@@ -134,6 +135,11 @@ class FamulorClient:
             "to_number": require_e164(to_number),
         }
         caller_id = optional_uuid(phone_number_id, "Phone number ID")
+        if caller_id and wait_for_capacity:
+            raise ValueError(
+                "Wait for capacity uses the assistant's assigned number. "
+                "Leave Phone number ID empty or turn off Wait for capacity."
+            )
         if caller_id:
             body["phone_number_id"] = caller_id
         cleaned = normalize_variables(variables or {})

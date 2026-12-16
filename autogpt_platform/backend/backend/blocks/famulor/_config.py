@@ -7,7 +7,10 @@ from backend.sdk import ProviderBuilder
 famulor = (
     ProviderBuilder("famulor")
     .with_description("AI voice agents for inbound and outbound phone calls")
-    .with_api_key("FAMULOR_API_KEY", "Famulor API Key")
+    # Users enter their own workspace key. No env-backed default credential:
+    # the platform refuses "famulor-default", and a shared key would place
+    # billable calls in the operator's workspace.
+    .with_managed_api_key()
     .build()
 )
 
