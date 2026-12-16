@@ -5,7 +5,7 @@ from time import time
 from typing import ClassVar, Optional
 
 from backend.data.model import OAuth2Credentials
-from backend.integrations.providers import ProviderName
+from backend.integrations.providers import ProviderName, canonical_provider
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,7 @@ class BaseOAuthHandler(ABC):
         ...
 
     async def refresh_tokens(self, credentials: OAuth2Credentials) -> OAuth2Credentials:
-        if credentials.provider != self.PROVIDER_NAME:
+        if canonical_provider(credentials.provider) != self.PROVIDER_NAME:
             raise ValueError(
                 f"{self.__class__.__name__} can not refresh tokens "
                 f"for other provider '{credentials.provider}'"

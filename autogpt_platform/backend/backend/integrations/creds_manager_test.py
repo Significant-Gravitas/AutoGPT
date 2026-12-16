@@ -19,6 +19,7 @@ from backend.integrations.creds_manager import (
     register_creds_changed_hook,
     unregister_creds_changed_hook,
 )
+from backend.integrations.oauth.codex import CodexDeviceAuthHandler
 from backend.integrations.oauth.github import GitHubOAuthHandler
 from backend.integrations.oauth.google import GoogleOAuthHandler
 from backend.integrations.oauth.notion import NotionOAuthHandler
@@ -495,21 +496,54 @@ async def test_copilot_read_of_an_unexpired_rotating_credential_takes_no_lock(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["codex", "ProviderName.CODEX"])
-async def test_an_unexpired_credential_finds_its_handler_in_either_provider_form(
-    provider,
+@pytest.mark.parametrize("expires_in", [3600, -60], ids=["unexpired", "expired"])
+async def test_a_credential_refreshes_through_its_handler_in_either_provider_form(
+    mocker, provider, expires_in
 ):
     manager = IntegrationCredentialsManager()
     credentials = _provider_runtime_credentials().model_copy(
         update={
             "provider": provider,
             "refresh_strategy": "oauth_handler",
-            "access_token_expires_at": int(time.time()) + 3600,
+            "access_token_expires_at": int(time.time()) + expires_in,
         }
+    )
+    refreshed = credentials.model_copy(
+        update={"access_token_expires_at": int(time.time()) + 3600}
+    )
+    mocker.patch.object(manager, "_locked", return_value=_noop_lock_context())
+    mocker.patch.object(manager, "_acquire_lock", AsyncMock(return_value=_owned_lock()))
+    mocker.patch.object(
+        manager.store, "get_creds_by_id", AsyncMock(return_value=credentials)
+    )
+    mocker.patch.object(manager.store, "update_creds", AsyncMock())
+    mocker.patch.object(
+        CodexDeviceAuthHandler, "_refresh_tokens", AsyncMock(return_value=refreshed)
     )
 
     result = await manager.refresh_if_needed("user-a", credentials, lock=False)
 
-    assert result is credentials
+    assert result == (refreshed if expires_in < 0 else credentials)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "handler",
+    [GitHubOAuthHandler(*_HANDLER_ARGS), CodexDeviceAuthHandler()],
+    ids=["oauth", "device-auth"],
+)
+async def test_a_handler_refreshes_its_provider_in_either_form_and_no_other(
+    mocker, handler
+):
+    own = handler.PROVIDER_NAME
+    mocker.patch.object(type(handler), "_refresh_tokens", AsyncMock(return_value="ok"))
+    credentials = _provider_runtime_credentials()
+
+    for provider in (own.value, f"ProviderName.{own.name}"):
+        legacy_or_not = credentials.model_copy(update={"provider": provider})
+        assert await handler.refresh_tokens(legacy_or_not) == "ok"
+    with pytest.raises(ValueError, match="refresh tokens"):
+        await handler.refresh_tokens(credentials.model_copy(update={"provider": "x"}))
 
 
 @pytest.mark.asyncio
