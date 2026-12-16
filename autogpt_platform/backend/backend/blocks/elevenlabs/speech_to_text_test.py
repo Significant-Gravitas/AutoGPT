@@ -145,7 +145,8 @@ async def test_a_platform_key_run_holds_an_hour_and_settles_to_the_audio_scribe_
         (422, elevenlabs_credentials, BlockExecutionError, True),
         (429, elevenlabs_credentials, RuntimeError, False),
         (403, elevenlabs_credentials, RuntimeError, False),
-        (500, elevenlabs_credentials, HTTPServerError, True),
+        (500, elevenlabs_credentials, RuntimeError, False),
+        (500, TEST_CREDENTIALS, HTTPServerError, True),
     ],
     ids=[
         "rejected-key",
@@ -154,6 +155,7 @@ async def test_a_platform_key_run_holds_an_hour_and_settles_to_the_audio_scribe_
         "bad-input-platform-key",
         "platform-key-rate-limited",
         "platform-key-refused",
+        "platform-key-server-error",
         "server-error",
     ],
 )

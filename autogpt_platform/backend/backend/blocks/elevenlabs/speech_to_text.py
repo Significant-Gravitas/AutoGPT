@@ -27,7 +27,7 @@ from backend.data.model import CredentialsField, NodeExecutionStats, SchemaField
 from backend.integrations.credentials_store import is_system_credential
 from backend.util.exceptions import BlockExecutionError
 from backend.util.file import MediaFileType, get_exec_file_path, store_media_file
-from backend.util.request import HTTPClientError, Requests
+from backend.util.request import HTTPClientError, HTTPServerError, Requests
 
 SCRIBE_URL = "https://api.elevenlabs.io/v1/speech-to-text"
 SCRIBE_MODEL = "scribe_v3"
@@ -183,14 +183,15 @@ class TranscribeSpeechBlock(Block):
                 input_data.language,
                 input_data.max_speakers,
             )
-        except HTTPClientError as e:
+        except (HTTPClientError, HTTPServerError) as e:
             platform_key = is_system_credential(credentials.id)
             if platform_key and e.status_code not in INPUT_REFUSED_STATUSES:
                 # Not a ValueError, so the executor sends it to Sentry; no quota shown.
                 raise RuntimeError(
-                    "ElevenLabs refused a request on the platform's API key "
-                    f"(HTTP {e.status_code})"
+                    f"ElevenLabs returned HTTP {e.status_code} on the platform's API key"
                 ) from e
+            if e.status_code >= 500:
+                raise
             reason = SCRIBE_REFUSALS.get(
                 e.status_code, "ElevenLabs refused the request"
             )
