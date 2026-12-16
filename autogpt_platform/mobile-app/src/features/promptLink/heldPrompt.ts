@@ -4,7 +4,11 @@ import type { PromptLink } from "./helpers";
 
 // A prompt link waits here until Home is on screen: the link can arrive
 // before sign-in, before the plan check, or while the app is still starting.
-export interface HeldPrompt extends PromptLink {
+interface PromptDraft extends Omit<PromptLink, "dictate"> {
+  dictationExpiresAt?: number;
+}
+
+export interface HeldPrompt extends PromptDraft {
   id: number;
   /** When it arrived, so Home only trusts a team list fetched since. */
   at: number;
@@ -26,7 +30,7 @@ function subscribe(listener: () => void) {
   };
 }
 
-export function holdPrompt(link: PromptLink) {
+export function holdPrompt(link: PromptDraft) {
   lastID += 1;
   held = { ...link, id: lastID, at: Date.now() };
   notify();
@@ -48,7 +52,7 @@ export function getHeldPrompt() {
 }
 
 export function takeHeldDictation(id: number) {
-  if (!held?.dictate || held.id !== id || lastDictationID === id) return false;
+  if (!held?.dictationExpiresAt || held.id !== id || lastDictationID === id) return undefined;
   lastDictationID = id;
-  return true;
+  return Date.now() < held.dictationExpiresAt ? held.dictationExpiresAt : undefined;
 }

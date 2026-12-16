@@ -81,13 +81,13 @@ export function useDictation({ getDraft, onText }: Args) {
     }
   }
 
-  async function start() {
-    if (phaseRef.current !== "idle" || isAudioBusy.current) return;
+  async function start(expiresAt = Infinity) {
+    if (phaseRef.current !== "idle" || isAudioBusy.current || Date.now() >= expiresAt) return;
     isAudioBusy.current = true;
     setError(null);
     try {
       const permission = await requestRecordingPermissionsAsync();
-      if (!isMounted.current) return;
+      if (!isMounted.current || Date.now() >= expiresAt) return;
       if (!permission.granted) {
         setError(MIC_DENIED_MESSAGE);
         return;
@@ -98,6 +98,7 @@ export function useDictation({ getDraft, onText }: Args) {
       if (
         !isMounted.current ||
         audioOwner !== owner.current ||
+        Date.now() >= expiresAt ||
         AppState.currentState === "background"
       ) {
         await stopRecorder();

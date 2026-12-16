@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 
 import HomeScreen from "@/app/(app)/index";
 import { redirectSystemPath } from "@/app/+native-intent";
+import { MARKER_MAX_AGE_MS } from "@/features/promptLink/dictationMarker";
 import { releaseHeldPrompt } from "@/features/promptLink/heldPrompt";
 import { listExperts, type Expert } from "@/lib/api/experts";
 
@@ -10,9 +11,10 @@ import { startChat } from "../startChat";
 
 const mockClearAttachments = jest.fn();
 let mockQueryClient: QueryClient | undefined;
+let mockParams: { recipient?: string } = {};
 
 jest.mock("expo-router", () => ({
-  useLocalSearchParams: () => ({}),
+  useLocalSearchParams: () => mockParams,
   router: { navigate: jest.fn(), push: jest.fn() },
 }));
 jest.mock("@/lib/session", () => ({
@@ -61,18 +63,18 @@ jest.mock("@/features/chat/components/Composer", () => {
   return {
     Composer: ({
       initialText,
-      shouldStartDictation,
+      takeDictationExpiry,
       onSend,
     }: {
       initialText?: string;
-      shouldStartDictation?: () => boolean;
+      takeDictationExpiry?: () => number | undefined;
       onSend: (text: string) => Promise<boolean>;
     }) => {
       const [text] = useState(initialText ?? "");
       const [listening, setListening] = useState(false);
       useEffect(() => {
-        if (shouldStartDictation?.()) setListening(true);
-      }, [shouldStartDictation]);
+        if (takeDictationExpiry?.() !== undefined) setListening(true);
+      }, [takeDictationExpiry]);
       return (
         <View>
           <TextInput accessibilityLabel="Message" value={text} />
@@ -156,6 +158,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   mockQueryClient = undefined;
+  mockParams = {};
   releaseHeldPrompt();
   mockFiles.clear();
   jest.clearAllMocks();
@@ -231,6 +234,21 @@ test("dictate=1 from any other app keeps the text but never starts the microphon
   expect(screen.queryByText("Listening")).toBeNull();
 });
 
+test("a shortcut that waits too long for Home opens without listening", async () => {
+  const now = Date.now();
+  const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    leaveDictationMarker();
+    openLink("autogpt-app://prompt?text=Still%20here&dictate=1&dictationToken=shortcut-token");
+    clock.mockReturnValue(now + MARKER_MAX_AGE_MS);
+    await renderHome();
+    expect(screen.getByDisplayValue("Still here")).toBeOnTheScreen();
+    expect(screen.queryByText("Listening")).toBeNull();
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 test("a long message is cut to 1,000 characters", async () => {
   openLink(`autogpt-app://prompt?text=${"a".repeat(1500)}`);
 
@@ -278,7 +296,7 @@ test("a cancelled roster lookup cannot clear a new link for the same expert", as
     .mockReturnValueOnce(new Promise((resolve) => {
       finishRoster = resolve;
     }));
-  openLink("autogpt-app://prompt?expert=expert-1&text=First");
+  mockParams = { recipient: "expert-1" };
   await renderHome();
   await fireEvent.press(screen.getByRole("button", { name: "Send" }));
 
@@ -286,6 +304,7 @@ test("a cancelled roster lookup cannot clear a new link for the same expert", as
     openLink("autogpt-app://prompt?expert=expert-1&text=Second");
   });
   expect(screen.getByDisplayValue("Second")).toBeOnTheScreen();
+  await fireEvent.press(screen.getByRole("button", { name: "Send" }));
   expect(startChat).not.toHaveBeenCalled();
 
   await act(async () => {

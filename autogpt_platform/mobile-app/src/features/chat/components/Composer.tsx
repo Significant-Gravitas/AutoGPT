@@ -20,6 +20,7 @@ interface Props {
   onStop?: () => void;
   isBusy?: boolean;
   isDisabled?: boolean;
+  isSendDisabled?: boolean;
   placeholder?: string;
   onAttach?: () => void;
   attachments?: Attachment[];
@@ -27,8 +28,7 @@ interface Props {
   onRetryAttachment?: (id: string) => void;
   /** Starts the field with this text, focused, ready to finish and send. */
   initialText?: string;
-  /** Starts listening as soon as it opens, as a dictation shortcut asks. */
-  shouldStartDictation?: () => boolean;
+  takeDictationExpiry?: () => number | undefined;
 }
 
 export function Composer({
@@ -36,13 +36,14 @@ export function Composer({
   onStop,
   isBusy,
   isDisabled,
+  isSendDisabled,
   placeholder = "Ask anything",
   onAttach,
   attachments = [],
   onRemoveAttachment,
   onRetryAttachment,
   initialText,
-  shouldStartDictation,
+  takeDictationExpiry,
 }: Props) {
   const styles = useStyles();
   const scheme = useScheme();
@@ -56,7 +57,8 @@ export function Composer({
     onText: (dictated) => setText((prev) => appendDictation(prev, dictated)),
   });
   useMountEffect(() => {
-    if (shouldStartDictation?.()) void dictation.start();
+    const expiry = takeDictationExpiry?.();
+    if (expiry !== undefined) void dictation.start(expiry);
   });
   const hasReadyFile = attachments.some((item) => item.status === "ready");
   // The main button dictates until there is something to send.
@@ -66,6 +68,7 @@ export function Composer({
     !isUploading(attachments) &&
     !isBusy &&
     !isDisabled &&
+    !isSendDisabled &&
     !isSending;
 
   // The text stays until the send is accepted, so a failure keeps it.

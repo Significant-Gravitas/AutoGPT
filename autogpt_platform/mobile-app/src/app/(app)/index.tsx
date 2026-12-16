@@ -68,9 +68,10 @@ export default function HomeScreen() {
         <Composer
           key={draft?.key ?? "home"}
           initialText={draft?.text}
-          shouldStartDictation={draft ? () => takeHeldDictation(draft.key) : undefined}
+          takeDictationExpiry={draft ? () => takeHeldDictation(draft.key) : undefined}
           onSend={home.submit}
           isDisabled={home.isStarting}
+          isSendDisabled={home.isResolvingLinkedExpert}
           placeholder={home.placeholder}
           onAttach={handleAttach}
           attachments={home.files.attachments}

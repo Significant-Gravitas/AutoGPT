@@ -25,19 +25,19 @@ afterEach(() => mockFiles.clear());
 test("a marker the action left moments ago lets dictation start, once", () => {
   mockFiles.set(MARKER, `${TOKEN}\n${NOW - 2_000}`);
 
-  expect(takeDictationMarker("different-token", NOW)).toBe(false);
+  expect(takeDictationMarker("different-token", NOW)).toBeUndefined();
   expect(mockFiles.has(MARKER)).toBe(true);
-  expect(takeDictationMarker(TOKEN, NOW)).toBe(true);
+  expect(takeDictationMarker(TOKEN, NOW)).toBe(NOW - 2_000 + MARKER_MAX_AGE_MS);
   expect(mockFiles.has(MARKER)).toBe(false);
-  expect(takeDictationMarker(TOKEN, NOW)).toBe(false);
+  expect(takeDictationMarker(TOKEN, NOW)).toBeUndefined();
 });
 
 test("no marker, an old one, or one that isn't a time never starts dictation", () => {
-  expect(takeDictationMarker(TOKEN, NOW)).toBe(false);
+  expect(takeDictationMarker(TOKEN, NOW)).toBeUndefined();
 
   for (const value of [String(NOW - MARKER_MAX_AGE_MS - 1), String(NOW + 60_000), "soon", ""]) {
     mockFiles.set(MARKER, `${TOKEN}\n${value}`);
-    expect(takeDictationMarker(TOKEN, NOW)).toBe(false);
+    expect(takeDictationMarker(TOKEN, NOW)).toBeUndefined();
     expect(mockFiles.has(MARKER)).toBe(false);
   }
 });

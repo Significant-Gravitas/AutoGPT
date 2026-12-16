@@ -85,6 +85,7 @@ export function useHomeScreen() {
   const suggested = (data ?? []).filter(Boolean).slice(0, 6).map(ottoWording);
   const team = experts.data ?? [];
   const selected = team.find((expert) => expert.id === selectedID) ?? null;
+  const isResolvingLinkedExpert = !!linked?.expertID && selectedID === linked.expertID && !selected;
   // Only a list fetched since the link came in can say the expert has gone.
   const isLinkedExpertGone =
     linked !== null &&
@@ -154,7 +155,7 @@ export function useHomeScreen() {
   }
 
   async function submit(text: string) {
-    if (isStartingRef.current) return false;
+    if (isStartingRef.current || isResolvingLinkedExpert) return false;
     // A starter row skips the composer's own check, and the send would leave the file behind.
     if (isUploading(files.attachments)) {
       setError("Wait for your files to finish uploading.");
@@ -201,7 +202,10 @@ export function useHomeScreen() {
     answerConsent: () => setAsksConsent(false),
     files,
     isStarting,
-    error,
+    error:
+      error ??
+      (isResolvingLinkedExpert && experts.isError ? "Couldn't load your team. Pull to refresh." : null),
+    isResolvingLinkedExpert,
     isRefreshing,
     refresh,
     submit,
