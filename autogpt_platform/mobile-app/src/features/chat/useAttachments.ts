@@ -38,9 +38,13 @@ interface UploadedFile {
 /** Files picked for the next message; each uploads at once, into the chat's folder when there is a chat. */
 export function useAttachments(sessionID: string | null, initial: UploadedFile[] = []) {
   const [items, setItems] = useState<Item[]>(() => initial.map(uploadedItem));
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNoticeState] = useState<{ message: string } | null>(null);
   // Ids still in the list; a removed or cleared item must not upload.
   const active = useRef(new Set<string>());
+
+  function setNotice(message: string | null) {
+    setNoticeState(message === null ? null : { message });
+  }
 
   // Nor may one picked before a sign-out, which would land in the next account.
   function stillWanted(item: Item) {
@@ -157,6 +161,7 @@ export function useAttachments(sessionID: string | null, initial: UploadedFile[]
     const submitted = new Set(items.map((item) => item.id));
     for (const id of submitted) active.current.delete(id);
     setItems((current) => current.filter((item) => !submitted.has(item.id)));
+    setNoticeState((current) => (current === notice ? null : current));
   }
 
   const failure = items.find((item) => item.status === "failed")?.error;
@@ -164,7 +169,7 @@ export function useAttachments(sessionID: string | null, initial: UploadedFile[]
   return {
     attachments: items as Attachment[],
     readyFiles: readyFiles(items),
-    message: notice ?? failure ?? null,
+    message: notice?.message ?? failure ?? null,
     attach,
     replace,
     retry,

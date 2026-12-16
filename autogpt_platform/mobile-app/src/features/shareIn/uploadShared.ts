@@ -1,3 +1,5 @@
+import { File } from "expo-file-system";
+
 import {
   isTooLarge,
   TOO_LARGE_MESSAGE,
@@ -34,9 +36,9 @@ export async function uploadShared(
       return { ok: false, error: UPLOAD_FAILED_MESSAGE };
     }
   }
-  if (!isCurrent()) return null;
-  if (isTooLarge(ready)) return { ok: false, error: TOO_LARGE_MESSAGE };
   try {
+    if (!isCurrent()) return null;
+    if (isTooLarge(ready)) return { ok: false, error: TOO_LARGE_MESSAGE };
     const uploaded = await uploadSessionFile(null, ready);
     return {
       ok: true,
@@ -49,5 +51,13 @@ export async function uploadShared(
         ? uploadErrorMessage(error.status, error.message)
         : uploadErrorMessage(null);
     return { ok: false, error: message };
+  } finally {
+    if (ready.uri !== file.uri) {
+      try {
+        new File(ready.uri).delete();
+      } catch {
+        // The resized copy may already have left the cache.
+      }
+    }
   }
 }

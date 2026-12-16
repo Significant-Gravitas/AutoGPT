@@ -1,12 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react-native";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react-native";
 
 import HomeScreen from "@/app/(app)/index";
+import { MAX_ATTACHMENT_BYTES } from "@/features/chat/attachmentHelpers";
+import { pickFrom } from "@/features/chat/pickFiles";
 import { chatKeys } from "@/lib/api/chat";
 import { expertKeys } from "@/lib/api/experts";
 import { homeKeys } from "@/lib/api/home";
 
 import { clearHomeDraft, setHomeDraft } from "../homeDraft";
+import { startChat } from "../startChat";
 
 let mockParams: { recipient?: string; at?: string } = {};
 
@@ -26,6 +29,11 @@ jest.mock("@/features/home/components/HomeViewed", () => ({ HomeViewed: () => nu
 jest.mock("@/features/settings/components/UsageDataSheet", () => ({
   UsageDataSheet: () => null,
 }));
+jest.mock("@/features/chat/pickFiles", () => ({
+  chooseAttachSource: jest.fn(async () => "files"),
+  pickFrom: jest.fn(),
+}));
+jest.mock("../startChat", () => ({ startChat: jest.fn(async () => {}) }));
 jest.mock("@/lib/analytics/client", () => ({
   hasAnalyticsKey: () => false,
   track: jest.fn(),
@@ -33,19 +41,25 @@ jest.mock("@/lib/analytics/client", () => ({
 // Stands in for the composer: shows the text it starts with and its files.
 jest.mock("@/features/chat/components/Composer", () => {
   const { useState } = jest.requireActual<typeof import("react")>("react");
-  const { Text, View } = jest.requireActual<typeof import("react-native")>("react-native");
+  const { Pressable, Text, View } = jest.requireActual<typeof import("react-native")>("react-native");
   return {
     Composer: ({
       initialText,
       attachments = [],
+      onAttach,
+      onSend,
     }: {
       initialText?: string;
       attachments?: { name: string; status: string }[];
+      onAttach: () => void;
+      onSend: (text: string) => void;
     }) => {
       const [text] = useState(initialText ?? "");
       return (
         <View>
           <Text>{`Composer: ${text}`}</Text>
+          <Pressable accessibilityRole="button" onPress={onAttach}><Text>Attach</Text></Pressable>
+          <Pressable accessibilityRole="button" onPress={() => onSend(text)}><Text>Send</Text></Pressable>
           {attachments.map((item) => (
             <Text key={item.name}>{`${item.name} (${item.status})`}</Text>
           ))}
@@ -125,4 +139,24 @@ it("takes a draft that arrives while Home is already open", async () => {
   expect(screen.getByText("Composer: Look at this")).toBeTruthy();
   expect(screen.getByText("photo.jpg (ready)")).toBeTruthy();
   expect(screen.queryByText("report.pdf (ready)")).toBeNull();
+});
+
+it("clears the submitted draft's attachment warning after sending", async () => {
+  jest.mocked(pickFrom).mockResolvedValueOnce([{
+    name: "large.pdf",
+    uri: "file:///cache/large.pdf",
+    mimeType: "application/pdf",
+    size: MAX_ATTACHMENT_BYTES + 1,
+    isImage: false,
+  }]);
+  setHomeDraft("44", { text: "Check this", files: [] });
+  mockParams = { recipient: "otto", at: "44" };
+  await openHome();
+
+  await fireEvent.press(screen.getByRole("button", { name: "Attach" }));
+  expect(screen.getByText("That file is too large to attach.")).toBeTruthy();
+  await fireEvent.press(screen.getByRole("button", { name: "Send" }));
+
+  expect(startChat).toHaveBeenCalledWith("Check this", undefined, []);
+  expect(screen.queryByText("That file is too large to attach.")).toBeNull();
 });

@@ -26,6 +26,7 @@ const pdf = {
   mimeType: "application/pdf",
   isImage: false,
 };
+const resized = "file:///cache/ImageManipulator/small.jpg";
 
 beforeEach(() => jest.clearAllMocks());
 
@@ -40,10 +41,23 @@ test("does not upload after a photo finishes shrinking under a stale session", a
   const photo = { ...pdf, isImage: true, shrinkFirst: true, mimeType: "image/png" };
   jest.mocked(shrinkPhoto).mockImplementationOnce(async () => {
     current = false;
-    return { ...photo, shrinkFirst: false };
+    return { ...photo, uri: resized, shrinkFirst: false };
   });
   await expect(uploadShared(photo, () => current)).resolves.toBeNull();
   expect(uploadSessionFile).not.toHaveBeenCalled();
+  expect(mockDelete).toHaveBeenCalledWith(resized);
+});
+
+test("removes a resized copy after upload failure and keeps the original for retry", async () => {
+  const photo = { ...pdf, isImage: true, shrinkFirst: true, mimeType: "image/jpeg" };
+  jest.mocked(shrinkPhoto).mockResolvedValueOnce({ ...photo, uri: resized, shrinkFirst: false });
+  jest.mocked(uploadSessionFile).mockImplementationOnce(async () => {
+    expect(mockDelete).not.toHaveBeenCalled();
+    throw new Error("offline");
+  });
+  await expect(uploadShared(photo, () => true)).resolves.toMatchObject({ ok: false });
+  expect(mockDelete).toHaveBeenCalledTimes(1);
+  expect(mockDelete).toHaveBeenCalledWith(resized);
 });
 
 test("reports file refusals and lets the caller handle sign-out", async () => {
