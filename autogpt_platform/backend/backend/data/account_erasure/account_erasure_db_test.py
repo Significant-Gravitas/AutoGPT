@@ -862,12 +862,13 @@ async def test_a_transfer_committing_during_the_handover_keeps_its_org(
             moved.set()
             await release.wait()
 
-    transfer = asyncio.create_task(transfer_in_flight())
-    await moved.wait()
-    handover = asyncio.create_task(_transfer(subject))
-    await asyncio.wait_for(_a_listing_write_waits_on_a_lock(), timeout=30)
-    release.set()
-    await asyncio.gather(transfer, handover)
+    # A child's failure cancels the waits and surfaces; a timeout ends both.
+    async with asyncio.timeout(60), asyncio.TaskGroup() as tasks:
+        tasks.create_task(transfer_in_flight())
+        await moved.wait()
+        tasks.create_task(_transfer(subject))
+        await _a_listing_write_waits_on_a_lock()
+        release.set()
 
     after = await prisma.models.StoreListing.prisma().find_unique_or_raise(
         where={"id": listing.id}
