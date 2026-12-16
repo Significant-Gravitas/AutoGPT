@@ -78,14 +78,15 @@ async def list_presets(
     ),
 ) -> Page[AgentPreset]:
     """List presets in the user's library, optionally filtered by graph ID."""
+    _, team_id, held = _pinned_preset_scope(auth)
     result = await library_db.list_presets(
         user_id=auth.user_id,
         page=page.page,
         page_size=page.limit,
         graph_id=graph_id,
         organization_id=auth.organization_id,
-        team_id=auth.team_id_restriction,
-        enforce_team_scope=auth.team_id_restriction is not None,
+        team_id=team_id,
+        enforce_team_scope=held,
     )
 
     return page.paged(
@@ -151,7 +152,7 @@ async def create_preset(
         )
     # A key pinned to a team saves the preset in its team, as the web app does
     # with that team selected; any other key where its graph is.
-    organization_id, team_id = pinned_scope(auth)
+    organization_id, team_id, held = _pinned_preset_scope(auth)
     preset = await library_db.create_preset(
         user_id=auth.user_id,
         preset=LibraryAgentPresetCreatable(
@@ -166,7 +167,7 @@ async def create_preset(
         expert_id=expert_id,
         organization_id=organization_id,
         team_id=team_id,
-        enforce_scope=team_id is not None,
+        enforce_scope=held,
     )
     return AgentPreset.from_internal(preset)
 
@@ -437,18 +438,27 @@ def _run_permission_missing() -> HTTPException:
 
 async def _preset_in_tenant(preset_id: str, auth: TenantContext) -> LibraryAgentPreset:
     """The caller's preset, or 404 if the credentials cannot reach it."""
-    organization_id, team_id = pinned_scope(auth)
+    organization_id, team_id, held = _pinned_preset_scope(auth)
     return in_tenant(
         await library_db.get_preset(
             user_id=auth.user_id,
             preset_id=preset_id,
             organization_id=organization_id,
             team_id=team_id,
-            enforce_team_scope=team_id is not None,
+            enforce_team_scope=held,
         ),
         auth,
         f"Preset #{preset_id}",
     )
+
+
+def _pinned_preset_scope(
+    auth: TenantContext,
+) -> tuple[Optional[str], Optional[str], bool]:
+    """`pinned_scope`, and whether a preset lookup or write holds the key to
+    it: one pinned to a team finds and saves presets in its team only."""
+    organization_id, team_id = pinned_scope(auth)
+    return organization_id, team_id, team_id is not None
 
 
 async def _graph_in_tenant(

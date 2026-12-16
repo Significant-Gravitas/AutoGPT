@@ -5,7 +5,7 @@ The key reaches only its own team's workflows, runs, library, presets,
 folders and schedules. Another team's, and the organization's home ones,
 answer 404 by id and are left out of lists, and a delete of another team's
 schedule changes nothing. A key of the same user that isn't pinned reaches
-all of them, as before.
+all of them: a team narrows nothing such a key reads.
 
 These tests need only Postgres, so they connect Prisma themselves; the
 scheduler's own methods run in this process, over jobs held in memory.
@@ -13,14 +13,23 @@ scheduler's own methods run in this process, over jobs held in memory.
 
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import httpx
 import pytest
 import pytest_asyncio
 import pytest_mock
+from prisma.enums import (
+    AgentExecutionStatus,
+    GrantCapability,
+    GrantPrincipalType,
+    OwnerType,
+    SubmissionStatus,
+)
 from pydantic import BaseModel
 
 from backend.api.external.v2.app import v2_app
+from backend.api.features.library._add_to_library import library_scope_key
 from backend.data.db import prisma
 from backend.data.org_migration import create_personal_org
 
@@ -38,6 +47,13 @@ from .key_scope_test_support import (
 # organization's home, which has no team.
 A, B, HOME = "a", "b", "home"
 PLACES = (A, B, HOME)
+# What a run is in before it ends: a stop that went through would end it.
+STOPPABLE = {
+    AgentExecutionStatus.INCOMPLETE,
+    AgentExecutionStatus.QUEUED,
+    AgentExecutionStatus.RUNNING,
+    AgentExecutionStatus.REVIEW,
+}
 
 
 class World(BaseModel):
@@ -163,6 +179,151 @@ async def test_a_pinned_key_lists_only_its_teams_rows(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_pinned_key_lists_a_workflow_shared_with_its_team(
+    v2: httpx.AsyncClient, world: World
+):
+    """As it opens one by id: listed, counted and paged with its team's own.
+    One shared with another team is neither listed nor opened."""
+    team_a, team_b = world.rows[A].team, world.rows[B].team
+    assert team_a is not None and team_b is not None
+    async with _shared(world, B, team_a), _shared(world, HOME, team_b):
+        listed = await v2.get("/graphs", headers=world.pinned)
+        pages = await _pages_of(v2, "/graphs", world.pinned)
+        opened = await v2.get(f"/graphs/{world.rows[B].graph}", headers=world.pinned)
+        refused = await v2.get(
+            f"/graphs/{world.rows[HOME].graph}", headers=world.pinned
+        )
+
+    assert listed.status_code == 200, listed.text
+    assert ids(listed) == world.ids("graph", A, B)
+    assert listed.json()["total_count"] == 2
+    assert [len(page["items"]) for page in pages] == [1, 1]
+    assert {page["total_count"] for page in pages} == {2}
+    assert {item["id"] for page in pages for item in page["items"]} == world.ids(
+        "graph", A, B
+    )
+    assert opened.status_code == 200, opened.text
+    assert refused.status_code == 404, refused.text
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_pinned_key_lists_a_workflow_in_its_teams_library(
+    v2: httpx.AsyncClient, world: World
+):
+    """Submitted to the marketplace and added to the user's library in the
+    key's team, another team's workflow opens by id through that entry, so
+    the key's listing holds and counts it too."""
+    team_a = world.rows[A].team
+    assert team_a is not None
+    async with _in_library(world, B, team_a):
+        listed = await v2.get("/graphs", headers=world.pinned)
+        opened = await v2.get(f"/graphs/{world.rows[B].graph}", headers=world.pinned)
+
+    assert listed.status_code == 200, listed.text
+    assert ids(listed) == world.ids("graph", A, B)
+    assert listed.json()["total_count"] == 2
+    assert opened.status_code == 200, opened.text
+
+
+@asynccontextmanager
+async def _shared(world: World, place: str, team_id: str) -> AsyncIterator[None]:
+    """The workflow in *place* shared with team *team_id* to view, following
+    its active version, while this is open."""
+    rows = world.rows[place]
+    grant = await prisma.agentgraphgrant.create(
+        data={
+            "agentGraphId": rows.graph,
+            "agentGraphVersion": rows.graph_version,
+            "followLatest": True,
+            "principalType": GrantPrincipalType.TEAM,
+            "principalId": team_id,
+            "capability": GrantCapability.VIEW,
+            "organizationId": world.org,
+            "createdByUserId": world.user,
+        }
+    )
+    try:
+        yield
+    finally:
+        await prisma.agentgraphgrant.delete(where={"id": grant.id})
+
+
+@asynccontextmanager
+async def _in_library(world: World, place: str, team_id: str) -> AsyncIterator[None]:
+    """The workflow in *place* submitted to the marketplace, and added to the
+    user's library in team *team_id*, while this is open."""
+    rows = world.rows[place]
+    suffix = uuid.uuid4().hex[:8]
+    profile = await prisma.profile.create(
+        data={
+            "userId": world.user,
+            "name": "Creator",
+            "username": f"pinned-creator-{suffix}",
+            "description": "",
+            "links": [],
+        }
+    )
+    listing = await prisma.storelisting.create(
+        data={
+            "slug": f"pinned-listing-{suffix}",
+            "agentGraphId": rows.graph,
+            "owningUserId": world.user,
+            "owningOrgId": world.org,
+        }
+    )
+    version = await prisma.storelistingversion.create(
+        data={
+            "storeListingId": listing.id,
+            "organizationId": world.org,
+            "teamId": rows.team,
+            "version": 1,
+            "agentGraphId": rows.graph,
+            "agentGraphVersion": rows.graph_version,
+            "name": f"Workflow {place}",
+            "subHeading": "",
+            "description": "",
+            "imageUrls": [],
+            "categories": [],
+            "submissionStatus": SubmissionStatus.PENDING,
+        }
+    )
+    entry = await prisma.libraryagent.create(
+        data={
+            "ownerType": OwnerType.USER,
+            "userId": world.user,
+            "agentGraphId": rows.graph,
+            "agentGraphVersion": rows.graph_version,
+            "isCreatedByUser": False,
+            "organizationId": world.org,
+            "teamId": team_id,
+            "scopeKey": library_scope_key(world.org, team_id),
+        }
+    )
+    try:
+        yield
+    finally:
+        await prisma.libraryagent.delete(where={"id": entry.id})
+        await prisma.storelistingversion.delete(where={"id": version.id})
+        await prisma.storelisting.delete(where={"id": listing.id})
+        await prisma.profile.delete(where={"id": profile.id})
+
+
+async def _pages_of(
+    v2: httpx.AsyncClient, path: str, headers: dict[str, str]
+) -> list[dict]:
+    """Every page of *path*, one item a page, following `next_cursor`."""
+    pages: list[dict] = []
+    params: dict[str, str | int] = {"limit": 1}
+    while True:
+        page = await v2.get(path, params=params, headers=headers)
+        assert page.status_code == 200, page.text
+        pages.append(page.json())
+        if not (cursor := page.json()["next_cursor"]):
+            return pages
+        params = {"limit": 1, "cursor": cursor}
+
+
+@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("kind", list(READS))
 @pytest.mark.parametrize("place", [B, HOME])
 async def test_a_pinned_key_cant_read_rows_outside_its_team(
@@ -225,9 +386,13 @@ async def test_a_pinned_key_cant_change_rows_outside_its_team(
     v2: httpx.AsyncClient, world: World, place: str, scheduler: InProcessScheduler
 ):
     """Each answers 404 and the row is still there, unchanged: no new version
-    of the workflow, and no preset or schedule made for it."""
+    of the workflow, no preset or schedule made for it, and its run still
+    waiting to run, not stopped."""
     rows = world.rows[place]
     on_its_workflow = {"graph_id": rows.graph, "graph_version": rows.graph_version}
+    waiting = await prisma.agentgraphexecution.find_unique(where={"id": rows.run})
+    assert waiting is not None
+    assert waiting.executionStatus in STOPPABLE
 
     answers = [
         await v2.put(
@@ -265,6 +430,7 @@ async def test_a_pinned_key_cant_change_rows_outside_its_team(
     assert not scheduler.added
     run = await prisma.agentgraphexecution.find_unique(where={"id": rows.run})
     assert run is not None and not run.isDeleted and not run.isShared
+    assert run.executionStatus == waiting.executionStatus
     entry = await prisma.libraryagent.find_unique(where={"id": rows.entry})
     assert entry is not None and not entry.isDeleted
     preset = await prisma.agentpreset.find_unique(where={"id": rows.preset})
@@ -334,8 +500,8 @@ async def test_a_pinned_key_makes_presets_and_schedules_in_its_team(
 async def test_a_key_that_isnt_pinned_still_lists_every_place(
     v2: httpx.AsyncClient, world: World, path: str
 ):
-    """Its owner's rows in both teams and at the organization's home, as
-    before. Folders list one place at a time, the request's, as before."""
+    """Its owner's rows in both teams and at the organization's home.
+    Folders list one place at a time: the request's."""
     kind = LISTS[path]
     listed = await v2.get(path, headers=world.unpinned)
 

@@ -4,6 +4,7 @@ V2 External API - Search Endpoints
 Cross-domain hybrid search across agents, blocks, and documentation.
 """
 
+import asyncio
 import logging
 from typing import Optional
 
@@ -109,13 +110,17 @@ async def _in_tenant_results(
     from the user's other organization, or another team than the one a key is
     pinned to (`reaches`), or a deleted entry, is removed here.
     """
-    scopes = {
-        SearchContentType.LIBRARY_AGENT.value: await library_db.get_library_agent_scopes(
+    agent_scopes, file_scopes = await asyncio.gather(
+        library_db.get_library_agent_scopes(
             auth.user_id, _ids_of(results, SearchContentType.LIBRARY_AGENT)
         ),
-        SearchContentType.WORKSPACE_FILE.value: await get_workspace_file_scopes(
+        get_workspace_file_scopes(
             auth.user_id, _ids_of(results, SearchContentType.WORKSPACE_FILE)
         ),
+    )
+    scopes = {
+        SearchContentType.LIBRARY_AGENT.value: agent_scopes,
+        SearchContentType.WORKSPACE_FILE.value: file_scopes,
     }
     return [r for r in results if _reached(r, scopes, auth)]
 

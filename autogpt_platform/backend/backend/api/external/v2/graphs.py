@@ -17,7 +17,7 @@ from backend.api.features.library import db as library_db
 from backend.api.features.library import model as library_model
 from backend.api.features.store import db as store_db
 from backend.data import graph as graph_db
-from backend.data import ownership
+from backend.data import ownership, team_graph_listing
 from backend.data.tenancy import writable_organization_ids
 from backend.integrations.webhooks.graph_lifecycle_hooks import (
     before_graph_activate,
@@ -67,13 +67,26 @@ async def list_graphs(
     ),
 ) -> Page[GraphMeta]:
     """List all graphs owned by the authenticated user."""
+    if auth.team_id_restriction is not None:
+        # What the key opens by id (`_graph_version_in_tenant`): its team's
+        # workflows, and those in the team's library or shared with the team.
+        graphs, pagination_info = await team_graph_listing.list_team_graphs_paginated(
+            user_id=auth.user_id,
+            organization_id=auth.organization_id,
+            team_id=auth.team_id_restriction,
+            page=page.page,
+            page_size=page.limit,
+        )
+        return page.paged(
+            [GraphMeta.from_internal(g) for g in graphs],
+            total_count=pagination_info.total_items,
+        )
     graphs, pagination_info = await graph_db.list_graphs_paginated(
         user_id=auth.user_id,
         page=page.page,
         page_size=page.limit,
         filter_by="active",
         organization_id=auth.organization_id,
-        team_id_restriction=auth.team_id_restriction,
     )
     return page.paged(
         [GraphMeta.from_internal(g) for g in within_tenant(graphs, auth)],
@@ -407,7 +420,9 @@ async def update_graph_settings(
     """Update settings for a graph."""
     from backend.api.features.library import db as library_db
 
-    library_agent = await _library_agent_in_tenant(graph_id, auth, f"Graph #{graph_id}")
+    library_agent = await _library_agent_in_tenant(
+        graph_id, auth, f"Workflow #{graph_id}"
+    )
     organization_id, team_id = pinned_scope(auth)
     updated_agent = await library_db.update_library_agent(
         user_id=auth.user_id,
@@ -435,7 +450,7 @@ async def get_library_agent_by_graph(
 ) -> LibraryAgent:
     """Get the library agent associated with a specific graph."""
     agent = await _library_agent_in_tenant(
-        graph_id, auth, f"Library agent for graph #{graph_id}"
+        graph_id, auth, f"Library entry for workflow #{graph_id}"
     )
     return LibraryAgent.from_internal(agent)
 

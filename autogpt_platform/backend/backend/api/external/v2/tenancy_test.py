@@ -253,11 +253,6 @@ async def test_graph_read_from_a_pinned_key_is_held_to_its_team(
 # one that isn't.
 _PAGE = Mock(total_items=0)
 _LISTINGS = {
-    "graphs": (
-        "backend.data.graph.list_graphs_paginated",
-        ([], _PAGE),
-        {"team_id_restriction": (TEAM_A, None)},
-    ),
     "runs": (
         "backend.data.execution.get_graph_executions_paginated",
         Mock(executions=[], pagination=_PAGE),
@@ -310,7 +305,6 @@ async def test_a_listing_passes_a_pinned_keys_team_to_its_query(
     """So its pages and counts hold that team's rows; a key that isn't
     pinned passes no team, and lists what it did."""
     from .credits import get_cost_summary
-    from .graphs import list_graphs
     from .library.agents import list_library_agents
     from .library.folders import get_folder_tree, list_folders
     from .library.presets import list_presets
@@ -326,7 +320,6 @@ async def test_a_listing_passes_a_pinned_keys_team_to_its_query(
     auth = _pinned(ORG_A, TEAM_A) if pinned else _key_for(ORG_A, team_id=TEAM_A)
     page = _page()
     call = {
-        "graphs": lambda: list_graphs(page=page, auth=auth),
         "runs": lambda: list_runs(graph_id=None, page=page, auth=auth),
         "reviews": lambda: list_reviews(
             run_id=None, review_status=None, page=page, auth=auth
@@ -349,6 +342,41 @@ async def test_a_listing_passes_a_pinned_keys_team_to_its_query(
     assert passed["organization_id"] == ORG_A
     for name, (for_pinned, for_unpinned) in held.items():
         assert passed.get(name) == (for_pinned if pinned else for_unpinned)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "unpinned"])
+async def test_the_graph_listing_holds_a_pinned_key_to_what_it_opens(
+    mocker: pytest_mock.MockFixture, pinned: bool
+) -> None:
+    """A key pinned to a team lists what it opens by id there: its team's
+    workflows, and those in the team's library or shared with the team. A key
+    that isn't pinned lists every workflow it sees in the organization."""
+    from .graphs import list_graphs
+
+    held = mocker.patch(
+        "backend.data.team_graph_listing.list_team_graphs_paginated",
+        new_callable=AsyncMock,
+        return_value=([], _PAGE),
+    )
+    organization_wide = mocker.patch(
+        "backend.data.graph.list_graphs_paginated",
+        new_callable=AsyncMock,
+        return_value=([], _PAGE),
+    )
+    auth = _pinned(ORG_A, TEAM_A) if pinned else _key_for(ORG_A, team_id=TEAM_A)
+
+    await list_graphs(page=_page(), auth=auth)
+
+    if pinned:
+        organization_wide.assert_not_awaited()
+        passed = held.await_args.kwargs
+        assert (passed["organization_id"], passed["team_id"]) == (ORG_A, TEAM_A)
+    else:
+        held.assert_not_awaited()
+        passed = organization_wide.await_args.kwargs
+        assert passed["organization_id"] == ORG_A
+        assert passed.get("team_id_restriction") is None
 
 
 @pytest.mark.asyncio
@@ -505,8 +533,8 @@ async def test_a_key_pinned_to_its_owners_personal_team_is_not_restricted(
 async def test_a_team_header_does_not_restrict_an_unpinned_key(
     mocker: pytest_mock.MockFixture,
 ) -> None:
-    """The header picks where the request writes; what it reads stays the
-    organization's, as before."""
+    """The header picks where the request writes; what it reads is the
+    whole organization's."""
     _mock_membership(mocker, org_id=ORG_A)
 
     tenant = await resolve_tenant(

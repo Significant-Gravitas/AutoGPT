@@ -4,14 +4,13 @@ import logging
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, Security
-from prisma.enums import APIKeyPermission, GrantCapability
+from prisma.enums import APIKeyPermission
 from starlette import status
 
 from backend.api.features.library import db as library_db
 from backend.api.features.library.model import LibraryAgent as InternalLibraryAgent
 from backend.api.features.library.model import LibraryAgentSort
 from backend.data import graph as graph_db
-from backend.data.grants import resolve_graph_grant
 from backend.data.tenancy import writable_organization_ids
 from backend.executor import utils as execution_utils
 from backend.util.exceptions import NotFoundError
@@ -37,7 +36,7 @@ from ..tenancy import (
     TenantContext,
     in_tenant,
     pinned_scope,
-    reaches,
+    reaches_or_shared,
     require_paid_resource_permission,
     require_resource_permission,
     within_tenant,
@@ -317,23 +316,18 @@ async def _fork_source_in_tenant(
 ) -> InternalLibraryAgent:
     """The library agent a fork copies, or 404: one the credentials reach
     (`_agent_in_tenant`), or, for a key pinned to a team, one of its
-    organization's whose workflow is shared with that team, which the web
-    app's library shows with that team selected."""
+    organization's whose workflow is shared with that team
+    (`reaches_or_shared`)."""
     if auth.team_id_restriction is None:
         return await _agent_in_tenant(agent_id, auth)
     entry = await library_db.get_library_agent(
         id=agent_id, user_id=auth.user_id, organization_id=auth.organization_id
     )
-    if reaches(auth, entry.organization_id, entry.team_id) or await resolve_graph_grant(
-        auth.user_id,
-        entry.graph_id,
-        capability=GrantCapability.VIEW,
-        graph_version=entry.graph_version,
-        organization_id=auth.organization_id,
-        team_id_restriction=auth.team_id_restriction,
+    if await reaches_or_shared(
+        auth, entry.organization_id, entry.team_id, entry.graph_id, entry.graph_version
     ):
         return entry
-    raise NotFoundError(f"Agent #{agent_id} not found")
+    raise NotFoundError(f"Workflow #{agent_id} not found")
 
 
 async def _agent_in_tenant(agent_id: str, auth: TenantContext) -> InternalLibraryAgent:

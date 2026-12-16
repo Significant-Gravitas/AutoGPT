@@ -34,7 +34,7 @@ from typing import Literal, Optional, Protocol, TypeVar
 from autogpt_libs.auth.dependencies import TEAM_HEADER_NAME
 from fastapi import Header, HTTPException, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials
-from prisma.enums import APIKeyPermission
+from prisma.enums import APIKeyPermission, GrantCapability
 from pydantic import BaseModel
 from starlette import status
 
@@ -43,6 +43,7 @@ from backend.api.org_rollout import CredentialScope, resolve_credential_scope
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.db import prisma
 from backend.data.entitlement import enforce_entitlement
+from backend.data.grants import resolve_graph_grant
 from backend.data.tenancy import resource_role_refusal
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
@@ -304,6 +305,32 @@ def reaches(
             auth.team_id_restriction,
         )
     return organization_id in (None, auth.organization_id)
+
+
+async def reaches_or_shared(
+    auth: TenantContext,
+    organization_id: Optional[str],
+    team_id: Optional[str],
+    graph_id: str,
+    graph_version: int,
+) -> bool:
+    """Whether the credential reaches a row of this workflow version tagged
+    with this organization and team (`reaches`), or, for one pinned to a team,
+    a row of its organization whose workflow version is shared with that team
+    to view, as the web app's library shows it with that team selected."""
+    if reaches(auth, organization_id, team_id):
+        return True
+    if auth.team_id_restriction is None or organization_id != auth.organization_id:
+        return False
+    grant = await resolve_graph_grant(
+        auth.user_id,
+        graph_id,
+        capability=GrantCapability.VIEW,
+        graph_version=graph_version,
+        organization_id=auth.organization_id,
+        team_id_restriction=auth.team_id_restriction,
+    )
+    return grant is not None
 
 
 def in_tenant(resource: Optional[T], auth: TenantContext, what: str) -> T:
