@@ -51,8 +51,9 @@ export function toastIfConnectPlanRequired(error: unknown, provider: string) {
   if (provider !== CHATGPT_PROVIDER) {
     return toastIfPlanRequired(
       error,
-      NAMED_CONNECT_TITLES[provider] ??
-        "Connecting a service needs an active plan",
+      Object.hasOwn(NAMED_CONNECT_TITLES, provider)
+        ? NAMED_CONNECT_TITLES[provider]
+        : "Connecting a service needs an active plan",
     );
   }
   if (!isPaywallError(error)) return false;
