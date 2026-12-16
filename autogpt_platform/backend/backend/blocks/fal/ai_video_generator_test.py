@@ -196,6 +196,23 @@ async def test_the_block_asks_fal_for_the_nearest_length_the_model_makes(
     assert charged(block, data) == credits
 
 
+@pytest.mark.asyncio
+async def test_a_workflow_that_links_in_veo3_without_a_length_keeps_8_seconds():
+    """The model can arrive through a link, so no saved value names Veo 3."""
+    saved = {k: v for k, v in saved_inputs(VEO3).items() if k != "model"}
+    block = AIVideoGeneratorBlock()
+    data, error = validate_exec(
+        NodeModel.from_db(saved_row(saved)), {"model": VEO3}, resolve_input=False
+    )
+    assert data is not None, error
+    fal = _FakeFalQueue()
+
+    await run_block(block, data, fal)
+
+    assert [body["duration"] for _, body in fal.submitted] == ["8s"]
+    assert charged(block, data) == 900
+
+
 @pytest.mark.parametrize(
     "then, error, credits",
     [
