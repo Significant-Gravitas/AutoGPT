@@ -262,12 +262,11 @@ async def test_a_board_cards_and_a_chart_say_whose_names_they_show(desk, by_work
     assert isinstance(chart, PageCollectionChart)
     assert [
         board.collection_named_from_outside,
-        board.group_named_from_outside,
         board.card_title.named_from_outside,
         cards.collection_named_from_outside,
         cards.card_fields[0].named_from_outside,
         chart.collection_named_from_outside,
-    ] == [by_workflow] * 6
+    ] == [by_workflow] * 5
 
 
 async def test_a_chart_draws_its_latest_50_groups_and_clips_a_long_label(desk):

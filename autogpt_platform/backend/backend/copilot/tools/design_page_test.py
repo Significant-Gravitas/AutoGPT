@@ -18,6 +18,8 @@ from backend.copilot.gate.subject import NO_OP
 from backend.copilot.model import ChatSession
 from backend.copilot.tools.render_ui_models import StatItem, StatsBlock
 from backend.data.collections.model import (
+    CollectionField,
+    CollectionInfo,
     CollectionRowRecord,
     FieldType,
     HeldFrom,
@@ -233,7 +235,8 @@ def test_a_previewed_rows_link_titles_held_titles_and_hops_reach_the_judge() -> 
         )
     ]
 
-    parts = str(_outside_parts(ResolvedPage(title="Deals", sections=[table])))
+    page = ResolvedPage(title="Deals", sections=[table])
+    parts = str(_outside_parts(page, PageSources()))
 
     assert all(v in parts for v in ("Linked title", "Held title", "hop.example"))
 
@@ -242,9 +245,14 @@ def test_a_previewed_rows_link_titles_held_titles_and_hops_reach_the_judge() -> 
 def test_a_page_declares_the_names_someone_else_gave_its_collection(
     from_outside: bool,
 ) -> None:
-    table = _table(0, ["stage", "note"], FieldType.TEXT)
+    table = _table(0, ["stage", "note"], FieldType.TEXT, rows=1)
     table.collection_named_from_outside = from_outside
     table.columns[0].named_from_outside = from_outside
+    # Neither is a column, yet the key field and a hand-edited field show by name.
+    table.key_field = "lead_id"
+    table.rows[0].manual_fields = ["budget"]
+    fields = {"stage": from_outside, "note": False, "lead_id": from_outside}
+    pipeline = _pipeline("c0", fields | {"budget": from_outside}, from_outside)
     numbers = PageCollectionNumbers(
         kind="collection_numbers",
         index=1,
@@ -254,10 +262,17 @@ def test_a_page_declares_the_names_someone_else_gave_its_collection(
         block=StatsBlock(type="stats", items=[StatItem(label="Booked", value="1")]),
     )
 
-    parts = _outside_parts(ResolvedPage(title="Leads", sections=[table, numbers]))
+    parts = _outside_parts(
+        ResolvedPage(title="Leads", sections=[table, numbers]),
+        PageSources(collections={"c0": pipeline}),
+    )
 
     names = [p for p in parts if isinstance(p, list) and "Pipeline" in p]
-    assert names == ([["Pipeline", "stage"], ["Pipeline"]] if from_outside else [])
+    assert names == (
+        [["Pipeline", "stage", "lead_id", "budget"], ["Pipeline"]]
+        if from_outside
+        else []
+    )
 
 
 @pytest.mark.parametrize("from_outside", [True, False], ids=["a workflow's", "owner's"])
@@ -290,7 +305,6 @@ def test_cards_a_board_and_a_chart_declare_the_names_someone_else_gave(
             "kind": "collection_board",
             "index": 1,
             "group_by": "stage",
-            "group_named_from_outside": from_outside,
             "card_title": note,
             "card_fields": [deal],
             "columns": [],
@@ -301,11 +315,18 @@ def test_cards_a_board_and_a_chart_declare_the_names_someone_else_gave(
         {**source, "kind": "collection_chart", "index": 2}
     )
 
-    parts = _outside_parts(ResolvedPage(title="Leads", sections=[cards, board, chart]))
+    # "stage" groups the board but is on no card; a card's row can still name it.
+    fields = {"deal": from_outside, "note": False, "stage": from_outside}
+    pipeline = _pipeline("c1", fields, from_outside)
+
+    parts = _outside_parts(
+        ResolvedPage(title="Leads", sections=[cards, board, chart]),
+        PageSources(collections={"c1": pipeline}),
+    )
 
     names = [p for p in parts if isinstance(p, list) and "Pipeline" in p]
-    expected = [["Pipeline", "deal"], ["Pipeline", "stage", "deal"], ["Pipeline"]]
-    assert names == (expected if from_outside else [])
+    every = ["Pipeline", "deal", "stage"]
+    assert names == ([every, every, ["Pipeline"]] if from_outside else [])
 
 
 def test_learned_card_options_are_judged_even_when_no_row_matches() -> None:
@@ -339,8 +360,27 @@ def test_learned_card_options_are_judged_even_when_no_row_matches() -> None:
     )
 
     for section in (cards, board):
-        parts = _outside_parts(ResolvedPage(title="Leads", sections=[section]))
+        parts = _outside_parts(
+            ResolvedPage(title="Leads", sections=[section]), PageSources()
+        )
         assert ["Learned stage"] in parts, section.kind
+
+
+def _pipeline(
+    collection_id: str, fields: dict[str, bool], named_from_outside: bool
+) -> CollectionInfo:
+    """Pipeline, each field named by a workflow (True) or by the owner."""
+    return CollectionInfo(
+        id=collection_id,
+        name="Pipeline",
+        fields=[
+            CollectionField(name=n, type=FieldType.TEXT, named_from_outside=outside)
+            for n, outside in fields.items()
+        ],
+        revision=1,
+        updated_at=datetime.now(UTC),
+        named_from_outside=named_from_outside,
+    )
 
 
 def _table(

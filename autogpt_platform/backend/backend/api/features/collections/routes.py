@@ -32,6 +32,7 @@ from backend.data.collections.model import (
     StaleRowError,
 )
 from backend.data.collections.schema import SchemaChange
+from backend.data.collections.zones import owner_zone
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
 
@@ -69,6 +70,8 @@ class CollectionListResponse(BaseModel):
 
 class CollectionResponse(BaseModel):
     collection: CollectionInfo
+    # The owner's time zone, which their times are read, shown and edited in.
+    zone: str
     limits: CollectionLimits = Field(default_factory=_limits)
 
 
@@ -121,7 +124,10 @@ async def get_collection(
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> CollectionResponse:
     await _require_flag(user_id)
-    return CollectionResponse(collection=await _owned(user_id, collection_id))
+    return CollectionResponse(
+        collection=await _owned(user_id, collection_id),
+        zone=await owner_zone(user_id),
+    )
 
 
 @router.get("/{collection_id}/rows", operation_id="list_collection_rows")
@@ -333,7 +339,8 @@ async def update_collection(
     owned = await _owned(user_id, collection_id)
     change = SchemaChange.model_validate(body.model_dump())
     return CollectionResponse(
-        collection=await db.change_schema(user_id, owned.id, change, writer=OWNER)
+        collection=await db.change_schema(user_id, owned.id, change, writer=OWNER),
+        zone=await owner_zone(user_id),
     )
 
 

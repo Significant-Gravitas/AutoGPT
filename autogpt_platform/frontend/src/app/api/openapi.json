@@ -26381,10 +26381,11 @@
       "CollectionResponse": {
         "properties": {
           "collection": { "$ref": "#/components/schemas/CollectionInfo" },
+          "zone": { "type": "string", "title": "Zone" },
           "limits": { "$ref": "#/components/schemas/CollectionLimits" }
         },
         "type": "object",
-        "required": ["collection"],
+        "required": ["collection", "zone"],
         "title": "CollectionResponse"
       },
       "CollectionRowRecord": {
@@ -37564,11 +37565,6 @@
             "title": "Title"
           },
           "group_by": { "type": "string", "title": "Group By" },
-          "group_named_from_outside": {
-            "type": "boolean",
-            "title": "Group Named From Outside",
-            "default": false
-          },
           "card_title": { "$ref": "#/components/schemas/PageTableColumn" },
           "card_fields": {
             "items": { "$ref": "#/components/schemas/PageTableColumn" },
