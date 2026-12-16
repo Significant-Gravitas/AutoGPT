@@ -244,10 +244,16 @@ async def test_associate_creates_the_default_association(hubspot, object_type):
     assert outputs == {"association": result, "status": "associated"}
 
 
-async def test_associate_fails_when_hubspot_reports_an_error(hubspot):
-    hubspot(
-        "put", {"status": "COMPLETE", "numErrors": 1, "errors": [{"message": "no"}]}
-    )
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"status": "COMPLETE", "numErrors": 1, "errors": [{"message": "no"}]},
+        {"status": "PENDING", "numErrors": 0},
+    ],
+    ids=["errors", "not-complete"],
+)
+async def test_associate_fails_when_hubspot_does_not_complete_it(hubspot, result):
+    hubspot("put", result)
 
     with pytest.raises(ValueError, match="did not associate"):
         await _run(HubSpotAssociateDealBlock(), deal_id="9", object_id="42")

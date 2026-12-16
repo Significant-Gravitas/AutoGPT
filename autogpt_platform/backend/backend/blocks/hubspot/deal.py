@@ -359,9 +359,11 @@ class HubSpotAssociateDealBlock(_HubSpotDealsAPI, Block):
             f"{API_URL}/crm/v4/objects/deal/{deal_id}/associations/default/"
             f"{input_data.object_type}/{object_id}",
         )
-        if result.get("numErrors"):
+        # HubSpot answers with a batch whose status says whether it finished.
+        if result.get("numErrors") or result.get("status") != "COMPLETE":
             raise ValueError(
-                f"HubSpot did not associate the deal: {result.get('errors')}"
+                f"HubSpot did not associate the deal ({result.get('status')}): "
+                f"{result.get('errors') or 'no errors given'}"
             )
         yield "association", result
         yield "status", "associated"
