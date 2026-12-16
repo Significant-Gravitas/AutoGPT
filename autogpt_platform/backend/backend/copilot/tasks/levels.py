@@ -16,9 +16,11 @@ deadline is cut off, leaving level 1's decision as it was.
 ``LevelsResult.amend`` adds what the levels decided to level 1's write: the
 title, the next step for a task closed with none (a repeat its closing
 reply offered in text, ``reply_step.closing_step``, else level 3's one-time
-step), their events, and the level that set the status. The standing line
-is level 1's alone. The reply's repeat needs no model call, so it is read
-before level 3 and kept when level 3 is cut off or fails.
+step), their events, and the level that set the status. A close that takes
+a next step here is not marked seen, as level 1 marks a close with nothing
+to show. The standing line is level 1's alone. The reply's repeat needs no
+model call, so it is read before level 3 and kept when level 3 is cut off
+or fails.
 """
 
 import asyncio
@@ -103,7 +105,11 @@ class LevelsResult(BaseModel):
         if self.title is not None:
             changes = changes.model_copy(update={"title": self.title})
         if self.next_step is not None:
-            changes = changes.model_copy(update={"next_step": self.next_step})
+            # Level 1 marks a close with nothing to show seen; a next step is
+            # something to show, so the result stays new for Home and email.
+            changes = changes.model_copy(
+                update={"next_step": self.next_step, "seen_at": None}
+            )
         level = _LEVEL_OF_REASON.get(self.decision.reason)
         if level is not None:
             events = [_by_level(event, level) for event in events]

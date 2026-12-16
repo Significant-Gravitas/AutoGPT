@@ -326,6 +326,64 @@ async def test_otto_s_text_repeat_in_the_turn_that_hands_the_work_out_lands_on_i
     assert done.next_step == task.next_step
 
 
+def _teammate_answers(otto_chat: str, reply: str) -> list[ChatMessage]:
+    """The teammate's turn with no file: the work Otto sent and its report
+    in words, ending with *reply*."""
+    return [_teammate_reports(otto_chat)[0], assistant_row(1, reply)]
+
+
+async def _home_result(user_id: str, task_id: str) -> tuple[bool, bool]:
+    """Whether Home shows *task_id* as a result, and whether that card reads
+    as seen."""
+    feed = await load_home_feed(user_id, datetime.now(UTC))
+    shown = [c for c in feed.cards if c.kind == "result" and c.task.id == task_id]
+    return bool(shown), bool(shown) and shown[0].task.seen
+
+
+async def test_a_repeat_offered_as_the_work_comes_back_with_no_file_shows_on_home(
+    user_id,
+):
+    """The teammate reports in words and offers a repeat: the close has no
+    file, count or step done, but the repeat is something to show, so the
+    result is on Home, new, with its row."""
+    expert_id = await new_expert(user_id)
+    otto_chat = await new_chat(user_id)
+    thread = await _teammate_thread(user_id, expert_id, otto_chat)
+    await turn_ends(user_id, otto_chat, 1, _otto_delegates(thread, "running"))
+    reply = f"This week's numbers are up 4%.\n\n{TEXT_REPEAT}"
+
+    await turn_ends(user_id, thread, 2, _teammate_answers(otto_chat, reply))
+
+    [task] = await expert_tasks.list_chat_tasks(thread, user_id)
+    assert task.status == S.DONE and task.seen_at is None
+    assert _repeat_of(task) == (TEXT_REPEAT, FRIDAY_BUTTON, "0 8 * * 5", "offered")
+    assert await _home_result(user_id, task.id) == (True, False)
+
+
+async def test_otto_s_repeat_after_a_quiet_finish_brings_the_result_to_home(user_id):
+    """The teammate's report had nothing to show, so it closed seen; Otto's
+    next reply offers a repeat for it, and the result comes to Home, new."""
+    expert_id = await new_expert(user_id)
+    otto_chat = await new_chat(user_id)
+    thread = await _teammate_thread(user_id, expert_id, otto_chat)
+    await turn_ends(user_id, otto_chat, 1, _otto_delegates(thread, "running"))
+    await turn_ends(
+        user_id, thread, 2, _teammate_answers(otto_chat, "Numbers are up 4%.")
+    )
+    [task] = await expert_tasks.list_chat_tasks(thread, user_id)
+    assert task.status == S.DONE and task.seen_at == task.finished_at
+    assert await _home_result(user_id, task.id) == (False, False)
+
+    await _otto_answers_again(
+        user_id, otto_chat, f"Here is the weekly report.\n\n{TEXT_REPEAT}"
+    )
+
+    kept = await expert_tasks.get_expert_task(task.id, user_id)
+    assert _repeat_of(kept) == (TEXT_REPEAT, FRIDAY_BUTTON, "0 8 * * 5", "offered")
+    assert kept is not None and kept.seen_at is None
+    assert await _home_result(user_id, task.id) == (True, False)
+
+
 @pytest.mark.parametrize(
     "data, state, replaced",
     [

@@ -14,16 +14,22 @@ a one-time offer stays level 3's to write.
 
 Two places read it, both after the turn and inside the keeper's own time:
 
-- ``levels``: a task this run closes with no step of its own takes the
-  reply's repeat, read before level 3 so level 3's deadline or failure
-  never costs it, and level 3 is not asked for a step.
+- ``levels``: a task this run closes with no step of its own, the one the
+  reply belongs to (``TaskFacts.holds_chat_facts``), takes the reply's
+  repeat, read before level 3 so level 3's deadline or failure never
+  costs it, and level 3 is not asked for a step. Its close is then not
+  marked seen: the repeat is something to show.
 - ``keeper``, in a chat with no open task of its own (Otto's, whose work
   came back from a teammate): the task ``offered_step.task_for_step``
   picks, which may still be open. It fills a task with no step, or
   replaces a one-time step the keeper wrote (level 3's, from the
   teammate's chat, which often runs first); a step a tool call wrote, a
-  repeat, or one the person answered stays. Version-checked, once more on a
-  lost write.
+  repeat, or one the person answered stays. A task that closed seen, with
+  nothing to show, is new again. Version-checked, once more on a lost
+  write.
+
+A task still titled "Getting started" or "New task" gets no row: a routine
+by that name says nothing of the work.
 
 Neither raises: what fails is logged, and the turn and the rest of the
 keeping go on.
@@ -44,7 +50,7 @@ from backend.copilot.tasks.offered_step import (
 )
 from backend.copilot.tasks.reply_offer import ReplyOffer, repeat_offer, reply_end
 from backend.copilot.tasks.start import ChatRead
-from backend.copilot.tasks.words import trim_words
+from backend.copilot.tasks.words import GETTING_STARTED, UNTITLED, trim_words
 from backend.data.db_accessors import expert_tasks_db
 from backend.data.expert_task_models import (
     ExpertTask,
@@ -57,6 +63,9 @@ logger = logging.getLogger(__name__)
 
 # How many of a task's newest events are read for who offered its step.
 _EVENTS_READ = 20
+# Titles that name no work: a routine called this says nothing of what it
+# does, and one called "Getting started" reads as an opening question.
+_PLACEHOLDER_TITLES = frozenset({GETTING_STARTED, UNTITLED})
 
 
 def closing_step(
@@ -69,12 +78,16 @@ def closing_step(
 ) -> ExpertTaskNextStep | None:
     """The repeat the reply that closes *task* offers, for a task this run
     closes (*decision* Done, the saved facts not yet) with no step, on a
-    turn someone watched; None otherwise, or when reading it fails."""
+    turn someone watched, when the reply is its own (*facts* hold the
+    chat's); None otherwise, or when reading it fails."""
     closing = (
         decision.status == ExpertTaskStatus.DONE
         and facts.status != ExpertTaskStatus.DONE
     )
     if not closing or task.next_step is not None or unattended:
+        return None
+    # Another task closing in the same turn never takes the reply's words.
+    if not facts.holds_chat_facts:
         return None
     try:
         offer = repeat_offer(reply_end(rows, after_sequence=task.last_sequence))
@@ -123,11 +136,16 @@ async def _store(
         step = _step(offer, task)
         if step is None:
             return
+        # Seen as it finished means it closed with nothing to show; the
+        # repeat is something to show, so the result is new again.
+        quiet = task.seen_at is not None and task.seen_at == task.finished_at
         written = await db.update_expert_task(
             task.id,
             task.user_id,
             expected_version=task.version,
-            changes=ExpertTaskChanges(next_step=step),
+            changes=ExpertTaskChanges(
+                next_step=step, clear=frozenset({"seen_at"} if quiet else ())
+            ),
             events=[reply_step_event(turn_id)],
         )
         if written is not None:
@@ -154,7 +172,11 @@ async def _replaceable(task: ExpertTask) -> bool:
 def _step(offer: ReplyOffer, task: ExpertTask) -> ExpertTaskNextStep | None:
     """The step for *offer* on *task*, by the checks every step passes. Its
     title is the task's own, in the person's words, so a short form they
-    wrote ("Weekly KPI report") still gets the row; None (logged) otherwise."""
+    wrote ("Weekly KPI report") still gets the row; None (logged) otherwise,
+    and for a task whose title names no work yet."""
+    if task.title in _PLACEHOLDER_TITLES:
+        logger.info(f"Task {task.id[:8]}: the reply's repeat has no row (no title)")
+        return None
     step, problem = next_step_from(
         {
             "ask": offer.ask,

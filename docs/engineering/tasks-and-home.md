@@ -574,9 +574,12 @@ seen in the write that closes it, with `seenAt` equal to its `finishedAt`.
 Home shows no result card for it and Otto's email tells no finish
 (`expert_task_email_sql`: a result seen at its finish is no item, which
 holds although the database stamps the entry into DONE a moment after the
-keeper reads its clock). An opening question with nothing to show is not
-Done at all (`setup_closed` above), so it never reads "I finished “Getting
-started”.".
+keeper reads its clock). A next step the levels add in that write (the
+reply's repeat, or level 3's one-time step) is something to show, so that
+close is not marked seen; a repeat Otto's reply offers later for a task
+that closed seen clears its `seenAt`, and the result shows as new. An
+opening question with nothing to show is not Done at all (`setup_closed`
+above), so it never reads "I finished “Getting started”.".
 
 A task a reply that saved a file started (origin `FILE`) is Done once its
 turn completes with no step open (rule 7e, reason `file_saved`), with the
@@ -920,9 +923,13 @@ the server's button for the cron, the question when a card may show it
 (else "Want this done every Friday at 8:00 AM?"), the task's own title (in
 the person's words, so only its length is checked) and a prompt the server
 writes, with a `next_step_offered` event
-(`{"repeats": true, "by": "keeper", "from": "reply"}`). A task this run
-closes with no step takes it, read before level 3 so a level 3 that runs
-out of time or fails keeps it, and level 3 is then asked for no step. In a
+(`{"repeats": true, "by": "keeper", "from": "reply"}`). The task this run
+closes with no step takes it when the reply is its own
+(`TaskFacts.holds_chat_facts`; another task closing in the same turn does
+not), read before level 3 so a level 3 that runs out of time or fails
+keeps it, and level 3 is then asked for no step. A task still titled
+"Getting started" or "New task" gets no row, since a routine by that name
+says nothing of the work. In a
 chat with no open task of its own (Otto's), it goes on the task
 `offer_next_step` would pick, where it
 fills a task with no step or replaces a one-time step the keeper wrote (the

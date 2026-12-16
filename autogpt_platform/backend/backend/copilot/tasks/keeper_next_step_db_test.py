@@ -16,6 +16,7 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     BASE_TIME,
     TURN_ENDED,
     assistant_row,
+    held_result,
     save_rows,
     todo_call,
     user_row,
@@ -23,10 +24,11 @@ from backend.copilot.tasks.chat_rows_fixtures import (
 from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
 from backend.copilot.tasks.keeper_fixtures import words_reply
 from backend.data import expert_tasks
-from backend.data.expert_task_fixtures import new_chat, task_draft, task_user
+from backend.data.expert_task_fixtures import new_chat, new_task, task_draft, task_user
 from backend.data.expert_task_models import (
     ExpertTask,
     ExpertTaskChanges,
+    ExpertTaskLinkDraft,
     ExpertTaskNextStep,
 )
 
@@ -269,6 +271,86 @@ async def test_a_task_titled_with_the_person_s_short_form_still_gets_the_repeat(
         "Weekly KPI report",
         "0 8 * * 5",
     )
+
+
+@pytest.mark.parametrize(
+    "title", ["Getting started", "New task"], ids=["opening question", "untitled"]
+)
+async def test_a_task_still_on_a_placeholder_title_gets_no_repeat(user_id, title):
+    """A routine and a scheduled task named "Getting started" say nothing of
+    the work, and stopping one later reads as an opening question closed
+    quietly: no row, rather than one that names nothing."""
+    chat_id, task = await _closing_turn(user_id, FINISHED_WITH_A_REPEAT, title=title)
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    kept = await _kept(task)
+    assert kept.status == S.DONE
+    assert kept.next_step is None
+    events = await expert_tasks.list_task_events(task.id, user_id)
+    assert not [event for event in events if event.kind == "next_step_offered"]
+
+
+async def test_only_the_task_that_holds_the_chat_s_reply_takes_its_repeat(user_id):
+    """Two tasks close in one turn: the older on the approval answered on
+    its own card, the newer (the one the run's signals tie to) on its to-do
+    list. The reply's repeat is the newer one's alone."""
+    chat_id = await new_chat(user_id)
+    older = await new_task(
+        task_draft(
+            user_id,
+            chat_id,
+            origin_ref="call-1",
+            origin=ExpertTaskOrigin.WAITING,
+            title="Send the invoice",
+            steps=(),
+        ),
+        S.NEEDS_YOU,
+    )
+    assert await expert_tasks.link_task(
+        older,
+        user_id,
+        ExpertTaskLinkDraft(
+            kind="approval", ref_id="review-1", tool_call_id="call-1", state="waiting"
+        ),
+    )
+    newer = await expert_tasks.create_expert_task(
+        task_draft(
+            user_id,
+            chat_id,
+            origin_ref="tracked:0",
+            origin=ExpertTaskOrigin.TRACKED,
+            title="Email the venues",
+            steps=("Email them",),
+        )
+    )
+    await save_rows(
+        chat_id,
+        [
+            held_result(
+                1,
+                review_id="review-1",
+                tool_call_id="call-1",
+                outcome="approved",
+                succeeded=True,
+            ),
+            *todo_call(2, "t", ("Email them", "completed")),
+            assistant_row(4, FINISHED_WITH_A_REPEAT),
+        ],
+    )
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    old, new = await _task(older, user_id), await _kept(newer)
+    assert (old.status, new.status) == (S.DONE, S.DONE)
+    assert old.next_step is None
+    assert new.next_step is not None and new.next_step.cron == "0 8 * * 5"
+
+
+async def _task(task_id: str, user_id: str) -> ExpertTask:
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    return task
 
 
 async def _title_owed_too_slow(*args: Any, **kwargs: Any) -> bool:
