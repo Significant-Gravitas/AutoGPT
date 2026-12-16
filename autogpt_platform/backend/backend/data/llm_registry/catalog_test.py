@@ -726,6 +726,27 @@ def test_gpt6_2_astra_bills_at_authored_rates():
     assert entry.context_window == 272000
 
 
+def test_gpt6_3_astra_bills_at_authored_rates():
+    """GPT-6.3 Astra ($8/$40 per 1M, $0.40/1M cached input, same as 6.2
+    Astra) -- flat tier and per-1M projections must match the authored
+    catalog entry."""
+    astra = LLMModel("gpt-6.3-astra")
+    assert astra is LLMModel.GPT6_3_ASTRA
+    assert MODEL_COST[astra] == 16
+    assert TOKEN_COST[astra].model_dump() == {
+        "input": 1200.0,
+        "output": 6000.0,
+        "cache_read": 60.0,
+        "cache_creation": 0.0,
+    }
+    assert MODEL_METADATA[astra].max_output_tokens == 128000
+    entry = next(m for m in CATALOG.models if m.slug == "gpt-6.3-astra")
+    assert entry.price_tier == 3
+    assert entry.context_window == 1050000
+    # Prompts stop at the 272K base-price tier (longer ones bill at $16/$60).
+    assert entry.max_input_tokens == 272000
+
+
 def test_gpt6_sol_bills_at_authored_rates():
     """GPT-6 Sol (OpenAI list price $2/$10 per 1M, the cost-efficient
     high-end tier below Astra) — flat tier and per-1M projections must
@@ -1180,16 +1201,17 @@ def test_qwen4_max_bills_at_authored_rates():
 
 
 def test_qwen3_8_flash_bills_at_authored_rates():
-    """Qwen 3.8 Flash (OpenRouter, live list price $0.113/$0.382 per 1M,
-    $0.014/1M cached input, $0.177/1M cache write) — flat tier and per-1M
-    projections must match the authored catalog entry."""
+    """Qwen 3.8 Flash (OpenRouter, Alibaba first-party list price
+    $0.15/$0.47 per 1M, $0.016/1M cached input, $0.20/1M cache write) —
+    flat tier and per-1M projections must match the authored catalog
+    entry."""
     qwen_flash = LLMModel("qwen/qwen3.8-flash")
     assert MODEL_COST[qwen_flash] == 1
     assert TOKEN_COST[qwen_flash].model_dump() == {
-        "input": 16.95,
-        "output": 57.3,
-        "cache_read": 2.1,
-        "cache_creation": 26.55,
+        "input": 22.5,
+        "output": 70.5,
+        "cache_read": 2.4,
+        "cache_creation": 30.0,
     }
     assert MODEL_METADATA[qwen_flash].max_output_tokens == 131072
     qwen_flash_entry = next(m for m in CATALOG.models if m.slug == "qwen/qwen3.8-flash")

@@ -161,10 +161,6 @@ class UpdateTrackingModel(BaseModel, Generic[T]):
             self._updated_fields.add(name)
         super().__setattr__(name, value)
 
-    def mark_updated(self, field_name: str) -> None:
-        if field_name in UpdateTrackingModel.model_fields:
-            self._updated_fields.add(field_name)
-
     def clear_updates(self) -> None:
         self._updated_fields.clear()
 
@@ -1348,10 +1344,12 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     )
 
     expert_avatar_model: str = Field(
-        default="gpt-image-2-2026-04-21",
+        default="gemini-nano-banana-3",
         description=(
-            "OpenAI image-edit model for brand-constrained Expert avatar candidates; "
-            "the design system pins this dated snapshot"
+            "Image model for brand-constrained Expert avatar candidates. A "
+            "gemini-* model runs on the Gemini API (GEMINI_API_KEY); any other "
+            "name is an OpenAI image-edit model (OPENAI_API_KEY). Either must "
+            "take several reference images and return an opaque PNG"
         ),
     )
 
@@ -1647,6 +1645,13 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
                 f"{UserNotificationsAudience.SUBSCRIBERS.value}"
             )
             return UserNotificationsAudience.SUBSCRIBERS
+
+    posthog_prompts_label: str = Field(
+        default="",
+        description="PostHog prompt label the AutoPilot and onboarding prompts "
+        "are read at. Empty reads 'production' in production and the latest "
+        "version elsewhere; 'latest' reads the latest version.",
+    )
 
     posthog_flag_definition_cache: FlagDefinitionCacheBackend = Field(
         default=FlagDefinitionCacheBackend.REDIS,
@@ -2089,8 +2094,9 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
 
     gemini_api_key: str = Field(
         default="",
-        description="Gemini Developer API key for the onboarding voice interview: "
-        "the live call and its scope classifier",
+        description="Gemini Developer API key for the onboarding voice interview "
+        "(the live call and its scope classifier) and for Expert avatar "
+        "generation (EXPERT_AVATAR_MODEL)",
     )
     livekit_api_key: str = Field(
         default="",
@@ -2179,13 +2185,6 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     ayrshare_api_key: str = Field(default="", description="Ayrshare API Key")
     ayrshare_jwt_key: str = Field(default="", description="Ayrshare private Key")
 
-    # Langfuse prompt management (no tracing, see backend/util/langfuse_prompts.py)
-    langfuse_public_key: str = Field(default="", description="Langfuse public key")
-    langfuse_secret_key: str = Field(default="", description="Langfuse secret key")
-    langfuse_host: str = Field(
-        default="https://cloud.langfuse.com", description="Langfuse host URL"
-    )
-
     # PostHog analytics
     posthog_api_key: str = Field(default="", description="PostHog API key")
     posthog_host: str = Field(
@@ -2197,6 +2196,25 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
         "Feature Flags), for local flag evaluation; without it flag reads fall back "
         "to a remote /flags call. A personal API key also works, but PostHog is "
         "deprecating that use.",
+    )
+    # PostHog Prompts (backend/util/posthog_prompts.py)
+    posthog_prompts_api_key: str = Field(
+        default="",
+        description="PostHog personal API key (phx_...) with only the "
+        "llm_prompt:read scope, for reading the AutoPilot and onboarding prompts; "
+        "best created on a dedicated service member. Without it the prompts in "
+        "code are used.",
+    )
+    posthog_prompts_project_api_key: str = Field(
+        default="",
+        description="Project API key (phc_...) of the PostHog project the prompts "
+        "are read from. Defaults to POSTHOG_API_KEY; set it to read another "
+        "project's prompts, e.g. prod's from dev.",
+    )
+    posthog_prompts_host: str = Field(
+        default="https://eu.posthog.com",
+        description="PostHog app host the prompts are read from (not the "
+        "ingestion host)",
     )
     # Account deletion removes the PostHog person through the private API,
     # which the project key above cannot call.

@@ -22,6 +22,7 @@ from fastapi import (
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from starlette.status import (
+    HTTP_400_BAD_REQUEST,
     HTTP_402_PAYMENT_REQUIRED,
     HTTP_429_TOO_MANY_REQUESTS,
     HTTP_503_SERVICE_UNAVAILABLE,
@@ -41,6 +42,8 @@ from backend.executor.direct_block_execution import (
     DirectBlockExecutionBusyError,
     DirectBlockExecutionLimitError,
     DirectBlockExecutionTimeoutError,
+    DirectBlockNeedsCredentialsError,
+    check_direct_block_credentials,
     claim_direct_block_execution_slot,
     run_block_in_child,
 )
@@ -157,6 +160,10 @@ async def execute_graph_block(
         raise HTTPException(status_code=404, detail=f"Block #{block_id} not found.")
     if obj.disabled:
         raise HTTPException(status_code=403, detail=obj.disabled_message())
+    try:
+        check_direct_block_credentials(obj, data)
+    except DirectBlockNeedsCredentialsError as e:
+        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
     user = await get_user_by_id(user_id)
     if not user:
