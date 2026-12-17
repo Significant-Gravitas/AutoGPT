@@ -6,14 +6,23 @@ the backend: callers get a link to ``/api/desktop-preview`` carrying an
 encrypted, owner-bound, expiring token, and the endpoint redirects the owner
 to the real URL with ``Cache-Control: no-store``.  A chat message, a share
 link or a copied card holds the token, never the credential.
+
+A link also names the stream it was issued for.  The turn-end pause stops
+that stream, yet a request to its URL would still wake the paused box
+through E2B, outside the backend: no stream, no proxy login, nothing to
+show.  So a link whose stream is no longer the owner's current one is not
+redirected (``stream_is_current``).
 """
 
-from typing import Literal
+import hashlib
+import hmac
+from typing import Literal, Optional
 from urllib.parse import urlencode
 
 from cryptography.fernet import InvalidToken
 from pydantic import BaseModel, ValidationError
 
+from backend.data.redis_client import get_redis_async
 from backend.util.encryption import JSONCryptor
 
 # The token is bound to the owner and only redeemable with the owner's
@@ -26,9 +35,19 @@ class DesktopPreview(BaseModel):
     purpose: Literal["e2b-desktop-preview"]
     user_id: str
     url: str
+    # Where the owner's current stream password is kept, and a digest of the
+    # one this link's stream started under.  Absent on links issued before.
+    stream_key: Optional[str] = None
+    password_digest: Optional[str] = None
 
 
-def create_preview_link(user_id: str, live_url: str) -> str:
+def create_preview_link(
+    user_id: str,
+    live_url: str,
+    *,
+    stream_key: Optional[str] = None,
+    password: Optional[str] = None,
+) -> str:
     """An owner-bound link to *live_url* that discloses nothing about it.
 
     Origin-relative: the owner redeems it on whatever origin they are on, so
@@ -39,14 +58,18 @@ def create_preview_link(user_id: str, live_url: str) -> str:
         raise ValueError("Live view requires an authenticated user")
     token = JSONCryptor().encrypt(
         DesktopPreview(
-            purpose="e2b-desktop-preview", user_id=user_id, url=live_url
+            purpose="e2b-desktop-preview",
+            user_id=user_id,
+            url=live_url,
+            stream_key=stream_key,
+            password_digest=_digest(password) if password else None,
         ).model_dump()
     )
     return f"/api/proxy/api/desktop-preview?{urlencode({'token': token})}"
 
 
-def resolve_preview_link(user_id: str, token: str) -> str | None:
-    """The live URL behind *token*, only for the user it was issued to."""
+def resolve_preview_link(user_id: str, token: str) -> DesktopPreview | None:
+    """The preview behind *token*, only for the user it was issued to."""
     try:
         data = JSONCryptor().fernet.decrypt(token.encode(), ttl=PREVIEW_LINK_TTL)
         preview = DesktopPreview.model_validate_json(data)
@@ -54,4 +77,26 @@ def resolve_preview_link(user_id: str, token: str) -> str | None:
         return None
     if not user_id or preview.user_id != user_id:
         return None
-    return preview.url
+    return preview
+
+
+async def stream_is_current(preview: DesktopPreview) -> bool:
+    """Whether *preview*'s stream is still the one its box serves.
+
+    The owner's stream password is dropped or blanked when the stream stops
+    and expires with the box's running time, so any other value means the
+    stream behind this link is gone.  A link from before streams were named
+    cannot tell, and is taken as current.
+    """
+    if preview.stream_key is None or preview.password_digest is None:
+        return True
+    redis = await get_redis_async()
+    raw = await redis.get(preview.stream_key)
+    current = raw.decode() if isinstance(raw, bytes) else raw
+    if not current:
+        return False
+    return hmac.compare_digest(_digest(current), preview.password_digest)
+
+
+def _digest(password: str) -> str:
+    return hashlib.sha256(password.encode()).hexdigest()
