@@ -21,6 +21,8 @@ from . import ingest, rollout, tiers
 from .client import derive_memory_group_id
 from .scope import MemoryScope
 
+REFUSED = "Shared memory isn't available for this account."
+
 
 @pytest.fixture(autouse=True)
 def _rollout_off(monkeypatch: pytest.MonkeyPatch, _enable_shared_memory_rollout):
@@ -78,7 +80,7 @@ async def test_off_warm_and_default_search_keep_only_personal_memory(expert_id):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tier", ["org", "team"])
 async def test_off_rejects_explicit_shared_search_and_store(tier):
-    with pytest.raises(tiers.TierError, match="not enabled"):
+    with pytest.raises(tiers.TierError, match=REFUSED):
         await tiers.resolve_search_targets("user-1", "org-1", tier)
     session = ChatSession.new(
         "user-1", dry_run=False, organization_id="org-1", team_id="team-1"
@@ -90,7 +92,7 @@ async def test_off_rejects_explicit_shared_search_and_store(tier):
             "user-1", session, name="Policy", content="A shared policy", tier=tier
         )
     assert isinstance(result, ErrorResponse)
-    assert "not enabled" in result.message
+    assert result.message == REFUSED
     enqueue.assert_not_awaited()
 
 
@@ -154,7 +156,40 @@ async def test_off_shared_forget_does_not_offer_admin_features(tool):
         "user-1", ChatSession.new("user-1", dry_run=False), tier="org"
     )
     assert isinstance(result, ErrorResponse)
-    assert "not enabled" in result.message
+    assert result.message == REFUSED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tier", ["org", "team"])
+async def test_with_organizations_on_the_refusal_names_shared_memory_only(
+    monkeypatch: pytest.MonkeyPatch, tier: str
+):
+    # Shared memory is left out of the organizations rollout, so an account
+    # with organizations on is refused too, and mustn't be told they're off.
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    monkeypatch.setattr(rollout, "SHARED_MEMORY", False)
+    assert await org_rollout.org_collaboration_enabled("user-1")
+
+    with pytest.raises(tiers.TierError, match=REFUSED):
+        await tiers.resolve_search_targets("user-1", "org-1", tier)
+    session = ChatSession.new(
+        "user-1", dry_run=False, organization_id="org-1", team_id="team-1"
+    )
+    with patch(
+        "backend.copilot.tools.graphiti_store.enqueue_episode", AsyncMock()
+    ) as enqueue:
+        stored = await MemoryStoreTool()._execute(
+            "user-1", session, name="Policy", content="A shared policy", tier=tier
+        )
+    assert isinstance(stored, ErrorResponse)
+    assert stored.message == REFUSED
+    enqueue.assert_not_awaited()
+    for tool in (MemoryForgetSearchTool(), MemoryForgetConfirmTool()):
+        forgotten = await tool._execute(
+            "user-1", ChatSession.new("user-1", dry_run=False), tier=tier
+        )
+        assert isinstance(forgotten, ErrorResponse)
+        assert forgotten.message == REFUSED
 
 
 def test_baseline_and_sdk_hide_shared_arguments_without_mutating_enabled_schema():

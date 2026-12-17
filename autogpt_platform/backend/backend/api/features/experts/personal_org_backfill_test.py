@@ -1,4 +1,3 @@
-import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -9,13 +8,7 @@ from prisma import Prisma
 
 from backend.data.db import prisma
 
-pytestmark = [
-    pytest.mark.asyncio,
-    pytest.mark.skipif(
-        os.environ.get("RUN_ORG_ISOLATION_DB_TESTS") != "1",
-        reason="Requires an isolated migrated PostgreSQL database",
-    ),
-]
+pytestmark = pytest.mark.asyncio
 
 _MIGRATIONS = Path(__file__).parents[4] / "migrations"
 

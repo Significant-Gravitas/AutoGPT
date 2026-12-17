@@ -1,10 +1,12 @@
 # Organization rollout
 
-Organizations (team workspaces, the organization switcher and settings, sharing,
-transfers and shared memory) are off for every account until they are turned on
-for it. One gate decides, `org_collaboration_enabled` in
-`backend/api/features/orgs/rollout.py`, and `GET /api/feature-flags` gives the
-browser the same answer as `SHOW_ORG_SETTINGS`. It checks, in order:
+Organizations (team workspaces, the organization switcher and settings, sharing
+and transfers) are off for every account until they are turned on for it.
+Shared memory and shared chats stay off even then (see
+[Left out of the rollout](#left-out-of-the-rollout)). One gate decides,
+`org_collaboration_enabled` in `backend/api/features/orgs/rollout.py`, and
+`GET /api/feature-flags` gives the browser the same answer as
+`SHOW_ORG_SETTINGS`. It checks, in order:
 
 1. **Installation override.** `FORCE_FLAG_SHOW_ORG_SETTINGS=true` or `false` on
    the backend decides for every account; build the frontend with the matching
@@ -211,6 +213,18 @@ and converting a personal organization, drop the cached copy at once.
 
 Every plan change and credit grant writes an `AuditLog` row (`entityType`
 `OrganizationSubscription` or `OrgCreditGrant`, actor = the admin).
+
+## Left out of the rollout
+
+Shared memory and shared chats (adding people to a chat) stay off with
+organizations on, whether the flag or an admin's grant turned them on. Their
+routes (`api/features/orgs/memory_routes.py` and
+`api/features/chat/participants.py`) aren't mounted, and `SHARED_MEMORY` in
+`backend/copilot/graphiti/rollout.py` keeps the memory tools personal. Their
+code stays. `api/request_path/closed_doors_test.py` keeps both closed. To open
+one, mount its routes and delete its lines in that test, and for shared memory
+turn `SHARED_MEMORY` on and bring back its public page,
+`docs/platform/organizations/shared-memory.md`, from git history.
 
 ## Disabled behavior
 

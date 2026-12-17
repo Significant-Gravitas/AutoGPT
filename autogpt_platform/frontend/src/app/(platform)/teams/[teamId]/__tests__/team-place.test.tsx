@@ -3,10 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  getGetV2ListParticipantsMockHandler,
-  getGetV2ListSessionsMockHandler,
-} from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { getGetV2ListSessionsMockHandler } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { getGetV1ListAllExecutionsMockHandler200 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
 import {
   getGetV2ListLibraryAgentsMockHandler,
@@ -154,26 +151,6 @@ beforeEach(() => {
       sessions: [OWN_CHAT, SHARED_CHAT],
       total: 2,
     }),
-    getGetV2ListParticipantsMockHandler({
-      is_multiplayer: true,
-      owner_user_id: "user-sam",
-      participants: [
-        {
-          user_id: "user-sam",
-          role: "owner",
-          name: "Sam",
-          email: "sam@acme.test",
-          joined_at: new Date("2026-12-01T10:00:00Z"),
-        },
-        {
-          user_id: ME,
-          role: "member",
-          name: "Me Myself",
-          email: "me@acme.test",
-          joined_at: new Date("2026-12-01T11:00:00Z"),
-        },
-      ],
-    }),
     getGetV2ListLibraryAgentsMockHandler({
       agents: [WORKFLOW],
       pagination: {
@@ -250,14 +227,14 @@ describe("A member's team place", () => {
     expect(
       screen.getByRole("tab", { name: "Chats", selected: true }),
     ).toBeDefined();
-    // The shared chat names the other people in it, not the person reading.
+    // A chat shared with the person lists apart. Who else is in it isn't
+    // read: shared chats are left out of the organizations rollout.
     const shared = screen.getByRole("region", {
       name: "Shared chats you're in",
     });
     expect(within(shared).getByText("Launch banners")).toBeDefined();
-    expect(await within(shared).findByText("With Sam")).toBeDefined();
+    expect(within(shared).getByText("Shared chat")).toBeDefined();
     expect(within(shared).queryByText("Plan the Q1 launch")).toBeNull();
-    expect(screen.queryByText(/Me Myself/)).toBeNull();
 
     await userEvent.click(screen.getByRole("tab", { name: "Workflows" }));
     expect(await screen.findByText("Banner resizer")).toBeDefined();

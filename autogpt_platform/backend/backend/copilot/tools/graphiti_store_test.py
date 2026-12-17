@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from backend.copilot.graphiti import rollout
 from backend.copilot.graphiti.ingest import MAX_EPISODE_BODY_BYTES
 from backend.copilot.graphiti.scope import MemoryScope
 from backend.copilot.model import ChatSession
@@ -15,6 +16,7 @@ from backend.copilot.tools.models import ErrorResponse, MemoryStoreResponse
 
 @pytest.fixture(autouse=True)
 def _enable_shared_memory_rollout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rollout, "SHARED_MEMORY", True)
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
 
 

@@ -52,7 +52,7 @@ from redis.asyncio import Redis
 
 from backend.copilot import database_manager_fixtures
 
-from . import recall_forget, scope_lock
+from . import recall_forget, rollout, scope_lock
 from .client import _build_graphiti
 from .config import graphiti_config
 from .falkordb_driver import AutoGPTFalkorDriver
@@ -66,7 +66,10 @@ database_manager = database_manager_fixtures.database_manager
 
 @pytest.fixture(autouse=True)
 def _enable_shared_memory_rollout(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Shared-memory behavior tests opt into the organization rollout."""
+    """Shared-memory behavior tests turn on shared memory, which the rollout
+    leaves out (`rollout.SHARED_MEMORY`), and opt into the organization
+    rollout."""
+    monkeypatch.setattr(rollout, "SHARED_MEMORY", True)
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
 
 
