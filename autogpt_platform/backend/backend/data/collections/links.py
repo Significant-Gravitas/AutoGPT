@@ -414,6 +414,9 @@ async def _add_by_key(
         where={"collectionId": target.id, "key": key}
     )
     assert row is not None
+    # Read again: the row's foreign key now holds the collection, so no schema
+    # change of it commits between this read and the commit.
+    target = await Collection.prisma(tx).find_unique(where={"id": target.id}) or target
     await computed.refresh_rows(
         tx, target.userId, target, [row.id], writer=writer, record=False
     )
