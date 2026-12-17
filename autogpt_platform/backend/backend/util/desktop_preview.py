@@ -7,15 +7,17 @@ encrypted, owner-bound, expiring token, and the endpoint redirects the owner
 to the real URL with ``Cache-Control: no-store``.  A chat message, a share
 link or a copied card holds the token, never the credential.
 
-A link outlives the stream it points at: every pause of the box stops the
-stream, and the next open restarts it under a new password.  The token names
-the owner's Redis key holding the live password, so the endpoint can tell a
-stopped stream apart and say so rather than send the browser to a dead page.
+A link also names the stream it was issued for.  The turn-end pause stops
+that stream, yet a request to its URL would still wake the paused box
+through E2B, outside the backend: no stream, no proxy login, nothing to
+show.  So a link whose stream is no longer the owner's current one is not
+redirected (``stream_is_current``).
 """
 
+import hmac
 import logging
-from typing import Literal
-from urllib.parse import parse_qs, urlencode, urlsplit
+from typing import Literal, Optional
+from urllib.parse import urlencode
 
 from cryptography.fernet import InvalidToken
 from pydantic import BaseModel, ValidationError
@@ -35,19 +37,25 @@ class DesktopPreview(BaseModel):
     purpose: Literal["e2b-desktop-preview"]
     user_id: str
     url: str
-    # Absent on links issued before the key was carried; those are not checked.
-    stream_key: str | None = None
+    # Where the owner's current stream password is kept, and the one this
+    # link's stream started under (the encrypted token already carries it in
+    # *url*).  None on legacy links, which ``stream_is_current`` takes as current.
+    stream_key: Optional[str] = None
+    stream_password: Optional[str] = None
 
 
 def create_preview_link(
-    user_id: str, live_url: str, stream_key: str | None = None
+    user_id: str,
+    live_url: str,
+    *,
+    stream_key: Optional[str] = None,
+    password: Optional[str] = None,
 ) -> str:
     """An owner-bound link to *live_url* that discloses nothing about it.
 
     Origin-relative: the owner redeems it on whatever origin they are on, so
     a preview deployment, a custom domain or a plain-http local stack still
     sends the session cookie, and the link never leaks the platform's host.
-    *stream_key* is the Redis key that holds the stream's live password.
     """
     if not user_id:
         raise ValueError("Live view requires an authenticated user")
@@ -57,12 +65,13 @@ def create_preview_link(
             user_id=user_id,
             url=live_url,
             stream_key=stream_key,
+            stream_password=password or None,
         ).model_dump()
     )
     return f"/api/proxy/api/desktop-preview?{urlencode({'token': token})}"
 
 
-def resolve_preview(user_id: str, token: str) -> DesktopPreview | None:
+def resolve_preview_link(user_id: str, token: str) -> DesktopPreview | None:
     """The preview behind *token*, only for the user it was issued to."""
     try:
         data = JSONCryptor().fernet.decrypt(token.encode(), ttl=PREVIEW_LINK_TTL)
@@ -74,22 +83,24 @@ def resolve_preview(user_id: str, token: str) -> DesktopPreview | None:
     return preview
 
 
-async def stream_is_served(preview: DesktopPreview) -> bool:
-    """Whether the box still serves the stream under the link's password.
+async def stream_is_current(preview: DesktopPreview) -> bool:
+    """Whether *preview*'s stream is still the one its box serves.
 
-    The key holds the live password while the stream runs, an empty marker
-    once a pause stopped it, a new password after a restart, and nothing once
-    the box's running limit has passed (``backend.copilot.computer``).
+    The owner's stream password is dropped or blanked when the stream stops
+    and expires with the box's running time, so any other value means the
+    stream behind this link is gone.  A link from before streams were named
+    cannot tell, and is taken as current.  When Redis cannot be read the
+    stream is taken as gone: the viewer is told so instead of seeing an error.
     """
-    if preview.stream_key is None:
+    if preview.stream_key is None or preview.stream_password is None:
         return True
     try:
         redis = await get_redis_async()
         raw = await redis.get(preview.stream_key)
-    except Exception as exc:
-        # The stream's own password still guards it; only the notice is lost.
-        logger.warning(f"Could not read the desktop stream state: {exc}")
-        return True
+    except Exception:
+        logger.warning("Could not read the desktop stream state", exc_info=True)
+        return False
     current = raw.decode() if isinstance(raw, bytes) else raw
-    password = parse_qs(urlsplit(preview.url).query).get("password", [""])[0]
-    return bool(current) and current == password
+    if not current:
+        return False
+    return hmac.compare_digest(current.encode(), preview.stream_password.encode())

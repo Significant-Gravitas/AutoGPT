@@ -8213,7 +8213,7 @@
       "get": {
         "tags": ["v1"],
         "summary": "Open Desktop Preview",
-        "description": "Redirect the desktop's owner to its live stream.\n\nThe stream URL carries the desktop's password, so it is only ever\ndisclosed here, to the user the token was issued to, and marked\n``no-store`` so no cache or referrer keeps a copy.  A stream the box no\nlonger serves answers 410, so the page can say so instead of showing a\ndead frame.",
+        "description": "Redirect the desktop's owner to its live stream.\n\nThe stream URL carries the desktop's password, so it is only ever\ndisclosed here, to the user the token was issued to, and marked\n``no-store`` so no cache or referrer keeps a copy.  A link whose stream\nhas stopped goes to a page saying so instead: its URL would wake the\npaused box with nothing to show.",
         "operationId": "getV1OpenDesktopPreview",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -8230,7 +8230,6 @@
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "404": { "description": "Preview unavailable" },
-          "410": { "description": "Desktop stream ended" },
           "422": {
             "description": "Validation Error",
             "content": {

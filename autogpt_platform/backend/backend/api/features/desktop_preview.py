@@ -9,14 +9,18 @@ from pydantic import BaseModel
 
 from backend.util.desktop_preview import (
     DesktopPreview,
-    resolve_preview,
-    stream_is_served,
+    resolve_preview_link,
+    stream_is_current,
 )
 
 router = APIRouter()
 
 # The stream URL carries the desktop's password: no cache or referrer keeps it.
 _PRIVATE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+# The frontend page a link lands on once its stream has stopped: it says the
+# screen is off and how to turn it back on.
+SCREEN_OFF_PAGE = "/desktop-screen-off"
 
 
 class DesktopPreviewStream(BaseModel):
@@ -26,10 +30,7 @@ class DesktopPreviewStream(BaseModel):
 @router.get(
     "/desktop-preview",
     response_class=RedirectResponse,
-    responses={
-        404: {"description": "Preview unavailable"},
-        410: {"description": "Desktop stream ended"},
-    },
+    responses={404: {"description": "Preview unavailable"}},
 )
 async def open_desktop_preview(
     token: Annotated[str, Query(max_length=8192)],
@@ -39,14 +40,13 @@ async def open_desktop_preview(
 
     The stream URL carries the desktop's password, so it is only ever
     disclosed here, to the user the token was issued to, and marked
-    ``no-store`` so no cache or referrer keeps a copy.  A stream the box no
-    longer serves answers 410, so the page can say so instead of showing a
-    dead frame.
+    ``no-store`` so no cache or referrer keeps a copy.  A link whose stream
+    has stopped goes to a page saying so instead: its URL would wake the
+    paused box with nothing to show.
     """
     preview = _owned_preview(user_id, token)
-    if not await stream_is_served(preview):
-        raise HTTPException(status_code=410, detail="Desktop stream ended")
-    return RedirectResponse(preview.url, status_code=307, headers=_PRIVATE_HEADERS)
+    target = preview.url if await stream_is_current(preview) else SCREEN_OFF_PAGE
+    return RedirectResponse(target, status_code=307, headers=_PRIVATE_HEADERS)
 
 
 @router.get(
@@ -66,12 +66,14 @@ async def get_desktop_preview_stream(
     and opens it without one.
     """
     preview = _owned_preview(user_id, token)
+    if not await stream_is_current(preview):
+        raise HTTPException(status_code=404, detail="Preview unavailable")
     response.headers.update(_PRIVATE_HEADERS)
     return DesktopPreviewStream(url=preview.url)
 
 
 def _owned_preview(user_id: str, token: str) -> DesktopPreview:
-    preview = resolve_preview(user_id, token)
-    if not preview:
+    preview = resolve_preview_link(user_id, token)
+    if preview is None:
         raise HTTPException(status_code=404, detail="Preview unavailable")
     return preview

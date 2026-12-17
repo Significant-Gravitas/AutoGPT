@@ -278,7 +278,7 @@ async def _open_desktop_locked(
         await _stream_password(owner) if was_on else None
     )
     await _remember_screen(owner, sandbox.sandbox_id, password)
-    return _owner_bound(stream, user_id, owner), not was_on, shared
+    return _owner_bound(stream, user_id, owner, password), not was_on, shared
 
 
 @attributed_usage
@@ -351,16 +351,18 @@ async def _remember_screen(owner: SandboxOwner, sandbox_id: str, password: str) 
 
 
 def _owner_bound(
-    stream: DesktopStream, user_id: str, owner: SandboxOwner
+    stream: DesktopStream, user_id: str, owner: SandboxOwner, password: str
 ) -> DesktopStream:
     """The stream with its URL replaced by an owner-bound link.
 
     The real URL carries the desktop's password.  It stays on the backend;
     what the tool result, the chat message and the API hand out is a link
-    to ``/api/desktop-preview`` that only *user_id* can redeem, and that
-    answers "ended" once the owner's stream key stops holding that password.
+    to ``/api/desktop-preview`` that only *user_id* can redeem, and only
+    while this stream is still the one *owner*'s box serves.
     """
-    link = create_preview_link(user_id, stream.url, stream_key=owner.stream_key())
+    link = create_preview_link(
+        user_id, stream.url, stream_key=owner.stream_key(), password=password
+    )
     return stream.model_copy(update={"url": link, "requires_auth": True})
 
 
