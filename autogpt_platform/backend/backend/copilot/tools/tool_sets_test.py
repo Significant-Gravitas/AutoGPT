@@ -1,6 +1,7 @@
 """The ``workflow`` tool group: what a turn is offered, what its catalogue and
 ``describe_capability`` answer, and where a member named directly is sent."""
 
+import re
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -18,7 +19,7 @@ from .helpers import BUILD_TOOLS, hidden_build_tools, require_guide_read
 from .models import CapabilityDetailsResponse, ErrorResponse
 from .run_capability import RunCapabilityTool
 from .skills import DEFAULT_SKILLS, _load_default_body
-from .tool_sets import TOOL_SET_TOOLS, ToolSetCatalogueResponse, ToolSetTool
+from .tool_sets import TOOL_SET_TOOLS, ToolSetCatalogueResponse
 
 USER = "user-tool-groups"
 WORKFLOW = TOOL_SET_TOOLS["workflow"]
@@ -185,6 +186,24 @@ async def test_a_build_action_is_refused_before_building_mode(tool, kwargs):
     assert 'workflow(action="start_building")' in result.message
 
 
+async def test_after_a_guide_read_mid_turn_the_refusal_names_a_call_that_runs():
+    """The SDK picks a turn's offered actions at its start, so after the guide is
+    read another way, only the id the refusal names reaches the action that turn."""
+    session = _building("fresh")
+    refusal = require_guide_read(session, "create_agent")
+    assert refusal is not None
+    named = re.search(r'run_capability\(id="([^"]+)"\)', refusal.message)
+    assert named, refusal.message
+
+    session.announce_inflight_tool_call("read_skill", {"name": "agent_building_guide"})
+    result = await RunCapabilityTool()._execute(
+        USER, session, id=named[1], validate_only=True
+    )
+
+    assert isinstance(result, CapabilityDetailsResponse), result
+    assert result.parameters == TOOL_REGISTRY["create_agent"].model_parameters
+
+
 async def test_otto_reads_the_building_guide_with_group_actions():
     in_prompt = await build_builder_system_prompt_suffix(_building("fresh"), force=True)
     as_skill = _load_default_body(DEFAULT_SKILLS[0])
@@ -201,11 +220,6 @@ def test_only_group_members_are_rewritten():
 
 def test_a_group_writes_files_while_it_offers_a_member_that_does():
     """The SDK runs a tool marked as writing alone, so a file is never copied mid-build."""
-    group = ToolSetTool(
-        "workflow",
-        "Files.",
-        actions={"find": "find_library_agent", "write": "write_workspace_file"},
-    )
-
-    assert group.for_turn(frozenset()).writes_files
-    assert not group.for_turn(frozenset({"write_workspace_file"})).writes_files
+    with patch.object(TOOL_REGISTRY["find_library_agent"], "writes_files", True):
+        assert WORKFLOW.for_turn(frozenset()).writes_files
+        assert not WORKFLOW.for_turn(frozenset({"find_library_agent"})).writes_files

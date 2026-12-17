@@ -7,6 +7,7 @@ catalogue: one line per action, with its argument names and what it does. The
 full inputs of one action come from ``describe_capability(id="group.action")``.
 """
 
+import copy
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -39,14 +40,13 @@ class ToolSetTool(BaseTool):
         guide: tuple[str, ...] = (),
         folds: Mapping[str, str] | None = None,
         locked: Locked | None = None,
-        actions: Mapping[str, str] | None = None,
     ) -> None:
         self._name = name
         self._sign = sign
         self._guide = guide
         self._folds = dict(folds or {})
         self._locked = locked
-        self._actions = dict(TOOL_SETS[name] if actions is None else actions)
+        self._actions = dict(TOOL_SETS[name])
 
     @property
     def name(self) -> str:
@@ -78,20 +78,14 @@ class ToolSetTool(BaseTool):
 
     def for_turn(self, hidden: frozenset[str]) -> "ToolSetTool":
         """Only the actions this turn can run, so none is offered and refused."""
-        turn = ToolSetTool(
-            self._name,
-            self._sign,
-            guide=self._guide,
-            folds=self._folds,
-            locked=self._locked,
-            actions={
-                action: name
-                for action, name in self._actions.items()
-                if name not in hidden
-                and (tool := configured_tool(name)) is not None
-                and tool.is_available
-            },
-        )
+        turn = copy.copy(self)
+        turn._actions = {
+            action: name
+            for action, name in self._actions.items()
+            if name not in hidden
+            and (tool := configured_tool(name)) is not None
+            and tool.is_available
+        }
         # The SDK marks a tool read-only once: a group offering a writer runs serially.
         turn.writes_files = any(tool.writes_files for tool in turn._members().values())
         return turn
@@ -106,9 +100,9 @@ class ToolSetTool(BaseTool):
         if action := kwargs.get("action"):
             # A known action with an object input was dispatched before this.
             message = (
-                f"'{action}' did not run: input must be an object, as in "
-                f'{self._name}(action="{action}", input={{"name": "value"}}), '
-                "not a string."
+                f"'{action}' did not run: input must be an object, or JSON text "
+                f'for one, as in {self._name}(action="{action}", '
+                'input={"name": "value"}).'
                 if action in self._actions
                 else f"'{action}' did not run: use one of {', '.join(self._actions)}."
             )

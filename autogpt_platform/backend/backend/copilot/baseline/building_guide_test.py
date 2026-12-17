@@ -65,7 +65,9 @@ async def test_a_whitelist_without_building_mode_still_loads_the_guide(
         ):
             pass
 
-    args, kwargs = next(c for c in reversed(contexts) if "hidden_tools" in c[1])
+    found = next((c for c in reversed(contexts) if "hidden_tools" in c[1]), None)
+    assert found is not None, "no execution context carried hidden_tools"
+    args, kwargs = found
     set_execution_context(*args, **kwargs)
     result = await execute_tool(
         "run_capability",

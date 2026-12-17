@@ -2099,7 +2099,8 @@ def require_guide_read(session: ChatSession, tool_name: str):
             f"{_call_name(tool_name)}. It loads the agent-building guide into your "
             "system prompt where it survives context compaction. "
             "(tool:get_agent_building_guide or tool:read_skill with "
-            'name="agent_building_guide" also satisfy this gate.) '
+            'name="agent_building_guide" also satisfy this gate; after one of '
+            f'them, run it this turn as run_capability(id="{_call_name(tool_name)}").) '
             "The guide documents required block ids, input/output schemas, "
             "link semantics, and AgentExecutorBlock / MCPToolBlock usage — "
             "generating agent JSON without it produces schema mismatches."
