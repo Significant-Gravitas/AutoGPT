@@ -146,7 +146,70 @@ class SendTelegramMessageBlock(Block):
         return _as_message(await call_telegram_api(credentials, "sendMessage", data))
 
 
-class SendTelegramPhotoBlock(Block):
+class TelegramMediaSender:
+    """The media blocks' shared send path, a method so each `test_mock` can replace it."""
+
+    async def _send_media(
+        self,
+        credentials: APIKeyCredentials,
+        execution_context: ExecutionContext,
+        chat_id: int,
+        media: MediaFileType,
+        *,
+        method: str,
+        field: str,
+        default_mime: str,
+        caption: str = "",
+        title: str = "",
+        performer: str = "",
+        parse_mode: ParseMode = ParseMode.NONE,
+        duration: Optional[int] = None,
+        reply_to_message_id: Optional[int] = None,
+        filename: str = "",
+    ) -> TelegramMessageResult:
+        fields = {
+            "caption": caption,
+            "title": title,
+            "performer": performer,
+            "parse_mode": "" if parse_mode == ParseMode.NONE else parse_mode.value,
+            "duration": duration,
+            "reply_to_message_id": reply_to_message_id,
+        }
+        # Telegram gets only the fields that are set, so a zero duration is left out
+        options = {name: value for name, value in fields.items() if value}
+        try:
+            if media.startswith(("http://", "https://")):
+                data = {"chat_id": chat_id, field: media, **options}
+                return _as_message(await call_telegram_api(credentials, method, data))
+
+            relative_path = await store_media_file(
+                file=media,
+                execution_context=execution_context,
+                return_format="for_local_processing",
+            )
+            if not execution_context.graph_exec_id:
+                raise ValueError("graph_exec_id is required")
+            path = Path(
+                get_exec_file_path(execution_context.graph_exec_id, relative_path)
+            )
+            form = {"chat_id": str(chat_id)}
+            form |= {name: str(value) for name, value in options.items()}
+            return _as_message(
+                await call_telegram_api_with_file(
+                    credentials,
+                    method,
+                    file_field=field,
+                    file_data=path.read_bytes(),
+                    filename=filename or path.name,
+                    content_type=mimetypes.guess_type(path.name)[0] or default_mime,
+                    data=form,
+                )
+            )
+        except Exception as e:
+            raise ValueError(f"Failed to send {field}: {e}") from e
+
+
+class SendTelegramPhotoBlock(TelegramMediaSender, Block):
     """Send a photo to a Telegram chat."""
 
     class Input(BlockSchemaInput):
@@ -194,7 +257,7 @@ class SendTelegramPhotoBlock(Block):
                 ("status", "Photo sent"),
             ],
             test_mock={
-                "_send_photo_url": lambda *args, **kwargs: TelegramMessageResult(
+                "_send_media": lambda *args, **kwargs: TelegramMessageResult(
                     message_id=123
                 )
             },
@@ -210,102 +273,23 @@ class SendTelegramPhotoBlock(Block):
         execution_context: ExecutionContext,
         **kwargs,
     ) -> BlockOutput:
-        try:
-            photo_input = input_data.photo
-
-            # If it's a URL, pass it directly to Telegram (it will fetch it)
-            if photo_input.startswith(("http://", "https://")):
-                result = await self._send_photo_url(
-                    credentials=credentials,
-                    chat_id=input_data.chat_id,
-                    photo_url=photo_input,
-                    caption=input_data.caption,
-                    parse_mode=input_data.parse_mode.value,
-                    reply_to_message_id=input_data.reply_to_message_id,
-                )
-            else:
-                # For data URIs or workspace:// references, resolve to local
-                # file and upload via multipart/form-data
-                relative_path = await store_media_file(
-                    file=input_data.photo,
-                    execution_context=execution_context,
-                    return_format="for_local_processing",
-                )
-                if not execution_context.graph_exec_id:
-                    raise ValueError("graph_exec_id is required")
-                abs_path = get_exec_file_path(
-                    execution_context.graph_exec_id, relative_path
-                )
-                result = await self._send_photo_file(
-                    credentials=credentials,
-                    chat_id=input_data.chat_id,
-                    file_path=abs_path,
-                    caption=input_data.caption,
-                    parse_mode=input_data.parse_mode.value,
-                    reply_to_message_id=input_data.reply_to_message_id,
-                )
-
-            yield "message_id", result.message_id
-            yield "status", "Photo sent"
-        except Exception as e:
-            raise ValueError(f"Failed to send photo: {e}") from e
-
-    async def _send_photo_url(
-        self,
-        credentials: APIKeyCredentials,
-        chat_id: int,
-        photo_url: str,
-        caption: str,
-        parse_mode: str,
-        reply_to_message_id: Optional[int],
-    ) -> TelegramMessageResult:
-        data: dict[str, Any] = {
-            "chat_id": chat_id,
-            "photo": photo_url,
-        }
-        if caption:
-            data["caption"] = caption
-        if parse_mode and parse_mode != "none":
-            data["parse_mode"] = parse_mode
-        if reply_to_message_id:
-            data["reply_to_message_id"] = reply_to_message_id
-
-        return _as_message(await call_telegram_api(credentials, "sendPhoto", data))
-
-    async def _send_photo_file(
-        self,
-        credentials: APIKeyCredentials,
-        chat_id: int,
-        file_path: str,
-        caption: str,
-        parse_mode: str,
-        reply_to_message_id: Optional[int],
-    ) -> TelegramMessageResult:
-        path = Path(file_path)
-        file_bytes = path.read_bytes()
-        data: dict[str, Any] = {"chat_id": str(chat_id)}
-        if caption:
-            data["caption"] = caption
-        if parse_mode and parse_mode != "none":
-            data["parse_mode"] = parse_mode
-        if reply_to_message_id:
-            data["reply_to_message_id"] = str(reply_to_message_id)
-
-        mime_type = mimetypes.guess_type(path.name)[0] or "image/jpeg"
-        return _as_message(
-            await call_telegram_api_with_file(
-                credentials,
-                "sendPhoto",
-                file_field="photo",
-                file_data=file_bytes,
-                filename=path.name,
-                content_type=mime_type,
-                data=data,
-            )
+        result = await self._send_media(
+            credentials,
+            execution_context,
+            input_data.chat_id,
+            input_data.photo,
+            method="sendPhoto",
+            field="photo",
+            default_mime="image/jpeg",
+            caption=input_data.caption,
+            parse_mode=input_data.parse_mode,
+            reply_to_message_id=input_data.reply_to_message_id,
         )
+        yield "message_id", result.message_id
+        yield "status", "Photo sent"
 
 
-class SendTelegramVoiceBlock(Block):
+class SendTelegramVoiceBlock(TelegramMediaSender, Block):
     """Send a voice message to a Telegram chat."""
 
     class Input(BlockSchemaInput):
@@ -356,7 +340,7 @@ class SendTelegramVoiceBlock(Block):
                 ("status", "Voice sent"),
             ],
             test_mock={
-                "_send_voice_url": lambda *args, **kwargs: TelegramMessageResult(
+                "_send_media": lambda *args, **kwargs: TelegramMessageResult(
                     message_id=123
                 )
             },
@@ -372,99 +356,20 @@ class SendTelegramVoiceBlock(Block):
         execution_context: ExecutionContext,
         **kwargs,
     ) -> BlockOutput:
-        try:
-            voice_input = input_data.voice
-
-            # If it's a URL, pass it directly to Telegram
-            if voice_input.startswith(("http://", "https://")):
-                result = await self._send_voice_url(
-                    credentials=credentials,
-                    chat_id=input_data.chat_id,
-                    voice_url=voice_input,
-                    caption=input_data.caption,
-                    duration=input_data.duration,
-                    reply_to_message_id=input_data.reply_to_message_id,
-                )
-            else:
-                # For data URIs or workspace:// references, resolve to local
-                # file and upload via multipart/form-data
-                relative_path = await store_media_file(
-                    file=input_data.voice,
-                    execution_context=execution_context,
-                    return_format="for_local_processing",
-                )
-                if not execution_context.graph_exec_id:
-                    raise ValueError("graph_exec_id is required")
-                abs_path = get_exec_file_path(
-                    execution_context.graph_exec_id, relative_path
-                )
-                result = await self._send_voice_file(
-                    credentials=credentials,
-                    chat_id=input_data.chat_id,
-                    file_path=abs_path,
-                    caption=input_data.caption,
-                    duration=input_data.duration,
-                    reply_to_message_id=input_data.reply_to_message_id,
-                )
-
-            yield "message_id", result.message_id
-            yield "status", "Voice sent"
-        except Exception as e:
-            raise ValueError(f"Failed to send voice: {e}") from e
-
-    async def _send_voice_url(
-        self,
-        credentials: APIKeyCredentials,
-        chat_id: int,
-        voice_url: str,
-        caption: str,
-        duration: Optional[int],
-        reply_to_message_id: Optional[int],
-    ) -> TelegramMessageResult:
-        data: dict[str, Any] = {
-            "chat_id": chat_id,
-            "voice": voice_url,
-        }
-        if caption:
-            data["caption"] = caption
-        if duration:
-            data["duration"] = duration
-        if reply_to_message_id:
-            data["reply_to_message_id"] = reply_to_message_id
-
-        return _as_message(await call_telegram_api(credentials, "sendVoice", data))
-
-    async def _send_voice_file(
-        self,
-        credentials: APIKeyCredentials,
-        chat_id: int,
-        file_path: str,
-        caption: str,
-        duration: Optional[int],
-        reply_to_message_id: Optional[int],
-    ) -> TelegramMessageResult:
-        path = Path(file_path)
-        file_bytes = path.read_bytes()
-        data: dict[str, Any] = {"chat_id": str(chat_id)}
-        if caption:
-            data["caption"] = caption
-        if duration:
-            data["duration"] = str(duration)
-        if reply_to_message_id:
-            data["reply_to_message_id"] = str(reply_to_message_id)
-
-        mime_type = mimetypes.guess_type(path.name)[0] or "audio/ogg"
-        return _as_message(
-            await call_telegram_api_with_file(
-                credentials,
-                "sendVoice",
-                file_field="voice",
-                file_data=file_bytes,
-                filename=path.name,
-                content_type=mime_type,
-                data=data,
-            )
+        result = await self._send_media(
+            credentials,
+            execution_context,
+            input_data.chat_id,
+            input_data.voice,
+            method="sendVoice",
+            field="voice",
+            default_mime="audio/ogg",
+            caption=input_data.caption,
+            duration=input_data.duration,
+            reply_to_message_id=input_data.reply_to_message_id,
         )
+        yield "message_id", result.message_id
+        yield "status", "Voice sent"
 
 
 class ReplyToTelegramMessageBlock(Block):
@@ -771,7 +676,7 @@ class EditTelegramMessageBlock(Block):
         )
 
 
-class SendTelegramAudioBlock(Block):
+class SendTelegramAudioBlock(TelegramMediaSender, Block):
     """Send an audio file to a Telegram chat, displayed in the music player."""
 
     class Input(BlockSchemaInput):
@@ -831,7 +736,7 @@ class SendTelegramAudioBlock(Block):
                 ("status", "Audio sent"),
             ],
             test_mock={
-                "_send_audio_url": lambda *args, **kwargs: TelegramMessageResult(
+                "_send_media": lambda *args, **kwargs: TelegramMessageResult(
                     message_id=123
                 )
             },
@@ -847,115 +752,25 @@ class SendTelegramAudioBlock(Block):
         execution_context: ExecutionContext,
         **kwargs,
     ) -> BlockOutput:
-        try:
-            audio_input = input_data.audio
-
-            if audio_input.startswith(("http://", "https://")):
-                result = await self._send_audio_url(
-                    credentials=credentials,
-                    chat_id=input_data.chat_id,
-                    audio_url=audio_input,
-                    caption=input_data.caption,
-                    title=input_data.title,
-                    performer=input_data.performer,
-                    duration=input_data.duration,
-                    reply_to_message_id=input_data.reply_to_message_id,
-                )
-            else:
-                relative_path = await store_media_file(
-                    file=input_data.audio,
-                    execution_context=execution_context,
-                    return_format="for_local_processing",
-                )
-                if not execution_context.graph_exec_id:
-                    raise ValueError("graph_exec_id is required")
-                abs_path = get_exec_file_path(
-                    execution_context.graph_exec_id, relative_path
-                )
-                result = await self._send_audio_file(
-                    credentials=credentials,
-                    chat_id=input_data.chat_id,
-                    file_path=abs_path,
-                    caption=input_data.caption,
-                    title=input_data.title,
-                    performer=input_data.performer,
-                    duration=input_data.duration,
-                    reply_to_message_id=input_data.reply_to_message_id,
-                )
-
-            yield "message_id", result.message_id
-            yield "status", "Audio sent"
-        except Exception as e:
-            raise ValueError(f"Failed to send audio: {e}") from e
-
-    async def _send_audio_url(
-        self,
-        credentials: APIKeyCredentials,
-        chat_id: int,
-        audio_url: str,
-        caption: str,
-        title: str,
-        performer: str,
-        duration: Optional[int],
-        reply_to_message_id: Optional[int],
-    ) -> TelegramMessageResult:
-        data: dict[str, Any] = {
-            "chat_id": chat_id,
-            "audio": audio_url,
-        }
-        if caption:
-            data["caption"] = caption
-        if title:
-            data["title"] = title
-        if performer:
-            data["performer"] = performer
-        if duration:
-            data["duration"] = duration
-        if reply_to_message_id:
-            data["reply_to_message_id"] = reply_to_message_id
-
-        return _as_message(await call_telegram_api(credentials, "sendAudio", data))
-
-    async def _send_audio_file(
-        self,
-        credentials: APIKeyCredentials,
-        chat_id: int,
-        file_path: str,
-        caption: str,
-        title: str,
-        performer: str,
-        duration: Optional[int],
-        reply_to_message_id: Optional[int],
-    ) -> TelegramMessageResult:
-        path = Path(file_path)
-        file_bytes = path.read_bytes()
-        data: dict[str, Any] = {"chat_id": str(chat_id)}
-        if caption:
-            data["caption"] = caption
-        if title:
-            data["title"] = title
-        if performer:
-            data["performer"] = performer
-        if duration:
-            data["duration"] = str(duration)
-        if reply_to_message_id:
-            data["reply_to_message_id"] = str(reply_to_message_id)
-
-        mime_type = mimetypes.guess_type(path.name)[0] or "audio/mpeg"
-        return _as_message(
-            await call_telegram_api_with_file(
-                credentials,
-                "sendAudio",
-                file_field="audio",
-                file_data=file_bytes,
-                filename=path.name,
-                content_type=mime_type,
-                data=data,
-            )
+        result = await self._send_media(
+            credentials,
+            execution_context,
+            input_data.chat_id,
+            input_data.audio,
+            method="sendAudio",
+            field="audio",
+            default_mime="audio/mpeg",
+            caption=input_data.caption,
+            title=input_data.title,
+            performer=input_data.performer,
+            duration=input_data.duration,
+            reply_to_message_id=input_data.reply_to_message_id,
         )
+        yield "message_id", result.message_id
+        yield "status", "Audio sent"
 
 
-class SendTelegramDocumentBlock(Block):
+class SendTelegramDocumentBlock(TelegramMediaSender, Block):
     """Send a document to a Telegram chat."""
 
     class Input(BlockSchemaInput):
@@ -1009,7 +824,7 @@ class SendTelegramDocumentBlock(Block):
                 ("status", "Document sent"),
             ],
             test_mock={
-                "_send_document_url": lambda *args, **kwargs: TelegramMessageResult(
+                "_send_media": lambda *args, **kwargs: TelegramMessageResult(
                     message_id=123
                 )
             },
@@ -1025,101 +840,24 @@ class SendTelegramDocumentBlock(Block):
         execution_context: ExecutionContext,
         **kwargs,
     ) -> BlockOutput:
-        try:
-            doc_input = input_data.document
-
-            if doc_input.startswith(("http://", "https://")):
-                result = await self._send_document_url(
-                    credentials=credentials,
-                    chat_id=input_data.chat_id,
-                    document_url=doc_input,
-                    caption=input_data.caption,
-                    parse_mode=input_data.parse_mode.value,
-                    reply_to_message_id=input_data.reply_to_message_id,
-                )
-            else:
-                relative_path = await store_media_file(
-                    file=input_data.document,
-                    execution_context=execution_context,
-                    return_format="for_local_processing",
-                )
-                if not execution_context.graph_exec_id:
-                    raise ValueError("graph_exec_id is required")
-                abs_path = get_exec_file_path(
-                    execution_context.graph_exec_id, relative_path
-                )
-                result = await self._send_document_file(
-                    credentials=credentials,
-                    chat_id=input_data.chat_id,
-                    file_path=abs_path,
-                    display_filename=input_data.filename,
-                    caption=input_data.caption,
-                    parse_mode=input_data.parse_mode.value,
-                    reply_to_message_id=input_data.reply_to_message_id,
-                )
-
-            yield "message_id", result.message_id
-            yield "status", "Document sent"
-        except Exception as e:
-            raise ValueError(f"Failed to send document: {e}") from e
-
-    async def _send_document_url(
-        self,
-        credentials: APIKeyCredentials,
-        chat_id: int,
-        document_url: str,
-        caption: str,
-        parse_mode: str,
-        reply_to_message_id: Optional[int],
-    ) -> TelegramMessageResult:
-        data: dict[str, Any] = {
-            "chat_id": chat_id,
-            "document": document_url,
-        }
-        if caption:
-            data["caption"] = caption
-        if parse_mode and parse_mode != "none":
-            data["parse_mode"] = parse_mode
-        if reply_to_message_id:
-            data["reply_to_message_id"] = reply_to_message_id
-
-        return _as_message(await call_telegram_api(credentials, "sendDocument", data))
-
-    async def _send_document_file(
-        self,
-        credentials: APIKeyCredentials,
-        chat_id: int,
-        file_path: str,
-        display_filename: str,
-        caption: str,
-        parse_mode: str,
-        reply_to_message_id: Optional[int],
-    ) -> TelegramMessageResult:
-        path = Path(file_path)
-        file_bytes = path.read_bytes()
-        data: dict[str, Any] = {"chat_id": str(chat_id)}
-        if caption:
-            data["caption"] = caption
-        if parse_mode and parse_mode != "none":
-            data["parse_mode"] = parse_mode
-        if reply_to_message_id:
-            data["reply_to_message_id"] = str(reply_to_message_id)
-
-        mime_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        return _as_message(
-            await call_telegram_api_with_file(
-                credentials,
-                "sendDocument",
-                file_field="document",
-                file_data=file_bytes,
-                filename=display_filename or path.name,
-                content_type=mime_type,
-                data=data,
-            )
+        result = await self._send_media(
+            credentials,
+            execution_context,
+            input_data.chat_id,
+            input_data.document,
+            method="sendDocument",
+            field="document",
+            default_mime="application/octet-stream",
+            caption=input_data.caption,
+            parse_mode=input_data.parse_mode,
+            reply_to_message_id=input_data.reply_to_message_id,
+            filename=input_data.filename,
         )
+        yield "message_id", result.message_id
+        yield "status", "Document sent"
 
 
-class SendTelegramVideoBlock(Block):
+class SendTelegramVideoBlock(TelegramMediaSender, Block):
     """Send a video to a Telegram chat."""
 
     class Input(BlockSchemaInput):
@@ -1172,7 +910,7 @@ class SendTelegramVideoBlock(Block):
                 ("status", "Video sent"),
             ],
             test_mock={
-                "_send_video_url": lambda *args, **kwargs: TelegramMessageResult(
+                "_send_media": lambda *args, **kwargs: TelegramMessageResult(
                     message_id=123
                 )
             },
@@ -1188,101 +926,18 @@ class SendTelegramVideoBlock(Block):
         execution_context: ExecutionContext,
         **kwargs,
     ) -> BlockOutput:
-        try:
-            video_input = input_data.video
-
-            if video_input.startswith(("http://", "https://")):
-                result = await self._send_video_url(
-                    credentials=credentials,
-                    chat_id=input_data.chat_id,
-                    video_url=video_input,
-                    caption=input_data.caption,
-                    parse_mode=input_data.parse_mode.value,
-                    duration=input_data.duration,
-                    reply_to_message_id=input_data.reply_to_message_id,
-                )
-            else:
-                relative_path = await store_media_file(
-                    file=input_data.video,
-                    execution_context=execution_context,
-                    return_format="for_local_processing",
-                )
-                if not execution_context.graph_exec_id:
-                    raise ValueError("graph_exec_id is required")
-                abs_path = get_exec_file_path(
-                    execution_context.graph_exec_id, relative_path
-                )
-                result = await self._send_video_file(
-                    credentials=credentials,
-                    chat_id=input_data.chat_id,
-                    file_path=abs_path,
-                    caption=input_data.caption,
-                    parse_mode=input_data.parse_mode.value,
-                    duration=input_data.duration,
-                    reply_to_message_id=input_data.reply_to_message_id,
-                )
-
-            yield "message_id", result.message_id
-            yield "status", "Video sent"
-        except Exception as e:
-            raise ValueError(f"Failed to send video: {e}") from e
-
-    async def _send_video_url(
-        self,
-        credentials: APIKeyCredentials,
-        chat_id: int,
-        video_url: str,
-        caption: str,
-        parse_mode: str,
-        duration: Optional[int],
-        reply_to_message_id: Optional[int],
-    ) -> TelegramMessageResult:
-        data: dict[str, Any] = {
-            "chat_id": chat_id,
-            "video": video_url,
-        }
-        if caption:
-            data["caption"] = caption
-        if parse_mode and parse_mode != "none":
-            data["parse_mode"] = parse_mode
-        if duration:
-            data["duration"] = duration
-        if reply_to_message_id:
-            data["reply_to_message_id"] = reply_to_message_id
-
-        return _as_message(await call_telegram_api(credentials, "sendVideo", data))
-
-    async def _send_video_file(
-        self,
-        credentials: APIKeyCredentials,
-        chat_id: int,
-        file_path: str,
-        caption: str,
-        parse_mode: str,
-        duration: Optional[int],
-        reply_to_message_id: Optional[int],
-    ) -> TelegramMessageResult:
-        path = Path(file_path)
-        file_bytes = path.read_bytes()
-        data: dict[str, Any] = {"chat_id": str(chat_id)}
-        if caption:
-            data["caption"] = caption
-        if parse_mode and parse_mode != "none":
-            data["parse_mode"] = parse_mode
-        if duration:
-            data["duration"] = str(duration)
-        if reply_to_message_id:
-            data["reply_to_message_id"] = str(reply_to_message_id)
-
-        mime_type = mimetypes.guess_type(path.name)[0] or "video/mp4"
-        return _as_message(
-            await call_telegram_api_with_file(
-                credentials,
-                "sendVideo",
-                file_field="video",
-                file_data=file_bytes,
-                filename=path.name,
-                content_type=mime_type,
-                data=data,
-            )
+        result = await self._send_media(
+            credentials,
+            execution_context,
+            input_data.chat_id,
+            input_data.video,
+            method="sendVideo",
+            field="video",
+            default_mime="video/mp4",
+            caption=input_data.caption,
+            parse_mode=input_data.parse_mode,
+            duration=input_data.duration,
+            reply_to_message_id=input_data.reply_to_message_id,
         )
+        yield "message_id", result.message_id
+        yield "status", "Video sent"

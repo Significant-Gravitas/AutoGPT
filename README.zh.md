@@ -1,4 +1,4 @@
-<!-- readme-translation-sync: translated from README.md blob 7641cd0fdf39f29a5c4f68d68858a2242827868f -->
+<!-- readme-translation-sync: translated from README.md blob e1d86260740e00c5ef5fac96aa54cf39ddd62ca9 -->
 <p align="center">
   <a href="https://platform.agpt.co/signup?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=autogpt_readme_zh&amp;utm_content=hero_banner">
     <img src="docs/content/imgs/readme/experts-team.webp" alt="AutoGPT：你的抱负。背后有一支 AI 团队。认识 Otto、Maria、Max 和 Frankie。" width="100%" />
@@ -176,6 +176,17 @@ docker exec autogpt autogpt-admin promote you@example.com
 <a href="https://github.com/Significant-Gravitas/AutoGPT/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=Significant-Gravitas/AutoGPT&amp;max=1000&amp;columns=10" alt="AutoGPT 贡献者" />
 </a>
+
+## 致谢
+
+<a href="https://coderabbit.link/autogpt">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/content/imgs/readme/coderabbit-white-typemark.svg" />
+    <img src="docs/content/imgs/readme/coderabbit-orange-typemark.svg" alt="CodeRabbit" width="240" />
+  </picture>
+</a>
+
+感谢 [CodeRabbit](https://coderabbit.link/autogpt) 为我们审查拉取请求。
 
 <p align="center">
   <a href="https://platform.agpt.co/signup?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=autogpt_readme_zh&amp;utm_content=footer_get_started"><strong>注册试用 →</strong></a>

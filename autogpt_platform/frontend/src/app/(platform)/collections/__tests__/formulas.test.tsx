@@ -1,9 +1,10 @@
 import { server } from "@/mocks/mock-server";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import { act, render, screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { expect, test, vi } from "vitest";
 import CollectionViewPage from "../[id]/page";
+import { RECOMPUTE_POLL_MS } from "../[id]/useCollectionView";
 
 vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
   ...(await importOriginal<
@@ -35,7 +36,13 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
 const API = "/api/proxy/api/collections/deals";
 const WEIGHTED = "amount * probability";
 
-function serve({ recomputing }: { recomputing: boolean }) {
+function serve({
+  recomputing,
+  weighted = 250,
+}: {
+  recomputing: boolean;
+  weighted?: number;
+}) {
   server.use(
     http.get(API, () =>
       HttpResponse.json({
@@ -68,7 +75,7 @@ function serve({ recomputing }: { recomputing: boolean }) {
               deal: "Annual",
               amount: 1000,
               probability: 0.25,
-              weighted: 250,
+              weighted,
             },
             pending: {},
             manual_fields: [],
@@ -107,13 +114,27 @@ test("a formula's cell shows its value and expression but doesn't edit", async (
   expect(form.queryByLabelText("weighted")).toBeNull();
 });
 
-test("a collection recomputing a changed formula says so", async () => {
-  serve({ recomputing: true });
-  render(<CollectionViewPage />);
+test("a collection recomputing a changed formula says so until it's done", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    serve({ recomputing: true });
+    render(<CollectionViewPage />);
 
-  expect(
-    (await screen.findByRole("status")).textContent?.startsWith(
-      "A changed formula is being worked out again",
-    ),
-  ).toBe(true);
+    expect(
+      (await screen.findByRole("status")).textContent?.startsWith(
+        "A changed formula is being worked out again",
+      ),
+    ).toBe(true);
+
+    serve({ recomputing: false, weighted: 500 });
+    await act(async () => {
+      vi.advanceTimersByTime(RECOMPUTE_POLL_MS);
+    });
+    expect(
+      await within(screen.getByRole("table")).findByText("500"),
+    ).toBeDefined();
+    expect(screen.queryByRole("status")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });

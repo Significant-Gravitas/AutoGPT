@@ -1,8 +1,8 @@
 """Blocks that read and write the user's collections: tables of their own,
 named, typed, and shown on their pages.
 
-They run only in workflows the user made: an installed workflow could name a
-collection its author never saw.
+They run only in a workflow version the user saved: one installed, or a
+version a colleague saved, could name a collection its author never saw.
 """
 
 from typing import Any, Literal
@@ -19,26 +19,30 @@ from backend.copilot.constants import COPILOT_SESSION_PREFIX
 from backend.data.collections.model import (
     MAX_CONDITIONS,
     MAX_QUERY_LIMIT,
+    OTTO,
     CollectionError,
     CollectionInfo,
     CollectionRowRecord,
     Condition,
     FieldSpec,
+    OwnedRowsError,
     RowNote,
     RowPage,
     RowQuery,
     Sort,
+    Writer,
     WriteResult,
+    expert_writer,
     workflow_writer,
 )
-from backend.data.db_accessors import collections_db
+from backend.data.db_accessors import collections_db, graph_db
 from backend.data.execution import ExecutionContext
 from backend.data.model import SchemaField
 from backend.util.feature_flag import Flag, is_feature_enabled
 
 INSTALLED_REFUSAL = (
-    "Collection blocks run only in workflows you made. This one was installed, "
-    "so it can't read or write your collections."
+    "Collection blocks run only in workflows you made. This version of the "
+    "workflow was made by someone else, so it can't read or write your collections."
 )
 _COLLECTION_HELP = "The collection's name; one is made on the first write."
 
@@ -46,12 +50,17 @@ _COLLECTION_HELP = "The collection's name; one is made on the first write."
 class CollectionBlockBase(Block):
     feature_flag = Flag.COLLECTIONS
 
-    async def _guard(self, user_id: str, graph_id: str) -> None:
+    async def _guard(
+        self, user_id: str, graph_id: str, graph_version: int | None
+    ) -> None:
         if not await is_feature_enabled(Flag.COLLECTIONS, user_id, default=False):
             raise CollectionError("Collections are not available on your account yet")
         if graph_id.startswith(COPILOT_SESSION_PREFIX):
             return
-        if not await collections_db().graph_created_by(user_id, graph_id):
+        # The version that runs: each version has its own owner.
+        if graph_version is None or not await graph_db().is_graph_version_owner(
+            graph_id, graph_version, user_id
+        ):
             raise CollectionError(INSTALLED_REFUSAL)
 
 
@@ -67,7 +76,10 @@ class AddToCollectionBlock(CollectionBlockBase):
             default=False,
         )
         create_missing_links: bool = SchemaField(
-            description="A link to a key no row has adds a row with that key.",
+            description=(
+                "A link to a key no row has adds a row with that key. The linked "
+                "collection needs a key field."
+            ),
             default=False,
             advanced=True,
         )
@@ -118,9 +130,10 @@ class AddToCollectionBlock(CollectionBlockBase):
         graph_id: str,
         node_exec_id: str,
         execution_context: ExecutionContext,
+        graph_version: int | None = None,
         **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id)
+        await self._guard(user_id, graph_id, graph_version)
         if execution_context.dry_run:
             yield "row", {**input_data.row, "_id": ""}
             return
@@ -128,13 +141,14 @@ class AddToCollectionBlock(CollectionBlockBase):
             user_id,
             input_data.collection,
             input_data.row,
-            graph_id=graph_id,
+            writer=_writer(graph_id, execution_context),
             match_on_key=input_data.match_on_key,
             write_id=node_exec_id,
             create_missing_links=input_data.create_missing_links,
             run=execution_context.root_execution_id,
             # Otto running the block itself has its chat and no run.
             session=execution_context.session_id,
+            expert=execution_context.expert_id,
         )
         (row,) = result.rows
         yield "row", _row(row)
@@ -148,23 +162,25 @@ class AddToCollectionBlock(CollectionBlockBase):
         collection: str,
         row: dict[str, Any],
         *,
-        graph_id: str,
+        writer: Writer,
         match_on_key: bool,
         write_id: str,
         create_missing_links: bool,
         run: str | None,
         session: str | None,
+        expert: str | None,
     ) -> WriteResult:
         return await collections_db().write_rows(
             user_id,
             collection,
             [row],
-            writer=workflow_writer(graph_id),
+            writer=writer,
             match_on_key=match_on_key,
             write_id=write_id,
             create_missing_links=create_missing_links,
             run=run,
             session=session,
+            expert=expert,
         )
 
 
@@ -216,18 +232,20 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
         user_id: str,
         graph_id: str,
         execution_context: ExecutionContext,
+        graph_version: int | None = None,
         **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id)
+        await self._guard(user_id, graph_id, graph_version)
         if execution_context.dry_run:
             yield "row", {**input_data.values, "_id": input_data.row_id or ""}
             return
         row = await self._update(
             user_id,
             input_data,
-            graph_id=graph_id,
+            writer=_writer(graph_id, execution_context),
             run=execution_context.root_execution_id,
             session=execution_context.session_id,
+            expert=execution_context.expert_id,
         )
         yield "row", _row(row)
         yield "row_id", row.id
@@ -237,19 +255,21 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
         user_id: str,
         input_data: Input,
         *,
-        graph_id: str,
+        writer: Writer,
         run: str | None,
         session: str | None,
+        expert: str | None,
     ) -> CollectionRowRecord:
         return await collections_db().update_row(
             user_id,
             input_data.collection,
             input_data.values,
-            writer=workflow_writer(graph_id),
+            writer=writer,
             key=input_data.key,
             row_id=input_data.row_id,
             run=run,
             session=session,
+            expert=expert,
         )
 
 
@@ -296,25 +316,28 @@ class AddNoteToCollectionRowBlock(CollectionBlockBase):
         user_id: str,
         graph_id: str,
         execution_context: ExecutionContext,
+        graph_version: int | None = None,
         **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id)
+        await self._guard(user_id, graph_id, graph_version)
         if not (input_data.key or input_data.row_id):
             raise CollectionError("Name the row by its key or its id")
         if execution_context.dry_run:
             yield "note_id", ""
             yield "row_id", input_data.row_id or ""
             return
-        note = await self._add(user_id, input_data, graph_id=graph_id)
+        note = await self._add(
+            user_id, input_data, author=_writer(graph_id, execution_context)
+        )
         yield "note_id", note.id
         yield "row_id", note.row_id
 
-    async def _add(self, user_id: str, input_data: Input, *, graph_id: str) -> RowNote:
+    async def _add(self, user_id: str, input_data: Input, *, author: Writer) -> RowNote:
         return await collections_db().add_note(
             user_id,
             input_data.collection,
             input_data.note,
-            author=workflow_writer(graph_id),
+            author=author,
             key=input_data.key,
             row_id=input_data.row_id,
         )
@@ -384,9 +407,15 @@ class FindCollectionRowsBlock(CollectionBlockBase):
         )
 
     async def run(
-        self, input_data: Input, *, user_id: str, graph_id: str, **kwargs
+        self,
+        input_data: Input,
+        *,
+        user_id: str,
+        graph_id: str,
+        graph_version: int | None = None,
+        **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id)
+        await self._guard(user_id, graph_id, graph_version)
         query = RowQuery(
             conditions=input_data.conditions,
             sort=(
@@ -443,9 +472,15 @@ class GetCollectionRowBlock(CollectionBlockBase):
         )
 
     async def run(
-        self, input_data: Input, *, user_id: str, graph_id: str, **kwargs
+        self,
+        input_data: Input,
+        *,
+        user_id: str,
+        graph_id: str,
+        graph_version: int | None = None,
+        **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id)
+        await self._guard(user_id, graph_id, graph_version)
         row = await self._get(user_id, input_data)
         if row is None:
             yield "not_found", f"No row in '{input_data.collection}' matches"
@@ -467,6 +502,9 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
             description="The row's value in the key field.", default=None
         )
         row_id: str | None = SchemaField(description="Or the row's id.", default=None)
+        with_owned_rows: bool = SchemaField(
+            description="Also delete the rows that belong to it.", default=False
+        )
 
     class Output(BlockSchemaOutput):
         deleted: bool = SchemaField(description="False when no row matched.")
@@ -484,7 +522,8 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
                 "_guard": lambda *args, **kwargs: None,
                 "_delete": lambda *args, **kwargs: 1,
             },
-            effect=BlockEffect.WORKSPACE,
+            # Like every delete in the user's workspace: they may have put it there.
+            effect=BlockEffect.PLATFORM,
         )
 
     async def run(
@@ -494,29 +533,36 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
         user_id: str,
         graph_id: str,
         execution_context: ExecutionContext,
+        graph_version: int | None = None,
         **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id)
+        await self._guard(user_id, graph_id, graph_version)
         if not (input_data.key or input_data.row_id):
             raise CollectionError("Name the row by its key or its id")
         if execution_context.dry_run:
             yield "deleted", False
             return
-        deleted = await self._delete(
-            user_id,
-            graph_id,
-            input_data,
-            run=execution_context.root_execution_id,
-            session=execution_context.session_id,
-        )
+        try:
+            deleted = await self._delete(
+                user_id,
+                input_data,
+                writer=_writer(graph_id, execution_context),
+                run=execution_context.root_execution_id,
+                session=execution_context.session_id,
+            )
+        except OwnedRowsError as e:
+            them = "it" if e.children == 1 else "them"
+            raise CollectionError(
+                f"{e}. Turn on 'With Owned Rows' to include {them}."
+            ) from e
         yield "deleted", deleted > 0
 
     async def _delete(
         self,
         user_id: str,
-        graph_id: str,
         input_data: Input,
         *,
+        writer: Writer,
         run: str | None,
         session: str | None,
     ) -> int:
@@ -529,7 +575,8 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
                 [input_data.key] if input_data.key and not input_data.row_id else None
             ),
             row_ids=[input_data.row_id] if input_data.row_id else None,
-            writer=workflow_writer(graph_id),
+            with_children=input_data.with_owned_rows,
+            writer=writer,
             run=run,
             session=session,
         )
@@ -543,10 +590,12 @@ class CreateCollectionBlock(CollectionBlockBase):
         name: str = SchemaField(description="The collection's name.")
         fields: list[FieldSpec] = SchemaField(
             description="Each field's name and type: text, number, date, select, "
-            "multi_select, checkbox, url or email.",
+            "multi_select, checkbox, text.url, text.email or text.phone.",
         )
         key_field: str | None = SchemaField(
-            description="A field whose value identifies one row.", default=None
+            description="A field whose value identifies one row: a text, number, "
+            "text.url, text.email or text.phone field.",
+            default=None,
         )
 
     class Output(BlockSchemaOutput):
@@ -584,9 +633,10 @@ class CreateCollectionBlock(CollectionBlockBase):
         user_id: str,
         graph_id: str,
         execution_context: ExecutionContext,
+        graph_version: int | None = None,
         **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id)
+        await self._guard(user_id, graph_id, graph_version)
         existing = await self._existing(user_id, input_data.name)
         if existing is not None:
             yield "collection_id", existing.id
@@ -596,7 +646,9 @@ class CreateCollectionBlock(CollectionBlockBase):
             yield "created", False
             return
         try:
-            created = await self._create(user_id, input_data)
+            created = await self._create(
+                user_id, input_data, writer=_writer(graph_id, execution_context)
+            )
         except CollectionError:
             # A parallel run may have made it since the look above.
             existing = await self._existing(user_id, input_data.name)
@@ -611,10 +663,23 @@ class CreateCollectionBlock(CollectionBlockBase):
     async def _existing(self, user_id: str, name: str) -> CollectionInfo | None:
         return await collections_db().get_collection(user_id, name)
 
-    async def _create(self, user_id: str, input_data: Input) -> CollectionInfo:
+    async def _create(
+        self, user_id: str, input_data: Input, *, writer: Writer
+    ) -> CollectionInfo:
         return await collections_db().create_collection(
-            user_id, input_data.name, input_data.fields, input_data.key_field
+            user_id,
+            input_data.name,
+            input_data.fields,
+            input_data.key_field,
+            writer=writer,
         )
+
+
+def _writer(graph_id: str, context: ExecutionContext) -> Writer:
+    """Who a row is from: run from a chat, Otto or its expert; else the workflow."""
+    if not graph_id.startswith(COPILOT_SESSION_PREFIX):
+        return workflow_writer(graph_id)
+    return expert_writer(context.expert_id) if context.expert_id else OTTO
 
 
 def _row(row: CollectionRowRecord) -> dict[str, Any]:

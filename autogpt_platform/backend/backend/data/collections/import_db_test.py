@@ -11,7 +11,7 @@ from backend.util.test import SpinTestServer
 
 from . import db, importing
 from .import_model import ImportColumnChoice, ImportSettings
-from .model import OTTO, CollectionError, FieldSpec, FieldType, RowQuery
+from .model import OTTO, OWNER, CollectionError, FieldSpec, FieldType, RowQuery
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -106,6 +106,7 @@ async def test_an_import_updates_matching_rows_adds_the_rest_and_clears_nothing(
             FieldSpec(name="note", type=FieldType.TEXT),
         ],
         key_field="invoice",
+        writer=OWNER,
     )
     await db.write_rows(
         user_id,
@@ -178,6 +179,7 @@ async def test_a_row_naming_a_missing_row_is_skipped_and_every_other_row_lands(
         "Companies",
         [FieldSpec(name="domain", type=FieldType.TEXT)],
         key_field="domain",
+        writer=OWNER,
     )
     await db.write_rows(
         user_id,
@@ -192,6 +194,7 @@ async def test_a_row_naming_a_missing_row_is_skipped_and_every_other_row_lands(
             FieldSpec(name="deal", type=FieldType.TEXT),
             FieldSpec(name="company", type=FieldType.LINK, target="Companies"),
         ],
+        writer=OWNER,
     )
     # Batches of 3: the bad reference is mid-batch, and two rows follow in the next.
     file = (

@@ -2,7 +2,7 @@
 block sends it to Replicate's ``google/nano-banana-3`` at the resolution its
 price is set for, makes it the default, and charges 1.5x the Replicate price."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from pydantic import SecretStr
@@ -14,6 +14,7 @@ from backend.blocks.flux_kontext import (
     AIImageEditorBlock,
     ImageEditorModel,
 )
+from backend.blocks.replicate._helper import FinishedPrediction
 from backend.executor.utils import block_usage_cost
 from backend.integrations.credentials_store import replicate_credentials
 
@@ -26,10 +27,15 @@ _PLATFORM_CREDENTIALS = {
 _OUTPUT_URL = "https://replicate.delivery/out.jpg"
 
 
-def _replicate_client() -> MagicMock:
-    client = MagicMock()
-    client.async_run = AsyncMock(return_value=_OUTPUT_URL)
-    return client
+def _run_prediction() -> AsyncMock:
+    return AsyncMock(return_value=FinishedPrediction(id="p1", output=_OUTPUT_URL))
+
+
+def _sent(run_prediction: AsyncMock) -> tuple[str, dict]:
+    """The model name and the inputs the block asked Replicate to run."""
+    assert run_prediction.await_args is not None
+    _, model_name, model_inputs = run_prediction.await_args.args
+    return model_name, model_inputs
 
 
 def test_nano_banana_3_is_the_default_model():
@@ -97,16 +103,14 @@ async def test_generator_sends_nano_banana_3_at_2k():
             "model": ImageGenModel.NANO_BANANA_3,
         }
     )
-    client = _replicate_client()
+    run_prediction = _run_prediction()
     with patch(
-        "backend.blocks.ai_image_generator_block.ReplicateClient",
-        return_value=client,
+        "backend.blocks.ai_image_generator_block.run_prediction", run_prediction
     ):
         url = await block.generate_image(input_data, replicate_credentials)
 
     assert url == _OUTPUT_URL
-    model_name = client.async_run.await_args.args[0]
-    sent = client.async_run.await_args.kwargs["input"]
+    model_name, sent = _sent(run_prediction)
     assert model_name == "google/nano-banana-3"
     assert sent["resolution"] == "2K"
     assert sent["aspect_ratio"] == "1:1"
@@ -115,10 +119,8 @@ async def test_generator_sends_nano_banana_3_at_2k():
 
 @pytest.mark.asyncio
 async def test_customizer_sends_nano_banana_3_at_1k():
-    client = _replicate_client()
-    with patch(
-        "backend.blocks.ai_image_customizer.ReplicateClient", return_value=client
-    ):
+    run_prediction = _run_prediction()
+    with patch("backend.blocks.ai_image_customizer.run_prediction", run_prediction):
         url = await AIImageCustomizerBlock().run_model(
             api_key=SecretStr("key"),
             model_name=GeminiImageModel.NANO_BANANA_3.value,
@@ -129,16 +131,15 @@ async def test_customizer_sends_nano_banana_3_at_1k():
         )
 
     assert url == _OUTPUT_URL
-    assert client.async_run.await_args.args[0] == "google/nano-banana-3"
-    assert client.async_run.await_args.kwargs["input"]["resolution"] == "1K"
+    model_name, sent = _sent(run_prediction)
+    assert model_name == "google/nano-banana-3"
+    assert sent["resolution"] == "1K"
 
 
 @pytest.mark.asyncio
 async def test_customizer_leaves_other_models_at_their_replicate_default():
-    client = _replicate_client()
-    with patch(
-        "backend.blocks.ai_image_customizer.ReplicateClient", return_value=client
-    ):
+    run_prediction = _run_prediction()
+    with patch("backend.blocks.ai_image_customizer.run_prediction", run_prediction):
         await AIImageCustomizerBlock().run_model(
             api_key=SecretStr("key"),
             model_name=GeminiImageModel.NANO_BANANA_2.value,
@@ -148,13 +149,14 @@ async def test_customizer_leaves_other_models_at_their_replicate_default():
             output_format="jpg",
         )
 
-    assert "resolution" not in client.async_run.await_args.kwargs["input"]
+    _, sent = _sent(run_prediction)
+    assert "resolution" not in sent
 
 
 @pytest.mark.asyncio
 async def test_editor_sends_nano_banana_3_at_1k_with_the_input_image():
-    client = _replicate_client()
-    with patch("backend.blocks.flux_kontext.ReplicateClient", return_value=client):
+    run_prediction = _run_prediction()
+    with patch("backend.blocks.flux_kontext.run_prediction", run_prediction):
         url = await AIImageEditorBlock().run_model(
             api_key=SecretStr("key"),
             model=ImageEditorModel.NANO_BANANA_3,
@@ -167,16 +169,16 @@ async def test_editor_sends_nano_banana_3_at_1k_with_the_input_image():
         )
 
     assert url == _OUTPUT_URL
-    assert client.async_run.await_args.args[0] == "google/nano-banana-3"
-    sent = client.async_run.await_args.kwargs["input"]
+    model_name, sent = _sent(run_prediction)
+    assert model_name == "google/nano-banana-3"
     assert sent["resolution"] == "1K"
     assert sent["image_input"] == ["data:image/png;base64,MQ=="]
     assert "safety_filter_level" not in sent
 
 
 async def _editor_sends(model: ImageEditorModel, aspect_ratio: str) -> dict:
-    client = _replicate_client()
-    with patch("backend.blocks.flux_kontext.ReplicateClient", return_value=client):
+    run_prediction = _run_prediction()
+    with patch("backend.blocks.flux_kontext.run_prediction", run_prediction):
         await AIImageEditorBlock().run_model(
             api_key=SecretStr("key"),
             model=model,
@@ -187,7 +189,8 @@ async def _editor_sends(model: ImageEditorModel, aspect_ratio: str) -> dict:
             user_id="u1",
             graph_exec_id="g1",
         )
-    return client.async_run.await_args.kwargs["input"]
+    _, sent = _sent(run_prediction)
+    return sent
 
 
 @pytest.mark.asyncio

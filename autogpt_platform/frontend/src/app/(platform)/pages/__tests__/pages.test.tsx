@@ -1,5 +1,11 @@
+import { getGetV1GetSpecificGraphMockHandler422 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
+import { getGetV2GetLibraryAgentResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
 import type { ResolvedPage } from "@/app/api/__generated__/models/resolvedPage";
 import { server } from "@/mocks/mock-server";
+import {
+  CredentialsProvidersContext,
+  type CredentialsProvidersContextType,
+} from "@/providers/agent-credentials/credentials-provider";
 import { COPILOT_PROMPT_KEYS } from "@/services/copilot/prompt-handoff";
 import {
   fireEvent,
@@ -252,6 +258,28 @@ test("renaming and undoing a change reach their routes", async () => {
     await screen.findByRole("menuitem", { name: "Undo last change" }),
   );
   await waitFor(() => expect(restored).toHaveBeenCalledTimes(1));
+});
+
+test("a page deleted elsewhere reads as unavailable at its next read", async () => {
+  let deleted = false;
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      deleted
+        ? HttpResponse.json({ detail: "Not found" }, { status: 404 })
+        : HttpResponse.json(page()),
+    ),
+  );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+  });
+  render(<PageViewPage />, { queryClient });
+  expect(await screen.findByText("Running Competitor watch")).toBeDefined();
+
+  deleted = true;
+  window.dispatchEvent(new Event("visibilitychange"));
+
+  expect(await screen.findByText(/This page isn.t available/)).toBeDefined();
+  expect(screen.queryByText("Running Competitor watch")).toBeNull();
 });
 
 test("another account's page reads as unavailable", async () => {
@@ -564,4 +592,200 @@ test("an edit to a waiting approval survives another one arriving", async () => 
 
   expect(await screen.findByDisplayValue(/second@example.com/)).toBeDefined();
   expect(screen.getByDisplayValue(/edited@example.com/)).toBeDefined();
+});
+
+function agentWithTopic(id: string, topic: string) {
+  return getGetV2GetLibraryAgentResponseMock({
+    id,
+    graph_id: `graph-${id}`,
+    graph_version: 1,
+    name: id,
+    input_schema: {
+      type: "object",
+      properties: { topic: { type: "string", title: "Topic", default: topic } },
+      required: [],
+    },
+    credentials_input_schema: { type: "object", properties: {}, required: [] },
+    has_external_trigger: false,
+    trigger_setup_info: null,
+    has_sensitive_action: false,
+    has_human_in_the_loop: false,
+    recommended_schedule_cron: null,
+  });
+}
+
+function topicForm(index: number, libraryAgentID: string, topic: string) {
+  return {
+    kind: "run_form" as const,
+    index,
+    library_agent_id: libraryAgentID,
+    workflow_name: libraryAgentID,
+    fields: [
+      {
+        input: "topic",
+        label: "Topic",
+        default: topic,
+        input_schema: { type: "string" },
+      },
+    ],
+    button_label: `Run ${libraryAgentID}`,
+  };
+}
+
+function topics() {
+  return screen
+    .getAllByTestId("page-input-topic")
+    .map((input) => (input as HTMLInputElement).value);
+}
+
+test("a form that moves to another workflow's place starts from that workflow's values", async () => {
+  const agents: Record<string, ReturnType<typeof agentWithTopic>> = {
+    "lib-a": agentWithTopic("lib-a", "old"),
+    "lib-b": agentWithTopic("lib-b", "new"),
+  };
+  let swapped = false;
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json(
+        page({
+          sections: swapped
+            ? [topicForm(0, "lib-b", "new"), topicForm(1, "lib-a", "old")]
+            : [topicForm(0, "lib-a", "old"), topicForm(1, "lib-b", "new")],
+        }),
+      ),
+    ),
+    http.get("/api/proxy/api/library/agents/:libraryAgentID", ({ params }) =>
+      HttpResponse.json(agents[String(params.libraryAgentID)]),
+    ),
+  );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+  });
+  render(<PageViewPage />, { queryClient });
+  expect(
+    await screen.findByRole("button", { name: "Run lib-b" }),
+  ).toBeDefined();
+  await waitFor(() => expect(topics()).toEqual(["old", "new"]));
+
+  swapped = true;
+  window.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() =>
+    expect(
+      screen
+        .getAllByRole("button", { name: /^Run lib-/ })
+        .map((button) => button.textContent),
+    ).toEqual(["Run lib-b", "Run lib-a"]),
+  );
+
+  expect(topics()).toEqual(["new", "old"]);
+});
+
+const FIRECRAWL = "firecrawl_api_key_credentials";
+const FIRECRAWL_PICKER = "Select Firecrawl credential";
+const PLATFORM_FIRECRAWL_KEY = {
+  id: "firecrawl-default",
+  provider: "firecrawl",
+  type: "api_key" as const,
+  title: "Firecrawl API Key",
+  is_system: true,
+};
+const USER_FIRECRAWL_KEY = {
+  id: "user-firecrawl-key",
+  provider: "firecrawl",
+  type: "api_key" as const,
+  title: "My Firecrawl key",
+  is_system: false,
+};
+
+function firecrawlProviders(): CredentialsProvidersContextType {
+  return {
+    firecrawl: {
+      provider: "firecrawl",
+      providerName: "Firecrawl",
+      savedCredentials: [PLATFORM_FIRECRAWL_KEY, USER_FIRECRAWL_KEY],
+      isSystemProvider: true,
+      oAuthCallback: vi.fn(),
+      mcpOAuthCallback: vi.fn(),
+      mcpStoreToken: vi.fn(),
+      createAPIKeyCredentials: vi.fn(),
+      createUserPasswordCredentials: vi.fn(),
+      createHostScopedCredentials: vi.fn(),
+      deleteCredentials: vi.fn(),
+    },
+  };
+}
+
+test("an optional credential cleared on a page's form stays cleared when the keys change", async () => {
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json(
+        page({ sections: [{ ...topicForm(0, "lib-1", "x"), fields: [] }] }),
+      ),
+    ),
+    http.get("/api/proxy/api/library/agents/:libraryAgentID", () =>
+      HttpResponse.json(
+        getGetV2GetLibraryAgentResponseMock({
+          id: "lib-1",
+          graph_id: "graph-1",
+          graph_version: 1,
+          name: "Scrape",
+          can_access_graph: true,
+          input_schema: { type: "object", properties: {}, required: [] },
+          credentials_input_schema: {
+            type: "object",
+            properties: {
+              [FIRECRAWL]: {
+                credentials_provider: ["firecrawl"],
+                credentials_types: ["api_key"],
+                title: "Credentials",
+                type: "object",
+                properties: {
+                  id: { title: "Id", type: "string" },
+                  provider: { const: "firecrawl", type: "string" },
+                  type: { const: "api_key", type: "string" },
+                },
+                required: ["id", "provider", "type"],
+              },
+            },
+            required: [],
+          },
+          has_external_trigger: false,
+          trigger_setup_info: null,
+          has_sensitive_action: false,
+          has_human_in_the_loop: false,
+          recommended_schedule_cron: null,
+        }),
+      ),
+    ),
+    // The steps' saved keys can't be read, so the form never settles on them.
+    getGetV1GetSpecificGraphMockHandler422(),
+  );
+  const view = render(
+    <CredentialsProvidersContext.Provider value={firecrawlProviders()}>
+      <PageViewPage />
+    </CredentialsProvidersContext.Provider>,
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: /^System credentials/ }),
+  );
+  const picker = (await screen.findByRole("combobox", {
+    name: FIRECRAWL_PICKER,
+  })) as HTMLSelectElement;
+  await waitFor(() => expect(picker.value).toBe(PLATFORM_FIRECRAWL_KEY.id));
+  await userEvent.selectOptions(picker, "__none__");
+
+  // A key added elsewhere hands the form a new set of keys.
+  view.rerender(
+    <CredentialsProvidersContext.Provider value={firecrawlProviders()}>
+      <PageViewPage />
+    </CredentialsProvidersContext.Provider>,
+  );
+
+  expect(
+    (
+      screen.getByRole("combobox", {
+        name: FIRECRAWL_PICKER,
+      }) as HTMLSelectElement
+    ).value,
+  ).toBe("__none__");
 });

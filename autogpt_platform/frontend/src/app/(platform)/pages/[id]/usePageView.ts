@@ -36,7 +36,10 @@ export function usePageView(pageID: string) {
       },
     },
   );
-  const page = query.data;
+  // A 404 is a page that is gone, deleted elsewhere included, so the cached copy
+  // goes too; any other failure keeps it and is worth a retry.
+  const gone = query.error instanceof ApiError && query.error.status === 404;
+  const page = gone ? undefined : query.data;
   const queryKey = getGetPageQueryKey(pageID);
   const actions = usePageActions({
     page,
@@ -60,12 +63,7 @@ export function usePageView(pageID: string) {
     page,
     isLoading: query.isLoading,
     isMissing: !query.isLoading && !page,
-    // A 404 is a page that is gone; any other failure is worth a retry.
-    loadError:
-      query.isError &&
-      !(query.error instanceof ApiError && query.error.status === 404)
-        ? query.error
-        : null,
+    loadError: query.isError && !gone ? query.error : null,
     retry: () => void query.refetch(),
     live,
     actions,

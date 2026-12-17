@@ -44,6 +44,11 @@ export function RowCard({
           fileRef={picture}
           width={400}
           className="aspect-video w-full rounded-lg object-cover"
+          fallback={
+            <Text variant="small" tone="secondary" className="break-words">
+              {picture.name}
+            </Text>
+          }
         />
       ) : null}
       {onOpen ? (

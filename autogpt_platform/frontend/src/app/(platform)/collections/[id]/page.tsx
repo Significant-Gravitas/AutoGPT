@@ -39,6 +39,17 @@ function CollectionView() {
       </main>
     );
   }
+  if (view.collectionError) {
+    return (
+      <main className="mx-auto w-full max-w-5xl p-4 sm:p-6">
+        <ErrorCard
+          responseError={view.collectionError}
+          context="this collection"
+          onRetry={view.retryCollection}
+        />
+      </main>
+    );
+  }
   if (view.isLoading || !collection) {
     return (
       <main className="mx-auto w-full max-w-5xl p-4 sm:p-6">
@@ -105,7 +116,7 @@ function CollectionView() {
       ) : (
         <CollectionTable
           collectionID={collection.id}
-          columns={columnsOf(collection.fields)}
+          columns={columnsOf(collection.fields, view.zone ?? null)}
           rows={view.rows}
           total={view.total}
           nextCursor={view.nextCursor}
@@ -118,10 +129,16 @@ function CollectionView() {
         kept={collection.deleted_rows ?? 0}
       />
       <FieldsPanel collectionID={collection.id} fields={collection.fields} />
-      <RulesPanel collectionID={collection.id} />
+      <RulesPanel
+        collectionID={collection.id}
+        zone={view.zone ?? null}
+        dateFields={collection.fields
+          .filter((field) => field.type === "date")
+          .map((field) => field.name)}
+      />
       <HistoryPanel
         collectionID={collection.id}
-        columns={columnsOf(collection.fields)}
+        columns={columnsOf(collection.fields, view.zone ?? null)}
       />
       <Dialog
         controlled={{

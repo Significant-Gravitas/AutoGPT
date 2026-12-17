@@ -120,7 +120,9 @@ async def keep_table(
         _column(column, [row[i] for row in parsed.rows], None)
         for i, column in enumerate(parsed.columns)
     ]
-    info = await db.create_collection(user_id, name, [_spec(c) for c in columns])
+    info = await db.create_collection(
+        user_id, name, [_spec(c) for c in columns], writer=IMPORTED
+    )
     return await _write(user_id, info, columns, parsed)
 
 
@@ -247,7 +249,9 @@ async def _into_existing(
     new = [_spec(c) for c in columns if c.field is None]
     if not new:
         return info
-    return await db.change_schema(user_id, info.id, SchemaChange(add_fields=new))
+    return await db.change_schema(
+        user_id, info.id, SchemaChange(add_fields=new), writer=IMPORTED
+    )
 
 
 async def _new(
@@ -268,7 +272,11 @@ async def _new(
                 f"'{settings.key}' is empty or repeated in some rows, so it can't name each row"
             )
     return await db.create_collection(
-        user_id, settings.name.strip(), [_spec(c) for c in columns], settings.key
+        user_id,
+        settings.name.strip(),
+        [_spec(c) for c in columns],
+        settings.key,
+        writer=IMPORTED,
     )
 
 

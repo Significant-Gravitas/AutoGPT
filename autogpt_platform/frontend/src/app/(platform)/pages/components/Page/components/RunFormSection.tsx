@@ -51,7 +51,15 @@ export function RunFormSection({ section, live }: Props) {
       </Text>
     );
   }
-  return <LiveForm section={section} agent={query.data} live={live} />;
+  // Keyed by workflow: a slot that now holds another one starts from its values.
+  return (
+    <LiveForm
+      key={section.library_agent_id}
+      section={section}
+      agent={query.data}
+      live={live}
+    />
+  );
 }
 
 function LiveForm({
@@ -90,15 +98,6 @@ function LiveForm({
     run.setInputValues((prev) => ({ ...prev, [key]: value }));
   }
 
-  function setCredential(key: string, value: unknown) {
-    run.setInputCredentials((prev) => {
-      const next = { ...prev };
-      if (value === undefined) delete next[key];
-      else next[key] = value;
-      return next;
-    });
-  }
-
   return (
     <form
       className="flex flex-col gap-4"
@@ -122,7 +121,9 @@ function LiveForm({
           }
           inputCredentials={run.inputCredentials}
           inputValues={run.inputValues}
-          onCredentialChange={setCredential}
+          onCredentialChange={run.handleCredentialChange}
+          onAutoSelect={run.handleCredentialAutoSelect}
+          clearedFields={run.clearedFields}
         />
       ) : null}
       <div>
