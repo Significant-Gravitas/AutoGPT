@@ -2912,13 +2912,14 @@ async def stream_chat_completion_baseline(
         else origin_disabled_tools(session.metadata.origin)
         | render_ui_disabled_tools(session)
     ) | interview_disabled_tools(session.metadata.kind)
-    # A group offers only the actions this turn can run. The build tools are
-    # hidden from the offer only: reached another way, their gate answers.
+    # A group offers only the actions this turn can run. Without the SDK,
+    # start_building opens the build tools mid-turn, after this list is built.
+    hidden_builds = (
+        hidden_build_tools(session) if config.transport.supports_sdk else frozenset()
+    )
     tools = get_available_tools(
         disabled_groups=disabled_tool_groups,
-        disabled_tools=disabled_tools
-        | hidden_build_tools(session)
-        | denied_tool_names(permissions),
+        disabled_tools=disabled_tools | hidden_builds | denied_tool_names(permissions),
     )
 
     # --- Permission filtering ---

@@ -679,9 +679,8 @@ def deferred_name_message(name: str) -> str:
 
     if name in TOOL_SET_OF:
         set_name, action = TOOL_SET_OF[name]
-        after = (
-            ' after workflow(action="start_building")' if name in BUILD_TOOLS else ""
-        )
+        start_set, start = TOOL_SET_OF["enter_agent_building_mode"]
+        after = f' after {start_set}(action="{start}")' if name in BUILD_TOOLS else ""
         return (
             f"'{name}' is not called by name, so this call did not run. "
             f'Run it with {set_name}(action="{action}", input={{...}}){after}.'

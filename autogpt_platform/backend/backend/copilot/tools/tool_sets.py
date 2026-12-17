@@ -39,7 +39,6 @@ class ToolSetTool(BaseTool):
         guide: tuple[str, ...] = (),
         folds: Mapping[str, str] | None = None,
         locked: Locked | None = None,
-        writes_files: bool = False,
         actions: Mapping[str, str] | None = None,
     ) -> None:
         self._name = name
@@ -48,8 +47,6 @@ class ToolSetTool(BaseTool):
         self._folds = dict(folds or {})
         self._locked = locked
         self._actions = dict(TOOL_SETS[name] if actions is None else actions)
-        # The SDK marks a tool read-only once, so a group holding a writer runs serially.
-        self.writes_files = writes_files
 
     @property
     def name(self) -> str:
@@ -81,13 +78,12 @@ class ToolSetTool(BaseTool):
 
     def for_turn(self, hidden: frozenset[str]) -> "ToolSetTool":
         """Only the actions this turn can run, so none is offered and refused."""
-        return ToolSetTool(
+        turn = ToolSetTool(
             self._name,
             self._sign,
             guide=self._guide,
             folds=self._folds,
             locked=self._locked,
-            writes_files=self.writes_files,
             actions={
                 action: name
                 for action, name in self._actions.items()
@@ -96,6 +92,9 @@ class ToolSetTool(BaseTool):
                 and tool.is_available
             },
         )
+        # The SDK marks a tool read-only once: a group offering a writer runs serially.
+        turn.writes_files = any(tool.writes_files for tool in turn._members().values())
+        return turn
 
     @property
     def is_available(self) -> bool:

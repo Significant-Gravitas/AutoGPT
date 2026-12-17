@@ -433,6 +433,13 @@ def test_a_group_reads_an_input_sent_as_json_text():
     assert call is not None and (call.name, call.args) == ("list_presets", ARGS)
 
 
+def test_a_group_takes_inputs_sent_beside_input_and_input_wins_a_clash():
+    call = resolve_tool_dispatch(
+        "workflow", {"action": "preset.list", "x": "beside", "y": "2", "input": ARGS}
+    )
+    assert call is not None and call.args == {"x": "1", "y": "2"}
+
+
 @pytest.mark.parametrize(
     "args",
     [

@@ -100,12 +100,11 @@ def _resolve_set_action(
     """A set's action is its member tool's call. Inputs the model put beside
     ``input`` rather than in it are taken too; ``input`` wins a clash."""
     name = TOOL_SETS[set_name].get(str(args.get("action") or ""))
-    tool = configured_tool(name) if name else None
+    if name is None or (tool := configured_tool(name)) is None:
+        return None
     payload = args.get("input")
     if isinstance(payload, str):
         payload = _json_object(payload)
-    if tool is None or name is None:
-        return None
     if payload is not None and not isinstance(payload, Mapping):
         return None
     loose = {k: v for k, v in args.items() if k not in ("action", "input")}

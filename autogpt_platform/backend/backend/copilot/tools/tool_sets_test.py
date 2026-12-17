@@ -18,7 +18,7 @@ from .helpers import BUILD_TOOLS, hidden_build_tools, require_guide_read
 from .models import CapabilityDetailsResponse, ErrorResponse
 from .run_capability import RunCapabilityTool
 from .skills import DEFAULT_SKILLS, _load_default_body
-from .tool_sets import TOOL_SET_TOOLS, ToolSetCatalogueResponse
+from .tool_sets import TOOL_SET_TOOLS, ToolSetCatalogueResponse, ToolSetTool
 
 USER = "user-tool-groups"
 WORKFLOW = TOOL_SET_TOOLS["workflow"]
@@ -197,3 +197,15 @@ async def test_otto_reads_the_building_guide_with_group_actions():
 def test_only_group_members_are_rewritten():
     text = "`tool:run_agent`, `tool:list_schedules`, run_agent"
     assert as_group_calls(text) == "`workflow.run`, `tool:list_schedules`, run_agent"
+
+
+def test_a_group_writes_files_while_it_offers_a_member_that_does():
+    """The SDK runs a tool marked as writing alone, so a file is never copied mid-build."""
+    group = ToolSetTool(
+        "workflow",
+        "Files.",
+        actions={"find": "find_library_agent", "write": "write_workspace_file"},
+    )
+
+    assert group.for_turn(frozenset()).writes_files
+    assert not group.for_turn(frozenset({"write_workspace_file"})).writes_files

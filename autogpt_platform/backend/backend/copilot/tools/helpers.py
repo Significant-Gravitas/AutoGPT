@@ -2092,9 +2092,10 @@ def require_guide_read(session: ChatSession, tool_name: str):
             ),
             session_id=session.session_id,
         )
+    start_set, start = TOOL_SET_OF[_ENTER_BUILDING_MODE_TOOL_NAME]
     return ErrorResponse(
         message=(
-            'Call workflow(action="start_building") first, then retry '
+            f'Call {start_set}(action="{start}") first, then retry '
             f"{_call_name(tool_name)}. It loads the agent-building guide into your "
             "system prompt where it survives context compaction. "
             "(tool:get_agent_building_guide or tool:read_skill with "
