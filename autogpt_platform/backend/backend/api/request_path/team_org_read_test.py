@@ -11,9 +11,10 @@ runs waits for it, and one already under way when it starts stops it.
 
 Inside a read, a barrier that only views answers from the read's check
 (`backend.data.request_scopes.checked_context`); one that creates, runs or
-deletes takes the locks again. Only a read keeps such checks: in any other request a view barrier takes the locks
-and holds them, and a write sits under a barrier that creates, runs or
-deletes on the scope it writes into, as the External API's fork does.
+deletes takes the locks again. Only a read keeps such checks: in any other
+request a view barrier takes the locks and holds them, and a write sits under
+a barrier that creates, runs or deletes on the scope it writes into, as the
+External API's fork does.
 """
 
 import asyncio

@@ -44,11 +44,6 @@ def auth(mock_jwt_user):
     app.dependency_overrides.clear()
 
 
-class _HeldLease:
-    async def validate(self) -> None:
-        return None
-
-
 @pytest.fixture(autouse=True)
 def reader_keeps_access(mocker):
     """Each read re-checks live, against the membership tables, that the
@@ -56,7 +51,7 @@ def reader_keeps_access(mocker):
 
     @asynccontextmanager
     async def held(*_args, **_kwargs):
-        yield _HeldLease()
+        yield
 
     @asynccontextmanager
     async def granted(*_args, **_kwargs):

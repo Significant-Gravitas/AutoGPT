@@ -266,6 +266,17 @@ def _manager(
     )
 
 
+async def _require_live_workspace(
+    ctx: RequestContext, access: Literal["view", "create"]
+) -> None:
+    """Raise unless the caller may still take *access* in the request's
+    workspace, read live against the membership tables."""
+    if not await credit_db().has_live_resource_access(
+        ctx.user_id, ctx.org_id, ctx.team_id, access
+    ):
+        raise LiveResourceAccessRevoked("workspace_access_revoked")
+
+
 def _derive_origin(metadata: dict | None) -> Literal["uploaded", "generated"]:
     """Classify a file as user-uploaded vs agent/block-generated."""
     if (metadata or {}).get("origin") == "user-upload":
@@ -293,10 +304,7 @@ async def download_file(
 
     manager = _manager(ctx, workspace.id, access="view")
     try:
-        if not await credit_db().has_live_resource_access(
-            ctx.user_id, ctx.org_id, ctx.team_id, "view"
-        ):
-            raise LiveResourceAccessRevoked("workspace_access_revoked")
+        await _require_live_workspace(ctx, "view")
         file = await manager.get_file_info(file_id)
         if file is None:
             raise fastapi.HTTPException(status_code=404, detail="File not found")
@@ -330,10 +338,7 @@ async def preview_file(
 
     manager = _manager(ctx, workspace.id, access="view")
     try:
-        if not await credit_db().has_live_resource_access(
-            ctx.user_id, ctx.org_id, ctx.team_id, "view"
-        ):
-            raise LiveResourceAccessRevoked("workspace_access_revoked")
+        await _require_live_workspace(ctx, "view")
         file = await manager.get_file_info(file_id)
         if file is None:
             raise fastapi.HTTPException(status_code=404, detail="File not found")
@@ -400,10 +405,7 @@ async def rename_workspace_file_route(
     if file is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
     try:
-        if not await credit_db().has_live_resource_access(
-            ctx.user_id, ctx.org_id, ctx.team_id, "create"
-        ):
-            raise LiveResourceAccessRevoked("workspace_access_revoked")
+        await _require_live_workspace(ctx, "create")
         renamed = await rename_workspace_file(
             file_id,
             workspace.id,
@@ -480,10 +482,12 @@ async def get_storage_usage(
     """
     workspace = await get_or_create_workspace(ctx.user_id)
 
-    if not await credit_db().has_live_resource_access(
-        ctx.user_id, ctx.org_id, ctx.team_id, "view"
-    ):
-        raise fastapi.HTTPException(status_code=404, detail="Workspace not found")
+    try:
+        await _require_live_workspace(ctx, "view")
+    except LiveResourceAccessRevoked as exc:
+        raise fastapi.HTTPException(
+            status_code=404, detail="Workspace not found"
+        ) from exc
     (used_bytes, internal_bytes), file_count, limit_bytes = await asyncio.gather(
         _scope_size_breakdown(ctx, workspace.id),
         # Bytes count every file in the scope, since all of them use the
