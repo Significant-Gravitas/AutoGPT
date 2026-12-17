@@ -27,6 +27,9 @@ export function resolveAnalyticsLoading({
     // locally only send analytics after opting in. DataFast waits for consent
     // everywhere, the public tour included, and has no hook to mask a URL, so
     // it also waits for a page whose URL and referrer carry no credential.
+    // That gate decides only where DataFast starts: once it has loaded, dropping
+    // its <Script> leaves the running script tracking in-app navigation, so a
+    // page that carries a credential must stay reachable by full load alone.
     googleTag:
       (isProductionDomain && isConsentManaged) ||
       (isLocal && consent.analytics),

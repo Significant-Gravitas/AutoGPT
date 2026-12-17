@@ -323,6 +323,11 @@ export function getApprovedMarketplaceUrl(args: {
   return `/marketplace/agent/${encodeURIComponent(args.creatorUsername)}/${encodeURIComponent(args.slug)}`;
 }
 
+/** True when `pathname` is one of the chat routes. */
+export function isCopilotPathname(pathname: string) {
+  return matchesRoute(pathname, "/home") || matchesRoute(pathname, "/copilot");
+}
+
 /**
  * True when `pathname` is `base` itself or one of its sub-routes. Tolerates the
  * `null` that `usePathname()` is typed to return.

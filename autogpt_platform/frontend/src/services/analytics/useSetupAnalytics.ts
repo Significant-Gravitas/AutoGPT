@@ -1,7 +1,7 @@
 "use client";
 
-import { isCopilotPathname } from "@/app/(platform)/PlatformChrome/helpers";
 import { redactURLSecrets } from "@/lib/url-secrets";
+import { isCopilotPathname } from "@/lib/utils";
 import { isConsentManagerConfigured } from "@/services/consent/consent";
 import { useConsent } from "@/services/consent/useConsent";
 import { usePathname, useSearchParams } from "next/navigation";

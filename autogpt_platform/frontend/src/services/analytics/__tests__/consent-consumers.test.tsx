@@ -228,6 +228,8 @@ describe("with NEXT_PUBLIC_COOKIEBOT_CBID", () => {
     ["/home?sessionId=chat-1", "", true],
     ["/marketplace", "/copilot?sessionId=chat-1", true],
     ["/copilot?sessionId=chat-1&token=one-time-link-value", "", false],
+    // Only the browser sees a fragment, which is why the check runs there.
+    ["/auth/callback#access_token=one-time-link-value", "", false],
   ])("loads DataFast on %s after %s: %s", (path, referrer, loads) => {
     installCookiebot({ statistics: true });
     setPage(path, referrer);
