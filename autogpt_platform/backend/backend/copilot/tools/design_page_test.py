@@ -249,7 +249,7 @@ def test_a_page_declares_the_names_someone_else_gave_its_collection(
     table.columns[0].named_from_outside = from_outside
     # Neither is a column, yet the key field and a hand-edited field show by name.
     table.key_field = "lead_id"
-    table.rows[0].manual_fields = ["budget"]
+    table.rows[0].manual_fields = ["budget", 'say "hi"']
     pipeline = CollectionInfo(
         id="c0",
         name="Pipeline",
@@ -260,6 +260,9 @@ def test_a_page_declares_the_names_someone_else_gave_its_collection(
                 ("note", False),
                 ("lead_id", from_outside),
                 ("budget", from_outside),
+                ('say "hi"', from_outside),
+                # Named by a workflow, but not on this page: nothing to locate.
+                ("deal_size", from_outside),
             ]
         ],
         key_field="lead_id",
@@ -283,7 +286,7 @@ def test_a_page_declares_the_names_someone_else_gave_its_collection(
 
     names = [p for p in parts if isinstance(p, list) and "Pipeline" in p]
     assert names == (
-        [["Pipeline", "stage", "lead_id", "budget"], ["Pipeline"]]
+        [["Pipeline", "stage", "lead_id", "budget", 'say "hi"'], ["Pipeline"]]
         if from_outside
         else []
     )

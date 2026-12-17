@@ -320,8 +320,12 @@ def _outside_parts(page: ResolvedPage, sources: PageSources) -> list[Any]:
 def _outside_names(
     section: PageCollectionTable | PageCollectionNumbers, fields: list[str]
 ) -> list[list[str]]:
-    """The collection's name and *fields*, where someone other than the owner
-    gave them."""
+    """The collection's name and those of *fields* the section shows, where
+    someone other than the owner gave them."""
+    # Matched in the JSON the gate judges: a declared name it can't find there
+    # gets the whole response judged, the owner's own values included.
+    shown = section.model_dump_json(exclude_none=True)
+    fields = [f for f in fields if json.dumps(f, ensure_ascii=False)[1:-1] in shown]
     named = [section.collection_name] if section.collection_named_from_outside else []
     return [named + fields] if named or fields else []
 
