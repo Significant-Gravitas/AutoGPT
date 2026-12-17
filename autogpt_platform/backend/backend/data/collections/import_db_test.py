@@ -135,6 +135,8 @@ async def test_an_import_updates_matching_rows_adds_the_rest_and_clears_nothing(
     )
 
     assert (result.added, result.updated, result.held) == (1, 2, 1)
+    outside = {f.name for f in result.collection.fields if f.named_from_outside}
+    assert outside == {"city"}
     assert result.skipped == 1
     assert result.skipped_rows[0].line == 6
     assert "invoice" in result.skipped_rows[0].reason
