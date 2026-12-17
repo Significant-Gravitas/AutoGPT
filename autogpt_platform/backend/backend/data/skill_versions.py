@@ -9,6 +9,7 @@ and load/outcome events attached to exact versions.
 from __future__ import annotations
 
 import hashlib
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
@@ -41,6 +42,8 @@ from backend.data.skill_version_store import (
     store_version_files,
 )
 from backend.util.json import SafeJson
+
+logger = logging.getLogger(__name__)
 
 ACTIVE_VERSION_STATES = frozenset({"ready"})
 OPEN_DECISION_STATE = "needs_decision"
@@ -397,6 +400,12 @@ async def get_version(user_id: str, version_id: str) -> SkillVersionRecord | Non
         if row is None:
             return None
         if row.packageManifest is not None:
+            # Confirmed loss, not a lookup that failed: the store answered and
+            # the bytes a live version lists were not in it.
+            logger.error(
+                f"Skill version {version_id} lists files its owner's store "
+                f"does not hold (user {user_id[:12]})"
+            )
             raise
         files = None
     return SkillVersionRecord.from_db(row, files)

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from uuid import uuid4
 
 import pytest
@@ -312,7 +313,7 @@ async def test_retention_keeps_the_base_of_every_version_the_history_lists(
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_version_pruned_mid_read_loses_its_files_and_lost_bytes_raise(
-    server, mocker
+    server, mocker, caplog
 ):
     """``get_version`` reads the row, then the files: a save between the two
     prunes the version, while bytes gone from a version it left alone is a
@@ -339,8 +340,10 @@ async def test_a_version_pruned_mid_read_loses_its_files_and_lost_bytes_raise(
             'DELETE FROM {schema_prefix}"SkillFileContent" WHERE "userId" = $1',
             user,
         )
-        with pytest.raises(store.SkillVersionFilesMissingError):
-            await versions.get_version(user, kept.id)
+        with caplog.at_level(logging.ERROR, logger=versions.logger.name):
+            with pytest.raises(store.SkillVersionFilesMissingError):
+                await versions.get_version(user, kept.id)
+        assert any(kept.id in record.message for record in caplog.records)
     finally:
         await _cleanup(user)
 
