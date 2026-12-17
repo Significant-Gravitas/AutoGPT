@@ -48,6 +48,7 @@ export function FileCell({
           key={ref.file_id}
           fileRef={ref}
           large={large}
+          disabled={cell.isWriting}
           onRemove={
             readOnly ? undefined : () => cell.remove(ref).then(() => undefined)
           }
@@ -74,6 +75,7 @@ export function FileCell({
             variant="ghost"
             leadingIcon={Attachment01Icon}
             loading={cell.uploading}
+            disabled={cell.isWriting}
             aria-label={`Add a file to ${label}`}
             withTooltip={false}
             onClick={() => cell.picker.current?.click()}
@@ -90,11 +92,13 @@ function FileChip({
   fileRef,
   label,
   large,
+  disabled,
   onRemove,
 }: {
   fileRef: FileRef;
   label: string;
   large: boolean;
+  disabled: boolean;
   onRemove?(): void;
 }) {
   const width = large ? 320 : 64;
@@ -131,6 +135,7 @@ function FileChip({
             shape="sharp"
             variant="ghost"
             aria-label={`Remove ${fileRef.name} from ${label}`}
+            disabled={disabled}
             onClick={onRemove}
           >
             <Icon icon={Cancel01Icon} size={12} />

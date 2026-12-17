@@ -13,6 +13,8 @@ export function useFileCell({ collectionID, refs, onSave }: Args) {
   const { toast } = useToast();
   const picker = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  // A remove is built from the files shown, so the next write waits until the row refreshes.
+  const [isWriting, setIsWriting] = useState(false);
   // An upload outlasts its render; save against the row as it is when it lands.
   const latest = useRef({ refs, onSave });
   useEffect(() => {
@@ -44,12 +46,17 @@ export function useFileCell({ collectionID, refs, onSave }: Args) {
     }
   }
 
-  function remove(ref: FileRef) {
+  async function remove(ref: FileRef) {
     const kept = refs.filter((other) => other.file_id !== ref.file_id);
-    return onSave(kept.length ? kept.map(asWrite) : null);
+    setIsWriting(true);
+    try {
+      return await onSave(kept.length ? kept.map(asWrite) : null);
+    } finally {
+      setIsWriting(false);
+    }
   }
 
-  return { picker, uploading, add, remove };
+  return { picker, uploading, isWriting, add, remove };
 }
 
 function asWrite(ref: FileRef) {

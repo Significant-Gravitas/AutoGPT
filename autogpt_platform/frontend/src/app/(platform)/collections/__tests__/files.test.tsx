@@ -186,11 +186,25 @@ test("adding a file uploads it for the collection, and removing one keeps the re
     new File(["%PDF-1.4"], "taxi.pdf", { type: "application/pdf" }),
   );
   await screen.findByRole("link", { name: /taxi\.pdf/ });
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  // Holds the remove's save, then lets serve() answer it.
+  server.use(
+    http.patch(`${API}/rows/:rowID`, () => held.then(() => undefined), {
+      once: true,
+    }),
+  );
   await userEvent.click(
     screen.getByRole("button", {
       name: "Remove lunch.png from receipt of Lunch",
     }),
   );
+  // Built from the files still shown, a second removal would put lunch.png back.
+  const removeOld = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Remove old.pdf from receipt of Lunch",
+  });
+  expect(removeOld.disabled).toBe(true);
+  release();
 
   await waitFor(() => expect(saved).toHaveLength(2));
   expect(uploads).toEqual(["taxi.pdf"]);
