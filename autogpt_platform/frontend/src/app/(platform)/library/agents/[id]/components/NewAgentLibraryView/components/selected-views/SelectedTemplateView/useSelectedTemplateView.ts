@@ -108,11 +108,6 @@ export function useSelectedTemplateView({
 
   // Use the same key for display and execution, never for preset saves.
   const providers = useContext(CredentialsProvidersContext);
-  function initialProviderFor(key: string) {
-    const field = fields?.[key];
-    return field && findOwnCredentialProvider(field, providers);
-  }
-
   const missing = required.filter(
     (key) =>
       hasProviderChoice(key) &&
@@ -129,6 +124,19 @@ export function useSelectedTemplateView({
     version.versionAgent,
     !!query.data && missing.length > 0,
   );
+
+  function initialProviderFor(key: string) {
+    // Mounting a picker can select its only key before the saved one arrives.
+    if (
+      missing.includes(key) &&
+      (isLoadingNodeCredentials || hasNodeCredentialsError)
+    ) {
+      return undefined;
+    }
+    const field = fields?.[key];
+    return field && findOwnCredentialProvider(field, providers);
+  }
+
   const runCredentials = { ...credentials };
   for (const key of missing) {
     const field = fields?.[key];

@@ -354,7 +354,7 @@ test("leaves a missing single-provider key to the existing server validation", a
   expect(result.current.canStart).toBe(true);
 });
 
-function setupStepTemplate() {
+function setupStepTemplate({ withOpenAI = false } = {}) {
   const executions: unknown[] = [];
   const saves: unknown[] = [];
   const key = {
@@ -365,6 +365,9 @@ function setupStepTemplate() {
   } as const;
   const providers = {
     anthropic: { savedCredentials: [key] },
+    openai: withOpenAI
+      ? { savedCredentials: [{ ...key, provider: "openai", id: "personal" }] }
+      : undefined,
   } as unknown as CredentialsProvidersContextType;
   const agent = getGetV2GetLibraryAgentResponseMock({
     graph_id: "graph-1",
@@ -439,14 +442,22 @@ function setupStepTemplate() {
   return { render, executions, saves, key, client, agent, providers };
 }
 
-function renderStepTemplate({ pinned = false } = {}) {
-  const { agent, providers, saves, client } = setupStepTemplate();
+function renderStepTemplate({
+  pinned,
+  pending,
+}: { pinned?: boolean; pending?: Promise<void> } = {}) {
+  const { agent, providers, saves, client, key } = setupStepTemplate({
+    withOpenAI: !!pending,
+  });
   server.use(
-    http.get("*/api/graphs/graph-1", () =>
-      pinned
-        ? new HttpResponse(null, { status: 404 })
-        : HttpResponse.json({ version: 1, nodes: [] }),
-    ),
+    http.get("*/api/graphs/graph-1", async () => {
+      if (pinned) return new HttpResponse(null, { status: 404 });
+      await pending;
+      const nodes = pending
+        ? [{ input_default: { model_credentials: key } }]
+        : [];
+      return HttpResponse.json({ version: 1, nodes });
+    }),
   );
   renderField(
     <QueryClientProvider client={client}>
@@ -498,6 +509,25 @@ test("an empty template field starts on a provider with a personal key", async (
   renderStepTemplate();
   const provider = await screen.findByRole("combobox", { name: "Provider" });
   await waitFor(() => expect(provider.textContent).toBe("Anthropic"));
+});
+
+test("waits for the step's provider before offering a personal fallback", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  renderStepTemplate({ pending });
+  try {
+    const picker = await screen.findByRole("combobox", { name: "Provider" });
+    expect(picker.textContent).toBe("Choose a provider");
+  } finally {
+    release();
+  }
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Provider" }).textContent).toBe(
+      "Anthropic",
+    ),
+  );
 });
 
 test("a step key covers the run but stays out of preset saves", async () => {
