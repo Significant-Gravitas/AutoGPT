@@ -42,18 +42,25 @@ const route = vi.hoisted(() => ({
 }));
 vi.mock("next/navigation", async () => {
   const { useInsertionEffect, useSyncExternalStore } = await import("react");
+  function useRouteURL() {
+    return useSyncExternalStore(
+      (listener) => {
+        route.listeners.add(listener);
+        return () => route.listeners.delete(listener);
+      },
+      () => route.url,
+    );
+  }
   return {
     usePathname: () => {
-      const url = useSyncExternalStore(
-        (listener) => {
-          route.listeners.add(listener);
-          return () => route.listeners.delete(listener);
-        },
-        () => route.url,
-      );
+      const url = useRouteURL();
       useInsertionEffect(() => setBrowserURL(url), [url]);
       return new URL(url, "https://platform.agpt.co").pathname;
     },
+    useSearchParams: () =>
+      new URLSearchParams(
+        new URL(useRouteURL(), "https://platform.agpt.co").search,
+      ),
   };
 });
 
@@ -198,6 +205,20 @@ describe("with NEXT_PUBLIC_COOKIEBOT_CBID", () => {
     navigate("/marketplace");
 
     expect(queryScript(DATAFAST_SRC)).toBeNull();
+  });
+
+  it("loads DataFast once the page has stripped the credential from its query", () => {
+    installCookiebot({ statistics: true });
+    // The Briefing footer's one-click preference link (generate_preference_link).
+    setPage("/settings/account?f=digest_off&t=one-time-link-value", "");
+    render(<SetupAnalytics host="platform.agpt.co" ga={GA} />);
+    expect(queryScript(DATAFAST_SRC)).toBeNull();
+
+    // The page applies the choice and drops the token with
+    // `router.replace(pathname)`, so only the query changes.
+    navigate("/settings/account");
+
+    expect(queryScript(DATAFAST_SRC)).not.toBeNull();
   });
 
   // A chat's `sessionId` is masked for PostHog and the Google tag, which send

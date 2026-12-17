@@ -4,7 +4,7 @@ import { isCopilotPathname } from "@/app/(platform)/PlatformChrome/helpers";
 import { redactURLSecrets } from "@/lib/url-secrets";
 import { isConsentManagerConfigured } from "@/services/consent/consent";
 import { useConsent } from "@/services/consent/useConsent";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { environment } from "../environment";
 import { resolveAnalyticsLoading } from "./loading-policy";
@@ -12,9 +12,12 @@ import { resolveAnalyticsLoading } from "./loading-policy";
 export function useSetupAnalytics(host: string) {
   const consent = useConsent();
   const pathname = usePathname();
+  // The query too, because a page that arrives with a credential strips it with
+  // `router.replace(pathname)`, which leaves the path where it was.
+  const query = useSearchParams().toString();
   // Held until checked: Next writes a navigation's URL to history after rendering it.
   const [holdsCredential, setHoldsCredential] = useState(true);
-  useEffect(() => setHoldsCredential(pageHoldsCredential()), [pathname]);
+  useEffect(() => setHoldsCredential(pageHoldsCredential()), [pathname, query]);
   const { googleTag, dataFast } = resolveAnalyticsLoading({
     host,
     isLocal: environment.isLocal(),
