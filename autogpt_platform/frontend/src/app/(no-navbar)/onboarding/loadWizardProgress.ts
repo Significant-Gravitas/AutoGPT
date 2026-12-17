@@ -1,5 +1,6 @@
 import { getV1OnboardingState } from "@/app/api/__generated__/endpoints/onboarding/onboarding";
 import type { OnboardingWizardProgress } from "@/app/api/__generated__/models/onboardingWizardProgress";
+import type { UserOnboarding } from "@/app/api/__generated__/models/userOnboarding";
 import {
   clearLocalProgress,
   readLocalProgress,
@@ -18,21 +19,20 @@ type LoadedWizardProgress =
       needsSync: boolean;
     };
 
+// *serverRead* is the account's onboarding state as the server read it for
+// this page's first render; with it the browser doesn't ask again.
 export async function loadWizardProgress(
   userID: string,
   reloadLatest: boolean,
   abort: AbortController,
+  serverRead?: UserOnboarding,
 ): Promise<LoadedWizardProgress> {
   const cached = readLocalProgress(userID);
   const local = reloadLatest ? null : cached;
   try {
-    const timeout = setTimeout(() => abort.abort(), 10_000);
-    let result;
-    try {
-      result = await getV1OnboardingState({ signal: abort.signal });
-    } finally {
-      clearTimeout(timeout);
-    }
+    const result = serverRead
+      ? { status: 200 as const, data: serverRead }
+      : await readOnboardingState(abort);
     if (result.status !== 200) throw new Error("Could not load onboarding.");
     if (result.data.userId !== userID) return { kind: "accountChanged" };
     if (result.data.completedSteps.includes("ONBOARDING_COMPLETE"))
@@ -67,6 +67,15 @@ export async function loadWizardProgress(
           needsSync: local.pending,
         }
       : { kind: "unavailable" };
+  }
+}
+
+async function readOnboardingState(abort: AbortController) {
+  const timeout = setTimeout(() => abort.abort(), 10_000);
+  try {
+    return await getV1OnboardingState({ signal: abort.signal });
+  } finally {
+    clearTimeout(timeout);
   }
 }
 

@@ -158,6 +158,8 @@ Every other failure leaves the user signed in:
 
 `(platform)/layout.tsx` and `(no-navbar)/onboarding/layout.tsx` read the session on the server (`getServerUser`) and hand the user to the auth store through `ServerUserSeed`, before any effect of the page runs. The page then renders without waiting for the browser's start-up lookup. The store takes that user only once per page load and only while it has no answer of its own, and the tab still checks the session itself right after (`validateSession`), which signs the user out and redirects if the session has ended since. When the server finds no session or can't read it, the store starts up exactly as before.
 
+With a session, the onboarding layout also starts the wizard's reads on the server (`server/readOnboardingPrefill.ts`: flags, payment setting, subscription, sign-in providers and connection, the interview arm, saved progress) without awaiting them. The page's shell streams at once, and the wizard follows inside a `Suspense` boundary when they answer, or after 1.5 s at most. `OnboardingPrefillProvider` puts the answers into the React Query cache under the hooks' own keys and gives the saved progress to the wizard's first load, so the browser asks only for what the server couldn't read.
+
 ## Internal Architecture
 
 ### Request Flow

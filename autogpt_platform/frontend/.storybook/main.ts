@@ -48,6 +48,10 @@ const config: StorybookConfig = {
         /(^|[\\/])lib[\\/]auth[\\/]server[\\/]getServerUser(\.ts)?$/,
         path.resolve(__dirname, "mocks/get-server-user.ts"),
       ),
+      new webpack.NormalModuleReplacementPlugin(
+        /(^|[\\/])onboarding[\\/]server[\\/]readOnboardingPrefill(\.ts)?$/,
+        path.resolve(__dirname, "mocks/read-onboarding-prefill.ts"),
+      ),
     );
     return config;
   },

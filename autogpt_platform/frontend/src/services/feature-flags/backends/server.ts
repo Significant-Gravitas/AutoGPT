@@ -5,6 +5,7 @@ import {
   useGetFeatureFlags,
   type getFeatureFlagsResponse,
 } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags";
+import type { GetFeatureFlagsParams } from "@/app/api/__generated__/models/getFeatureFlagsParams";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { useConsent } from "@/services/consent/useConsent";
 import { environment } from "@/services/environment";
@@ -20,11 +21,9 @@ export function useServerFlag(key: string): FlagSourceResult {
   const { analytics } = useConsent();
   const visitorID = userID === null ? consentedVisitorID(analytics) : null;
   const params = visitorID ? { visitor_id: visitorID } : undefined;
-  // Keyed by user and visitor id, so signing in or out, or answering the
-  // consent banner, reads the matching flags rather than the cached ones.
   const { data } = useGetFeatureFlags(params, {
     query: {
-      queryKey: [...getGetFeatureFlagsQueryKey(params), userID],
+      queryKey: featureFlagsQueryKey(params, userID),
       enabled: !isUserLoading,
       staleTime: FLAGS_STALE_MS,
       // A consent answer keeps the last flags until the new ones land; another
@@ -52,6 +51,15 @@ export function useServerFlag(key: string): FlagSourceResult {
     value: flags[key],
     resolved: key in flags || !data.configured,
   };
+}
+
+// Keyed by user and visitor id, so signing in or out, or answering the consent
+// banner, reads the matching flags rather than the cached ones.
+export function featureFlagsQueryKey(
+  params: GetFeatureFlagsParams | undefined,
+  userID: string | null,
+) {
+  return [...getGetFeatureFlagsQueryKey(params), userID] as const;
 }
 
 // Only with analytics consent does a signed-out visitor get their own bucket;

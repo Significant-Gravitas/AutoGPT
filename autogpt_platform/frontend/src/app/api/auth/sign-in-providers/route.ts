@@ -1,5 +1,5 @@
-import { auth } from "@/lib/auth/auth";
 import { getServerSession } from "@/lib/auth/server/getServerSession";
+import { listSignInProviders } from "@/lib/auth/server/listSignInProviders";
 import { NextResponse } from "next/server";
 
 /**
@@ -13,11 +13,6 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "No active session" }, { status: 401 });
   }
 
-  const accounts = await auth.api.listUserAccounts({
-    headers: request.headers,
-  });
-  const providers = Array.from(
-    new Set(accounts.map((account) => account.providerId)),
-  );
+  const providers = await listSignInProviders(request.headers);
   return NextResponse.json({ providers });
 }
