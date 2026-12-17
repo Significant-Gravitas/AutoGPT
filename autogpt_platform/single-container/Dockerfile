@@ -129,6 +129,7 @@ RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d \
         procps \
         supervisor \
         tini \
+        tzdata-legacy \
         util-linux \
         valkey-server \
         valkey-tools \
