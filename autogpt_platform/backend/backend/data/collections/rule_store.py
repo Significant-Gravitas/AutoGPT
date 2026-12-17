@@ -99,8 +99,10 @@ async def update_rule(
         if update.enabled is not None:
             data["enabled"] = update.enabled
             if update.enabled:
-                # Back on only once every field it names is back.
-                gone = rules.missing_field(rule, FieldSet(stored_fields(locked.fields)))
+                # Back on only once every field it names is back, here or through a link.
+                fields = FieldSet(stored_fields(locked.fields))
+                gone = rules.missing_field(rule, fields)
+                gone = gone or await rules.missing_through_link(tx, rule, fields)
                 reason = rules.removed_reason(gone) if gone else None
                 data |= {"pausedReason": reason, "failedStarts": 0}
         if update.hourly_cap is not None:

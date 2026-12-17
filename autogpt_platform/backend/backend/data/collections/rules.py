@@ -30,9 +30,9 @@ TURN_RUN_KEY = "graph_run_id"
 # On a turn another chat sent (a sub-session, a delegated task, a message), the
 # sending chat, as expert_delegation.sent_from_metadata writes it.
 SENT_FROM_KEY = "from_session_id"
-# A finished background subtask's report, which background_task.task_metadata
-# stamps on the chat that launched it; its turn goes on with the launching turn.
-STAGE_KEY, FOLLOW_UP = "background_task_stage", "followup"
+# A background subtask's own turn, and its finished report on the chat that launched
+# it, as background_task.task_metadata stamps them; both go on with the launching turn.
+STAGE_KEY, CHILD, FOLLOW_UP = "background_task_stage", "child", "followup"
 
 
 async def cause_of_write(
@@ -70,17 +70,21 @@ async def pause_on_removed_fields(
     tx: Any, collection: Collection, removed: list[str]
 ) -> None:
     """Pause each listening rule that watches a removed field or feeds a workflow
-    input from one; *collection* is as it was before the change."""
+    input from one, here or through a link to here; *collection* is as it was
+    before the change."""
     fields = FieldSet(stored_fields(collection.fields))
     gone = {f.name for name in removed if (f := fields.find(name)) is not None}
     if not gone:
         return
     listening = await CollectionRule.prisma(tx).find_many(
-        where={"collectionId": collection.id, "enabled": True, "pausedReason": None}
+        where={"userId": collection.userId, "enabled": True, "pausedReason": None},
+        include={"Collection": True},
     )
     for rule in listening:
-        read = [_source(fields, name) for name in _named(rule)]
+        here = rule.collectionId == collection.id
+        read = [_source(fields, name) for name in _named(rule)] if here else []
         hit = next((f.name for f in read if f is not None and f.name in gone), None)
+        hit = hit or _through_link(rule, collection.id, fields, gone)
         if hit is not None:
             await pause(tx, rule, removed_reason(hit))
 
@@ -91,6 +95,21 @@ def missing_field(rule: CollectionRule, fields: FieldSet) -> str | None:
         (n.partition(".")[0] for n in _named(rule) if _source(fields, n) is None),
         None,
     )
+
+
+async def missing_through_link(
+    tx: Any, rule: CollectionRule, fields: FieldSet
+) -> str | None:
+    """The first `link.field` *rule* reads whose field the linked collection lacks."""
+    for name in _named(rule):
+        link, _, hop = name.partition(".")
+        via = None if fields.find(name) else fields.find(link)
+        if via is None or via.target is None:
+            continue
+        target = await Collection.prisma(tx).find_unique(where={"id": via.target})
+        if target and FieldSet(stored_fields(target.fields)).find(hop) is None:
+            return name
+    return None
 
 
 def removed_reason(field: str) -> str:
@@ -105,6 +124,20 @@ def _named(rule: CollectionRule) -> list[str]:
 def _source(fields: FieldSet, name: str) -> CollectionField | None:
     # A source is a field's whole name, or a link field and a field it reads.
     return fields.find(name) or fields.find(name.partition(".")[0])
+
+
+def _through_link(
+    rule: CollectionRule, target: str, fields: FieldSet, gone: set[str]
+) -> str | None:
+    # A path through a link to *target* whose field there is going; a whole name wins.
+    own = FieldSet(stored_fields(rule.Collection and rule.Collection.fields))
+    for name in _named(rule):
+        link, _, hop = name.partition(".")
+        via = None if own.find(name) else own.find(link)
+        found = fields.find(hop) if via and via.target == target else None
+        if found is not None and found.name in gone:
+            return name
+    return None
 
 
 async def _top_run(tx: Any, user_id: str, run: str) -> AgentGraphExecution | None:
@@ -158,7 +191,8 @@ async def _run_of_turn(tx: Any, user_id: str, session: str) -> str | None:
             return run
         if not isinstance(sender, str):
             # A background subtask's turn names no sender; its chat names its parent.
-            sender = _delegated_by(message.Session)
+            child = metadata.get(STAGE_KEY) == CHILD
+            sender = _delegated_by(message.Session) if child else None
         if sender is None:
             return None
         session = sender
