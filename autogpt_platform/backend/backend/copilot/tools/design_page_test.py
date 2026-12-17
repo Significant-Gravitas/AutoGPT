@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -522,7 +523,8 @@ def test_cards_a_board_and_a_chart_declare_the_names_someone_else_gave(
     assert names == (expected if from_outside else [])
 
 
-def test_an_activity_declares_all_but_the_values_its_owner_typed() -> None:
+@pytest.mark.asyncio
+async def test_an_activity_shrinks_and_declares_all_but_what_its_owner_typed() -> None:
     workflow = "workflow:g1"
     changes = [
         _change(OWNER, "created", "Ana's deal", deal="Ana's deal", note="Call Ana"),
@@ -575,6 +577,74 @@ def test_an_activity_declares_all_but_the_values_its_owner_typed() -> None:
     assert [v for v in (*shown, "Old import") if v not in text] == []
     assert [v for v in ("Ana's deal", "Call Ana", "Met them") if v in text] == []
     assert ["memo", "dropped"] in parts
+
+    # Thirty changes of 20 long values each, after a table: the preview cuts the
+    # activity down to fit and leaves the table its rows.
+    values = {f"f{n}": FieldChange(old="o" * 400, new="n" * 400) for n in range(20)}
+    many = [_change(workflow, "changed", f"Row {i}", **values) for i in range(30)]
+    table = _table(1, ["note"], FieldType.TEXT, rows=3)
+    page = ResolvedPage(
+        title="Deals",
+        sections=[table, activity.model_copy(update={"changes": many})],
+    )
+
+    shown = (await _preview(page)).page
+    judged = str(_page_response("", "s1", page, PageSources(), saved=False).outside)
+
+    assert shown is not None
+    rows, shrunk = shown.sections
+    assert isinstance(rows, PageCollectionTable) and len(rows.rows) == 3
+    assert isinstance(shrunk, PageCollectionActivity) and 0 < len(shrunk.changes) < 10
+    new = shrunk.changes[0].changes["f0"].new
+    assert len(new) == _PREVIEW_CELL_CHARS and new in judged
+
+
+@pytest.mark.asyncio
+async def test_a_previewed_activity_keeps_what_its_lines_are_built_from() -> None:
+    # Every field a full select, and a deleted link the card names by diffing.
+    options = [f"{j:02d}" + "o" * 98 for j in range(MAX_OPTIONS)]
+    selects = [
+        PageTableColumn(
+            field=f"{n:02d}" + "s" * 58, type=FieldType.SELECT, options=options
+        )
+        for n in range(MAX_FIELDS - 1)
+    ]
+    titles = [f"Row {i} " + "t" * 300 for i in range(MAX_LINK_TARGETS)]
+    cleared = _change(
+        "workflow:g1",
+        "link_cleared",
+        "Deal",
+        company=FieldChange(old=titles, new=titles[:12] + titles[13:]),
+    )
+    link = PageTableColumn(field="company", type=FieldType.LINK, target="c2", many=True)
+    activity = PageCollectionActivity(
+        kind="collection_activity",
+        index=0,
+        collection_id="c1",
+        collection_name="Pipeline",
+        columns=[*selects, link],
+        changes=[cleared],
+    )
+
+    page = (await _preview(ResolvedPage(title="Deals", sections=[activity]))).page
+
+    assert page is not None
+    (shown,) = page.sections
+    assert isinstance(shown, PageCollectionActivity)
+    value = shown.changes[0].changes["company"]
+    # What old holds and new does not, as RowView's removedLinks reads it.
+    (gone,) = (Counter(value.old) - Counter(value.new)).elements()
+    assert gone[:7] == "Row 12 " and len(gone) == _PREVIEW_CELL_CHARS
+    assert len(value.old) == MAX_LINK_TARGETS
+    # Options dropped are no cut: a short activity on a select is shown whole.
+    status = PageTableColumn(
+        field="status", type=FieldType.SELECT, options=["Open", "Won"]
+    )
+    won = _change(
+        "workflow:g1", "changed", "Deal", status=FieldChange(old="Open", new="Won")
+    )
+    short = activity.model_copy(update={"columns": [status], "changes": [won]})
+    assert not (await _preview(ResolvedPage(title="Deals", sections=[short]))).clipped
 
 
 def _change(

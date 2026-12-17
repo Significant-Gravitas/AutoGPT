@@ -36,6 +36,7 @@ from backend.copilot.gate.subject import NO_OP, Subject
 from backend.copilot.model import ChatSession
 from backend.data.collections.model import (
     OWNER,
+    ChangeKind,
     CollectionRowRecord,
     FieldChange,
     HeldFrom,
@@ -442,6 +443,19 @@ def _clipped(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
         )
         for s in page.sections
     ]
+    # No change line reads an option; dropped before _fit compares, it is no cut.
+    sections = [
+        (
+            s.model_copy(
+                update={
+                    "columns": [c.model_copy(update={"options": []}) for c in s.columns]
+                }
+            )
+            if isinstance(s, PageCollectionActivity)
+            else s
+        )
+        for s in sections
+    ]
     return _fit(page.model_copy(update={"sections": sections}))
 
 
@@ -457,6 +471,8 @@ def _fit(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
             section = _clip_table(section, own)
         elif isinstance(section, (PageCollectionCards, PageCollectionBoard)):
             section = _clip_cards(section)
+        elif isinstance(section, PageCollectionActivity):
+            section = _clip_activity(section)
         while _size(section) > own and (less := _one_row_less(section)) is not None:
             section = less
         room -= _size(section)
@@ -482,6 +498,9 @@ def _one_row_less(section: Any) -> Any:
     if isinstance(section, PageCollectionCards):
         cut = {"rows": section.rows[:-1]}
         return section.model_copy(update=cut) if section.rows else None
+    if isinstance(section, PageCollectionActivity):
+        cut = {"changes": section.changes[:-1]}
+        return section.model_copy(update=cut) if section.changes else None
     if isinstance(section, PageCollectionBoard):
         return _board_row_less(section)
     blocks = (
@@ -574,6 +593,37 @@ def _clip_row(row: CollectionRowRecord) -> CollectionRowRecord:
             "links": {k: _clip_links(refs) for k, refs in row.links.items()},
             "hops": {k: _clip_cell(v) for k, v in row.hops.items()},
         }
+    )
+
+
+def _clip_activity(activity: PageCollectionActivity) -> PageCollectionActivity:
+    """*activity*'s newest changes, each title and value cut short."""
+    changes = [
+        change.model_copy(
+            update={
+                "row_title": _clip_cell(change.row_title),
+                "changes": {
+                    name: _clip_change(change.kind, value)
+                    for name, value in change.changes.items()
+                },
+            }
+        )
+        for change in activity.changes[:_PREVIEW_ROWS]
+    ]
+    if changes == activity.changes:
+        return activity
+    return activity.model_copy(update={"changes": changes})
+
+
+def _clip_change(kind: ChangeKind, value: FieldChange) -> FieldChange:
+    # The card names a deleted link by diffing old and new, so both keep every title.
+    cut = _clip_each if kind == "link_cleared" else _clip_cell
+    return value.model_copy(update={"old": cut(value.old), "new": cut(value.new)})
+
+
+def _clip_each(value: Any) -> Any:
+    return (
+        [_clip_cell(v) for v in value] if isinstance(value, list) else _clip_cell(value)
     )
 
 
