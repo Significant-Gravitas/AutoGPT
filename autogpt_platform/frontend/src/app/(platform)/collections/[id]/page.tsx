@@ -127,7 +127,7 @@ function CollectionView() {
         zone={view.zone ?? null}
         dateFields={collection.fields
           .filter((field) => field.type === "date")
-          .map((field) => field.name)}
+          .flatMap((field) => [field.name, ...(field.aliases ?? [])])}
       />
       <Dialog
         controlled={{
