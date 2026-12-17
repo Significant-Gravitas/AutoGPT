@@ -46,7 +46,7 @@ from backend.data.db import prisma
 from backend.data.db_accessors import chat_db, credit_db
 from backend.data.db_accessors import experts_db as get_experts_db
 from backend.data.db_accessors import spend_approval_db
-from backend.data.dynamic_fields import merge_execution_input
+from backend.data.dynamic_fields import apply_input_defaults, merge_execution_input
 from backend.data.execution import (
     ExecutionContext,
     ExecutionStatus,
@@ -62,6 +62,7 @@ from backend.data.model import (
     PLATFORM_FUNDED_COST_KEY,
     USER_TIMEZONE_NOT_SET,
     APIKeyCredentials,
+    CredentialsFieldInfo,
     CredentialsMetaInput,
     GraphInput,
     NodeExecutionStats,
@@ -82,9 +83,12 @@ from backend.executor.input_depth import (
     validate_starting_node_input_depth,
 )
 from backend.executor.nesting import nested_context, resumed_chain
+from backend.executor.run_started import report_started_run
 from backend.integrations.credentials_store import (
     CredentialsSnapshot,
     is_system_credential,
+    provider_matches,
+    retired_system_credential_message,
 )
 from backend.monitoring.instrumentation import record_graph_execution
 from backend.util import product_analytics
@@ -94,6 +98,7 @@ from backend.util.clients import (
     get_database_manager_async_client,
     get_integration_credentials_store,
 )
+from backend.util.concurrency import gather_bounded
 from backend.util.exceptions import (
     ExpertNotFoundError,
     ExpertPrivateTenancyNotFoundError,
@@ -117,6 +122,10 @@ logger = TruncatedLogger(logging.getLogger(__name__), prefix="[GraphExecutorUtil
 MAX_RUN_INPUT_BYTES = 8 * 1024 * 1024
 # A credentials title is only a label; this is what a node gets of it.
 MAX_CREDENTIALS_TITLE_LENGTH = 256
+# How many of a run's child runs one stop stops at a time, and the most each waits
+# on a running child; that child's own parent stops it again once it is cancelled.
+CHILD_STOP_CONCURRENCY = 4
+CHILD_STOP_WAIT_SECONDS = 1.0
 
 # ============ Resource Helpers ============ #
 
@@ -497,9 +506,9 @@ def validate_exec(
                 data = {**data, field_name: None}
                 placeholders.add(field_name)
 
-    # Merge input data with default values and resolve dynamic dict/list/object pins.
+    # A linked value must follow every default so it overrides it at any depth.
     input_default = schema.get_input_defaults(node.input_default)
-    data = {**input_default, **data}
+    data = apply_input_defaults(data, input_default)
     if resolve_input:
         data = merge_execution_input(data)
 
@@ -632,10 +641,13 @@ async def _validate_node_input_credentials(
     graph: GraphModel,
     user_id: str,
     nodes_input_masks: Optional[NodesInputMasks] = None,
+    user_credentials: CredentialsSnapshot | None = None,
 ) -> tuple[dict[str, dict[str, str]], set[str]]:
     """
     Checks all credentials for all nodes of the graph and returns structured errors
     and a set of nodes that should be skipped due to optional missing credentials.
+    *user_credentials* is the snapshot to read them from, which a caller passes
+    to learn afterwards whether the store could be read at all.
 
     Returns:
         tuple[
@@ -646,9 +658,8 @@ async def _validate_node_input_credentials(
     credential_errors: dict[str, dict[str, str]] = defaultdict(dict)
     nodes_to_skip: set[str] = set()
     linked_inputs = _linked_inputs(graph)
-    user_credentials = CredentialsSnapshot(
-        lambda: get_integration_credentials_store().get_all_creds(user_id)
-    )
+    if user_credentials is None:
+        user_credentials = _credentials_snapshot(user_id)
     # Read only once an expired key needs dating in the user's own zone.
     user_timezone: str | None = None
 
@@ -732,11 +743,23 @@ async def _validate_node_input_credentials(
                 ] = f"{CRED_ERR_INVALID_PREFIX} {e}"
                 continue
 
+            if not credentials_fit_field(
+                credentials_meta, credentials_fields_info[field_name]
+            ):
+                credential_errors[node.id][field_name] = CRED_ERR_INVALID_TYPE_MISMATCH
+                continue
+
             if is_refused_sdk_default(credentials_meta.id):
                 credential_errors[node.id][field_name] = (
                     f"{CRED_ERR_NOT_AVAILABLE_PREFIX} "
                     f"{sdk_default_refused_message(credentials_meta.id)}"
                 )
+                continue
+
+            if retired := retired_system_credential_message(credentials_meta.id):
+                credential_errors[node.id][
+                    field_name
+                ] = f"{CRED_ERR_NOT_AVAILABLE_PREFIX} {retired}"
                 continue
 
             if is_platform_credential(
@@ -907,10 +930,15 @@ async def _validate_node_input_credentials(
         # The per-field loops above deliberately didn't record an error for
         # the optional case — the "will be marked for skip after loop"
         # contract lives here.
+        # Not an MCP Tool step: its credential is its server's, which often
+        # needs none, and a saved step may still carry `credentials_optional`,
+        # so skipping would stop such a step from ever running. It runs
+        # without one, and says so when its server wants one.
         if (
             has_missing_credentials
             and is_creds_optional
             and node.id not in credential_errors
+            and block.block_type != BlockType.MCP_TOOL
         ):
             logger.info(
                 f"Node #{node.id}: optional credentials not configured, skipping"
@@ -918,6 +946,20 @@ async def _validate_node_input_credentials(
             nodes_to_skip.add(node.id)
 
     return credential_errors, nodes_to_skip
+
+
+def credentials_fit_field(
+    credentials_meta: CredentialsMetaInput, field_info: CredentialsFieldInfo
+) -> bool:
+    """Whether a step's credentials are of a provider and type its field takes.
+
+    An SDK provider's field is an untyped ``CredentialsMetaInput``, so only its
+    field info, not the annotation, holds it to its provider and type.
+    """
+    return (
+        any(provider_matches(credentials_meta.provider, p) for p in field_info.provider)
+        and credentials_meta.type in field_info.supported_types
+    )
 
 
 async def _user_timezone(user_id: str) -> str:
@@ -992,10 +1034,17 @@ def _node_credentials_input(credentials: CredentialsMetaInput) -> dict[str, Json
     return node_input
 
 
+def _credentials_snapshot(user_id: str) -> CredentialsSnapshot:
+    return CredentialsSnapshot(
+        lambda: get_integration_credentials_store().get_all_creds(user_id)
+    )
+
+
 async def validate_graph_with_credentials(
     graph: GraphModel,
     user_id: str,
     nodes_input_masks: Optional[NodesInputMasks] = None,
+    user_credentials: CredentialsSnapshot | None = None,
 ) -> tuple[Mapping[str, Mapping[str, str]], set[str]]:
     """
     Validate graph including credentials and return structured errors per node,
@@ -1016,7 +1065,9 @@ async def validate_graph_with_credentials(
     (
         node_credential_input_errors,
         nodes_to_skip,
-    ) = await _validate_node_input_credentials(graph, user_id, nodes_input_masks)
+    ) = await _validate_node_input_credentials(
+        graph, user_id, nodes_input_masks, user_credentials
+    )
 
     # Merge credential errors with structural errors
     for node_id, field_errors in node_credential_input_errors.items():
@@ -1058,8 +1109,9 @@ async def _construct_starting_node_execution_input(
         ]
     """
     # Use new validation function that includes credentials
+    user_credentials = _credentials_snapshot(user_id)
     validation_errors, nodes_to_skip = await validate_graph_with_credentials(
-        graph, user_id, nodes_input_masks
+        graph, user_id, nodes_input_masks, user_credentials
     )
     # Dry runs simulate every block, and trigger setup runs before credentials are
     # picked: strip credential-only errors so the graph can proceed.
@@ -1079,9 +1131,12 @@ async def _construct_starting_node_execution_input(
     n_error_nodes = len(validation_errors)
     n_errors = sum(len(errors) for errors in validation_errors.values())
     if validation_errors:
+        # Read off the snapshot, not the messages: one that couldn't be read
+        # leaves "Credentials not available" errors that look like a key's.
         raise GraphValidationError(
             f"Workflow validation failed: {n_errors} issues on {n_error_nodes} nodes",
             node_errors=validation_errors,
+            credentials_lookup_failed=user_credentials.failed,
         )
 
     nodes_input = []
@@ -1427,24 +1482,13 @@ class CancelExecutionEvent(BaseModel):
     graph_exec_id: str
 
 
-async def _get_child_executions(parent_exec_id: str) -> list["GraphExecutionMeta"]:
-    """
-    Get all child executions of a parent execution using the execution_db pattern.
-
-    Args:
-        parent_exec_id: Parent graph execution ID
-
-    Returns:
-        List of child graph executions
-    """
-    from backend.data.db import prisma
-
+async def _get_unfinished_child_execution_ids(parent_exec_id: str) -> list[str]:
     if prisma.is_connected():
         edb = execution_db
     else:
         edb = get_database_manager_async_client()
 
-    return await edb.get_child_graph_executions(parent_exec_id)
+    return await edb.get_unfinished_child_graph_execution_ids(parent_exec_id)
 
 
 async def stop_graph_execution(
@@ -1475,27 +1519,26 @@ async def stop_graph_execution(
     queue_client = await get_async_execution_queue()
     db = execution_db if prisma.is_connected() else get_database_manager_async_client()
 
-    # First, find and stop all child executions if cascading
+    # First, stop the child runs that haven't finished if cascading
     if cascade:
-        children = await _get_child_executions(graph_exec_id)
+        child_ids = await _get_unfinished_child_execution_ids(graph_exec_id)
         logger.info(
-            f"Stopping {len(children)} child executions of execution {graph_exec_id}"
+            f"Stopping {len(child_ids)} unfinished child executions of execution "
+            f"{graph_exec_id}"
         )
-
-        # Stop all children in parallel (recursively, with cascading enabled)
-        if children:
-            await asyncio.gather(
-                *[
-                    stop_graph_execution(
-                        user_id=user_id,
-                        graph_exec_id=child.id,
-                        wait_timeout=wait_timeout,
-                        cascade=True,  # Recursively cascade to grandchildren
-                    )
-                    for child in children
-                ],
-                return_exceptions=True,  # Don't fail parent stop if child stop fails
-            )
+        await gather_bounded(
+            (
+                stop_graph_execution(
+                    user_id=user_id,
+                    graph_exec_id=child_id,
+                    wait_timeout=min(wait_timeout, CHILD_STOP_WAIT_SECONDS),
+                    cascade=True,  # Recursively cascade to grandchildren
+                )
+                for child_id in child_ids
+            ),
+            CHILD_STOP_CONCURRENCY,
+            return_exceptions=True,  # Don't fail parent stop if child stop fails
+        )
 
     # Now stop this execution
     await _publish_cancel(queue_client, graph_exec_id)
@@ -1578,6 +1621,11 @@ async def stop_graph_execution(
     )
 
 
+async def send_graph_execution_cancel(graph_exec_id: str) -> None:
+    """Tell the executor running a run to stop it, without waiting for it to end."""
+    await _publish_cancel(await get_async_execution_queue(), graph_exec_id)
+
+
 async def _publish_cancel(queue_client: AsyncRabbitMQ, graph_exec_id: str) -> None:
     await queue_client.publish_message(
         routing_key="",
@@ -1649,7 +1697,11 @@ async def _enforce_expert_credential_scope(
         {
             meta.id
             for meta in graph_credentials_inputs.values()
-            if not is_system_credential(meta.id) and meta.id not in allowed
+            if not is_system_credential(meta.id)
+            # A retired platform key can't be granted; validation says what to
+            # use instead.
+            and not retired_system_credential_message(meta.id)
+            and meta.id not in allowed
         }
     )
     if denied:
@@ -2103,6 +2155,8 @@ async def _add_graph_execution(
                     team_id=team_id,
                 )
                 graph_exec.status = ExecutionStatus.REVIEW
+                # Parked, it still starts once approved, so a retry key keeps it.
+                await report_started_run(graph_exec.id)
                 return graph_exec
 
     # Generate execution context if it's not provided
@@ -2329,6 +2383,10 @@ async def _add_graph_execution(
             stats=GraphExecutionStats(error=err),
         )
         raise
+
+    # On the queue, the run will happen: report it before the next await, so a
+    # call cancelled from here on still leaves its retry key pointing at it.
+    await report_started_run(graph_exec.id)
 
     try:
         await get_async_execution_event_bus().publish(graph_exec)

@@ -1,3 +1,10 @@
+---
+description: Buy from HTTP endpoints that implement the Machine Payments Protocol (MPP) with a Stripe Link Shared Payment Token the user approves.
+layout:
+  description:
+    visible: false
+---
+
 # Stripe Link MPP
 <!-- MANUAL: file_description -->
 Use these blocks to purchase from HTTP endpoints that implement the Machine
@@ -7,6 +14,8 @@ retries the purchase with that token. The token is not exposed as a graph
 output; the pay block sends it to the guarded merchant request only inside an
 `Authorization: Payment` credential.
 <!-- END MANUAL -->
+
+[Link by Stripe on AutoGPT](https://agpt.co/integrations/stripe-link/)
 
 ## Stripe Link Get Payment Challenge
 

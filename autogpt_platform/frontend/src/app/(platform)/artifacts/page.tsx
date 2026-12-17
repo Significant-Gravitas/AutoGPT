@@ -4,7 +4,6 @@ import { useExpertMap } from "@/app/(platform)/copilot/useExpertMap";
 import { Text } from "@/components/atoms/Text/Text";
 import type { Variants } from "framer-motion";
 import { motion, useReducedMotion } from "framer-motion";
-import { useEffect } from "react";
 import { ArtifactsList } from "./components/ArtifactsList/ArtifactsList";
 import { getEmptyState } from "./components/ArtifactsList/helpers";
 import { ArtifactsSearchBar } from "./components/ArtifactsSearchBar/ArtifactsSearchBar";
@@ -91,10 +90,6 @@ export default function ArtifactsPage() {
         }))
       : [{ id: selectedFolderId, name: "Folder" }]
     : [];
-
-  useEffect(() => {
-    document.title = "Files – AutoGPT Platform";
-  }, []);
 
   const variants = reduceMotion ? REDUCED_SECTION_VARIANTS : SECTION_VARIANTS;
 

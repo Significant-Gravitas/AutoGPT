@@ -4,11 +4,13 @@ import path from "path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   accessOf,
+  APP_TITLE,
   type DynamicRoute,
   DYNAMIC_ROUTES,
   isDynamic,
   KNOWN_BUGS,
   listAppRoutes,
+  PAGE_TITLES,
   ROUTE_RULES,
   samplingGaps,
 } from "../route-table";
@@ -37,6 +39,24 @@ describe("the route crawl's table", () => {
       Object.keys(DYNAMIC_ROUTES).filter(
         (route) => !routes.includes(route) || !isDynamic(route),
       ),
+    ).toEqual([]);
+  });
+
+  it("gives titles only to pages that exist", () => {
+    expect(
+      Object.keys(PAGE_TITLES).filter((route) => !routes.includes(route)),
+    ).toEqual([]);
+  });
+
+  it("gives no page a title the app's own would pass for", () => {
+    expect(
+      Object.entries(PAGE_TITLES)
+        .filter(([, title]) =>
+          typeof title === "string"
+            ? title === APP_TITLE
+            : title.test(APP_TITLE),
+        )
+        .map(([route]) => route),
     ).toEqual([]);
   });
 

@@ -14,22 +14,18 @@ import {
   Home01Icon,
   Alert02Icon,
 } from "@hugeicons/core-free-icons";
-import { useEffect, useState } from "react";
 import { LocalExecutorSetup } from "../LocalExecutorSetup/LocalExecutorSetup";
-import { ComputerSelect } from "./components/ComputerSelect";
-import type { useAnotherComputer } from "../../useAnotherComputer";
 import { useLocalFolderPicker } from "./useLocalFolderPicker";
 
 interface Props {
   isOpen: boolean;
   machines: ExecutorMachine[];
   selectedMachineID: string | null;
-  anotherComputer: ReturnType<typeof useAnotherComputer>;
+  selectedMachineLabel: string | null;
   isLoadingMachines: boolean;
   isMachinesError: boolean;
   isRefreshingMachines: boolean;
   onOpenChange: (open: boolean) => void;
-  onSelectMachine: (machineID: string) => void;
   onRefreshMachines: () => void;
   onSelectDirectory: (
     machine: ExecutorMachine,
@@ -43,12 +39,11 @@ export function LocalFolderPicker({
   isOpen,
   machines,
   selectedMachineID,
-  anotherComputer,
+  selectedMachineLabel,
   isLoadingMachines,
   isMachinesError,
   isRefreshingMachines,
   onOpenChange,
-  onSelectMachine,
   onRefreshMachines,
   onSelectDirectory,
   onStale,
@@ -65,27 +60,8 @@ export function LocalFolderPicker({
     !browser.error &&
     !isMachinesError &&
     !isLoadingMachines;
-  const [knownMachineCount, setKnownMachineCount] = useState(machines.length);
-  const [machineAnnouncement, setMachineAnnouncement] = useState("");
-  if (machines.length !== knownMachineCount) {
-    setKnownMachineCount(machines.length);
-    if (isOpen && knownMachineCount === 0 && machines.length > 0) {
-      setMachineAnnouncement(
-        `${machines[0].display_name} connected. Choose a computer and folder.`,
-      );
-    }
-  }
-
-  useEffect(
-    function focusNewConnection() {
-      if (!machineAnnouncement) return;
-      const frame = requestAnimationFrame(() => {
-        document.getElementById("local-executor-machine")?.focus();
-      });
-      return () => cancelAnimationFrame(frame);
-    },
-    [machineAnnouncement],
-  );
+  const computerName =
+    machine?.display_name ?? selectedMachineLabel ?? "Your Computer";
 
   function handleUseFolder() {
     if (!canSelectDirectory || !machine || !browser.directory?.current) return;
@@ -98,15 +74,12 @@ export function LocalFolderPicker({
 
   return (
     <Dialog
-      title="Choose a Folder on Your Local PC"
+      title={`Choose a Folder on ${computerName}`}
       styling={{ maxWidth: "44rem", minWidth: "auto" }}
       controlled={{ isOpen, set: onOpenChange }}
     >
       <Dialog.Content>
         <div className="flex min-h-[24rem] flex-col gap-4">
-          <span role="status" aria-live="polite" className="sr-only">
-            {anotherComputer.connectedNotice || machineAnnouncement}
-          </span>
           {isLoadingMachines ? (
             <div role="status" aria-live="polite" className="space-y-3">
               <span className="sr-only">Looking for connected computers…</span>
@@ -135,24 +108,19 @@ export function LocalFolderPicker({
                 Retry
               </Button>
             </div>
-          ) : machines.length === 0 ? (
-            <LocalExecutorSetup
-              isRefreshing={isRefreshingMachines}
-              onRefresh={onRefreshMachines}
-            />
+          ) : !machine ? (
+            <>
+              <Text role="status" variant="body" tone="secondary">
+                {computerName} is offline. Start it again on that computer, or
+                choose another computer under Run on.
+              </Text>
+              <LocalExecutorSetup
+                isRefreshing={isRefreshingMachines}
+                onRefresh={onRefreshMachines}
+              />
+            </>
           ) : (
             <>
-              <ComputerSelect
-                machines={machines}
-                selectedMachineID={machine?.machine_id ?? null}
-                isRefreshingMachines={isRefreshingMachines}
-                isSetupOpen={anotherComputer.isSetupOpen}
-                connectedNotice={anotherComputer.connectedNotice}
-                onSelectMachine={onSelectMachine}
-                onRefreshMachines={onRefreshMachines}
-                onToggleSetup={anotherComputer.toggleSetup}
-              />
-
               <FolderPath
                 history={browser.history}
                 currentPath={browser.directory?.current?.path ?? null}
@@ -279,7 +247,7 @@ export function LocalFolderPicker({
           >
             Cancel
           </Button>
-          {machines.length > 0 ? (
+          {machine ? (
             <Button
               type="button"
               variant="primary"

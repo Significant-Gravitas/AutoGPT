@@ -1,25 +1,48 @@
 """Tests for SQLQueryBlock: single-statement validation, URL validation,
 error sanitization, SSRF protection, and read/write mode behavior."""
 
-from datetime import date, datetime, time
+import asyncio
+import io
+import json
+import logging
+import os
+import resource
+import socket
+import sys
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Any
+from pathlib import Path
+from time import perf_counter
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
+from weakref import WeakKeyDictionary
 
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import create_engine, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.engine.url import URL, make_url
+from sqlalchemy.exc import DataError, OperationalError
 
+from backend.blocks import sql_query_helpers
 from backend.blocks.sql_query_block import SQLQueryBlock, UserPasswordCredentials
 from backend.blocks.sql_query_helpers import (
     _CONNECT_TIMEOUT_SECONDS,
+    _MAX_ERROR_LENGTH,
+    _MAX_QUERY_LENGTH,
+    ERROR_TRUNCATED_ALERT,
+    QUERY_TOO_LONG_ALERT,
+    RESULT_REFUSED_ALERT,
     DatabaseType,
+    QueryWorkerError,
+    ResultTooLarge,
     _configure_session,
     _execute_query,
+    _execute_query_in_worker,
+    _read_worker_answer,
     _run_in_transaction,
     _sanitize_error,
     _serialize_value,
+    _truncate_error,
     _validate_query_is_read_only,
     _validate_single_statement,
 )
@@ -82,6 +105,42 @@ class TestValidateSingleStatement:
     def test_comment_only_query(self):
         error, stmt = _validate_single_statement("-- just a comment")
         assert error == "Query is empty."
+        assert stmt is None
+
+    def test_query_at_length_limit_accepted(self):
+        query = "SELECT '" + "a" * (_MAX_QUERY_LENGTH - 9) + "'"
+        assert len(query) == _MAX_QUERY_LENGTH
+        error, stmt = _validate_single_statement(query)
+        assert error is None
+        assert stmt is not None
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "SELECT '" + "a" * _MAX_QUERY_LENGTH + "'",
+            "a;" * _MAX_QUERY_LENGTH,
+            "SELECT 1" + " " * _MAX_QUERY_LENGTH,
+        ],
+        ids=["literal", "statement_list", "padding"],
+    )
+    def test_overlong_query_rejected_without_parsing(self, query: str):
+        with patch("backend.blocks.sql_query_helpers.sqlparse.parsestream") as parse:
+            error, stmt = _validate_single_statement(query)
+        parse.assert_not_called()
+        assert error == "Query is too long (max 100,000 characters)."
+        assert stmt is None
+
+    def test_second_statement_refused_before_the_rest_is_parsed(self):
+        # The third statement alone is over sqlparse's token limit.
+        query = "SELECT 1; SELECT 2; SELECT " + "1 + " * 6_000 + "1"
+        error, stmt = _validate_single_statement(query)
+        assert error == "Only single statements are allowed."
+        assert stmt is None
+
+    def test_unparseable_query_reported(self):
+        error, stmt = _validate_single_statement("SELECT " + "1 + " * 6_000 + "1")
+        assert error is not None
+        assert error.startswith("Could not parse the query: ")
         assert stmt is None
 
 
@@ -157,6 +216,31 @@ class TestSerializeValue:
         result = _serialize_value(val)
         assert result == "123456789.123456789012345678"
         assert isinstance(result, str)
+
+    @pytest.mark.parametrize("number", [-(2**63), 2**63, 2**64 - 1])
+    def test_decimal_integer_within_json_range(self, number: int):
+        result = _serialize_value(Decimal(number))
+        assert result == number
+        assert isinstance(result, int)
+
+    @pytest.mark.parametrize("number", [-(2**63) - 1, 2**64, 10**30])
+    def test_decimal_integer_beyond_json_range(self, number: int):
+        assert _serialize_value(Decimal(number)) == str(number)
+
+    @pytest.mark.parametrize(
+        "literal", ["1E+100000", "-1E+100000", "1E+999999999999999999"]
+    )
+    def test_decimal_large_exponent_kept_in_exponent_form(self, literal: str):
+        assert _serialize_value(Decimal(literal)) == literal
+
+    def test_list_items_serialized(self):
+        # PostgreSQL arrays (e.g. NUMERIC[]) arrive as nested lists
+        value = [[Decimal("42"), Decimal("3.14")], [Decimal("1E+100000"), None]]
+        assert _serialize_value(value) == [[42, "3.14"], ["1E+100000", None]]
+        assert _serialize_value([date(2024, 6, 15), b"\xca\xfe"]) == [
+            "2024-06-15",
+            "cafe",
+        ]
 
     def test_datetime(self):
         dt = datetime(2024, 1, 1, 12, 0, 0)
@@ -335,6 +419,146 @@ class TestSanitizeError:
         assert "tested" in result
         assert '"<database>"' in result
 
+    @pytest.mark.parametrize("filler", ["://", "[a%", "abc"])
+    def test_long_error_truncated(self, filler: str):
+        conn = "postgresql://user:pass@1.2.3.4:5432/db"
+        error = f'invalid input syntax for type integer: "{filler * 30_000}"'
+        result = _sanitize_error(error, conn)
+        assert result == "invalid input syntax for type integer: ... [truncated]"
+
+    def test_error_at_length_limit_unchanged(self):
+        conn = "postgresql://user:pass@1.2.3.4:5432/db"
+        error = ("syntax error " * _MAX_ERROR_LENGTH)[:_MAX_ERROR_LENGTH]
+        assert _sanitize_error(error, conn) == error
+
+    def test_truncation_cuts_between_words(self):
+        """The kept text ends on a word boundary rather than mid-word."""
+        conn = "postgresql://user:pass@1.2.3.4:5432/db"
+        host = "db.internal.example.com"
+        prefix = "could not translate host name "
+        padding = "x" * (_MAX_ERROR_LENGTH - len(prefix) - len("db.internal") - 1)
+        error = f"{padding} {prefix}{host} to address"
+        assert error[:_MAX_ERROR_LENGTH].endswith(" db.internal")
+        result = _sanitize_error(error, conn, host="1.2.3.4", original_host=host)
+        assert "db.internal" not in result
+        assert result.endswith(
+            "could not translate host name <host> to ... [truncated]"
+        )
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            "x" * (_MAX_ERROR_LENGTH + 100),
+            " " + "x" * (_MAX_ERROR_LENGTH + 100),
+        ],
+        ids=["no_whitespace", "whitespace_only_before_the_cut"],
+    )
+    def test_a_message_with_no_word_boundary_keeps_its_text(self, error: str):
+        """With nothing to cut between, the user still sees the message."""
+        result = _truncate_error(error)
+
+        assert result.startswith("x" * (_MAX_ERROR_LENGTH - 1))
+        assert result.endswith(" ... [truncated]")
+
+    @pytest.mark.parametrize(
+        ("clause", "kwargs"),
+        [
+            (
+                'permission denied for user "report reader"',
+                {"username": "report reader"},
+            ),
+            (
+                'database "month end" does not exist',
+                {"database": "month end"},
+            ),
+        ],
+    )
+    def test_name_holding_a_space_is_scrubbed_when_the_cut_falls_inside_it(
+        self, clause: str, kwargs: dict[str, str]
+    ):
+        """The cut lands on whitespace, and a quoted name may contain one."""
+        conn = "postgresql://user:pass@1.2.3.4:5432/db"
+        name = next(iter(kwargs.values()))
+        first_word = name.split()[0]
+        offset = clause.index(name) + len(first_word)
+        error = f"{'x' * (_MAX_ERROR_LENGTH - offset - 5)} {clause} on relation t"
+        assert _truncate_error(error).endswith(f"{first_word} ... [truncated]")
+
+        result = _sanitize_error(error, conn, **kwargs)
+
+        assert first_word not in result
+
+    def test_credentials_holding_an_encoded_slash_are_scrubbed(self):
+        """A userinfo carries ``/`` percent-encoded, so the scan still spans it."""
+        error = (
+            "connection to postgresql://u%2Fser:p%2Fss@db.test.invalid:5432/db failed"
+        )
+
+        result = _sanitize_error(
+            error,
+            "postgresql://user:pass@host:5432/db",
+            host="db.test.invalid",
+            port=5432,
+        )
+
+        assert "p%2Fss" not in result
+        assert "://***:***@" in result
+
+    def test_credential_scan_stays_linear_on_a_long_message(self):
+        """A run of "://" with no "@" once backtracked from every one of them."""
+        # A driver echoes the query, which may be _MAX_QUERY_LENGTH characters.
+        message = "://" * 33_000
+
+        started = perf_counter()
+        result = _sanitize_error(message, "postgresql://user:pass@host:5432/db")
+
+        assert perf_counter() - started < 5.0
+        assert result.endswith("... [truncated]")
+
+
+class TestLimitHitsAreReported:
+    """A limit a user hits is logged at ERROR, the only level Sentry receives."""
+
+    def test_a_refused_query_is_reported(self, caplog: pytest.LogCaptureFixture):
+        caplog.set_level(logging.ERROR)
+
+        error, _ = _validate_single_statement(
+            "SELECT " + "x" * _MAX_QUERY_LENGTH, user_id="user-1"
+        )
+
+        assert error is not None
+        record = next(r for r in caplog.records if r.message == QUERY_TOO_LONG_ALERT)
+        assert record.levelname == "ERROR"
+        fields = record.json_fields
+        assert fields["user_id"] == "user-1"
+        assert fields["limit"] == "sql_query_query_length"
+        assert fields["limit_characters"] == _MAX_QUERY_LENGTH
+        assert fields["measured_characters"] == _MAX_QUERY_LENGTH + 7
+
+    def test_a_cut_error_is_reported(self, caplog: pytest.LogCaptureFixture):
+        caplog.set_level(logging.ERROR)
+
+        _truncate_error("x" * (_MAX_ERROR_LENGTH + 11), user_id="user-2")
+
+        record = next(r for r in caplog.records if r.message == ERROR_TRUNCATED_ALERT)
+        assert record.levelname == "ERROR"
+        fields = record.json_fields
+        assert fields["user_id"] == "user-2"
+        assert fields["limit"] == "sql_query_error_length"
+        assert fields["limit_characters"] == _MAX_ERROR_LENGTH
+        assert fields["measured_characters"] == _MAX_ERROR_LENGTH + 11
+
+    def test_a_query_within_the_limit_is_not_reported(
+        self, caplog: pytest.LogCaptureFixture
+    ):
+        """Only a hit is an event, or every run would page someone."""
+        caplog.set_level(logging.ERROR)
+
+        _validate_single_statement("SELECT 1", user_id="user-3")
+        _truncate_error("short", user_id="user-3")
+
+        assert caplog.records == []
+
 
 # ---------------------------------------------------------------------------
 # Helpers for run()-level integration tests
@@ -460,6 +684,38 @@ class TestSQLQueryBlockRunSSRF:
 class TestSQLQueryBlockRunErrorHandling:
     """Error handling: connection failures and timeouts."""
 
+    async def test_overlong_query_refused_before_host_lookup(self):
+        block = SQLQueryBlock()
+        creds = _make_credentials()
+        input_data = _make_input(creds, query="SELECT " + "1" * _MAX_QUERY_LENGTH)
+        block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
+        outputs = await _collect_outputs(block, input_data, creds)
+        assert outputs == {"error": "Query is too long (max 100,000 characters)."}
+        block.check_host_allowed.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "raised, expected",
+        [
+            (
+                TimeoutError("stopped"),
+                "Query timed out after 30s. The write may or may not have been "
+                "applied; check the database before retrying.",
+            ),
+            (
+                QueryWorkerError("Query result is too large."),
+                "Query result is too large.",
+            ),
+        ],
+    )
+    async def test_worker_failure_reported(self, raised: Exception, expected: str):
+        block = SQLQueryBlock()
+        creds = _make_credentials()
+        input_data = _make_input(creds)
+        block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
+        block.execute_query = AsyncMock(side_effect=raised)  # type: ignore[assignment]
+        outputs = await _collect_outputs(block, input_data, creds)
+        assert outputs == {"error": expected}
+
     async def test_connection_failure_sanitized_no_credentials(self):
         """Connection error must not leak credentials."""
         block = SQLQueryBlock()
@@ -537,7 +793,7 @@ class TestSQLQueryBlockRunErrorHandling:
         block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
         mock_rows = [{"id": 1, "name": "Alice"}, {"id": 2, "name": "Bob"}]
         mock_cols = ["id", "name"]
-        block.execute_query = lambda **_kwargs: (mock_rows, mock_cols, -1, False)  # type: ignore[assignment]
+        block.execute_query = AsyncMock(return_value=(mock_rows, mock_cols, -1, False))  # type: ignore[assignment]
         outputs = await _collect_outputs(block, input_data, creds)
         assert outputs["results"] == mock_rows
         assert outputs["columns"] == mock_cols
@@ -553,6 +809,7 @@ class TestSQLQueryBlockRunErrorHandling:
         input_data = _make_input(
             creds, query="SELECT 1; DROP TABLE users", read_only=False
         )
+        block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
         outputs = await _collect_outputs(block, input_data, creds)
         assert "error" in outputs
         assert "single statements" in str(outputs["error"]).lower()
@@ -565,7 +822,7 @@ class TestSQLQueryBlockRunErrorHandling:
         block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
         mock_rows = [{"id": 1}]
         mock_cols = ["id"]
-        block.execute_query = lambda **_kwargs: (mock_rows, mock_cols, -1, False)  # type: ignore[assignment]
+        block.execute_query = AsyncMock(return_value=(mock_rows, mock_cols, -1, False))  # type: ignore[assignment]
         outputs = await _collect_outputs(block, input_data, creds)
         assert "error" not in outputs
         assert outputs["results"] == mock_rows
@@ -590,7 +847,7 @@ class TestSQLQueryBlockWriteMode:
             read_only=False,
         )
         block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
-        block.execute_query = lambda **_kwargs: ([], [], 1, False)  # type: ignore[assignment]
+        block.execute_query = AsyncMock(return_value=([], [], 1, False))  # type: ignore[assignment]
         outputs = await _collect_outputs(block, input_data, creds)
         assert "error" not in outputs
         assert outputs["results"] == []
@@ -615,7 +872,7 @@ class TestSQLQueryBlockWriteMode:
         creds = _make_credentials()
         input_data = _make_input(creds, query=query, read_only=False)
         block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
-        block.execute_query = lambda **_kwargs: ([], [], affected, False)  # type: ignore[assignment]
+        block.execute_query = AsyncMock(return_value=([], [], affected, False))  # type: ignore[assignment]
         outputs = await _collect_outputs(block, input_data, creds)
         assert "error" not in outputs
         assert outputs["affected_rows"] == affected
@@ -630,7 +887,7 @@ class TestSQLQueryBlockWriteMode:
             read_only=False,
         )
         block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
-        block.execute_query = lambda **_kwargs: ([], [], 0, False)  # type: ignore[assignment]
+        block.execute_query = AsyncMock(return_value=([], [], 0, False))  # type: ignore[assignment]
         outputs = await _collect_outputs(block, input_data, creds)
         assert "error" not in outputs
 
@@ -644,7 +901,7 @@ class TestSQLQueryBlockWriteMode:
             read_only=False,
         )
         block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
-        block.execute_query = lambda **_kwargs: ([], [], 0, False)  # type: ignore[assignment]
+        block.execute_query = AsyncMock(return_value=([], [], 0, False))  # type: ignore[assignment]
         outputs = await _collect_outputs(block, input_data, creds)
         assert "error" not in outputs
 
@@ -657,6 +914,7 @@ class TestSQLQueryBlockWriteMode:
             query="INSERT INTO t VALUES (1); DROP TABLE t",
             read_only=False,
         )
+        block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
         outputs = await _collect_outputs(block, input_data, creds)
         assert "error" in outputs
         assert "single statements" in str(outputs["error"]).lower()
@@ -690,7 +948,7 @@ class TestSQLQueryBlockWriteMode:
         block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
         mock_rows = [{"id": 1, "name": "Alice"}]
         mock_cols = ["id", "name"]
-        block.execute_query = lambda **_kwargs: (mock_rows, mock_cols, -1, False)  # type: ignore[assignment]
+        block.execute_query = AsyncMock(return_value=(mock_rows, mock_cols, -1, False))  # type: ignore[assignment]
         outputs = await _collect_outputs(block, input_data, creds)
         assert outputs["results"] == mock_rows
         assert outputs["columns"] == mock_cols
@@ -718,7 +976,7 @@ class TestSQLQueryBlockReadOnlyMode:
             read_only=True,
         )
         block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
-        block.execute_query = lambda **_kwargs: ([{"col": 1}], ["col"], -1, False)  # type: ignore[assignment]
+        block.execute_query = AsyncMock(return_value=([{"col": 1}], ["col"], -1, False))  # type: ignore[assignment]
         outputs = await _collect_outputs(block, input_data, creds)
         assert "error" not in outputs
         assert outputs["results"] == [{"col": 1}]
@@ -732,6 +990,7 @@ class TestSQLQueryBlockReadOnlyMode:
             query="INSERT INTO t VALUES (1)",
             read_only=True,
         )
+        block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
         outputs = await _collect_outputs(block, input_data, creds)
         assert "error" in outputs
         assert "SELECT" in outputs["error"]
@@ -781,7 +1040,7 @@ class TestSQLQueryBlockDefaultPort:
         block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
         captured_conn_str = {}
 
-        def fake_execute(
+        async def fake_execute(
             **kwargs: Any,
         ) -> tuple[list[dict[str, Any]], list[str], int, bool]:
             captured_conn_str["value"] = str(kwargs["connection_url"])
@@ -806,7 +1065,7 @@ class TestSQLQueryBlockDefaultPort:
         block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
         captured_conn_str = {}
 
-        def fake_execute(
+        async def fake_execute(
             **kwargs: Any,
         ) -> tuple[list[dict[str, Any]], list[str], int, bool]:
             captured_conn_str["value"] = str(kwargs["connection_url"])
@@ -831,7 +1090,7 @@ class TestSQLQueryBlockDefaultPort:
         block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
         captured_conn_str = {}
 
-        def fake_execute(
+        async def fake_execute(
             **kwargs: Any,
         ) -> tuple[list[dict[str, Any]], list[str], int, bool]:
             captured_conn_str["value"] = str(kwargs["connection_url"])
@@ -856,7 +1115,7 @@ class TestSQLQueryBlockDefaultPort:
         block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
         captured_conn_str = {}
 
-        def fake_execute(
+        async def fake_execute(
             **kwargs: Any,
         ) -> tuple[list[dict[str, Any]], list[str], int, bool]:
             captured_conn_str["value"] = str(kwargs["connection_url"])
@@ -885,7 +1144,7 @@ class TestSQLQueryBlockDNSPinning:
         block.check_host_allowed = AsyncMock(return_value=["93.184.216.34"])  # type: ignore[assignment]
         captured_conn_str = {}
 
-        def fake_execute(
+        async def fake_execute(
             **kwargs: Any,
         ) -> tuple[list[dict[str, Any]], list[str], int, bool]:
             captured_conn_str["value"] = str(kwargs["connection_url"])
@@ -908,7 +1167,7 @@ class TestSQLQueryBlockCredentialHostBinding:
     def _block_that_would_connect() -> SQLQueryBlock:
         block = SQLQueryBlock()
         block.check_host_allowed = AsyncMock(return_value=["203.0.113.7"])  # type: ignore[assignment]
-        block.execute_query = MagicMock(  # type: ignore[assignment]
+        block.execute_query = AsyncMock(  # type: ignore[assignment]
             return_value=([{"id": 1}], ["id"], -1, False)
         )
         return block
@@ -1048,7 +1307,7 @@ class TestTimeoutEnforcement:
         block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
         captured_kwargs: dict[str, Any] = {}
 
-        def fake_execute(
+        async def fake_execute(
             **kwargs: Any,
         ) -> tuple[list[dict[str, Any]], list[str], int, bool]:
             captured_kwargs.update(kwargs)
@@ -1092,7 +1351,7 @@ class TestMaxRowsEnforcement:
         block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
         captured_kwargs: dict[str, Any] = {}
 
-        def fake_execute(
+        async def fake_execute(
             **kwargs: Any,
         ) -> tuple[list[dict[str, Any]], list[str], int, bool]:
             captured_kwargs.update(kwargs)
@@ -1115,7 +1374,7 @@ class TestMaxRowsEnforcement:
         block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
         # Simulate the database returning exactly max_rows rows (truncated)
         mock_rows = [{"id": i} for i in range(max_rows)]
-        block.execute_query = lambda **_kwargs: (mock_rows, ["id"], -1, True)  # type: ignore[assignment]
+        block.execute_query = AsyncMock(return_value=(mock_rows, ["id"], -1, True))  # type: ignore[assignment]
         outputs = await _collect_outputs(block, input_data, creds)
         assert "error" not in outputs
         assert outputs["row_count"] == max_rows
@@ -1377,7 +1636,7 @@ class TestURLCreateSpecialCharacters:
         block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
         captured: dict[str, Any] = {}
 
-        def fake_execute(
+        async def fake_execute(
             **kwargs: Any,
         ) -> tuple[list[dict[str, Any]], list[str], int, bool]:
             captured.update(kwargs)
@@ -1641,6 +1900,41 @@ class TestRunInTransactionSQLite:
         assert affected == -1
         assert truncated is False
 
+    @pytest.mark.parametrize(
+        "limit_bytes, rows_left",
+        [(100, 0), (2**20, 1)],
+        ids=["over_the_limit_writes_nothing", "within_the_limit_commits"],
+    )
+    def test_a_write_is_decided_before_it_commits(
+        self, tmp_path: Path, limit_bytes: int, rows_left: int
+    ):
+        """A size refusal must mean nothing was written, so a retry is safe.
+
+        Counted from a second connection, because the writer's own connection
+        sees its uncommitted row whether or not the COMMIT ran.
+        """
+        engine = create_engine(f"sqlite:///{tmp_path / 'write.db'}")
+        write = "INSERT INTO t VALUES ('" + "x" * 500 + "') RETURNING payload"
+        try:
+            with engine.connect() as conn:
+                conn = conn.execution_options(isolation_level="AUTOCOMMIT")
+                conn.execute(text("CREATE TABLE t (payload TEXT)"))
+                if rows_left:
+                    _run_in_transaction(conn, "sqlite", write, 10, False, limit_bytes)
+                else:
+                    with pytest.raises(ResultTooLarge) as caught:
+                        _run_in_transaction(
+                            conn, "sqlite", write, 10, False, limit_bytes
+                        )
+                    assert caught.value.limit_bytes == limit_bytes
+                    assert caught.value.measured_bytes > 500
+
+            with engine.connect() as reader:
+                kept = reader.execute(text("SELECT count(*) FROM t")).fetchone()
+            assert kept is not None and kept[0] == rows_left
+        finally:
+            engine.dispose()
+
     def test_fetchmany_truncation(self):
         engine = self._make_sqlite_engine()
         with engine.connect() as conn:
@@ -1823,3 +2117,515 @@ class TestExecuteQueryIntegration:
             mock_ce.assert_called_once()
             _, kwargs = mock_ce.call_args
             assert kwargs["connect_args"]["connect_timeout"] == _CONNECT_TIMEOUT_SECONDS
+
+
+class TestReapDrainsBeforeWaiting:
+    """On 3.11 and 3.12 Process.wait() returns only once the pipes disconnect, so
+    the order below is what keeps a killed worker from hanging the query there."""
+
+    async def test_stdout_is_drained_before_the_wait(self):
+        order: list[str] = []
+
+        class _Stdout:
+            def __init__(self) -> None:
+                self.chunks = 2
+
+            async def read(self, _n: int) -> bytes:
+                order.append("read")
+                self.chunks -= 1
+                return b"x" if self.chunks > 0 else b""
+
+        class _Worker:
+            stdout = _Stdout()
+            pid = 1
+
+            async def wait(self) -> int:
+                order.append("wait")
+                return -9
+
+        await sql_query_helpers._reap(cast(Any, _Worker()))
+
+        assert order == ["read", "read", "wait"]
+
+
+class TestWorkerLimitHitsAreReported:
+    """Sentry runs in the parent, so the parent logs what the worker refused."""
+
+    def test_a_refused_result_is_reported(self, caplog: pytest.LogCaptureFixture):
+        caplog.set_level(logging.ERROR)
+        answer = json.dumps(
+            {
+                "refused": "Query result is too large (max 16 MB); select fewer rows or columns.",
+                "limit": {
+                    "limit": "sql_query_result_bytes",
+                    "limit_bytes": 16 * 2**20,
+                    "measured_bytes": 20 * 2**20,
+                },
+            }
+        ).encode()
+
+        with pytest.raises(QueryWorkerError):
+            _read_worker_answer(answer, "user-9")
+
+        record = next(r for r in caplog.records if r.message == RESULT_REFUSED_ALERT)
+        assert record.levelname == "ERROR"
+        fields = record.json_fields
+        assert fields["user_id"] == "user-9"
+        assert fields["limit"] == "sql_query_result_bytes"
+        assert fields["limit_bytes"] == 16 * 2**20
+        assert fields["measured_bytes"] == 20 * 2**20
+
+    def test_an_error_the_worker_cut_is_reported(
+        self, caplog: pytest.LogCaptureFixture
+    ):
+        caplog.set_level(logging.ERROR)
+        answer = json.dumps(
+            {
+                "error": ["OperationalError", "boom ... [truncated]"],
+                "dbapi": False,
+                "limit": {
+                    "limit": "sql_query_error_length",
+                    "limit_characters": _MAX_ERROR_LENGTH,
+                    "measured_characters": 9_000,
+                },
+            }
+        ).encode()
+
+        with pytest.raises(RuntimeError):
+            _read_worker_answer(answer, "user-9")
+
+        record = next(r for r in caplog.records if r.message == ERROR_TRUNCATED_ALERT)
+        assert record.json_fields["user_id"] == "user-9"
+        assert record.json_fields["measured_characters"] == 9_000
+
+    def test_a_result_that_fits_is_not_reported(self, caplog: pytest.LogCaptureFixture):
+        caplog.set_level(logging.ERROR)
+        answer = json.dumps({"result": [[], [], 0, False]}).encode()
+
+        _read_worker_answer(answer, "user-9")
+
+        assert caplog.records == []
+
+
+# ---------------------------------------------------------------------------
+# The query's worker process, against the test database
+# ---------------------------------------------------------------------------
+
+
+def _test_database_url() -> URL:
+    url = make_url(os.environ["DATABASE_URL"])
+    return URL.create(
+        drivername="postgresql",
+        username=url.username,
+        password=url.password,
+        host=url.host,
+        port=url.port,
+        database=url.database,
+    )
+
+
+@pytest.mark.asyncio
+class TestExecuteQueryInWorker:
+    """The query runs in a worker process with a memory limit and a deadline."""
+
+    # The cases that reach the test database take the ``server`` fixture for its
+    # service preflight; the loopback, cancellation and slot tests need none.
+
+    async def test_rows_come_back(self, server):
+        result = await SQLQueryBlock.execute_query(
+            connection_url=_test_database_url(),
+            query=(
+                "SELECT 1 AS n, 'x' AS s, interval '90 seconds' AS d, "
+                "ARRAY[2, 1.5]::numeric[] AS a"
+            ),
+            timeout=10,
+            max_rows=10,
+        )
+        assert result == (
+            [{"n": 1, "s": "x", "d": 90.0, "a": [2, "1.5"]}],
+            ["n", "s", "d", "a"],
+            -1,
+            False,
+        )
+
+    async def test_driver_error_keeps_its_class_and_text(self, server):
+        with pytest.raises(DataError, match="division by zero"):
+            await _execute_query_in_worker(
+                _test_database_url(), "SELECT 1/0", timeout=10, max_rows=1
+            )
+
+    async def test_long_driver_error_cut_in_the_worker(self, server, monkeypatch):
+        monkeypatch.setattr(sql_query_helpers, "_MAX_RESULT_BYTES", 2**20)
+        with pytest.raises(DataError) as caught:
+            await _execute_query_in_worker(
+                _test_database_url(),
+                f"SELECT repeat('x', {4 * 2**20})::int",
+                timeout=10,
+                max_rows=1,
+            )
+        assert len(str(caught.value)) <= _MAX_ERROR_LENGTH + len(" ... [truncated]")
+        assert str(caught.value).endswith("... [truncated]")
+
+    @pytest.mark.skipif(
+        sys.platform != "linux",
+        reason="_limit_memory sets RLIMIT_DATA on Linux only, so the 1 GiB "
+        "response cap would let this result through elsewhere",
+    )
+    async def test_result_over_the_memory_limit_fails_in_the_worker(
+        self, server, monkeypatch
+    ):
+        monkeypatch.setattr(sql_query_helpers, "_WORKER_MEMORY_LIMIT", 32 * 2**20)
+        monkeypatch.setattr(sql_query_helpers, "_MAX_RESULT_BYTES", 2**30)
+        with pytest.raises(OperationalError, match="memory"):
+            await _execute_query_in_worker(
+                _test_database_url(),
+                f"SELECT repeat('x', {128 * 2**20})",
+                timeout=30,
+                max_rows=1,
+            )
+
+    async def test_result_over_the_size_limit_refused(self, server, monkeypatch):
+        monkeypatch.setattr(sql_query_helpers, "_MAX_RESULT_BYTES", 2**20)
+        with pytest.raises(QueryWorkerError, match="too large"):
+            await _execute_query_in_worker(
+                _test_database_url(),
+                f"SELECT repeat('x', {2 * 2**20})",
+                timeout=10,
+                max_rows=1,
+            )
+
+    async def test_unanswering_server_stopped_at_the_deadline(self, monkeypatch):
+        # The worker's own connect timeout stays 10 s; the deadline here is 2 s.
+        monkeypatch.setattr(sql_query_helpers, "_CONNECT_TIMEOUT_SECONDS", 0)
+        monkeypatch.setattr(sql_query_helpers, "_WORKER_DEADLINE_SLACK_SECONDS", 1)
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            with pytest.raises(TimeoutError):
+                await _execute_query_in_worker(
+                    _unanswering_url(server), "SELECT 1", timeout=1, max_rows=1
+                )
+
+    async def test_cancelled_query_kills_its_worker(self, monkeypatch):
+        workers = _record_workers(monkeypatch)
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            query = asyncio.create_task(
+                _execute_query_in_worker(
+                    _unanswering_url(server), "SELECT 1", timeout=60, max_rows=1
+                )
+            )
+            async with asyncio.timeout(10):
+                while not workers:
+                    await asyncio.sleep(0.05)
+            query.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await query
+        assert workers[0].returncode is not None
+
+    async def test_one_loop_runs_at_most_its_share_of_workers(self, monkeypatch):
+        """Forced order: while the first caller holds the only slot, the second
+        must reach the gate and spawn nothing until the first is released."""
+        monkeypatch.setattr(sql_query_helpers, "_WORKERS_PER_LOOP", 1)
+        at_gate = asyncio.Event()
+        first_in_exchange = asyncio.Event()
+        release_first = asyncio.Event()
+
+        class _WatchedSlots(asyncio.Semaphore):
+            """Signals when a second caller reaches the gate."""
+
+            def __init__(self) -> None:
+                super().__init__(1)
+                self.attempts = 0
+
+            async def acquire(self) -> bool:
+                self.attempts += 1
+                if self.attempts == 2:
+                    at_gate.set()
+                return await super().acquire()
+
+        monkeypatch.setattr(
+            sql_query_helpers,
+            "_worker_slots",
+            WeakKeyDictionary({asyncio.get_running_loop(): _WatchedSlots()}),
+        )
+        workers = _record_workers(monkeypatch)
+        answer = json.dumps({"result": [[], [], 0, False]}).encode()
+        held = False
+
+        async def exchange(worker: Any, request: bytes) -> bytes:
+            nonlocal held
+            if not held:
+                held = True
+                # Reached only once the first worker exists and is recorded.
+                first_in_exchange.set()
+                await release_first.wait()
+            return answer
+
+        monkeypatch.setattr(sql_query_helpers, "_exchange", exchange)
+        tasks = [
+            asyncio.create_task(
+                _execute_query_in_worker(
+                    _loopback_url(), "SELECT 1", timeout=30, max_rows=1
+                )
+            )
+            for _ in range(2)
+        ]
+        try:
+            await asyncio.wait_for(first_in_exchange.wait(), 60)
+            for _ in range(100):
+                if at_gate.is_set() or len(workers) == 2:
+                    break
+                await asyncio.sleep(0.05)
+            assert (
+                len(workers) == 1
+            ), "the second caller spawned a worker while the first held the slot"
+            release_first.set()
+            results = await asyncio.wait_for(asyncio.gather(*tasks), 60)
+            assert len(workers) == 2
+            assert results == [([], [], 0, False)] * 2
+        finally:
+            # The suite shares one event loop, so nothing may outlive the test.
+            release_first.set()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _loopback_url() -> URL:
+    """A URL the patched exchange never connects to."""
+    return URL.create(
+        "postgresql",
+        username="u",
+        password="p",
+        host="127.0.0.1",
+        port=1,
+        database="d",
+    )
+
+
+def _unanswering_url(server: socket.socket) -> URL:
+    return URL.create(
+        "postgresql",
+        username="u",
+        password="p",
+        host="127.0.0.1",
+        port=server.getsockname()[1],
+        database="d",
+    )
+
+
+def _record_workers(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    workers: list[Any] = []
+    spawn = asyncio.create_subprocess_exec
+
+    async def recording_spawn(*args: Any, **kwargs: Any) -> Any:
+        worker = await spawn(*args, **kwargs)
+        workers.append(worker)
+        return worker
+
+    monkeypatch.setattr(
+        sql_query_helpers.asyncio, "create_subprocess_exec", recording_spawn
+    )
+    return workers
+
+
+class TestTimedOutWriteIsUnconfirmed:
+    """The deadline can fall after a COMMIT, so a write's outcome is unknown."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "read_only, extra_wording",
+        [(True, False), (False, True)],
+        ids=["read_only_keeps_the_plain_timeout", "a_write_says_it_is_unconfirmed"],
+    )
+    async def test_a_timed_out_write_tells_the_caller_to_check(
+        self, read_only: bool, extra_wording: bool
+    ):
+        block = SQLQueryBlock()
+        creds = _make_credentials()
+        input_data = _make_input(creds, read_only=read_only)
+        block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
+        block.execute_query = AsyncMock(side_effect=TimeoutError)  # type: ignore[assignment]
+
+        outputs = await _collect_outputs(block, input_data, creds)
+
+        error = outputs["error"]
+        assert error.startswith(f"Query timed out after {input_data.timeout}s.")
+        assert ("check the database before retrying" in error) is extra_wording
+
+
+class TestWorkerMemoryLimit:
+    """The worker never raises a limit its parent was given."""
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_DATA is Linux-only")
+    @pytest.mark.parametrize(
+        "inherited_soft, expected",
+        [
+            (resource.RLIM_INFINITY, "target"),
+            (64 * 2**20, 64 * 2**20),
+        ],
+        ids=["unlimited_keeps_the_target", "a_lower_cap_is_kept"],
+    )
+    def test_a_lower_inherited_limit_wins(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        inherited_soft: int,
+        expected: int | str,
+    ):
+        applied: list[tuple[int, int]] = []
+        monkeypatch.setattr(
+            sql_query_helpers.resource,
+            "getrlimit",
+            lambda _which: (inherited_soft, resource.RLIM_INFINITY),
+        )
+        monkeypatch.setattr(
+            sql_query_helpers.resource,
+            "setrlimit",
+            lambda _which, limits: applied.append(limits),
+        )
+
+        sql_query_helpers._limit_memory(512 * 2**20)
+
+        assert len(applied) == 1
+        soft, _hard = applied[0]
+        if expected == "target":
+            assert soft > 512 * 2**20
+        else:
+            assert soft == expected
+
+
+class TestWorkerAnswer:
+    """The worker's side of the exchange, run in this process, read back by the
+    caller's side. Reaches the branches a PostgreSQL test database can't."""
+
+    @pytest.mark.parametrize(
+        "outcome, expected",
+        [
+            (
+                (
+                    [
+                        {
+                            "d": timedelta(seconds=90),
+                            "a": [Decimal("2"), date(2024, 6, 15)],
+                        }
+                    ],
+                    ["d", "a"],
+                    -1,
+                    False,
+                ),
+                ([{"d": 90.0, "a": [2, "2024-06-15"]}], ["d", "a"], -1, False),
+            ),
+            (([{"s": "x" * 2_000}], ["s"], -1, False), "too large"),
+            (MemoryError(), "too large"),
+        ],
+        ids=["converted_values", "answer_over_limit", "out_of_memory"],
+    )
+    def test_answer(self, monkeypatch, outcome: Any, expected: Any):
+        raw = _serve(monkeypatch, outcome)
+        if isinstance(expected, str):
+            with pytest.raises(QueryWorkerError, match=expected):
+                _read_worker_answer(raw)
+        else:
+            assert _read_worker_answer(raw) == expected
+
+    @pytest.mark.parametrize(
+        "error, raised, text",
+        [
+            (
+                OperationalError("SELECT 1", None, Exception("server closed")),
+                OperationalError,
+                "server closed",
+            ),
+            (
+                ModuleNotFoundError("No module named 'pymssql'"),
+                ModuleNotFoundError,
+                "pymssql",
+            ),
+            (ValueError("bad value"), RuntimeError, "ValueError: bad value"),
+        ],
+        ids=["driver_error", "missing_driver", "other_error"],
+    )
+    def test_error_raised_by_the_caller(
+        self, monkeypatch, error: Exception, raised: type[Exception], text: str
+    ):
+        raw = _serve(monkeypatch, error)
+        with pytest.raises(raised) as caught:
+            _read_worker_answer(raw)
+        assert text in str(caught.value)
+        if raised is OperationalError:
+            assert str(caught.value) == str(error)
+
+    def test_query_checked_before_it_runs(self, monkeypatch):
+        raw = _serve(monkeypatch, AssertionError("ran"), query="SELECT 1; SELECT 2")
+        with pytest.raises(QueryWorkerError, match="Only single statements"):
+            _read_worker_answer(raw)
+
+    def test_long_error_cut_before_it_is_sent(self, monkeypatch):
+        error = OperationalError("SELECT 1", None, Exception("x " * 1_000_000))
+        raw = _serve(monkeypatch, error, limit=10_000)
+        assert len(raw) < 5_000
+        with pytest.raises(OperationalError, match=r"\.\.\. \[truncated\]$"):
+            _read_worker_answer(raw)
+
+    @pytest.mark.parametrize(
+        ("field", "clause"),
+        [
+            ("username", 'permission denied for user "report reader"'),
+            ("database", 'database "month end" does not exist'),
+        ],
+    )
+    def test_name_holding_a_space_is_scrubbed_before_the_cut(
+        self, monkeypatch, field: str, clause: str
+    ):
+        """The cut lands on whitespace, and a configured name may contain one."""
+        name = clause.split('"')[1]
+        first_word = name.split()[0]
+        prefix = str(OperationalError("SELECT 1", None, Exception("@"))).index("@")
+        filler = _MAX_ERROR_LENGTH - 3 - prefix - clause.index(name) - len(first_word)
+        error = OperationalError(
+            "SELECT 1", None, Exception(f"{'x' * (filler - 1)} {clause} on relation t")
+        )
+        # The cut really does fall inside the name.
+        assert _truncate_error(str(error)).endswith(f"{first_word} ... [truncated]")
+
+        raw = _serve(
+            monkeypatch,
+            error,
+            limit=10_000,
+            url={"drivername": "postgresql", "host": "db.example.com", field: name},
+        )
+
+        assert first_word not in raw.decode()
+
+
+def _serve(
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: Any,
+    query: str = "SELECT 1",
+    limit: int = 1_000,
+    url: dict[str, Any] | None = None,
+) -> bytes:
+    """Run the worker's entry point here, with ``_execute_query`` giving ``outcome``."""
+
+    def execute_query(**_kwargs: Any) -> Any:
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    request = {
+        "url": url or {"drivername": "postgresql", "host": "db.example.com"},
+        "query": query,
+        "timeout": 1,
+        "max_rows": 1,
+        "read_only": True,
+        "database_type": "postgres",
+        "memory_limit": 2**20,
+        "max_result_bytes": limit,
+    }
+    stdout = io.StringIO()
+    monkeypatch.setattr(sql_query_helpers, "_limit_memory", lambda _limit: None)
+    monkeypatch.setattr(sql_query_helpers, "_execute_query", execute_query)
+    monkeypatch.setattr(
+        sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(request).encode()))
+    )
+    monkeypatch.setattr(sys, "stdout", stdout)
+    sql_query_helpers._serve_query()
+    return stdout.getvalue().encode()

@@ -163,10 +163,12 @@ def _write_owner_only(path: Path, data: bytes) -> None:
 
 
 def _fallback_path() -> Path:
-    base = os.environ.get(
-        "AUTOGPT_SHIM_FALLBACK_DIR",
-        str(Path.home() / ".autogpt-local-executor"),
-    )
+    # The folder that is set is used as it is. The home folder is looked up
+    # only where none is set: the look-up raises for an account that has
+    # none, and such an account can still be given a folder by the setting.
+    base = os.environ.get("AUTOGPT_SHIM_FALLBACK_DIR")
+    if base is None:
+        base = str(Path.home() / ".autogpt-local-executor")
     return Path(base) / "recording-key.enc"
 
 

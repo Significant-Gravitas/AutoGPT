@@ -20,6 +20,7 @@ from backend.integrations.oauth import microsoft_tokens
 from backend.integrations.oauth.google import GoogleOAuthHandler
 from backend.integrations.oauth.sign_in import SignInConnectionError
 from backend.util import encryption
+from backend.util.posthog_test_helpers import sent_distinct_ids, sent_properties
 
 app = fastapi.FastAPI(exception_handlers=rest_app.exception_handlers)
 # Mirror the prefix rest_api.py mounts it under.
@@ -166,6 +167,36 @@ def test_a_google_sign_in_starts_the_accounts_connection(store, google):
     assert google.posts[0]["data"] == {"access_token": "ya29.sign-in-access"}
 
 
+def test_a_sign_in_reports_the_connection_it_starts(store, google, posthog_capture):
+    res = client.post("/api/auth/sign-in-connection", json=GOOGLE_BODY)
+
+    assert res.json() == {"result": "created"}
+    assert sent_distinct_ids(posthog_capture, "integration_connected") == ["user-1"]
+    (connected,) = sent_properties(posthog_capture, "integration_connected")
+    assert connected["provider"] == "google"
+    assert connected["credential_type"] == "oauth2"
+    assert connected["method"] == "sign_in"
+    assert "surface" not in connected
+
+
+@pytest.mark.parametrize(
+    "saved_scopes, result",
+    [
+        ([GMAIL], "updated"),
+        ([GMAIL, CALENDAR, "https://www.googleapis.com/auth/drive.file"], "kept"),
+    ],
+)
+def test_a_returning_sign_in_reports_no_new_connection(
+    store, google, posthog_capture, saved_scopes, result
+):
+    store.saved.append(_google_connection("pat@gmail.com", saved_scopes))
+
+    res = client.post("/api/auth/sign-in-connection", json=GOOGLE_BODY)
+
+    assert res.json() == {"result": result}
+    assert sent_properties(posthog_capture, "integration_connected") == []
+
+
 def test_a_token_from_another_google_client_is_refused(store, google):
     # Google renews a refresh token only for the client it was issued to.
     google.answer["body"]["azp"] = google.answer["body"]["aud"] = "login-client"
@@ -293,7 +324,9 @@ def test_another_google_account_gets_its_own_connection(store, google):
     store.upgrade.assert_not_called()
 
 
-def test_without_a_refresh_token_a_sign_in_starts_no_connection(store, google):
+def test_without_a_refresh_token_a_sign_in_starts_no_connection(
+    store, google, posthog_capture
+):
     # Google issues one only on a consent screen; an access token alone would
     # stop working within the hour.
     body = {**GOOGLE_BODY, "refresh_token": None}
@@ -302,6 +335,7 @@ def test_without_a_refresh_token_a_sign_in_starts_no_connection(store, google):
 
     assert res.json() == {"result": "skipped"}
     store.create.assert_not_called()
+    assert sent_properties(posthog_capture, "integration_connected") == []
 
 
 def test_a_google_token_naming_no_account_starts_no_connection(store, google):
@@ -640,3 +674,134 @@ async def test_googles_token_check_ends_before_the_frontend_stops_waiting(
     with pytest.raises(SignInConnectionError):
         await handler.credentials_from_sign_in("ya29.sign-in-access", None, None)
     assert time.monotonic() - started < _HANG_SECONDS
+
+
+def test_google_sign_in_triggers_inbox_discovery_on_created(
+    store, google, trigger_inbox_discovery
+):
+    res = client.post("/api/auth/sign-in-connection", json=GOOGLE_BODY)
+
+    assert res.json() == {"result": "created"}
+    trigger_inbox_discovery.assert_called_once()
+    args, kwargs = trigger_inbox_discovery.call_args
+    assert args == ("user-1", "google")
+    assert set(kwargs["scopes"]) == {"openid", GMAIL, CALENDAR}
+    assert kwargs["trigger"] == "sign_in"
+
+
+def test_microsoft_sign_in_triggers_inbox_discovery_on_kept(
+    store, monkeypatch, trigger_inbox_discovery
+):
+    existing = _microsoft_connection()
+    existing.scopes = [*existing.scopes, "Calendars.ReadWrite"]
+    store.saved.append(existing)
+    monkeypatch.setattr(
+        sign_in_connection,
+        "credentials_from_tokens",
+        AsyncMock(return_value=_microsoft_connection()),
+    )
+    monkeypatch.setattr(
+        sign_in_connection,
+        "microsoft_app",
+        lambda: MagicMock(client_id="connection-app"),
+    )
+
+    res = client.post("/api/auth/sign-in-connection", json=MICROSOFT_BODY)
+
+    assert res.json() == {"result": "kept"}
+    trigger_inbox_discovery.assert_called_once_with(
+        "user-1",
+        "microsoft",
+        scopes=existing.scopes,
+        trigger="sign_in",
+    )
+
+
+def test_a_kept_connection_without_mail_access_is_scanned_with_the_sign_in_token(
+    store, google, trigger_inbox_discovery
+):
+    kept = [CALENDAR, "https://www.googleapis.com/auth/drive.file"]
+    store.saved.append(_google_connection("pat@gmail.com", kept))
+
+    res = client.post("/api/auth/sign-in-connection", json=GOOGLE_BODY)
+
+    assert res.json() == {"result": "kept"}
+    store.upgrade.assert_not_called()
+    trigger_inbox_discovery.assert_called_once()
+    args, kwargs = trigger_inbox_discovery.call_args
+    assert args == ("user-1", "google")
+    assert set(kwargs["scopes"]) == {"openid", GMAIL, CALENDAR}
+    assert kwargs["trigger"] == "sign_in"
+    assert kwargs["credentials"].access_token.get_secret_value() == (
+        "ya29.sign-in-access"
+    )
+
+
+def test_google_sign_in_without_refresh_token_still_triggers_inbox_discovery(
+    store, google, trigger_inbox_discovery
+):
+    res = client.post(
+        "/api/auth/sign-in-connection", json={**GOOGLE_BODY, "refresh_token": None}
+    )
+
+    assert res.json() == {"result": "skipped"}
+    store.create.assert_not_called()
+    trigger_inbox_discovery.assert_called_once()
+    args, kwargs = trigger_inbox_discovery.call_args
+    assert args == ("user-1", "google")
+    assert set(kwargs["scopes"]) == {"openid", GMAIL, CALENDAR}
+    assert kwargs["trigger"] == "sign_in"
+    cred = kwargs["credentials"]
+    assert cred.access_token.get_secret_value() == "ya29.sign-in-access"
+    assert cred.refresh_token is None
+
+
+def test_skipped_sign_in_without_account_identity_does_not_trigger_inbox_discovery(
+    store, google, trigger_inbox_discovery
+):
+    del google.answer["body"]["email"]
+
+    res = client.post("/api/auth/sign-in-connection", json=GOOGLE_BODY)
+
+    assert res.json() == {"result": "skipped"}
+    trigger_inbox_discovery.assert_not_called()
+
+
+async def test_held_sign_in_triggers_inbox_discovery_when_kept(
+    store, google, held, trigger_inbox_discovery
+):
+    store.has_org.return_value = False
+    async with _api() as api:
+        await api.post("/api/auth/sign-in-connection", json=GOOGLE_BODY)
+    trigger_inbox_discovery.assert_not_called()
+
+    result = await sign_in_connection.keep_held_sign_in_connection("user-1")
+
+    assert result == "created"
+    trigger_inbox_discovery.assert_called_once()
+    assert trigger_inbox_discovery.call_args.args == ("user-1", "google")
+    assert trigger_inbox_discovery.call_args.kwargs["trigger"] == "sign_in"
+
+
+async def test_held_sign_in_without_refresh_token_preserves_access_token_for_discovery(
+    store, google, held, trigger_inbox_discovery
+):
+    store.has_org.return_value = False
+    async with _api() as api:
+        res = await api.post(
+            "/api/auth/sign-in-connection", json={**GOOGLE_BODY, "refresh_token": None}
+        )
+    assert res.json() == {"result": "held"}
+    trigger_inbox_discovery.assert_not_called()
+
+    result = await sign_in_connection.keep_held_sign_in_connection("user-1")
+
+    assert result == "skipped"
+    trigger_inbox_discovery.assert_called_once()
+    args, kwargs = trigger_inbox_discovery.call_args
+    assert args == ("user-1", "google")
+    assert kwargs["trigger"] == "sign_in"
+    assert (
+        kwargs["credentials"].access_token.get_secret_value() == "ya29.sign-in-access"
+    )
+    assert kwargs["credentials"].refresh_token is None

@@ -28,15 +28,17 @@ import logging
 import posixpath
 import re
 import uuid
+from asyncio import sleep
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, TypeVar, cast
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.features.store.exceptions import VirusDetectedError, VirusScanError
+from backend.copilot.context_blocks import ContextBlock
 from backend.copilot.learning.content_approvals import current_content_approvals
 from backend.copilot.learning.content_checks import (
     ContentCheckFailure,
@@ -58,7 +60,11 @@ from backend.copilot.learning.retrieval import (
     resolve_current_version,
 )
 from backend.copilot.model import ChatSession
-from backend.copilot.service import SKILLS_UPDATE_TAG, strip_server_injected_tags
+from backend.copilot.service import (
+    SKILLS_CONTEXT_TAG,
+    SKILLS_UPDATE_TAG,
+    strip_server_injected_tags,
+)
 from backend.data.db_accessors import (
     experts_db,
     skill_db,
@@ -102,7 +108,6 @@ from backend.data.workspace_scope import (
 )
 from backend.executor.cluster_lock import AsyncClusterLock
 from backend.util.exceptions import ConflictError
-from backend.util.feature_flag import Flag, is_feature_enabled
 from backend.util.settings import Config
 from backend.util.workspace import SkillPackageFile, WorkspaceManager
 from backend.util.workspace_storage import compute_file_checksum
@@ -564,7 +569,12 @@ def _validate_name(name: str) -> str | None:
 
 
 def validate_skill_content(
-    description: str, body: str, triggers: Iterable[str], *, name: str | None = None
+    description: str,
+    body: str,
+    triggers: Iterable[str],
+    *,
+    name: str | None = None,
+    user_id: str | None = None,
 ) -> None:
     if name is not None:
         name_error = _validate_name(name)
@@ -574,28 +584,58 @@ def validate_skill_content(
     if not description:
         raise ValueError("description is required")
     if len(description) > MAX_DESCRIPTION_CHARS:
-        raise ValueError(
+        _refuse_oversized(
+            "description_chars",
+            len(description),
+            MAX_DESCRIPTION_CHARS,
             f"description is {len(description)}/{MAX_DESCRIPTION_CHARS} chars "
             f"— trim {len(description) - MAX_DESCRIPTION_CHARS} "
-            "(it appears in every turn's skills index)"
+            "(it appears in every turn's skills index)",
+            user_id=user_id,
         )
     if not body:
         raise ValueError("body is required")
     if len(body) > MAX_BODY_CHARS:
-        raise ValueError(f"body must be ≤{MAX_BODY_CHARS} chars")
+        _refuse_oversized(
+            "body_chars",
+            len(body),
+            MAX_BODY_CHARS,
+            f"body must be ≤{MAX_BODY_CHARS} chars",
+            user_id=user_id,
+        )
     if len(trigger_list) > MAX_TRIGGERS:
-        raise ValueError(
+        _refuse_oversized(
+            "triggers",
+            len(trigger_list),
+            MAX_TRIGGERS,
             f"triggers must be ≤{MAX_TRIGGERS} entries "
-            "(they are inlined in <available_skills> every turn)"
+            "(they are inlined in <available_skills> every turn)",
+            user_id=user_id,
         )
     oversized_trigger = next(
         (trigger for trigger in trigger_list if len(trigger) > MAX_TRIGGER_CHARS),
         None,
     )
     if oversized_trigger is not None:
-        raise ValueError(
-            f"trigger '{oversized_trigger[:32]}…' exceeds {MAX_TRIGGER_CHARS} chars"
+        _refuse_oversized(
+            "trigger_chars",
+            len(oversized_trigger),
+            MAX_TRIGGER_CHARS,
+            f"trigger '{oversized_trigger[:32]}…' exceeds {MAX_TRIGGER_CHARS} chars",
+            user_id=user_id,
         )
+
+
+def _refuse_oversized(
+    limit: str, measured: int, cap: int, message: str, *, user_id: str | None
+) -> NoReturn:
+    """A user hitting a cap must not go unnoticed: ERROR is the only level the
+    backend's Sentry LoggingIntegration turns into an event."""
+    logger.error(
+        "Skill content limit reached",
+        extra={"user_id": user_id, "limit": limit, "measured": measured, "cap": cap},
+    )
+    raise ValueError(message)
 
 
 # ---------------------------------------------------------------------------
@@ -1264,7 +1304,9 @@ async def store_user_skills(
     prepared: list[tuple[int, _PreparedSkill]] = []
     for write in writes:
         try:
-            prepared.append((len(outcomes), _prepare_skill(write, origin)))
+            prepared.append(
+                (len(outcomes), _prepare_skill(write, origin, user_id=user_id))
+            )
             outcomes.append(None)
         except Exception as e:
             outcomes.append(e)
@@ -1377,7 +1419,7 @@ async def _acquire_skill_write_lock(
         for _ in range(10):
             if (await lock.try_acquire()) == lock.owner_id:
                 return lock
-            await asyncio.sleep(0.1)
+            await sleep(0.1)
     except Exception:
         logger.warning(
             "[skills] failed to acquire write lock for user %s",
@@ -1470,7 +1512,8 @@ async def _record_package_history(
             f.relative_path: f.content.decode("utf-8", errors="replace") for f in files
         }
         bundle["SKILL.md"] = skill.rendered
-        failure = check_skill_bundle(
+        failure = await asyncio.to_thread(
+            check_skill_bundle,
             bundle,
             approved_matches=skill.learning.content_approvals,
             seeded_values=skill.learning.seeded_secret_values,
@@ -1504,30 +1547,33 @@ async def _record_package_history(
         logger.warning("[skills] package history could not be recorded", exc_info=True)
 
 
-def _prepare_skill(write: SkillWrite, origin: str) -> _PreparedSkill:
+def _prepare_skill(
+    write: SkillWrite, origin: str, *, user_id: str | None = None
+) -> _PreparedSkill:
     """Normalise and validate one write before anything is locked or stored."""
     if write.skill_markdown is not None:
-        return _prepare_exact_package(write, origin)
+        return _prepare_exact_package(write, origin, user_id=user_id)
     name = write.name.strip().lower()
-    # Strip any server-injected XML tags (``<available_skills>``,
-    # ``<env_context>``, etc.) from the persisted fields *before* storage —
-    # when the skill is later loaded that text lands in conversation history
-    # and could otherwise appear alongside the real server-injected versions.
-    description = strip_server_injected_tags(write.description.strip())
-    body = strip_server_injected_tags(write.body.strip())
-    triggers = [
-        strip_server_injected_tags(t.strip())
-        for t in (write.triggers or [])
-        if str(t).strip()
-    ]
-    triggers = [t for t in triggers if t]
+    description = write.description.strip()
+    body = write.body.strip()
+    triggers = [t.strip() for t in (write.triggers or []) if str(t).strip()]
 
     name_err = _validate_name(name)
     if name_err:
         raise ValueError(name_err)
     if origin not in _SKILL_ORIGINS:
         raise ValueError(f"origin must be one of {', '.join(sorted(_SKILL_ORIGINS))}")
-    validate_skill_content(description, body, triggers)
+    # The caps first: the strip below costs time in proportion to its input.
+    validate_skill_content(description, body, triggers, user_id=user_id)
+
+    # Strip any server-injected XML tags (``<available_skills>``,
+    # ``<env_context>``, etc.) from the persisted fields *before* storage —
+    # when the skill is later loaded that text lands in conversation history
+    # and could otherwise appear alongside the real server-injected versions.
+    description = strip_server_injected_tags(description)
+    body = strip_server_injected_tags(body)
+    triggers = [t for t in (strip_server_injected_tags(t) for t in triggers) if t]
+    validate_skill_content(description, body, triggers, user_id=user_id)
 
     parsed = ParsedSkill(
         name=name,
@@ -1559,7 +1605,9 @@ def _prepare_skill(write: SkillWrite, origin: str) -> _PreparedSkill:
     )
 
 
-def _prepare_exact_package(write: SkillWrite, origin: str) -> _PreparedSkill:
+def _prepare_exact_package(
+    write: SkillWrite, origin: str, *, user_id: str | None = None
+) -> _PreparedSkill:
     """A marketplace package written byte-for-byte: the published SKILL.md
     text is stored as is (frontmatter the runtime does not know included),
     so the copy's checksum equals the catalog's and a later publish can tell
@@ -1574,9 +1622,11 @@ def _prepare_exact_package(write: SkillWrite, origin: str) -> _PreparedSkill:
     name_error = _validate_name(parsed.name)
     if name_error:
         raise ValueError(name_error)
+    validate_skill_content(
+        parsed.description, parsed.body, list(parsed.triggers), user_id=user_id
+    )
     if strip_server_injected_tags(text) != text:
         raise ValueError("Published package contains reserved server tags")
-    validate_skill_content(parsed.description, parsed.body, list(parsed.triggers))
     validate_package(SkillPackage(skill_md=text, files=write.files or []))
     return _PreparedSkill(
         replace(parsed, origin=origin, baseline=write.baseline),
@@ -1614,7 +1664,9 @@ async def _check_prepared_content(
             continue
     bundle["SKILL.md"] = skill.rendered
     approvals = skill.learning.content_approvals
-    failure = check_skill_bundle(
+    # Up to 20 MB of text, so the CPU-bound checks run off the event loop.
+    failure = await asyncio.to_thread(
+        check_skill_bundle,
         bundle,
         seeded_values=skill.learning.seeded_secret_values,
         allowed_pattern_classes=skill.learning.allowed_pattern_classes,
@@ -1624,7 +1676,8 @@ async def _check_prepared_content(
         approvals = await current_content_approvals(
             user_id, expert_id, skill.parsed.name
         )
-        failure = check_skill_bundle(
+        failure = await asyncio.to_thread(
+            check_skill_bundle,
             bundle,
             seeded_values=skill.learning.seeded_secret_values,
             allowed_pattern_classes=skill.learning.allowed_pattern_classes,
@@ -1632,7 +1685,8 @@ async def _check_prepared_content(
         )
     if failure is not None:
         raise SkillContentBlockedError(failure)
-    return collect_content_approvals(
+    return await asyncio.to_thread(
+        collect_content_approvals,
         bundle,
         approved_by_user_id=user_id,
         allowed_pattern_classes=skill.learning.allowed_pattern_classes,
@@ -2825,11 +2879,6 @@ async def read_skill_bundle_files(
     return out
 
 
-async def find_user_skill_slug(user_id: str, name: str) -> str | None:
-    """Folder slug of personal Otto's skill called *name*."""
-    return (await find_user_skill_slugs(user_id, [name])).get(name.strip().lower())
-
-
 async def find_user_skill_slugs(user_id: str, names: list[str]) -> dict[str, str]:
     """Folder slug per requested name, keyed by the lowercased name.
 
@@ -3064,8 +3113,11 @@ def render_skills_index(skills: list[ParsedSkill]) -> str:
     plain substring scan of the directive line covers both the slug and
     its triggers.
     """
-    if not skills:
-        return ""
+    return "\n".join(skills_index_entries(skills))
+
+
+def skills_index_entries(skills: list[ParsedSkill]) -> list[str]:
+    """The index lines of :func:`render_skills_index`, one per skill."""
     lines = []
     for s in skills:
         trigger_text = ", ".join(s.triggers)
@@ -3076,7 +3128,7 @@ def render_skills_index(skills: list[ParsedSkill]) -> str:
             f" — note: {_UPDATE_HINTS[s.update]}" if s.update in _UPDATE_HINTS else ""
         )
         lines.append(f"- name: {s.name} — {s.description}{trigger_hint}{update_hint}")
-    return "\n".join(lines)
+    return lines
 
 
 _UPDATE_HINTS = {
@@ -3089,48 +3141,40 @@ _UPDATE_HINTS = {
 }
 
 
-async def is_skills_feature_enabled(user_id: str | None) -> bool:
-    """Per-user kill-switch for the skills feature (``COPILOT_SKILLS``
-    feature flag).  Default-on; the flag exists only so we can
-    disable the feature without a redeploy.  Anonymous calls
-    (no ``user_id``) treat as enabled so unauthenticated paths don't
-    surprise-break.
+async def skills_context_block(
+    user_id: str | None, expert_id: str | None = None
+) -> ContextBlock | None:
+    """The ``<available_skills>`` block for the first user message, one
+    item per skill.  ``None`` when there are no skills to show, so
+    sessions with no skill state don't pay the tag overhead.
+
+    ``expert_id`` is the session's persisted expert attribution; the index
+    then holds platform defaults plus that expert's own skills.
     """
-    if not user_id:
-        return True
-    return await is_feature_enabled(Flag.COPILOT_SKILLS, user_id, default=True)
+    entries = skills_index_entries(await list_all_skills(user_id, expert_id))
+    if not entries:
+        return None
+    return ContextBlock(
+        tag=SKILLS_CONTEXT_TAG,
+        head=(
+            "Skills are reusable procedures loaded with "
+            '`run_capability(id="tool:read_skill", input={"name": ...})`. '
+            "Match the user's request to a skill's triggers (substring or "
+            "close paraphrase) and load the "
+            "full body before acting; distill a new one with `tool:store_skill` "
+            "after you complete a non-trivial procedure worth reusing."
+        ),
+        items=tuple(entries),
+    )
 
 
 async def build_skills_context(
     user_id: str | None, expert_id: str | None = None
 ) -> str:
-    """Build the body of the ``<available_skills>`` block injected into
-    the first user message.  Returns ``""`` if there are no skills to
-    show — :func:`inject_user_context` then omits the block entirely so
-    sessions with no skill state don't pay the tag overhead.
-
-    Also returns ``""`` when the ``COPILOT_SKILLS`` LD flag is off for
-    this user, so the kill-switch fully suppresses the per-turn index
-    cost (no list query, no Redis hit, nothing to cache).
-
-    ``expert_id`` is the session's persisted expert attribution; the index
-    then holds platform defaults plus that expert's own skills.
-    """
-    if not await is_skills_feature_enabled(user_id):
-        return ""
-    skills = await list_all_skills(user_id, expert_id)
-    index = render_skills_index(skills)
-    if not index:
-        return ""
-    return (
-        "Skills are reusable procedures loaded with "
-        '`run_capability(id="tool:read_skill", input={"name": ...})`. '
-        "Match the user's request to a skill's triggers (substring or "
-        "close paraphrase) and load the "
-        "full body before acting; distill a new one with `tool:store_skill` "
-        "after you complete a non-trivial procedure worth reusing.\n"
-        f"{index}"
-    )
+    """The body of :func:`skills_context_block`, ``""`` without one: the
+    baseline engine wraps it in the tags itself."""
+    block = await skills_context_block(user_id, expert_id)
+    return block.body if block is not None else ""
 
 
 # Non-greedy: history holds at most one ``<available_skills>`` block (the
@@ -3178,14 +3222,12 @@ async def build_skills_update_notice(
     context the engines prepend to the current turn's model input without
     persisting, mirroring the builder-context pattern.
 
-    Never raises: a registry or flag lookup failure degrades to ``""`` so
-    a skills hiccup can't block the turn.
+    Never raises: a registry lookup failure degrades to ``""`` so a skills
+    hiccup can't block the turn.
     """
     if not user_id:
         return ""
     try:
-        if not await is_skills_feature_enabled(user_id):
-            return ""
         current = await list_all_skills(user_id, expert_id, require_complete=True)
     except Exception:
         logger.exception("[skills] failed to diff skills for update notice")
@@ -3443,17 +3485,6 @@ class StoreSkillTool(BaseTool):
             return ErrorResponse(
                 message=owner, error="access_denied", session_id=session_id
             )
-        if not await is_skills_feature_enabled(user_id):
-            return ErrorResponse(
-                message=(
-                    "Skill registry is currently disabled for this user. "
-                    "Re-enable the ``copilot-skills`` feature flag to "
-                    "use ``store_skill`` / ``read_skill`` / ``delete_skill`` "
-                    "/ ``list_skills``."
-                ),
-                error="feature_disabled",
-                session_id=session_id,
-            )
 
         try:
             parsed = await store_user_skill(
@@ -3701,12 +3732,6 @@ class ReadSkillTool(BaseTool):
         **kwargs,
     ) -> ToolResponseBase:
         session_id = session.session_id
-        if not await is_skills_feature_enabled(user_id):
-            return ErrorResponse(
-                message="Skill registry is currently disabled for this user.",
-                error="feature_disabled",
-                session_id=session_id,
-            )
         name = name.strip().lower()
         if not name:
             return ErrorResponse(message="name is required", session_id=session_id)
@@ -3901,12 +3926,6 @@ class DeleteSkillTool(BaseTool):
             return ErrorResponse(
                 message=owner, error="access_denied", session_id=session_id
             )
-        if not await is_skills_feature_enabled(user_id):
-            return ErrorResponse(
-                message="Skill registry is currently disabled for this user.",
-                error="feature_disabled",
-                session_id=session_id,
-            )
         try:
             slug = await delete_user_skill(
                 user_id, name, expert_id=owner.expert_id, scope=owner.scope
@@ -3973,12 +3992,6 @@ class ListSkillsTool(BaseTool):
         expert_id: str | None = None,
         **kwargs,
     ) -> ToolResponseBase:
-        if not await is_skills_feature_enabled(user_id):
-            return ErrorResponse(
-                message="Skill registry is currently disabled for this user.",
-                error="feature_disabled",
-                session_id=session.session_id,
-            )
         owner_id: str | None = None
         owner_scope: WorkspaceScope | None = None
         if user_id:

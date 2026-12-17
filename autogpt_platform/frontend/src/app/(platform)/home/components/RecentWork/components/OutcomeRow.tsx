@@ -1,11 +1,15 @@
-import { AlertDiamondIcon, CheckListIcon } from "@hugeicons/core-free-icons";
 import Link from "next/link";
 import type { HomeBriefingOutcome } from "@/app/api/__generated__/models/homeBriefingOutcome";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
 import { trackFunnel } from "@/services/experts/experts-analytics";
-import { formatWorkTime, getRunTriggerLabel } from "../helpers";
+import {
+  formatWorkTime,
+  getOutcomeLook,
+  getOutcomeNote,
+  getRunTriggerLabel,
+} from "../helpers";
 
 interface Props {
   outcome: HomeBriefingOutcome;
@@ -22,22 +26,18 @@ const LINK_CLASS =
 /** One line per run: what it did, then how and when it ran. The AI summary
  *  only shows on hover; the row itself opens the run. */
 export function OutcomeRow({ outcome, timezone, showAgentName }: Props) {
-  const failed = outcome.status === "failed";
+  const look = getOutcomeLook(outcome.status);
   const content = (
     <>
       <span
+        role={look.label ? "img" : undefined}
+        aria-label={look.label}
         className={cn(
           "flex size-[18px] shrink-0 items-center justify-center rounded-md",
-          failed
-            ? "bg-error-surface text-error-hover"
-            : "bg-surface-hover text-foreground-tertiary",
+          look.markClassName,
         )}
       >
-        <Icon
-          icon={failed ? AlertDiamondIcon : CheckListIcon}
-          size={11}
-          aria-hidden="true"
-        />
+        <Icon icon={look.icon} size={11} aria-hidden="true" />
       </span>
       <Text
         variant="body"
@@ -51,6 +51,7 @@ export function OutcomeRow({ outcome, timezone, showAgentName }: Props) {
         outcome={outcome}
         timezone={timezone}
         showAgentName={showAgentName}
+        noteClassName={look.noteClassName}
       />
     </>
   );
@@ -76,11 +77,21 @@ export function OutcomeRow({ outcome, timezone, showAgentName }: Props) {
   );
 }
 
-function RunMeta({ outcome, timezone, showAgentName }: Props) {
+interface RunMetaProps extends Props {
+  noteClassName: string;
+}
+
+function RunMeta({
+  outcome,
+  timezone,
+  showAgentName,
+  noteClassName,
+}: RunMetaProps) {
+  const note = getOutcomeNote(outcome);
   const parts = [
-    outcome.status === "failed" ? (
-      <span key="status" className="font-medium text-error-hover">
-        Failed
+    note ? (
+      <span key="status" className={cn("font-medium", noteClassName)}>
+        {note}
       </span>
     ) : null,
     showAgentName ? (

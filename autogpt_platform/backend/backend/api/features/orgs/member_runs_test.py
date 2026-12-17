@@ -46,6 +46,11 @@ def steps(mocker):
         side_effect=lambda **kwargs: order.append("looked up")
         or runs[kwargs["deleted"]]
     )
+    execution_db.get_unfinished_child_graph_execution_ids = AsyncMock(return_value=[])
+    cancel = mocker.patch(
+        "backend.api.features.orgs.member_runs.send_graph_execution_cancel",
+        new=AsyncMock(),
+    )
     stop = mocker.patch(
         "backend.api.features.orgs.member_runs.stop_graph_execution",
         new=AsyncMock(),
@@ -54,6 +59,8 @@ def steps(mocker):
         order=order,
         remove=org_db.remove_org_member,
         lookup=execution_db.get_graph_execution_ids,
+        children=execution_db.get_unfinished_child_graph_execution_ids,
+        cancel=cancel,
         stop=stop,
     )
 
@@ -83,6 +90,76 @@ async def test_removing_a_member_stops_their_unfinished_runs_in_the_org(steps):
     assert (waits["run-1"], waits["run-2"]) == (15.0, 15.0)
     # A child run is in the list itself, so no stop reaches past its own run.
     assert {call.kwargs["cascade"] for call in steps.stop.await_args_list} == {False}
+
+
+@pytest.mark.asyncio
+async def test_a_child_run_started_while_its_parent_stops_is_stopped_once(steps):
+    """A child run started while its parent was being stopped is in no lookup;
+    it's found by its parent once the stops have ended. A listed child that its
+    own stop ended isn't stopped again."""
+    stopped: list[str] = []
+    steps.stop.side_effect = lambda **kwargs: stopped.append(kwargs["graph_exec_id"])
+    steps.lookup.side_effect = lambda **kwargs: (
+        [] if kwargs["deleted"] else ["parent", "listed-child"]
+    )
+    steps.children.side_effect = lambda run_id: (
+        [c for c in ["listed-child", "late-child"] if c not in stopped]
+        if run_id == "parent"
+        else []
+    )
+
+    await _remove()
+
+    assert stopped == ["parent", "listed-child", "late-child"]
+    cascades = {
+        c.kwargs["graph_exec_id"]: c.kwargs["cascade"]
+        for c in steps.stop.await_args_list
+    }
+    assert cascades == {"parent": False, "listed-child": False, "late-child": True}
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_runs_child_is_stopped_through_it(steps):
+    steps.lookup.side_effect = lambda **kwargs: (
+        ["deleted-parent"] if kwargs["deleted"] else []
+    )
+    steps.children.side_effect = lambda run_id: (
+        ["child"] if run_id == "deleted-parent" else []
+    )
+
+    await _remove()
+
+    stops = {
+        c.kwargs["graph_exec_id"]: (c.kwargs["wait_timeout"], c.kwargs["cascade"])
+        for c in steps.stop.await_args_list
+    }
+    assert stops == {"deleted-parent": (0, False), "child": (15.0, True)}
+
+
+@pytest.mark.asyncio
+async def test_a_listed_child_whose_stop_failed_is_stopped_again_by_its_parent(steps):
+    """Its parent's lookup still finds it unfinished, so it gets a second stop."""
+    attempts: list[str] = []
+    ended: set[str] = set()
+
+    async def stop(*, graph_exec_id: str, **_) -> None:
+        attempts.append(graph_exec_id)
+        if attempts.count(graph_exec_id) == 1 and graph_exec_id == "listed-child":
+            raise ConnectionError("cancel not sent")
+        ended.add(graph_exec_id)
+
+    steps.stop.side_effect = stop
+    steps.lookup.side_effect = lambda **kwargs: (
+        [] if kwargs["deleted"] else ["parent", "listed-child"]
+    )
+    steps.children.side_effect = lambda run_id: (
+        [c for c in ["listed-child"] if c not in ended] if run_id == "parent" else []
+    )
+
+    await _remove()
+
+    assert attempts == ["parent", "listed-child", "listed-child"]
+    assert ended == {"parent", "listed-child"}
 
 
 @pytest.mark.asyncio
@@ -137,6 +214,42 @@ async def test_the_runs_are_stopped_a_few_at_a_time(steps):
 
     assert set(_waits(steps.stop)) == set(runs)
     assert most_at_once == member_runs.STOP_CONCURRENCY
+
+
+@pytest.mark.asyncio
+async def test_every_run_is_sent_its_cancel_before_any_stop_waits(steps):
+    """A run waiting for one of the few stop slots has already been told to stop."""
+    runs = [f"run-{n}" for n in range(3 * member_runs.STOP_CONCURRENCY)]
+    steps.lookup.side_effect = lambda **kwargs: [] if kwargs["deleted"] else runs
+    waits = asyncio.Event()
+
+    async def stop(**_) -> None:
+        await waits.wait()
+
+    steps.stop.side_effect = stop
+    removal = asyncio.create_task(_remove())
+    try:
+        await asyncio.wait_for(_stops_started(steps.stop), timeout=10)
+        sent = [c.kwargs["graph_exec_id"] for c in steps.cancel.await_args_list]
+        assert sorted(sent) == sorted(runs)
+    finally:
+        waits.set()
+        await removal
+
+
+async def _stops_started(stop: AsyncMock) -> None:
+    while stop.await_count < member_runs.STOP_CONCURRENCY:
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_the_stops_are_logged_as_they_start_and_end(steps, caplog):
+    """Stops run after the response, so a log with no end means they were cut off."""
+    with caplog.at_level(logging.INFO, logger=member_runs.__name__):
+        await _remove()
+
+    messages = [r.message for r in caplog.records if MEMBER_ID in r.message]
+    assert [m.split()[0] for m in messages] == ["Stopping", "Finished"]
 
 
 @pytest.mark.asyncio

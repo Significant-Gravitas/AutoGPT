@@ -68,10 +68,6 @@ def _paused_expert_routine() -> CopilotTurnJobInfo:
     )
 
 
-def _run(run_id: str) -> str:
-    return run_id
-
-
 def _node(node_id: str) -> MagicMock:
     node = MagicMock()
     node.id = node_id
@@ -99,6 +95,11 @@ def list_runs(mocker: MockerFixture) -> AsyncMock:
 @pytest.fixture
 def stop_run(mocker: MockerFixture) -> AsyncMock:
     return mocker.patch(f"{MODULE}.stop_graph_execution", new_callable=AsyncMock)
+
+
+@pytest.fixture(autouse=True)
+def send_cancel(mocker: MockerFixture) -> AsyncMock:
+    return mocker.patch(f"{MODULE}.send_graph_execution_cancel", new_callable=AsyncMock)
 
 
 @pytest.fixture(autouse=True)
@@ -182,11 +183,11 @@ async def test_the_three_per_user_jobs_are_removed(
 async def test_running_executions_are_stopped(
     scheduler: MagicMock, list_runs: AsyncMock, stop_run: AsyncMock
 ):
-    list_runs.return_value = [_run("run-1"), _run("run-2")]
+    list_runs.return_value = ["run-1", "run-2"]
 
     await stop_user_work(USER_ID)
 
-    list_runs.assert_awaited_once_with(
+    lookup = call(
         user_id=USER_ID,
         statuses=[
             ExecutionStatus.INCOMPLETE,
@@ -194,6 +195,7 @@ async def test_running_executions_are_stopped(
             ExecutionStatus.RUNNING,
         ],
     )
+    assert list_runs.await_args_list == [lookup, lookup]
     assert stop_run.await_args_list == [
         call(
             user_id=USER_ID,
@@ -206,10 +208,32 @@ async def test_running_executions_are_stopped(
 
 
 @pytest.mark.asyncio
+async def test_a_child_run_started_while_its_parent_stops_is_stopped_too(
+    scheduler: MagicMock, list_runs: AsyncMock, stop_run: AsyncMock
+):
+    """A run stopped while it starts a child run leaves the child out of the
+    first lookup. The child is stopped with its own children, and its parent
+    isn't stopped twice."""
+    stopped: list[str] = []
+    stop_run.side_effect = lambda **kwargs: stopped.append(kwargs["graph_exec_id"])
+    list_runs.side_effect = lambda **_: (
+        ["parent", "child"] if "parent" in stopped else ["parent"]
+    )
+
+    await stop_user_work(USER_ID)
+
+    assert stopped == ["parent", "child"]
+    cascades = {
+        c.kwargs["graph_exec_id"]: c.kwargs["cascade"] for c in stop_run.await_args_list
+    }
+    assert cascades == {"parent": False, "child": True}
+
+
+@pytest.mark.asyncio
 async def test_runs_are_stopped_in_parallel(
     scheduler: MagicMock, list_runs: AsyncMock, stop_run: AsyncMock
 ):
-    list_runs.return_value = [_run("run-1"), _run("run-2")]
+    list_runs.return_value = ["run-1", "run-2"]
     both_started = asyncio.Event()
     started: list[str] = []
     finished: list[str] = []
@@ -226,6 +250,37 @@ async def test_runs_are_stopped_in_parallel(
     await stop_user_work(USER_ID)
 
     assert sorted(finished) == ["run-1", "run-2"]
+
+
+@pytest.mark.asyncio
+async def test_every_run_is_sent_its_cancel_before_any_stop_waits(
+    scheduler: MagicMock,
+    list_runs: AsyncMock,
+    stop_run: AsyncMock,
+    send_cancel: AsyncMock,
+):
+    """A run waiting for one of the few stop slots has already been told to stop."""
+    runs = [f"run-{n}" for n in range(3 * STOP_CONCURRENCY)]
+    list_runs.return_value = runs
+    waits = asyncio.Event()
+
+    async def stop(**_: object) -> None:
+        await waits.wait()
+
+    stop_run.side_effect = stop
+    deletion = asyncio.create_task(stop_user_work(USER_ID))
+    try:
+        await asyncio.wait_for(_stops_started(stop_run), timeout=10)
+        sent = [c.kwargs["graph_exec_id"] for c in send_cancel.await_args_list]
+        assert sorted(sent) == sorted(runs)
+    finally:
+        waits.set()
+        await deletion
+
+
+async def _stops_started(stop_run: AsyncMock) -> None:
+    while stop_run.await_count < STOP_CONCURRENCY:
+        await asyncio.sleep(0)
 
 
 @pytest.mark.asyncio
@@ -276,7 +331,7 @@ async def test_a_failing_schedule_listing_is_logged_and_the_rest_still_run(
     caplog: pytest.LogCaptureFixture,
 ):
     scheduler.get_execution_schedules.side_effect = RuntimeError("scheduler down")
-    list_runs.return_value = [_run("run-1")]
+    list_runs.return_value = ["run-1"]
     caplog.set_level(logging.INFO, logger=MODULE)
 
     await stop_user_work(USER_ID)
@@ -317,7 +372,7 @@ async def test_a_failing_per_user_job_does_not_stop_the_rest(
 ):
     scheduler.get_execution_schedules.return_value = [_follow_up()]
     scheduler.remove_morning_briefing_schedule.side_effect = RuntimeError("boom")
-    list_runs.return_value = [_run("run-1")]
+    list_runs.return_value = ["run-1"]
     caplog.set_level(logging.INFO, logger=MODULE)
 
     await stop_user_work(USER_ID)
@@ -339,7 +394,7 @@ async def test_an_unreachable_scheduler_still_stops_runs(
     mocker.patch(
         f"{MODULE}.get_scheduler_client", side_effect=ConnectionError("no route")
     )
-    list_runs.return_value = [_run("run-1")]
+    list_runs.return_value = ["run-1"]
     caplog.set_level(logging.INFO, logger=MODULE)
 
     await stop_user_work(USER_ID)
@@ -355,7 +410,7 @@ async def test_one_failing_stop_is_logged_and_the_others_still_stop(
     stop_run: AsyncMock,
     caplog: pytest.LogCaptureFixture,
 ):
-    list_runs.return_value = [_run("run-1"), _run("run-2"), _run("run-3")]
+    list_runs.return_value = ["run-1", "run-2", "run-3"]
     stop_run.side_effect = [RuntimeError("queue down"), None, TimeoutError("slow")]
     caplog.set_level(logging.INFO, logger=MODULE)
 
@@ -377,7 +432,7 @@ async def test_a_schedule_or_run_already_gone_is_not_an_error(
 ):
     scheduler.get_execution_schedules.return_value = [_follow_up()]
     scheduler.delete_schedule.side_effect = NotFoundError("Job not found.")
-    list_runs.return_value = [_run("run-1")]
+    list_runs.return_value = ["run-1"]
     stop_run.side_effect = NotFoundError("Graph execution not found.")
     caplog.set_level(logging.INFO, logger=BEST_EFFORT_MODULE)
 
@@ -426,7 +481,7 @@ async def test_a_hung_step_is_cut_off(
         return []
 
     scheduler.get_execution_schedules.side_effect = hang
-    list_runs.return_value = [_run("run-1")]
+    list_runs.return_value = ["run-1"]
     caplog.set_level(logging.INFO, logger=MODULE)
 
     await asyncio.wait_for(stop_user_work(USER_ID), timeout=2)
@@ -561,7 +616,7 @@ async def test_a_failing_trigger_step_is_logged_and_the_rest_still_run(
     deactivate_presets.side_effect = RuntimeError("db down")
     list_triggered_nodes.return_value = [_node("node-1"), _node("node-2")]
     detach_node.side_effect = [RuntimeError("update failed"), None]
-    list_runs.return_value = [_run("run-1")]
+    list_runs.return_value = ["run-1"]
     caplog.set_level(logging.INFO, logger=MODULE)
 
     await stop_user_work(USER_ID)
@@ -596,7 +651,7 @@ async def test_a_hung_trigger_listing_is_cut_off(
         return []
 
     list_triggered_nodes.side_effect = hang
-    list_runs.return_value = [_run("run-1")]
+    list_runs.return_value = ["run-1"]
     caplog.set_level(logging.INFO, logger=MODULE)
 
     await asyncio.wait_for(stop_user_work(USER_ID), timeout=2)

@@ -23,6 +23,7 @@ from backend.util.feature_flag import (
     feature_flag,
     get_feature_flag_value,
     is_feature_enabled,
+    is_flag_key_enabled,
 )
 from backend.util.settings import AppEnvironment
 
@@ -868,6 +869,67 @@ class TestEvaluateFeatureFlag:
         assert await is_feature_enabled(Flag.GENERIC_TRIGGER_AGENTS, "u-1") is True
         posthog_client.get_feature_flag_result.side_effect = Exception("boom")
         assert await is_feature_enabled(Flag.GENERIC_TRIGGER_AGENTS, "u-1") is False
+
+
+class TestFlagKeyFromData:
+    """A roster expert's access flag is a key from its catalog file."""
+
+    @pytest.fixture(autouse=True)
+    def no_env_override(self, monkeypatch: pytest.MonkeyPatch):
+        for name in (
+            "FORCE_FLAG_EXPERT_BETA",
+            "NEXT_PUBLIC_FORCE_FLAG_EXPERT_BETA",
+            "FORCE_ALL_FLAGS",
+            "NEXT_PUBLIC_FORCE_ALL_FLAGS",
+        ):
+            monkeypatch.delenv(name, raising=False)
+
+    @pytest.fixture
+    def user_context(self, mocker):
+        return mocker.patch(
+            "backend.util.feature_flag._fetch_user_context_status",
+            return_value=(_UserContext(key="u-1", anonymous=False), True),
+        )
+
+    @pytest.mark.parametrize(
+        "answer, enabled",
+        [
+            ((True, None), True),
+            ((False, None), False),
+            ((True, {"variant": "b"}), False),
+            (None, False),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_only_a_served_true_is_on(
+        self, posthog_client, user_context, answer, enabled
+    ):
+        posthog_client.get_feature_flag_result.return_value = (
+            served(*answer) if answer else None
+        )
+        assert await is_flag_key_enabled("expert-beta", "u-1") is enabled
+
+    @pytest.mark.asyncio
+    async def test_an_env_override_answers_without_posthog(
+        self, mocker, monkeypatch: pytest.MonkeyPatch
+    ):
+        mocker.patch.object(
+            ph, "get_flag_client", side_effect=Exception("PostHog unavailable")
+        )
+        monkeypatch.setenv("FORCE_FLAG_EXPERT_BETA", "true")
+        assert await is_flag_key_enabled("expert-beta", "u-1") is True
+
+    @pytest.mark.asyncio
+    async def test_a_degraded_user_context_is_off(self, posthog_client, mocker):
+        """A failed user lookup still gets PostHog's answer, for a user without
+        the targeted details: a flag served to everyone but some users would
+        let them see a restricted expert."""
+        mocker.patch(
+            "backend.util.feature_flag._fetch_user_context_status",
+            return_value=(_UserContext(key="u-1", anonymous=True), False),
+        )
+        posthog_client.get_feature_flag_result.return_value = served(True)
+        assert await is_flag_key_enabled("expert-beta", "u-1") is False
 
 
 class TestRequestAttributes:
