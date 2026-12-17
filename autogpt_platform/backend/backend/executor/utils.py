@@ -61,6 +61,7 @@ from backend.data.model import (
     PLATFORM_FUNDED_COST_KEY,
     USER_TIMEZONE_NOT_SET,
     APIKeyCredentials,
+    CredentialsFieldInfo,
     CredentialsMetaInput,
     GraphInput,
     NodeExecutionStats,
@@ -81,9 +82,11 @@ from backend.executor.input_depth import (
     validate_starting_node_input_depth,
 )
 from backend.executor.nesting import nested_context, resumed_chain
+from backend.executor.run_started import report_started_run
 from backend.integrations.credentials_store import (
     CredentialsSnapshot,
     is_system_credential,
+    provider_matches,
     retired_system_credential_message,
 )
 from backend.monitoring.instrumentation import record_graph_execution
@@ -94,6 +97,7 @@ from backend.util.clients import (
     get_database_manager_async_client,
     get_integration_credentials_store,
 )
+from backend.util.concurrency import gather_bounded
 from backend.util.exceptions import (
     ExpertNotFoundError,
     ExpertPrivateTenancyNotFoundError,
@@ -117,6 +121,10 @@ logger = TruncatedLogger(logging.getLogger(__name__), prefix="[GraphExecutorUtil
 MAX_RUN_INPUT_BYTES = 8 * 1024 * 1024
 # A credentials title is only a label; this is what a node gets of it.
 MAX_CREDENTIALS_TITLE_LENGTH = 256
+# How many of a run's child runs one stop stops at a time, and the most each waits
+# on a running child; that child's own parent stops it again once it is cancelled.
+CHILD_STOP_CONCURRENCY = 4
+CHILD_STOP_WAIT_SECONDS = 1.0
 
 # ============ Resource Helpers ============ #
 
@@ -361,10 +369,11 @@ def _with_schema_defaults(
 ) -> BlockInput:
     """The input `Block._execute` runs on: `None` values dropped, values coerced
     to the schema's types as `validate_exec` does (an Orchestrator tool call's
-    arguments are priced before it), schema defaults filled in, and each LLM
-    model as the block runs it (`Block.with_retired_models_replaced`). Cost
-    filters are matched against this, with each credentials input marked by
-    whether the platform pays for its key.
+    arguments are priced before it), what the schema fills from the other inputs
+    (`fill_omitted_input`), then its defaults, and each LLM model as the block
+    runs it (`Block.with_retired_models_replaced`). Cost filters are matched
+    against this, with each credentials input marked by whether the platform
+    pays for its key.
 
     ``resolved_model`` is the model a run recorded when it started
     (`NodeExecutionStats.resolved_model`), and a run that has started is
@@ -382,6 +391,7 @@ def _with_schema_defaults(
         coerce_inputs_to_schema(provided, block.input_schema)
     except ConversionError:
         pass  # the others are coerced; the run refuses the one that can't be
+    provided = block.input_schema.fill_omitted_input(provided)
     merged = block.with_retired_models_replaced(
         {**defaults, **provided}, resolved_model
     )
@@ -734,6 +744,12 @@ async def _validate_node_input_credentials(
                 ] = f"{CRED_ERR_INVALID_PREFIX} {e}"
                 continue
 
+            if not credentials_fit_field(
+                credentials_meta, credentials_fields_info[field_name]
+            ):
+                credential_errors[node.id][field_name] = CRED_ERR_INVALID_TYPE_MISMATCH
+                continue
+
             if is_refused_sdk_default(credentials_meta.id):
                 credential_errors[node.id][field_name] = (
                     f"{CRED_ERR_NOT_AVAILABLE_PREFIX} "
@@ -931,6 +947,20 @@ async def _validate_node_input_credentials(
             nodes_to_skip.add(node.id)
 
     return credential_errors, nodes_to_skip
+
+
+def credentials_fit_field(
+    credentials_meta: CredentialsMetaInput, field_info: CredentialsFieldInfo
+) -> bool:
+    """Whether a step's credentials are of a provider and type its field takes.
+
+    An SDK provider's field is an untyped ``CredentialsMetaInput``, so only its
+    field info, not the annotation, holds it to its provider and type.
+    """
+    return (
+        any(provider_matches(credentials_meta.provider, p) for p in field_info.provider)
+        and credentials_meta.type in field_info.supported_types
+    )
 
 
 async def _user_timezone(user_id: str) -> str:
@@ -1453,24 +1483,13 @@ class CancelExecutionEvent(BaseModel):
     graph_exec_id: str
 
 
-async def _get_child_executions(parent_exec_id: str) -> list["GraphExecutionMeta"]:
-    """
-    Get all child executions of a parent execution using the execution_db pattern.
-
-    Args:
-        parent_exec_id: Parent graph execution ID
-
-    Returns:
-        List of child graph executions
-    """
-    from backend.data.db import prisma
-
+async def _get_unfinished_child_execution_ids(parent_exec_id: str) -> list[str]:
     if prisma.is_connected():
         edb = execution_db
     else:
         edb = get_database_manager_async_client()
 
-    return await edb.get_child_graph_executions(parent_exec_id)
+    return await edb.get_unfinished_child_graph_execution_ids(parent_exec_id)
 
 
 async def stop_graph_execution(
@@ -1501,27 +1520,26 @@ async def stop_graph_execution(
     queue_client = await get_async_execution_queue()
     db = execution_db if prisma.is_connected() else get_database_manager_async_client()
 
-    # First, find and stop all child executions if cascading
+    # First, stop the child runs that haven't finished if cascading
     if cascade:
-        children = await _get_child_executions(graph_exec_id)
+        child_ids = await _get_unfinished_child_execution_ids(graph_exec_id)
         logger.info(
-            f"Stopping {len(children)} child executions of execution {graph_exec_id}"
+            f"Stopping {len(child_ids)} unfinished child executions of execution "
+            f"{graph_exec_id}"
         )
-
-        # Stop all children in parallel (recursively, with cascading enabled)
-        if children:
-            await asyncio.gather(
-                *[
-                    stop_graph_execution(
-                        user_id=user_id,
-                        graph_exec_id=child.id,
-                        wait_timeout=wait_timeout,
-                        cascade=True,  # Recursively cascade to grandchildren
-                    )
-                    for child in children
-                ],
-                return_exceptions=True,  # Don't fail parent stop if child stop fails
-            )
+        await gather_bounded(
+            (
+                stop_graph_execution(
+                    user_id=user_id,
+                    graph_exec_id=child_id,
+                    wait_timeout=min(wait_timeout, CHILD_STOP_WAIT_SECONDS),
+                    cascade=True,  # Recursively cascade to grandchildren
+                )
+                for child_id in child_ids
+            ),
+            CHILD_STOP_CONCURRENCY,
+            return_exceptions=True,  # Don't fail parent stop if child stop fails
+        )
 
     # Now stop this execution
     await _publish_cancel(queue_client, graph_exec_id)
@@ -2034,7 +2052,7 @@ async def _add_graph_execution(
 
         # Tenant a NEW execution at creation: several callers arrive with a
         # falsy organization_id — legacy schedules (empty organizationId),
-        # sub-graphs inheriting an untenanted parent's ExecutionContext (see
+        # sub-graphs whose ExecutionContext carries no org (see
         # AgentExecutorBlock), or any caller that omits tenancy. Resolve the
         # user's default org/team so create_graph_execution gets a non-null
         # value and the ExecutionContext built below inherits it.
@@ -2045,9 +2063,8 @@ async def _add_graph_execution(
         # re-tenanting an existing row under a different org.
         #
         # Only resolve when NEITHER field was supplied — never overwrite an
-        # explicit team_id. resolve_default_tenancy is best-effort: an
-        # unresolvable org or a raised lookup yields (None, None) and the row
-        # is created untenanted rather than crashing the run.
+        # explicit team_id. resolve_default_tenancy is best-effort: on
+        # (None, None) create_graph_execution resolves the personal org itself.
         if not organization_id and not team_id:
             from backend.api.features.orgs.db import resolve_default_tenancy
 
@@ -2105,6 +2122,8 @@ async def _add_graph_execution(
                     team_id=team_id,
                 )
                 graph_exec.status = ExecutionStatus.REVIEW
+                # Parked, it still starts once approved, so a retry key keeps it.
+                await report_started_run(graph_exec.id)
                 return graph_exec
 
     # Generate execution context if it's not provided
@@ -2179,8 +2198,8 @@ async def _add_graph_execution(
             update={"organization_id": organization_id, "team_id": team_id}
         )
     elif execution_context.organization_id is None and graph_exec.organization_id:
-        # A caller-supplied context (e.g. a sub-graph's, whose parent run is
-        # untenanted) may have no org/team. Backfill from the persisted row
+        # A caller-supplied context (e.g. a sub-graph's) may have no
+        # org/team. Backfill from the persisted row
         # so billing and sub-graph runs aren't tenant-blind.
         execution_context = execution_context.model_copy(
             update={
@@ -2317,6 +2336,10 @@ async def _add_graph_execution(
             stats=GraphExecutionStats(error=err),
         )
         raise
+
+    # On the queue, the run will happen: report it before the next await, so a
+    # call cancelled from here on still leaves its retry key pointing at it.
+    await report_started_run(graph_exec.id)
 
     try:
         await get_async_execution_event_bus().publish(graph_exec)

@@ -130,6 +130,11 @@ jobs:
       - name: Run Linters
         run: poetry run lint --skip-pyright
 
+      # Fails on unused functions, methods and classes that
+      # dead-code-baseline.txt does not list; `--update` rewrites the list.
+      - name: Check for new unused code
+        run: poetry run dead-code
+
     env:
       CI: true
       PLAIN_OUTPUT: True

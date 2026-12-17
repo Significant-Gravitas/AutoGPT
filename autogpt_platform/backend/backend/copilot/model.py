@@ -22,7 +22,7 @@ from openai.types.chat.chat_completion_message_tool_call_param import (
 from prisma.enums import APIKeyPermission
 from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from backend.data.db_accessors import chat_db, chat_db_is_local, experts_db, library_db
 from backend.data.graph import GraphSettings
@@ -148,11 +148,20 @@ PublicExecutionTargetMetadata = Annotated[
 ]
 
 
+# Shown only as a preview; cut whatever a writer passes.
+PENDING_QUESTION_MAX_LENGTH = 2_000
+
+
 class PendingQuestion(BaseModel):
     """The last unanswered question a session asked the user."""
 
     text: str
     asked_at: datetime
+
+    @field_validator("text")
+    @classmethod
+    def _cut_text(cls, text: str) -> str:
+        return text[:PENDING_QUESTION_MAX_LENGTH]
 
 
 class ChatSessionMetadata(BaseModel):
@@ -1358,7 +1367,7 @@ async def _save_session_to_db(
 
         if not existing:
             # Create new session
-            await db.create_chat_session(
+            persisted = await db.create_chat_session(
                 session_id=session.session_id,
                 user_id=session.user_id,
                 organization_id=session.organization_id,
@@ -1366,6 +1375,8 @@ async def _save_session_to_db(
                 metadata=session.metadata,
                 expert_id=session.expert_id,
             )
+            session.organization_id = persisted.organization_id
+            session.team_id = persisted.team_id
             existing_message_count = 0
 
     fields = ChatSessionSaveFields(
@@ -1761,6 +1772,9 @@ async def create_chat_session(
             metadata=session.metadata,
             expert_id=expert_id,
         )
+        # The row's tenancy is authoritative: without an org it got the personal one.
+        session.organization_id = persisted.organization_id
+        session.team_id = persisted.team_id
         session.expert_id = persisted.expert_id
     except ExpertNotFoundError:
         # Domain error, not a persistence failure: the expert lost the

@@ -193,7 +193,8 @@ _STOP_STREAM_TIMEOUT_SECONDS = 5
 
 # Held in place of a stream password once the stream has been stopped in the
 # box: nothing is serving, so a reconnect has nothing to stop.  Empty on
-# purpose, so every reader that wants a password sees none.
+# purpose, so every reader that wants a password sees none (desktop links
+# among them: ``desktop_preview.stream_is_current`` treats it as stopped).
 _STREAM_STOPPED = ""
 
 # Redis TTL for a session sandbox key; see ``SESSION_SANDBOX_TTL``.
