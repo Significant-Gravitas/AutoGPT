@@ -17,6 +17,7 @@ from backend.data.db_config import (
 )
 from backend.data.db_config import add_param as add_param
 from backend.data.db_config import build_database_url
+from backend.data.db_errors import RetryablePrisma
 from backend.util.retry import conn_retry
 
 load_dotenv()
@@ -38,7 +39,7 @@ POOL_TIMEOUT = os.getenv("DB_POOL_TIMEOUT")
 HTTP_TIMEOUT = int(POOL_TIMEOUT) if POOL_TIMEOUT else None
 
 
-class _ThreadBoundPrisma(Prisma):
+class _ThreadBoundPrisma(RetryablePrisma):
     """A Prisma client that reports itself connected only on the thread that
     connected it.
 

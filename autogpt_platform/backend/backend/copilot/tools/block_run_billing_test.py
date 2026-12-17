@@ -45,12 +45,14 @@ from backend.data.model import (
     NodeExecutionStats,
 )
 from backend.integrations.credentials_store import (
+    anthropic_credentials,
     e2b_credentials,
     open_router_credentials,
     openai_credentials,
 )
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import BlockExecutionError, InsufficientBalanceError
+from backend.util.llm import attachments
 from backend.util.llm.providers import ProviderResponse
 
 from ._test_data import make_session
@@ -60,6 +62,8 @@ _SESSION = "block-run-billing-session"
 # Billed at 150 credits per dollar of the cost OpenRouter reports; its input
 # rate is 375 credits per million tokens.
 _MODEL = LLMModel("cohere/command-a-03-2025")
+# A 1x1 PNG.
+_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC"
 
 
 class _Wallet:
@@ -176,7 +180,7 @@ _RUNS: dict[type, tuple[dict[str, Any], APIKeyCredentials]] = {
     ),
     ExecuteCodeBlock: ({"code": "print(1)"}, e2b_credentials),
     InstantiateCodeSandboxBlock: ({"setup_code": ""}, e2b_credentials),
-    # Irreversible, so its saved review is read before it runs; 30 a run.
+    # 30 a run.
     BaasBotJoinMeetingBlock: (
         {"meeting_url": "https://meet.example.com/standup", "bot_name": "Notes"},
         APIKeyCredentials(
@@ -378,6 +382,56 @@ async def test_a_run_across_its_models_shutdown_midnight_is_billed_for_the_model
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_run_with_images_is_billed_the_images_tokens():
+    """Two images sent to Claude Sonnet 4.6 with the prompt reach the model,
+    and Anthropic counts them in the 16,000 input tokens it reports. At 450
+    credits per million input tokens and 2,250 per million output (1.5x
+    Anthropic's $3 and $15), 16,000 in and 1,000 out is 7.2 + 2.25 = 9.45:
+    10 credits. The images are billed like the rest of the prompt."""
+    block = AITextGeneratorBlock()
+    wallet = _Wallet(balance=100)
+    sent: list[list[dict]] = []
+
+    async def provider(*, messages: list[dict], **_: object) -> ProviderResponse:
+        sent.append(messages)
+        return ProviderResponse(
+            content="Two blue squares.", prompt_tokens=16_000, completion_tokens=1_000
+        )
+
+    image = "data:image/png;base64," + _PNG_BASE64
+    platform_key = anthropic_credentials.model_copy(
+        update={"api_key": SecretStr("mock-key")}
+    )
+    with (
+        patch("backend.util.llm.providers.call_provider", provider),
+        patch.object(
+            attachments,
+            "store_media_file",
+            AsyncMock(side_effect=lambda file, *_, **__: file),
+        ),
+        patch.object(helpers, "charge_credits", AsyncMock()),
+    ):
+        response = await _run_block(
+            block,
+            wallet,
+            run=(
+                {
+                    "prompt": "What are these?",
+                    "model": LLMModel.CLAUDE_4_6_SONNET.value,
+                    "files": [image, image],
+                },
+                platform_key,
+            ),
+        )
+
+    assert isinstance(response, BlockOutputResponse)
+    (messages,) = sent
+    image_parts = [p for p in messages[-1]["content"] if p["type"] == "image"]
+    assert [p["source"]["data"] for p in image_parts] == [_PNG_BASE64] * 2
+    assert wallet.paid == 10
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_run_that_costs_more_than_the_balance_is_billed_in_full():
     """The balance covers the debit before the run but not what the run
     cost. The provider has been paid, so the rest is owed."""
@@ -493,31 +547,6 @@ async def test_a_run_refunded_before_any_output_is_not_settled_again():
     assert isinstance(response, ErrorResponse)
     assert wallet.paid == 0
     assert wallet.balance == 100
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_run_whose_saved_review_cannot_be_read_costs_nothing():
-    """The step stops before its provider is called when its saved review
-    can't be read, so the debit is given back whole and nothing is settled on
-    top: the balance ends where it started."""
-    block = BaasBotJoinMeetingBlock()
-    wallet = _Wallet(balance=100)
-    reviews = MagicMock(
-        get_reviews_by_node_exec_ids=AsyncMock(side_effect=ConnectionError("down"))
-    )
-    run = AsyncMock()
-
-    with (
-        patch("backend.blocks.helpers.review.review_db", return_value=reviews),
-        patch.object(block, "run", run),
-    ):
-        response = await _run_block(block, wallet)
-
-    assert isinstance(response, ErrorResponse)
-    assert "review saved for step" in response.message
-    assert wallet.debits == [30, -30]
-    assert wallet.balance == 100
-    run.assert_not_called()
 
 
 @pytest.mark.asyncio(loop_scope="session")

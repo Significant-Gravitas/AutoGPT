@@ -13,12 +13,11 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict
 
 from backend.data.model import Credentials, OAuth2Credentials
-from backend.integrations.credentials_store import canonical_provider
 from backend.integrations.mcp_catalog import (
     MCPCatalogEntry,
     get_mcp_catalog_entry_for_url,
 )
-from backend.integrations.providers import ProviderName
+from backend.integrations.providers import ProviderName, canonical_provider
 
 logger = logging.getLogger(__name__)
 
