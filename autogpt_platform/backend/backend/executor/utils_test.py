@@ -1341,6 +1341,37 @@ async def test_a_run_resumed_before_the_event_read_is_published_as_stopped(
 
 
 @pytest.mark.asyncio
+async def test_a_run_that_ends_before_the_stops_write_is_published_as_it_ended(
+    mocker: MockerFixture,
+):
+    """The stop's write is refused once the run has ended on its own; the event
+    then reports how it ended."""
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_queue",
+        return_value=mocker.AsyncMock(),
+    )
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
+    store = mocker.patch("backend.executor.utils.execution_db")
+    reads = iter([ExecutionStatus.QUEUED, ExecutionStatus.COMPLETED])
+    store.get_graph_execution_status = mocker.AsyncMock(
+        side_effect=lambda **_: next(reads)
+    )
+    store.update_graph_execution_status = mocker.AsyncMock(return_value=False)
+    completed = mocker.MagicMock(spec=GraphExecutionMeta)
+    completed.status = ExecutionStatus.COMPLETED
+    store.get_graph_execution_meta = mocker.AsyncMock(return_value=completed)
+    bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
+    bus.return_value.publish = mocker.AsyncMock()
+
+    await stop_graph_execution(user_id="u", graph_exec_id="run-1", cascade=False)
+
+    bus.return_value.publish.assert_awaited_once()
+    assert bus.return_value.publish.await_args.args[0].status == (
+        ExecutionStatus.COMPLETED
+    )
+
+
+@pytest.mark.asyncio
 async def test_stop_graph_execution_cascades_to_child_with_reviews(
     mocker: MockerFixture,
 ):

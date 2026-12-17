@@ -21,7 +21,11 @@ from backend.data.execution import (
 )
 from backend.data.graph import set_node_webhook
 from backend.executor.scheduler import SchedulerClient
-from backend.executor.utils import send_graph_execution_cancels, stop_graph_execution
+from backend.executor.utils import (
+    STATUS_POLL_SECONDS,
+    send_graph_execution_cancels,
+    stop_graph_execution,
+)
 from backend.util.clients import get_scheduler_client
 from backend.util.concurrency import gather_bounded
 
@@ -186,7 +190,7 @@ async def _stop_unfinished_runs(user_id: str) -> None:
                 "wait for slow runs to end", user_id, _await_end(user_id, slow)
             )
             # A run stopped while it started a child run left the child out of the
-            # list; by now the run has ended, so this lookup finds it.
+            # list; the wait above gives the run time to end, so this lookup can find it.
             # Unlike member removal, a listed run whose stop failed isn't retried.
             listed.update(running)
             late = [
@@ -233,7 +237,7 @@ async def _await_end(user_id: str, run_ids: list[str]) -> None:
         async with asyncio.timeout(LATE_CHILD_WAIT_SECONDS):
             for run_id in run_ids:
                 while await _is_unfinished(user_id, run_id):
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(STATUS_POLL_SECONDS)
 
 
 async def _is_unfinished(user_id: str, run_id: str) -> bool:

@@ -83,31 +83,35 @@ async def test_the_status_write_applies_only_from_a_status_it_may_follow(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "status, first_success",
+    [(ExecutionStatus.TERMINATED, False), (ExecutionStatus.COMPLETED, True)],
+)
 async def test_a_finished_run_is_scored_from_its_status_and_stats(
-    server, users: list[str]
+    server, users: list[str], status: ExecutionStatus, first_success: bool
 ):
     user_id, graph_id = await _user_with_graph(users)
     run_id = await _run(
         user_id,
         graph_id,
-        ExecutionStatus.TERMINATED,
+        status,
         stats={"cost": 5, "node_error_count": 1, "activity_status": "sent it"},
     )
 
     score = await score_completed_run(run_id)
 
     assert score == compute_score(
-        status=ExecutionStatus.TERMINATED,
+        status=status,
         cost_cents=5,
         node_error_count=1,
         has_activity=True,
-        first_success=False,
+        first_success=first_success,
         cost_baseline=None,
     )
     row = await prisma.models.AgentGraphExecution.prisma().find_unique(
         where={"id": run_id}
     )
-    assert row and row.interestingness == score
+    assert row and row.interestingness == pytest.approx(score)
 
 
 @pytest_asyncio.fixture(loop_scope="session")

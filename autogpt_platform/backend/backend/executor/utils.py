@@ -128,6 +128,8 @@ CHILD_STOP_CONCURRENCY = 4
 CHILD_STOP_WAIT_SECONDS = 1.0
 # How long a batch of cancels may take to send; a stop sends its run's cancel again.
 CANCELS_TIMEOUT_SECONDS = 5.0
+# How often a wait for a run to end reads its status.
+STATUS_POLL_SECONDS = 0.1
 
 # ============ Resource Helpers ============ #
 
@@ -1591,9 +1593,11 @@ async def stop_graph_execution(
                     f"Cancelled {cancelled_count} pending review(s) for stopped execution {graph_exec_id}"
                 )
 
-            await db.update_graph_execution_status(
+            if not await db.update_graph_execution_status(
                 graph_exec_id=graph_exec_id, status=ExecutionStatus.TERMINATED
-            )
+            ):
+                # Refused once the run has ended; the next read says how it ended.
+                continue
             # An executor that started the run between the read above and this
             # write may have taken the first cancel before it registered the
             # run, and dropped it. It registers a run before handing it to a
@@ -1617,7 +1621,7 @@ async def stop_graph_execution(
             return
 
         if status == ExecutionStatus.RUNNING:
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(STATUS_POLL_SECONDS)
 
     raise TimeoutError(
         f"Workflow run #{graph_exec_id} will need to take longer than {wait_timeout} seconds to stop. "
