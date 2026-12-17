@@ -146,17 +146,23 @@ async def test_another_users_file_is_refused(expenses, written):
 
 
 @pytest.mark.parametrize(
-    "path, writer, refused",
+    "path, writer, refused, copied",
     [
-        ("/sessions/chat-b/secret.pdf", expert_writer("expert-a"), True),
-        ("/sessions/chat-a/notes.pdf", expert_writer("expert-a"), False),
-        ("/receipts/lunch.png", expert_writer("expert-a"), False),
-        ("/sessions/chat-b/secret.pdf", OTTO, False),
-        ("/sessions/chat-b/secret.pdf", "a workflow expert-a runs", True),
+        ("/sessions/chat-b/secret.pdf", expert_writer("expert-a"), True, False),
+        ("/sessions/chat-a/notes.pdf", expert_writer("expert-a"), False, False),
+        ("/receipts/lunch.png", expert_writer("expert-a"), False, False),
+        ("/sessions/chat-b/secret.pdf", OTTO, False, False),
+        ("/sessions/chat-b/secret.pdf", "a workflow expert-a runs", True, False),
+        ("/sessions/chat-b/secret.pdf", expert_writer("expert-a"), True, True),
     ],
 )
 async def test_an_expert_writes_only_files_in_its_scope(
-    expenses, monkeypatch: pytest.MonkeyPatch, path: str, writer: str, refused: bool
+    expenses,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    writer: str,
+    refused: bool,
+    copied: bool,
 ):
     """Expert A, in its chat-a, reads its own conversations and Noor's own files,
     never another expert's conversation in chat-b."""
@@ -181,11 +187,23 @@ async def test_an_expert_writes_only_files_in_its_scope(
         }
     )
     row = {"item": "Taxi", "receipt": f"workspace://{made.id}"}
+    if copied:
+        # The owner attached it to the receipt; the expert names it there and in a
+        # new cell, where the receipt holding it exempts nothing.
+        await db.add_row(user, expenses["id"], row)
+        copy = SchemaChange(add_fields=[FieldSpec(name="copy", type=FieldType.FILE)])
+        await db.change_schema(user, "Expenses", copy, writer=OWNER)
+        row = {**row, "copy": row["receipt"]}
 
     async def write() -> None:
         if writer.startswith("expert:") or writer == OTTO:
             await db.write_rows(
-                user, "Expenses", [row], writer=writer, session="chat-a"
+                user,
+                "Expenses",
+                [row],
+                writer=writer,
+                session="chat-a",
+                match_on_key=copied,
             )
             return
         block = AddToCollectionBlock()
@@ -204,7 +222,8 @@ async def test_an_expert_writes_only_files_in_its_scope(
     if refused:
         with pytest.raises(CollectionError, match="outside this expert's scope"):
             await write()
-        assert await db.get_row(user, "Expenses", key="Taxi") is None
+        after = await db.get_row(user, "Expenses", key="Taxi")
+        assert (after.values.get("copy") if after else None) is None
         return
     await write()
     taxi = await db.get_row(user, "Expenses", key="Taxi")
