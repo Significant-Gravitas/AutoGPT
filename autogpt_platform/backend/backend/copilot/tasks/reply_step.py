@@ -48,7 +48,12 @@ from backend.copilot.tasks.offered_step import (
     next_step_from,
     task_for_step,
 )
-from backend.copilot.tasks.reply_offer import ReplyOffer, repeat_offer, reply_end
+from backend.copilot.tasks.reply_offer import (
+    ReplyOffer,
+    repeat_offer,
+    reply_end,
+    server_ask,
+)
 from backend.copilot.tasks.start import ChatRead
 from backend.copilot.tasks.words import GETTING_STARTED, UNTITLED, trim_words
 from backend.data.db_accessors import expert_tasks_db
@@ -117,6 +122,10 @@ async def offer_from_reply(
         offer = repeat_offer(reply_end(read.rows, after_sequence=after_sequence))
         if offer is None:
             return
+        # The step goes on a teammate's task, whose card speaks as the
+        # teammate: Otto's own sentence ("Want your expert to ...") would not,
+        # so the row asks in the server's words for the same cron.
+        offer = offer.model_copy(update={"ask": server_ask(offer.cron)})
         session = read.session
         task = await task_for_step(session.user_id, session.session_id)
         await _store(task, offer, turn_id)

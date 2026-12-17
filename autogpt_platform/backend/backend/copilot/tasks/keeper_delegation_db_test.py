@@ -219,6 +219,9 @@ async def test_a_teammate_waiting_on_the_person_keeps_the_task_open(user_id):
 
 # Otto's offer of a repeat written as text, as the preview showed it.
 TEXT_REPEAT = "Want your expert to run this every Friday at 8:00?"
+# On the teammate's card Otto's sentence would speak for Otto ("your
+# expert"), so the row asks in the server's words for the same cron.
+OTTO_REPEAT = "Want this done every Friday at 8:00 AM?"
 FRIDAY_BUTTON = "Yes, every Friday at 8:00 AM"
 # A one-time step on the teammate's task.
 ONE_TIME = ExpertTaskNextStep(
@@ -275,7 +278,7 @@ async def test_otto_s_text_repeat_lands_on_the_task_it_handed_out(user_id):
     )
 
     kept = await expert_tasks.get_expert_task(task.id, user_id)
-    assert _repeat_of(kept) == (TEXT_REPEAT, FRIDAY_BUTTON, "0 8 * * 5", "offered")
+    assert _repeat_of(kept) == (OTTO_REPEAT, FRIDAY_BUTTON, "0 8 * * 5", "offered")
     chat = await routes.list_chat_tasks(otto_chat, user_id=user_id)
     assert chat.tasks == []
     [pointer] = chat.pointers
@@ -317,7 +320,7 @@ async def test_otto_s_text_repeat_in_the_turn_that_hands_the_work_out_lands_on_i
 
     [task] = await expert_tasks.list_chat_tasks(thread, user_id)
     assert task.status == S.WORKING
-    assert _repeat_of(task) == (TEXT_REPEAT, FRIDAY_BUTTON, "0 8 * * 5", "offered")
+    assert _repeat_of(task) == (OTTO_REPEAT, FRIDAY_BUTTON, "0 8 * * 5", "offered")
 
     await turn_ends(user_id, thread, 2, _teammate_reports(otto_chat))
 
@@ -379,7 +382,7 @@ async def test_otto_s_repeat_after_a_quiet_finish_brings_the_result_to_home(user
     )
 
     kept = await expert_tasks.get_expert_task(task.id, user_id)
-    assert _repeat_of(kept) == (TEXT_REPEAT, FRIDAY_BUTTON, "0 8 * * 5", "offered")
+    assert _repeat_of(kept) == (OTTO_REPEAT, FRIDAY_BUTTON, "0 8 * * 5", "offered")
     assert kept is not None and kept.seen_at is None
     assert await _home_result(user_id, task.id) == (True, False)
 
@@ -418,7 +421,7 @@ async def test_otto_s_text_repeat_replaces_only_a_one_time_step_the_keeper_wrote
     )
 
     kept = await expert_tasks.get_expert_task(task.id, user_id)
-    repeat = (TEXT_REPEAT, FRIDAY_BUTTON, "0 8 * * 5", "offered")
+    repeat = (OTTO_REPEAT, FRIDAY_BUTTON, "0 8 * * 5", "offered")
     assert _repeat_of(kept) == (
         repeat if replaced else (step.ask, step.button, None, state)
     )

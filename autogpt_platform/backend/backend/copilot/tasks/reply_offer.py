@@ -145,7 +145,9 @@ def repeat_offer(reply: str) -> ReplyOffer | None:
     cron = _cron(question)
     if cron is None:
         return None
-    return ReplyOffer(cron=cron, ask=question if plain_ask(question) else _ask(cron))
+    return ReplyOffer(
+        cron=cron, ask=question if plain_ask(question) else server_ask(cron)
+    )
 
 
 def reply_end(rows: Sequence[ChatMessage], *, after_sequence: int) -> str:
@@ -302,7 +304,7 @@ def _clock(
     return (hour + 12 if 1 <= hour <= 6 else hour), minute
 
 
-def _ask(cron: str) -> str:
+def server_ask(cron: str) -> str:
     """The server's own question for *cron*, which a card may always show."""
     when = cron_words(cron)
     return f"Want this done {when}?" if when else "Want this done on a schedule?"

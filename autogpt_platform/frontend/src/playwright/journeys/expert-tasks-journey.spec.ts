@@ -2923,10 +2923,8 @@ test.describe("tasks, flag on", () => {
 
     await test.step("J29.3 asked if it is ready, Otto gives the result and ends by asking in text whether to run it every Friday at 8:00", async () => {
       await sendMessage(page, "Is the summary ready?");
-      // Once the keeper has read the reply, the pointer card's next-step row
-      // above it asks the same question; the reply is the last of the two.
       await expect(
-        page.getByText(question, { exact: true }).last(),
+        page.getByText(question, { exact: true }),
         "Otto should end its reply with the repeat as a question",
       ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
       await expectChatSettled(page, ottoChat);
