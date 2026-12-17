@@ -164,14 +164,19 @@ async def _rename_in_rows(tx: Any, collection_id: str, old: str, new: str) -> No
 
 async def _refuse_a_row_past_its_size(tx: Any, collection_id: str) -> None:
     # Rows rewritten in SQL skip check_row_size; refusing rolls the whole change back.
-    over = await query_raw_with_schema(
-        'SELECT 1 FROM {schema_prefix}"CollectionRow" WHERE "collectionId" = $1 '
-        'AND octet_length("data"::text) > $2 LIMIT 1',
+    # Postgres writes small numbers in full, so its count only picks rows to measure.
+    flagged = await query_raw_with_schema(
+        'SELECT "data"::text AS data FROM {schema_prefix}"CollectionRow" '
+        'WHERE "collectionId" = $1 AND octet_length("data"::text) > $2',
         collection_id,
         MAX_ROW_BYTES,
         client=tx,
     )
-    if over:
+    sizes = [
+        len(json.dumps(json.loads(r["data"]), ensure_ascii=False).encode())
+        for r in flagged
+    ]
+    if any(size > MAX_ROW_BYTES for size in sizes):
         raise CollectionError(
             f"A row holds at most {MAX_ROW_BYTES // 1024} KB; this change would "
             "take one past it"

@@ -3,6 +3,7 @@ against a real Postgres."""
 
 import json
 import uuid
+from contextlib import nullcontext
 from datetime import UTC, date, datetime, tzinfo
 from unittest.mock import patch
 
@@ -582,29 +583,33 @@ async def test_after_a_retype_to_a_choice_an_unchanged_automated_value_is_not_he
 
 
 @pytest.mark.parametrize(
-    "change",
+    "change,extra",
     [
-        SchemaChange(rename_fields=[FieldRename(field="f0", to="longer_name")]),
-        SchemaChange(change_types=[TypeChange(field="f0", type=FieldType.TEXT)]),
+        (SchemaChange(rename_fields=[FieldRename(field="f0", to="longer_name")]), {}),
+        (SchemaChange(change_types=[TypeChange(field="f0", type=FieldType.TEXT)]), {}),
+        # Over 8 KB only in Postgres, which writes 1e-20 out in full: this one applies.
+        (SchemaChange(rename_fields=[FieldRename(field="f0", to="g0")]), {"n": 1e-20}),
     ],
-    ids=["rename", "retype"],
+    ids=["rename", "retype", "a same-length rename beside a small number"],
 )
-async def test_a_schema_change_that_takes_a_row_past_8_kb_is_refused(
-    user_id: str, change: SchemaChange
+async def test_a_schema_change_is_refused_only_if_it_takes_a_row_past_8_kb(
+    user_id: str, change: SchemaChange, extra: dict[str, float]
 ):
-    # Filled to 8,192 bytes as stored, the most a row may hold.
-    values = {"f0": True} | {f"p{i}": "x" * 2_000 for i in range(4)}
+    # Filled to 8,192 bytes as the write path measures them, the most a row may hold.
+    values = {"f0": True} | extra | {f"p{i}": "x" * 2_000 for i in range(4)}
     values["p4"] = "x" * (8_192 - len(json.dumps(values | {"p4": ""})))
     await db.write_rows(user_id, "Full", [values], writer=NUDGE)
 
-    with pytest.raises(CollectionError, match="at most 8 KB"):
+    refusal = pytest.raises(CollectionError, match="at most 8 KB")
+    with nullcontext() if extra else refusal:
         await db.change_schema(user_id, "Full", change, writer=OWNER)
 
+    name = "g0" if extra else "f0"
     found = await db.get_collection(user_id, "Full")
     assert found is not None
-    assert [(f.name, f.type) for f in found.fields][0] == ("f0", FieldType.CHECKBOX)
+    assert [(f.name, f.type) for f in found.fields][0] == (name, FieldType.CHECKBOX)
     (row,) = (await db.query_rows(user_id, "Full", RowQuery())).rows
-    assert row.values == values
+    assert row.values == {(name if k == "f0" else k): v for k, v in values.items()}
 
 
 async def test_an_edit_read_before_a_retype_is_refused_as_stale(user_id: str):
