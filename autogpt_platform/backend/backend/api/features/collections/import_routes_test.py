@@ -9,8 +9,14 @@ from unittest.mock import patch
 import fastapi
 import pytest
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
+from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
 
+from backend.api.middleware.body_limit import (
+    MULTIPART_OVERHEAD,
+    route_body_limit,
+    upload_body_limit,
+)
 from backend.api.rest_api import app as rest_app
 from backend.data.collections import db
 from backend.data.collections.import_model import MAX_IMPORT_BYTES
@@ -102,6 +108,20 @@ async def test_a_file_over_the_size_limit_is_refused_413(client: AsyncClient) ->
     )
 
     assert too_big.status_code == 413
+
+
+@pytest.mark.parametrize("path", ["/collections/import/preview", "/collections/import"])
+def test_an_import_reads_no_more_body_than_its_file_limit(path: str) -> None:
+    (route,) = [
+        r
+        for r in import_routes.router.routes
+        if isinstance(r, APIRoute) and r.path == path
+    ]
+
+    assert route_body_limit({"type": "http", "headers": [], "route": route}) == (
+        MAX_IMPORT_BYTES + MULTIPART_OVERHEAD
+    )
+    assert MAX_IMPORT_BYTES + MULTIPART_OVERHEAD < upload_body_limit()
 
 
 async def test_a_shown_table_is_kept(client: AsyncClient, user_id: str) -> None:
