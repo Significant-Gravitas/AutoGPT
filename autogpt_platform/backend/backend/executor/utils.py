@@ -1625,6 +1625,11 @@ async def stop_graph_execution(
     )
 
 
+async def send_graph_execution_cancel(graph_exec_id: str) -> None:
+    """Tell the executor running a run to stop it, without waiting for it to end."""
+    await _publish_cancel(await get_async_execution_queue(), graph_exec_id)
+
+
 async def _publish_cancel(queue_client: AsyncRabbitMQ, graph_exec_id: str) -> None:
     await queue_client.publish_message(
         routing_key="",

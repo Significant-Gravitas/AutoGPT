@@ -36,11 +36,16 @@ async def test_ids_of_a_users_runs_by_org_and_status(server, users: list[str]):
         user_id=user_id, organization_id=org_id, statuses=UNFINISHED, deleted=True
     )
     everywhere = await get_graph_execution_ids(user_id=user_id, statuses=UNFINISHED)
+    in_no_org = await get_graph_execution_ids(
+        user_id=user_id, organization_id="", statuses=UNFINISHED
+    )
 
     # Newest first, as `get_graph_executions` lists them.
     assert visible == [running, queued]
     assert deleted == [hidden]
     assert everywhere == [elsewhere, running, queued]
+    # An empty org is an org no run is stored in, never "every org".
+    assert in_no_org == []
 
 
 @pytest_asyncio.fixture(loop_scope="session")

@@ -757,7 +757,7 @@ async def get_graph_execution_ids(
         deleted: List the executions deleted from history instead of the
             visible ones
     """
-    org_filter = 'AND "organizationId" = $4' if organization_id else ""
+    org_filter = 'AND "organizationId" = $4' if organization_id is not None else ""
     rows = await query_raw_with_schema(
         f"""
         SELECT "id"
@@ -771,7 +771,7 @@ async def get_graph_execution_ids(
         user_id,
         deleted,
         [status.value for status in statuses],
-        *([organization_id] if organization_id else []),
+        *([organization_id] if organization_id is not None else []),
     )
     return [row["id"] for row in rows]
 
