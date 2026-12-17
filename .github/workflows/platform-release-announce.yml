@@ -1,0 +1,150 @@
+name: AutoGPT Platform - Announce releases in Discord
+
+# Posts each platform release's highlights to #announcements in the public
+# AutoGPT Discord, and keeps that one message in step with the release: an
+# edit to the notes edits the post, and deleting the release removes it.
+# Moving a release back to draft starts no run, so its post stays until a
+# remove. Nobody approves each post; a person writes the release notes, and
+# a release is announced only once its notes have a Highlights section.
+# Runbook: docs/engineering/release-announcements.md
+#
+# Three jobs. A release event runs this file from the release's tag, so
+# `relay` holds no secret and only asks master's copy of this workflow to
+# run, and `check` holds no secret and fails the release's own run when the
+# release needs a person, such as notes with no Highlights section. `post`
+# runs on master only, and the discord-announcements environments, which hold
+# the webhook, are open to master only. Old tags' relays dispatch this file:
+# keep its name, the branch name and the input names stable. Inputs may be
+# added with defaults, never renamed or removed. Old tags' checks run
+# master's script: keep its path and its check-mode variables stable.
+#
+# Nothing posts until the environment has its DISCORD_WEBHOOK_URL secret.
+
+on:
+  release:
+    types: [published, released, edited, deleted, unpublished]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Platform release tag, such as autogpt-platform-beta-v0.12.2"
+        required: true
+        type: string
+      target:
+        description: "test posts to the private test server; production to #announcements"
+        type: choice
+        options: [test, production]
+        default: test
+      action:
+        description: "sync posts or updates the release's message; remove deletes it"
+        type: choice
+        options: [sync, remove]
+        default: sync
+      event:
+        description: "Set by the relay. Leave it as manual."
+        type: choice
+        options: [manual, published, released, edited, deleted, unpublished]
+        default: manual
+      release_id:
+        description: "Set by the relay. Leave it empty."
+        type: string
+        default: ""
+
+permissions: {}
+
+jobs:
+  relay:
+    # Every release event starts this workflow, and not all of them are the
+    # platform's (the rolling preview-seed-fixture, Local PC releases).
+    if: github.event_name == 'release' && github.repository == 'Significant-Gravitas/AutoGPT' && startsWith(github.event.release.tag_name, 'autogpt-platform-')
+    name: Ask master to post
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write # dispatch this workflow on master; nothing else
+    steps:
+      - name: Dispatch master's copy of this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          EVENT: ${{ github.event.action }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        # -f sends each value as a plain string; -F would read a value
+        # starting with @ as a file.
+        run: >-
+          gh workflow run platform-release-announce.yml
+          --repo "$GITHUB_REPOSITORY"
+          --ref refs/heads/master
+          -f "tag=$TAG"
+          -f "event=$EVENT"
+          -f "release_id=$RELEASE_ID"
+          -f target=production
+          -f action=sync
+
+  check:
+    # Runs in the release's own run, so its result goes to whoever published
+    # or edited the release. A normal publish fires both published and
+    # released, so checking released and edited gives one result per publish.
+    if: github.event_name == 'release' && github.repository == 'Significant-Gravitas/AutoGPT' && startsWith(github.event.release.tag_name, 'autogpt-platform-') && (github.event.action == 'released' || github.event.action == 'edited')
+    name: Release notes have a Highlights section
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      deployments: read # whether the release was already announced
+    steps:
+      # master's script decides, the same code the post job runs.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: refs/heads/master
+          persist-credentials: false
+          sparse-checkout: .github/workflows/scripts/release_discord_post.py
+          sparse-checkout-cone-mode: false
+
+      - name: Check the release notes
+        env:
+          ANNOUNCE_MODE: check
+          ANNOUNCE_TAG: ${{ github.event.release.tag_name }}
+          ANNOUNCE_EVENT: ${{ github.event.action }}
+          ANNOUNCE_ENVIRONMENT: discord-announcements
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/workflows/scripts/release_discord_post.py
+
+  post:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'Significant-Gravitas/AutoGPT'
+    name: Post, edit or remove the release's message
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      deployments: write # the record of which message belongs to which release
+    # Both environments allow branch master only. The same expression names
+    # the record environment in the script's step below.
+    environment: ${{ inputs.target == 'production' && 'discord-announcements' || 'discord-announcements-test' }}
+    # One run per release and target at a time. The others wait their turn,
+    # so no waiting run is replaced by a newer one.
+    concurrency:
+      group: release-announce-${{ inputs.target }}-${{ inputs.tag }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/workflows/scripts/release_discord_post.py
+          sparse-checkout-cone-mode: false
+
+      - name: Sync the post with the release
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_NOTICE_WEBHOOK_URL: ${{ secrets.DISCORD_NOTICE_WEBHOOK_URL }}
+          DISCORD_PING_ROLE_ID: ${{ vars.DISCORD_PING_ROLE_ID }}
+          GH_TOKEN: ${{ github.token }}
+          ANNOUNCE_TAG: ${{ inputs.tag }}
+          ANNOUNCE_ACTION: ${{ inputs.action }}
+          ANNOUNCE_EVENT: ${{ inputs.event }}
+          ANNOUNCE_RELEASE_ID: ${{ inputs.release_id }}
+          ANNOUNCE_ENVIRONMENT: ${{ inputs.target == 'production' && 'discord-announcements' || 'discord-announcements-test' }}
+        # -I: isolated mode, so no other file can stand in for a standard
+        # library module while the webhook is in the environment.
+        run: python3 -I .github/workflows/scripts/release_discord_post.py

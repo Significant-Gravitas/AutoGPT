@@ -16,7 +16,7 @@ from backend.api.external.middleware import require_auth
 from backend.api.external.v1.integrations import integrations_router
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.model import HostScopedCredentials, OAuth2Credentials, OAuthState
-from backend.util import posthog_client
+from backend.util.posthog_test_helpers import sent_properties
 
 app = fastapi.FastAPI()
 app.include_router(integrations_router)
@@ -43,21 +43,6 @@ def create(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     mock = AsyncMock()
     monkeypatch.setattr(integrations_mod.creds_manager, "create", mock)
     return mock
-
-
-@pytest.fixture
-def capture(monkeypatch: pytest.MonkeyPatch) -> Mock:
-    posthog = Mock()
-    monkeypatch.setattr(posthog_client, "get_posthog_client", lambda: posthog)
-    return posthog.capture
-
-
-def _connections(capture: Mock) -> list[dict]:
-    return [
-        c.kwargs["properties"]
-        for c in capture.call_args_list
-        if c.kwargs["event"] == "integration_connected"
-    ]
 
 
 @pytest.mark.parametrize(
@@ -134,14 +119,14 @@ def test_future_or_no_api_key_expiry_stored(create: AsyncMock, offset: int | Non
     assert create.await_args.args[1].expires_at == expires_at
 
 
-def test_created_credential_is_reported(create: AsyncMock, capture: Mock):
+def test_created_credential_is_reported(create: AsyncMock, posthog_capture: Mock):
     resp = client.post(
         "/integrations/openai/credentials",
         json={"type": "api_key", "title": "K", "api_key": "sk-x"},
     )
 
     assert resp.status_code == 201
-    (connected,) = _connections(capture)
+    (connected,) = sent_properties(posthog_capture, "integration_connected")
     assert connected["provider"] == "openai"
     assert connected["credential_type"] == "api_key"
     assert connected["method"] == "manual"
@@ -149,7 +134,7 @@ def test_created_credential_is_reported(create: AsyncMock, capture: Mock):
 
 
 def test_completed_oauth_is_reported(
-    create: AsyncMock, capture: Mock, monkeypatch: pytest.MonkeyPatch
+    create: AsyncMock, posthog_capture: Mock, monkeypatch: pytest.MonkeyPatch
 ):
     state = OAuthState(
         token="state-1",
@@ -183,7 +168,7 @@ def test_completed_oauth_is_reported(
     )
 
     assert resp.status_code == 200, resp.text
-    (connected,) = _connections(capture)
+    (connected,) = sent_properties(posthog_capture, "integration_connected")
     assert connected["provider"] == "github"
     assert connected["credential_type"] == "oauth2"
     assert connected["method"] == "oauth"

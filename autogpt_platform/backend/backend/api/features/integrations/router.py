@@ -75,6 +75,9 @@ from backend.integrations.creds_manager import (
     IntegrationCredentialsManager,
     create_mcp_oauth_handler,
 )
+from backend.integrations.inbox_discovery.service import (
+    trigger_inbox_discovery_in_background,
+)
 from backend.integrations.managed_credentials import ensure_managed_credentials
 from backend.integrations.managed_providers.ayrshare import (
     AyrshareNotConfiguredError,
@@ -103,7 +106,11 @@ from backend.integrations.oauth.microsoft_identity import (
 from backend.integrations.oauth.microsoft_recovery import MicrosoftAuthError
 from backend.integrations.oauth.microsoft_tokens import browser_sign_in_available
 from backend.integrations.oauth.refresh_failure import without_reconnect_required
-from backend.integrations.providers import ProviderName, provider_key
+from backend.integrations.providers import (
+    ProviderName,
+    canonical_provider,
+    provider_key,
+)
 from backend.integrations.service_identity import (
     service_for_catalog_entry,
     service_for_credential,
@@ -350,11 +357,7 @@ class CredentialsMetaResponse(BaseModel):
         if isinstance(data, dict):
             prov = data.get("provider", "")
             if isinstance(prov, str) and prov.startswith("ProviderName."):
-                member = prov.removeprefix("ProviderName.")
-                try:
-                    data = {**data, "provider": ProviderName[member].value}
-                except KeyError:
-                    pass
+                data = {**data, "provider": canonical_provider(prov)}
         return data
 
     @staticmethod
@@ -505,6 +508,12 @@ async def callback(
     )
     # Reconnecting is the fix for a scheduled chat paused on this provider.
     resume_after_reconnect_in_background(user_id, provider.value)
+    trigger_inbox_discovery_in_background(
+        user_id,
+        provider.value,
+        scopes=credentials.scopes,
+        trigger="connect",
+    )
 
     return to_meta_response(credentials)
 
@@ -985,6 +994,12 @@ async def device_auth_poll(
             method="device_code",
         )
         resume_after_reconnect_in_background(user_id, provider.value)
+        trigger_inbox_discovery_in_background(
+            user_id,
+            provider.value,
+            scopes=credentials.scopes,
+            trigger="connect",
+        )
         return DeviceAuthPollResponse(
             status="approved",
             credentials=to_meta_response(credentials),
