@@ -40,6 +40,7 @@ from backend.api.external.middleware import (
     owner_is_banned,
     verified_credential,
 )
+from backend.api.external.v2.body_limit import MAX_BODY_BYTES
 from backend.api.external.v2.errors import error_response
 from backend.api.external.v2.mcp_analytics import instrument as instrument_analytics
 from backend.api.external.v2.mcp_calls import (
@@ -267,6 +268,9 @@ def streamable_http_app(server: MCPServer) -> Starlette:
     return server.streamable_http_app(
         stateless_http=True,
         streamable_http_path="/",
+        # The v2 app already holds an MCP call to this; the SDK's own 4 MiB
+        # default would refuse calls under it that SDK 1 took.
+        max_request_body_size=MAX_BODY_BYTES,
         # The SDK's default only admits localhost Host headers: DNS-rebinding
         # protection for an unauthenticated server on a developer's machine.
         # This one answers on the platform's public hosts and needs a bearer

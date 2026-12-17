@@ -21,6 +21,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.types.version import LATEST_HANDSHAKE_VERSION, LATEST_MODERN_VERSION
 
 from backend.api.external.middleware import VerifiedCredential
+from backend.api.external.v2.body_limit import MAX_BODY_BYTES
 from backend.api.external.v2.mcp_idempotency import ToolReply
 from backend.api.external.v2.mcp_server import (
     ExternalAPITokenVerifier,
@@ -133,6 +134,50 @@ async def test_a_client_of_either_protocol_era_works_through_the_mount(
     assert "validate_agent_graph" in {tool.name for tool in listed.tools}
     assert not validated.is_error
     assert validated.content[0].text == "checked"
+
+
+async def test_a_tool_call_under_the_v2_body_limit_reaches_the_tool(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """The v2 app holds an MCP call to `MAX_BODY_BYTES`, so a large file or
+    workflow under it must not be refused first by the SDK's own, smaller
+    default (4 MiB on SDK 2)."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.ExternalAPITokenVerifier.verify_token",
+        new_callable=AsyncMock,
+        return_value=TenantedAccessToken(
+            token="agpt_test",
+            client_id="user-1",
+            scopes=[],
+            organization_id="org-1",
+        ),
+    )
+    run_tool = mocker.patch(
+        "backend.api.external.v2.mcp_server._run_tool",
+        new_callable=AsyncMock,
+        return_value=ToolReply(text="checked", is_error=False),
+    )
+    description = "x" * (MAX_BODY_BYTES - 1024 * 1024)
+    mount = MCPMount()
+
+    async with (
+        mount.running(),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=mount),
+            headers={"Authorization": "Bearer agpt_test"},
+        ) as http,
+        Client(
+            streamable_http_client("https://mcp.agpt.co/", http_client=http)
+        ) as client,
+    ):
+        result = await client.call_tool(
+            "validate_agent_graph",
+            {"agent_json": {"nodes": [], "links": [], "description": description}},
+        )
+
+    assert not result.is_error, result.content
+    sent = run_tool.await_args.args[1]["agent_json"]["description"]
+    assert len(sent) == len(description)
 
 
 def test_a_request_is_answered_by_a_pod_that_never_saw_the_client(
