@@ -30,9 +30,9 @@ TURN_RUN_KEY = "graph_run_id"
 # On a turn another chat sent (a sub-session, a delegated task, a message), the
 # sending chat, as expert_delegation.sent_from_metadata writes it.
 SENT_FROM_KEY = "from_session_id"
-# A finished background subtask's report, which background_task.task_metadata
-# stamps on the chat that launched it; its turn goes on with the launching turn.
-STAGE_KEY, FOLLOW_UP = "background_task_stage", "followup"
+# A background subtask's own turn, and its finished report on the chat that launched
+# it, as background_task.task_metadata stamps them; both go on with the launching turn.
+STAGE_KEY, CHILD, FOLLOW_UP = "background_task_stage", "child", "followup"
 
 
 async def cause_of_write(
@@ -176,7 +176,8 @@ async def _run_of_turn(tx: Any, user_id: str, session: str) -> str | None:
             return run
         if not isinstance(sender, str):
             # A background subtask's turn names no sender; its chat names its parent.
-            sender = _delegated_by(message.Session)
+            child = metadata.get(STAGE_KEY) == CHILD
+            sender = _delegated_by(message.Session) if child else None
         if sender is None:
             return None
         session = sender

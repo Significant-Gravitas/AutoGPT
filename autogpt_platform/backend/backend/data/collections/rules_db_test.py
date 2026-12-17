@@ -266,16 +266,19 @@ async def test_a_sub_session_otto_opens_in_a_rules_run_never_fires_it_again(
     assert (traced.runId, traced.sessionId) == (run, sub)
 
 
+@pytest.mark.parametrize("handed_off", [False, True], ids=["own", "handed off"])
 async def test_a_chats_write_with_no_run_behind_it_fires_rules_as_before(
-    user_id: str, deals: str, workflow: RuleWorkflow
+    user_id: str, deals: str, workflow: RuleWorkflow, handed_off: bool
 ):
     await _add(user_id, "Annual plan", stage="Lead")
     await _rule(
         user_id, workflow, "Score it", "field_changed", field="stage", inputs={}
     )
-    plain = await _chat(user_id, run=None)
-    # Another chat's newer turn runs inside a run; it is not this chat's.
-    await _chat(user_id, run=(await _run(user_id, workflow))[0], sequence=1)
+    # Another chat's newer turn runs inside a run; it is not this chat's, even when
+    # that chat handed this thread off and a person writes in it.
+    other = await _chat(user_id, run=(await _run(user_id, workflow))[0], sequence=1)
+    by = other if handed_off else None
+    plain = await _chat(user_id, run=None, delegated_by=by, stage=None)
 
     await db.update_row(
         user_id,
@@ -1063,10 +1066,12 @@ async def _chat(
     sequence: int = 0,
     sent_from: str | None = None,
     delegated_by: str | None = None,
+    stage: str | None = "child",
 ) -> str:
     """A chat whose latest turn runs inside *run*, as an AutoPilot step's does,
     that another chat *sent_from* sent, as run_sub_session's does, or that
-    *delegated_by* started, as start_background_subtask makes one."""
+    *delegated_by* started, as start_background_subtask makes one, its turn
+    stamped *stage*."""
     delegated = {"delegated_by_session_id": delegated_by} if delegated_by else {}
     chat = await ChatSession.prisma().create(
         data={"userId": user_id, "metadata": SafeJson(delegated)}
@@ -1074,6 +1079,8 @@ async def _chat(
     metadata = {TURN_RUN_KEY: run} if run else {}
     if sent_from:
         metadata[SENT_FROM_KEY] = sent_from
+    if delegated_by and stage:
+        metadata[BACKGROUND_STAGE_KEY] = stage
     await ChatMessage.prisma().create(
         data={
             "sessionId": chat.id,
@@ -1090,7 +1097,7 @@ async def _followed_up(chat: str) -> str:
     """*chat* with a finished background subtask's report as its latest turn, as
     background_task_db appends one."""
     # rules.py reads copilot's stage by value; a rename there must fail here.
-    assert rules.FOLLOW_UP in get_args(BackgroundStage)
+    assert {rules.CHILD, rules.FOLLOW_UP} <= set(get_args(BackgroundStage))
     followup = {BACKGROUND_TASK_KEY: "task-1", BACKGROUND_STAGE_KEY: "followup"}
     await ChatMessage.prisma().create(
         data={
