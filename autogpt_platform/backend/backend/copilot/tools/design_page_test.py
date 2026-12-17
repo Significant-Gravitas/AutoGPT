@@ -634,7 +634,7 @@ async def test_a_previewed_activity_keeps_what_its_lines_are_built_from() -> Non
     (shown,) = page.sections
     assert isinstance(shown, PageCollectionActivity)
     value = shown.changes[0].changes["company"]
-    # What old holds and new does not, as RowView's removedLinks reads it.
+    # What old holds and new does not, as RowView's linksOnlyIn reads it.
     (gone,) = (Counter(value.old) - Counter(value.new)).elements()
     assert gone[:7] == "Row 12 " and len(gone) == _PREVIEW_CELL_CHARS
     assert len(value.old) == MAX_LINK_TARGETS
@@ -647,6 +647,33 @@ async def test_a_previewed_activity_keeps_what_its_lines_are_built_from() -> Non
     )
     short = activity.model_copy(update={"columns": [status], "changes": [won]})
     assert not (await _preview(ResolvedPage(title="Deals", sections=[short]))).clipped
+
+
+@pytest.mark.asyncio
+async def test_a_previewed_relink_keeps_the_restored_row_past_the_first_five() -> None:
+    titles = [f"Row {i} " + "t" * 300 for i in range(8)]
+    relinked = _change(
+        OWNER, "relinked", "Deal", company=FieldChange(old=titles[:7], new=titles)
+    )
+    link = PageTableColumn(field="company", type=FieldType.LINK, target="c2", many=True)
+    activity = PageCollectionActivity(
+        kind="collection_activity",
+        index=0,
+        collection_id="c1",
+        collection_name="Pipeline",
+        columns=[link],
+        changes=[relinked],
+    )
+
+    page = (await _preview(ResolvedPage(title="Deals", sections=[activity]))).page
+
+    assert page is not None
+    (shown,) = page.sections
+    assert isinstance(shown, PageCollectionActivity)
+    value = shown.changes[0].changes["company"]
+    # What new holds and old does not, as RowView names the restored rows.
+    (back,) = (Counter(value.new) - Counter(value.old)).elements()
+    assert back[:6] == "Row 7 " and len(back) == _PREVIEW_CELL_CHARS
 
 
 def _change(

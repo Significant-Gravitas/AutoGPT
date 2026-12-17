@@ -620,8 +620,9 @@ def _clip_activity(activity: PageCollectionActivity) -> PageCollectionActivity:
 
 
 def _clip_change(kind: ChangeKind, value: FieldChange) -> FieldChange:
-    # The card names a deleted link by diffing old and new, so both keep every title.
-    cut = _clip_each if kind == "link_cleared" else _clip_cell
+    # The card names a deleted or restored link by diffing old and new, so both keep
+    # every title.
+    cut = _clip_each if kind in ("link_cleared", "relinked") else _clip_cell
     return value.model_copy(update={"old": cut(value.old), "new": cut(value.new)})
 
 

@@ -94,22 +94,24 @@ export function changeLines(
     if (change.kind === "accepted")
       return `You used the newer ${field}: ${now}`;
     if (change.kind === "link_cleared") {
-      const gone = removedLinks(values.old, values.new);
+      const gone = linksOnlyIn(values.old, values.new);
       const verb = gone.length === 1 ? "was" : "were";
       return `${field} no longer links to ${shown(column, gone)}, which ${verb} deleted`;
     }
     if (change.kind === "relinked") {
-      return `${field} links to ${now} again, which was restored`;
+      const back = linksOnlyIn(values.new, values.old);
+      const verb = back.length === 1 ? "was" : "were";
+      return `${field} links to ${shown(column, back)} again, which ${verb} restored`;
     }
     if (change.kind === "put_back") return `${who} put ${field} back to ${now}`;
     return `${who} changed ${field} from ${was} to ${now}`;
   });
 }
 
-/** The linked rows in *old* that *now* no longer has, each counted once. */
-function removedLinks(old: unknown, now: unknown) {
-  const kept = asList(now);
-  return asList(old).filter((title) => {
+/** The linked rows in *links* that *other* doesn't have, each counted once. */
+function linksOnlyIn(links: unknown, other: unknown) {
+  const kept = asList(other);
+  return asList(links).filter((title) => {
     const at = kept.indexOf(title);
     if (at === -1) return true;
     kept.splice(at, 1);
