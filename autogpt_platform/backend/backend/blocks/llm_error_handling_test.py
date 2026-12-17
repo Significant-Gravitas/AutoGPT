@@ -11,6 +11,10 @@ from backend.blocks import llm
 from backend.data.llm_registry.llm_models import LLMModel
 from backend.util.llm.prompt_refusal import PROMPT_REFUSED_MESSAGE, PromptRefusedError
 from backend.util.llm.provider_billing import PROVIDER_UNAVAILABLE_MESSAGE
+from backend.util.llm.providers import (
+    NO_REASONING_MAX_TOKENS,
+    SMALL_CALL_REASONING_FLOOR,
+)
 
 
 @pytest.mark.parametrize(
@@ -132,7 +136,13 @@ async def test_context_retry_keeps_outgoing_token_budget_positive(
     expected = [max_tokens or model.max_output_tokens]
     for _ in range(4):
         expected.append(max(1, int(expected[-1] * 0.85)))
-    assert [r["max_tokens"] for r in requests] == expected
+    # A cap of 512 or less goes out at the small-call floor, so a model that
+    # reasons has room to answer; the block's own budget still shrinks.
+    sent = [
+        SMALL_CALL_REASONING_FLOOR if cap <= NO_REASONING_MAX_TOKENS else cap
+        for cap in expected
+    ]
+    assert [r["max_tokens"] for r in requests] == sent
     assert data.max_tokens == max(1, int(expected[-1] * 0.85))
     assert "update the block's model configuration" not in message
 

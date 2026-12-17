@@ -295,6 +295,21 @@ class TestReasoningReplacementsAnswer:
         assert request["max_tokens"] == 288
 
     @pytest.mark.asyncio
+    async def test_a_model_with_no_entry_gets_room_to_answer(self):
+        # Gemini 3 Flash Preview has no small-call entry: it keeps its own
+        # reasoning and is sent nothing about it, but gets room to answer.
+        request = await _run_to_the_provider(LLMModel.GEMINI_3_FLASH_PREVIEW)
+        assert request["model"] == LLMModel.GEMINI_3_FLASH_PREVIEW.value
+        assert "reasoning" not in request.get("extra_body", {})
+        assert request["max_tokens"] == SMALL_CALL_REASONING_FLOOR
+
+    @pytest.mark.asyncio
+    async def test_claude_with_no_entry_gets_room_to_answer(self):
+        request = await _run_to_the_provider(LLMModel.CLAUDE_4_5_HAIKU)
+        assert "output_config" not in request and "thinking" not in request
+        assert request["max_tokens"] == SMALL_CALL_REASONING_FLOOR
+
+    @pytest.mark.asyncio
     async def test_sonnet_5_5_answers_without_thinking_first(self):
         request = await _run_to_the_provider(LLMModel.CLAUDE_5_5_SONNET)
         assert request["model"] == LLMModel.CLAUDE_5_5_SONNET.value
