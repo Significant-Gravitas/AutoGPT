@@ -217,10 +217,14 @@ async def refresh_readers(
     links = FieldSet(stored_fields(collection.fields)).links()
     written_ids = list({after.id for _, after in written})
     for reader in readers:
+        plan = await plan_for(
+            tx, user_id, reader, FieldSet(stored_fields(reader.fields))
+        )
+        rolled = {r.link for c in plan for r in c.rollups if r.source == collection.id}
         rolling_up = {
             target
             for link in links
-            if link.target == reader.id
+            if link.target == reader.id and link.name in rolled
             for before, after in written
             for row in (before, after)
             if row is not None
