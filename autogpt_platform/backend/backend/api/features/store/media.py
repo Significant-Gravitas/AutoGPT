@@ -77,7 +77,7 @@ async def check_media_exists(user_id: str, filename: str) -> str | None:
         try:
             await async_client.download_metadata(bucket_name, image_path)
             return _stored_media_url(
-                _serves_private_urls(config),
+                _buckets_are_split(config),
                 bucket_name,
                 safe_user_id,
                 "images",
@@ -91,7 +91,7 @@ async def check_media_exists(user_id: str, filename: str) -> str | None:
         try:
             await async_client.download_metadata(bucket_name, video_path)
             return _stored_media_url(
-                _serves_private_urls(config),
+                _buckets_are_split(config),
                 bucket_name,
                 safe_user_id,
                 "videos",
@@ -149,7 +149,7 @@ async def upload_media(
     config = Settings().config
     bucket_name = config.resolved_private_user_data_bucket
     use_local_storage = not bucket_name
-    private_media_proxy_enabled = _serves_private_urls(config)
+    private_media_proxy_enabled = _buckets_are_split(config)
 
     try:
         # Validate file type
@@ -257,7 +257,7 @@ async def upload_media(
 
                 logger.info(f"Successfully uploaded file to: {storage_path}")
                 return _stored_media_url(
-                    _serves_private_urls(config),
+                    _buckets_are_split(config),
                     bucket_name,
                     user_id,
                     media_type,
@@ -299,13 +299,16 @@ def org_avatar_bucket(config: Config) -> str | None:
     None means the local media directory: with no bucket, and with the legacy
     single bucket, which also serves public media, so an avatar there could be
     read without the avatar endpoint's membership check."""
-    if not _serves_private_urls(config):
+    if not _buckets_are_split(config):
         return None
     return config.resolved_private_user_data_bucket
 
 
-def _serves_private_urls(config: Config) -> bool:
-    """Only the legacy single-bucket setup still hands out direct GCS URLs."""
+def _buckets_are_split(config: Config) -> bool:
+    """Whether private uploads have a bucket of their own, apart from the
+    public site media one. Only then is private media served through the
+    signed-in routes; the legacy single bucket still hands out direct GCS
+    URLs."""
     private_bucket = config.resolved_private_user_data_bucket
     return bool(
         private_bucket and private_bucket != config.resolved_public_site_media_bucket

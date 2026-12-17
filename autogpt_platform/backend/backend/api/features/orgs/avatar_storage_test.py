@@ -6,6 +6,7 @@ in the local media directory."""
 import io
 from unittest.mock import AsyncMock
 
+import aiohttp
 import fastapi
 import pytest
 import starlette.datastructures
@@ -140,4 +141,20 @@ async def test_an_avatar_missing_from_the_bucket_is_not_found(bucket, monkeypatc
     bucket.download_metadata.assert_awaited_once_with(
         "private-media", "orgs/org-1/images/avatar.png"
     )
+    bucket.download_stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_bucket_outage_on_an_avatar_read_is_not_a_404(bucket, monkeypatch):
+    """Only a missing object is a 404. Any other storage failure, such as a
+    503, stays an error, as it does for submission media, so an outage never
+    reads as an avatar that isn't there."""
+    monkeypatch.setattr(routes.store_media, "get_local_media_root", _no_local_disk)
+    outage = _gcs_http_error(503, _URL_CONTAINING_404)
+    bucket.download_metadata.side_effect = outage
+
+    with pytest.raises(aiohttp.ClientResponseError) as error:
+        await routes.get_org_avatar("org-1", "avatar.png")
+
+    assert error.value is outage
     bucket.download_stream.assert_not_called()

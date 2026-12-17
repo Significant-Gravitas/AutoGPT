@@ -2161,8 +2161,8 @@ class TestInvitationAcceptance:
         self.prisma.organization.find_first = AsyncMock(
             return_value=_make_org(isPersonal=False)
         )
-        # An invited team, not the default one, whose roles are the
-        # organization's (`general_team`).
+        # An invited team, not the default one, so it takes the invitation's
+        # roles; only the default team takes the organization's (`general_team`).
         self.prisma.team.find_many = AsyncMock(
             return_value=[MagicMock(id="team-1", isDefault=False)]
         )

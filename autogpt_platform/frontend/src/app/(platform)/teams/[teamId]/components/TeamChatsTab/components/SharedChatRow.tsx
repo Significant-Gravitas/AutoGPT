@@ -11,8 +11,8 @@ interface Props {
   session: SessionSummaryResponse;
 }
 
-/** A shared chat the person is in. Who else is in it isn't read: shared
- *  chats are left out of the organizations rollout. */
+/** A shared chat the person is in, labelled without listing who else is in
+ *  it. */
 export function SharedChatRow({ session }: Props) {
   return (
     <ChatRow

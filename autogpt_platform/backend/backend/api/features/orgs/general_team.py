@@ -79,7 +79,7 @@ async def mirror_org_roles(client: Prisma, org_id: str, user_ids: list[str]) -> 
     personal organization's members from before that rule may have none."""
     rows = await query_raw_with_schema(_MIRROR_ROLES, org_id, user_ids, client=client)
     missing = sorted(set(user_ids) - {row["userId"] for row in rows})
-    if missing and not await _is_personal(client, org_id):
+    if missing and not await is_personal_org(client, org_id):
         for user_id in missing:
             logger.warning(
                 f"Organization {org_id} has no live default team membership of "
@@ -97,7 +97,8 @@ async def add_to_default_teams(client: Prisma, org_id: str, user_ids: list[str])
     )
 
 
-async def _is_personal(client: Prisma, org_id: str) -> bool:
+async def is_personal_org(client: Prisma, org_id: str) -> bool:
+    """Whether *org_id* is a personal organization, read through *client*."""
     org = await client.organization.find_unique(where={"id": org_id})
     return org is not None and org.isPersonal
 
