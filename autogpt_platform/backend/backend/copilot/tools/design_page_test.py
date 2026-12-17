@@ -103,7 +103,12 @@ async def test_long_tables_are_cut_so_the_card_still_gets_its_page() -> None:
             title="Research", sections=[_long_result(0), _long_result(1, unshown=30)]
         )
     )
+    # Each section's shortest size is held back for those after it, so eight fit too.
+    eight = await _preview(
+        ResolvedPage(title="Research", sections=[_long_result(i) for i in range(8)])
+    )
 
+    assert eight.page is not None and len(eight.page.sections) == 8
     assert response.clipped and "shortened" in response.message
     assert response.page is not None
     shown, logged = [], []

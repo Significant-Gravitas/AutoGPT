@@ -372,16 +372,25 @@ def _clipped(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
 def _fit(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
     # Each section is charged in turn; one past what is left gives up rows, then values.
     room = _PREVIEW_CHARS - _size(page.model_copy(update={"sections": []}))
+    # What each section takes at its shortest, held back for the ones after it.
+    least = [_size(_shortest(s)) for s in page.sections]
     sections = []
-    for section in page.sections:
+    for at, section in enumerate(page.sections):
+        own = room - sum(least[at + 1 :])
         if isinstance(section, PageCollectionTable):
-            section = _clip_table(section, room)
-        while _size(section) > room and (less := _one_row_less(section)) is not None:
+            section = _clip_table(section, own)
+        while _size(section) > own and (less := _one_row_less(section)) is not None:
             section = less
         room -= _size(section)
         sections.append(section)
     cut = any(new is not old for old, new in zip(page.sections, sections))
     return page.model_copy(update={"sections": sections}), cut
+
+
+def _shortest(section: Any) -> Any:
+    while (less := _one_row_less(section)) is not None:
+        section = less
+    return section
 
 
 def _one_row_less(section: Any) -> Any:
