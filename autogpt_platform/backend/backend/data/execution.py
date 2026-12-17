@@ -1049,16 +1049,20 @@ async def get_graph_execution(
     )
 
 
-async def get_unfinished_child_graph_execution_ids(parent_exec_id: str) -> list[str]:
+async def get_unfinished_child_graph_execution_ids(
+    parent_exec_id: str, user_id: str | None = None
+) -> list[str]:
     """The IDs of a run's child runs that have not finished, running ones
-    first, reading the `id` column alone."""
+    first, reading the `id` column alone; only `user_id`'s when given."""
+    user_filter = 'AND "userId" = $3' if user_id is not None else ""
     rows = await query_raw_with_schema(
-        """
+        f"""
         SELECT "id"
-        FROM {schema_prefix}"AgentGraphExecution"
+        FROM {{schema_prefix}}"AgentGraphExecution"
         WHERE "parentGraphExecutionId" = $1
           AND "isDeleted" = false
           AND "executionStatus"::text = ANY($2::text[])
+          {user_filter}
         ORDER BY "executionStatus"::text = 'RUNNING' DESC
         """,
         parent_exec_id,
@@ -1068,6 +1072,7 @@ async def get_unfinished_child_graph_execution_ids(parent_exec_id: str) -> list[
             ExecutionStatus.RUNNING.value,
             ExecutionStatus.REVIEW.value,
         ],
+        *([user_id] if user_id is not None else []),
     )
     return [row["id"] for row in rows]
 

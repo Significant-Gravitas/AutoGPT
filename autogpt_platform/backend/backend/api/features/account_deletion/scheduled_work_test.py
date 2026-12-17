@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, call
 import pytest
 from pytest_mock import MockerFixture
 
+from backend.api.features.account_deletion import scheduled_work
 from backend.api.features.account_deletion.autopilot_work import (
     cancel_autopilot_turns,
     unlink_chat_platforms,
@@ -281,6 +282,75 @@ async def test_every_run_is_sent_its_cancel_before_any_stop_waits(
 async def _stops_started(stop_run: AsyncMock) -> None:
     while stop_run.await_count < STOP_CONCURRENCY:
         await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_that_fails_doesnt_hold_back_the_others(
+    scheduler: MagicMock,
+    list_runs: AsyncMock,
+    stop_run: AsyncMock,
+    send_cancel: AsyncMock,
+):
+    runs = [f"run-{n}" for n in range(3 * STOP_CONCURRENCY)]
+    list_runs.return_value = runs
+    waits = asyncio.Event()
+
+    async def cancel(*, graph_exec_id: str) -> None:
+        if graph_exec_id == "run-0":
+            raise ConnectionError("broker unavailable")
+
+    async def stop(**_: object) -> None:
+        await waits.wait()
+
+    send_cancel.side_effect = cancel
+    stop_run.side_effect = stop
+    deletion = asyncio.create_task(stop_user_work(USER_ID))
+    try:
+        await asyncio.wait_for(_stops_started(stop_run), timeout=10)
+        sent = [c.kwargs["graph_exec_id"] for c in send_cancel.await_args_list]
+        assert sorted(sent) == sorted(runs)
+    finally:
+        waits.set()
+        await deletion
+
+
+@pytest.mark.asyncio
+async def test_a_stop_that_hangs_cannot_carry_the_step_past_its_deadline(
+    scheduler: MagicMock,
+    list_runs: AsyncMock,
+    stop_run: AsyncMock,
+    send_cancel: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    """Every cancel has gone out, so past the deadline the rest of the waits are
+    skipped; the account still closes."""
+    monkeypatch.setattr(scheduled_work, "RUN_STOPS_DEADLINE_SECONDS", 0.2)
+    list_runs.return_value = ["run-1", "run-2"]
+
+    async def stop(**_: object) -> None:
+        await asyncio.Event().wait()
+
+    stop_run.side_effect = stop
+
+    with caplog.at_level(logging.WARNING, logger=scheduled_work.__name__):
+        await asyncio.wait_for(stop_user_work(USER_ID), timeout=5)
+
+    sent = [c.kwargs["graph_exec_id"] for c in send_cancel.await_args_list]
+    assert sent == ["run-1", "run-2"]
+    assert [r.levelno for r in caplog.records if USER_ID in r.getMessage()] == [
+        logging.WARNING
+    ]
+
+
+@pytest.mark.asyncio
+async def test_no_unfinished_runs_means_no_second_lookup(
+    scheduler: MagicMock, list_runs: AsyncMock, stop_run: AsyncMock
+):
+    await stop_user_work(USER_ID)
+
+    list_runs.assert_awaited_once()
+    stop_run.assert_not_awaited()
 
 
 @pytest.mark.asyncio

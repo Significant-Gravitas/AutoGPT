@@ -62,7 +62,8 @@ async def stop_member_runs(org_id: str, user_id: str) -> None:
         STOP_CONCURRENCY,
     )
     logger.info(
-        f"Finished stopping the {len(visible) + len(deleted)} runs of user {user_id}, "
+        f"Finished stopping the {len(visible) + len(deleted)} listed runs, and their "
+        f"children, of user {user_id}, "
         f"who was removed from org {org_id}"
     )
 
@@ -86,7 +87,9 @@ async def _unfinished_runs(org_id: str, user_id: str, deleted: bool) -> list[str
 
 async def _stop_unfinished_children(org_id: str, user_id: str, run_id: str) -> None:
     try:
-        children = await execution_db.get_unfinished_child_graph_execution_ids(run_id)
+        children = await execution_db.get_unfinished_child_graph_execution_ids(
+            run_id, user_id=user_id
+        )
     except Exception:
         logger.warning(
             f"Couldn't look up the child runs of run #{run_id} of user {user_id}, "

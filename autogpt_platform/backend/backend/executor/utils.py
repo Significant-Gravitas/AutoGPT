@@ -1626,7 +1626,8 @@ async def stop_graph_execution(
 
 
 async def send_graph_execution_cancel(graph_exec_id: str) -> None:
-    """Tell the executor running a run to stop it, without waiting for it to end."""
+    """Tell the executor running a run to stop it, without waiting for it to end.
+    The caller passes only runs it has checked belong to the user it acts for."""
     await _publish_cancel(await get_async_execution_queue(), graph_exec_id)
 
 
