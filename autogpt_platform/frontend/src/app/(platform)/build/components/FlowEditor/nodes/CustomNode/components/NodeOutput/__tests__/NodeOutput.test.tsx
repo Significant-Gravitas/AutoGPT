@@ -80,7 +80,7 @@ describe("NodeDataRenderer - session replay privacy", () => {
   });
 });
 
-it("shows each execution's status and updates the counts when an earlier run finishes", () => {
+it("shows each execution's status and updates the counts when an earlier run finishes", async () => {
   const node = gmailNode();
   const [result] = node.data.nodeExecutionResults;
   node.data.nodeExecutionResults = [
@@ -92,7 +92,7 @@ it("shows each execution's status and updates the counts when an earlier run fin
 
   render(<NodeDataRenderer nodeId="node-1" />);
   expect(
-    screen.getByText("3 executions · 1 running · 1 completed"),
+    screen.getByText("3 executions · 1 running · 1 completed · 1 failed"),
   ).not.toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "View More" }));
 
@@ -113,9 +113,30 @@ it("shows each execution's status and updates the counts when an earlier run fin
     });
   });
 
-  expect(execution("earlier").getByText("Completed")).not.toBeNull();
+  expect(await execution("earlier").findByText("Completed")).not.toBeNull();
   expect(
-    dialog.getByText("3 executions · 0 running · 2 completed"),
+    await dialog.findByText(
+      "3 executions · 0 running · 2 completed · 1 failed",
+    ),
+  ).not.toBeNull();
+});
+
+it("includes every other status in the execution total", () => {
+  const node = gmailNode();
+  const [result] = node.data.nodeExecutionResults;
+  node.data.nodeExecutionResults = [
+    result,
+    ...["QUEUED", "REVIEW", "TERMINATED"].map((status) => ({
+      ...result,
+      node_exec_id: status,
+      status,
+    })),
+  ];
+  useNodeStore.setState({ nodes: [node] as unknown as NodeState["nodes"] });
+
+  render(<NodeDataRenderer nodeId="node-1" />);
+  expect(
+    screen.getByText("4 executions · 0 running · 1 completed · 3 other"),
   ).not.toBeNull();
 });
 
