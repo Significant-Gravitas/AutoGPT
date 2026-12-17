@@ -53,6 +53,11 @@ class _ProviderToken(BaseModel):
 _provider_tokens: dict[str, _ProviderToken] = {}
 
 
+def live_activities_enabled() -> bool:
+    """Whether the server can push to Live Activities; the app starts none otherwise."""
+    return apns_credentials() is not None
+
+
 def apns_credentials() -> ApnsCredentials | None:
     """The APNs settings, or None when any is blank and the feature is off."""
     secrets = _settings.secrets

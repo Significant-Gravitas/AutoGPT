@@ -24,6 +24,14 @@ BODY = {
 
 
 @pytest.fixture(autouse=True)
+def live_activities_on(mocker):
+    return mocker.patch(
+        "backend.api.features.push.routes.live_activities_enabled",
+        return_value=True,
+    )
+
+
+@pytest.fixture(autouse=True)
 def session_jwt(test_user_id):
     from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
@@ -94,6 +102,24 @@ def test_register_live_activity_skips_the_check(mocker, refused):
 
     client.post("/live-activities", json=body)
 
+    catch_up.assert_not_called()
+
+
+def test_register_live_activity_is_refused_while_apns_is_off(
+    mocker, live_activities_on
+):
+    live_activities_on.return_value = False
+    register = mocker.patch(
+        "backend.api.features.push.routes.register_live_activity",
+        new_callable=AsyncMock,
+    )
+    catch_up = mocker.patch("backend.api.features.push.routes.catch_up_later")
+
+    response = client.post("/live-activities", json={**BODY, "started_at": 1700.5})
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Live Activities are off on this server"
+    register.assert_not_awaited()
     catch_up.assert_not_called()
 
 

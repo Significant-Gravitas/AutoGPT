@@ -4,6 +4,7 @@ import type { UIMessage } from "ai";
 
 import { hasAskedForPush, isPushOff } from "@/features/push/pushState";
 import { pushStatus } from "@/features/push/registerForPush";
+import { liveActivityKeys } from "@/features/taskActivity/liveActivitySwitch";
 import { startTaskActivity } from "@/features/taskActivity/taskActivity";
 import type { SessionDetail } from "@/lib/api/chat";
 
@@ -136,9 +137,11 @@ function detailWith(messages: unknown[]): SessionDetail {
   };
 }
 
+let queryClient: QueryClient;
+
 async function renderThread(detail: SessionDetail) {
   await render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <ChatThread sessionID={SESSION} detail={detail} isCached={false} recipientName={null} />
     </QueryClientProvider>,
   );
@@ -149,6 +152,7 @@ async function send() {
 }
 
 beforeEach(() => {
+  queryClient = new QueryClient();
   jest.mocked(hasAskedForPush).mockReturnValue(false);
   jest.mocked(isPushOff).mockReturnValue(false);
   jest.mocked(pushStatus).mockResolvedValue("off");
@@ -208,6 +212,10 @@ it("does not offer push in a chat whose earlier messages are not loaded yet", as
 });
 
 it("puts the task on the lock screen when a message goes out", async () => {
+  queryClient.setQueryData(liveActivityKeys.config, {
+    payment_enabled: false,
+    live_activities_enabled: true,
+  });
   await renderThread(detailWith([]));
   expect(startTaskActivity).not.toHaveBeenCalled();
 
@@ -216,4 +224,17 @@ it("puts the task on the lock screen when a message goes out", async () => {
   expect(startTaskActivity).toHaveBeenCalledWith(
     expect.objectContaining({ sessionID: SESSION, expertID: null }),
   );
+});
+
+it.each([
+  ["the server has no APNs key", { payment_enabled: false, live_activities_enabled: false }],
+  ["the server predates the switch", { payment_enabled: false }],
+  ["the switch hasn't loaded", undefined],
+])("starts no lock screen task when %s", async (_case, config) => {
+  if (config) queryClient.setQueryData(liveActivityKeys.config, config);
+  await renderThread(detailWith([]));
+
+  await send();
+
+  expect(startTaskActivity).not.toHaveBeenCalled();
 });

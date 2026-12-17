@@ -8,6 +8,7 @@ import { Toast } from "@/components/Toast";
 import { useToast } from "@/components/useToast";
 import { PushPrimer } from "@/features/push/PushPrimer";
 import { usePushPrimer } from "@/features/push/usePushPrimer";
+import { liveActivitiesOnNow } from "@/features/taskActivity/liveActivitySwitch";
 import { endTaskActivity, startTaskActivity } from "@/features/taskActivity/taskActivity";
 import type { SessionDetail } from "@/lib/api/chat";
 import { expertKeys, type Expert } from "@/lib/api/experts";
@@ -105,6 +106,7 @@ export function ChatThread({
 
   // The lock screen follows a task started here, until it is seen to finish.
   function handleSent() {
+    if (!liveActivitiesOnNow(queryClient)) return;
     void startTaskActivity({
       sessionID,
       expertID: detail.expert_id,

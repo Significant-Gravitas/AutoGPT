@@ -36565,6 +36565,12 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Mobile Min Version",
             "description": "Oldest mobile app version still allowed in; an older app asks to be updated (`MOBILE_MIN_APP_VERSION`). Null means no minimum."
+          },
+          "live_activities_enabled": {
+            "type": "boolean",
+            "title": "Live Activities Enabled",
+            "description": "Whether the iPhone app may show running tasks on the lock screen: true once the APNs settings (`APNS_AUTH_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID`) are all set.",
+            "default": false
           }
         },
         "type": "object",

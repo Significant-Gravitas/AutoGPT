@@ -15,6 +15,7 @@ from backend.notifications.push.apns_sender import (
     ApnsCredentials,
     LiveActivityPush,
     apns_credentials,
+    live_activities_enabled,
     send_live_activity_pushes,
 )
 
@@ -79,6 +80,7 @@ def test_blank_settings_turn_the_feature_off_and_log_once(mocker, caplog, blank)
     with caplog.at_level(logging.INFO, logger=apns_sender.__name__):
         assert apns_credentials() is None
         assert apns_credentials() is None
+        assert live_activities_enabled() is False
 
     assert [r.message for r in caplog.records].count(
         "APNs settings are blank: Live Activity pushes are off"
@@ -95,6 +97,7 @@ def test_full_settings_turn_the_feature_on(mocker):
 
     assert found is not None
     assert found.auth_key == "line one\nline two"
+    assert live_activities_enabled() is True
 
 
 @pytest.mark.asyncio

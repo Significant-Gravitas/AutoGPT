@@ -7,6 +7,7 @@ from starlette.status import (
     HTTP_204_NO_CONTENT,
     HTTP_400_BAD_REQUEST,
     HTTP_401_UNAUTHORIZED,
+    HTTP_409_CONFLICT,
 )
 
 from backend.api.features.push.live_activity_catchup import catch_up_later
@@ -34,6 +35,7 @@ from backend.data.push_subscription import (
     upsert_push_subscription,
     validate_push_endpoint,
 )
+from backend.notifications.push.apns_sender import live_activities_enabled
 from backend.util.settings import Settings
 
 router = APIRouter()
@@ -132,6 +134,12 @@ async def register_live_activity_route(
     jwt_payload: Annotated[dict, Security(get_jwt_payload)],
     body: LiveActivityRequest,
 ) -> None:
+    if not live_activities_enabled():
+        # Nothing could reach the activity, so keep no token for it.
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="Live Activities are off on this server",
+        )
     try:
         await register_live_activity(
             LiveActivityRegistration(
