@@ -797,17 +797,16 @@ async def test_changes_to_two_collections_that_read_each_other_both_land(
     monkeypatch.setattr(computed, hold, meet_then)
     if change == "retype":
         retype = SchemaChange(change_types=[TypeChange(field="n", type=TEXT)])
-        await asyncio.gather(
-            db.change_schema(user_id, "Left", retype, writer=OWNER),
-            db.change_schema(user_id, "Right", retype, writer=OWNER),
-        )
+        async with asyncio.TaskGroup() as both:
+            both.create_task(db.change_schema(user_id, "Left", retype, writer=OWNER))
+            both.create_task(db.change_schema(user_id, "Right", retype, writer=OWNER))
     else:
-        await asyncio.gather(
-            db.update_row(user_id, "Left", {"note": "a"}, writer=SYNC, row_id=left.id),
-            db.update_row(
-                user_id, "Right", {"note": "b"}, writer=SYNC, row_id=right.id
-            ),
-        )
+        async with asyncio.TaskGroup() as both:
+            for name, row, text in (("Left", left, "a"), ("Right", right, "b")):
+                note = {"note": text}
+                both.create_task(
+                    db.update_row(user_id, name, note, writer=SYNC, row_id=row.id)
+                )
         for name, row, text in (("Left", left, "a"), ("Right", right, "b")):
             stored = await db.get_row(user_id, name, row_id=row.id)
             assert stored is not None and stored.values["note"] == text
@@ -965,6 +964,7 @@ async def _met_or_waited_on(met: asyncio.Barrier, pid: int) -> None:
         await _waited_on_or_done(pid, arrived)
     finally:
         arrived.cancel()
+        await asyncio.gather(arrived, return_exceptions=True)
 
 
 async def _waited_on_or_done(pid: int, other: asyncio.Future[Any]) -> None:
