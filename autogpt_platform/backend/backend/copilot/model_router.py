@@ -38,6 +38,11 @@ LD payload shape::
 
 Missing mode, missing tier-within-mode, non-string cell value, non-dict
 payload, or LD failure all fall through to the next layer.
+
+Otto's onboarding interview has a surface of its own
+(``copilot_onboarding_interview``), resolved catalog cell → env by
+:func:`resolve_onboarding_interview_model`: no LD layer and no tier, since
+the interview runs before anyone has picked either.
 """
 
 from __future__ import annotations
@@ -74,6 +79,9 @@ CodexRoutingSource = Literal[
 
 ROUTE_SURFACE_COPILOT = "copilot"
 ROUTE_SURFACE_CODEX = "copilot_codex"
+# Otto's onboarding interview: one cell, ``(fast, standard)``, since an
+# interview always runs on the baseline path and has no tier to pick.
+ROUTE_SURFACE_ONBOARDING_INTERVIEW = "copilot_onboarding_interview"
 
 
 class ResolvedModel(NamedTuple):
@@ -87,15 +95,25 @@ class ResolvedCodexModel(NamedTuple):
     source: CodexRoutingSource
 
 
-_CODEX_PREFERRED_MODELS: dict[tuple[ModelMode, ModelTier], str] = {
+_CODEX_PREFERRED_MODELS: dict[tuple[ModelMode, ModelTier], tuple[str, ...]] = {
     # gpt-6-luna supersedes gpt-5.6-luna as the fast/standard bootstrap
     # default (2026-09); gpt-5.6-luna remains a selectable catalog model,
     # it's just no longer the default fallback here or in catalog.py's
     # routing cell.
-    ("fast", "standard"): LLMModel.GPT6_LUNA.value,
-    ("fast", "advanced"): LLMModel.GPT6_ASTRA.value,
-    ("thinking", "standard"): LLMModel.GPT5_6_TERRA.value,
-    ("thinking", "advanced"): LLMModel.GPT6_ASTRA.value,
+    # Each cell lists models newest first; the first one the account
+    # advertises wins.
+    ("fast", "standard"): (LLMModel.GPT6_LUNA.value,),
+    ("fast", "advanced"): (
+        LLMModel.GPT6_3_ASTRA.value,
+        LLMModel.GPT6_2_ASTRA.value,
+        LLMModel.GPT6_ASTRA.value,
+    ),
+    ("thinking", "standard"): (LLMModel.GPT5_6_TERRA.value,),
+    ("thinking", "advanced"): (
+        LLMModel.GPT6_3_ASTRA.value,
+        LLMModel.GPT6_2_ASTRA.value,
+        LLMModel.GPT6_ASTRA.value,
+    ),
 }
 
 _CODEX_PREFERRED_EFFORTS: dict[tuple[ModelMode, ModelTier], CodexReasoningEffort] = {
@@ -331,6 +349,41 @@ async def resolve_model_route(
     return await _env_floor(config, mode, tier)
 
 
+async def resolve_onboarding_interview_model(*, config: ChatConfig) -> ResolvedModel:
+    """The model an onboarding interview runs on: catalog cell → env.
+
+    Its own surface, so the interview's model can change in the catalog
+    without touching the copilot's cells, and the per-user
+    ``copilot-model-routing`` flag (the copilot's cells) never reaches it.
+    The same gating as :func:`resolve_model_route`: on our cloud's hosted
+    transports the cell is checked against the registry, and a refused or
+    unset cell falls through to ``ChatConfig.onboarding_interview_model``.
+    Self-hosted installs and local transports read the env value only.
+    """
+    gated = (
+        settings.config.behave_as == BehaveAs.CLOUD
+        and config.baseline_provider != "local"
+    )
+    env_slug = config.onboarding_interview_model.strip()
+    if not gated:
+        return ResolvedModel(env_slug, "env")
+
+    cell_slug = llm_registry.get_route(
+        ROUTE_SURFACE_ONBOARDING_INTERVIEW, "fast", "standard"
+    )
+    if cell_slug and await _registry_refuses(cell_slug, "catalog") is None:
+        return ResolvedModel(cell_slug, "catalog")
+
+    if await _registry_refuses(env_slug, "env") is not None:
+        logger.error(
+            "[model_router] onboarding interview env default %r is refused by "
+            "the catalog but served anyway (last-resort floor) — change "
+            "CHAT_ONBOARDING_INTERVIEW_MODEL or the routing cell",
+            env_slug,
+        )
+    return ResolvedModel(env_slug, "env")
+
+
 async def resolve_codex_model_route(
     mode: ModelMode,
     tier: ModelTier,
@@ -387,14 +440,15 @@ def _codex_preferred_route(
     mode: ModelMode,
     tier: ModelTier,
 ) -> ResolvedCodexModel | None:
-    preferred_slug = _CODEX_PREFERRED_MODELS[(mode, tier)]
-    preferred = next(
-        (model for model in advertised if model.model == preferred_slug),
-        None,
-    )
-    if preferred is None or not _codex_catalog_allows(preferred_slug):
-        return None
-    return _resolved_codex_model(preferred, mode, tier, "preferred")
+    for preferred_slug in _CODEX_PREFERRED_MODELS[(mode, tier)]:
+        preferred = next(
+            (model for model in advertised if model.model == preferred_slug),
+            None,
+        )
+        if preferred is None or not _codex_catalog_allows(preferred_slug):
+            continue
+        return _resolved_codex_model(preferred, mode, tier, "preferred")
+    return None
 
 
 def _codex_account_route(

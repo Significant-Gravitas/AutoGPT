@@ -1,4 +1,5 @@
 import type { FileUIPart } from "ai";
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import {
   globalRegistry,
   OutputItem,
@@ -124,7 +125,11 @@ export function MessageAttachments({
                   : "text-foreground-tertiary"
               }`}
             >
-              <span className="truncate">{file.filename || "file"}</span>
+              <OverflowText
+                value={file.filename || "file"}
+                inherit
+                overflow="middle"
+              />
               {file.url && (
                 <a
                   href={file.url}
@@ -150,15 +155,18 @@ export function MessageAttachments({
                   className="h-5 w-5 shrink-0"
                 />
                 <div className="min-w-0">
-                  <Text
-                    variant="body-medium-tight"
+                  <OverflowText
+                    value={file.filename || "file"}
+                    variant="body"
+                    weight="medium"
+                    leading="5"
                     tone="emphasis"
-                    className="truncate"
-                  >
-                    {file.filename || "file"}
-                  </Text>
+                    overflow="middle"
+                  />
                   <Text
-                    variant="small-mono-tight"
+                    variant="small"
+                    mono
+                    leading="4"
                     as="p"
                     tone="emphasis"
                     className="mt-0.5 truncate"
@@ -247,14 +255,16 @@ function FolderAttachmentCard({
       <Icon icon={Folder01Icon} size={20} tone="body" className="shrink-0" />
       <div className="flex min-w-0 flex-1 flex-col">
         <Text
-          variant="body-medium-tight"
+          variant="body"
+          weight="medium"
+          leading="5"
           as="span"
           tone="emphasis"
           className="truncate"
         >
           {folder.name}
         </Text>
-        <Text variant="small-tight" as="span" tone="secondary">
+        <Text variant="small" leading="4" as="span" tone="secondary">
           {/* The part counts direct files only, so zero is not "Empty". */}
           {folder.fileCount > 0
             ? `Folder · ${folderSummary(folder.fileCount, 0)}`

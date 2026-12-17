@@ -24,6 +24,7 @@ from backend.data.model import (
     is_sdk_default,
 )
 from backend.data.redis_client import get_redis_async
+from backend.integrations.providers import canonical_provider
 from backend.util.cache import thread_cached
 from backend.util.exceptions import InvalidInputError
 from backend.util.settings import Settings
@@ -39,24 +40,6 @@ MAX_PENDING_OAUTH_STATES_PER_USER = 100
 # The web callback page sends a sign-in whose state carries this prefix back to
 # the mobile app. `token_urlsafe` never emits ".", so the prefix can't collide.
 NATIVE_STATE_PREFIX = "native."
-
-
-def canonical_provider(stored: str) -> str:
-    """The canonical provider value for a possibly-legacy stored string.
-
-    On Python 3.13, ``str(ProviderName.MCP)`` returns ``"ProviderName.MCP"``
-    instead of ``"mcp"``, and credentials persisted then still carry it.
-    Anything already canonical, or naming a member we no longer have, comes
-    back unchanged.
-    """
-    if not stored.startswith("ProviderName."):
-        return stored
-    from backend.integrations.providers import ProviderName
-
-    try:
-        return ProviderName[stored.removeprefix("ProviderName.")].value
-    except KeyError:
-        return stored
 
 
 def provider_matches(stored: str, expected: str) -> bool:
@@ -77,13 +60,6 @@ ollama_credentials = APIKeyCredentials(
     expires_at=None,
 )
 
-ideogram_credentials = APIKeyCredentials(
-    id="760f84fc-b270-42de-91f6-08efe1b512d0",
-    provider="ideogram",
-    api_key=SecretStr(settings.secrets.ideogram_api_key),
-    title="Use Credits for Ideogram",
-    expires_at=None,
-)
 replicate_credentials = APIKeyCredentials(
     id="6b9fc200-4726-4973-86c9-cd526f5ce5db",
     provider="replicate",
@@ -273,7 +249,6 @@ elevenlabs_credentials = APIKeyCredentials(
 
 DEFAULT_CREDENTIALS = [
     ollama_credentials,
-    ideogram_credentials,
     replicate_credentials,
     openai_credentials,
     aiml_api_credentials,
@@ -312,6 +287,22 @@ SYSTEM_CREDENTIAL_IDS = {cred.id for cred in DEFAULT_CREDENTIALS}
 
 # Set of providers that have built-in system credentials available
 SYSTEM_PROVIDERS = {cred.provider for cred in DEFAULT_CREDENTIALS}
+
+# The platform's own keys that it no longer supplies, with what to do instead.
+# Saved nodes can still name one, and a run says this rather than "unknown
+# credentials".
+RETIRED_SYSTEM_CREDENTIALS: dict[str, str] = {
+    # Ideogram: users bring their own key; images on credits run on Replicate.
+    "760f84fc-b270-42de-91f6-08efe1b512d0": (
+        "Ideogram can no longer run on credits. Connect your own Ideogram API "
+        "key, or use the AI Image Generator block to create images with credits."
+    ),
+}
+
+
+def retired_system_credential_message(credential_id: str) -> str | None:
+    """What to tell the user whose saved node names a retired platform key."""
+    return RETIRED_SYSTEM_CREDENTIALS.get(credential_id)
 
 
 def is_system_credential(credential_id: str) -> bool:
@@ -416,8 +407,6 @@ class IntegrationCredentialsStore:
         all_credentials.append(ollama_credentials)
 
         # These will only be added if the API key is set
-        if settings.secrets.ideogram_api_key:
-            all_credentials.append(ideogram_credentials)
         if settings.secrets.groq_api_key:
             all_credentials.append(groq_credentials)
         if settings.secrets.replicate_api_key:
@@ -484,10 +473,6 @@ class IntegrationCredentialsStore:
     ) -> list[Credentials]:
         credentials = await self.get_all_creds(user_id)
         return [c for c in credentials if provider_matches(c.provider, provider)]
-
-    async def get_authorized_providers(self, user_id: str) -> list[str]:
-        credentials = await self.get_all_creds(user_id)
-        return list(set(c.provider for c in credentials))
 
     async def update_creds(self, user_id: str, updated: Credentials) -> None:
         if is_system_credential(updated.id):
@@ -835,6 +820,18 @@ class CredentialsSnapshot:
         if self._loaded is None:
             self._loaded = asyncio.ensure_future(self._by_id())
         return (await asyncio.shield(self._loaded)).get(credentials_id)
+
+    @property
+    def failed(self) -> bool:
+        """Whether a lookup loaded the credentials and the load raised: the
+        store, or the call to it, couldn't be read."""
+        loaded = self._loaded
+        return (
+            loaded is not None
+            and loaded.done()
+            and not loaded.cancelled()
+            and loaded.exception() is not None
+        )
 
     async def _by_id(self) -> dict[str, Credentials]:
         by_id: dict[str, Credentials] = {}

@@ -1,4 +1,6 @@
 import json
+import logging
+import traceback
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -37,9 +39,10 @@ from backend.blocks.io import (
     AgentInputBlock,
     AgentOutputBlock,
 )
-from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, LLMModel
+from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, AITextGeneratorBlock, LLMModel
 from backend.blocks.mcp.block import MCPToolBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
+from backend.data.dynamic_fields import parse_execution_output
 from backend.data.graph import (
     SUBMITTED_TO_MARKETPLACE,
     BaseGraph,
@@ -48,12 +51,14 @@ from backend.data.graph import (
     Link,
     Node,
     NodeModel,
+    _tool_properties,
     clear_sub_graph_refs_owned_by,
     copy_graph,
 )
 from backend.data.graph import create_graph as db_create_graph
 from backend.data.graph import (
     delete_graph,
+    find_llm_model_fields,
     foreign_sub_graph_refs,
     fork_graph,
     get_copied_graph_ids,
@@ -61,6 +66,7 @@ from backend.data.graph import (
     get_graph_all_versions,
     get_graph_at_version,
     get_graph_settings,
+    get_owned_graph_organizations,
     get_store_listed_graphs,
     graph_in_library_filter,
     graph_owner_id,
@@ -429,6 +435,46 @@ async def test_is_graph_version_owner(server: SpinTestServer):
     assert not await is_graph_version_owner(
         created.id, created.version + 1, DEFAULT_USER_ID
     )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_get_owned_graph_organizations(server: SpinTestServer):
+    """A graph carries the tag of the version `get_graph(version=None)` gives
+    its owner: the active one, else the newest. Another user's is left out."""
+    other_user = await create_test_user(alt_user=True)
+    active_id, inactive_id, their_graph_id = str(uuid4()), str(uuid4()), str(uuid4())
+    try:
+        for graph, version, user_id, organization_id, is_active in (
+            (active_id, 1, DEFAULT_USER_ID, "org-active", True),
+            (active_id, 2, DEFAULT_USER_ID, "org-newer", False),
+            (inactive_id, 1, DEFAULT_USER_ID, "org-old", False),
+            (inactive_id, 2, DEFAULT_USER_ID, "org-newest", False),
+            (their_graph_id, 1, other_user.id, "org-theirs", True),
+        ):
+            await AgentGraph.prisma().create(
+                data={
+                    "id": graph,
+                    "version": version,
+                    "userId": user_id,
+                    "organizationId": organization_id,
+                    "isActive": is_active,
+                }
+            )
+
+        organizations = await get_owned_graph_organizations(
+            DEFAULT_USER_ID, [active_id, inactive_id, their_graph_id, "no-such-graph"]
+        )
+
+        assert organizations == {active_id: "org-active", inactive_id: "org-newest"}
+        for graph_id, organization_id in organizations.items():
+            graph = await get_graph(graph_id, None, user_id=DEFAULT_USER_ID)
+            assert graph is not None and graph.organization_id == organization_id
+    finally:
+        # Graphs only: both users are shared, and an active graph left on
+        # DEFAULT_USER_ID is one a later test reads as its own.
+        await AgentGraph.prisma().delete_many(
+            where={"id": {"in": [active_id, inactive_id, their_graph_id]}}
+        )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -802,12 +848,23 @@ def test_picked_files_of_a_removed_block_are_still_found():
     pickers, so any value embedding a `_credentials_id` counts as a picked
     file: exports strip it and a save keeps it only for its owner.
     """
-    node = Node(
-        id="gone",
-        block_id="00000000-0000-0000-0000-0000000dead00",
-        input_default={"file": _picked_file("cred-1"), "note": "plain"},
+    # Built as a stored graph is loaded: a save refuses a block that is gone.
+    graph = GraphModel(
+        id="test-graph",
+        name="Test",
+        description="Test",
+        user_id="test-user",
+        created_at=datetime.now(timezone.utc),
+        nodes=[
+            NodeModel(
+                id="gone",
+                block_id="00000000-0000-0000-0000-0000000dead00",
+                input_default={"file": _picked_file("cred-1"), "note": "plain"},
+                graph_id="test-graph",
+                graph_version=1,
+            )
+        ],
     )
-    graph = _graph_of(node)
 
     stripped = graph.nodes[0].stripped_for_export()
     cleared = graph.clear_auto_credentials(keep_ids={"own-cred"})
@@ -815,6 +872,31 @@ def test_picked_files_of_a_removed_block_are_still_found():
     assert stripped.input_default == {"file": None, "note": "plain"}
     assert [(n.id, field_name) for n, field_name, _ in cleared] == [("gone", "file")]
     assert graph.nodes[0].input_default == {"file": None, "note": "plain"}
+
+
+@pytest.mark.parametrize("in_sub_graph", [False, True])
+def test_a_save_naming_a_missing_block_is_refused_before_its_nodes_are_read(
+    in_sub_graph: bool, caplog: pytest.LogCaptureFixture
+):
+    missing = Node(id="missing", block_id="00000000-0000-0000-0000-0000000dead00")
+
+    with pytest.raises(ValueError, match="Invalid block .* for node #missing"):
+        if in_sub_graph:
+            _graph_of(sub_graph_nodes=[missing])
+        else:
+            _graph_of(missing)
+
+    assert "does not exist for Node" not in caplog.text
+
+
+def test_nodes_read_one_shared_block_and_run_their_own():
+    first, second = (
+        Node(id=node_id, block_id=StoreValueBlock().id) for node_id in ("a", "b")
+    )
+
+    assert first.block is second.block
+    assert first.new_block() is not first.block
+    assert first.new_block() is not first.new_block()
 
 
 def _sub_agent_node(user_id: str) -> Node:
@@ -1335,6 +1417,118 @@ async def test_an_edit_that_unnames_an_output_keeps_the_saved_version(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_every_version_sharing_a_failing_sub_graph_names_the_same_cause(
+    server: SpinTestServer,
+):
+    # The versions share one sub-graph model, so only the first walks it. The
+    # rest read what that walk left behind, and must be told what it was: a
+    # refusal naming nothing is not actionable for whoever has to fix it.
+    sub_graph = await db_create_graph(
+        Graph(
+            name="Sub",
+            description="",
+            nodes=[
+                Node(
+                    block_id=AITextGeneratorBlock().id,
+                    input_default={"prompt": "Hi", "model": "no-such-model"},
+                )
+            ],
+        ),
+        DEFAULT_USER_ID,
+    )
+    parent_id = str(uuid4())
+    for _ in range(3):
+        await db_create_graph(
+            Graph(
+                id=parent_id,
+                name="Parent",
+                description="",
+                nodes=[
+                    Node(
+                        block_id=AgentExecutorBlock().id,
+                        input_default={
+                            "user_id": DEFAULT_USER_ID,
+                            "graph_id": sub_graph.id,
+                            "graph_version": sub_graph.version,
+                            "inputs": {},
+                            "input_schema": {},
+                            "output_schema": {},
+                        },
+                    )
+                ],
+            ),
+            DEFAULT_USER_ID,
+        )
+
+    versions = await get_graph_all_versions(
+        parent_id, user_id=DEFAULT_USER_ID, include_subgraphs=True
+    )
+
+    assert len(versions) == 3
+    depths = []
+    for version in versions:
+        with pytest.raises(ValueError, match="no-such-model") as raised:
+            version.credentials_input_schema
+        depths.append(len(traceback.extract_tb(raised.value.__traceback__)))
+
+    # The first version walks the sub-graph; the rest are told what it raised.
+    # Those retellings cost the same each time: raising one remembered instance
+    # again appends a frame to its traceback, so sharing it across a long
+    # version list would grow the traceback with the list.
+    assert depths[2] == depths[1]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_version_list_converts_and_strips_a_sub_graph_its_versions_share_once(
+    server: SpinTestServer, mocker
+):
+    sub_graph = await db_create_graph(
+        Graph(name="Sub", description="", nodes=[Node(block_id=StoreValueBlock().id)]),
+        DEFAULT_USER_ID,
+    )
+    parent_id = str(uuid4())
+    for _ in range(3):
+        await db_create_graph(
+            Graph(
+                id=parent_id,
+                name="Parent",
+                description="",
+                nodes=[
+                    Node(
+                        block_id=AgentExecutorBlock().id,
+                        input_default={
+                            "user_id": DEFAULT_USER_ID,
+                            "graph_id": sub_graph.id,
+                            "graph_version": sub_graph.version,
+                            "inputs": {},
+                            "input_schema": {},
+                            "output_schema": {},
+                        },
+                    )
+                ],
+            ),
+            DEFAULT_USER_ID,
+        )
+    node_from_db = mocker.spy(NodeModel, "from_db")
+
+    versions = await get_graph_all_versions(
+        parent_id, user_id=DEFAULT_USER_ID, include_subgraphs=True
+    )
+
+    assert len(versions) == 3
+    assert node_from_db.call_count == 3 + 1
+    assert len({id(version.sub_graphs[0]) for version in versions}) == 1
+    schemas = [version.credentials_input_schema for version in versions]
+    stripped_sub_graphs: dict[int, BaseGraph] = {}
+    copies = [version.shared_copy(stripped_sub_graphs) for version in versions]
+    assert len({id(copy.sub_graphs[0]) for copy in copies}) == 1
+    # What the owner's view derived from the unstripped nodes stays with it.
+    memo = copies[0].sub_graphs[0]._shared_memo
+    assert memo is not None and memo.credentials_inputs is None
+    assert [copy.credentials_input_schema for copy in copies] == schemas
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_get_graph_at_version_reads_the_version_asked_for(
     server: SpinTestServer,
 ):
@@ -1633,6 +1827,46 @@ def test_mcp_credential_combine_same_server():
         f"Expected 1 credential entry for 2 MCP blocks with same server, "
         f"got {len(combined)}: {list(combined.keys())}"
     )
+
+
+def test_mcp_credential_combine_collects_server_urls_without_pairwise_comparison():
+    """Combining many blocks on one MCP host must not compare each server URL
+    with every URL collected before it."""
+    from backend.data.model import CredentialsFieldInfo, CredentialsType
+    from backend.integrations.providers import ProviderName
+
+    comparisons = 0
+
+    class CountingURL(str):
+        def __eq__(self, other: object) -> bool:
+            nonlocal comparisons
+            comparisons += 1
+            return str.__eq__(self, other)
+
+        __hash__ = str.__hash__
+
+    oauth2_types: frozenset[CredentialsType] = frozenset(["oauth2"])
+    url_count = 2_000
+    fields = [
+        (
+            CredentialsFieldInfo(
+                credentials_provider=frozenset([ProviderName.MCP]),
+                credentials_types=oauth2_types,
+                credentials_scopes=None,
+                discriminator="server_url",
+                discriminator_values={CountingURL(f"https://mcp.example.com/{i}")},
+            ),
+            (f"node-{i}", "credentials"),
+        )
+        for i in range(url_count)
+    ]
+
+    combined = CredentialsFieldInfo.combine(*fields)
+
+    ((info, keys),) = combined.values()
+    assert len(info.discriminator_values) == url_count
+    assert len(keys) == url_count
+    assert comparisons < url_count
 
 
 def test_mcp_credential_combine_no_discriminator_values():
@@ -2430,6 +2664,8 @@ async def test_admin_can_access_pending_v2_via_get_graph_as_admin() -> None:
 # | regular  | no    | yes         | none present                 | true         | ALLOW    | test_validate_graph_execution_permissions_marketplace_sub_graph_without_library_allowed
 # | regular  | no    | no          | none present                 | true         | DENY acc | test_validate_graph_execution_permissions_unpublished_sub_graph_without_library_denied
 # | regular  | no    | no          | wrong version only           | false        | DENY acc | test_validate_graph_execution_permissions_library_wrong_version_denied
+# An own sub-graph is also scoped to its parent run's organization: ownership and
+# the owner's own library entry grant only there, a marketplace listing regardless.
 
 
 @pytest.mark.asyncio
@@ -2965,6 +3201,44 @@ async def test_sub_graph_named_by_another_users_graph(
                 await _validate_sub_graph_run(user_id="runner")
 
 
+@pytest.mark.parametrize(
+    "published, in_library, refusal",
+    [
+        (True, False, None),
+        (False, True, "another of your organizations"),
+        (False, False, "another of your organizations"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_own_sub_graph_from_another_organization(
+    published: bool, in_library: bool, refusal: str | None
+) -> None:
+    """A marketplace listing runs the user's own out-of-org workflow; their own
+    library entry does not, because the read path scopes it to the org too."""
+    with (
+        patch("backend.data.graph.AgentGraph.prisma") as mock_ag_prisma,
+        patch("backend.data.graph.LibraryAgent.prisma") as mock_lib_prisma,
+        _parent_run_of_graph_owned_by("runner", org_id="run-org"),
+        patch(
+            "backend.data.graph.is_graph_published_in_marketplace",
+            new_callable=AsyncMock,
+            return_value=published,
+        ),
+    ):
+        mock_ag_prisma.return_value.find_unique = AsyncMock(
+            return_value=MagicMock(userId="runner", organizationId="other-org")
+        )
+        mock_lib_prisma.return_value.find_first = AsyncMock(
+            side_effect=[MagicMock() if in_library else None, MagicMock()]
+        )
+
+        if refusal is None:
+            await _validate_sub_graph_run(user_id="runner")
+        else:
+            with pytest.raises(GraphNotAccessibleError, match=refusal):
+                await _validate_sub_graph_run(user_id="runner")
+
+
 @pytest.mark.asyncio
 async def test_sub_graph_needs_a_parent_run_of_the_users_own() -> None:
     with (
@@ -3031,10 +3305,15 @@ async def _validate_sub_graph_run(user_id: str) -> None:
     )
 
 
-def _parent_run_of_graph_owned_by(owner_id: str | None):
-    """Patch the parent-run lookup to find a run of a graph *owner_id* owns, or,
-    with None, no run of the user's."""
-    parent_run = MagicMock(AgentGraph=MagicMock(userId=owner_id)) if owner_id else None
+def _parent_run_of_graph_owned_by(owner_id: str | None, org_id: str | None = None):
+    """Patch the parent-run lookup to find a run of a graph *owner_id* owns, in
+    *org_id* or, by default, from before organizations; with None, no run of the
+    user's."""
+    parent_run = (
+        MagicMock(AgentGraph=MagicMock(userId=owner_id), organizationId=org_id)
+        if owner_id
+        else None
+    )
     client = MagicMock()
     client.find_first = AsyncMock(return_value=parent_run)
     return patch("backend.data.graph.AgentGraphExecution.prisma", return_value=client)
@@ -3681,26 +3960,160 @@ def test_auto_credentials_non_str_non_dict_value_rejected(bad_value):
     assert "AgentGoogleDriveFileInputBlock" in msg
 
 
+async def _run_boot_pass_with_sql_mocked() -> tuple[AsyncMock, AsyncMock]:
+    """Run ``migrate_llm_models`` with both raw-SQL helpers mocked and nothing
+    to move. Returns the (execute, query) mocks: the catch-alls go through the
+    first, the targeted statements, which return their counts, the second."""
+    with (
+        patch(
+            "backend.data.graph.execute_raw_with_schema",
+            new_callable=AsyncMock,
+            return_value=0,
+        ) as mock_execute,
+        patch(
+            "backend.data.graph.query_raw_with_schema",
+            new_callable=AsyncMock,
+            return_value=[],
+        ) as mock_query,
+    ):
+        await migrate_llm_models(next(iter(LLMModel)))
+    return mock_execute, mock_query
+
+
+async def _boot_pass_rewrites() -> set[tuple[bool, str, str]]:
+    """(is a preset statement, replacement, stored value) for every rewrite
+    the boot pass's targeted statements carry."""
+    _, mock_query = await _run_boot_pass_with_sql_mocked()
+    # A targeted statement's $2 is its {stored value: replacement} object.
+    return {
+        ('"agentPresetId"' in call.args[0], replacement, stored_value)
+        for call in mock_query.await_args_list
+        for stored_value, replacement in json.loads(call.args[2]).items()
+    }
+
+
 @pytest.mark.asyncio
 async def test_migrate_llm_models_uses_schema_prefix_placeholder():
     """Regression: migrate_llm_models must use the {schema_prefix} placeholder
     so environments where the Prisma datasource lands in `public` (no
     ?schema=platform on DATABASE_URL) don't blow up with
     `relation "platform.AgentNode" does not exist`."""
-    with patch(
-        "backend.data.graph.execute_raw_with_schema",
-        new_callable=AsyncMock,
-    ) as mock_execute:
-        await migrate_llm_models(next(iter(LLMModel)))
+    mock_execute, mock_query = await _run_boot_pass_with_sql_mocked()
 
-    for call in mock_execute.await_args_list:
+    calls = mock_execute.await_args_list + mock_query.await_args_list
+    assert calls
+    for call in calls:
         query_template = call.args[0]
         assert "{schema_prefix}" in query_template, (
             "migrate_llm_models must pass the {schema_prefix} placeholder "
-            "to execute_raw_with_schema; hardcoding 'platform.' breaks when "
+            "to the raw-SQL helpers; hardcoding 'platform.' breaks when "
             "DATABASE_URL has no ?schema= param."
         )
         assert 'platform."AgentNode"' not in query_template
+
+
+@pytest.mark.asyncio
+async def test_migrate_llm_models_runs_four_statements_however_many_slugs():
+    """Every API pod runs the boot pass before it serves. Per LLMModel field
+    name it runs a targeted statement and a catch-all on each of the two
+    tables, so the count does not grow with the map or the blocks: one
+    statement per legacy spelling, block and table made it 424 per boot."""
+    more_slugs = {
+        **LEGACY_MODEL_MAPPINGS,
+        **{f"retired-model-{i}": LLMModel.GPT41 for i in range(40)},
+    }
+    field_names = set(find_llm_model_fields().values())
+
+    for mappings in (LEGACY_MODEL_MAPPINGS, more_slugs):
+        with patch("backend.data.graph.LEGACY_MODEL_MAPPINGS", mappings):
+            mock_execute, mock_query = await _run_boot_pass_with_sql_mocked()
+
+        statements = mock_execute.await_count + mock_query.await_count
+        assert statements == 4 * len(field_names)
+        # The map in use reached the statements.
+        for call in mock_query.await_args_list:
+            assert json.loads(call.args[2]).keys() >= mappings.keys()
+
+
+@pytest.mark.asyncio
+async def test_migrate_llm_models_moves_each_value_in_one_step():
+    """One statement moves every legacy spelling, matching each row's value
+    as it was before the statement. A replacement that is itself a legacy
+    spelling would move a row one step per boot, so no replacement is one."""
+    rewrites = await _boot_pass_rewrites()
+
+    replacement_of = {stored: replacement for _, replacement, stored in rewrites}
+    assert replacement_of
+    chains = sorted(
+        f"{stored!r} -> {replacement!r}, itself mapped to "
+        f"{replacement_of[replacement]!r}"
+        for stored, replacement in replacement_of.items()
+        if replacement in replacement_of
+    )
+    assert not chains, (
+        "LEGACY_MODEL_MAPPINGS sends these spellings to a replacement that is "
+        "itself a key, so a boot moves them only one step: "
+        + "; ".join(chains)
+        + ". Repoint each such key to the final replacement in the same change."
+    )
+
+
+@pytest.mark.asyncio
+async def test_migrate_llm_models_logs_what_each_statement_moved(caplog):
+    """The boot log adds up what the statements report: a targeted statement
+    its rows per (stored value, replacement), a catch-all one count."""
+
+    async def targeted(query: str, *args: Any) -> list[dict[str, Any]]:
+        rows = 1 if '"agentPresetId"' in query else 2
+        return [{"stored": "o3-mini", "replacement": "gpt-6.1-terra", "rows": rows}]
+
+    async def catch_all(query: str, *args: Any) -> int:
+        return 3 if '"agentPresetId"' in query else 4
+
+    fallback = LLMModel.GPT41
+    with (
+        patch(
+            "backend.data.graph.query_raw_with_schema",
+            new_callable=AsyncMock,
+            side_effect=targeted,
+        ),
+        patch(
+            "backend.data.graph.execute_raw_with_schema",
+            new_callable=AsyncMock,
+            side_effect=catch_all,
+        ),
+        caplog.at_level(logging.INFO, logger="backend.data.graph"),
+    ):
+        await migrate_llm_models(fallback)
+
+    assert {
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("LLM model migration moved")
+    } == {
+        "LLM model migration moved 2 node(s) and 1 preset override(s) from "
+        "'o3-mini' to 'gpt-6.1-terra'",
+        "LLM model migration moved 4 node(s) and 3 preset override(s) from "
+        f"a value outside LLMModel to '{fallback.value}'",
+    }
+
+
+@pytest.mark.asyncio
+async def test_migrate_llm_models_keeps_the_first_keys_replacement_for_a_shared_spelling():
+    """A spelling two keys share goes to the first key's replacement, as it did
+    when each spelling had its own statement."""
+    mappings = {
+        "o3-mini": LLMModel.GPT6_1_TERRA,
+        "openai/o3-mini": LLMModel.GPT6_1_SOL,
+    }
+    with patch("backend.data.graph.LEGACY_MODEL_MAPPINGS", mappings):
+        _, mock_query = await _run_boot_pass_with_sql_mocked()
+
+    sent = [json.loads(call.args[2]) for call in mock_query.await_args_list]
+    assert sent
+    assert {rewrites["openai/o3-mini"] for rewrites in sent} == {
+        LLMModel.GPT6_1_TERRA.value
+    }
 
 
 @pytest.mark.asyncio
@@ -3715,25 +4128,13 @@ async def test_migrate_llm_models_matches_provider_prefixed_legacy_values():
     expected_replacement = LEGACY_MODEL_MAPPINGS[bare_legacy_value].value
     prefixed_legacy_value = f"anthropic/{bare_legacy_value}"
 
-    with patch(
-        "backend.data.graph.execute_raw_with_schema",
-        new_callable=AsyncMock,
-    ) as mock_execute:
-        await migrate_llm_models(next(iter(LLMModel)))
+    rewrites = await _boot_pass_rewrites()
 
-    # Targeted query has 5 SQL params ($1..$5), so its call has 6 positional
-    # args: (query, [path], replacement, block_id, path, stored_value).
-    targeted_pairs = {
-        (call.args[2], call.args[5])  # (replacement, stored_value)
-        for call in mock_execute.await_args_list
-        if len(call.args) == 6
-    }
-
-    assert (expected_replacement, bare_legacy_value) in targeted_pairs, (
+    assert (False, expected_replacement, bare_legacy_value) in rewrites, (
         f"bare legacy slug {bare_legacy_value!r} not rewritten to "
         f"{expected_replacement!r}"
     )
-    assert (expected_replacement, prefixed_legacy_value) in targeted_pairs, (
+    assert (False, expected_replacement, prefixed_legacy_value) in rewrites, (
         f"provider-prefixed legacy slug {prefixed_legacy_value!r} not "
         f"rewritten to {expected_replacement!r} — prefixed forms must hit the "
         "family-aware pass, not the global fallback."
@@ -3762,20 +4163,49 @@ async def test_migrate_llm_models_maps_retired_claude_aliases_to_their_family(
     with pytest.raises(ValueError):
         LLMModel(stored_value)
 
-    with patch(
-        "backend.data.graph.execute_raw_with_schema",
-        new_callable=AsyncMock,
-    ) as mock_execute:
-        await migrate_llm_models(next(iter(LLMModel)))
+    rewrites = await _boot_pass_rewrites()
 
-    # (is_preset_query, replacement, stored_value) for each targeted rewrite.
-    rewrites = {
-        ('"agentPresetId"' in call.args[0], call.args[2], call.args[-1])
-        for call in mock_execute.await_args_list
-        if "NOT IN" not in call.args[0]
-    }
     assert (False, replacement.value, stored_value) in rewrites
     assert (True, replacement.value, stored_value) in rewrites
+
+
+@pytest.mark.parametrize(
+    "stored_value, replacement",
+    [
+        ("o3-mini", LLMModel.GPT6_1_TERRA),
+        ("openai/o3-mini", LLMModel.GPT6_1_TERRA),
+        ("o1", LLMModel.GPT5_6_SOL),
+        ("openai/o1", LLMModel.GPT5_6_SOL),
+        ("o1-mini", LLMModel.GPT6_1_TERRA),
+        ("openai/o1-mini", LLMModel.GPT6_1_TERRA),
+        ("o4-mini", LLMModel.GPT6_1_TERRA),
+        ("openai/o4-mini", LLMModel.GPT6_1_TERRA),
+        ("gpt-4.1-nano", LLMModel.GPT6_LUNA),
+        ("openai/gpt-4.1-nano", LLMModel.GPT6_LUNA),
+        ("gpt-5-chat-latest", LLMModel.GPT6_1_SOL),
+        ("openai/gpt-5-chat-latest", LLMModel.GPT6_1_SOL),
+        ("gpt-5.1-codex", LLMModel.GPT6_1_SOL),
+        ("openai/gpt-5.1-codex", LLMModel.GPT6_1_SOL),
+        ("gpt-5.3-chat-latest", LLMModel.GPT6_1_SOL),
+        ("openai/gpt-5.3-chat-latest", LLMModel.GPT6_1_SOL),
+    ],
+)
+@pytest.mark.asyncio
+async def test_migrate_llm_models_moves_shut_down_openai_models_to_their_replacement(
+    stored_value: str, replacement: LLMModel
+):
+    """OpenAI has shut these models down, so a node or preset still naming one
+    fails on every run. The boot pass moves it, in either stored spelling, to
+    the current model at its price (o1 to its listed gpt-5.6-sol)."""
+    rewrites = await _boot_pass_rewrites()
+
+    assert (False, replacement.value, stored_value) in rewrites
+    assert (True, replacement.value, stored_value) in rewrites
+    assert not {
+        target
+        for _, target, value in rewrites
+        if value == stored_value and target != replacement.value
+    }
 
 
 @pytest.mark.asyncio
@@ -3785,20 +4215,24 @@ async def test_migrate_llm_models_covers_preset_overrides():
     migration handles that table, but the boot-time safety net used to skip
     it — leaving stale model values in presets when the SQL migration hadn't
     yet run."""
-    with patch(
-        "backend.data.graph.execute_raw_with_schema",
-        new_callable=AsyncMock,
-    ) as mock_execute:
-        await migrate_llm_models(next(iter(LLMModel)))
+    mock_execute, mock_query = await _run_boot_pass_with_sql_mocked()
 
-    queries = [call.args[0] for call in mock_execute.await_args_list]
+    queries = [
+        call.args[0]
+        for call in mock_execute.await_args_list + mock_query.await_args_list
+    ]
     assert any(
-        '"AgentNodeExecutionInputOutput"' in q and '"agentPresetId" IS NOT NULL' in q
+        '"AgentNodeExecutionInputOutput"' in q and 'io."agentPresetId" = p."id"' in q
         for q in queries
     ), (
         "migrate_llm_models must run UPDATEs against AgentNodeExecutionInputOutput "
         "for preset rows, not just AgentNode.constantInput."
     )
+    # Both preset statements are bounded to preset rows: without the bound
+    # the planner walks the whole execution-I/O table at every boot.
+    preset_statements = {q for q in queries if '"AgentNodeExecutionInputOutput"' in q}
+    assert len(preset_statements) == 2
+    assert all('io."agentPresetId" IS NOT NULL' in q for q in preset_statements)
 
 
 def test_graph_meta_from_db_carries_org_team():
@@ -4046,6 +4480,21 @@ def test_autopilot_codex_credentials_slot_is_not_required():
     graph = _graph_with([_node("n1", AUTOPILOT_BLOCK_ID, {"prompt": "hi"})])
 
     assert _slots(graph) == {"codex_oauth2_credentials": ({"codex"}, {"oauth2"}, False)}
+
+
+# Some saved MCP Tool steps carry `credentials_optional`; others don't.
+@pytest.mark.parametrize(
+    "metadata", [{}, {"credentials_optional": True}], ids=["unmarked", "marked"]
+)
+def test_a_run_need_not_name_an_mcp_tool_steps_credential(metadata: dict):
+    """Its server often needs none, and the step says when it does, so a run
+    form must not wait for a credential that may not exist."""
+    node = _node("n1", MCPToolBlock().id, {"server_url": "https://mcp.example/mcp"})
+    node.metadata = metadata
+
+    slots = _slots(_graph_with([node]))
+
+    assert [required for _, _, required in slots.values()] == [False]
 
 
 def test_codex_transport_node_merges_with_autopilot_codex_slot():
@@ -4489,11 +4938,52 @@ async def test_create_graph_rejects_unsafe_pin_names(server: SpinTestServer):
     with pytest.raises(ValueError, match="unsafe object attribute"):
         await create_graph_db(bad_link, DEFAULT_USER_ID)
 
-    # Nothing was written by either refusal.
+    bad_link.links[0].sink_name = "input"
+    for name, error in [
+        ("output_@___class__", "unsafe object attribute"),
+        ("output_$_10001", "out of range"),
+    ]:
+        bad_link.links[0].source_name = name
+        with pytest.raises(ValueError, match=error):
+            await create_graph_db(bad_link, DEFAULT_USER_ID)
+
+    # Nothing was written by these refusals.
     for refused in (bad_input, bad_link):
         assert (
             await get_graph(refused.id, refused.version, user_id=DEFAULT_USER_ID)
         ) is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("location", ["source", "sink", "default"])
+async def test_create_graph_charges_list_padding_only_for_input_pins(
+    server: SpinTestServer, location: str
+):
+    path = "_$_0_$_10000"
+    block_id = StoreValueBlock().id
+    source = Node(block_id=block_id)
+    sink = Node(block_id=block_id)
+    link = Link(
+        source_id=source.id,
+        source_name="output" + (path if location == "source" else ""),
+        sink_id=sink.id,
+        sink_name="input" + (path if location == "sink" else ""),
+    )
+    if location == "default":
+        sink.input_default["input" + path] = None
+    graph = Graph(
+        name="nested lists", description="", nodes=[source, sink], links=[link]
+    )
+    if location == "source":
+        saved = await db_create_graph(graph, DEFAULT_USER_ID)
+        selector = saved.links[0].source_name
+        assert selector == "output" + path
+        assert (
+            parse_execution_output(("output", [list(range(10001))]), selector) == 10000
+        )
+    else:
+        with pytest.raises(ValueError, match="padding exceeds"):
+            await db_create_graph(graph, DEFAULT_USER_ID)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -4588,6 +5078,53 @@ def test_a_link_into_an_mcp_tool_without_an_object_schema_is_refused(
 
     with pytest.raises(ValueError):
         make_graph_model(graph, user_id="user-1").validate_graph(for_run=False)
+
+
+def test_a_refused_link_into_an_mcp_tool_names_its_arguments():
+    graph = make_graph_model(
+        _value_to_mcp_tool_graph("bogus", required=[]), user_id="user-1"
+    )
+
+    with pytest.raises(ValueError, match="`bogus` invalid") as refused:
+        graph.validate_graph(for_run=False)
+
+    assert "'query'" in str(refused.value)
+    assert "'createRequest'" in str(refused.value)
+
+
+def test_links_into_an_mcp_tool_do_not_copy_its_arguments_per_link(mocker):
+    copies = 0
+
+    class CountingArguments(dict):
+        def __iter__(self):
+            nonlocal copies
+            copies += 1
+            return super().__iter__()
+
+    mocker.patch(
+        "backend.data.graph._tool_properties",
+        side_effect=lambda node_input: CountingArguments(
+            _tool_properties(node_input) or {}
+        ),
+    )
+    link_count = 200
+    graph = _value_to_mcp_tool_graph("query", required=[])
+    graph.nodes[1].input_default["tool_input_schema"]["properties"] = {
+        f"argument_{i}": {"type": "string"} for i in range(link_count)
+    }
+    graph.links = [
+        Link(
+            source_id="value",
+            sink_id="tool",
+            source_name="output",
+            sink_name=f"argument_{i}",
+        )
+        for i in range(link_count)
+    ]
+
+    make_graph_model(graph, user_id="user-1").validate_graph(for_run=False)
+
+    assert copies < link_count
 
 
 def _value_to_mcp_tool_graph(sink_name: str, required: list[str]) -> Graph:

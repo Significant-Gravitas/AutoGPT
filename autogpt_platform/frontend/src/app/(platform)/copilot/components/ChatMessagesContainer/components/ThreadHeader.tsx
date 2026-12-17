@@ -2,7 +2,7 @@
 
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { ExpertIdentityDetails } from "@/components/molecules/ExpertIdentityDetails/ExpertIdentityDetails";
-import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
+import { getExpertTitle } from "@/services/experts/expert-role-label";
 import {
   Tooltip,
   TooltipContent,
@@ -29,8 +29,7 @@ const floatingControlsClassName: Record<FloatingControls, string> = {
   newLayout: "max-lg:top-2 max-lg:justify-center",
 };
 
-const chipButtonClassName =
-  "size-9 shrink-0 rounded-full hover:bg-surface-hover";
+const chipButtonClassName = "size-9 shrink-0 rounded-pill";
 
 interface Props {
   expertIdentity?: ExpertIdentity | null;
@@ -58,12 +57,12 @@ export function ThreadHeader({
   const name = expertIdentity?.name ?? "Otto";
   const role = expertIdentity?.role ?? DEFAULT_EXPERT_ROLE;
   const jobTitle = expertIdentity?.jobTitle;
-  const roleLabel = jobTitle || getExpertRoleLabel(role);
+  const roleLabel = getExpertTitle(jobTitle, role);
   const hasSidebar = Boolean(useAppSidebarToggle());
   const hasSidebarButton = floatingControls === "newLayout" && hasSidebar;
 
   return (
-    <div data-testid="expert-thread-header" className="relative z-20 h-0">
+    <div data-testid="expert-thread-header" className="relative z-sticky h-0">
       <div
         className={cn(
           "pointer-events-none absolute inset-x-0 top-3 flex justify-start px-4",
@@ -72,7 +71,7 @@ export function ThreadHeader({
       >
         <div
           className={cn(
-            "pointer-events-auto flex min-w-0 items-center gap-1 rounded-full border border-border-base/70 bg-surface/75 py-1 pr-5 pl-1.5 shadow-sm backdrop-blur-md max-lg:shadow-md",
+            "pointer-events-auto flex min-w-0 items-center gap-1 rounded-pill border border-border-base/70 bg-surface/75 py-1 pr-5 pl-1.5 shadow-sm backdrop-blur-md max-lg:shadow-md",
             hasSidebarButton && "max-md:pl-1",
           )}
         >
@@ -87,10 +86,14 @@ export function ThreadHeader({
                 <div
                   tabIndex={0}
                   aria-label={
-                    isResolving ? "Loading expert" : `${name} — ${roleLabel}`
+                    isResolving
+                      ? "Loading expert"
+                      : roleLabel
+                        ? `${name} — ${roleLabel}`
+                        : name
                   }
                   className={cn(
-                    "flex min-w-0 items-center gap-2 rounded-full whitespace-nowrap",
+                    "flex min-w-0 items-center gap-2 rounded-pill whitespace-nowrap",
                     hasSidebarButton && "max-md:ml-1.5",
                   )}
                 >
@@ -117,7 +120,7 @@ export function ThreadHeader({
                   )}
                 </div>
               </TooltipTrigger>
-              {isResolving ? null : (
+              {isResolving || !roleLabel ? null : (
                 <TooltipContent side="bottom">{roleLabel}</TooltipContent>
               )}
             </Tooltip>
