@@ -202,18 +202,15 @@ def test_a_request_is_answered_by_a_pod_that_never_saw_the_client(
         TestClient(_host(MCPMount()), base_url=base) as pod_b,
     ):
         initialized = pod_a.post("/mcp/", headers=HEADERS, json=INITIALIZE)
-        session = initialized.headers.get("mcp-session-id")
         listed = pod_b.post(
             "/mcp/",
-            headers={
-                **HEADERS,
-                "MCP-Protocol-Version": "2025-06-18",
-                **({"Mcp-Session-Id": session} if session else {}),
-            },
+            headers={**HEADERS, "MCP-Protocol-Version": "2025-06-18"},
             json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
         )
 
     assert initialized.status_code == 200, initialized.text
+    # Stateless: pod A hands out no session for pod B to look up.
+    assert "mcp-session-id" not in initialized.headers
     assert listed.status_code == 200, listed.text
     assert "validate_agent_graph" in listed.text
 

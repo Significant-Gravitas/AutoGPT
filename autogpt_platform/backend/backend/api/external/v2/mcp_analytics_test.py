@@ -7,7 +7,7 @@ import json
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from unittest import mock
 
 import fastapi
@@ -237,6 +237,51 @@ async def test_an_argument_the_tool_does_not_advertise_is_still_refused(
     assert properties["$mcp_is_error"] is True
     assert properties["$mcp_error_type"] == "ToolError"
     assert "tidying up" not in json.dumps(properties)
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_an_unadvertised_argument_is_refused_over_http_on_either_era(
+    mocker: pytest_mock.MockerFixture,
+    posthog: mock.MagicMock,
+    a_folder_deleted: mock.AsyncMock,
+    mode: Literal["auto", "legacy"],
+):
+    """The same refusal through the HTTP mount, for a 2026-07-28 client and
+    for one that runs the `initialize` handshake, with analytics on."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.ExternalAPITokenVerifier.verify_token",
+        new_callable=mock.AsyncMock,
+        return_value=_token(APIKeyPermission.WRITE_LIBRARY),
+    )
+    auth = APIAuthorizationInfo(
+        user_id=USER, scopes=[], type="api_key", created_at=datetime.now(UTC)
+    )
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.verified_credential",
+        return_value=VerifiedCredential(credential="agpt_test", auth=auth),
+    )
+    mount = MCPMount()
+
+    async with (
+        mount.running(),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=mount),
+            headers={"Authorization": "Bearer agpt_test"},
+        ) as http,
+        Client(
+            streamable_http_client("https://mcp.agpt.co/", http_client=http),
+            mode=mode,
+        ) as client,
+    ):
+        result = await client.call_tool(
+            "delete_folder", {"folder_id": "folder-1", "context": "tidying up"}
+        )
+
+    assert result.is_error
+    assert "Unknown argument(s): context" in result.content[0].text
+    a_folder_deleted.assert_not_called()
+    [(_, properties)] = _sent(posthog, "$mcp_tool_call")
+    assert properties["$mcp_is_error"] is True
 
 
 async def test_each_call_is_sent_for_its_own_caller_when_they_share_a_session(
