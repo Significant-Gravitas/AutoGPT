@@ -41,7 +41,7 @@ from ..tenancy import (
     require_resource_permission,
     within_tenant,
 )
-from .helpers import assert_can_pay, assert_inputs_match
+from .helpers import assert_can_pay, assert_inputs_match, folder_in_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -123,16 +123,7 @@ async def update_library_agent(
     await _agent_in_tenant(agent_id, auth)
     organization_id, team_id = pinned_scope(auth)
     if request.folder_id:
-        in_tenant(
-            await library_db.get_folder(
-                folder_id=request.folder_id,
-                user_id=auth.user_id,
-                organization_id=organization_id,
-                team_id_restriction=team_id,
-            ),
-            auth,
-            f"Folder #{request.folder_id}",
-        )
+        await folder_in_tenant(request.folder_id, auth)
 
     # Only this organization's entries may give way to the chosen version.
     organization_ids = (
@@ -320,14 +311,12 @@ async def _fork_source_in_tenant(
     (`reaches_or_shared`)."""
     if auth.team_id_restriction is None:
         return await _agent_in_tenant(agent_id, auth)
-    entry = await library_db.get_library_agent(
-        id=agent_id, user_id=auth.user_id, organization_id=auth.organization_id
-    )
-    if await reaches_or_shared(
+    entry = await _library_entry_or_none(agent_id, auth, auth.organization_id, None)
+    if entry is not None and await reaches_or_shared(
         auth, entry.organization_id, entry.team_id, entry.graph_id, entry.graph_version
     ):
         return entry
-    raise NotFoundError(f"Workflow #{agent_id} not found")
+    raise NotFoundError(f"{_entry_label(agent_id)} not found")
 
 
 async def _agent_in_tenant(agent_id: str, auth: TenantContext) -> InternalLibraryAgent:
@@ -335,12 +324,30 @@ async def _agent_in_tenant(agent_id: str, auth: TenantContext) -> InternalLibrar
     before reading, running or changing one."""
     organization_id, team_id = pinned_scope(auth)
     return in_tenant(
-        await library_db.get_library_agent(
+        await _library_entry_or_none(agent_id, auth, organization_id, team_id),
+        auth,
+        _entry_label(agent_id),
+    )
+
+
+async def _library_entry_or_none(
+    agent_id: str,
+    auth: TenantContext,
+    organization_id: Optional[str],
+    team_id: Optional[str],
+) -> Optional[InternalLibraryAgent]:
+    """The library agent, or None: one that doesn't exist answers as one out
+    of the credentials' reach does, so the answer doesn't say which."""
+    try:
+        return await library_db.get_library_agent(
             id=agent_id,
             user_id=auth.user_id,
             organization_id=organization_id,
             team_id_restriction=team_id,
-        ),
-        auth,
-        f"Agent #{agent_id}",
-    )
+        )
+    except NotFoundError:
+        return None
+
+
+def _entry_label(agent_id: str) -> str:
+    return f"Library entry #{agent_id}"

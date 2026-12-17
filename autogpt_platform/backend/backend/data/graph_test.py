@@ -69,7 +69,7 @@ from backend.data.graph import (
     get_graph_all_versions,
     get_graph_at_version,
     get_graph_settings,
-    get_owned_graph_organizations,
+    get_owned_graph_scopes,
     get_store_listed_graphs,
     graph_in_library_filter,
     is_graph_version_owner,
@@ -441,7 +441,7 @@ async def test_is_graph_version_owner(server: SpinTestServer):
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_get_owned_graph_organizations(server: SpinTestServer):
+async def test_get_owned_graph_scopes(server: SpinTestServer):
     """A graph carries the tag of the version `get_graph(version=None)` gives
     its owner: the active one, else the newest. Another user's is left out."""
     other_user = await create_test_user(alt_user=True)
@@ -482,15 +482,15 @@ async def test_get_owned_graph_organizations(server: SpinTestServer):
                 }
             )
 
-        organizations = await get_owned_graph_organizations(
+        scopes = await get_owned_graph_scopes(
             DEFAULT_USER_ID, [active_id, inactive_id, their_graph_id, "no-such-graph"]
         )
 
-        assert organizations == {
-            active_id: orgs["org-active"][0],
-            inactive_id: orgs["org-newest"][0],
+        assert scopes == {
+            active_id: (orgs["org-active"][0], None),
+            inactive_id: (orgs["org-newest"][0], None),
         }
-        for graph_id, organization_id in organizations.items():
+        for graph_id, (organization_id, _) in scopes.items():
             graph = await get_graph(graph_id, None, user_id=DEFAULT_USER_ID)
             assert graph is not None and graph.organization_id == organization_id
     finally:

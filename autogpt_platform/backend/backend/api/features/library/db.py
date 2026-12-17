@@ -728,11 +728,13 @@ async def get_library_agent_id_by_graph_id(
     return agent.id if agent else None
 
 
-async def get_library_agent_organizations_by_any_id(
+async def get_library_agent_scopes_by_any_id(
     user_id: str, agent_ids: list[str]
-) -> dict[str, list[str | None]]:
-    """The organization of every live library entry of the user's that each id
-    names, as the entry's own id or as its graph's, in one read of the tags.
+) -> dict[str, list[tuple[str | None, str | None]]]:
+    """The organization and team of every live library entry each id names,
+    as the entry's own id or as its graph's, of those the user may reach:
+    their own, and those a team or organization owns where they are an
+    active member. One read of the tags, after one of their memberships.
 
     Ids that name none are left out.
     """
@@ -740,37 +742,58 @@ async def get_library_agent_organizations_by_any_id(
         return {}
     rows = await prisma.models.LibraryAgent.prisma().find_many(
         where={
-            "userId": user_id,
             "isDeleted": False,
             "OR": [{"id": {"in": agent_ids}}, {"agentGraphId": {"in": agent_ids}}],
+            "AND": [await _entries_reached_by(user_id)],
         }
     )
     wanted = set(agent_ids)
-    organizations: dict[str, list[str | None]] = {}
+    scopes: dict[str, list[tuple[str | None, str | None]]] = {}
     for row in rows:
         for agent_id in wanted.intersection((row.id, row.agentGraphId)):
-            organizations.setdefault(agent_id, []).append(row.organizationId)
-    return organizations
+            scopes.setdefault(agent_id, []).append((row.organizationId, row.teamId))
+    return scopes
 
 
 async def get_library_agent_id_in_tenant(
-    user_id: str, graph_id: str, organization_id: str | None = None
+    user_id: str,
+    graph_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> str | None:
-    """Whether the user's own library holds *graph_id*, by its entry's id
-    alone: no relation includes, no schedule info, unlike the full getter.
+    """Whether the user's library holds *graph_id*: an entry of their own, or
+    one a team or organization owns where they are an active member. By the
+    entry's id alone: no relation includes, no schedule info, unlike the full
+    getter.
 
     An archived entry counts. With ``organization_id`` only an entry in that
-    organization or an untagged one does, as an External API call sees them.
+    organization or an untagged one does, as an External API call sees them;
+    with ``team_id_restriction`` too, only one in that team of it.
     """
     where: prisma.types.LibraryAgentWhereInput = {
         "agentGraphId": graph_id,
-        "userId": user_id,
         "isDeleted": False,
+        "AND": [await _entries_reached_by(user_id)],
     }
-    if organization_id is not None:
+    if organization_id is not None and team_id_restriction is not None:
+        where["organizationId"] = organization_id
+        where["teamId"] = team_id_restriction
+    elif organization_id is not None:
         where["OR"] = [{"organizationId": organization_id}, {"organizationId": None}]
     agent = await prisma.models.LibraryAgent.prisma().find_first(where=where)
     return agent.id if agent else None
+
+
+async def _entries_reached_by(user_id: str) -> prisma.types.LibraryAgentWhereInput:
+    """The library entries *user_id* may reach: their own, and those a team or
+    organization owns, which name no user, where they are an active member."""
+    organization_ids = await ownership.member_organization_ids(user_id)
+    return {
+        "OR": [
+            {"userId": user_id},
+            {"userId": None, "organizationId": {"in": organization_ids}},
+        ]
+    }
 
 
 async def resolve_unique_library_agent_scope(
@@ -2840,6 +2863,7 @@ async def list_folders(
     include_relations: bool = True,
     organization_id: str | None = None,
     team_id_restriction: str | None = None,
+    reach: prisma.types.LibraryFolderWhereInput | None = None,
 ) -> list[library_model.LibraryFolder]:
     """
     Lists folders for a user, optionally filtered by parent.
@@ -2849,6 +2873,7 @@ async def list_folders(
         parent_id: If provided, only returns folders with this parent.
                    If None, returns root-level folders.
         include_relations: Whether to include agent and subfolder relations for counts.
+        reach: Only the folders this filter matches too (`_fetch_user_folders`).
 
     Returns:
         A list of LibraryFolder objects.
@@ -2861,6 +2886,7 @@ async def list_folders(
         include_relations=include_relations,
         organization_id=organization_id,
         team_id_restriction=team_id_restriction,
+        reach=reach,
     )
 
     return [
@@ -2877,12 +2903,14 @@ async def get_folder_tree(
     user_id: str,
     organization_id: str | None = None,
     team_id_restriction: str | None = None,
+    reach: prisma.types.LibraryFolderWhereInput | None = None,
 ) -> list[library_model.LibraryFolderTree]:
     """
     Gets the full folder tree for a user.
 
     Args:
         user_id: The ID of the user.
+        reach: Only the folders this filter matches too (`_fetch_user_folders`).
 
     Returns:
         A list of LibraryFolderTree objects (root folders with nested children).
@@ -2894,6 +2922,7 @@ async def get_folder_tree(
         user_id,
         organization_id=organization_id,
         team_id_restriction=team_id_restriction,
+        reach=reach,
     )
 
     # Build a map of folder ID to folder data
@@ -2936,6 +2965,7 @@ async def _fetch_user_folders(
     include_relations: bool = True,
     organization_id: str | None = None,
     team_id_restriction: str | None = None,
+    reach: prisma.types.LibraryFolderWhereInput | None = None,
 ) -> list[prisma.models.LibraryFolder]:
     """
     Shared helper to fetch folders for a user with consistent query params.
@@ -2948,6 +2978,10 @@ async def _fetch_user_folders(
         organization_id, team_id_restriction: With ``organization_id``, only
             the folders in exactly this organization and team (``None`` being
             the organization's home).
+        reach: Only the folders this filter matches too, such as the
+            organization an External API credential reaches. It is the
+            query's ``AND``, so it narrows the read and replaces none of the
+            other keys.
 
     Returns:
         A list of raw Prisma LibraryFolder records.
@@ -2961,6 +2995,8 @@ async def _fetch_user_folders(
         where_clause["teamId"] = team_id_restriction
     if extra_where:
         where_clause.update(extra_where)
+    if reach is not None:
+        where_clause["AND"] = [reach]
 
     return await prisma.models.LibraryFolder.prisma().find_many(
         where=where_clause,
@@ -3008,6 +3044,18 @@ async def get_folder(
         agent_count=len(folder.LibraryAgents) if folder.LibraryAgents else 0,
         subfolder_count=len(folder.Children) if folder.Children else 0,
     )
+
+
+async def get_folder_scope(
+    folder_id: str, user_id: str
+) -> tuple[str | None, str | None] | None:
+    """Where *user_id*'s live folder *folder_id* is, its organization and
+    team, for a caller to judge before it reads the folder in that scope
+    (`get_folder`); None for no such folder of theirs."""
+    folder = await prisma.models.LibraryFolder.prisma().find_first(
+        where={"id": folder_id, "userId": user_id, "isDeleted": False}
+    )
+    return (folder.organizationId, folder.teamId) if folder else None
 
 
 async def create_folder(

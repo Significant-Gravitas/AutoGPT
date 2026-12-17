@@ -662,9 +662,7 @@ async def test_an_id_in_another_organization_stops_the_call_before_the_tool(
         return_value=_token(APIKeyPermission.WRITE_LIBRARY),
     )
     library = mocker.patch("backend.api.external.v2.mcp_tenancy.library_db")
-    library.return_value.get_folder = mock.AsyncMock(
-        return_value=SimpleNamespace(organization_id="org-2")
-    )
+    library.return_value.get_folder_scope = mock.AsyncMock(return_value=("org-2", None))
     run = mocker.patch.object(type(TOOL_REGISTRY["delete_folder"]), "_execute")
 
     result = await _call("delete_folder", {"folder_id": "folder-1"})
@@ -679,7 +677,7 @@ async def test_an_id_in_another_organization_stops_the_call_before_the_tool(
         "message": "Folder #folder-1 not found",
         "error": "folder_not_found",
     }
-    library.return_value.get_folder.assert_awaited_once_with("folder-1", "user-1")
+    library.return_value.get_folder_scope.assert_awaited_once_with("folder-1", "user-1")
 
 
 async def test_a_list_longer_than_the_tool_takes_stops_the_call_unread(
@@ -1149,7 +1147,7 @@ async def test_a_tool_called_over_mcp_runs_without_waiting_for_an_approval(
     assert session.external_permissions == frozenset(_tool_scopes("delete_folder"))
     assert (session.organization_id, session.team_id) == ("org-1", "team-1")
     no_tenancy_lookups.assert_awaited_once_with(
-        "delete_folder", {"folder_id": "folder-1"}, "user-1", "org-1"
+        "delete_folder", {"folder_id": "folder-1"}, "user-1", "org-1", None
     )
 
 

@@ -16,6 +16,7 @@ from backend.api.features.library import db as library_db
 from backend.api.features.search.hybrid_search import (
     SEARCH_QUERY_CUT_NOTICE,
     HybridSearchRow,
+    SearchReach,
     bound_search_query,
     unified_hybrid_search,
 )
@@ -87,6 +88,11 @@ async def search(
         page=page.page,
         page_size=page.limit,
         user_id=auth.user_id,
+        # Scored, counted and paged over what the key reaches.
+        reach=SearchReach(
+            organization_id=auth.organization_id,
+            team_id_restriction=auth.team_id_restriction,
+        ),
     )
     results = await _in_tenant_results(results, auth)
 
@@ -114,9 +120,10 @@ async def _in_tenant_results(
 ) -> list[HybridSearchRow]:
     """Drop the library agents and workspace files the credential can't reach.
 
-    The search index records whose a row is but not where it lives, so a match
-    from the user's other organization, or another team than the one a key is
-    pinned to (`reaches`), or a deleted entry, is removed here.
+    The search index records whose a row is but not where it lives, so the
+    search's own query keeps to the key's reach (`SearchReach`); this keeps a
+    row that changed place, or was deleted, since out of the answer too
+    (`reaches`).
     """
     agent_scopes, file_scopes = await asyncio.gather(
         library_db.get_library_agent_scopes(

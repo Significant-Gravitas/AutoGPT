@@ -273,16 +273,6 @@ _LISTINGS = {
         Mock(presets=[], pagination=_PAGE),
         {"team_id": (TEAM_A, None), "enforce_team_scope": (True, False)},
     ),
-    "folders": (
-        "backend.api.features.library.db.list_folders",
-        [],
-        {"team_id_restriction": (TEAM_A, None)},
-    ),
-    "folder_tree": (
-        "backend.api.features.library.db.get_folder_tree",
-        [],
-        {"team_id_restriction": (TEAM_A, None)},
-    ),
     "submissions": (
         "backend.api.features.store.db.get_store_submissions",
         Mock(submissions=[], pagination=_PAGE),
@@ -306,7 +296,6 @@ async def test_a_listing_passes_a_pinned_keys_team_to_its_query(
     pinned passes no team, and lists what it did."""
     from .credits import get_cost_summary
     from .library.agents import list_library_agents
-    from .library.folders import get_folder_tree, list_folders
     from .library.presets import list_presets
     from .marketplace import list_submissions
     from .runs import list_reviews, list_runs
@@ -328,8 +317,6 @@ async def test_a_listing_passes_a_pinned_keys_team_to_its_query(
             published=None, favorite=None, page=page, auth=auth
         ),
         "presets": lambda: list_presets(graph_id=None, page=page, auth=auth),
-        "folders": lambda: list_folders(parent_id=None, page=page, auth=auth),
-        "folder_tree": lambda: get_folder_tree(page=page, auth=auth),
         "submissions": lambda: list_submissions(page=page, auth=auth),
         "cost_summary": lambda: get_cost_summary(
             since=None, until=None, top_runs_limit=10, auth=auth
@@ -729,6 +716,93 @@ async def test_org_a_key_cannot_read_an_org_b_library_agent(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [False, True], ids=["unpinned", "pinned"])
+async def test_a_trigger_is_set_up_where_the_request_acts(
+    mocker: pytest_mock.MockFixture, pinned: bool
+) -> None:
+    """In the team the request acts in, with its workflow's expert found
+    there too, as the internal route sets one up: a key pinned to the team,
+    or one that selected it."""
+    from .library.presets import setup_trigger
+    from .models import AgentTriggerSetupRequest
+
+    mocker.patch(
+        "backend.api.external.v2.library.presets._graph_in_tenant",
+        new_callable=AsyncMock,
+    )
+    expert = mocker.patch(
+        "backend.api.features.experts.experts_db.resolve_expert_for_graph",
+        new_callable=AsyncMock,
+        return_value=None,
+    )
+    setup = mocker.patch(
+        "backend.api.features.library.triggers.setup_triggered_preset",
+        new_callable=AsyncMock,
+    )
+    mocker.patch("backend.api.external.v2.library.presets.AgentPreset.from_internal")
+    auth = _pinned(ORG_A, TEAM_A) if pinned else _key_for(ORG_A, team_id=TEAM_A)
+
+    await setup_trigger(
+        request=AgentTriggerSetupRequest(
+            name="On a message",
+            description="",
+            graph_id="graph-1",
+            graph_version=1,
+            trigger_config={},
+            inputs={},
+            credentials_inputs={},
+        ),
+        auth=auth,
+    )
+
+    made = setup.await_args.kwargs
+    assert (made["organization_id"], made["team_id"]) == (ORG_A, TEAM_A)
+    found = expert.await_args.kwargs
+    assert (found["organization_id"], found["team_id"], found["enforce_scope"]) == (
+        ORG_A,
+        TEAM_A,
+        True,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [False, True], ids=["unpinned", "pinned"])
+@pytest.mark.parametrize("route", ["read", "fork"])
+async def test_a_library_entry_out_of_reach_answers_as_a_missing_one(
+    mocker: pytest_mock.MockFixture, route: str, pinned: bool
+) -> None:
+    """The same 404 and words for an entry in another organization as for
+    one that doesn't exist, a fork's source included, so the answer doesn't
+    say which."""
+    from .library.agents import fork_library_agent, get_library_agent
+
+    lookup = mocker.patch(
+        "backend.api.features.library.db.get_library_agent", new_callable=AsyncMock
+    )
+    mocker.patch(
+        "backend.api.external.v2.tenancy.resolve_graph_grant",
+        new_callable=AsyncMock,
+        return_value=None,
+    )
+    auth = _pinned(ORG_A, TEAM_A) if pinned else _key_for(ORG_A)
+    call = {
+        "read": lambda: get_library_agent(agent_id="la-1", auth=auth),
+        "fork": lambda: fork_library_agent(agent_id="la-1", auth=auth),
+    }[route]
+
+    lookup.return_value = Mock(
+        organization_id=ORG_B, team_id=None, graph_id="g1", graph_version=1
+    )
+    with pytest.raises(NotFoundError) as elsewhere:
+        await call()
+    lookup.side_effect = NotFoundError("Library agent #la-1 not found")
+    with pytest.raises(NotFoundError) as missing:
+        await call()
+
+    assert str(elsewhere.value) == str(missing.value) == "Library entry #la-1 not found"
+
+
+@pytest.mark.asyncio
 async def test_org_a_key_cannot_run_an_org_b_library_agent(
     mocker: pytest_mock.MockFixture,
 ) -> None:
@@ -896,9 +970,14 @@ async def test_org_a_key_cannot_delete_an_org_b_folder(
     from .library.folders import delete_folder
 
     mocker.patch(
-        "backend.api.features.library.db.get_folder",
+        "backend.api.features.library.db.get_folder_scope",
         new_callable=AsyncMock,
-        return_value=Mock(organization_id=ORG_B),
+        return_value=(ORG_B, None),
+    )
+    mocker.patch(
+        "backend.api.external.v2.library.helpers.get_user_team_ids",
+        new_callable=AsyncMock,
+        return_value=[],
     )
     delete = mocker.patch(
         "backend.api.features.library.db.delete_folder", new_callable=AsyncMock

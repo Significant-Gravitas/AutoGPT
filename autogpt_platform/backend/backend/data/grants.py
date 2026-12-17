@@ -67,7 +67,11 @@ async def team_graph_grants(
     that hold for *user_id*: what `resolve_graph_grants` finds for each of
     them, with that organization and team, for a listing."""
     grant_rows = await prisma.agentgraphgrant.find_many(
-        where={"organizationId": organization_id, "principalId": team_id}
+        where={
+            "organizationId": organization_id,
+            "principalType": GrantPrincipalType.TEAM,
+            "principalId": team_id,
+        }
     )
     return await _held_by(user_id, grant_rows, capability)
 

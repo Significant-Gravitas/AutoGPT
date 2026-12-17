@@ -428,6 +428,9 @@ class TenantedAccessToken(AccessToken):
 
     organization_id: str
     team_id: str | None = None
+    # The team the credential is held to (`v2.tenancy.reaches`): None but
+    # for a key restricted to a team of a company organization.
+    team_id_restriction: str | None = None
     role_refusal: str | None = None
 
 
@@ -462,7 +465,7 @@ class ExternalAPITokenVerifier(TokenVerifier):
             logger.warning(f"Rejecting MCP token for banned user {auth.user_id}")
             return None
         try:
-            organization_id, team_id = await resolve_credential_tenancy(auth)
+            tenancy = await resolve_credential_tenancy(auth)
         except NotAuthorizedError as e:
             logger.warning(f"Rejecting MCP token for {auth.user_id}: {e}")
             return None
@@ -470,10 +473,11 @@ class ExternalAPITokenVerifier(TokenVerifier):
             token=token,
             client_id=auth.user_id,
             scopes=[s.value for s in auth.scopes],
-            organization_id=organization_id,
-            team_id=team_id,
+            organization_id=tenancy.organization_id,
+            team_id=tenancy.team_id,
+            team_id_restriction=tenancy.team_id_restriction,
             role_refusal=await resource_role_refusal(
-                auth.user_id, organization_id, team_id
+                auth.user_id, tenancy.organization_id, tenancy.team_id
             ),
         )
 
@@ -528,7 +532,11 @@ def _create_tool_handler(
         strip_tenanted_ids(tool.name, kwargs)
         try:
             await check_ids_in_tenant(
-                tool.name, kwargs, access_token.client_id, access_token.organization_id
+                tool.name,
+                kwargs,
+                access_token.client_id,
+                access_token.organization_id,
+                access_token.team_id_restriction,
             )
         except NotInTenant as e:
             with answering_external_caller(True):
@@ -576,6 +584,7 @@ async def _run_tool(
         team_id=access_token.team_id,
     )
     session.external_caller = True
+    session.external_team_id_restriction = access_token.team_id_restriction
     session.external_permissions = frozenset(
         APIKeyPermission(scope) for scope in access_token.scopes
     )

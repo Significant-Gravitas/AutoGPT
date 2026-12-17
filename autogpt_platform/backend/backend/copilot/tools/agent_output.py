@@ -32,7 +32,7 @@ from .execution_utils import (
     summarize_node_failures,
     wait_for_execution,
 )
-from .external_scope import external_tenant, in_tenant
+from .external_scope import external_tenant, in_external_reach, in_tenant
 from .models import (
     AgentOutputResponse,
     ErrorResponse,
@@ -92,7 +92,6 @@ async def _finished_runs(
     held: list[GraphExecutionMeta],
     user_id: str,
     session: ChatSession,
-    tenant: str | None,
 ) -> list[GraphExecutionMeta]:
     """The workflow's recent finished runs, for timing an MCP client's next
     look at a run still going, when none came with it: a run read by its id
@@ -112,9 +111,13 @@ async def _finished_runs(
         expert_id=session.expert_id,
     )
     # Filtered here, not in the query, because an untagged run counts in every
-    # organization. Another organization's runs can fill the ten, which leaves
+    # organization. Runs the call doesn't reach can fill the ten, which leaves
     # the default and only makes the client look sooner.
-    return [run for run in runs if in_tenant(run.organization_id, tenant)]
+    return [
+        run
+        for run in runs
+        if in_external_reach(session, run.organization_id, run.team_id)
+    ]
 
 
 class Miss(BaseModel):
@@ -791,9 +794,7 @@ class AgentOutputTool(BaseTool):
                     input_data.show_execution_details and not session.external_caller
                 ),
                 external_caller=session.external_caller,
-                finished_runs=await _finished_runs(
-                    execution, [], user_id, session, tenant
-                ),
+                finished_runs=await _finished_runs(execution, [], user_id, session),
             )
 
         # Resolve agent from identifiers
@@ -877,7 +878,7 @@ class AgentOutputTool(BaseTool):
             ),
             external_caller=session.external_caller,
             finished_runs=await _finished_runs(
-                execution, available_executions, user_id, session, tenant
+                execution, available_executions, user_id, session
             ),
         )
 

@@ -343,6 +343,26 @@ async def test_a_pinned_key_cant_read_rows_outside_its_team(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("fork", [False, True], ids=["read", "fork"])
+async def test_a_pinned_key_cant_tell_another_teams_entry_from_a_missing_one(
+    v2: httpx.AsyncClient, world: World, fork: bool
+):
+    """Team B's library entry and an id that names nothing answer with the
+    same 404 and words, a fork's source as a read."""
+    call = v2.post if fork else v2.get
+    path = "/library/agents/{}/fork" if fork else "/library/agents/{}"
+    others, missing_id = world.rows[B].entry, _new_id()
+
+    other = await call(path.format(others), headers=world.pinned)
+    missing = await call(path.format(missing_id), headers=world.pinned)
+
+    assert other.status_code == missing.status_code == 404, other.text
+    assert _message(other).replace(others, "#") == _message(missing).replace(
+        missing_id, "#"
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_pinned_key_reads_its_own_teams_run_in_full(
     v2: httpx.AsyncClient, world: World
 ):
@@ -466,6 +486,41 @@ async def test_a_pinned_key_lists_and_deletes_only_its_teams_schedules(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("key", ["pinned", "unpinned"])
+async def test_a_key_cant_delete_a_schedule_someone_else_owns(
+    v2: httpx.AsyncClient, world: World, scheduler: InProcessScheduler, key: str
+):
+    """A teammate's schedule in team A, which the key lists, answers its
+    delete with the same 404 and words as a schedule that doesn't exist, and
+    stays."""
+    theirs = world.rows[A].model_copy(
+        update={"user": f"teammate-{uuid.uuid4().hex[:8]}", "schedule": _new_id()}
+    )
+    scheduler.hold(theirs)
+    headers = getattr(world, key)
+    missing_id = _new_id()
+
+    listed = await v2.get("/schedules", headers=headers)
+    refused = await v2.delete(f"/schedules/{theirs.schedule}", headers=headers)
+    missing = await v2.delete(f"/schedules/{missing_id}", headers=headers)
+
+    assert theirs.schedule in ids(listed)
+    assert refused.status_code == missing.status_code == 404, refused.text
+    assert _message(refused).replace(theirs.schedule, "#") == _message(missing).replace(
+        missing_id, "#"
+    )
+    assert theirs.schedule in scheduler.jobs
+
+
+def _new_id() -> str:
+    return str(uuid.uuid4())
+
+
+def _message(answer: httpx.Response) -> str:
+    return answer.json()["error"]["message"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_pinned_key_makes_presets_and_schedules_in_its_team(
     v2: httpx.AsyncClient, world: World, scheduler: InProcessScheduler
 ):
@@ -496,24 +551,68 @@ async def test_a_pinned_key_makes_presets_and_schedules_in_its_team(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_key_that_isnt_pinned_makes_presets_where_the_request_acts(
+    v2: httpx.AsyncClient, world: World
+):
+    """As the app makes them: on team A's workflow in team A, when the
+    request selects it; on the home's workflow at the home; and not on team
+    A's workflow from the home."""
+    a, home = world.rows[A], world.rows[HOME]
+    in_team_a = {**world.unpinned, "X-Team-Id": a.team or ""}
+    made: list[str] = []
+    try:
+        in_team = await v2.post(
+            "/library/presets", headers=in_team_a, json=_preset_on(a)
+        )
+        at_home = await v2.post(
+            "/library/presets", headers=world.unpinned, json=_preset_on(home)
+        )
+        refused = await v2.post(
+            "/library/presets", headers=world.unpinned, json=_preset_on(a)
+        )
+        made = [
+            answer.json()["id"]
+            for answer in (in_team, at_home)
+            if answer.status_code == 201
+        ]
+
+        assert in_team.status_code == 201, in_team.text
+        assert (in_team.json()["organization_id"], in_team.json()["team_id"]) == (
+            world.org,
+            a.team,
+        )
+        assert at_home.status_code == 201, at_home.text
+        assert (at_home.json()["organization_id"], at_home.json()["team_id"]) == (
+            world.org,
+            None,
+        )
+        assert refused.status_code == 404, refused.text
+    finally:
+        await prisma.agentpreset.delete_many(where={"id": {"in": made}})
+
+
+def _preset_on(rows: Rows) -> dict:
+    return {
+        "name": _name(),
+        "graph_id": rows.graph,
+        "graph_version": rows.graph_version,
+    }
+
+
+@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("path", list(LISTS))
 async def test_a_key_that_isnt_pinned_still_lists_every_place(
     v2: httpx.AsyncClient, world: World, path: str
 ):
-    """Its owner's rows in both teams and at the organization's home.
-    Folders list one place at a time: the request's."""
-    kind = LISTS[path]
+    """Its owner's rows in both teams and at the organization's home."""
     listed = await v2.get(path, headers=world.unpinned)
 
     assert listed.status_code == 200, listed.text
-    if kind == "folder":
-        assert ids(listed) == world.ids(kind, HOME)
-    else:
-        assert ids(listed) == world.ids(kind, *PLACES)
+    assert ids(listed) == world.ids(LISTS[path], *PLACES)
 
 
 @pytest.mark.asyncio(loop_scope="session")
-@pytest.mark.parametrize("kind", ["graph", "run", "entry", "preset"])
+@pytest.mark.parametrize("kind", list(READS))
 @pytest.mark.parametrize("place", PLACES)
 async def test_a_key_that_isnt_pinned_still_reads_every_place(
     v2: httpx.AsyncClient, world: World, kind: str, place: str
@@ -523,6 +622,84 @@ async def test_a_key_that_isnt_pinned_still_reads_every_place(
     )
 
     assert read.status_code == 200, read.text
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("key", ["pinned", "unpinned", "unpinned in a team"])
+async def test_a_key_changes_the_folders_it_reaches(
+    v2: httpx.AsyncClient, world: World, key: str
+):
+    """Folders the key makes where the request acts: in its team when pinned,
+    in the team a key that isn't pinned asks for, and at the organization's
+    home otherwise. Each is read, renamed, one moved under the other, then
+    both deleted, each where the folder is, not where the key is held."""
+    headers = (
+        {**world.unpinned, "X-Team-Id": world.rows[A].team or ""}
+        if key == "unpinned in a team"
+        else getattr(world, key)
+    )
+    made = [
+        await v2.post("/library/folders", headers=headers, json={"name": _name()})
+        for _ in range(2)
+    ]
+    assert [answer.status_code for answer in made] == [201, 201], made[0].text
+    parent, child = (answer.json()["id"] for answer in made)
+    new_name = _name()
+
+    read = await v2.get(f"/library/folders/{parent}", headers=headers)
+    renamed = await v2.patch(
+        f"/library/folders/{parent}", headers=headers, json={"name": new_name}
+    )
+    moved = await v2.post(
+        f"/library/folders/{child}/move",
+        headers=headers,
+        json={"target_parent_id": parent},
+    )
+    deleted = await v2.delete(f"/library/folders/{parent}", headers=headers)
+
+    assert read.status_code == 200, read.text
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["name"] == new_name
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["parent_id"] == parent
+    assert deleted.status_code == 204, deleted.text
+    assert not await prisma.libraryfolder.find_many(
+        where={"id": {"in": [parent, child]}, "isDeleted": False}
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_key_that_isnt_pinned_cant_reach_a_folder_in_a_team_its_owner_left(
+    v2: httpx.AsyncClient, world: World
+):
+    """As the app shows folders: its owner's folder in a team they are no
+    longer active in is neither listed nor read."""
+    team = await prisma.team.create(data={"name": "Team left", "orgId": world.org})
+    await prisma.teammember.create(
+        data={"teamId": team.id, "userId": world.user, "status": "ACTIVE"}
+    )
+    folder = await prisma.libraryfolder.create(
+        data={
+            "name": _name(),
+            "userId": world.user,
+            "organizationId": world.org,
+            "teamId": team.id,
+        }
+    )
+    await prisma.teammember.update_many(
+        where={"teamId": team.id, "userId": world.user}, data={"status": "REMOVED"}
+    )
+
+    listed = await v2.get("/library/folders", headers=world.unpinned)
+    read = await v2.get(f"/library/folders/{folder.id}", headers=world.unpinned)
+
+    assert listed.status_code == 200, listed.text
+    assert folder.id not in ids(listed)
+    assert read.status_code == 404, read.text
+
+
+def _name() -> str:
+    return f"Folder {uuid.uuid4().hex[:8]}"
 
 
 @pytest.mark.asyncio(loop_scope="session")

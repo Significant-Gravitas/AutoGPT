@@ -21,6 +21,7 @@ from backend.api.external.v2.mcp_server import (
     MCPMount,
     TenantedAccessToken,
 )
+from backend.api.external.v2.tenancy import CredentialTenancy
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.auth.oauth import ACCESS_TOKEN_PREFIX, InvalidTokenError
 
@@ -124,7 +125,7 @@ def test_a_credential_the_rate_limiter_verified_is_not_verified_again(
     mocker.patch(
         "backend.api.external.v2.mcp_server.resolve_credential_tenancy",
         new_callable=AsyncMock,
-        return_value=("org-1", None),
+        return_value=CredentialTenancy(organization_id="org-1"),
     )
     mocker.patch(
         "backend.api.external.v2.mcp_server.resource_role_refusal",
@@ -189,7 +190,7 @@ async def test_the_token_carries_why_the_callers_role_keeps_them_from_workflows(
     mocker.patch(
         "backend.api.external.v2.mcp_server.resolve_credential_tenancy",
         new_callable=AsyncMock,
-        return_value=("org-1", "team-1"),
+        return_value=CredentialTenancy(organization_id="org-1", team_id="team-1"),
     )
     refusal = mocker.patch(
         "backend.api.external.v2.mcp_server.resource_role_refusal",
@@ -229,7 +230,7 @@ async def test_a_banned_owners_credential_gets_no_mcp_session(
     mocker.patch(
         "backend.api.external.v2.mcp_server.resolve_credential_tenancy",
         new_callable=AsyncMock,
-        return_value=("org-1", None),
+        return_value=CredentialTenancy(organization_id="org-1"),
     )
     mocker.patch(
         "backend.api.external.v2.mcp_server.resource_role_refusal",
@@ -270,7 +271,7 @@ async def test_a_closed_accounts_credential_gets_no_mcp_session(
     mocker.patch(
         "backend.api.external.v2.mcp_server.resolve_credential_tenancy",
         new_callable=AsyncMock,
-        return_value=("org-1", None),
+        return_value=CredentialTenancy(organization_id="org-1"),
     )
     remember_account_closed(owner.user_id)
     try:

@@ -200,23 +200,50 @@ def _is_route(decorator: ast.expr) -> bool:
 
 
 def _reachable(route: str) -> list[ast.AST]:
-    """The route's handler and the functions of its own module it calls,
-    directly or through each other."""
-    module = route.rsplit(".", 1)[0]
-    functions = {
+    """The route's handler and the functions it calls, directly or through
+    each other: of its own module, or one of v2's it imports them from."""
+    module, handler = route.rsplit(".", 1)
+    seen: dict[tuple[str, str], ast.AST] = {}
+    pending = [(module, handler)]
+    while pending:
+        key = pending.pop()
+        function = _functions(key[0]).get(key[1])
+        if key in seen or function is None:
+            continue
+        seen[key] = function
+        imported = _imported(key[0])
+        pending.extend(
+            imported.get(name, (key[0], name)) for name in _called_names(function)
+        )
+    return list(seen.values())
+
+
+def _functions(module: str) -> dict[str, ast.AST]:
+    """The top-level functions of v2 module *module* (`library/folders`)."""
+    path = V2_ROOT / f"{module}.py"
+    if not path.is_file():
+        return {}
+    return {
         node.name: node
-        for node in _parsed(V2_ROOT / f"{module}.py").body
+        for node in _parsed(path).body
         if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef))
     }
-    seen: dict[str, ast.AST] = {}
-    pending = [route.rsplit(".", 1)[1]]
-    while pending:
-        name = pending.pop()
-        if name in seen or name not in functions:
+
+
+def _imported(module: str) -> dict[str, tuple[str, str]]:
+    """The names *module* imports from another v2 module by a relative
+    import, each with the module that defines it."""
+    package = module.split("/")[:-1]
+    names: dict[str, tuple[str, str]] = {}
+    for node in _parsed(V2_ROOT / f"{module}.py").body:
+        if not (isinstance(node, ast.ImportFrom) and node.level and node.module):
             continue
-        seen[name] = functions[name]
-        pending.extend(_called_names(functions[name]))
-    return list(seen.values())
+        base = package[: len(package) - (node.level - 1)] if node.level > 1 else package
+        source = "/".join([*base, *node.module.split(".")])
+        names.update(
+            {alias.asname or alias.name: (source, alias.name) for alias in node.names}
+        )
+    return names
 
 
 def _called_names(function: ast.AST) -> list[str]:

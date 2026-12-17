@@ -38,7 +38,6 @@ from prisma.types import (
     AgentNodeCreateInput,
     AgentNodeLinkCreateInput,
     LibraryAgentWhereInput,
-    StoreListingVersionWhereInput,
 )
 from pydantic import (
     BaseModel,
@@ -2061,7 +2060,7 @@ _SUBMITTED_STATUSES: Final = list(SUBMITTED_TO_MARKETPLACE)
 
 def graph_in_library_filter(
     user_id: str,
-    graph_id: str | None,
+    graph_id: str,
     version: int | None,
     *,
     organization_id: str | None = None,
@@ -2072,26 +2071,28 @@ def graph_in_library_filter(
 
     One joined query, not two: `AgentGraph` here is the exact `(id, version)`
     pair, so separate queries could match the library row and the submission
-    on different versions when `version is None`. With no ``graph_id``, every
-    graph the user reads that way, for a listing.
+    on different versions when `version is None`.
     """
-    submitted: StoreListingVersionWhereInput = {
-        "submissionStatus": {"in": _SUBMITTED_STATUSES}
-    }
-    if graph_id is not None:
-        # agentGraphId is redundant -- the relation already pins (id, version)
-        # -- but it gives the subquery an indexed predicate instead of a scan
-        # over every listing version.
-        submitted["agentGraphId"] = graph_id
     where: LibraryAgentWhereInput = {
         "userId": user_id,
+        "agentGraphId": graph_id,
         # Archiving hides an agent, it does not revoke it; isDeleted is the
         # membership signal.
         "isDeleted": False,
-        "AgentGraph": {"is": {"StoreListingVersions": {"some": submitted}}},
+        "AgentGraph": {
+            "is": {
+                "StoreListingVersions": {
+                    # agentGraphId is redundant -- the relation already pins
+                    # (id, version) -- but it gives the subquery an indexed
+                    # predicate instead of a scan over every listing version.
+                    "some": {
+                        "agentGraphId": graph_id,
+                        "submissionStatus": {"in": _SUBMITTED_STATUSES},
+                    }
+                }
+            }
+        },
     }
-    if graph_id is not None:
-        where["agentGraphId"] = graph_id
     if version is not None:
         where["agentGraphVersion"] = version
     if organization_id is not None:
@@ -2822,22 +2823,31 @@ async def is_graph_version_owner(graph_id: str, version: int, user_id: str) -> b
     )
 
 
-async def get_owned_graph_organizations(
+async def get_owned_graph_scopes(
     user_id: str, graph_ids: list[str]
-) -> dict[str, str | None]:
-    """The organization of the version of each of these graphs that
-    ``get_graph(version=None)`` gives its owner, in one read of the tags.
+) -> dict[str, tuple[str | None, str | None]]:
+    """The organization and team of the version of each of these graphs that
+    ``get_graph(version=None)`` gives its owner: the user, or the team or
+    organization that owns it where they are an active member. One read of
+    the tags, after one of their memberships.
 
     Graphs the user has no version of are left out.
     """
     if not graph_ids:
         return {}
+    organization_ids = await ownership.member_organization_ids(user_id)
     graphs = await AgentGraph.prisma().find_many(
-        where={"id": {"in": graph_ids}, "userId": user_id},
+        where={
+            "id": {"in": graph_ids},
+            "OR": [
+                {"userId": user_id},
+                {"userId": None, "organizationId": {"in": organization_ids}},
+            ],
+        },
         order=_active_else_newest_order(None),
         distinct=["id"],
     )
-    return {graph.id: graph.organizationId for graph in graphs}
+    return {graph.id: (graph.organizationId, graph.teamId) for graph in graphs}
 
 
 async def assert_graph_within(

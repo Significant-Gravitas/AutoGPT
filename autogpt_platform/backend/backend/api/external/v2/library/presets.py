@@ -143,16 +143,14 @@ async def create_preset(
 
     # As on the internal routes: a graph one hired expert installed runs as
     # that expert's, under its budget, pause and credential grants.
-    expert_id = await experts_db.resolve_expert_for_graph(
-        auth.user_id, request.graph_id
-    )
+    expert_id = await _expert_for_graph(request.graph_id, auth)
     if expert_id:
         await execution_utils._enforce_expert_credential_scope(
             auth.user_id, expert_id, request.credentials_inputs
         )
-    # A key pinned to a team saves the preset in its team, as the web app does
-    # with that team selected; any other key where its graph is.
-    organization_id, team_id, held = _pinned_preset_scope(auth)
+    # Made where the request acts, as the web app makes one in the team
+    # selected or at the organization's home: on a workflow of that scope,
+    # or one in its library there.
     preset = await library_db.create_preset(
         user_id=auth.user_id,
         preset=LibraryAgentPresetCreatable(
@@ -165,9 +163,9 @@ async def create_preset(
             is_active=request.is_active,
         ),
         expert_id=expert_id,
-        organization_id=organization_id,
-        team_id=team_id,
-        enforce_scope=held,
+        organization_id=auth.organization_id,
+        team_id=auth.team_id,
+        enforce_scope=True,
     )
     return AgentPreset.from_internal(preset)
 
@@ -198,8 +196,7 @@ async def setup_trigger(
     """
     await _graph_in_tenant(request.graph_id, request.graph_version, auth)
 
-    # As `create_preset`: a key pinned to a team sets the trigger up there.
-    organization_id, team_id = pinned_scope(auth)
+    # As `create_preset`: set up where the request acts.
     preset = await triggers.setup_triggered_preset(
         user_id=auth.user_id,
         graph_id=request.graph_id,
@@ -209,11 +206,9 @@ async def setup_trigger(
         trigger_config=request.trigger_config,
         constant_inputs=request.inputs,
         agent_credentials=request.credentials_inputs,
-        expert_id=await experts_db.resolve_expert_for_graph(
-            auth.user_id, request.graph_id
-        ),
-        organization_id=organization_id,
-        team_id=team_id,
+        expert_id=await _expert_for_graph(request.graph_id, auth),
+        organization_id=auth.organization_id,
+        team_id=auth.team_id,
     )
     return AgentPreset.from_internal(preset)
 
@@ -455,8 +450,8 @@ async def _preset_in_tenant(preset_id: str, auth: TenantContext) -> LibraryAgent
 def _pinned_preset_scope(
     auth: TenantContext,
 ) -> tuple[Optional[str], Optional[str], bool]:
-    """`pinned_scope`, and whether a preset lookup or write holds the key to
-    it: one pinned to a team finds and saves presets in its team only."""
+    """`pinned_scope`, and whether a preset lookup holds the key to it: one
+    pinned to a team finds presets in its team only."""
     organization_id, team_id = pinned_scope(auth)
     return organization_id, team_id, team_id is not None
 
@@ -492,3 +487,15 @@ def secret_trigger_inputs() -> frozenset[str]:
 
 def _kept_secrets(saved: dict) -> dict:
     return {name: saved[name] for name in secret_trigger_inputs() if name in saved}
+
+
+async def _expert_for_graph(graph_id: str, auth: TenantContext) -> Optional[str]:
+    """The hired expert *graph_id* runs as (`resolve_expert_for_graph`), found
+    where the request acts, as the internal routes find it."""
+    return await experts_db.resolve_expert_for_graph(
+        auth.user_id,
+        graph_id,
+        organization_id=auth.organization_id,
+        team_id=auth.team_id,
+        enforce_scope=True,
+    )

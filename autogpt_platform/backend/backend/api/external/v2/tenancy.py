@@ -396,16 +396,28 @@ def owned_by_caller(resource: OwnedT, auth: TenantContext, what: str) -> OwnedT:
     return resource
 
 
-async def resolve_credential_tenancy(
-    auth: APIAuthorizationInfo,
-) -> tuple[str, Optional[str]]:
-    """The org and team a credential is bound to, independent of any request.
+class CredentialTenancy(BaseModel):
+    """Where a credential acts, independent of any request, and the team it
+    is held to (`TenantContext.team_id_restriction`)."""
 
-    Also used by the MCP server, which authenticates outside the dependency
-    chain and so cannot go through `resolve_tenant`.
+    organization_id: str
+    team_id: Optional[str] = None
+    team_id_restriction: Optional[str] = None
+
+
+async def resolve_credential_tenancy(auth: APIAuthorizationInfo) -> CredentialTenancy:
+    """The org and team a credential is bound to, independent of any request,
+    and the team it is held to.
+
+    Used by the MCP server, which authenticates outside the dependency chain
+    and so cannot go through `resolve_tenant`.
     """
     scope = await resolve_credential_scope_of(auth)
-    return scope.organization_id, scope.team_id
+    return CredentialTenancy(
+        organization_id=scope.organization_id,
+        team_id=scope.team_id,
+        team_id_restriction=_team_restriction(auth, scope),
+    )
 
 
 async def resolve_credential_scope_of(auth: APIAuthorizationInfo) -> CredentialScope:

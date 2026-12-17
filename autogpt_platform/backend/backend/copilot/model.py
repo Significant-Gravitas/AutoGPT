@@ -761,6 +761,12 @@ class ChatSession(ChatSessionInfo):
     never pass; the client is offered those same tools and decides itself
     when to call them. Never persisted."""
 
+    external_team_id_restriction: str | None = Field(default=None, exclude=True)
+    """Runtime: the team of the chat's organization an External API
+    credential behind an external call is restricted to, whose rows alone it
+    reaches (`api.external.v2.tenancy.reaches`); None for any other caller.
+    Never persisted."""
+
     external_permissions: frozenset[APIKeyPermission] = Field(
         default=frozenset(), exclude=True
     )

@@ -18,7 +18,7 @@ from backend.data.tenancy import get_user_team_ids
 from backend.data.user import get_user_by_id
 from backend.executor.scheduler import GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
-from backend.util.exceptions import NotFoundError
+from backend.util.exceptions import NotAuthorizedError, NotFoundError
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from .library.helpers import assert_inputs_match
@@ -83,7 +83,9 @@ async def delete_schedule(
             schedule_id=schedule_id,
             user_id=auth.user_id,
         )
-    except NotFoundError:
+    except (NotFoundError, NotAuthorizedError):
+        # Another account's schedule, though the key may see it listed, gets
+        # the same 404 as a missing one, as on the internal routes.
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Schedule #{schedule_id} not found",
