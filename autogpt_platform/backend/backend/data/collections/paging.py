@@ -5,8 +5,8 @@ or deleted meanwhile never repeat a row or skip one that was already there."""
 import base64
 import binascii
 import json
+import re
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
 
 from pydantic import BaseModel, ValidationError
 
@@ -74,14 +74,15 @@ def _refuse_unreadable(mark: Mark, cast: str | None) -> None:
     try:
         datetime.fromisoformat(mark.created)
         if mark.value is not None and cast == "numeric":
-            readable = Decimal(mark.value).is_finite()
+            # Only the plain decimal form a page writes.
+            readable = re.fullmatch(r"-?[0-9]+(\.[0-9]+)?", mark.value) is not None
         else:
             readable = (
                 mark.value is None
                 or cast != "boolean"
                 or mark.value in ("true", "false")
             )
-    except (ValueError, InvalidOperation):
+    except ValueError:
         readable = False
     if not readable:
         raise CollectionError("That cursor isn't one this list gave")

@@ -16,7 +16,7 @@ CREATED = "2026-11-21 09:00:00.123"
         ("Oko Studio", "text"),
         ("40", "numeric"),
         ("-0.5", "numeric"),
-        ("1e+25", "numeric"),
+        ("10000000000000000000000000", "numeric"),
         (None, "numeric"),
         ("true", "boolean"),
         ("false", "boolean"),
@@ -32,6 +32,9 @@ def test_a_cursor_this_list_gave_is_read(value: str | None, cast: str | None):
         (None, None, "yesterday"),
         ("forty", "numeric", CREATED),
         ("NaN", "numeric", CREATED),
+        ("1e1000000", "numeric", CREATED),
+        ("٤٠", "numeric", CREATED),
+        ("４０", "numeric", CREATED),
         ("maybe", "boolean", CREATED),
     ],
 )
