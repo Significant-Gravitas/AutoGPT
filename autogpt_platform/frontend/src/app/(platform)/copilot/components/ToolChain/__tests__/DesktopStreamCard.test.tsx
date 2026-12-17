@@ -29,13 +29,10 @@ const OWNED = { ...STREAM, requires_auth: true };
 const LIVE_STREAM = "https://6080-sbx-1.e2b.app/vnc.html?password=pw";
 
 function previewAnswers(isServed: (token: string | null) => boolean) {
-  return http.get("/api/proxy/api/desktop-preview", ({ request }) =>
+  return http.get("/api/proxy/api/desktop-preview/stream", ({ request }) =>
     isServed(new URL(request.url).searchParams.get("token"))
-      ? new HttpResponse(null, {
-          status: 307,
-          headers: { Location: LIVE_STREAM },
-        })
-      : HttpResponse.json({ detail: "Desktop stream ended" }, { status: 410 }),
+      ? HttpResponse.json({ url: LIVE_STREAM })
+      : HttpResponse.json({ detail: "Preview unavailable" }, { status: 404 }),
   );
 }
 
@@ -89,7 +86,7 @@ describe("DesktopStreamCard", () => {
     ).toBeDefined();
     expect(capturePostHogEvent).not.toHaveBeenCalled();
 
-    // The turn ends and the box pauses: the link stops redirecting.
+    // The turn ends and the box pauses: the link's stream is no longer served.
     served = false;
     await vi.advanceTimersByTimeAsync(10_000);
 

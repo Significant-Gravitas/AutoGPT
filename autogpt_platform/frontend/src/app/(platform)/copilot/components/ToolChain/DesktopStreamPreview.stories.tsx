@@ -66,11 +66,8 @@ export const Stopped: Story = {
   parameters: {
     msw: {
       handlers: [
-        http.get("/api/proxy/api/desktop-preview", () =>
-          HttpResponse.json(
-            { detail: "Desktop stream ended" },
-            { status: 410 },
-          ),
+        http.get("/api/proxy/api/desktop-preview/stream", () =>
+          HttpResponse.json({ detail: "Preview unavailable" }, { status: 404 }),
         ),
       ],
     },

@@ -8,7 +8,7 @@ const POLL_MS = 10_000;
 
 /** Whether the box still serves the stream behind an owner-bound preview link.
  *  Every pause of the box (the end of each AutoPilot turn among them) stops
- *  the stream, and the link then answers 410 instead of redirecting to it. */
+ *  the stream, and the link's `/stream` lookup then answers 404. */
 export function useDesktopStreamLiveness(
   url: string,
   enabled: boolean,
@@ -54,20 +54,21 @@ export function useDesktopStreamLiveness(
 
 async function probe(url: string): Promise<StreamLiveness> {
   try {
-    const response = await fetch(url, {
-      redirect: "manual",
+    const response = await fetch(streamLookupURL(url), {
       cache: "no-store",
       credentials: "same-origin",
     });
-    // The redirect is to the live stream; a browser hides it as opaque.
-    if (
-      response.type === "opaqueredirect" ||
-      (response.status >= 300 && response.status < 400)
-    )
-      return "live";
-    if (response.status === 404 || response.status === 410) return "ended";
+    if (response.ok) return "live";
+    if (response.status === 404) return "ended";
     return "unknown";
   } catch {
     return "unknown";
   }
+}
+
+// The link's own route redirects whether or not its stream is live, so the
+// check asks the `/stream` lookup beside it, which answers 404 once it has stopped.
+function streamLookupURL(url: string): string {
+  const parsed = new URL(url, "https://origin.invalid");
+  return `${parsed.pathname}/stream${parsed.search}`;
 }
