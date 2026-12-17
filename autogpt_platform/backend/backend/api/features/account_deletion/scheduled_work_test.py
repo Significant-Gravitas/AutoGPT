@@ -103,6 +103,16 @@ def send_cancel(mocker: MockerFixture) -> AsyncMock:
 
 
 @pytest.fixture(autouse=True)
+def read_status(mocker: MockerFixture) -> AsyncMock:
+    """A run whose stop timed out has ended by the next read, unless a test says not."""
+    return mocker.patch(
+        f"{MODULE}.get_graph_execution_status",
+        new_callable=AsyncMock,
+        return_value=ExecutionStatus.TERMINATED,
+    )
+
+
+@pytest.fixture(autouse=True)
 def deactivate_presets(mocker: MockerFixture) -> AsyncMock:
     model = mocker.patch(f"{MODULE}.AgentPreset")
     model.prisma.return_value.update_many = AsyncMock(return_value=0)
@@ -250,6 +260,34 @@ async def test_runs_are_stopped_in_parallel(
     await stop_user_work(USER_ID)
 
     assert sorted(finished) == ["run-1", "run-2"]
+
+
+@pytest.mark.asyncio
+async def test_a_child_a_slow_parent_starts_after_its_stop_timed_out_is_stopped(
+    scheduler: MagicMock,
+    list_runs: AsyncMock,
+    stop_run: AsyncMock,
+    read_status: AsyncMock,
+):
+    """A parent still running when its stop gives up can start a child after the
+    first lookup; the second lookup waits for the parent to end, so it lists it."""
+    stopped: list[str] = []
+    reads = iter([ExecutionStatus.RUNNING, ExecutionStatus.TERMINATED])
+
+    async def stop(*, graph_exec_id: str, **_: object) -> None:
+        stopped.append(graph_exec_id)
+        if graph_exec_id == "parent":
+            raise TimeoutError("still running")
+
+    stop_run.side_effect = stop
+    read_status.side_effect = lambda **_: next(reads)
+    list_runs.side_effect = lambda **_: (
+        ["parent", "child"] if read_status.await_count == 2 else ["parent"]
+    )
+
+    await stop_user_work(USER_ID)
+
+    assert stopped == ["parent", "child"]
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
 """Stop a closing account's scheduled, triggered and running work."""
 
 import asyncio
+import contextlib
 import logging
 
 from prisma.models import AgentNode, AgentPreset
@@ -13,7 +14,11 @@ from backend.api.features.account_deletion.best_effort import (
     attempt_step,
     log_step_failure,
 )
-from backend.data.execution import ExecutionStatus, get_graph_execution_ids
+from backend.data.execution import (
+    ExecutionStatus,
+    get_graph_execution_ids,
+    get_graph_execution_status,
+)
 from backend.data.graph import set_node_webhook
 from backend.executor.scheduler import SchedulerClient
 from backend.executor.utils import send_graph_execution_cancel, stop_graph_execution
@@ -27,6 +32,9 @@ logger = logging.getLogger(__name__)
 STOP_WAIT_TIMEOUT_SECONDS = 1.0
 # How many of the user's runs are stopped at a time.
 STOP_CONCURRENCY = 4
+# How long, in all, the second lookup waits for runs whose stops timed out to end,
+# so a child one of them was starting is listed by then.
+LATE_CHILD_WAIT_SECONDS = 5.0
 
 _UNFINISHED_STATUSES = [
     ExecutionStatus.INCOMPLETE,
@@ -58,9 +66,10 @@ async def stop_user_work(user_id: str) -> None:
     this never raises, so the account can still be closed. Every call is
     bounded in time: it waits up to 5 s for running AutoPilot turns to end,
     and with every service hung it returns in about a minute, plus up to
-    ``STEP_TIMEOUT_SECONDS`` for each round of run cancels, and about
+    ``STEP_TIMEOUT_SECONDS`` for each round of run cancels, about
     ``STOP_WAIT_TIMEOUT_SECONDS`` for every ``STOP_CONCURRENCY`` running runs,
-    each stop cut off at ``STEP_TIMEOUT_SECONDS``.
+    each stop cut off at ``STEP_TIMEOUT_SECONDS``, and up to
+    ``LATE_CHILD_WAIT_SECONDS`` for runs that outlast their stop.
     """
     if not user_id:
         # An empty id would turn the run listing into "every user's runs".
@@ -160,11 +169,12 @@ async def _detach_triggered_nodes(user_id: str) -> None:
 
 async def _stop_unfinished_runs(user_id: str) -> None:
     run_ids = await _list_unfinished_runs(user_id)
-    await _stop_runs(user_id, run_ids)
+    slow = await _stop_runs(user_id, run_ids)
     if not run_ids:
         return
+    await attempt_step("wait for slow runs to end", user_id, _await_end(user_id, slow))
     # A run stopped while it started a child run left the child out of the list;
-    # the stops waited for their runs to end, so this lookup finds it.
+    # by now the run has ended, so this lookup finds it.
     listed = set(run_ids)
     await _stop_runs(
         user_id,
@@ -182,10 +192,13 @@ async def _list_unfinished_runs(user_id: str) -> list[str]:
     return run_ids or []
 
 
-async def _stop_runs(user_id: str, run_ids: list[str], cascade: bool = False) -> None:
+async def _stop_runs(
+    user_id: str, run_ids: list[str], cascade: bool = False
+) -> list[str]:
+    """Stop the runs, and return those still running when their stop gave up."""
     # Every cancel goes out first: the slots below bound only the waits for runs to end.
     await attempt_step("send its runs their cancels", user_id, _send_cancels(run_ids))
-    await gather_bounded(
+    ended = await gather_bounded(
         (
             attempt_step(
                 f"stop run #{run_id}", user_id, _stop_run(user_id, run_id, cascade)
@@ -194,6 +207,20 @@ async def _stop_runs(user_id: str, run_ids: list[str], cascade: bool = False) ->
         ),
         STOP_CONCURRENCY,
     )
+    return [run_id for run_id, done in zip(run_ids, ended) if done is False]
+
+
+async def _await_end(user_id: str, run_ids: list[str]) -> None:
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(LATE_CHILD_WAIT_SECONDS):
+            for run_id in run_ids:
+                while await _is_unfinished(user_id, run_id):
+                    await asyncio.sleep(0.1)
+
+
+async def _is_unfinished(user_id: str, run_id: str) -> bool:
+    status = await get_graph_execution_status(user_id=user_id, execution_id=run_id)
+    return status in _UNFINISHED_STATUSES
 
 
 async def _send_cancels(run_ids: list[str]) -> None:
@@ -201,7 +228,7 @@ async def _send_cancels(run_ids: list[str]) -> None:
         await send_graph_execution_cancel(graph_exec_id=run_id)
 
 
-async def _stop_run(user_id: str, run_id: str, cascade: bool) -> None:
+async def _stop_run(user_id: str, run_id: str, cascade: bool) -> bool:
     try:
         await stop_graph_execution(
             user_id=user_id,
@@ -214,3 +241,5 @@ async def _stop_run(user_id: str, run_id: str, cascade: bool) -> None:
             f"Account deletion sent a stop to run #{run_id} of user {user_id}, "
             f"which had not stopped after {STOP_WAIT_TIMEOUT_SECONDS:.0f}s"
         )
+        return False
+    return True
