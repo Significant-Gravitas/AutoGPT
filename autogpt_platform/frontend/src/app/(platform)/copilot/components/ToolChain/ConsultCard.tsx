@@ -12,6 +12,7 @@ import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
 import { CARD } from "./ResultCards";
 import { asObject, str, unescapePromptTags } from "./resultHelpers";
+import { useCardExpertTitle } from "./useCardExpertTitle";
 
 interface Props {
   output: Record<string, unknown>;
@@ -52,6 +53,7 @@ export function ConsultVerdictCard({ output }: Props) {
   const verdict = str(output, "verdict") ?? "";
   const style = VERDICTS[verdict];
   const reviewer = asObject(output.reviewer);
+  const reviewerTitle = useCardExpertTitle(reviewer);
   if (!style || !reviewer) return null;
 
   const quotes = Array.isArray(output.quotes)
@@ -71,21 +73,28 @@ export function ConsultVerdictCard({ output }: Props) {
           size={28}
         />
         <div className="min-w-0 flex-1">
-          <Text tone="emphasis" variant="body-medium" className="truncate">
+          <Text
+            tone="emphasis"
+            variant="body"
+            weight="medium"
+            className="truncate"
+          >
             {str(reviewer, "name") ?? "A teammate"}
           </Text>
           <Text tone="muted" variant="small" className="truncate">
-            {str(reviewer, "role") ?? "checked this"}
+            {reviewerTitle ?? "checked this"}
           </Text>
         </div>
         <span
           className={cn(
-            "flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5",
+            "flex shrink-0 items-center gap-1 rounded-pill px-2 py-0.5",
             style.chip,
           )}
         >
           <Icon icon={style.icon} size={14} />
-          <Text variant="small-medium">{style.label}</Text>
+          <Text variant="small" weight="medium">
+            {style.label}
+          </Text>
         </span>
       </div>
       {reason ? (

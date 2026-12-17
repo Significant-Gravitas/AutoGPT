@@ -2,7 +2,6 @@
 
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
-import { useEffect } from "react";
 import { environment } from "@/services/environment";
 
 import { MemoryLearningSection } from "./components/MemoryLearningSection";
@@ -18,10 +17,6 @@ import { useLearningHistory } from "./useLearningHistory";
 import { useMemoryPage } from "./useMemoryPage";
 
 export default function SettingsMemoryPage() {
-  useEffect(() => {
-    document.title = "Memory – AutoGPT Platform";
-  }, []);
-
   if (!environment.isGraphMemoryAvailable()) {
     return <UnavailableMemorySettings />;
   }

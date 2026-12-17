@@ -17,6 +17,7 @@ import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExe
 import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
 import { server } from "@/mocks/mock-server";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -229,6 +230,66 @@ test.each([
     expect(createdTemplates).toEqual([TEMPLATE_NAME, TEMPLATE_NAME]);
   },
 );
+
+// The run view's actions sit in the page below the lg breakpoint (1024 px)
+// and in a column beside it above it, as when a tablet turns
+const innerWidthDescriptor = Object.getOwnPropertyDescriptor(
+  window,
+  "innerWidth",
+);
+
+function setWindowWidth(width: number) {
+  act(() => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: width,
+    });
+    window.dispatchEvent(new Event("resize"));
+  });
+}
+
+// Puts window.innerWidth back as it was, its own property or not
+function restoreWindowWidth() {
+  act(() => {
+    if (innerWidthDescriptor) {
+      Object.defineProperty(window, "innerWidth", innerWidthDescriptor);
+    } else {
+      Reflect.deleteProperty(window, "innerWidth");
+    }
+    window.dispatchEvent(new Event("resize"));
+  });
+}
+
+test("a template dialog opened from the run view keeps what was typed as the window narrows past the lg breakpoint and widens again", async () => {
+  try {
+    const user = await renderWithRunSelected();
+    await openFromRunView(user);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Create Template",
+    });
+    await user.type(within(dialog).getByLabelText("Name"), TEMPLATE_NAME);
+
+    setWindowWidth(800);
+    const narrow = await screen.findByRole("dialog", {
+      name: "Create Template",
+    });
+    expect(within(narrow).getByLabelText("Name")).toHaveProperty(
+      "value",
+      TEMPLATE_NAME,
+    );
+
+    setWindowWidth(1280);
+    const wide = await screen.findByRole("dialog", {
+      name: "Create Template",
+    });
+    expect(within(wide).getByLabelText("Name")).toHaveProperty(
+      "value",
+      TEMPLATE_NAME,
+    );
+  } finally {
+    restoreWindowWidth();
+  }
+});
 
 test.each([
   ["the sidebar's menu", openFromSidebarMenu],

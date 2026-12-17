@@ -1,4 +1,7 @@
+import ast
+import inspect
 import json
+import logging
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -9,6 +12,11 @@ import pytest
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from prisma import Prisma
 
+from backend.api.features.search.embeddings import EMBEDDING_DIM
+from backend.api.features.search.hybrid_search import (
+    SEARCH_QUERY_TRUNCATED,
+    lexical_rank_tsquery_sql,
+)
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
 from backend.util.exceptions import (
     ConflictError,
@@ -16,6 +24,7 @@ from backend.util.exceptions import (
     NotAuthorizedError,
     NotFoundError,
     PreconditionFailed,
+    SubGraphsTooLargeError,
 )
 
 from . import categories as store_categories
@@ -35,6 +44,15 @@ async def setup_prisma():
     except prisma.errors.ClientAlreadyRegisteredError:
         pass
     yield
+
+
+@pytest.fixture(autouse=True)
+def _personal_org(mocker):
+    """A row written without an org takes the user's personal one."""
+    mocker.patch(
+        "backend.data.tenancy.personal_org_tenancy",
+        AsyncMock(return_value=("org-personal", "team-default")),
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -81,6 +99,35 @@ async def test_get_store_agents(mocker):
     # Verify mocks called correctly
     mock_store_agent.return_value.find_many.assert_called_once()
     mock_store_agent.return_value.count.assert_called_once()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    ("sorted_by", "order"),
+    [
+        (
+            db.StoreAgentsSortOptions.NAME,
+            [{"agent_name": "asc"}, {"listing_id": "asc"}],
+        ),
+        (
+            db.StoreAgentsSortOptions.RATING,
+            [{"rating": "desc"}, {"listing_id": "asc"}],
+        ),
+        (None, []),
+    ],
+)
+async def test_get_store_agents_breaks_sort_ties_by_listing_id(
+    mocker, sorted_by, order
+):
+    mock_store_agent = mocker.patch("prisma.models.StoreAgent.prisma")
+    mock_store_agent.return_value.find_many = AsyncMock(return_value=[])
+    mock_store_agent.return_value.count = AsyncMock(return_value=0)
+
+    await db.get_store_agents(sorted_by=sorted_by, page=2, page_size=100)
+
+    find_kwargs = mock_store_agent.return_value.find_many.call_args.kwargs
+    assert find_kwargs["order"] == order
+    assert find_kwargs["skip"] == 100
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -312,6 +359,8 @@ async def test_a_submission_in_an_organization_lands_on_a_listing_it_owns(
     await _submit(organization_id="org-1")
 
     version_prisma.create.assert_awaited_once()
+    # A listing written before its org was set still gives the version one.
+    assert version_prisma.create.await_args.kwargs["data"]["organizationId"] == "org-1"
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -761,6 +810,36 @@ async def test_get_store_agents_rejects_nul_before_querying():
 
         hybrid_query_raw.assert_not_awaited()
         fallback_query_raw.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_get_store_agents_reports_one_cut_and_ranks_by_bounded_terms(
+    caplog: pytest.LogCaptureFixture,
+):
+    """The marketplace cuts a long query once for the whole call and reports that
+    cut with who asked, not once per search path; both paths rank rows by a
+    bounded number of its terms."""
+    caplog.set_level(logging.ERROR, logger="backend.api.features.search.hybrid_search")
+    with patch(
+        "backend.api.features.store.hybrid_search.query_raw_with_schema",
+        AsyncMock(return_value=[]),
+    ) as hybrid_query_raw, patch(
+        "backend.api.features.store.db.query_raw_with_schema",
+        AsyncMock(return_value=[]),
+    ) as fallback_query_raw, patch(
+        "backend.api.features.store.hybrid_search.embed_query",
+        AsyncMock(return_value=[0.1] * EMBEDDING_DIM),
+    ):
+        await db.get_store_agents(search_query="word " * 2_000, user_id="user-1")
+
+    hybrid_sql = hybrid_query_raw.call_args.args[0]
+    assert f"ts_rank_cd(uce.search, {lexical_rank_tsquery_sql('$1')})" in hybrid_sql
+    fallback_sql = fallback_query_raw.call_args.args[0]
+    assert lexical_rank_tsquery_sql("$1") in fallback_sql
+    assert fallback_sql.count("plainto_tsquery") == 1  # the @@ match only
+    cut = [r for r in caplog.records if r.getMessage() == SEARCH_QUERY_TRUNCATED]
+    # 9,999: the bound strips before it measures, so the trailing space is gone.
+    assert [(r.measured_length, r.user_id) for r in cut] == [(9_999, "user-1")]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1469,7 +1548,34 @@ async def test_edit_store_submission_blocks_cross_org(mocker):
             sub_heading="Find test agents fast",
             organization_id="org-A",
         )
-    mock_client.update.assert_not_called()
+    mock_client.update_many.assert_not_called()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_edit_store_submission_refuses_one_reviewed_since_its_check(mocker):
+    """The write requires PENDING itself, so a verdict that lands after the
+    status read stands."""
+    from backend.api.features.store import exceptions as store_exceptions
+
+    mock_client = AsyncMock()
+    mock_client.find_first.return_value = _submission_version(owning_org_id=None)
+    mock_client.update_many.return_value = 0
+    mocker.patch.object(
+        prisma.models.StoreListingVersion, "prisma", return_value=mock_client
+    )
+
+    with pytest.raises(store_exceptions.InvalidOperationError):
+        await db.edit_store_submission(
+            user_id="user-1",
+            store_listing_version_id="slv-1",
+            name="New Name",
+            sub_heading="Find test agents fast",
+        )
+    where = mock_client.update_many.call_args.kwargs["where"]
+    assert where == {
+        "id": "slv-1",
+        "submissionStatus": prisma.enums.SubmissionStatus.PENDING,
+    }
 
 
 def _patch_submission_stats(mocker):
@@ -1678,6 +1784,22 @@ async def test_get_available_graph_never_carries_picked_files(mocker):
     assert graph.nodes[0].input_default == {"spreadsheet": None, "range": "A1"}
 
 
+@pytest.mark.asyncio
+async def test_get_available_graph_lets_the_sub_workflow_bound_through(mocker):
+    """Its global handler answers 400; a DatabaseError would answer 500."""
+    mocker.patch.object(
+        prisma.models.StoreListingVersion, "prisma", return_value=AsyncMock()
+    )
+    mocker.patch.object(
+        db,
+        "get_sub_graphs",
+        AsyncMock(side_effect=SubGraphsTooLargeError("too large")),
+    )
+
+    with pytest.raises(SubGraphsTooLargeError):
+        await db.get_available_graph("slv-1", hide_nodes=False, include_subgraphs=True)
+
+
 PRIVATE_URL = "https://storage.googleapis.com/media-bucket/users/owner-id/images"
 PUBLIC_URL = "https://storage.googleapis.com/public-bucket/users/owner-id/images"
 
@@ -1833,6 +1955,48 @@ async def _review(is_approved: bool):
     )
 
 
+def test_review_compares_every_field_an_edit_can_write():
+    edit = ast.parse(inspect.getsource(db.edit_store_submission))
+    edit_values = next(
+        call
+        for call in ast.walk(edit)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "StoreListingVersionUpdateManyMutationInput"
+    )
+    review = ast.parse(inspect.getsource(db._ensure_reviewed_content_unchanged))
+    count = next(
+        call
+        for call in ast.walk(review)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "count"
+    )
+    where = next(keyword.value for keyword in count.keywords if keyword.arg == "where")
+    assert isinstance(where, ast.Dict)
+    checked = {key.value for key in where.keys if isinstance(key, ast.Constant)}
+    assert checked - {"id"} == {keyword.arg for keyword in edit_values.keywords}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "schedule,expected", [("bad cron", None), ("0 9 * * fri-mon", "0 9 * * fri-mon")]
+)
+async def test_approval_copies_only_valid_recommended_schedules(
+    mocker, review_mocks, schedule, expected
+):
+    submission = review_mocks.version.model_copy(
+        update={"recommendedScheduleCron": schedule}
+    )
+    graph_db = prisma.models.AgentGraph.prisma()
+
+    await db._approve_direct_submission(mocker.MagicMock(), submission)
+
+    assert (
+        graph_db.update.await_args.kwargs["data"]["recommendedScheduleCron"] == expected
+    )
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_dependency_conflict_stops_the_parent_review(mocker, review_mocks):
     graph = review_mocks.version.AgentGraph
@@ -1850,6 +2014,25 @@ async def test_a_dependency_conflict_stops_the_parent_review(mocker, review_mock
         await _review(is_approved=True)
 
     approve.assert_awaited_once()
+    review_mocks.slv.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("is_approved", [True, False], ids=["approve", "reject"])
+async def test_a_verdict_refuses_a_submission_edited_since_its_read(
+    review_mocks, is_approved: bool
+):
+    review_mocks.slv.count = AsyncMock(return_value=0)
+
+    with pytest.raises(ConflictError, match="changed during review"):
+        await _review(is_approved=is_approved)
+
+    where = review_mocks.slv.count.await_args.kwargs["where"]
+    assert (where["id"], where["name"], where["imageUrls"]) == (
+        "version-id",
+        "Test Agent",
+        {"equals": review_mocks.version.imageUrls},
+    )
     review_mocks.slv.update.assert_not_awaited()
 
 
@@ -2016,6 +2199,19 @@ def _sub_agent_listed_by(mocker, review_mocks, owning_user_id: str) -> None:
         )
     )
     review_mocks.slv.create = AsyncMock()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_review_lets_the_sub_workflow_bound_through(mocker, review_mocks):
+    """Its global handler answers 400; a DatabaseError would answer 500."""
+    mocker.patch(
+        "backend.api.features.store.db.get_sub_graphs",
+        new_callable=AsyncMock,
+        side_effect=SubGraphsTooLargeError("too large"),
+    )
+
+    with pytest.raises(SubGraphsTooLargeError):
+        await _review(is_approved=True)
 
 
 @pytest.mark.asyncio(loop_scope="session")

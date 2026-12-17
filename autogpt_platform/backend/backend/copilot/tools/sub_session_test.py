@@ -499,9 +499,12 @@ class TestRunSubSession:
         self, monkeypatch, mock_queue, mock_waiter, mock_model
     ):
         """The parent's CopilotPermissions must be passed through to the
-        queue primitive so the worker applies the same filter."""
+        queue primitive so the worker applies the same filter, less
+        render_ui: the parent keeps only the sub's text."""
 
-        perms = CopilotPermissions(tools=["run_block"], tools_exclude=False)
+        perms = CopilotPermissions(
+            tools=["run_block", "render_ui"], tools_exclude=False
+        )
         monkeypatch.setattr(
             "backend.copilot.tools.run_sub_session.get_current_permissions",
             lambda: perms,
@@ -513,7 +516,9 @@ class TestRunSubSession:
             wait_for_result=0,
         )
         mock_waiter.assert_awaited_once()
-        assert mock_waiter.await_args.kwargs["permissions"] is perms
+        assert mock_waiter.await_args.kwargs["permissions"] == CopilotPermissions(
+            tools=["run_block"], tools_exclude=False
+        )
 
     @pytest.mark.asyncio
     async def test_sub_message_carries_parent_provenance(

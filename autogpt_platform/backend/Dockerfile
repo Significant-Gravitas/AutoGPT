@@ -68,7 +68,8 @@ RUN poetry install --no-ansi --no-root
 COPY autogpt_platform/backend/schema.prisma ./
 COPY autogpt_platform/backend/backend/data/partial_types.py ./backend/data/partial_types.py
 COPY autogpt_platform/backend/scripts/gen_prisma_types_stub.py ./scripts/
-RUN poetry run prisma generate && poetry run gen-prisma-stub
+COPY autogpt_platform/backend/scripts/optimize_prisma_runtime.py ./scripts/
+RUN poetry run prisma generate && poetry run gen-prisma-stub && poetry run optimize-prisma-runtime
 
 # =============================== DB MIGRATOR =============================== #
 
@@ -208,6 +209,10 @@ COPY --from=docs-filter /docs /app/docs
 # (e.g., rest, executor, ws, db, scheduler, notification - see [tool.poetry.scripts])
 RUN POETRY_VIRTUALENVS_CREATE=true POETRY_VIRTUALENVS_IN_PROJECT=true \
     poetry install --no-ansi --only-root
+
+# The skills catalog publish-skills-catalog publishes, last so an edit to it
+# rebuilds only this layer.
+COPY autogpt_platform/catalog /app/autogpt_platform/catalog
 
 ENV PORT=8000
 

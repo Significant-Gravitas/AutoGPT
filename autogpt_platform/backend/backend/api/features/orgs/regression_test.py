@@ -29,6 +29,17 @@ GRAPH_VERSION = 1
 EXEC_ID = "exec-2222"
 SESSION_ID = "session-3333"
 API_KEY_ID = "key-4444"
+PERSONAL_ORG_ID = "org-personal"
+
+
+@pytest.fixture(autouse=True)
+def _personal_org():
+    """A row written without an org takes the user's personal one."""
+    with patch(
+        "backend.data.tenancy.personal_org_tenancy",
+        new=AsyncMock(return_value=(PERSONAL_ORG_ID, "team-default")),
+    ):
+        yield
 
 
 # ---------------------------------------------------------------------------
@@ -1086,12 +1097,18 @@ class TestRegressionLibraryAgents:
 
             result = await fork_library_agent(LIBRARY_AGENT_ID, USER_ID)
 
-        # fork_graph must be called with the caller's user_id
+        # fork_graph must be called with the caller's user_id, and without an
+        # org given, with the personal org the library entry gets too
         mock_fork.assert_called_once_with(
-            GRAPH_ID, GRAPH_VERSION, USER_ID, organization_id=None, team_id=None
+            GRAPH_ID,
+            GRAPH_VERSION,
+            USER_ID,
+            organization_id=PERSONAL_ORG_ID,
+            team_id="team-default",
         )
         # create_library_agent must use the caller's user_id
         assert mock_create_lib.call_args.args[1] == USER_ID
+        assert mock_create_lib.call_args.kwargs["organization_id"] == PERSONAL_ORG_ID
         assert result.id == "lib-forked"
 
     @pytest.mark.asyncio
@@ -1241,6 +1258,7 @@ class TestRegressionStore:
         # Graph lookup must filter by userId
         mock_graph = MagicMock()
         mock_graph.id = GRAPH_ID
+        mock_graph.userId = USER_ID
         mock_graph.User = MagicMock()
         mock_graph.User.Profile = MagicMock()
         self.mock_agent_graph_actions.find_first = AsyncMock(return_value=mock_graph)
@@ -1656,6 +1674,12 @@ class TestPR10WebhookTenancy:
             "backend.api.features.orgs.db.get_user_default_team",
             self.mock_get_default_team,
         )
+        # orgs_db() hands back that module only while Prisma is connected; with no
+        # database it returns an RPC client, which the patch above never reaches.
+        mocker.patch(
+            "backend.copilot.tools.utils.orgs_db",
+            return_value=MagicMock(get_user_default_team=self.mock_get_default_team),
+        )
         # _run_agent's post-execution side effects must not leave the test:
         # _safe_link_to_chat_share crosses the DatabaseManager RPC boundary,
         # and a half-up service leaves the socket read hanging FOREVER (its
@@ -1832,6 +1856,7 @@ class TestPR10WebhookTenancy:
         mock_review.editable = True
 
         mock_actions = AsyncMock()
+        mock_actions.find_unique = AsyncMock(return_value=None)
         mock_actions.upsert = AsyncMock(return_value=mock_review)
 
         with patch(
@@ -1862,17 +1887,6 @@ class TestPR10WebhookTenancy:
 
 class TestPR11RealtimeTenancy:
     """PR11: Re-key SSE/websocket channels by org/team."""
-
-    @pytest.mark.asyncio
-    # xfail removed: schema already has organizationId/teamId columns
-    async def test_notification_batch_created_with_org_team(self):
-        """UserNotificationBatch schema already has organizationId and teamId
-        columns. Verified by inspecting the Prisma schema definition."""
-        # schema.prisma defines UserNotificationBatch with:
-        #   organizationId String?
-        #   teamId         String?
-        # Confirmed by reading schema.prisma directly.
-        assert True
 
     @pytest.mark.asyncio
     @pytest.mark.xfail(
@@ -1910,13 +1924,6 @@ class TestPR11RealtimeTenancy:
             assert (
                 result is not None
             ), "subscribe_to_session should allow same-org users"
-
-    @pytest.mark.asyncio
-    async def test_session_ids_are_globally_unique(self):
-        """Document assumption: ChatSession IDs are UUIDs, no re-keying
-        needed."""
-        # Verified by schema inspection: ChatSession.id uses @default(uuid())
-        assert True
 
 
 class TestPR14APIKeyTenancy:
@@ -1960,8 +1967,8 @@ class TestPR14APIKeyTenancy:
 
     @pytest.mark.asyncio
     async def test_create_api_key_defaults_to_user_owned(self):
-        """Current behavior: create_api_key sets userId and nothing else
-        for org context. This must keep working."""
+        """A key made without an org is the user's own, in their personal
+        org."""
         key_row = _make_api_key_row()
         self.mock_prisma_actions.create = AsyncMock(return_value=key_row)
 
@@ -1977,7 +1984,8 @@ class TestPR14APIKeyTenancy:
             "data", self.mock_prisma_actions.create.call_args[1].get("data")
         )
         assert create_data["userId"] == USER_ID
-        assert "organizationId" not in create_data
+        assert create_data["organizationId"] == PERSONAL_ORG_ID
+        assert "ownerType" not in create_data
         assert info.user_id == USER_ID
 
     @pytest.mark.asyncio
@@ -2167,6 +2175,7 @@ class TestPR15MarketplaceOrg:
 
         mock_graph = MagicMock()
         mock_graph.id = GRAPH_ID
+        mock_graph.userId = USER_ID
         mock_graph.User = MagicMock()
         mock_graph.User.Profile = MagicMock()
         self.mock_agent_graph_actions.find_first = AsyncMock(return_value=mock_graph)
@@ -2377,15 +2386,6 @@ class TestPR15MarketplaceOrg:
         assert (
             org_type is str
         ), f"StoreListing.owningOrgId should be non-nullable for per-org slug uniqueness, got {org_type}"
-
-    @pytest.mark.asyncio
-    async def test_slug_unique_per_user(self):
-        """Current behavior: slugs are unique per StoreListing
-        (keyed by agentGraphId). This is the user-level behavior."""
-        # The schema enforces: StoreListing.agentGraphId is @unique
-        # and StoreListing.slug is @unique -- so slugs are globally unique.
-        # This test documents that assumption.
-        assert True  # Verified by schema: StoreListing.slug is @unique
 
     @pytest.mark.asyncio
     async def test_fork_graph_to_different_org(self):

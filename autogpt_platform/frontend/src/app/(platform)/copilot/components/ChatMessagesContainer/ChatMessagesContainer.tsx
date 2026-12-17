@@ -208,8 +208,11 @@ export function LoadMoreSentinel({
     if (!sentinelRef.current || !hasMore || isLoading) return;
     if (autoFillRoundsRef.current >= MAX_AUTO_FILL_ROUNDS) return;
     const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry.isIntersecting) return;
+      // A busy page can hand over several queued reports in one call,
+      // oldest first, and no later report repeats them while the sentinel
+      // stays put, so only the newest says where the list is now.
+      (entries) => {
+        if (!entries.at(-1)?.isIntersecting) return;
         if (autoFillRoundsRef.current >= MAX_AUTO_FILL_ROUNDS) return;
         captureAndLoad(true);
       },
@@ -254,7 +257,8 @@ export function LoadMoreSentinel({
       {isLoading ? (
         <LoadingSpinner
           data-testid="load-more-spinner"
-          className="h-5 w-5 text-foreground-subtle"
+          tone="subtle"
+          className="h-5 w-5"
         />
       ) : (
         hasMore && (
@@ -586,7 +590,7 @@ export function ChatMessagesContainer({
             !isRestoringActiveSession &&
             !showPendingSend && (
               <div className="flex flex-1 items-center justify-center">
-                <LoadingSpinner className="text-foreground-secondary" />
+                <LoadingSpinner tone="secondary" />
               </div>
             )}
           {transcriptRows.length > 0 && (
@@ -605,18 +609,13 @@ export function ChatMessagesContainer({
             />
           )}
           {showIndicator && lastMessage?.role !== "assistant" && (
-            <Message
-              from="assistant"
-              className="duration-300 animate-in fade-in fill-mode-both slide-in-from-bottom-2"
-            >
-              <MessageContent className="text-body-lg leading-relaxed">
-                {indicator}
-              </MessageContent>
+            <Message from="assistant" entrance="rise">
+              <MessageContent size="large">{indicator}</MessageContent>
             </Message>
           )}
           {!readOnly && isRestoringActiveSession && (
             <Message from="assistant">
-              <MessageContent className="text-body-lg leading-relaxed text-foreground-strong">
+              <MessageContent size="large" className="text-foreground-strong">
                 {showRestoreFallback ? (
                   <div className="flex flex-col gap-1 text-body text-foreground-tertiary">
                     <ThinkingIndicator
@@ -630,7 +629,7 @@ export function ChatMessagesContainer({
                   </div>
                 ) : (
                   <div className="flex items-center gap-2 text-body text-foreground-tertiary">
-                    <LoadingSpinner className="h-4 w-4 text-foreground-tertiary" />
+                    <LoadingSpinner tone="muted" className="h-4 w-4" />
                     <span>Retrieving latest messages</span>
                   </div>
                 )}
@@ -653,18 +652,18 @@ export function ChatMessagesContainer({
             queuedMessages?.map((msg, idx) => (
               <Message key={idx} from="user">
                 <MessageContent
+                  size={isCompact ? "compact" : "large"}
                   className={cn(
                     "flex flex-col gap-1 border border-dashed border-border-strong bg-surface-hover px-4 py-2.5 text-foreground-strong opacity-60",
-                    isCompact
-                      ? "rounded-xl text-body leading-6"
-                      : "rounded-3xl text-body-lg leading-relaxed",
+                    isCompact ? "rounded-xl" : "rounded-3xl",
                   )}
                 >
                   <span>
                     <CredentialMentionText text={msg} />
                   </span>
                   <Text
-                    variant="small-tight"
+                    variant="small"
+                    leading="4"
                     as="span"
                     tone="muted"
                     className="flex items-center gap-1"

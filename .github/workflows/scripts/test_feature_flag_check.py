@@ -1,0 +1,857 @@
+"""Tests for feature_flag_check.py and the two feature-flag workflows.
+
+PostHog is faked at the transport, so nothing here touches the network.
+"""
+
+import datetime
+import json
+import pathlib
+import re
+import tempfile
+import unittest
+import urllib.error
+from unittest import mock
+
+import yaml
+
+import feature_flag_check as ffc
+
+SCRIPTS = pathlib.Path(__file__).resolve().parent
+REPO = SCRIPTS.parents[2]
+CI_WORKFLOW = SCRIPTS.parent / "platform-feature-flags-ci.yml"
+SNAPSHOT_WORKFLOW = SCRIPTS.parent / "platform-feature-flags-snapshot.yml"
+NOW = datetime.datetime(2026, 12, 7, 12, 0, tzinfo=datetime.timezone.utc)
+KEY = "phx_" + "k" * 40
+
+FLAG_FILE = "autogpt_platform/backend/backend/util/feature_flag/__init__.py"
+FRONTEND_FILE = "autogpt_platform/backend/backend/util/feature_flag/frontend.py"
+EXPERIMENT_FILE = "autogpt_platform/backend/backend/data/experiments.py"
+
+
+def write(root: pathlib.Path, path: str, text: str) -> None:
+    target = root / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+
+
+def small_tree(
+    root: pathlib.Path, flag_body: str = 'A = "a-flag"\n    B = "b-flag"\n'
+) -> None:
+    write(
+        root,
+        FLAG_FILE,
+        f"from enum import Enum\n\nclass Flag(str, Enum):\n    {flag_body}",
+    )
+    write(
+        root,
+        FRONTEND_FILE,
+        "class FrontendFlag(str, Enum):\n"
+        '    """Docstring."""\n\n'
+        "    A = Flag.A.value\n"
+        '    C = "c-flag"\n\n'
+        "    @classmethod\n"
+        "    def helper(cls):\n"
+        "        return 1\n",
+    )
+    write(
+        root, EXPERIMENT_FILE, 'class Experiment(str, Enum):\n    E = "e-experiment"\n'
+    )
+
+
+def snapshot_doc(
+    prod: set[str],
+    dev: set[str],
+    read_at: datetime.datetime = NOW,
+    not_local: dict | None = None,
+) -> dict:
+    not_local = not_local or {}
+    return {
+        "version": 1,
+        "read_at": read_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "projects": {
+            "prod": {
+                "defined": sorted(ffc.digest(k) for k in prod),
+                "not_local": sorted(ffc.digest(k) for k in not_local.get("prod", ())),
+            },
+            "dev": {
+                "defined": sorted(ffc.digest(k) for k in dev),
+                "not_local": sorted(ffc.digest(k) for k in not_local.get("dev", ())),
+            },
+        },
+    }
+
+
+class Run:
+    """One run of the script, collecting what it prints."""
+
+    def __init__(self, env: dict, **kwargs):
+        self.lines: list[str] = []
+        self.code = ffc.run(env, now=NOW, out=self.lines.append, **kwargs)
+
+    @property
+    def text(self) -> str:
+        return "\n".join(self.lines)
+
+
+class TempTree(unittest.TestCase):
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.root = pathlib.Path(self._dir.name)
+
+    def check(self, snapshot: dict | None) -> Run:
+        path = self.root / "snapshot.json"
+        if snapshot is not None:
+            path.write_text(json.dumps(snapshot), encoding="utf-8")
+        return Run(
+            {
+                "FLAG_CHECK_MODE": "check",
+                "FLAG_CHECK_ROOT": str(self.root),
+                "FLAG_SNAPSHOT_PATH": str(path),
+            }
+        )
+
+
+class TestTheRealRepository(unittest.TestCase):
+    def test_every_source_is_read_without_errors(self):
+        code = ffc.declared_flags(REPO)
+        keys = {flag.key for flag in code.flags}
+
+        self.assertEqual(code.errors, [])
+        # One key from each source: Flag, FrontendFlag's own, and Experiment.
+        self.assertIn("copilot-auto-mode", keys)
+        self.assertIn("marketplace-search-terms", keys)
+        self.assertIn("trial-checkout-no-charge-copy", keys)
+        # FrontendFlag's `Flag.X.value` members resolve to the backend's key, once.
+        self.assertIn("chat-mode-option", keys)
+        self.assertEqual(len(keys), len(code.flags))
+
+    def test_a_reused_key_points_at_the_backend_enum(self):
+        code = ffc.declared_flags(REPO)
+        flag = next(f for f in code.flags if f.key == "local-pc-executor")
+
+        self.assertEqual(flag.path, FLAG_FILE)
+        self.assertEqual(flag.name, "Flag.LOCAL_PC_EXECUTOR")
+
+
+class TestWhatTheCodeDeclares(TempTree):
+    def test_the_three_enums_and_catalog_access_flags(self):
+        small_tree(self.root)
+        write(
+            self.root,
+            "autogpt_platform/catalog/experts/x.yml",
+            "name: X\naccess_flag: x-access  # staff\n",
+        )
+        write(
+            self.root,
+            "autogpt_platform/catalog/experts/y.yml",
+            "name: Y\naccess_flag: null\n",
+        )
+        write(
+            self.root,
+            "autogpt_platform/catalog/experts/z.yml",
+            'name: Z\naccess_flag: "z-access"\n',
+        )
+
+        code = ffc.declared_flags(self.root)
+
+        self.assertEqual(code.errors, [])
+        self.assertEqual(
+            [(f.key, f.name) for f in code.flags],
+            [
+                ("a-flag", "Flag.A"),
+                ("b-flag", "Flag.B"),
+                ("c-flag", "FrontendFlag.C"),
+                ("e-experiment", "Experiment.E"),
+                ("x-access", "a roster access_flag"),
+                ("z-access", "a roster access_flag"),
+            ],
+        )
+        self.assertEqual(code.flags[4].path, "autogpt_platform/catalog/experts/x.yml")
+        self.assertEqual(code.flags[4].line, 2)
+
+    def test_a_member_it_cannot_read_is_an_error_not_a_skip(self):
+        small_tree(self.root, flag_body='A = "a-flag"\n    B = make_key()\n')
+
+        code = ffc.declared_flags(self.root)
+
+        self.assertIn(
+            (FLAG_FILE, 5, "Can't read the key of Flag.B; write it as a string."),
+            code.errors,
+        )
+
+    def test_a_chained_assignment_is_an_error_not_a_skip(self):
+        small_tree(self.root, flag_body='A = "a-flag"\n    B = B_ALIAS = "b-flag"\n')
+
+        code = ffc.declared_flags(self.root)
+
+        self.assertIn(
+            (
+                FLAG_FILE,
+                5,
+                "Can't read an assignment in Flag; declare one member per line.",
+            ),
+            code.errors,
+        )
+
+    def test_a_reused_member_the_backend_lacks_is_an_error(self):
+        small_tree(self.root)
+        write(
+            self.root,
+            FRONTEND_FILE,
+            "class FrontendFlag(str, Enum):\n    A = Flag.GONE.value\n",
+        )
+
+        code = ffc.declared_flags(self.root)
+
+        self.assertIn(
+            (
+                FRONTEND_FILE,
+                2,
+                "Can't read the key of FrontendFlag.A; write it as a string.",
+            ),
+            code.errors,
+        )
+
+    def test_an_invalid_key_is_an_error_and_is_not_echoed(self):
+        small_tree(self.root, flag_body='A = "a-flag"\n    B = "b flag::warning::x"\n')
+
+        code = ffc.declared_flags(self.root)
+
+        self.assertIn(
+            (FLAG_FILE, 5, "Flag.B is not a valid PostHog flag key."), code.errors
+        )
+        self.assertNotIn("b flag", json.dumps(code.errors))
+
+    def test_a_missing_enum_is_an_error(self):
+        small_tree(self.root)
+        write(self.root, EXPERIMENT_FILE, "EXPERIMENTS = []\n")
+
+        code = ffc.declared_flags(self.root)
+
+        self.assertIn(
+            (
+                EXPERIMENT_FILE,
+                1,
+                f"Experiment is no longer defined in {EXPERIMENT_FILE}.",
+            ),
+            code.errors,
+        )
+
+    def test_an_invalid_access_flag_is_an_error(self):
+        small_tree(self.root)
+        write(
+            self.root,
+            "autogpt_platform/catalog/experts/x.yml",
+            "access_flag: not a key\n",
+        )
+
+        code = ffc.declared_flags(self.root)
+
+        self.assertIn(
+            (
+                "autogpt_platform/catalog/experts/x.yml",
+                1,
+                "access_flag is not a valid PostHog flag key.",
+            ),
+            code.errors,
+        )
+
+    def test_only_a_bare_null_access_flag_gates_nothing(self):
+        small_tree(self.root)
+        experts = "autogpt_platform/catalog/experts"
+        write(self.root, f"{experts}/a.yml", 'access_flag: "null"\n')
+        write(self.root, f"{experts}/b.yml", "access_flag: ~\n")
+        write(self.root, f"{experts}/c.yml", "access_flag:   # none yet\n")
+
+        code = ffc.declared_flags(self.root)
+
+        self.assertEqual(code.errors, [])
+        self.assertEqual(
+            [(f.key, f.path) for f in code.flags if f.name == "a roster access_flag"],
+            [("null", f"{experts}/a.yml")],
+        )
+
+    def test_an_access_flag_value_on_another_line_is_an_error(self):
+        small_tree(self.root)
+        experts = "autogpt_platform/catalog/experts"
+        write(self.root, f"{experts}/a.yml", "access_flag:\n  staff-expert\n")
+        write(self.root, f"{experts}/b.yml", "access_flag: >-\n  staff-expert\n")
+        write(self.root, f"{experts}/c.yml", "access_flag:\nname: C\n")
+
+        code = ffc.declared_flags(self.root)
+
+        message = "Write access_flag's value on the same line."
+        self.assertEqual(
+            code.errors,
+            [(f"{experts}/a.yml", 1, message), (f"{experts}/b.yml", 1, message)],
+        )
+
+    def test_only_a_top_level_access_flag_key_is_read(self):
+        small_tree(self.root)
+        experts = "autogpt_platform/catalog/experts"
+        write(
+            self.root,
+            f"{experts}/a.yml",
+            '"access_flag": quoted-key\nidentity: |-\n  access_flag: prose\n',
+        )
+        write(self.root, f"{experts}/b.yml", "preload:\n  access_flag: nested\n")
+        # A root mapping indented as a whole is still the root.
+        write(
+            self.root,
+            f"{experts}/c.yml",
+            "---\n  name: C\n  access_flag: indented-root\n"
+            "  identity: |-\n    access_flag: prose\n",
+        )
+
+        code = ffc.declared_flags(self.root)
+
+        self.assertEqual(code.errors, [])
+        self.assertEqual(
+            [(f.key, f.line) for f in code.flags if f.name == "a roster access_flag"],
+            [("quoted-key", 1), ("indented-root", 3)],
+        )
+
+    def test_a_literal_key_read_outside_tests_is_an_error(self):
+        small_tree(self.root)
+        backend = "autogpt_platform/backend/backend"
+        write(
+            self.root,
+            f"{backend}/api/route.py",
+            'async def f(u):\n    return await is_flag_key_enabled("raw-key", u)\n',
+        )
+        write(
+            self.root,
+            f"{backend}/api/gate.py",
+            '@feature_flag(flag_key="raw-gate")\nasync def g(user_id): ...\n',
+        )
+        write(
+            self.root,
+            f"{backend}/data/arm.py",
+            'async def h(u):\n    return await evaluate_experiment_variant("raw-arm", u)\n',
+        )
+        write(
+            self.root,
+            f"{backend}/api/spaced.py",
+            'async def f(u):\n    return await is_flag_key_enabled ("spaced", u)\n',
+        )
+        write(
+            self.root,
+            f"{backend}/api/route_test.py",
+            'is_flag_key_enabled("in-a-test", "u")\n',
+        )
+        write(
+            self.root,
+            f"{backend}/test/fixture.py",
+            'is_flag_key_enabled("in-a-fixture", "u")\n',
+        )
+        write(
+            self.root,
+            f"{backend}/api/ok.py",
+            "async def f(u):\n    return await is_feature_enabled(Flag.A, u)\n",
+        )
+
+        code = ffc.declared_flags(self.root)
+        where = {(path, line) for path, line, _ in code.errors}
+        messages = " ".join(message for _, _, message in code.errors)
+
+        self.assertEqual(
+            where,
+            {
+                (f"{backend}/api/route.py", 2),
+                (f"{backend}/api/gate.py", 1),
+                (f"{backend}/data/arm.py", 2),
+                (f"{backend}/api/spaced.py", 2),
+            },
+        )
+        self.assertIn("Declare the key in Flag", messages)
+        self.assertIn("Declare the key in Experiment", messages)
+        self.assertNotIn("raw-key", messages)
+
+
+class TestCheck(TempTree):
+    def setUp(self):
+        super().setUp()
+        small_tree(self.root)
+        self.all_keys = {"a-flag", "b-flag", "c-flag", "e-experiment"}
+
+    def test_every_flag_defined_passes(self):
+        run = self.check(snapshot_doc(self.all_keys | {"retired"}, self.all_keys))
+
+        self.assertEqual(run.code, 0)
+        self.assertIn(
+            "PostHog defines all 4 flags the code declares, in Prod and Dev.", run.lines
+        )
+        self.assertIn(
+            "PostHog flags the code doesn't declare: Prod 1, Dev 0. Not a failure; the flag audit decides what to retire.",
+            run.lines,
+        )
+
+    def test_a_flag_missing_from_both_projects_fails_with_the_steps(self):
+        run = self.check(
+            snapshot_doc(self.all_keys - {"b-flag"}, self.all_keys - {"b-flag"})
+        )
+
+        self.assertEqual(run.code, 1)
+        self.assertIn(
+            f"::error file={FLAG_FILE},line=5::PostHog does not define b-flag (Flag.B) in Prod (117338) and Dev (281733).",
+            run.lines,
+        )
+        block = run.lines[
+            run.lines.index(
+                "Feature flags the code declares but PostHog does not define:"
+            ) :
+        ]
+        self.assertEqual(
+            block,
+            [
+                "Feature flags the code declares but PostHog does not define:",
+                f"  b-flag  missing in: Prod (117338), Dev (281733)  [{FLAG_FILE}:5 Flag.B]",
+                "Until it exists the code runs on its call-site default and nobody can change it.",
+                "Create it with exactly this key in each project listed:",
+                "  https://eu.posthog.com/project/117338/feature_flags",
+                "  https://eu.posthog.com/project/281733/feature_flags",
+                "State: default off or a payload flag -> disabled, 0% rollout, no payload. "
+                "Default on -> enabled, 100%, saved in one step.",
+                "No PostHog access? Ask a maintainer on the PR. Not your flag? It was removed from PostHog; tell the team.",
+                "The snapshot refreshes on every push to dev and every 30 minutes; a maintainer can run "
+                '"AutoGPT Platform - PostHog Flag Snapshot". Then re-run this check.',
+                "See docs/engineering/feature-flags.md#adding-a-flag",
+                "PostHog flags the code doesn't declare: Prod 0, Dev 0. Not a failure; the flag audit decides what to retire.",
+            ],
+        )
+
+    def test_missing_from_one_project_names_only_that_project(self):
+        prod_only = self.check(snapshot_doc(self.all_keys - {"c-flag"}, self.all_keys))
+        dev_only = self.check(
+            snapshot_doc(self.all_keys, self.all_keys - {"e-experiment"})
+        )
+
+        self.assertEqual(prod_only.code, 1)
+        self.assertIn(
+            f"  c-flag  missing in: Prod (117338)  [{FRONTEND_FILE}:5 FrontendFlag.C]",
+            prod_only.lines,
+        )
+        self.assertNotIn(
+            "  https://eu.posthog.com/project/281733/feature_flags", prod_only.lines
+        )
+        self.assertEqual(dev_only.code, 1)
+        self.assertIn(
+            f"  e-experiment  missing in: Dev (281733)  [{EXPERIMENT_FILE}:2 Experiment.E]",
+            dev_only.lines,
+        )
+        self.assertNotIn(
+            "  https://eu.posthog.com/project/117338/feature_flags", dev_only.lines
+        )
+
+    def test_a_flag_local_evaluation_cannot_see_fails(self):
+        run = self.check(
+            snapshot_doc(self.all_keys, self.all_keys, not_local={"prod": {"a-flag"}})
+        )
+
+        self.assertEqual(run.code, 1)
+        self.assertIn(
+            f"::error file={FLAG_FILE},line=4::a-flag exists in Prod (117338) as an encrypted-payload, "
+            "newer-format or client-only flag; recreate it as a standard flag the server can evaluate.",
+            run.lines,
+        )
+
+    def test_an_unusable_snapshot_warns_and_passes(self):
+        stale = snapshot_doc(set(), set(), read_at=NOW - datetime.timedelta(hours=25))
+        wrong_version = dict(snapshot_doc(set(), set()), version=2)
+        not_digests = snapshot_doc(set(), set())
+        not_digests["projects"]["prod"]["defined"] = ["a-flag"]
+        cases = {
+            "missing": (None, "No PostHog flag snapshot was found"),
+            "stale": (stale, "more than 24 hours old"),
+            "wrong version": (wrong_version, "unreadable"),
+            "keys, not digests": (not_digests, "unreadable"),
+            "no dev project": (
+                {
+                    "version": 1,
+                    "read_at": "2026-12-07T11:00:00Z",
+                    "projects": {"prod": {}},
+                },
+                "unreadable",
+            ),
+        }
+        for name, (document, why) in cases.items():
+            with self.subTest(name):
+                (self.root / "snapshot.json").unlink(missing_ok=True)
+                run = self.check(document)
+
+                self.assertEqual(run.code, 0)
+                self.assertTrue(run.lines[-1].startswith("::warning::"), run.lines)
+                self.assertIn(why, run.lines[-1])
+
+    def test_a_snapshot_that_is_not_json_warns_and_passes(self):
+        (self.root / "snapshot.json").write_text("{not json", encoding="utf-8")
+
+        run = Run(
+            {
+                "FLAG_CHECK_MODE": "check",
+                "FLAG_CHECK_ROOT": str(self.root),
+                "FLAG_SNAPSHOT_PATH": str(self.root / "snapshot.json"),
+            }
+        )
+
+        self.assertEqual(run.code, 0)
+        self.assertIn("unreadable", run.text)
+
+    def test_code_errors_fail_even_without_a_snapshot(self):
+        small_tree(self.root, flag_body='A = "a-flag"\n    B = make_key()\n')
+
+        run = self.check(None)
+
+        self.assertEqual(run.code, 1)
+        self.assertIn(
+            f"::error file={FLAG_FILE},line=5::Can't read the key of Flag.B; write it as a string.",
+            run.lines,
+        )
+
+    def test_an_unknown_mode_fails(self):
+        self.assertEqual(Run({"FLAG_CHECK_MODE": "nope"}).code, 2)
+
+
+class FakePostHog:
+    """Answers the flag list from pages per project, recording each request."""
+
+    def __init__(self, pages: dict[int, list[dict]], status: int = 200):
+        self.pages = pages
+        self.status = status
+        self.requests: list[tuple[str, dict]] = []
+
+    def __call__(self, url, headers):
+        self.requests.append((url, dict(headers)))
+        if self.status != 200:
+            return ffc.Response(
+                self.status, b'{"detail": "secret detail from posthog"}'
+            )
+        project = int(re.search(r"/api/projects/(\d+)/", url).group(1))
+        offset = int(re.search(r"offset=(\d+)", url).group(1))
+        pages = self.pages[project]
+        index = 0
+        seen = 0
+        while index < len(pages) and seen < offset:
+            seen += len(pages[index]["results"])
+            index += 1
+        page = pages[index] if index < len(pages) else {"results": [], "next": None}
+        return ffc.Response(200, json.dumps(page).encode())
+
+
+def flag(key: str, **extra) -> dict:
+    return {
+        "key": key,
+        "deleted": False,
+        "active": True,
+        "name": f"{key} rollout (owner someone@example.com)",
+        "created_by": {
+            "email": "someone@example.com",
+            "first_name": "Some",
+            "last_name": "One",
+        },
+        "last_modified_by": {"email": "another@example.com"},
+        "filters": {
+            "groups": [
+                {
+                    "properties": [{"key": "email", "value": ["staff@example.com"]}],
+                    "rollout_percentage": 100,
+                }
+            ],
+            "payloads": {"true": '{"price": "price_SECRETVALUE"}'},
+        },
+        **extra,
+    }
+
+
+class TestSnapshot(unittest.TestCase):
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.dir = pathlib.Path(self._dir.name)
+        self.path = self.dir / "out" / "posthog-flag-keys.json"
+        self.output = self.dir / "github_output"
+        self.env = {
+            "FLAG_CHECK_MODE": "snapshot",
+            "FLAG_SNAPSHOT_PATH": str(self.path),
+            "POSTHOG_FLAG_CHECK_READ_KEY": KEY,
+            "GITHUB_OUTPUT": str(self.output),
+        }
+        self.posthog = FakePostHog(
+            {
+                117338: [
+                    {
+                        "results": [flag("a-flag"), flag("gone", deleted=True)],
+                        "next": "https://elsewhere.example/steal?offset=2",
+                    },
+                    {
+                        "results": [
+                            flag("b-flag", has_encrypted_payloads=True),
+                            flag("c-flag", filters={"version": 2, "groups": []}),
+                            flag("d-flag", evaluation_runtime="client"),
+                        ],
+                        "next": None,
+                    },
+                ],
+                281733: [{"results": [flag("a-flag")], "next": None}],
+            }
+        )
+
+    def test_it_writes_digests_of_live_keys_only(self):
+        run = Run(self.env, transport=self.posthog)
+        document = json.loads(self.path.read_text(encoding="utf-8"))
+
+        self.assertEqual(run.code, 0)
+        self.assertEqual(document["version"], 1)
+        self.assertEqual(document["read_at"], "2026-12-07T12:00:00Z")
+        self.assertEqual(
+            set(document["projects"]["prod"]["defined"]),
+            {ffc.digest(k) for k in ("a-flag", "b-flag", "c-flag", "d-flag")},
+        )
+        self.assertEqual(
+            set(document["projects"]["prod"]["not_local"]),
+            {ffc.digest(k) for k in ("b-flag", "c-flag", "d-flag")},
+        )
+        self.assertEqual(
+            document["projects"]["dev"],
+            {"defined": [ffc.digest("a-flag")], "not_local": []},
+        )
+        self.assertEqual(self.output.read_text(encoding="utf-8"), "written=true\n")
+
+    def test_every_request_goes_to_posthog_by_offset_with_the_key(self):
+        Run(self.env, transport=self.posthog)
+
+        self.assertEqual(
+            [url for url, _ in self.posthog.requests],
+            [
+                "https://eu.posthog.com/api/projects/117338/feature_flags/?limit=200&offset=0",
+                "https://eu.posthog.com/api/projects/117338/feature_flags/?limit=200&offset=2",
+                "https://eu.posthog.com/api/projects/281733/feature_flags/?limit=200&offset=0",
+            ],
+        )
+        self.assertTrue(
+            all(
+                headers["Authorization"] == f"Bearer {KEY}"
+                for _, headers in self.posthog.requests
+            )
+        )
+
+    def test_nothing_posthog_returns_reaches_the_file_or_the_log(self):
+        run = Run(self.env, transport=self.posthog)
+        written = self.path.read_text(encoding="utf-8")
+
+        for text in (written, run.text):
+            self.assertNotIn("@", text)
+            self.assertNotIn("SECRETVALUE", text)
+            self.assertNotIn("Some", text)
+            self.assertNotIn(KEY, text)
+            for key in ("a-flag", "b-flag", "c-flag", "d-flag"):
+                self.assertNotIn(key, text)
+        self.assertEqual(
+            run.lines,
+            [
+                "Prod: 4 flags defined, 3 outside local evaluation.",
+                "Dev: 1 flags defined, 0 outside local evaluation.",
+                "Snapshot written.",
+            ],
+        )
+
+    def test_a_refusal_logs_only_its_status(self):
+        run = Run(self.env, transport=FakePostHog({}, status=401))
+
+        self.assertEqual(run.code, 1)
+        self.assertEqual(
+            run.lines, ["::error::PostHog answered 401 for the Prod flag list."]
+        )
+        self.assertFalse(self.path.exists())
+        self.assertFalse(self.output.exists())
+
+    def test_an_unexpected_body_fails_without_details(self):
+        def transport(url, headers):
+            return ffc.Response(200, b'{"results": [{"name": "someone@example.com"}]}')
+
+        run = Run(self.env, transport=transport)
+
+        self.assertEqual(run.code, 1)
+        self.assertEqual(
+            run.lines,
+            ["::error::PostHog's Prod flag list held an entry without a key."],
+        )
+
+    def test_a_list_that_never_ends_stops(self):
+        def transport(url, headers):
+            return ffc.Response(
+                200, json.dumps({"results": [flag("x")], "next": "more"}).encode()
+            )
+
+        run = Run(self.env, transport=transport)
+
+        self.assertEqual(run.code, 1)
+        self.assertEqual(
+            run.lines, ["::error::PostHog's Prod flag list had more than 50 pages."]
+        )
+
+    def test_without_the_key_it_writes_nothing_and_passes(self):
+        env = dict(self.env, POSTHOG_FLAG_CHECK_READ_KEY="")
+
+        run = Run(env, transport=self.posthog)
+
+        self.assertEqual(run.code, 0)
+        self.assertEqual(self.posthog.requests, [])
+        self.assertFalse(self.path.exists())
+        self.assertFalse(self.output.exists())
+        self.assertTrue(run.lines[0].startswith("::notice::"))
+
+    def test_a_snapshot_it_writes_is_one_check_reads(self):
+        Run(self.env, transport=self.posthog)
+        projects, why = ffc.load_snapshot(str(self.path), NOW)
+
+        self.assertEqual(why, "")
+        self.assertIn(ffc.digest("a-flag"), projects["dev"]["defined"])
+
+
+class TestTransport(unittest.TestCase):
+    def test_a_failed_request_names_nothing(self):
+        url = f"https://eu.posthog.com/api/projects/1/feature_flags/?token={KEY}"
+        opener = mock.Mock()
+        opener.open.side_effect = urllib.error.URLError(f"failed to reach {url}")
+        with mock.patch.object(ffc.urllib.request, "build_opener", return_value=opener):
+            with self.assertRaises(ffc.SnapshotError) as raised:
+                ffc.urllib_transport(url, {"Authorization": f"Bearer {KEY}"})
+
+        self.assertEqual(str(raised.exception), "Could not reach PostHog.")
+
+    def test_an_http_error_keeps_only_its_status(self):
+        opener = mock.Mock()
+        opener.open.side_effect = urllib.error.HTTPError(
+            "https://x", 403, "Forbidden", {}, None
+        )
+        with mock.patch.object(ffc.urllib.request, "build_opener", return_value=opener):
+            response = ffc.urllib_transport("https://eu.posthog.com/x", {})
+
+        self.assertEqual((response.status, response.body), (403, b""))
+
+    def test_a_redirect_is_refused(self):
+        handler = ffc._NoRedirects()
+
+        with self.assertRaises(ffc.SnapshotError):
+            handler.redirect_request(
+                None, None, 302, "Found", {}, "https://elsewhere.example/"
+            )
+
+    def test_the_opener_has_no_proxy_and_no_redirects(self):
+        proxy_env = {
+            "https_proxy": "http://proxy.invalid:3128",
+            "HTTPS_PROXY": "http://proxy.invalid:3128",
+        }
+        with mock.patch.dict(ffc.os.environ, proxy_env), mock.patch.object(
+            ffc.urllib.request, "build_opener"
+        ) as build:
+            build.return_value.open.side_effect = urllib.error.HTTPError(
+                "https://x", 500, "x", {}, None
+            )
+            ffc.urllib_transport("https://eu.posthog.com/x", {})
+
+        handlers = build.call_args.args
+        proxy = next(
+            h for h in handlers if isinstance(h, ffc.urllib.request.ProxyHandler)
+        )
+        self.assertEqual(proxy.proxies, {})
+        self.assertTrue(any(isinstance(h, ffc._NoRedirects) for h in handlers))
+
+
+class TestAnnotations(unittest.TestCase):
+    def test_a_message_cannot_start_another_command(self):
+        line = ffc._annotation("error", "a b,c:d.py", 3, "50%\n::add-mask::x\r")
+
+        self.assertEqual(
+            line, "::error file=a_b_c_d.py,line=3::50%25%0A::add-mask::x%0D"
+        )
+
+
+def load(path: pathlib.Path) -> dict:
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    # YAML 1.1 reads the `on:` key as True.
+    document["on"] = document.pop(True, document.get("on"))
+    return document
+
+
+PINNED = re.compile(r"^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$")
+
+
+class TestWorkflows(unittest.TestCase):
+    def test_the_pull_request_check_holds_no_secret(self):
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
+        workflow = load(CI_WORKFLOW)
+        (job,) = workflow["jobs"].values()
+
+        self.assertNotIn("secrets.", text)
+        self.assertEqual(set(workflow["on"]), {"pull_request", "merge_group"})
+        self.assertEqual(workflow["permissions"], {})
+        self.assertEqual(job["permissions"], {"contents": "read", "actions": "read"})
+        self.assertNotIn("environment", job)
+        check = next(
+            step
+            for step in job["steps"]
+            if step.get("env", {}).get("FLAG_CHECK_MODE") == "check"
+        )
+        self.assertEqual(
+            check["run"], "python3 -I .github/workflows/scripts/feature_flag_check.py"
+        )
+
+    def test_it_only_trusts_snapshots_from_dev_or_master(self):
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
+
+        self.assertIn('.headBranch == "dev" or .headBranch == "master"', text)
+        self.assertIn(
+            '.event == "push" or .event == "schedule" or .event == "workflow_dispatch"',
+            text,
+        )
+        self.assertIn("--workflow platform-feature-flags-snapshot.yml", text)
+        self.assertIn("--name posthog-flag-keys", text)
+
+    def test_the_snapshot_runs_only_on_trusted_events(self):
+        workflow = load(SNAPSHOT_WORKFLOW)
+
+        self.assertEqual(workflow["name"], ffc.SNAPSHOT_WORKFLOW)
+        self.assertEqual(set(workflow["on"]), {"push", "schedule", "workflow_dispatch"})
+        self.assertEqual(workflow["on"]["push"]["branches"], ["master", "dev"])
+        self.assertEqual(workflow["on"]["schedule"], [{"cron": "*/30 * * * *"}])
+        self.assertEqual(workflow["permissions"], {})
+
+    def test_only_the_snapshot_step_holds_the_key(self):
+        workflow = load(SNAPSHOT_WORKFLOW)
+        snapshot, drift = workflow["jobs"]["snapshot"], workflow["jobs"]["drift"]
+        holders = [step for step in snapshot["steps"] if "secrets." in json.dumps(step)]
+
+        self.assertEqual(snapshot["environment"], "feature-flag-check")
+        self.assertIn(
+            "github.repository == 'Significant-Gravitas/AutoGPT'", snapshot["if"]
+        )
+        self.assertIn("refs/heads/dev", snapshot["if"])
+        self.assertIn("refs/heads/master", snapshot["if"])
+        self.assertEqual(snapshot["permissions"], {"contents": "read"})
+        self.assertEqual(len(holders), 1)
+        self.assertEqual(
+            holders[0]["env"]["POSTHOG_FLAG_CHECK_READ_KEY"],
+            "${{ secrets.POSTHOG_FLAG_CHECK_READ_KEY }}",
+        )
+        self.assertEqual(holders[0]["env"]["FLAG_CHECK_MODE"], "snapshot")
+        self.assertEqual(snapshot["steps"].index(holders[0]), 1)
+        self.assertNotIn("secrets.", json.dumps(drift))
+        self.assertNotIn("environment", drift)
+
+    def test_every_action_is_pinned_and_checkout_keeps_no_token(self):
+        for path in (CI_WORKFLOW, SNAPSHOT_WORKFLOW):
+            for job in load(path)["jobs"].values():
+                for step in job["steps"]:
+                    if "uses" not in step:
+                        continue
+                    with self.subTest(path=path.name, step=step["uses"]):
+                        self.assertRegex(step["uses"], PINNED)
+                        if step["uses"].startswith("actions/checkout@"):
+                            self.assertIs(step["with"]["persist-credentials"], False)
+
+
+if __name__ == "__main__":
+    unittest.main()
