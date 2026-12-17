@@ -155,13 +155,19 @@ function serve() {
   return edits;
 }
 
-test("dragging a card to another column sets the field the board groups by", async () => {
+test("dragging a card to another column sets the field the board groups by, and a drop in its own writes nothing", async () => {
   const edits = serve();
   render(<PageViewPage />);
 
   const newColumn = await screen.findByRole("region", { name: "New" });
-  const card = within(newColumn).getByText("cohort retention chart");
-  fireEvent.dragStart(card.closest("[draggable]")!);
+  const card = within(newColumn)
+    .getByText("cohort retention chart")
+    .closest("[draggable]")!;
+  // Dropped in its own column first: only the move after it may write.
+  fireEvent.dragStart(card);
+  fireEvent.dragOver(newColumn);
+  fireEvent.drop(newColumn);
+  fireEvent.dragStart(card);
   const posted = screen.getByRole("region", { name: "Posted" });
   fireEvent.dragOver(posted);
   fireEvent.drop(posted);
@@ -171,23 +177,6 @@ test("dragging a card to another column sets the field the board groups by", asy
     row: "i1",
     body: { values: { status: "Posted" }, based_on: 2 },
   });
-});
-
-test("dropping a card in its own column writes nothing", async () => {
-  const edits = serve();
-  render(<PageViewPage />);
-
-  const newColumn = await screen.findByRole("region", { name: "New" });
-  fireEvent.dragStart(
-    within(newColumn)
-      .getByText("cohort retention chart")
-      .closest("[draggable]")!,
-  );
-  fireEvent.dragOver(newColumn);
-  fireEvent.drop(newColumn);
-
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(edits).toEqual([]);
 });
 
 test("a refused move says to move the card again, not to save", async () => {
