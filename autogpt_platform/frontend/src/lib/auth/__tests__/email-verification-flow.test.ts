@@ -11,6 +11,7 @@ import { UNDELIVERABLE_EMAIL_CODE } from "../undeliverable-email";
 vi.mock("pg", () => ({ Pool: vi.fn() }));
 // ../auth builds the real Better Auth instance, on the in-memory database of
 // the test that imported it, so the hooks that reach back into it work too.
+// Of its plugins only the bearer plugin is kept, as production has it.
 const testDB = vi.hoisted(() => ({ current: {} as Record<string, unknown[]> }));
 vi.mock("better-auth", async (importOriginal) => {
   const actual = await importOriginal<typeof import("better-auth")>();
@@ -21,7 +22,9 @@ vi.mock("better-auth", async (importOriginal) => {
       actual.betterAuth({
         ...options,
         database: memoryAdapter(testDB.current),
-        plugins: [],
+        plugins: (options.plugins ?? []).filter(
+          (plugin) => plugin.id === "bearer",
+        ),
       }),
   };
 });
@@ -37,9 +40,9 @@ vi.mock("next/server", async (importOriginal) => ({
 vi.mock("better-auth/next-js", () => ({
   nextCookies: vi.fn(() => ({ id: "next-cookies" })),
 }));
-vi.mock("better-auth/plugins", () => ({
+vi.mock("better-auth/plugins", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("better-auth/plugins")>()),
   admin: vi.fn(() => ({ id: "admin" })),
-  bearer: vi.fn(() => ({ id: "bearer", hooks: { before: [], after: [] } })),
   jwt: vi.fn(() => ({ id: "jwt" })),
 }));
 vi.mock("../supabase-bridge", () => ({
@@ -897,6 +900,32 @@ describe("with AUTH_REQUIRE_EMAIL_VERIFICATION=true", () => {
     expect(signedIn.status).toBe(200);
   });
 
+  it("sends every reset link back to the reset page", async () => {
+    const { handler } = await createAuthHandler(true);
+    await signUp(handler, "verified@example.com");
+    await emailsSent();
+    await handler(new Request(lastVerifyLink("verified@example.com") ?? ""));
+    await post(handler, "/request-password-reset", {
+      email: "verified@example.com",
+      redirectTo: `${baseURL}/library`,
+    });
+    await emailsSent();
+
+    const link = sentEmails
+      .filter(
+        (sent) =>
+          sent.to === "verified@example.com" && sent.type === "reset_password",
+      )
+      .at(-1)?.url;
+    expect(new URL(link ?? "").searchParams.get("callbackURL")).toBe(
+      `${baseURL}/reset-password`,
+    );
+    const opened = await handler(new Request(link ?? ""));
+    const landing = new URL(opened.headers.get("location") ?? "", baseURL);
+    expect(landing.pathname).toBe("/reset-password");
+    expect(landing.searchParams.get("token")).toBeTruthy();
+  });
+
   it("re-sends the link through the resend endpoint", async () => {
     const { handler } = await createAuthHandler(true);
     await signUp(handler, "new@example.com");
@@ -1043,6 +1072,80 @@ describe("team addresses", () => {
       expect(db.UserAuthIdentity).toEqual([]);
     },
   );
+
+  it("refuses an unverified account's change of address to @agpt.co", async () => {
+    const { api, db } = await createAuthHandler(false);
+    const session = await signUpSignedIn(api, "someone@example.com");
+
+    await expect(
+      api.changeEmail({
+        body: { newEmail: "Made-Up@AGPT.co" },
+        headers: session,
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 403,
+      body: { code: "TEAM_EMAIL_REQUIRES_GOOGLE" },
+    });
+    expect(db.UserAuthIdentity).toEqual([
+      expect.objectContaining({ email: "someone@example.com" }),
+    ]);
+  });
+
+  it.each(["cookie", "bearer token"])(
+    "answers an unverified change to @agpt.co alike with or without an account (%s)",
+    async (transport) => {
+      const { api, db } = await createAuthHandler(false);
+      await signUpSignedIn(api, "taken@example.com");
+      db.UserAuthIdentity[0].email = "taken@agpt.co";
+      const signedIn = await signUpSignedIn(api, "someone@example.com");
+      const session = transport === "cookie" ? signedIn : asBearer(signedIn);
+
+      const answers = [];
+      for (const newEmail of ["taken@agpt.co", "free@agpt.co"]) {
+        answers.push(
+          await api.changeEmail({ body: { newEmail }, headers: session }).then(
+            () => "changed",
+            (error: { statusCode: number; body: object }) => ({
+              status: error.statusCode,
+              body: error.body,
+            }),
+          ),
+        );
+      }
+      const [existing, fresh] = answers;
+
+      expect(existing).toEqual(fresh);
+      expect(fresh).toMatchObject({ status: 403 });
+    },
+  );
+
+  it("lets a verified account move to @agpt.co from the link mailed there", async () => {
+    const { api: signUpAPI, db } = await createAuthHandler(false);
+    const session = await signUpSignedIn(signUpAPI, "old@example.com");
+    db.UserAuthIdentity[0].emailVerified = true;
+    const { handler, api } = await createAuthHandler(false, db);
+
+    await api.changeEmail({
+      body: { newEmail: "someone@agpt.co", callbackURL: "/" },
+      headers: session,
+    });
+    await emailsSent();
+    const confirm = sentEmails.find((sent) => sent.type === "change_email");
+    await handler(new Request(confirm?.url ?? "", { headers: session }));
+    await emailsSent();
+    await handler(
+      new Request(lastNewAddressLink("someone@agpt.co") ?? "", {
+        headers: session,
+      }),
+    );
+
+    expect(db.UserAuthIdentity).toEqual([
+      expect.objectContaining({
+        email: "someone@agpt.co",
+        emailVerified: true,
+      }),
+    ]);
+  });
 });
 
 describe("the sign-up allowlist", () => {
@@ -1085,6 +1188,12 @@ async function signUpSignedIn(api: API, email: string) {
   });
 }
 
+// A native client sends the signed session token the cookie carries.
+function asBearer(session: Headers) {
+  const value = session.get("cookie")?.split("=").slice(1).join("=") ?? "";
+  return new Headers({ authorization: `Bearer ${decodeURIComponent(value)}` });
+}
+
 function requestReset(handler: Handler, email: string) {
   return post(handler, "/request-password-reset", {
     email,
@@ -1125,11 +1234,18 @@ describe("password reset links", () => {
       await emailsSent();
       const token = lastResetToken("attacker@example.com", "reset_password");
 
-      // Applied on the spot: the account is unverified.
+      // Applied on the spot with verification off; with it on, once the new
+      // address's link is opened, as a mail scanner would.
       await api.changeEmail({
         body: { newEmail: "victim@gmail.com" },
         headers: session,
       });
+      if (requireVerification) {
+        await emailsSent();
+        await handler(
+          new Request(lastNewAddressLink("victim@gmail.com") ?? ""),
+        );
+      }
       await post(handler, "/reset-password", {
         token,
         newPassword: "the-attackers-new-password", // pragma: allowlist secret
@@ -1355,6 +1471,32 @@ describe("change-email verification emails", () => {
         newEmail: "new@example.com",
       },
       { to: "new@example.com", type: "verify_new_email", newEmail: undefined },
+    ]);
+  });
+
+  it("move an unverified account only once the new address opens its link (verification on)", async () => {
+    const { api: signUpAPI, db } = await createAuthHandler(false);
+    const session = await signUpSignedIn(signUpAPI, "old@example.com");
+    const { handler, api } = await createAuthHandler(true, db);
+    sentEmails.length = 0;
+
+    await api.changeEmail({
+      body: { newEmail: "new@example.com", callbackURL: "/" },
+      headers: session,
+    });
+    await emailsSent();
+    const addressBeforeTheLink = db.UserAuthIdentity[0].email;
+    const mailed = [...sentEmails];
+    for (const { url } of mailed) await handler(new Request(url));
+    await emailsSent();
+
+    expect(db.UserAuthSession).toHaveLength(1);
+    expect(addressBeforeTheLink).toBe("old@example.com");
+    expect(mailed.map(({ to, type }) => ({ to, type }))).toEqual([
+      { to: "new@example.com", type: "verify_new_email" },
+    ]);
+    expect(db.UserAuthIdentity).toEqual([
+      expect.objectContaining({ email: "new@example.com" }),
     ]);
   });
 

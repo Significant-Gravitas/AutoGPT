@@ -11,7 +11,7 @@ import backend.api.features.library.db as library_db
 import backend.api.features.library.model as library_model
 import backend.api.features.store.db as store_db
 import backend.api.features.store.model as store_model
-from backend.blocks import load_all_blocks
+from backend.blocks import get_block, load_all_blocks
 from backend.blocks._base import (
     AnyBlockSchema,
     BlockCategory,
@@ -19,7 +19,7 @@ from backend.blocks._base import (
     BlockSchema,
     BlockType,
 )
-from backend.blocks.llm import LLMModel
+from backend.data.llm_registry.llm_models import LLMModel
 from backend.integrations.providers import ProviderName
 from backend.util.cache import cached
 from backend.util.models import Pagination
@@ -197,11 +197,8 @@ def get_block_by_id(block_id: str) -> BlockInfo | None:
     """
     Get a specific block by its ID.
     """
-    for block_type in load_all_blocks().values():
-        block: AnyBlockSchema = block_type()
-        if block.id == block_id:
-            return block.get_info()
-    return None
+    block = get_block(block_id)
+    return block.get_info() if block else None
 
 
 async def update_search(
@@ -322,7 +319,9 @@ async def _build_cached_search_results(
         )
     if include_marketplace_agents:
         branches.append(
-            _search_marketplace(list(by_creator), search_query, normalized_query)
+            _search_marketplace(
+                list(by_creator), search_query, normalized_query, user_id
+            )
         )
 
     scored_items: list[_ScoredItem] = []
@@ -393,12 +392,14 @@ async def _search_marketplace(
     by_creator: list[str],
     search_query: str,
     normalized_query: str,
+    user_id: str | None = None,
 ) -> _SearchBranchResult:
     marketplace_response = await store_db.get_store_agents(
         creators=by_creator or None,
         search_query=search_query or None,
         page=1,
         page_size=MAX_MARKETPLACE_AGENT_RESULTS,
+        user_id=user_id,
     )
     items = _build_marketplace_items(
         agents=marketplace_response.agents,

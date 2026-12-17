@@ -1,13 +1,10 @@
 import {
-  nameFromEmail,
+  appleIdTokenSignIn,
   parseStoredSession,
   readSignInFailure,
-  readSignUpOutcome,
   readUser,
-  serverSlug,
   sessionCookieHeader,
   storageKey,
-  verificationCallbackURL,
 } from "../sessionHelpers";
 
 const user = { id: "u1", email: "sam@example.com", name: "Sam", image: null };
@@ -112,52 +109,27 @@ describe("sessionCookieHeader", () => {
   });
 });
 
-describe("verificationCallbackURL", () => {
-  it("sends the link's reader to the page that points back at the app", () => {
-    expect(verificationCallbackURL(false)).toBe(
-      "/auth/callback?method=email&next=%2Fapp-verified",
-    );
+describe("appleIdTokenSignIn", () => {
+  it("sends the name Apple gives on the first consent", () => {
+    expect(
+      appleIdTokenSignIn("token", "nonce", {
+        givenName: "Sam",
+        familyName: "Lee",
+      }),
+    ).toEqual({
+      token: "token",
+      nonce: "nonce",
+      user: { name: { firstName: "Sam", lastName: "Lee" } },
+    });
   });
 
-  it("carries a marketing refusal in the link", () => {
-    expect(verificationCallbackURL(true)).toBe(
-      "/auth/callback?method=email&next=%2Fapp-verified&marketing_opt_out=1",
-    );
-  });
-});
-
-describe("nameFromEmail", () => {
-  it("is the part before the @, as the web names a new account", () => {
-    expect(nameFromEmail("Ada.Lovelace@Northwind.co")).toBe("Ada.Lovelace");
-  });
-});
-
-describe("readSignUpOutcome", () => {
-  const newUser = { id: "u1", email: "ada@northwind.co" };
-
-  it("is signed in when the server hands over a credential", () => {
-    expect(readSignUpOutcome({ token: "t", user: newUser }, "t.signed")).toBe(
-      "signedIn",
-    );
-  });
-
-  it("waits for the email when the server made no session", () => {
-    expect(readSignUpOutcome({ token: null, user: newUser }, null)).toBe("verify");
-  });
-
-  it("names a server without the installed-app contract", () => {
-    expect(readSignUpOutcome({ token: "t", user: newUser }, null)).toBe(
-      "noAppSession",
-    );
-    expect(readSignUpOutcome({ token: "t" }, "t.signed")).toBe("noAppSession");
-  });
-});
-
-describe("serverSlug", () => {
-  it("keeps two servers apart", () => {
-    expect(serverSlug("http://dev:3000")).not.toBe(serverSlug("http://dev_3000"));
-    expect(storageKey("http://dev:3000")).toBe(
-      `autogpt.session.${serverSlug("http://dev:3000")}`,
-    );
+  it("sends no name when Apple gives none", () => {
+    expect(
+      appleIdTokenSignIn("token", "nonce", { givenName: null, familyName: "" }),
+    ).toEqual({ token: "token", nonce: "nonce" });
+    expect(appleIdTokenSignIn("token", "nonce", null)).toEqual({
+      token: "token",
+      nonce: "nonce",
+    });
   });
 });

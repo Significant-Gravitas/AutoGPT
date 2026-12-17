@@ -80,6 +80,12 @@ def test_bot_analytics_methods_registered() -> None:
         assert hasattr(DatabaseManagerAsyncClient, method)
 
 
+def test_the_copilot_finds_a_parked_runs_card_chat_over_the_rpc() -> None:
+    for method in ("get_waiting_review_ids_for_execution", "get_waiting_card_chat"):
+        assert hasattr(DatabaseManager, method)
+        assert hasattr(DatabaseManagerAsyncClient, method)
+
+
 def test_add_store_agent_rpc_request_schema_is_constructible() -> None:
     manager = DatabaseManager()
     manager._create_fastapi_endpoint(manager.add_store_agent_to_library)
@@ -273,6 +279,15 @@ def test_the_executor_can_forget_a_deleted_scheduled_chat() -> None:
     assert hasattr(DatabaseManagerAsyncClient, "forget_scheduled_chat")
     manager = DatabaseManager()
     manager._create_fastapi_endpoint(manager.forget_scheduled_chat)
+
+
+def test_the_scheduler_can_check_a_turn_owners_membership() -> None:
+    """The scheduler has no Prisma of its own; a scheduled turn's org is
+    re-checked through this RPC when it fires."""
+    assert hasattr(DatabaseManagerAsyncClient, "is_active_member")
+    assert hasattr(DatabaseManagerAsyncClient, "resolve_default_tenancy")
+    manager = DatabaseManager()
+    manager._create_fastapi_endpoint(manager.is_active_member)
 
 
 def test_the_scheduler_can_post_a_note_into_a_chat() -> None:

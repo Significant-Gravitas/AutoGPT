@@ -14,9 +14,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 import sentry_sdk
+from prisma import Prisma
 from prisma.enums import SharedVia
 from prisma.errors import ForeignKeyViolationError, UniqueViolationError
-from prisma.models import AgentGraph, AgentGraphExecution, ChatLinkedShare
+from prisma.models import (
+    AgentGraph,
+    AgentGraphExecution,
+    ChatLinkedShare,
+)
 from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from prisma.models import (
@@ -31,7 +36,7 @@ from backend.blocks._base import BlockType
 from backend.copilot.db import get_chat_messages_paginated
 from backend.copilot.expert_kickoff import is_hidden_chat_message
 from backend.copilot.hidden_rows import is_hidden_from_model
-from backend.copilot.model import ChatSessionInfo
+from backend.copilot.model import ONBOARDING_INTERVIEW_KIND, ChatSessionInfo
 from backend.copilot.sharing.models import (
     ChatShareState,
     SharedChatLinkedExecution,
@@ -69,10 +74,19 @@ logger = logging.getLogger(__name__)
 _EXECUTION_STARTED_TYPE = "execution_started"
 _AGENT_OUTPUT_TYPE = "agent_output"
 _ERROR_TYPE = "error"
+# A schedule answers with its own `schedule_created` reply, which links no run;
+# chats saved before that reply existed hold `execution_started` with this status.
 _SCHEDULED_STATUS = "SCHEDULED"
 
 
 # ---------- Enable / disable -------------------------------------------------
+
+
+def _is_onboarding_interview(session: PrismaChatSession) -> bool:
+    metadata = session.metadata
+    return isinstance(metadata, dict) and (
+        metadata.get("kind") == ONBOARDING_INTERVIEW_KIND
+    )
 
 
 async def enable_chat_session_share(
@@ -97,12 +111,13 @@ async def enable_chat_session_share(
 
     Returns the share token.
 
-    Raises ValueError if the session does not belong to *user_id*.
+    Raises ValueError if the session does not belong to *user_id*, or is
+    their onboarding interview, which belongs to sign-up and is never shared.
     """
     session = await PrismaChatSession.prisma().find_first(
         where={"id": session_id, "userId": user_id, "archivedAt": None},
     )
-    if not session:
+    if not session or _is_onboarding_interview(session):
         raise ValueError(f"Chat session {session_id} not found for user")
 
     if auto_share_executions:
@@ -282,46 +297,50 @@ async def disable_chat_session_share(session_id: str, user_id: str) -> None:
         raise ValueError(f"Chat session {session_id} not found for user")
 
     async with transaction() as tx:
-        # Flip the session to ``isShared=False`` FIRST so any concurrent
-        # ``link_new_execution_to_chat_share`` racing this transaction
-        # sees the new state on its own in-tx re-read and bails before
-        # creating an orphan ``ChatLinkedShare`` row.  The cascade
-        # bookkeeping (read linkages → revoke executions → delete
-        # rows) all runs inside the same transaction so the window for
-        # a phantom row is reduced to the gap between two committed
-        # transactions — which the hook's in-tx re-check covers.
-        await PrismaChatSession.prisma(tx).update(
-            where={"id": session_id},
-            data={
-                "isShared": False,
-                "shareToken": None,
-                "sharedAt": None,
-                # Reset the auto-share preference so the next time the
-                # owner re-shares this chat the modal opens in its
-                # default state (toggle off until they flip it).
-                "autoShareExecutions": False,
-            },
-        )
+        await revoke_chat_session_share(session_id, tx)
 
-        # Walk the linkage table and disable only the chat-derived shares
-        # that aren't still referenced by another chat session's linkage.
-        # Reading INSIDE the tx ensures the pre-flip session update is
-        # visible and any concurrent linkage commit lands either fully
-        # before this read (and gets cascaded) or fully after (and is
-        # blocked by the in-tx session re-check).
-        await _cascade_revoke_chat_linked_executions(session_id=session_id, tx=tx)
 
-        await ChatLinkedShare.prisma(tx).delete_many(where={"sessionId": session_id})
-        await SharedChatFile.prisma(tx).delete_many(where={"sessionId": session_id})
+async def revoke_chat_session_share(session_id: str, tx: Prisma) -> None:
+    """``disable_chat_session_share``'s writes, in the caller's transaction."""
+    # Flip the session to ``isShared=False`` FIRST so any concurrent
+    # ``link_new_execution_to_chat_share`` racing this transaction
+    # sees the new state on its own in-tx re-read and bails before
+    # creating an orphan ``ChatLinkedShare`` row.  The cascade
+    # bookkeeping (read linkages → revoke executions → delete
+    # rows) all runs inside the same transaction so the window for
+    # a phantom row is reduced to the gap between two committed
+    # transactions — which the hook's in-tx re-check covers.
+    await PrismaChatSession.prisma(tx).update(
+        where={"id": session_id},
+        data={
+            "isShared": False,
+            "shareToken": None,
+            "sharedAt": None,
+            # Reset the auto-share preference so the next time the
+            # owner re-shares this chat the modal opens in its
+            # default state (toggle off until they flip it).
+            "autoShareExecutions": False,
+        },
+    )
+
+    # Walk the linkage table and disable only the chat-derived shares
+    # that aren't still referenced by another chat session's linkage.
+    # Reading INSIDE the tx ensures the pre-flip session update is
+    # visible and any concurrent linkage commit lands either fully
+    # before this read (and gets cascaded) or fully after (and is
+    # blocked by the in-tx session re-check).
+    await _cascade_revoke_chat_linked_executions(session_id=session_id, tx=tx)
+
+    await ChatLinkedShare.prisma(tx).delete_many(where={"sessionId": session_id})
+    await SharedChatFile.prisma(tx).delete_many(where={"sessionId": session_id})
 
 
 # ---------- Public read path -------------------------------------------------
 
 
-async def get_chat_session_by_share_token(
-    share_token: str,
-) -> SharedChatSession | None:
-    """Look up a shared session header (no messages, no auth)."""
+async def _shared_session(share_token: str) -> PrismaChatSession | None:
+    """The session *share_token* shares; None when none does, and for an
+    onboarding interview, which is never read by token."""
     session = await PrismaChatSession.prisma().find_first(
         where={
             "shareToken": share_token,
@@ -330,6 +349,16 @@ async def get_chat_session_by_share_token(
             "archivedAt": None,
         },
     )
+    if session is None or _is_onboarding_interview(session):
+        return None
+    return session
+
+
+async def get_chat_session_by_share_token(
+    share_token: str,
+) -> SharedChatSession | None:
+    """Look up a shared session header (no messages, no auth)."""
+    session = await _shared_session(share_token)
     if not session:
         return None
 
@@ -352,14 +381,7 @@ async def get_shared_chat_messages_paginated(
     Returns ``None`` when the token is unknown or sharing has been
     disabled (uniform with :func:`get_chat_session_by_share_token`).
     """
-    session = await PrismaChatSession.prisma().find_first(
-        where={
-            "shareToken": share_token,
-            "isShared": True,
-            # A reset expert's archived chats are no longer readable.
-            "archivedAt": None,
-        },
-    )
+    session = await _shared_session(share_token)
     if not session:
         return None
 
@@ -420,22 +442,17 @@ async def get_shared_chat_file(share_token: str, file_id: str) -> str | None:
                 }
             },
         },
-        include={"File": True},
+        include={"File": True, "Session": True},
     )
     if record is not None:
+        if record.Session is None or _is_onboarding_interview(record.Session):
+            return None
         return record.sessionId if _is_shareable(record.File) else None
 
     # Slow path: chat-share allowlists are built once at enable time,
     # but the chat keeps accumulating messages.  Re-derive ownership
     # from the live messages for this token before giving up.
-    session = await PrismaChatSession.prisma().find_first(
-        where={
-            "shareToken": share_token,
-            "isShared": True,
-            # A reset expert's archived chats are no longer readable.
-            "archivedAt": None,
-        },
-    )
+    session = await _shared_session(share_token)
     if session is None:
         return None
     if not await _file_referenced_in_session(session_id=session.id, file_id=file_id):

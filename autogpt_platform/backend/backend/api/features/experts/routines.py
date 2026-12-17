@@ -45,14 +45,23 @@ from backend.api.features.experts.routine_jobs import (
     spread_cron,
 )
 from backend.copilot.credential_selection import CredentialPin, CredentialPins
+from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.scheduled_chats.forget import forget_routine
 from backend.data.user import get_user_by_id
 from backend.util.clients import get_scheduler_client
 from backend.util.cron import validate_cron
-from backend.util.exceptions import RoutineNotFoundError, RoutineUnansweredAsksError
+from backend.util.exceptions import (
+    NotFoundError,
+    RoutineChangingError,
+    RoutineNotFoundError,
+    RoutineUnansweredAsksError,
+)
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
 logger = logging.getLogger(__name__)
+
+# Passes a delete makes at a routine whose jobs keep changing under it.
+_DELETE_ATTEMPTS = 3
 
 
 def to_model(row: prisma.models.ExpertRoutine) -> ExpertRoutine:
@@ -184,6 +193,7 @@ async def enable_routine(
     pinned_session_id: str | None = None,
     grants_credentials: bool | None = None,
     credential_pins: CredentialPins | None = None,
+    permissions: CopilotPermissions | None = None,
 ) -> ExpertRoutine:
     """Switch a routine on, resolving the proposal into what actually runs.
 
@@ -196,6 +206,9 @@ async def enable_routine(
     mode still read THREAD while its id pointed at a real chat fired correctly
     by luck and described itself wrongly everywhere else — in the tool's
     confirmation, in the context block, and in any UI reading the row.
+
+    *permissions* is the filter of the turn switching it on, which every fire
+    runs under; without one, jobs it replaces pass theirs on.
 
     Creates one scheduler job per cron, or exactly one for a ``run_at``. A
     partial failure leaves nothing behind: a routine that fires at 08:30 but
@@ -286,6 +299,7 @@ async def enable_routine(
         session_id=pinned,
         user_timezone=user_timezone,
         replaces=list(row.scheduleIds),
+        permissions=permissions,
     )
     now = datetime.now(timezone.utc)
     data: prisma.types.ExpertRoutineUpdateInput = {
@@ -445,6 +459,47 @@ async def disable_routine(
             exc_info=True,
         )
     return to_model(updated)
+
+
+async def get_owned_routine(
+    user_id: str, expert_id: str | None, routine_id: str
+) -> ExpertRoutine:
+    """One of the owner's routines; ``RoutineNotFoundError`` for anyone else's."""
+    return to_model(await _owned_routine(user_id, expert_id, routine_id))
+
+
+async def delete_routine(user_id: str, expert_id: str | None, routine_id: str) -> None:
+    """Remove a routine for good: its jobs first, then the row.
+
+    Unlike switching it off, no row is left for the fire-time lookup to
+    reconcile a job against, so a job that can't be deleted stops the delete
+    instead; trying again finishes it. A switch landing mid-delete rewrites
+    the row's jobs, so the row goes only while it still names the jobs just
+    removed; otherwise the next pass removes the new ones.
+    """
+    for _ in range(_DELETE_ATTEMPTS):
+        row = await _owned_routine(user_id, expert_id, routine_id)
+        scheduler = get_scheduler_client()
+        for schedule_id in row.scheduleIds:
+            try:
+                await scheduler.delete_schedule(schedule_id, user_id=user_id)
+            except NotFoundError:
+                pass  # already gone, which is what the delete wants
+        removed = await prisma.models.ExpertRoutine.prisma().delete_many(
+            where={"id": row.id, "scheduleIds": {"equals": list(row.scheduleIds)}}
+        )
+        if removed:
+            break
+    else:
+        raise RoutineChangingError(routine_id)
+    try:
+        await forget_routine(user_id, row.id)
+    except Exception:
+        logger.warning(
+            "Could not clear the failure streak of deleted routine %s",
+            row.id,
+            exc_info=True,
+        )
 
 
 async def _drop_schedules(user_id: str, schedule_ids: list[str]) -> None:

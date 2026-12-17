@@ -8,14 +8,12 @@ import type { SessionDetailResponse } from "@/app/api/__generated__/models/sessi
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
+import { getExpertTitle } from "@/services/experts/expert-role-label";
 import { LinkSquare01Icon } from "@hugeicons/core-free-icons";
 import type { ToolUIPart } from "ai";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import {
-  getAnimationText,
-  getToolCategory,
-} from "../../tools/GenericTool/helpers";
+import { getAnimationText, getToolCategory } from "../GenericTool/helpers";
 import { useExpertMap } from "../../useExpertMap";
 import { extractToolOutputsFromRaw } from "../../helpers/convertChatSessionToUiMessages";
 import type { ChainRow } from "./helpers";
@@ -299,6 +297,7 @@ export function SubSessionPendingCard({
   } = useLiveSubSession(liveSessionId ?? "", !!liveSessionId);
   const expertId = inputExpertId ?? liveSession?.expert_id ?? null;
   const expert = expertId ? expertsById.get(expertId) : undefined;
+  const roleLabel = getExpertTitle(expert?.jobTitle, expert?.role);
 
   return (
     <div className={cn(CARD, "w-full rounded-2xl p-2.5")}>
@@ -310,14 +309,16 @@ export function SubSessionPendingCard({
           size={28}
         />
         <Text
-          variant="body-medium-tight"
+          variant="body"
+          weight="medium"
+          leading="5"
           tone="emphasis"
           className="min-w-0 flex-1 truncate"
         >
           {expert?.name ?? "Expert"}
-          {expert?.role && (
+          {roleLabel && (
             <span className="ml-1.5 font-normal text-foreground-subtle">
-              {expert.role}
+              {roleLabel}
             </span>
           )}
         </Text>
@@ -331,7 +332,7 @@ export function SubSessionPendingCard({
           <Link
             href={`/copilot?sessionId=${liveSessionId}`}
             aria-label="Open sub-session"
-            className="shrink-0 rounded-full p-1 text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground-body"
+            className="shrink-0 rounded-pill p-1 text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground-body"
           >
             <Icon icon={LinkSquare01Icon} size={14} />
           </Link>

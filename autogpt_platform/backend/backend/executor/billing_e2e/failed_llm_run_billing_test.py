@@ -35,6 +35,7 @@ from backend.util.test import SpinTestServer
 from .agent_run_billing_test import (
     MODEL,
     PLATFORM_ANTHROPIC_KEY,
+    POD_RPC_RETRY_ENV,
     _free_port,
     _kill_process_tree,
     _start_run,
@@ -231,6 +232,7 @@ async def _run_on_a_stoppable_pod(
         stderr=asyncio.subprocess.STDOUT,
         env={
             **os.environ,
+            **POD_RPC_RETRY_ENV,
             "ENABLE_CREDIT": "true",
             "DATABASE_API_PORT": str(_free_port()),
             "ANTHROPIC_API_KEY": PLATFORM_ANTHROPIC_KEY,

@@ -135,7 +135,11 @@ export default defineConfig({
     hooks: {
       afterAllFilesWrite: [
         dropInfiniteQueryKeyPrefix,
-        "prettier --ignore-path= --write ./src/app/api/__generated__",
+        {
+          command:
+            "prettier --ignore-path= --write ./src/app/api/__generated__",
+          injectGeneratedDirsAndFiles: false,
+        },
       ],
     },
   },

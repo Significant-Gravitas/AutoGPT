@@ -27,6 +27,7 @@ from backend.blocks.code_executor import (
 from backend.blocks.fal.ai_video_generator import AIVideoGeneratorBlock
 from backend.blocks.jina.chunking import JinaChunkingBlock
 from backend.blocks.llm import AITextGeneratorBlock, LLMModel
+from backend.blocks.search import GetWeatherInformationBlock
 from backend.blocks.youtube import TranscribeYoutubeVideoBlock
 from backend.data.block_cost_config import BLOCK_COSTS
 from backend.data.model import APIKeyCredentials, NodeExecutionStats
@@ -37,6 +38,7 @@ from backend.integrations.credentials_store import (
     fal_credentials,
     jina_credentials,
     open_router_credentials,
+    openweathermap_credentials,
     webshare_proxy_credentials,
 )
 from backend.sdk.cost_integration import register_provider_costs_for_block
@@ -212,6 +214,31 @@ def test_transcribe_youtube_has_one_credit_tooling_floor():
     assert cost == 1
 
 
+def test_weather_costs_one_credit_on_the_platform_key_only():
+    block = GetWeatherInformationBlock()
+    platform, _ = block_usage_cost(
+        block,
+        {
+            "credentials": {
+                "id": openweathermap_credentials.id,
+                "provider": openweathermap_credentials.provider,
+                "type": openweathermap_credentials.type,
+            }
+        },
+    )
+    own_key, _ = block_usage_cost(
+        block,
+        {
+            "credentials": {
+                "id": "user-own-key",
+                "provider": openweathermap_credentials.provider,
+                "type": openweathermap_credentials.type,
+            }
+        },
+    )
+    assert (platform, own_key) == (1, 0)
+
+
 # -------- SECRT-2701: OpenRouter display rates are not billing rates --------
 
 
@@ -244,7 +271,7 @@ def test_open_router_bills_cost_usd_not_the_displayed_token_rate():
     # A turn OpenRouter billed at $0.10 costs ceil(0.10 * 150) = 15 credits,
     # whatever the displayed per-1M rates happen to say. The token counts
     # below are deliberately huge: had this model been token-billed they
-    # would have produced 48 + 133.5 credits instead.
+    # would have produced 38.61 + 154.305 credits instead.
     stats = NodeExecutionStats(
         provider_cost=0.10,
         provider_cost_type="cost_usd",
@@ -262,7 +289,8 @@ def test_open_router_bills_cost_usd_not_the_displayed_token_rate():
 def test_open_router_display_rate_matches_the_catalog_entry():
     """The builder's "$X in / $Y out per 1M" label is the catalog credit rate
     divided by the 150 cr/$ margin — SECRT-2701's corrected deepseek figures,
-    moved again on 2026-10-17 to track OpenRouter's live reprice.
+    moved again on 2026-10-17 to track OpenRouter's live reprice, and on
+    2026-12-02 to the median provider's price.
     """
     entry = next(
         c
@@ -270,5 +298,5 @@ def test_open_router_display_rate_matches_the_catalog_entry():
         if c.cost_filter.get("model") == LLMModel("deepseek/deepseek-chat")
     )
     assert entry.token_rate is not None
-    assert entry.token_rate.input_usd_per_1m == pytest.approx(0.32)
-    assert entry.token_rate.output_usd_per_1m == pytest.approx(0.89)
+    assert entry.token_rate.input_usd_per_1m == pytest.approx(0.2574)
+    assert entry.token_rate.output_usd_per_1m == pytest.approx(1.0287)
