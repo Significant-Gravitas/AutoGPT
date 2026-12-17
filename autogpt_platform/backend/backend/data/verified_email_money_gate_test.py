@@ -558,11 +558,19 @@ async def test_two_sign_ins_at_once_pay_a_held_reward_once(server: SpinTestServe
             )
             async with _signing_in(user_id) as (client, sweeps):
                 with patch.object(UserCredit, "onboarding_reward", pay_together):
-                    signed_in = await asyncio.gather(
-                        client.post("/auth/user"), client.post("/auth/user")
-                    )
-                    assert [r.status_code for r in signed_in] == [200, 200]
-                    await asyncio.wait_for(asyncio.gather(*sweeps), timeout=60)
+                    try:
+                        # A task group: a failed sign-in cancels and awaits the other.
+                        async with asyncio.TaskGroup() as both:
+                            first = both.create_task(client.post("/auth/user"))
+                            second = both.create_task(client.post("/auth/user"))
+                        statuses = [
+                            first.result().status_code,
+                            second.result().status_code,
+                        ]
+                        assert statuses == [200, 200]
+                        await asyncio.wait_for(asyncio.gather(*sweeps), timeout=60)
+                    finally:
+                        await _stop_sweeps(sweeps)
 
         assert len(arrived) == 2, "the two sweeps never reached the payout together"
         granted = await CreditTransaction.prisma().find_many(where={"userId": user_id})
