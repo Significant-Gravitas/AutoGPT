@@ -397,7 +397,7 @@ class TestBaseToolAuthorization:
     async def test_a_running_tool_stops_once_either_access_goes(
         self, monkeypatch, revoked
     ):
-        """A running tool holds no lease, so it doesn't hold up a membership
+        """A running tool holds no locks, so it doesn't hold up a membership
         change. Each of its accesses is checked again every second instead,
         and the first one gone stops the tool."""
         tool = _MultiAccessTool(output_size=100)
@@ -433,7 +433,6 @@ class TestBaseToolAuthorization:
             await asyncio.wait_for(call, 10)
         assert stopped.is_set()
         tool._execute.assert_awaited_once()
-        scope_db.acquire_live_resource_lease.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_large_output_persisted(self):

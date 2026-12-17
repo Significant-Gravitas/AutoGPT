@@ -1,8 +1,6 @@
 """An unlink commits at once while work goes on through the link, and that
-work is stopped within a check of it: a chat platform link is checked, not
-leased (`PlatformLinkOwnerGuard`). Against Postgres, with every lease held as
-tests run, where the link's lease used to make an unlink wait for every
-listing, upload, turn start and delivery under way.
+work is stopped within a check of it (`PlatformLinkOwnerGuard`). Against
+Postgres.
 
 The link is checked every 10 ms here and every second in service
 (`platform_link_owner_guard_test` pins the second and its grace), so the stop

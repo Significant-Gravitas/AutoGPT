@@ -98,17 +98,6 @@ SCOPE_LOCKS_BUSY_ATTEMPTS = 3
 # (`backend.data.db.TRANSACTION_TIMEOUT`), and under the pod's grace period,
 # which also covers the pause before the signal (the infra repo's preStop).
 RPC_GRACEFUL_SHUTDOWN_SECONDS = 45
-ROUTED_CALL_ATTEMPTS = 3
-ROUTED_CALL_RETRY_WAIT_SECONDS = 0.25
-ROUTED_CALL_CONNECT_TIMEOUT_SECONDS = 2.0
-"""A call routed to one replica (`AppServiceClient.route`) waits this long to
-connect and is tried this many times: a replica that can't be reached is
-gone, so the caller learns that in seconds and goes elsewhere, rather than
-retrying it the way a call any replica can answer is. Only a connection that
-never opened is tried again: a lease call isn't always safe to repeat."""
-ROUTED_CALL_READ_TIMEOUT_SECONDS = 30.0
-"""How long a routed call waits for its answer. Lease calls answer within
-seconds; a replica gone silent fails here rather than at the usual timeout."""
 # How long a retrying client sends a call again, in all, from its first attempt:
 # the five minutes a rollout may take to replace a server that lacks the call's
 # route, and that a lost database connection or held locks may take to clear.
@@ -782,12 +771,6 @@ class AppServiceClient(ABC):
         pass
 
     @classmethod
-    def route(cls, method_name: str, params: dict[str, Any]) -> str | None:
-        """The ``host:port`` of the one replica that must answer this call, or
-        None for any replica behind the service."""
-        return None
-
-    @classmethod
     def call_headers(cls) -> dict[str, str]:
         """Headers a call made now carries besides the internal key, read as it
         is sent: what the caller's context says about the call. A service
@@ -862,20 +845,6 @@ def _usable_adapter(annotation: Any) -> TypeAdapter | None:
         return None
 
 
-def _client_timeout(call_timeout: int | None, routed: bool) -> httpx.Timeout:
-    """The call's timeout; a routed call has short ones of its own, so a
-    replica that's gone or gone silent fails fast."""
-    if not routed:
-        return httpx.Timeout(call_timeout)
-    return httpx.Timeout(
-        ROUTED_CALL_READ_TIMEOUT_SECONDS, connect=ROUTED_CALL_CONNECT_TIMEOUT_SECONDS
-    )
-
-
-_ROUTED = "routed"
-"""The client cache's key for the client that sends routed calls."""
-
-
 def _send_trace_headers(request: httpx.Request) -> None:
     """Carry the caller's trace to the service, whose request transaction then
     continues it. Runs inside the HTTP client span, which becomes the parent."""
@@ -893,23 +862,6 @@ def get_service_client(
     request_retry: bool = False,
 ) -> ASC:
 
-    def _routed_retry(fn: Callable[..., R]) -> Callable[..., R]:
-        """A routed call's few quick attempts, for a replica it couldn't
-        connect to, each counted and numbered as any call's are (`_counted`).
-        A call that may have reached the replica is never sent again, since a
-        lease call isn't always safe to repeat."""
-        return _numbered_per_call(
-            fn,
-            lambda: create_retry_decorator(
-                max_attempts=ROUTED_CALL_ATTEMPTS,
-                context="Routed service call",
-                retry_if=lambda error: isinstance(
-                    error, (httpx.ConnectError, httpx.ConnectTimeout)
-                ),
-                wait=lambda _state: ROUTED_CALL_RETRY_WAIT_SECONDS,
-            ),
-        )
-
     def _call_headers() -> dict[str, str]:
         """A method call's headers: the service's own, and the attempt's
         number (`rpc_metrics.CALL_ATTEMPT_HEADER`)."""
@@ -924,7 +876,7 @@ def get_service_client(
         """*fn*, one attempt of a call, counted by how it ended
         (`rpc_metrics.count_attempt`), its number in `call_attempt` for the
         header it sends. *fn* takes the method's name first, then anything
-        else it is passed, such as a routed call's address. *attempts*
+        else it is passed. *attempts*
         numbers a call's attempts across its retries; without it every call
         is a first attempt."""
         service = service_client_type.get_service_type().__name__
@@ -1026,14 +978,12 @@ def get_service_client(
 
         # trust_env=False: an HTTP_PROXY meant for outbound traffic must never
         # carry these plain-HTTP calls, nor the internal key they hold.
-        # A routed client has no base URL: its calls name their replica's,
-        # and its pool keeps connections per replica, retiring idle ones.
-        def _create_sync_client(self, routed: bool = False) -> httpx.Client:
+        def _create_sync_client(self) -> httpx.Client:
             return httpx.Client(
-                base_url="" if routed else self.base_url,
+                base_url=self.base_url,
                 headers=self._headers,
                 trust_env=False,
-                timeout=_client_timeout(call_timeout, routed),
+                timeout=call_timeout,
                 limits=httpx.Limits(
                     max_keepalive_connections=200,  # 10x default for async concurrent calls
                     max_connections=500,  # High limit for burst handling
@@ -1042,12 +992,12 @@ def get_service_client(
                 event_hooks={"request": [_send_trace_headers]},
             )
 
-        def _create_async_client(self, routed: bool = False) -> httpx.AsyncClient:
+        def _create_async_client(self) -> httpx.AsyncClient:
             return httpx.AsyncClient(
-                base_url="" if routed else self.base_url,
+                base_url=self.base_url,
                 headers=self._headers,
                 trust_env=False,
-                timeout=_client_timeout(call_timeout, routed),
+                timeout=call_timeout,
                 limits=httpx.Limits(
                     max_keepalive_connections=200,  # 10x default for async concurrent calls
                     max_connections=500,  # High limit for burst handling
@@ -1083,24 +1033,6 @@ def get_service_client(
             if client := self._async_clients.get(loop):
                 return client
             return self._async_clients.setdefault(loop, self._create_async_client())
-
-        def _routed_sync_client(self) -> httpx.Client:
-            if client := self._sync_clients.get(_ROUTED):
-                return client
-            return self._sync_clients.setdefault(
-                _ROUTED, self._create_sync_client(routed=True)
-            )
-
-        def _routed_async_client(self) -> httpx.AsyncClient:
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                loop = None
-            if client := self._async_clients.get((loop, _ROUTED)):
-                return client
-            return self._async_clients.setdefault(
-                (loop, _ROUTED), self._create_async_client(routed=True)
-            )
 
         def _handle_connection_error(self, error: Exception) -> None:
             """Handle connection errors and implement self-healing"""
@@ -1227,32 +1159,6 @@ def get_service_client(
                 self._handle_connection_error(e)
                 raise
 
-        @_routed_retry
-        def _call_routed_sync(
-            self, method_name: str, address: str, **kwargs: Any
-        ) -> Any:
-            return self._handle_call_method_response(
-                method_name=method_name,
-                response=self._routed_sync_client().post(
-                    f"http://{address}/{method_name}",
-                    json=to_dict(kwargs),
-                    headers=_call_headers(),
-                ),
-            )
-
-        @_routed_retry
-        async def _call_routed_async(
-            self, method_name: str, address: str, **kwargs: Any
-        ) -> Any:
-            return self._handle_call_method_response(
-                method_name=method_name,
-                response=await self._routed_async_client().post(
-                    f"http://{address}/{method_name}",
-                    json=to_dict(kwargs),
-                    headers=_call_headers(),
-                ),
-            )
-
         @_maybe_retry
         async def _call_method_async(self, method_name: str, **kwargs: Any) -> Any:
             try:
@@ -1364,12 +1270,7 @@ def get_service_client(
 
                 async def async_method(*args: P.args, **kwargs: P.kwargs):
                     params = self._get_params(sig, *args, **kwargs)
-                    address = service_client_type.route(rpc_name, params)
-                    result = await (
-                        self._call_method_async(rpc_name, **params)
-                        if address is None
-                        else self._call_routed_async(rpc_name, address, **params)
-                    )
+                    result = await self._call_method_async(rpc_name, **params)
                     return self._get_return(expected_return, result)
 
                 return async_method
@@ -1378,12 +1279,7 @@ def get_service_client(
 
                 def sync_method(*args: P.args, **kwargs: P.kwargs):
                     params = self._get_params(sig, *args, **kwargs)
-                    address = service_client_type.route(rpc_name, params)
-                    result = (
-                        self._call_method_sync(rpc_name, **params)
-                        if address is None
-                        else self._call_routed_sync(rpc_name, address, **params)
-                    )
+                    result = self._call_method_sync(rpc_name, **params)
                     return self._get_return(expected_return, result)
 
                 return sync_method

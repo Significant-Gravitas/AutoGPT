@@ -20,8 +20,8 @@ stored text can neither open, close nor complete the block's delimiters
 
 A session attached to an organization also reads that organization's shared
 tiers (``tiers.resolve_warm_targets``): the org's memory and the session's
-team, each only for an active member, under the organization's live workspace
-lease. Shared facts come through their lifecycle filter (``lifecycle.py``)
+team, each only for an active member, by a live check of that membership.
+Shared facts come through their lifecycle filter (``lifecycle.py``)
 and are labelled with their provenance; only the personal tier goes through
 the recall policy and records ratification hits or recall stamps.
 """
@@ -142,7 +142,7 @@ async def _fetch(
     checked before it starts and again before its result is returned, which
     is dropped if access went meanwhile. A team the user may no longer view
     falls back to the organization alone; an organization they may no longer
-    view reads nothing, its personal tier included. Checks, not a lease: a
+    view reads nothing, its personal tier included. Checks, not held locks: a
     read changes nothing a membership change has to wait for."""
     user_id = scope.owner_user_id
     if organization_id is None:

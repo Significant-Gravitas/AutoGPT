@@ -36,7 +36,7 @@ from .provider import FakeProvider
 from .scenarios import SCENARIOS
 from .thread_billing_test import PROMPTS, _config, _session
 from .trial_account import usage_state_of
-from .workspace_leases import granted_leases
+from .workspace_access import granted_access
 
 [SCENARIO] = [s for s in SCENARIOS if s.id == "sdk-openrouter"]
 # How long the stuck warm-up holds; a turn that waited for it would end after.
@@ -51,7 +51,7 @@ def _paying_user(monkeypatch: pytest.MonkeyPatch) -> None:
     if _resolve_cli_path() is None:
         pytest.skip("No Claude Code CLI binary available")
     store = MagicMock(
-        get_subscription_trial=AsyncMock(return_value=None), **granted_leases()
+        get_subscription_trial=AsyncMock(return_value=None), **granted_access()
     )
     monkeypatch.setattr(db_accessors, "credit_db", lambda: store)
     usage = MagicMock(

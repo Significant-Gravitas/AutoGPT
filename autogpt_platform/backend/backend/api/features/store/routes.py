@@ -19,7 +19,7 @@ from backend.api.features.search import hybrid_search as search_engine
 from backend.api.features.search.rate_limit import enforce_public_search_rate_limit
 from backend.api.live_auth import requires_live_resource_permission
 from backend.api.utils.client_ip import ClientIP
-from backend.data.db_accessors import live_resource_lease
+from backend.data.db_accessors import credit_db
 from backend.data.entitlement import enforce_payment_paywall
 from backend.util.exceptions import NotFoundError
 from backend.util.models import MAX_PAGE, MAX_PAGE_SIZE, Pagination
@@ -65,12 +65,13 @@ async def _live_store_media_action(
     organization_id: str | None,
     team_id: str | None,
 ) -> AsyncIterator[None]:
-    async with live_resource_lease(
+    """The action, once a check says *user_id* may still create in the
+    workspace; a 403 otherwise."""
+    if not await credit_db().has_live_resource_access(
         user_id, organization_id, team_id, "create"
-    ) as allowed:
-        if not allowed:
-            raise fastapi.HTTPException(status_code=403, detail="Access revoked")
-        yield
+    ):
+        raise fastapi.HTTPException(status_code=403, detail="Access revoked")
+    yield
 
 
 ##############################################

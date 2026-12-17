@@ -4,7 +4,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import orjson
 import pytest
-import pytest_asyncio
 from prisma.models import AgentPreset
 from pydantic import SecretStr
 
@@ -62,23 +61,6 @@ def mock_personal_scope_for_unit_tests(request, monkeypatch):
                 )
             ),
         )
-
-
-@pytest_asyncio.fixture(autouse=True, loop_scope="session")
-async def schedule_lease_database(request):
-    from backend.data.tenancy import (
-        connect_live_transaction_lease_database,
-        disconnect_live_transaction_lease_database,
-    )
-
-    owned = False
-    if "server" in request.fixturenames:
-        owned = await connect_live_transaction_lease_database()
-    try:
-        yield
-    finally:
-        if owned:
-            await disconnect_live_transaction_lease_database()
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -28,7 +28,7 @@ def _context(team_id: str | None = "team") -> RequestContext:
 async def test_list_sessions_checks_every_workspace_it_lists_from(
     monkeypatch: pytest.MonkeyPatch, denied: tuple[str, str] | None
 ) -> None:
-    """A list holds no lease: it checks, once, that the reader may still view
+    """A list holds no locks: it checks, once, that the reader may still view
     the org and each team it lists chats from, and lists nothing if one is
     gone."""
     now = datetime.now(UTC)

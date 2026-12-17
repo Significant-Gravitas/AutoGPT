@@ -108,8 +108,8 @@ async def api(owner, personal_team):
 @pytest.fixture
 def execution_queue(mocker) -> AsyncMock:
     """The run queue, held here: a live executor (the server fixture's, once a
-    test in the session has started it) would pick up an accepted run and hold
-    a live lease on the owner's team while this test tears the team down."""
+    test in the session has started it) would pick up an accepted run and run
+    it in the owner's team while this test tears the team down."""
     queue = AsyncMock()
     mocker.patch(
         "backend.executor.utils.get_async_execution_queue",

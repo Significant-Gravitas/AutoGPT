@@ -129,8 +129,6 @@ async def test_scheduled_turn_schedules_agent_without_prisma(
 
     # Read for the duplicate check, through the RPC client.
     copilot_executor_db.get_user_default_team.assert_awaited_once_with("user-1")
-    # Nothing is held across the scheduler call: no attachment lease.
-    copilot_executor_db.acquire_agent_graph_attachment_lease.assert_not_called()
     kwargs = scheduler.add_execution_schedule.await_args.kwargs
     assert kwargs["organization_id"] is None
     assert kwargs["team_id"] is None

@@ -381,7 +381,7 @@ async def _check_new_name(tx: Prisma, team: Team, new_name: str) -> str:
         if general_team.is_reserved_name(new_name):
             raise ValueError(general_team.RESERVED_NAME_REFUSAL)
         return new_name
-    is_personal = await _is_personal_org(tx, team.orgId)
+    is_personal = await general_team.is_personal_org(tx, team.orgId)
     if is_personal or not general_team.is_reserved_name(new_name):
         raise ValueError(general_team.rename_refusal(team.name, is_personal))
     # Archived teams count, as in `general_team.name_default_team_general`.
@@ -395,11 +395,6 @@ async def _check_new_name(tx: Prisma, team: Team, new_name: str) -> str:
         if general_team.is_reserved_name(other["name"]):
             raise ValueError(general_team.general_taken_refusal(other["name"]))
     return general_team.GENERAL_TEAM_NAME
-
-
-async def _is_personal_org(client: Prisma, org_id: str) -> bool:
-    org = await client.organization.find_unique(where={"id": org_id})
-    return org is not None and org.isPersonal
 
 
 async def delete_team(
@@ -587,7 +582,7 @@ async def start_team_member_removal(
         if current_team is None or current_team.archivedAt is not None:
             raise NotFoundError(f"Workspace {ws_id} not found")
         if current_team.isDefault:
-            is_personal = await _is_personal_org(tx, current_team.orgId)
+            is_personal = await general_team.is_personal_org(tx, current_team.orgId)
             raise ValueError(default_refusal(current_team.name, is_personal))
         member = await tx.teammember.find_unique(
             where={"teamId_userId": {"teamId": ws_id, "userId": user_id}},
@@ -730,7 +725,7 @@ async def add_team_member(
             if ws is None or ws.archivedAt is not None or ws.orgId != org_id:
                 raise ValueError(f"Workspace {ws_id} does not belong to org {org_id}")
             if ws.isDefault:
-                is_personal = await _is_personal_org(tx, ws.orgId)
+                is_personal = await general_team.is_personal_org(tx, ws.orgId)
                 raise ValueError(general_team.add_refusal(ws.name, is_personal))
             org_member = await tx.orgmember.find_unique(
                 where={"orgId_userId": {"orgId": org_id, "userId": user_id}}
@@ -802,7 +797,7 @@ async def update_team_member(
         ):
             raise NotFoundError(f"Workspace {ws_id} not found")
         if current_team.isDefault:
-            is_personal = await _is_personal_org(tx, current_team.orgId)
+            is_personal = await general_team.is_personal_org(tx, current_team.orgId)
             raise ValueError(general_team.roles_refusal(current_team.name, is_personal))
         member = await tx.teammember.find_unique(
             where={"teamId_userId": {"teamId": ws_id, "userId": user_id}},

@@ -1,4 +1,4 @@
-"""A view barrier guards no write (`docs/engineering/live-leases.md`,
+"""A view barrier guards no write (`docs/engineering/live-access-checks.md`,
 Requests).
 
 A route whose two actions only view lets go of its scope's locks once its
@@ -162,8 +162,7 @@ VIEW_BARRIERS: dict[str, str] = {
     ),
 }
 
-# Where the barriers live: their own uses there, a lease's among them, are
-# the rule itself.
+# Where the barriers live: their own uses there are the rule itself.
 _BARRIERS_MODULE = "data/tenancy.py"
 # The argument that says what a barrier is for: its position and name.
 _ACCESS = {

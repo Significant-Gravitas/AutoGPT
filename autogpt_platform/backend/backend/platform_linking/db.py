@@ -6,25 +6,15 @@ hold the Prisma connection). Other services go through
 routed via ``DatabaseManagerAsyncClient`` when no local Prisma is available.
 """
 
-import asyncio
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
 
 from prisma.errors import UniqueViolationError
 from prisma.models import PlatformLink, PlatformLinkToken, PlatformUserLink
 
 from backend.copilot.db import get_chat_session_metadata
-from backend.data import lease_holder
 from backend.data.db import query_raw_with_schema, transaction
-from backend.data.lease_holder import (
-    LeaseHolder,
-    require_held_here,
-    require_routable,
-)
-from backend.data.lease_mode import is_unheld, unheld_lease_id
-from backend.data.lease_policy import holds_platform_link_lease
 from backend.data.workspace import get_workspace, get_workspace_file
 from backend.data.workspace_scope import (
     WorkspaceAccessDeniedError,
@@ -61,10 +51,6 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 LINK_TOKEN_EXPIRY_MINUTES = 30
-PLATFORM_LINK_LEASE_TIMEOUT = timedelta(minutes=31)
-_platform_link_leases: dict[
-    str, tuple[asyncio.Event, asyncio.Task[None], asyncio.Future[None]]
-] = {}
 
 
 def _link_base_url() -> str:
@@ -92,96 +78,6 @@ async def _lock_platform_link_scope(
     scope = _platform_link_scope(platform, platform_server_id, platform_user_id)
     lock = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
     await tx.execute_raw(f"SELECT {lock}(hashtextextended($1, 0))", scope)
-
-
-async def acquire_platform_link_lease(
-    platform: str,
-    platform_server_id: str | None,
-    platform_user_id: str,
-    *,
-    lease_id: str | None = None,
-) -> str:
-    """A lease on the platform link's scope, under *lease_id* when the caller
-    names it after the database manager holding it
-    (`backend.data.lease_holder`). Held only when every lease is
-    (`backend.data.lease_policy.holds_platform_link_lease`)."""
-    if not holds_platform_link_lease(lease_id):
-        return unheld_lease_id(lease_id)
-    require_routable()
-    if lease_id is None:
-        lease_id = str(uuid4())
-    require_held_here(lease_id)
-    if (taken := _platform_link_leases.get(lease_id)) is not None:
-        # The same name again: a retry of an acquire whose answer was lost.
-        # It joins that lease rather than taking a second lock nobody would
-        # release.
-        await asyncio.shield(taken[2])
-        return lease_id
-    release = asyncio.Event()
-    ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-
-    async def hold() -> None:
-        try:
-            async with transaction(timeout=PLATFORM_LINK_LEASE_TIMEOUT) as tx:
-                await _lock_platform_link_scope(
-                    tx,
-                    platform,
-                    platform_server_id,
-                    platform_user_id,
-                    shared=True,
-                )
-                if not ready.done():
-                    ready.set_result(None)
-                await release.wait()
-        except BaseException as error:
-            if not ready.done():
-                ready.set_exception(error)
-            else:
-                logger.exception("Platform link lease %s failed", lease_id)
-        finally:
-            if _platform_link_leases.get(lease_id) is entry:
-                del _platform_link_leases[lease_id]
-
-    task = asyncio.create_task(hold(), name=f"platform-link-lease:{lease_id}")
-    # Registered while it waits for its lock, so a release, or a retry under
-    # the same name, finds it.
-    entry = (release, task, ready)
-    _platform_link_leases[lease_id] = entry
-    try:
-        await asyncio.shield(ready)
-    except BaseException:
-        release.set()
-        await task
-        raise
-    return lease_id
-
-
-async def live_lease_holder() -> LeaseHolder | None:
-    """Where this process holds the platform-link leases it grants, asked by
-    a named acquire whose `platform_linking_db()` is this module, as the
-    database manager answers its clients."""
-    return await lease_holder.live_lease_holder()
-
-
-async def release_platform_link_lease(lease_id: str) -> bool:
-    if is_unheld(lease_id):
-        return True
-    require_held_here(lease_id)
-    lease = _platform_link_leases.get(lease_id)
-    if lease is None:
-        return False
-    release, task, _ = lease
-    release.set()
-    await task
-    return True
-
-
-async def is_platform_link_lease_active(lease_id: str) -> bool:
-    if is_unheld(lease_id):
-        return True
-    require_held_here(lease_id)
-    lease = _platform_link_leases.get(lease_id)
-    return lease is not None and not lease[1].done()
 
 
 # ── Owner lookups ─────────────────────────────────────────────────────

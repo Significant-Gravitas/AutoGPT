@@ -115,11 +115,6 @@ from backend.copilot.bot.webhook_routes import (
 )
 from backend.data.llm_registry.llm_models import DEFAULT_LLM_MODEL
 from backend.data.model import Credentials
-from backend.data.tenancy import (
-    connect_live_transaction_lease_database,
-    disconnect_live_transaction_lease_database,
-    release_all_live_transaction_leases,
-)
 from backend.executor.direct_block_execution import start_run_parent, stop_run_parent
 from backend.integrations.providers import ProviderName
 from backend.monitoring.instrumentation import instrument_fastapi, start_metrics_server
@@ -177,7 +172,6 @@ async def lifespan_context(app: fastapi.FastAPI):
     verify_auth_settings()
 
     await backend.data.db.connect()
-    lease_database_owned = await connect_live_transaction_lease_database()
     # Eager connect to fail-fast if Redis is unreachable.
     await backend.data.redis_client.get_redis_async()
 
@@ -265,18 +259,6 @@ async def lifespan_context(app: fastapi.FastAPI):
         await backend.data.redis_client.disconnect_async()
     except Exception:
         logger.warning("redis_client.disconnect_async failed", exc_info=True)
-
-    if lease_database_owned:
-        try:
-            await release_all_live_transaction_leases()
-        except Exception:
-            logger.warning("release_all_live_transaction_leases failed", exc_info=True)
-        try:
-            await disconnect_live_transaction_lease_database()
-        except Exception:
-            logger.warning(
-                "disconnect_live_transaction_lease_database failed", exc_info=True
-            )
 
     try:
         await backend.data.db.disconnect()

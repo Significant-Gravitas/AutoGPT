@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from prisma.errors import UniqueViolationError
 
-from backend.data.db_accessors import context_without_live_leases
+from backend.data.db_accessors import detached_context
 from backend.data.keyed_writes import (
     answering_a_resend,
     created_once,
@@ -124,7 +124,7 @@ def test_work_a_resend_leaves_running_is_a_first_send():
     token = answering_attempt.set(2)
     try:
         awaited = copy_context().run(answering_a_resend)
-        left_running = context_without_live_leases().run(answering_a_resend)
+        left_running = detached_context().run(answering_a_resend)
     finally:
         answering_attempt.reset(token)
 

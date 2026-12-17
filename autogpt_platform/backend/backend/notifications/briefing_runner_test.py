@@ -359,7 +359,7 @@ async def test_alerts_finalize_only_after_delivery(delivered: bool):
 
 @pytest.mark.asyncio
 async def test_an_alert_is_sent_holding_nothing_and_then_finalized():
-    """Checked for staleness once, then sent with no lease or guard around
+    """Checked for staleness once, then sent with no locks or guard around
     it; only once it is sent are its conditions finalized, under their own
     locks (`finalize_alert_delivery`)."""
     order: list[str] = []

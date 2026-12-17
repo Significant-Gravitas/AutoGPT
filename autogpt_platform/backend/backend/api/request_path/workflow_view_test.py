@@ -1,6 +1,6 @@
 """A view of a workflow takes the workflow's attachment lock, the shared side
 of ``agent-graph:{id}``, unless its scope takes no live-tenancy locks either: a
-personal org's owner, at its home or in its default team, outside ``all``
+personal org's owner, at its home or in its default team
 (`backend.data.tenancy.view_takes_workflow_locks`, which every view asks).
 
 Deleting one of the workflow's runs or connections, a workflow grant and a
@@ -37,7 +37,6 @@ from backend.data.request_scopes import record_request_context, request_scope_re
 from backend.data.round_trip_count import RoundTrips
 from backend.data.tenancy import ResourceAccess, live_agent_graph_access_barrier
 from backend.util.json import SafeJson
-from backend.util.settings import LiveLeaseMode
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -76,9 +75,7 @@ async def _personal_owner(accounts: Accounts) -> Viewer:
     return Viewer(headers=me.headers(), workflow=await accounts.workflow(me))
 
 
-async def _team_member(
-    accounts: Accounts, monkeypatch: pytest.MonkeyPatch, set_live_leases
-) -> Viewer:
+async def _team_member(accounts: Accounts, monkeypatch: pytest.MonkeyPatch) -> Viewer:
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     owner, me = await accounts.personal(), await accounts.personal()
     org_id, team_id = await accounts.team_org(owner)
@@ -90,16 +87,16 @@ async def _team_member(
 
 
 async def _team_member_at_the_orgs_home(
-    accounts: Accounts, monkeypatch: pytest.MonkeyPatch, set_live_leases
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ) -> Viewer:
     """The workflow is the team's; the view names only the org."""
-    member = await _team_member(accounts, monkeypatch, set_live_leases)
+    member = await _team_member(accounts, monkeypatch)
     headers = {k: v for k, v in member.headers.items() if k != "X-Team-Id"}
     return Viewer(headers=headers, workflow=member.workflow)
 
 
 async def _personal_owner_in_another_workspace(
-    accounts: Accounts, monkeypatch: pytest.MonkeyPatch, set_live_leases
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ) -> Viewer:
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     me = await accounts.personal()
@@ -108,13 +105,6 @@ async def _personal_owner_in_another_workspace(
         headers=me.headers(team_id=workspace),
         workflow=await accounts.workflow(me, team_id=workspace),
     )
-
-
-async def _personal_owner_under_all(
-    accounts: Accounts, monkeypatch: pytest.MonkeyPatch, set_live_leases
-) -> Viewer:
-    set_live_leases(LiveLeaseMode.ALL)
-    return await _personal_owner(accounts)
 
 
 T = TypeVar("T")
@@ -172,25 +162,22 @@ async def test_a_personal_owners_view_is_served_while_a_change_holds_the_lock(
         _team_member,
         _team_member_at_the_orgs_home,
         _personal_owner_in_another_workspace,
-        _personal_owner_under_all,
     ],
     ids=[
         "a team-org member",
         "a team-org member at the org's home",
         "a personal org's owner in another workspace of it",
-        "a personal org's owner under all",
     ],
 )
 async def test_every_other_view_waits_for_a_change_holding_the_lock(
     api: httpx.AsyncClient,
     accounts: Accounts,
     monkeypatch: pytest.MonkeyPatch,
-    set_live_leases,
     viewer: Callable[..., Awaitable[Viewer]],
     path: str,
 ):
     """Then, once the change commits, it is served."""
-    caller = await viewer(accounts, monkeypatch, set_live_leases)
+    caller = await viewer(accounts, monkeypatch)
     key = f"agent-graph:{caller.workflow.graph_id}"
 
     async with held_exclusively(key) as commit:
@@ -396,29 +383,22 @@ async def test_a_personal_owners_lock_free_graph_view_fills_in_its_sub_workflows
 
 
 @pytest.mark.parametrize(
-    "access, mode, workflow_locks",
-    [
-        ("view", LiveLeaseMode.OFF, 0),
-        ("create", LiveLeaseMode.OFF, 1),
-        ("view", LiveLeaseMode.ALL, 1),
-    ],
-    ids=["a view", "a write", "a view under all"],
+    "access, workflow_locks",
+    [("view", 0), ("create", 1)],
+    ids=["a view", "a write"],
 )
 async def test_the_barrier_on_one_workflow_version_asks_the_same_rule_for_a_view(
     accounts: Accounts,
     round_trips: Callable[[], AbstractContextManager[RoundTrips]],
-    set_live_leases,
     access: ResourceAccess,
-    mode: LiveLeaseMode,
     workflow_locks: int,
 ):
     """`live_agent_graph_access_barrier`, which the owner's view of a listing
     version the Marketplace doesn't list goes through, decides a view's lock
     with `view_takes_workflow_locks` too. Its route verifies no organization
     yet, so there it always locks; in a request whose context verified a
-    personal owner's scope, a view takes no lock, while a write, and a view
-    under ``all``, take the workflow's."""
-    set_live_leases(mode)
+    personal owner's scope, a view takes no lock, while a write takes the
+    workflow's."""
     me = await accounts.personal()
     workflow = await accounts.workflow(me)
     verified = RequestContext(

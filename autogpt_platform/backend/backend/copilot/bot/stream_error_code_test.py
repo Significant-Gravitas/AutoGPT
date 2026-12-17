@@ -68,14 +68,10 @@ async def _engine_failing_with(code: str):
     yield StreamError(errorText="You've hit your usage limit.", code=code)
 
 
-def _workspace_leases() -> MagicMock:
-    """The database manager's workspace leases and access checks, granted: the
-    turn starts under a lease and streams under checks of its access, and its
-    user has no organization to refuse either."""
+def _workspace_access() -> MagicMock:
+    """The database manager's access checks, granted: the turn starts after one
+    and streams under them, and its user has no organization to refuse either."""
     store = MagicMock()
-    store.acquire_live_resource_lease = AsyncMock(return_value="lease-1")
-    store.release_live_resource_lease = AsyncMock(return_value=True)
-    store.is_live_resource_lease_active = AsyncMock(return_value=True)
     store.has_live_resource_access = AsyncMock(return_value=True)
     return store
 
@@ -104,9 +100,9 @@ async def _run_turn(session_id: str, turn_id: str, code: str) -> None:
         ),
         patch(
             "backend.copilot.executor.processor.credit_db",
-            return_value=_workspace_leases(),
+            return_value=_workspace_access(),
         ),
-        patch("backend.data.db_accessors.credit_db", return_value=_workspace_leases()),
+        patch("backend.data.db_accessors.credit_db", return_value=_workspace_access()),
     ):
         await CoPilotProcessor()._execute_async(
             entry,

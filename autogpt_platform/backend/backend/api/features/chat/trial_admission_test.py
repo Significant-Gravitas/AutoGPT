@@ -8,9 +8,7 @@ scheduled no further than the RabbitMQ boundary.
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
@@ -99,24 +97,15 @@ def setup_app_auth(mock_jwt_user):
     app.dependency_overrides.clear()
 
 
-class _GrantedLease:
-    async def run(self, action: Awaitable[Any]) -> Any:
-        return await action
-
-    async def validate(self) -> None:
-        return None
-
-
 @pytest.fixture(autouse=True)
 def live_chat_scope(mocker: pytest_mock.MockerFixture) -> None:
-    """The stream re-checks the chat's organization scope under a live lease,
+    """The stream re-checks the caller's access to the chat's workspace,
     which reads the membership tables; the chat here is in scope."""
-
-    @asynccontextmanager
-    async def granted(*_args, **_kwargs):
-        yield _GrantedLease()
-
-    mocker.patch.object(chat_routes, "live_resource_lease", granted)
+    mocker.patch.object(
+        chat_routes,
+        "credit_db",
+        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
+    )
     mocker.patch.object(chat_routes, "require_exact_chat_session_scope", AsyncMock())
 
 

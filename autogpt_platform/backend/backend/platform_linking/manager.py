@@ -2,11 +2,7 @@
 
 import logging
 
-from backend.data.db_accessors import (
-    acquire_named_lease,
-    bot_analytics_db,
-    platform_linking_db,
-)
+from backend.data.db_accessors import bot_analytics_db, platform_linking_db
 from backend.util.service import AppService, AppServiceClient, endpoint_to_async, expose
 from backend.util.settings import Settings
 
@@ -104,33 +100,6 @@ class PlatformLinkingManager(AppService):
             if link.platform == platform.value:
                 return link.platform_user_id
         return None
-
-    @expose
-    async def acquire_platform_link_lease(
-        self,
-        platform: Platform,
-        platform_server_id: str | None,
-        platform_user_id: str,
-    ) -> str:
-        db = platform_linking_db()
-        return await acquire_named_lease(
-            db,
-            lambda lease_id: db.acquire_platform_link_lease(
-                platform.value,
-                platform_server_id,
-                platform_user_id,
-                lease_id=lease_id,
-            ),
-            db.release_platform_link_lease,
-        )
-
-    @expose
-    async def release_platform_link_lease(self, lease_id: str) -> bool:
-        return await platform_linking_db().release_platform_link_lease(lease_id)
-
-    @expose
-    async def is_platform_link_lease_active(self, lease_id: str) -> bool:
-        return await platform_linking_db().is_platform_link_lease_active(lease_id)
 
     @expose
     async def is_platform_link_owner(
@@ -274,15 +243,6 @@ class PlatformLinkingManagerClient(AppServiceClient):
         PlatformLinkingManager.list_user_server_ids
     )
     get_user_dm_id = endpoint_to_async(PlatformLinkingManager.get_user_dm_id)
-    acquire_platform_link_lease = endpoint_to_async(
-        PlatformLinkingManager.acquire_platform_link_lease
-    )
-    release_platform_link_lease = endpoint_to_async(
-        PlatformLinkingManager.release_platform_link_lease
-    )
-    is_platform_link_lease_active = endpoint_to_async(
-        PlatformLinkingManager.is_platform_link_lease_active
-    )
     is_platform_link_owner = endpoint_to_async(
         PlatformLinkingManager.is_platform_link_owner
     )

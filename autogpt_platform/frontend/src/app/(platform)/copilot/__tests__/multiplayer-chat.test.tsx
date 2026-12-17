@@ -14,11 +14,9 @@ import {
   typeAndSend,
 } from "./sse-helpers";
 
-// Alice started this chat and added Bob; Carol was in it and left. Bob is
-// signed in. Shared chats are left out of the organizations rollout: nobody
-// can add people to a chat, and a chat shows no people control, with
-// organizations on too. A chat already shared still answers its turns one at
-// a time.
+// Bob is signed in. A chat shows no people control, with organizations on
+// too, and one Alice already shared with him still answers one turn at a
+// time.
 
 vi.mock("@/services/environment", async (importActual) => {
   const actual = await importActual<typeof import("@/services/environment")>();

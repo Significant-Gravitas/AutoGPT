@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -8,31 +9,58 @@ from backend.api.features.orgs import routes
 from backend.util.settings import Settings
 
 
-@pytest.fixture(autouse=True)
-def no_bucket(monkeypatch):
-    """These cover the local media directory, used when no bucket is set."""
+def _use_buckets(monkeypatch, *, public: str, private: str) -> None:
     settings = Settings()
     monkeypatch.setattr(settings.config, "media_gcs_bucket_name", "")
-    monkeypatch.setattr(settings.config, "private_user_data_bucket", "")
+    monkeypatch.setattr(settings.config, "public_site_media_bucket", public)
+    monkeypatch.setattr(settings.config, "private_user_data_bucket", private)
     monkeypatch.setattr(routes, "Settings", lambda: settings)
+
+
+@pytest.fixture(autouse=True)
+def no_bucket(monkeypatch):
+    """Most of these cover the local media directory, used when no bucket is
+    set."""
+    _use_buckets(monkeypatch, public="", private="")
+
+
+@pytest.fixture(params=["local media directory", "private bucket"])
+def storage(request, monkeypatch) -> MagicMock:
+    """Where avatars are kept, either way, with every read of it recorded."""
+    if request.param == "private bucket":
+        _use_buckets(monkeypatch, public="public-media", private="private-uploads")
+    reads = MagicMock()
+    reads.attach_mock(AsyncMock(return_value={"size": "6"}), "object_metadata")
+    monkeypatch.setattr(
+        routes.submission_media, "object_metadata", reads.object_metadata
+    )
+    monkeypatch.setattr(routes.submission_media, "stream_object", reads.stream_object)
+    monkeypatch.setattr(
+        routes.store_media, "get_local_media_root", reads.get_local_media_root
+    )
+    return reads
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("filename", ["../avatar.png", "..\\avatar.png"])
-async def test_get_org_avatar_rejects_path_segments(filename):
+async def test_get_org_avatar_rejects_path_segments(storage, filename):
+    """A path segment is refused before anything is read, wherever avatars
+    are kept."""
     with pytest.raises(HTTPException) as error:
         await routes.get_org_avatar("org-1", filename)
 
     assert error.value.status_code == 404
+    assert storage.mock_calls == []
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("org_id", ["../org-1", "..\\org-1"])
-async def test_get_org_avatar_rejects_org_path_segments(org_id):
+async def test_get_org_avatar_rejects_org_path_segments(storage, org_id):
     with pytest.raises(HTTPException) as error:
         await routes.get_org_avatar(org_id, "avatar.png")
 
     assert error.value.status_code == 404
+    assert storage.mock_calls == []
 
 
 @pytest.mark.asyncio

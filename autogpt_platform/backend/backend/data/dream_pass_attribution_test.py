@@ -44,10 +44,6 @@ from backend.copilot.usage_activation import UsageActivationUnavailable, usage_k
 from backend.data.db import execute_raw_with_schema
 from backend.data.dream_pass import get_dream_pass
 from backend.data.redis_client import get_redis_async
-from backend.data.tenancy import (
-    connect_live_transaction_lease_database,
-    disconnect_live_transaction_lease_database,
-)
 from backend.executor.batch_executor import PendingEntry
 from backend.util.json import SafeJson
 from backend.util.llm.providers import BatchResultRow, BatchSubmissionRef
@@ -82,17 +78,7 @@ class Ledger(BaseModel):
 
 
 @pytest.fixture
-async def lease_database() -> AsyncIterator[None]:
-    """The pass's memory scope is leased the way the database manager leases
-    it, on the lease database's own client, which this process connects."""
-    connected = await connect_live_transaction_lease_database()
-    yield
-    if connected:
-        await disconnect_live_transaction_lease_database()
-
-
-@pytest.fixture
-async def owner(server, lease_database) -> AsyncIterator[Owner]:
+async def owner(server) -> AsyncIterator[Owner]:
     """A user in a card-verified trial; deleting it afterwards cascades to
     its trial, its activation, its passes and its cost rows."""
     user_id = str(uuid.uuid4())

@@ -18,10 +18,6 @@ from backend.data.db_accessors import (
     LiveResourceAccessRevoked,
     require_exact_chat_session_scope,
 )
-from backend.data.tenancy import (
-    connect_live_transaction_lease_database,
-    disconnect_live_transaction_lease_database,
-)
 
 pytestmark = pytest.mark.asyncio
 
@@ -40,7 +36,6 @@ async def people():
     connected_here = not prisma.is_connected()
     if connected_here:
         await prisma.connect()
-    lease_connected_here = await connect_live_transaction_lease_database()
     users = [
         await prisma.user.create(
             data={"id": str(uuid4()), "email": f"{uuid4()}@example.invalid"}
@@ -68,8 +63,6 @@ async def people():
         await prisma.chatsession.delete_many(where={"userId": {"in": [alice, bob]}})
         await prisma.organization.delete_many(where={"id": org.id})
         await prisma.user.delete_many(where={"id": {"in": [u.id for u in users]}})
-        if lease_connected_here:
-            await disconnect_live_transaction_lease_database()
         if connected_here:
             await prisma.disconnect()
 

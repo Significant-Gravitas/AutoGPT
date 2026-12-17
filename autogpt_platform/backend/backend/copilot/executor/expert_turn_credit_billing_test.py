@@ -60,7 +60,7 @@ WAITS = [
 ]
 
 
-pytestmark = pytest.mark.usefixtures("own_ledger_holds", "live_workspace_leases")
+pytestmark = pytest.mark.usefixtures("own_ledger_holds", "live_workspace_access")
 
 
 class _Balance:

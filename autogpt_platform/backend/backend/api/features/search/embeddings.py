@@ -28,7 +28,7 @@ from backend.api.features.search.rate_limit import (
     take_public_search_embedding_slot,
 )
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
-from backend.data.db_accessors import LiveResourceLeaseGuard, live_resource_lease
+from backend.data.db_accessors import credit_db
 from backend.data.redis_client import get_redis_async
 from backend.util.clients import get_openai_client
 from backend.util.json import dumps, loads
@@ -461,14 +461,11 @@ async def ensure_live_library_content_embedding(
                 tx=tx,
             )
 
-    async with live_resource_lease(
+    if not await credit_db().has_live_resource_access(
         user_id, organization_id, team_id, "create"
-    ) as lease:
-        if not lease:
-            return False
-        if isinstance(lease, LiveResourceLeaseGuard):
-            return await lease.run(generate_and_store())
-        return await generate_and_store()
+    ):
+        return False
+    return await generate_and_store()
 
 
 async def _ensure_content_item_embedding(item: ContentItem) -> bool:

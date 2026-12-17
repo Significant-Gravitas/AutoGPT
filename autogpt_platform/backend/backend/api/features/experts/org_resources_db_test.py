@@ -21,10 +21,6 @@ from backend.copilot.tools import skills
 from backend.data import skill_versions
 from backend.data.db import prisma
 from backend.data.skill_learning import owner_key_for, upsert_source_revision
-from backend.data.tenancy import (
-    connect_live_transaction_lease_database,
-    disconnect_live_transaction_lease_database,
-)
 from backend.data.workspace import get_or_create_workspace
 from backend.util.exceptions import (
     ExpertNotFoundError,
@@ -42,7 +38,6 @@ async def organizations(mocker, tmp_path):
     connected_here = not prisma.is_connected()
     if connected_here:
         await prisma.connect()
-    lease_connected_here = await connect_live_transaction_lease_database()
     user = await prisma.user.create(
         data={"id": str(uuid4()), "email": f"{uuid4()}@example.invalid"}
     )
@@ -74,8 +69,6 @@ async def organizations(mocker, tmp_path):
         await prisma.organization.delete_many(
             where={"id": {"in": [org.id for org in orgs]}}
         )
-        if lease_connected_here:
-            await disconnect_live_transaction_lease_database()
         if connected_here:
             await prisma.disconnect()
 
@@ -303,8 +296,8 @@ _OWNER_COLUMN = {"Expert": 'e."ownerUserId"', "UserWorkspaceFile": 'w."userId"'}
 async def _replay_backfill_for(user_id: str) -> None:
     """Replay the backfill's UPDATEs, and its trigger switch around them, on
     *user_id*'s rows only. The shard's database is shared, so every other row
-    stays as it was. Each UPDATE ends in a WHERE without a top-level OR, so
-    one more condition narrows the whole statement."""
+    stays as it was. Each UPDATE ends in a WHERE without a top-level OR,
+    checked here, so one more condition narrows the whole statement."""
     async with prisma.tx() as tx:
         for statement in _BACKFILL.read_text().split(";"):
             sql = "\n".join(
@@ -320,7 +313,18 @@ async def _replay_backfill_for(user_id: str) -> None:
                 table, alias = target.groups()
                 qualifier = alias or f'"{table}"'
                 owner = _OWNER_COLUMN.get(table, f'{qualifier}."userId"')
+                top_level_or = re.search(r"\bOR\b", _top_level(sql), re.IGNORECASE)
+                assert top_level_or is None, sql
                 await tx.execute_raw(f"{sql} AND {owner} = $1", user_id)
+
+
+def _top_level(sql: str) -> str:
+    """*sql* without its quoted strings and parenthesised groups, subqueries
+    included."""
+    sql = re.sub(r"'[^']*'", "''", sql)
+    while (inner := re.sub(r"\([^()]*\)", "", sql)) != sql:
+        sql = inner
+    return sql
 
 
 async def test_learning_selection_and_owner_actions_stay_in_saved_org(organizations):

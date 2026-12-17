@@ -44,7 +44,6 @@ from backend.data.auth.oauth import (
     OAuthAccessTokenInfo,
     OAuthApplicationInfo,
 )
-from backend.util.settings import LiveLeaseMode
 
 _NOW = datetime.now(UTC)
 
@@ -150,12 +149,11 @@ def api_key_auth(*permissions: APIKeyPermission) -> APIKeyInfo:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("revoked", [False, True])
 async def test_a_personal_oauth_token_is_checked_with_one_read(
-    mocker, set_live_leases, revoked: bool
+    mocker, revoked: bool
 ) -> None:
-    """Bound to its owner's own personal scope, under ``off``, a token and
-    its application are read together, with no transaction and no row lock,
-    and a revoked token is still refused."""
-    set_live_leases(LiveLeaseMode.OFF)
+    """Bound to its owner's own personal scope, a token and its application
+    are read together, with no transaction and no row lock, and a revoked
+    token is still refused."""
     mocker.patch.object(
         middleware,
         "prisma",
@@ -285,13 +283,12 @@ async def test_long_action_releases_principal_lock_and_rechecks_before_return(mo
 
 @pytest.mark.asyncio
 async def test_a_personal_keys_long_action_rechecks_it_before_return(
-    mocker, set_live_leases
+    mocker,
 ) -> None:
     """A route that lets the check go while it acts (`hold_until_return`
     False, as block execution does) reads a personal key again, with no lock
     and no transaction, once the action returns: one revoked during the
     action is refused."""
-    set_live_leases(LiveLeaseMode.OFF)
     mocker.patch.object(
         middleware,
         "prisma",
@@ -326,12 +323,11 @@ async def test_a_personal_keys_long_action_rechecks_it_before_return(
     ids=["another organization", "another team"],
 )
 async def test_a_personal_credential_moved_to_another_scope_takes_its_row_lock(
-    mocker, set_live_leases, moved_to: dict[str, str]
+    mocker, moved_to: dict[str, str]
 ) -> None:
     """Binding marks a credential as in its owner's own personal scope only
     while it acts there: a copy moved to another organization or team is no
     longer marked, and its row is locked in the request's transaction."""
-    set_live_leases(LiveLeaseMode.OFF)
     mocker.patch.object(
         middleware,
         "resolve_credential_scope",
