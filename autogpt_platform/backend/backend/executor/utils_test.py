@@ -1484,10 +1484,13 @@ async def test_a_child_stop_waits_at_most_briefly(
     mocker.patch.object(utils, "stop_graph_execution", side_effect=record_child)
     mocker.patch.object(
         utils.execution_db,
+        "get_graph_execution_status",
+        new=mocker.AsyncMock(return_value=ExecutionStatus.TERMINATED),
+    )
+    mocker.patch.object(
+        utils.execution_db,
         "get_graph_execution_meta",
-        new=mocker.AsyncMock(
-            return_value=mocker.MagicMock(status=ExecutionStatus.TERMINATED)
-        ),
+        new=mocker.AsyncMock(return_value=None),
     )
     bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
     bus.return_value.publish = mocker.AsyncMock()
@@ -1503,7 +1506,7 @@ async def test_a_queued_child_stopped_by_its_parent_is_cancelled_again_once_writ
 ):
     """A child the cascade stops gets the same stop as a run stopped directly:
     written TERMINATED, then cancelled again, before the parent's cancel."""
-    from backend.data.execution import ExecutionStatus, GraphExecutionMeta
+    from backend.data.execution import ExecutionStatus
     from backend.executor import utils
 
     statuses = {"parent": ExecutionStatus.TERMINATED, "child": ExecutionStatus.QUEUED}
@@ -1522,19 +1525,18 @@ async def test_a_queued_child_stopped_by_its_parent_is_cancelled_again_once_writ
     queue.publish_message.side_effect = publish_message
     mocker.patch("backend.executor.utils.get_async_execution_queue", return_value=queue)
 
-    def read(*, execution_id: str, user_id: str) -> GraphExecutionMeta:
-        run = mocker.MagicMock(spec=GraphExecutionMeta)
-        run.id = execution_id
-        run.status = statuses[execution_id]
-        return run
+    def read(*, execution_id: str, user_id: str) -> ExecutionStatus:
+        return statuses[execution_id]
 
-    def write(*, graph_exec_id: str, status: ExecutionStatus) -> None:
+    def write(*, graph_exec_id: str, status: ExecutionStatus) -> bool:
         statuses[graph_exec_id] = status
         events.append((status.value, graph_exec_id))
+        return True
 
     execution_db = mocker.patch("backend.executor.utils.execution_db")
-    execution_db.get_graph_execution_meta = mocker.AsyncMock(side_effect=read)
-    execution_db.update_graph_execution_stats = mocker.AsyncMock(side_effect=write)
+    execution_db.get_graph_execution_status = mocker.AsyncMock(side_effect=read)
+    execution_db.update_graph_execution_status = mocker.AsyncMock(side_effect=write)
+    execution_db.get_graph_execution_meta = mocker.AsyncMock(return_value=None)
     bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
     bus.return_value.publish = mocker.AsyncMock()
 
