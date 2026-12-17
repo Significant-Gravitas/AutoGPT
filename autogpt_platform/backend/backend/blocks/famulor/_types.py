@@ -73,5 +73,6 @@ class FamulorCallStarted(BaseModel):
     call_id: str = Field(default="", description="ID of the started call")
     status: str = Field(default="", description="Initial call status")
     scheduled_callback_id: str = Field(
-        default="", description="ID of the scheduled callback, when the call waits for free capacity"
+        default="",
+        description="ID of the scheduled callback, when the call waits for free capacity",
     )
