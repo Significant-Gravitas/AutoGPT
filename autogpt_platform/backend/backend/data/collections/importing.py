@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from backend.util.csv_delimiter import guess_delimiter
 
 from . import db
-from .fields import FieldSet, check_row_size, coerce, infer_type, key_text
+from .fields import FieldSet, check_row_size, coerce, infer_type, is_email, key_text
 from .import_model import (
     IMPORT_BATCH,
     IMPORTABLE,
@@ -47,7 +47,6 @@ _GUARDED = ("=", "+", "-", "@", "\t", "\r")
 _NUMBER = re.compile(
     r"(?P<unit>[$€£])?\s*(?P<n>-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|-?\.\d+)\s*(?P<pct>%)?"
 )
-_MAX_EMAIL_CHARS = 320
 _TRUE, _FALSE = {"true", "yes"}, {"false", "no"}
 _MAX_OPTION_CHARS = 60
 _MAX_CHOICE_CHARS = 100
@@ -166,7 +165,7 @@ def guess(name: str, values: list[str]) -> ImportColumn:
     for kind in (FieldType.DATE, FieldType.URL):
         if all(infer_type(v) is kind for v in filled):
             return ImportColumn(name=name, type=kind)
-    if all(_is_email(v) for v in filled):
+    if all(is_email(v) for v in filled):
         return ImportColumn(name=name, type=FieldType.EMAIL)
     distinct = list(dict.fromkeys(filled))
     if (
@@ -424,14 +423,6 @@ def _names(header: list[str]) -> list[str]:
         seen.add(name.casefold())
         names.append(name)
     return names
-
-
-def _is_email(text: str) -> bool:
-    """name@domain.tld with no spaces, read in one pass whatever its length."""
-    if len(text) > _MAX_EMAIL_CHARS or any(c.isspace() for c in text):
-        return False
-    local, at, domain = text.partition("@")
-    return bool(local and at) and "@" not in domain and "." in domain[1:-1]
 
 
 def _padded(row: list[str], width: int) -> list[str]:
