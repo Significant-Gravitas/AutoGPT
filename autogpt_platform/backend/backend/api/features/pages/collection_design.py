@@ -226,9 +226,10 @@ def collection_problems(section: Any, collection: CollectionInfo) -> list[str]:
 
 
 def _sort_problems(sort: Sort | None, names: dict[str, FieldType]) -> list[str]:
-    # Every read refuses a link sort, so a design holding one could never draw.
-    if sort and names.get(sort.field.casefold()) is FieldType.LINK:
-        return [f"a section can't be sorted by the link field '{sort.field}'"]
+    # Every read refuses a link or file sort, so a design holding one could never draw.
+    kind = names.get(sort.field.casefold()) if sort else None
+    if sort and kind is not None and kind in (FieldType.LINK, FieldType.FILE):
+        return [f"a section can't be sorted by the {kind.value} field '{sort.field}'"]
     return []
 
 
