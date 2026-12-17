@@ -79,4 +79,20 @@ describe("UserMessageClamp", () => {
     const badge = screen.getByText("Sent from Ari");
     expect(toggle.parentElement).toBe(badge.parentElement);
   });
+
+  it("keeps the toggle readable on the page, where a note sits, as on the bubble", () => {
+    setMeasuredHeights({ scrollHeight: 300, clientHeight: 120 });
+
+    const { rerender } = render(
+      <UserMessageClamp>Very long message</UserMessageClamp>,
+    );
+    const toggle = () => screen.getByRole("button", { name: "Read more" });
+    expect(toggle().className).toContain("hover:text-foreground-inverse");
+
+    rerender(
+      <UserMessageClamp surface="page">Very long message</UserMessageClamp>,
+    );
+    expect(toggle().className).not.toContain("foreground-inverse");
+    expect(toggle().className).toContain("hover:text-foreground-strong");
+  });
 });

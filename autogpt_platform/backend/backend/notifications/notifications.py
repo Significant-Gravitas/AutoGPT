@@ -41,7 +41,12 @@ from backend.data.user import (
     generate_preference_link,
     generate_unsubscribe_link,
 )
-from backend.notifications import briefing_runner, mailerlite, owner_email
+from backend.notifications import (
+    briefing_runner,
+    mailerlite,
+    owner_email,
+    task_update_runner,
+)
 from backend.notifications.consent import log_kept_out_skip
 from backend.notifications.dedupe import claim_daily_send
 from backend.notifications.email import EmailSender
@@ -254,6 +259,14 @@ class NotificationManager(AppService):
         hour is."""
         self._spawn_pass("send_due_briefings", briefing_runner.send_due_briefings)
 
+    @expose
+    async def send_due_task_updates(self) -> None:
+        """Queue Otto's task email for every account with a task that needs
+        the person or has a result, once each state."""
+        self._spawn_pass(
+            "send_due_task_updates", task_update_runner.send_due_task_updates
+        )
+
     def _spawn_pass(
         self, name: str, work: Callable[[], Coroutine[None, None, None]]
     ) -> None:
@@ -441,6 +454,8 @@ class NotificationManager(AppService):
                 c: generate_preference_link(event.user_id, c) for c in FOOTER_CHOICES
             },
         )
+        if event.type == NotificationType.TASK_UPDATE:
+            await task_update_runner.on_task_email_sent(event.user_id, event.data)
         return True
 
     async def _process_ops_notification(self, message: str) -> bool:
@@ -907,6 +922,7 @@ class NotificationManagerClient(AppServiceClient):
 
     flush_matured_alerts = endpoint_to_sync(NotificationManager.flush_matured_alerts)
     send_due_briefings = endpoint_to_sync(NotificationManager.send_due_briefings)
+    send_due_task_updates = endpoint_to_sync(NotificationManager.send_due_task_updates)
     discord_system_alert = endpoint_to_sync(NotificationManager.discord_system_alert)
     send_email_or_raise = endpoint_to_sync(NotificationManager.send_email_or_raise)
     is_email_suppressed = endpoint_to_sync(NotificationManager.is_email_suppressed)

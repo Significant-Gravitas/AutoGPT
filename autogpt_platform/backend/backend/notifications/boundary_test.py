@@ -23,6 +23,8 @@ _RUNS_ELSEWHERE = {
     "scoring.py",
     # Called from data/human_review.py, likewise inside the DatabaseManager.
     "review_alerts.py",
+    # Called from review_alerts.py only, so it runs where that does.
+    "review_alert_hold.py",
 }
 
 _FORBIDDEN_CALLS = {"prisma"}

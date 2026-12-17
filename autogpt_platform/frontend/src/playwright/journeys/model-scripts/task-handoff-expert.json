@@ -1,0 +1,72 @@
+{
+  "description": "Handed the weekly update by Otto, the expert writes a to-do list, works through it and reports. The to-do list starts the task in the expert's chat, handed over from Otto's. expert-tasks-journey.spec.ts follows it (journey 9).",
+  "title": "The weekly update",
+  "turns": [
+    {
+      "expect_user_text": "Task handed to you by",
+      "text": "Here is how I will do the weekly update.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Collect the week's news",
+                "status": "in_progress",
+                "activeForm": "Collecting the week's news"
+              },
+              {
+                "content": "Draft the update",
+                "status": "pending",
+                "activeForm": "Drafting the update"
+              }
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3000,
+        "output_tokens": 50,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "The news is in; drafting now.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Collect the week's news",
+                "status": "completed",
+                "activeForm": "Collecting the week's news"
+              },
+              {
+                "content": "Draft the update",
+                "status": "completed",
+                "activeForm": "Drafting the update"
+              }
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 600,
+        "output_tokens": 40,
+        "cache_read_input_tokens": 25000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "The weekly update is drafted and ready for you.",
+      "usage": {
+        "input_tokens": 400,
+        "output_tokens": 12,
+        "cache_read_input_tokens": 25600,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

@@ -384,6 +384,28 @@ def test_pending_question_becomes_an_item_linking_back_to_the_chat() -> None:
     assert items[0].primary_action.href == "/copilot?sessionId=sess-1"
 
 
+def test_a_question_with_choices_is_the_same_row_as_today() -> None:
+    """The choices a question keeps for the tasks Home change nothing in
+    today's row: it still links back to the chat to answer there."""
+    plain = _asking_session(text="Monday or Friday?")
+    with_choices = plain.model_copy(deep=True)
+    question = with_choices.metadata.pending_question
+    assert question is not None
+    question.options = ["Monday", "Friday"]
+
+    def items(session: ChatSessionInfo):
+        return compose_attention_items(
+            now=NOW,
+            experts=[],
+            reviews=[],
+            schedules=[],
+            credits_balance=None,
+            questions=[session],
+        )
+
+    assert items(with_choices) == items(plain)
+
+
 def test_answered_question_leaves_nothing_behind() -> None:
     """Answering clears ``pending_question``. The session is still a recent
     chat and can still be handed to the composer, but it must no longer
@@ -555,7 +577,7 @@ def _gate_review(**payload_overrides) -> PendingHumanReviewModel:
             "graph_exec_id": "copilot-session-s1",
             "session_id": "s1",
             "payload": payload,
-            "instructions": "Create library folder “Q3 reports”",
+            "instructions": "Create a library folder “Q3 reports”",
         }
     )
 
@@ -570,16 +592,16 @@ def _one(review: PendingHumanReviewModel):
 def test_a_held_call_reads_as_its_card_on_home() -> None:
     item = _one(_gate_review())
 
-    assert item.title == "Create library folder “Q3 reports”"
+    assert item.title == "Create a library folder “Q3 reports”"
     assert item.headline is not None
     assert (item.headline.ask, item.headline.object) == (
-        "Create library folder",
+        "Create a library folder",
         "Q3 reports",
     )
     # The mode's own reason is the chat's, not this call's.
     assert item.description == f"{AUTOPILOT_NAME} is waiting for your approval."
-    # The headline already names it.
-    assert item.preview == "Color: blue"
+    # The headline already names it, and a colour is a setting no card shows.
+    assert item.preview is None
     assert item.primary_action is not None
     assert item.primary_action.label == "Open chat"
     assert item.primary_action.href == "/copilot?sessionId=s1"
@@ -598,6 +620,37 @@ def test_home_shows_a_reason_only_when_it_is_about_the_call(kind, expected) -> N
     assert item.description == expected
 
 
+@pytest.mark.parametrize(
+    "reason, doubt, expected",
+    [
+        (
+            "I found 12 more studios that fit. Want me to include them?",
+            "scope",
+            "I found 12 more studios that fit. Want me to include them?",
+        ),
+        (
+            "This deletes the old schedule, which can't be brought back.",
+            "risk",
+            "Not sure this is safe. This deletes the old schedule, which can't "
+            "be brought back.",
+        ),
+        # A row written before the doubt, or by the LLM alone.
+        (
+            "Call researches companies the user never mentioned",
+            None,
+            "Not sure this is safe: Call researches companies the user never "
+            "mentioned",
+        ),
+    ],
+    ids=["scope", "risk", "no-doubt"],
+)
+def test_a_supervisor_doubt_about_scope_is_the_experts_own_question(
+    reason, doubt, expected
+) -> None:
+    item = _one(_gate_review(reason=reason, reason_kind="supervisor", doubt=doubt))
+    assert item.description == expected
+
+
 def test_a_graph_row_keeps_its_workflow_copy() -> None:
     item = _one(_review(NOW - timedelta(hours=1)))
 
@@ -612,7 +665,7 @@ def test_a_gate_row_from_before_the_headline_falls_back() -> None:
         update={"payload": {"tool": "create_folder", "arguments": {}}}
     )
     item = _one(review)
-    assert item.title == "Create library folder “Q3 reports”"
+    assert item.title == "Create a library folder “Q3 reports”"
     assert item.headline is None
     assert item.primary_action is not None
     assert item.primary_action.label == "Review"
@@ -665,8 +718,9 @@ def test_home_names_a_held_calls_ids_as_the_card_does() -> None:
 
     item = _one(review)
 
-    assert item.title == "Move workflows into library folder “Archive”"
-    assert item.preview == "Workflows: Digest, a1, Triage, Notes, Inbox +2 more"
+    assert item.title == "Move workflows into a library folder “Archive”"
+    # An id that did not resolve is counted, never shown.
+    assert item.preview == "Workflows: Digest, Triage, Notes, Inbox +3 more"
 
 
 def test_a_clipped_id_list_still_counts_every_id() -> None:
@@ -685,8 +739,9 @@ def test_a_clipped_id_list_still_counts_every_id() -> None:
     assert payload["clipped"] == ["agent_ids"]
     review = _gate_review().model_copy(update={"payload": payload})
 
+    # The folder's id resolved to no name, so it is left out.
     assert _one(review).preview == (
-        "Workflows: Agent 0, Agent 1, Agent 2, Agent 3, Agent 4 +695 more · Folder: f-9"
+        "Workflows: Agent 0, Agent 1, Agent 2, Agent 3, Agent 4 +695 more"
     )
 
 
@@ -724,3 +779,56 @@ def test_an_experts_held_call_names_the_expert() -> None:
 
     assert item.description == "Issa is waiting for your approval."
     assert item.expert is not None and item.expert.name == "Issa"
+
+
+def test_a_delegate_card_on_home_shows_no_setting_or_prompt() -> None:
+    """The request: "Waits up to" is an internal setting and a prompt is
+    never shown."""
+    ada = Reference(key="expert_id", entity="expert", id="exp-ada", name="Ada")
+    payload = review_payload(
+        "delegate_to_expert",
+        {
+            "expert_id": "exp-ada",
+            "prompt": "Backfill the partner dossiers for the three new accounts.",
+            "wait_for_result": 180,
+        },
+        references=[ada],
+    )
+    review = _gate_review().model_copy(update={"payload": payload})
+
+    item = _one(review)
+
+    assert item.title == "Give a task to “Ada”"
+    assert "Waits up to" not in (item.preview or "")
+    assert "dossiers" not in (item.preview or "")
+
+
+@pytest.mark.parametrize(
+    "args, preview",
+    [
+        ({"crons": ["0 8 * * 1"]}, "Repeats: Every Monday at 8:00 AM"),
+        ({"delay_seconds": 7_200}, "Runs in: 2 hours"),
+        # Words that cannot name it leave it out, never the raw cron.
+        ({"crons": ["not a cron"]}, None),
+    ],
+)
+def test_home_says_a_schedule_in_words(args, preview) -> None:
+    payload = review_payload(
+        "schedule_routine", {"title": "Monday digest", "prompt": "Post it.", **args}
+    )
+    review = _gate_review().model_copy(update={"payload": payload})
+
+    assert _one(review).preview == preview
+
+
+def test_a_row_written_before_the_allowlist_keeps_its_fields() -> None:
+    payload = review_payload(
+        "delegate_to_expert", {"expert_id": "exp-ada", "wait_for_result": 180}
+    )
+    payload.pop("shown", None)
+    payload["fields"] = [
+        {"key": "wait_for_result", "label": "Waits up to", "format": "seconds"}
+    ]
+    review = _gate_review().model_copy(update={"payload": payload})
+
+    assert _one(review).preview == "Waits up to: 3 minutes"

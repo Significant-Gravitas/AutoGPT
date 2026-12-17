@@ -1,6 +1,7 @@
 import { isEmptyResult } from "./resultHelpers";
 import { AGENT_TOOL_CATALOG } from "./toolCatalog.agent";
 import { PLATFORM_TOOL_CATALOG } from "./toolCatalog.platform";
+import { TASKS_ON_CATALOG } from "./toolCatalog.tasksOn";
 import type {
   ChainCategory,
   ToolDisplayContext,
@@ -20,8 +21,11 @@ export function getCatalogLabel(
   input: unknown,
   state: "running" | "done" | "error",
   context: ToolDisplayContext = {},
+  tasksOn = false,
 ): { category: ChainCategory; text: string; emptyResult?: true } | null {
-  const meta = COPILOT_TOOL_CATALOG[toolName];
+  const meta =
+    (tasksOn ? TASKS_ON_CATALOG[toolName] : undefined) ??
+    COPILOT_TOOL_CATALOG[toolName];
   if (!meta) return null;
   const subject =
     meta.subject?.(
@@ -29,15 +33,16 @@ export function getCatalogLabel(
       context,
     ) ?? null;
   const suffix = subject ? ` ${subject}` : "";
+  const words = !subject && meta.alone ? meta.alone : meta;
   const emptyResult =
     state === "done" && !!meta.empty && isEmptyResult(context.output);
   const text =
     state === "running"
-      ? `${meta.running}${suffix}…`
+      ? `${words.running}${suffix}…`
       : state === "error"
-        ? `Failed while ${meta.running.charAt(0).toLowerCase()}${meta.running.slice(1)}${suffix}`
+        ? `Failed while ${words.running.charAt(0).toLowerCase()}${words.running.slice(1)}${suffix}`
         : emptyResult
-          ? `${meta.done}${suffix} – ${meta.empty}`
-          : `${meta.done}${suffix}`;
+          ? `${words.done}${suffix} – ${meta.empty}`
+          : `${words.done}${suffix}`;
   return { category: meta.category, text, ...(emptyResult && { emptyResult }) };
 }

@@ -1,0 +1,127 @@
+{
+  "description": "Told to go on, the expert finishes the comparison: it ticks the steps, saves scheduling-tools.md and offers a one-time next step with three points (a caveat, a finding, a caveat) and no sentence on what it found, as a reply did on the preview. Its last words name the pick in bold. Its user message carries the task's <expert_task> block. expert-tasks-journey.spec.ts follows it (journey 21): the result should lead with the pick, its finding first and one caveat last.",
+  "title": "Social scheduling tools",
+  "turns": [
+    {
+      "expect_user_text": "<expert_task>",
+      "text": "Carrying on with the comparison.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Shortlist three scheduling tools",
+                "status": "completed",
+                "activeForm": "Shortlisting three scheduling tools"
+              },
+              {
+                "content": "Compare prices and networks",
+                "status": "in_progress",
+                "activeForm": "Comparing prices and networks"
+              },
+              {
+                "content": "Write the one-page comparison",
+                "status": "pending",
+                "activeForm": "Writing the one-page comparison"
+              }
+            ]
+          }
+        },
+        {
+          "name": "write_workspace_file",
+          "input": {
+            "filename": "scheduling-tools.md",
+            "content": "# Social scheduling tools\n\n| Tool | Networks | Price |\n|---|---|---|\n| Buffer | 6 | $6 a month |\n| Hootsuite | 6 | $99 a month |\n| Later | 5 | $25 a month |\n"
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 900,
+        "output_tokens": 120,
+        "cache_read_input_tokens": 25400,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "write_workspace_file",
+          "contains": "scheduling-tools.md"
+        }
+      ],
+      "text": "The comparison is written.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Shortlist three scheduling tools",
+                "status": "completed",
+                "activeForm": "Shortlisting three scheduling tools"
+              },
+              {
+                "content": "Compare prices and networks",
+                "status": "completed",
+                "activeForm": "Comparing prices and networks"
+              },
+              {
+                "content": "Write the one-page comparison",
+                "status": "completed",
+                "activeForm": "Writing the one-page comparison"
+              }
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 700,
+        "output_tokens": 50,
+        "cache_read_input_tokens": 26200,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_tools_offered": ["offer_next_step"],
+      "text": "All three steps are done.",
+      "tool_calls": [
+        {
+          "name": "offer_next_step",
+          "input": {
+            "ask": "Want me to draft a week of posts in Buffer?",
+            "button": "Yes, draft a week",
+            "title": "A week of posts",
+            "prompt": "Draft a week of social posts in Buffer, one a day.",
+            "points": [
+              "Prices come from each vendor's own page, not review sites",
+              "Buffer covers all six networks you use",
+              "Reviews and reliability were not checked"
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 600,
+        "output_tokens": 70,
+        "cache_read_input_tokens": 26900,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "offer_next_step",
+          "contains": "Offered"
+        }
+      ],
+      "text": "I compared Buffer, Hootsuite and Later and saved the comparison in scheduling-tools.md.\n\n**My pick is Buffer.** It is the cheapest plan that covers every network you use.",
+      "usage": {
+        "input_tokens": 500,
+        "output_tokens": 40,
+        "cache_read_input_tokens": 27500,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

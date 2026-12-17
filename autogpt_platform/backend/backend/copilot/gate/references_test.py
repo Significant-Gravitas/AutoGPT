@@ -158,12 +158,13 @@ def test_the_headline_takes_the_resolved_name_as_its_object():
     )
     headline = headline_for("delete_folder", {"folder_id": "f-1"}, [folder])
 
-    assert headline.text == "Delete library folder “Q3 reports”"
+    assert headline.text == "Delete a library folder “Q3 reports”"
     # The card does not list the folder a second time.
     assert headline.object_key == "folder_id"
     unresolved = folder.model_copy(update={"name": None})
     assert (
-        headline_for("delete_folder", {}, [unresolved]).text == "Delete library folder"
+        headline_for("delete_folder", {}, [unresolved]).text
+        == "Delete a library folder"
     )
 
 
@@ -171,7 +172,7 @@ def test_a_name_the_call_carries_wins_over_the_resolved_one():
     """``update_folder.name`` is the NEW name, which is what the user approves."""
     old = Reference(key="folder_id", entity="library_folder", id="f-1", name="Old")
     headline = headline_for("update_folder", {"folder_id": "f-1", "name": "New"}, [old])
-    assert headline.text == "Update library folder “New”"
+    assert headline.text == "Update a library folder “New”"
 
 
 def test_the_payload_freezes_the_references_and_the_named_headline():
@@ -207,10 +208,10 @@ async def test_holding_a_call_resolves_its_ids_into_the_stored_card():
         )
 
     assert (
-        headline is not None and headline.text == "Delete library folder “Q3 reports”"
+        headline is not None and headline.text == "Delete a library folder “Q3 reports”"
     )
     stored = reviews.get_or_create_human_review.await_args.kwargs
-    assert stored["message"] == "Delete library folder “Q3 reports”"
+    assert stored["message"] == "Delete a library folder “Q3 reports”"
     assert stored["input_data"]["references"][0]["name"] == "Q3 reports"
 
 
@@ -440,8 +441,11 @@ async def _resolved_agent(description: str) -> Reference:
 @pytest.mark.parametrize(
     "next_run, expected",
     [
-        ("2026-09-25T07:00:00+00:00", "Runs 0 7 * * * · Next run 2026-09-25"),
-        ("", "Runs 0 7 * * * · Paused"),
+        (
+            "2026-09-25T07:00:00+00:00",
+            "Runs every day at 7:00 AM · Next run 2026-09-25",
+        ),
+        ("", "Runs every day at 7:00 AM · Paused"),
     ],
 )
 async def test_a_schedule_summary_says_when_it_runs_next_or_that_it_is_paused(
@@ -472,3 +476,29 @@ async def test_a_schedule_summary_says_when_it_runs_next_or_that_it_is_paused(
     assert ref.meta[0].cron == "0 7 * * *"
     if next_run:
         assert ref.meta[1].at == datetime.fromisoformat(next_run)
+
+
+async def test_a_schedule_its_words_cannot_name_never_shows_its_cron():
+    job = GraphExecutionJobInfo(
+        id="sch-1",
+        name="Inbox sweep",
+        next_run_time="",
+        user_id="user-1",
+        graph_id="g-1",
+        graph_version=1,
+        cron="*/15 9-17 * * 1-5",
+        input_data={},
+    )
+    scheduler = MagicMock(get_execution_schedules=AsyncMock(return_value=[job]))
+    lib = MagicMock(get_library_agent_by_graph_id=AsyncMock(return_value=None))
+    with (
+        patch.object(references, "get_scheduler_client", return_value=scheduler),
+        patch.object(references, "library_db", return_value=lib),
+    ):
+        [ref] = await resolve_references(
+            "pause_schedule", {"schedule_id": "sch-1"}, "user-1", _session()
+        )
+
+    assert ref.summary == "Runs on a schedule · Paused"
+    # The card may still word it from the raw value.
+    assert ref.meta[0].cron == "*/15 9-17 * * 1-5"

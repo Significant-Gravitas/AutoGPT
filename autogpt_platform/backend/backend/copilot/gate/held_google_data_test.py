@@ -62,7 +62,7 @@ async def _deliver(
     monkeypatch.setattr(
         held,
         "_due",
-        MagicMock(return_value=AsyncMock(return_value=("approved", output))),
+        MagicMock(return_value=AsyncMock(return_value=("approved", output, True))),
     )
     delivered: list[PendingMessage] = []
     async for _status in held.resolve_answered(

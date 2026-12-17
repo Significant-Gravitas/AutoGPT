@@ -110,6 +110,64 @@ _CALLS: list[tuple[str, str, dict[str, Any]]] = [
             "wait_for_result": 180,
         },
     ),
+    *(
+        (
+            f"Part of the task: {story}",
+            "run_sub_session",
+            {
+                "prompt": prompt,
+                "title": title,
+                "wait_for_result": 280,
+                **({"summary": summary} if summary else {}),
+            },
+        )
+        for story, title, summary, prompt in (
+            (
+                "people",
+                "Find the right person at each studio",
+                "Finds the head of partnerships at each of the three studios, "
+                "from their own sites and public profiles.",
+                "Use block:f8d2f28d-6c1e-4f0a-9b2e-3d4c5b6a7f80 via run_capability "
+                "to find the head of partnerships at Brightwave Studios, Kettle "
+                "Lane and Lumen Works. Return a table with a source for each.",
+            ),
+            (
+                "intros",
+                "Draft a short intro to each of them",
+                "Writes a three-sentence intro to each person found, naming one "
+                "recent project of their studio. Nothing is sent.",
+                "Write a three-sentence intro email to each person in the table, "
+                "naming one recent project of their studio. Do not send anything.",
+            ),
+            (
+                "recent work",
+                "Check what each studio shipped this year",
+                None,
+                "List the projects each of the three studios launched this year, "
+                "with a link to each, so the intros can name one of them.",
+            ),
+        )
+    ),
+    (
+        "Weekly routine",
+        "schedule_routine",
+        {
+            "title": "Monday digest",
+            "prompt": "Every Monday, run block:f8d2f28d-6c1e-4f0a-9b2e-3d4c5b6a7f80 "
+            "via run_capability and post what moved in churn and trial-to-paid.",
+            "crons": ["0 8 * * 1"],
+            "expert_id": "exp-ada",
+        },
+    ),
+    (
+        "Routine in two hours",
+        "schedule_routine",
+        {
+            "title": "Check the invoices",
+            "prompt": "Check which invoices are still missing a PO number.",
+            "delay_seconds": 7_200,
+        },
+    ),
 ]
 
 

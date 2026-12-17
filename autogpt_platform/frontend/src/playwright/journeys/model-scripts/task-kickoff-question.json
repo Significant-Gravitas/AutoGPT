@@ -1,0 +1,55 @@
+{
+  "description": "A hired expert's kickoff with tasks on: it opens its two-question onboarding card and ends its turn, with no hold. The answers come back and its reply starts nothing: no to-do list, no card, no schedule. The marker rides in the expert's voice, since the platform writes the kickoff message itself. Copied from expert-kickoff.json without its hold. expert-tasks-journey.spec.ts follows it (journey 19).",
+  "title": "Getting started",
+  "turns": [
+    {
+      "tool_calls": [
+        {
+          "name": "expert_onboarding",
+          "input": {
+            "greeting": "Hi, I'm here to clear the routine off your plate.",
+            "steps": [
+              {
+                "question": "Which outcome should I start with?",
+                "options": ["Meeting briefs", "Inbox triage"],
+                "keyword": "outcome"
+              },
+              {
+                "question": "Which calendar should I read?",
+                "options": ["Google Calendar", "Outlook"],
+                "keyword": "calendar"
+              }
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3600,
+        "output_tokens": 90,
+        "cache_read_input_tokens": 22000,
+        "cache_creation_input_tokens": 1500
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "expert_onboarding",
+          "contains": "Which calendar should I read?"
+        }
+      ],
+      "text": "Tap an answer whenever you are ready and I will take it from there.",
+      "usage": {
+        "input_tokens": 3900,
+        "output_tokens": 15
+      }
+    },
+    {
+      "expect_user_text": "**Here are my answers:**",
+      "text": "Thanks. I will keep your meeting briefs and Google Calendar in mind for when you need them.",
+      "usage": {
+        "input_tokens": 4100,
+        "output_tokens": 16
+      }
+    }
+  ]
+}

@@ -5,6 +5,7 @@ import { motion, useReducedMotion } from "framer-motion";
 import { Select } from "@/components/atoms/Select/Select";
 import { Switch } from "@/components/atoms/Switch/Switch";
 import { Text } from "@/components/atoms/Text/Text";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
 import {
   BRIEFING_OPTIONS,
@@ -29,6 +30,7 @@ export function NotificationsCard({
   index = 0,
 }: Props) {
   const reduceMotion = useReducedMotion();
+  const coversTasks = useGetFlag(Flag.EXPERT_TASKS);
 
   return (
     <motion.section
@@ -81,8 +83,9 @@ export function NotificationsCard({
               Alerts
             </Text>
             <Text variant="small" as="span" tone="muted">
-              Only when something is waiting on you — never for a successful
-              run. At most two a day.
+              {coversTasks
+                ? "When something is waiting on you, and task updates from your Experts: a task that needs you, or a result that's ready. Never just because a workflow ran."
+                : "Only when something is waiting on you — never for a successful run. At most two a day."}
             </Text>
           </div>
           <Switch

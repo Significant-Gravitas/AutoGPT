@@ -121,3 +121,31 @@ test("a repeat of the same call waits for its own result, not the first one's", 
   expect(outcomes.get("toolu_01")?.outcome).toBe("rejected");
   expect(outcomes.has("toolu_02")).toBe(false);
 });
+
+function namedResult(toolCallId: string, reviewId: string, outcome: string) {
+  return lateResult(
+    { held_call: { tool_call_id: toolCallId, review_id: reviewId, outcome } },
+    "posted",
+  );
+}
+
+test("an identical call told the card already waits takes the card's outcome", () => {
+  const outcomes = getHeldOutcomes([
+    heldCall("toolu_waits", "gate:abc"),
+    heldCall("toolu_opened", "gate:abc"),
+    namedResult("toolu_opened", "gate:abc", "approved"),
+  ]);
+  expect(outcomes.get("toolu_opened")?.outcome).toBe("approved");
+  expect(outcomes.get("toolu_waits")?.outcome).toBe("approved");
+});
+
+test("every call waiting on one card settles with it, across turns", () => {
+  const outcomes = getHeldOutcomes([
+    heldCall("toolu_opened", "gate:abc"),
+    heldCall("toolu_again", "gate:abc"),
+    namedResult("toolu_opened", "gate:abc", "rejected"),
+    heldCall("toolu_later", "gate:abc"),
+  ]);
+  expect(outcomes.get("toolu_again")?.outcome).toBe("rejected");
+  expect(outcomes.has("toolu_later")).toBe(false);
+});

@@ -286,6 +286,45 @@ class TestHireAndHandOffInOneApproval:
         )
 
     @pytest.mark.asyncio(loop_scope="session")
+    async def test_the_new_hires_task_starts_in_their_thread_with_tasks_on(self):
+        """The hand-off runs as a delegation, so with tasks on the brief is
+        the new hire's task in their thread, with a pointer in this chat."""
+        started: list[dict] = []
+
+        async def nothing() -> None:
+            return None
+
+        def start(user_id, **kwargs):
+            started.append({"user_id": user_id, **kwargs})
+            return nothing()
+
+        with (
+            _env(),
+            patch(
+                "backend.copilot.tools.delegate_to_expert.tasks_may_be_on",
+                return_value=True,
+            ),
+            patch(
+                "backend.copilot.tools.delegate_to_expert.start_given_work_soon",
+                start,
+            ),
+        ):
+            session = make_session(_USER)
+            preview = await _propose_with_task(session)
+            assert preview.handoff_confirmation_id
+            await _confirm(_approve(session), preview.handoff_confirmation_id)
+
+        assert started == [
+            {
+                "user_id": _USER,
+                "from_session_id": session.session_id,
+                "child_session_id": "thread-1",
+                "prompt": _BRIEF,
+                "turn_id": None,
+            }
+        ]
+
+    @pytest.mark.asyncio(loop_scope="session")
     async def test_a_hire_with_no_task_points_at_the_chat_button(self):
         """SECRT-3401: no chat exists until the user opens one from the
         card's Chat with <name> button, so Otto must not send them looking

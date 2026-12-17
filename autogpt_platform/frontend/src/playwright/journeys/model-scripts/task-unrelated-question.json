@@ -1,0 +1,16 @@
+{
+  "description": "While the report task is open, the person asks something unrelated; the expert answers in text and touches no tool. The task must not change. expert-tasks-journey.spec.ts follows it (journey 10).",
+  "title": "The weekly report",
+  "turns": [
+    {
+      "expect_user_text": "<expert_task>",
+      "text": "Paris is the capital of France.",
+      "usage": {
+        "input_tokens": 500,
+        "output_tokens": 10,
+        "cache_read_input_tokens": 25600,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

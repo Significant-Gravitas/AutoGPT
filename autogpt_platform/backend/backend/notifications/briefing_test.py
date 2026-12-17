@@ -219,6 +219,33 @@ async def test_attention_absorbs_what_the_alert_engine_deferred():
 
 
 @pytest.mark.asyncio
+async def test_attention_leaves_out_review_alerts_a_task_now_holds():
+    """With tasks on, each chat review alert is re-derived before the Briefing
+    is built, and the conditions are read again: Otto's task email tells the
+    person about approvals their tasks hold, or may soon hold."""
+    held = _deferred_condition()
+    client = make_db_client(
+        get_agent_period_stats=AsyncMock(
+            return_value=_agents(("Invoice Chaser", 6, 0, 0.25))
+        ),
+        get_briefing_alert_conditions=AsyncMock(side_effect=[[held], []]),
+    )
+
+    async def rederived(user_id, conditions, read_again):
+        return await read_again()
+
+    with patch("backend.notifications.briefing._db", return_value=client), patch(
+        "backend.notifications.briefing.without_task_held_reviews",
+        AsyncMock(side_effect=rederived),
+    ) as rederive:
+        built = await build_briefing(USER, BriefingFrequency.WEEKLY, "UTC", NOW)
+
+    [(args, _)] = rederive.await_args_list
+    assert args[:2] == (USER, [held])
+    assert built is not None and built.data.attention == []
+
+
+@pytest.mark.asyncio
 async def test_a_failing_agent_reads_red():
     data = await _build(_agents(("Price Watch", 42, 3, 2.6)))
     assert data is not None

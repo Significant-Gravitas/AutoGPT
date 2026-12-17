@@ -51,6 +51,8 @@ from backend.copilot.limit_tracking import track_turn_cap
 from backend.copilot.model import CHAT_STATUS_RUNNING, ChatSession
 from backend.copilot.pending_messages import PendingMessage
 from backend.copilot.response_model import StreamStatus, StreamToolOutputAvailable
+from backend.copilot.tasks.rows import SIGN_IN_TYPES
+from backend.copilot.tasks.wake_line import wake_task_title
 from backend.copilot.tool_image import HeldImage, ToolImage, parse_held_image
 from backend.copilot.tree import TreeRefusal, TurnEnvelope
 from backend.copilot.trial_cost_context import TrialCostContext, restore_cost_context
@@ -93,8 +95,11 @@ _MAX_RESULT_CHARS = 120_000
 Outcome = Literal["approved", "rejected", "expired", "closed", "unknown"]
 # An MCP handler as the engine registers it: arguments in, MCP result out.
 McpHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+# What a call that reached its run came to: its outcome, its output, and
+# whether the call itself worked (a tool's error is still an "approved" run).
+_Ran = tuple[Outcome, str, bool]
 # An approved call, ready to run.
-_Run = Callable[[], Awaitable[tuple[Outcome, str]]]
+_Run = Callable[[], Awaitable[_Ran]]
 
 WAKE_MESSAGE = "I answered an action that was waiting for my approval."
 # Metadata on the user rows an answered card writes: the wake, and each result.
@@ -266,6 +271,32 @@ async def kept_for_its_card(user_id: str, session_id: str, call: HeldCall) -> bo
         return True
     await forget(session_id, call)
     return False
+
+
+async def card_call_id(user_id: str, session_id: str, review_id: str) -> str | None:
+    """The call whose late result the card open under *review_id* delivers:
+    the held call stored for that card. An identical call told the card is
+    already waiting gets its answer through this one. None when the card or
+    its call cannot be read, or the call has no id (an MCP tool's)."""
+    try:
+        rows = await review_db().get_reviews_by_node_exec_ids([review_id], user_id)
+        held = await _held(session_id)
+    except Exception:
+        logger.warning(f"Gate could not read the call of card {review_id}")
+        return None
+    card = rows.get(review_id)
+    if card is None:
+        return None
+    return next(
+        (
+            call.tool_call_id
+            for call in held.values()
+            if call.review_id == review_id
+            and call.tool_call_id
+            and _of_card(call, card)
+        ),
+        None,
+    )
 
 
 async def forget(session_id: str, call: HeldCall) -> None:
@@ -455,7 +486,12 @@ async def wake(
         if info.metadata.pending_question is not None:
             logger.info(f"Held calls in {session_id} wait for its open question")
             return True
-        message = _wake_message(waiting)
+        message = _wake_message(
+            waiting,
+            await wake_task_title(
+                user_id, session_id, [(c.review_id, c.tool_call_id) for c in calls]
+            ),
+        )
         refusal_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{wake_id}:refused"))
         latest = max(calls, key=lambda c: c.held_at)
         envelope = latest.envelope
@@ -544,12 +580,16 @@ async def wake(
     return True
 
 
-def _wake_message(waiting: int) -> str:
-    """The wake row, which tells the model how many of its cards are unanswered."""
-    if not waiting:
-        return WAKE_MESSAGE
-    more = "1 more still waits" if waiting == 1 else f"{waiting} more still wait"
-    return f"{WAKE_MESSAGE} {more} for my answer."
+def _wake_message(waiting: int, task_title: str | None = None) -> str:
+    """The wake row, which tells the model how many of its cards are unanswered
+    and, while tasks are on, which task the answers belong to."""
+    line = WAKE_MESSAGE
+    if waiting:
+        more = "1 more still waits" if waiting == 1 else f"{waiting} more still wait"
+        line = f"{WAKE_MESSAGE} {more} for my answer."
+    if task_title is None:
+        return line
+    return f'Answers came in for the task "{task_title}". {line}'
 
 
 async def _waiting(user_id: str, session_id: str) -> int:
@@ -587,13 +627,14 @@ async def _resolve(
             await review_store.discard(row, user_id)
         deliver(_result_row(call, _RESEND, "closed"))
         return
+    worked: bool | None = None
     with restore_cost_context(user_id, call.cost_context):
         if run:
-            outcome, output = await run()
+            outcome, output, worked = await run()
         else:
             outcome, output = await _settled(user_id, session, call, row)
     try:
-        _deliver(call, row, outcome, output, deliver, cap)
+        _deliver(call, row, outcome, output, deliver, cap, worked)
     except Exception as failed:
         # Only a run on a spent approval, or a released read, is approved.
         if outcome == "approved":
@@ -608,8 +649,10 @@ def _deliver(
     output: str,
     deliver: Callable[[PendingMessage], None],
     cap: Callable[[str], str],
+    worked: bool | None = None,
 ) -> None:
     shown = _card_copy(row)
+    succeeded = worked if outcome == "approved" else None
     google_data = is_google_call(call.args) or is_google_output(output)
     image_result = parse_held_image(output) if outcome == "approved" else None
     if image_result is not None:
@@ -623,6 +666,7 @@ def _deliver(
                 shown,
                 google_data,
                 image=image_result.image if image_result else None,
+                succeeded=succeeded,
             )
         )
     except Exception:
@@ -637,6 +681,7 @@ def _deliver(
                 shown,
                 google_data,
                 image=image_result.image if image_result else None,
+                succeeded=succeeded,
             )
         )
 
@@ -693,7 +738,11 @@ def _result_row(
     shown: dict[str, Any] | None = None,
     google_data: bool = False,
     image: ToolImage | None = None,
+    succeeded: bool | None = None,
 ) -> PendingMessage:
+    """``succeeded`` is set on a call that ran: whether it worked, which the
+    task keeper counts as sent or failed. Rows of calls that did not run, or
+    may have, leave it out."""
     content = (
         f'<held_call_result tool="{call.tool_name}" '
         f'tool_call_id="{call.tool_call_id}" review_id="{call.review_id}">\n'
@@ -713,6 +762,7 @@ def _result_row(
                 "tool_call_id": call.tool_call_id,
                 # The chain row shows the answer without parsing the text.
                 "outcome": outcome,
+                **({} if succeeded is None else {"succeeded": succeeded}),
                 **(shown or {}),
             }
         },
@@ -723,7 +773,8 @@ def _card_copy(card: "PendingHumanReviewModel | None") -> dict[str, Any]:
     """The arguments as the card showed them, redacted and clipped by
     ``review_payload``, for the chain row once the card itself is consumed."""
     payload = card.payload if card and isinstance(card.payload, dict) else {}
-    return {k: payload[k] for k in ("arguments", "fields", "clipped") if k in payload}
+    keys = ("arguments", "fields", "clipped", "shown")
+    return {k: payload[k] for k in keys if k in payload}
 
 
 def _due(
@@ -806,8 +857,8 @@ async def _run(
     call: HeldCall,
     row: "PendingHumanReviewModel",
     tool: "BaseTool",
-) -> tuple[Outcome, str]:
-    async def invoke() -> tuple[bool, Callable[[], tuple[Outcome, str]]]:
+) -> _Ran:
+    async def invoke() -> tuple[bool, Callable[[], _Ran]]:
         with replaying_bound_args(call.args_bound):
             result = await tool.execute(
                 user_id, session, call.tool_call_id, **call.args
@@ -821,8 +872,8 @@ async def _with_pass(
     user_id: str,
     call: HeldCall,
     row: "PendingHumanReviewModel",
-    invoke: Callable[[], Awaitable[tuple[bool, Callable[[], tuple[Outcome, str]]]]],
-) -> tuple[Outcome, str]:
+    invoke: Callable[[], Awaitable[tuple[bool, Callable[[], _Ran]]]],
+) -> _Ran:
     """Run the call with a pass for the card the fold read, which its gate
     spends just before it runs; then say what it came to by how far the spend
     got. A failure after the spend may have run the call."""
@@ -843,9 +894,9 @@ async def _passed(
     user_id: str,
     call: HeldCall,
     fold_pass: FoldPass,
-    ran: Callable[[], tuple[Outcome, str]],
+    ran: Callable[[], _Ran],
     succeeded: bool,
-) -> tuple[Outcome, str]:
+) -> _Ran:
     """What the held call came to, by how far its gate got with the card. A
     call refused before its gate spent nothing, so it isn't approved and its
     approval stands for the call proposed again."""
@@ -854,9 +905,9 @@ async def _passed(
     if fold_pass.use == "unconfirmed":
         raise UnconfirmedSpend(call.review_id)
     if fold_pass.use == "expired":
-        return "expired", EXPIRED
+        return "expired", EXPIRED, False
     if fold_pass.use == "missed":
-        return "closed", SPENT
+        return "closed", SPENT, False
     if fold_pass.use == "unmatched" or succeeded:
         # It reached its gate with other arguments, or ran without reaching
         # one: either way it may have run without this card, which must not
@@ -866,20 +917,40 @@ async def _passed(
             f"approval ({fold_pass.use}); dropping the card"
         )
         await review_store.discard(fold_pass.card, user_id)
-    return "closed", ran()[1]
+    return "closed", ran()[1], False
 
 
-def _tool_outcome(result: StreamToolOutputAvailable) -> tuple[Outcome, str]:
+def _tool_outcome(result: StreamToolOutputAvailable) -> _Ran:
+    worked = _tool_worked(result)
     if result.image is not None:
         text = (
             result.output
             if isinstance(result.output, str)
             else json.dumps(result.output, default=str)
         )
-        return "approved", HeldImage(text=text, image=result.image).model_dump_json()
+        image = HeldImage(text=text, image=result.image).model_dump_json()
+        return "approved", image, worked
     if isinstance(result.output, str):
-        return "approved", result.output
-    return "approved", json.dumps(result.output, default=str)
+        return "approved", result.output, worked
+    return "approved", json.dumps(result.output, default=str), worked
+
+
+def _tool_worked(result: StreamToolOutputAvailable) -> bool:
+    """Whether the call did what it was asked. In chat a tool's error, or its
+    ask to sign in first, is a successful call carrying that response, so its
+    type is read too."""
+    if not result.success:
+        return False
+    output: Any = result.output
+    if isinstance(output, str):
+        try:
+            output = json.loads(output)
+        except ValueError:
+            return True
+    kind = output.get("type") if isinstance(output, dict) else None
+    if not isinstance(kind, str):
+        return True
+    return not (kind == "error" or kind.endswith("_error") or kind in SIGN_IN_TYPES)
 
 
 async def _run_handler(
@@ -887,15 +958,15 @@ async def _run_handler(
     call: HeldCall,
     row: "PendingHumanReviewModel",
     handler: McpHandler,
-) -> tuple[Outcome, str]:
-    async def invoke() -> tuple[bool, Callable[[], tuple[Outcome, str]]]:
+) -> _Ran:
+    async def invoke() -> tuple[bool, Callable[[], _Ran]]:
         result = await handler(call.args)
         return not result.get("isError"), lambda: _handler_outcome(result)
 
     return await _with_pass(user_id, call, row, invoke)
 
 
-def _handler_outcome(result: dict[str, Any]) -> tuple[Outcome, str]:
+def _handler_outcome(result: dict[str, Any]) -> _Ran:
     blocks = [b for b in result.get("content") or () if isinstance(b, dict)]
     text = "\n".join(str(b.get("text", "")) for b in blocks if b.get("type") == "text")
     images = [b for b in blocks if b.get("type") == "image" and b.get("data")]
@@ -912,9 +983,10 @@ def _handler_outcome(result: dict[str, Any]) -> tuple[Outcome, str]:
             "that waited for approval carries only its last. Take a fresh "
             "screenshot if you need one.)"
         )
+    worked = not result.get("isError")
     if shown is None:
-        return "approved", text
-    return "approved", HeldImage(text=text, image=shown).model_dump_json()
+        return "approved", text, worked
+    return "approved", HeldImage(text=text, image=shown).model_dump_json(), worked
 
 
 def _tool_image(block: dict[str, Any]) -> ToolImage | None:

@@ -1,4 +1,6 @@
 import { Button } from "@/components/atoms/Button/Button";
+import { cn } from "@/lib/utils";
+import { approveOneLabel, rejectOneLabel } from "../actionWords";
 import type { ApprovalItem } from "../helpers";
 import type { CardStatus } from "./ApprovalCard/ApprovalCard";
 import { ApprovalHeadline } from "./ApprovalHeadline";
@@ -8,6 +10,11 @@ interface Props {
   // Nothing beyond the headline to show, so it can be answered in place.
   bare: boolean;
   status: CardStatus;
+  // The action its buttons name; null says Approve and Reject.
+  verb?: string | null;
+  // Where the row is narrow, the buttons go under the headline, so a long
+  // headline is not cut to a letter (a task card's longer button words).
+  stacked?: boolean;
   onOpen: () => void;
   onApprove: () => void;
   onReject: () => void;
@@ -17,13 +24,22 @@ export function CompactApprovalLine({
   item,
   bare,
   status,
+  verb = null,
+  stacked = false,
   onOpen,
   onApprove,
   onReject,
 }: Props) {
   const busy = status !== "idle";
-  return (
-    <div className="flex items-center gap-3 px-4 py-2">
+  const line = (
+    <div
+      className={cn(
+        "flex gap-3 px-4 py-2",
+        stacked
+          ? "flex-col items-stretch gap-2 @min-[30rem]:flex-row @min-[30rem]:items-center @min-[30rem]:gap-3"
+          : "items-center",
+      )}
+    >
       <button
         type="button"
         onClick={onOpen}
@@ -32,7 +48,13 @@ export function CompactApprovalLine({
         <ApprovalHeadline item={item} compact />
       </button>
       {bare ? (
-        <div className="flex shrink-0 gap-2">
+        <div
+          className={cn(
+            "flex shrink-0 gap-2",
+            stacked &&
+              "flex-wrap pl-9 @min-[30rem]:flex-nowrap @min-[30rem]:pl-0",
+          )}
+        >
           <Button
             size="xs"
             variant="primary"
@@ -41,7 +63,7 @@ export function CompactApprovalLine({
             disabled={busy}
             onClick={onApprove}
           >
-            Approve
+            {approveOneLabel(verb)}
           </Button>
           <Button
             size="xs"
@@ -51,7 +73,7 @@ export function CompactApprovalLine({
             disabled={busy}
             onClick={onReject}
           >
-            Reject
+            {rejectOneLabel(verb)}
           </Button>
         </div>
       ) : (
@@ -59,7 +81,10 @@ export function CompactApprovalLine({
           size="xs"
           variant="secondary"
           shape="pill"
-          className="shrink-0"
+          className={cn(
+            "shrink-0",
+            stacked && "self-start @min-[30rem]:self-auto",
+          )}
           onClick={onOpen}
         >
           Review
@@ -67,4 +92,5 @@ export function CompactApprovalLine({
       )}
     </div>
   );
+  return stacked ? <div className="@container">{line}</div> : line;
 }

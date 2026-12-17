@@ -19,6 +19,8 @@ interface Props {
   item: HomeAttentionItem;
   isProcessing: boolean;
   onDecision: (item: HomeAttentionItem, approved: boolean) => void;
+  /** Secondary where another button holds the screen's primary. */
+  approveVariant?: "primary" | "secondary";
 }
 
 const ICONS: Record<HomeAttentionItem["kind"], IconSvgElement> = {
@@ -29,7 +31,12 @@ const ICONS: Record<HomeAttentionItem["kind"], IconSvgElement> = {
   question: MessageQuestionIcon,
 };
 
-export function AttentionRow({ item, isProcessing, onDecision }: Props) {
+export function AttentionRow({
+  item,
+  isProcessing,
+  onDecision,
+  approveVariant,
+}: Props) {
   const [confirmDecline, setConfirmDecline] = useState(false);
   const reason = attentionReason(item.review);
 
@@ -101,6 +108,7 @@ export function AttentionRow({ item, isProcessing, onDecision }: Props) {
           onApprove={() => onDecision(item, true)}
           onDecline={handleDecline}
           onDeclineBlur={() => setConfirmDecline(false)}
+          approveVariant={approveVariant}
         />
       </div>
       <span className="sr-only" aria-live="polite">

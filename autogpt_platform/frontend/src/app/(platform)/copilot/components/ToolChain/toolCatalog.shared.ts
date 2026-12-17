@@ -35,6 +35,9 @@ export interface ToolMeta {
   done: string;
   /** Appended to the done label when a lookup finds nothing ("none yet"). */
   empty?: string;
+  /** The labels when there is no subject ("Running a step"), in place of
+   *  `running` and `done`, which are written to go before one. */
+  alone?: { running: string; done: string };
   subject?: (input: ToolInput, context: ToolDisplayContext) => string | null;
 }
 

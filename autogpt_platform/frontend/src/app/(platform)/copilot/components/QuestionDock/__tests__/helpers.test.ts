@@ -199,3 +199,21 @@ describe("buildAnswersMessage", () => {
     );
   });
 });
+
+describe("buildAnswersMessage", () => {
+  // Home answers a question by sending one pick in these same words (the
+  // tasks API's answer.py `answer_message`, pinned to this text in
+  // answer_db_test.py); experts/onboarding.py reads the frame back.
+  it("words one question and one pick as Home's answer does", () => {
+    expect(
+      buildAnswersMessage(
+        [{ question: "Which headline?", keyword: "headline" }],
+        {
+          headline: "A short thank-you",
+        },
+      ),
+    ).toBe(
+      "**Here are my answers:**\n\n> Which headline?\n\nA short thank-you\n\nPlease proceed.",
+    );
+  });
+});

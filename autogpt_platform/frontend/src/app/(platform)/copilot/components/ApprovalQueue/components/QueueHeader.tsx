@@ -1,11 +1,11 @@
 import { Button } from "@/components/atoms/Button/Button";
-import { approveAllLabel, modeLabel } from "../helpers";
+import { modeLabel } from "../helpers";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
   count: number;
   mode: string | null;
-  approveAll: { count: number; busy: boolean; onClick: () => void } | null;
+  approveAll: { label: string; busy: boolean; onClick: () => void } | null;
   onReviewAll: (() => void) | null;
   // Collapsed after Close and continue: the header alone, and a way back.
   onShow: (() => void) | null;
@@ -65,7 +65,7 @@ export function QueueHeader({
                 disabled={approveAll.busy}
                 onClick={approveAll.onClick}
               >
-                {approveAllLabel(approveAll.count)}
+                {approveAll.label}
               </Button>
             )}
           </>

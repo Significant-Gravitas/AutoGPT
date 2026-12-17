@@ -73,6 +73,34 @@ class _Post(BaseTool):
         )
 
 
+class _Sent(_Post):
+    """Posts and says so: a call that worked."""
+
+    async def _execute(self, user_id, session, **kwargs) -> ToolResponseBase:
+        self.runs.append(kwargs)
+        return ToolResponseBase(
+            type=ResponseType.EXECUTION_STARTED, message=f"posted {kwargs.get('text')}"
+        )
+
+
+class _SignIn(_Post):
+    """Approved, but asks for a sign-in first: nothing went out."""
+
+    async def _execute(self, user_id, session, **kwargs) -> ToolResponseBase:
+        self.runs.append(kwargs)
+        return ToolResponseBase(type=ResponseType.NEED_LOGIN, message="sign in first")
+
+
+class _Setup(_Post):
+    """Approved, but needs an account connected first: nothing went out."""
+
+    async def _execute(self, user_id, session, **kwargs) -> ToolResponseBase:
+        self.runs.append(kwargs)
+        return ToolResponseBase(
+            type=ResponseType.SETUP_REQUIREMENTS, message="connect an account first"
+        )
+
+
 @pytest.fixture
 def gate_on():
     with patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True)):
@@ -258,13 +286,52 @@ async def test_an_approval_runs_the_call_with_its_stored_arguments(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "tool, succeeded",
+    [(_Sent, True), (_Post, False), (_SignIn, False), (_Setup, False)],
+    ids=["worked", "error", "sign-in needed", "setup needed"],
+)
+async def test_a_result_row_says_whether_the_approved_call_worked(
+    setup_test_user, test_user_id, gate_on, tool, succeeded
+):
+    """An error response, or one asking for a sign-in first, is still an
+    approved run; the row says it did not work, so the task never counts it
+    as sent."""
+    session = await _new_session(test_user_id)
+    review_id = await _hold(session, test_user_id, "hello")
+    await _answer(review_id, ReviewStatus.APPROVED)
+
+    with patch("backend.copilot.tools.get_tool", return_value=tool()):
+        [delivered] = await _resolved(test_user_id, session)
+
+    held_call = delivered.metadata["held_call"]
+    assert held_call["outcome"] == "approved"
+    assert held_call["succeeded"] is succeeded
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_call_that_never_ran_says_nothing_of_success(
+    setup_test_user, test_user_id, gate_on, post_tool
+):
+    session = await _new_session(test_user_id)
+    review_id = await _hold(session, test_user_id, "declined")
+    await _answer(review_id, ReviewStatus.REJECTED)
+
+    [delivered] = await _resolved(test_user_id, session)
+
+    assert delivered.metadata["held_call"]["outcome"] == "rejected"
+    assert "succeeded" not in delivered.metadata["held_call"]
+    assert post_tool.runs == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_the_result_row_carries_the_arguments_as_the_card_showed_them(
     setup_test_user, test_user_id, gate_on, post_tool
 ):
     """The card is consumed by then, so the chain row shows these instead."""
     session = await _new_session(test_user_id)
     secret = "sk-live-not-for-the-chain-row-0123456789"
-    args = {"text": "hello team", "api_key": secret}
+    args = {"content": "hello team", "api_key": secret}
     decision = await check_action(
         _TOOL, args, test_user_id, session, tool_call_id="call-1"
     )
@@ -275,9 +342,35 @@ async def test_the_result_row_carries_the_arguments_as_the_card_showed_them(
 
     assert post_tool.runs == [args]
     shown = delivered.metadata["held_call"]
-    assert shown["arguments"] == {"text": "hello team", "api_key": "[redacted]"}
-    assert [f["key"] for f in shown["fields"]] == ["text", "api_key"]
+    assert shown["arguments"] == {"content": "hello team", "api_key": "[redacted]"}
+    # Only what the card showed: the tool's allowlist.
+    assert shown["shown"] == ["content"]
+    assert [f["key"] for f in shown["fields"]] == ["content"]
     assert secret not in json.dumps(delivered.metadata)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_card_that_shows_part_of_a_call_still_rebuilds_all_of_it(
+    setup_test_user, test_user_id, gate_on, post_tool
+):
+    """A card shows only its tool's allowlist, but stores every argument: a
+    held call lost from Redis is rebuilt from them, and only a copy that
+    hashes back to the review id may run."""
+    session = await _new_session(test_user_id)
+    args = {"content": "hello team", "mode": "thread", "thread_name": "Standup"}
+    decision = await check_action(
+        _TOOL, args, test_user_id, session, tool_call_id="call-1"
+    )
+    assert decision.review_id
+    review_id = decision.review_id
+    row = await _row(review_id, test_user_id)
+    assert row is not None and isinstance(row.payload, dict)
+    assert row.payload["shown"] == ["thread_name", "content"]
+
+    rebuilt = held._from_row(test_user_id, session.session_id, row)
+
+    assert rebuilt.args == args
+    assert not rebuilt.lost
 
 
 @pytest.mark.asyncio(loop_scope="session")

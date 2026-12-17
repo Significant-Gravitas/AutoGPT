@@ -9,6 +9,7 @@ interface Props {
   onApprove: () => void;
   onDecline: () => void;
   onDeclineBlur: () => void;
+  approveVariant?: "primary" | "secondary";
 }
 
 export function AttentionRowActions({
@@ -18,6 +19,7 @@ export function AttentionRowActions({
   onApprove,
   onDecline,
   onDeclineBlur,
+  approveVariant = "primary",
 }: Props) {
   const primaryAction = (
     <Button
@@ -38,7 +40,7 @@ export function AttentionRowActions({
     <>
       {primaryAction}
       <Button
-        variant="primary"
+        variant={approveVariant}
         size="icon-sm"
         shape="soft"
         leadingIcon={Tick02Icon}

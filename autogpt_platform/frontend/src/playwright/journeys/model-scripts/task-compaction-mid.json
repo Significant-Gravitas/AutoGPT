@@ -1,0 +1,50 @@
+{
+  "description": "The expert checks the update and ticks the step, and its reply reports more context than the command-line agent allows (150,000 cached tokens, over half of 200,000), so the agent compacts before its next request. The scripted model answers the compaction with a summary that keeps this run's marker, and the request after it gets turn 2. expert-tasks-journey.spec.ts follows it (journey 8).",
+  "title": "The client update",
+  "compaction_summary": "The person asked for the client update. The expert drafted it and checked it; sending it is next.",
+  "turns": [
+    {
+      "expect_user_text": "<expert_task>",
+      "text": "Checking the draft now.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Draft it",
+                "status": "completed",
+                "activeForm": "Drafting it"
+              },
+              {
+                "content": "Check it",
+                "status": "completed",
+                "activeForm": "Checking it"
+              },
+              {
+                "content": "Send it",
+                "status": "in_progress",
+                "activeForm": "Sending it"
+              }
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 900,
+        "output_tokens": 40,
+        "cache_read_input_tokens": 150000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "The update is checked. Sending it is next.",
+      "usage": {
+        "input_tokens": 500,
+        "output_tokens": 12,
+        "cache_read_input_tokens": 30000,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

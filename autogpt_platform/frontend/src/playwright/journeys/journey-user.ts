@@ -1,5 +1,6 @@
 import { randomBytes, randomInt } from "crypto";
 import { expect, type Page } from "@playwright/test";
+import { turnOnForAccount } from "./expert-tasks";
 import { grantSubscriptionTier } from "./subscription-tier";
 
 export interface JourneyUser {
@@ -41,6 +42,13 @@ export interface ProvisionOptions {
    * (`fake-postmark.ts`).
    */
   emailDomain?: string;
+  /**
+   * Flags turned on for this account alone, through the journeys stack's
+   * per-account switch (`turnOnForAccount` in `expert-tasks.ts`), before
+   * anything asks whether they are on. Ignored for an existing account
+   * (PLAYWRIGHT_JOURNEY_EMAIL), whose flags are its own.
+   */
+  accountFlags?: string[];
 }
 
 /** Whether journeys sign in as an existing account
@@ -96,13 +104,38 @@ export async function provisionNewJourneyUser(
 async function readyForTheApp(
   page: Page,
   user: JourneyUser,
-  { grantTier = true }: ProvisionOptions,
+  options: ProvisionOptions,
 ) {
-  // Before anything reads the tier: the backend caches it for minutes.
-  if (user.id && grantTier) await grantSubscriptionTier(user.id);
-  await finishAccountSetup(page);
+  await setUpAccount(page, user, options);
   await completeOnboarding(page);
   return user;
+}
+
+/**
+ * Signs up a brand-new user who has an account set up (and the plan and
+ * flags `options` give) but has not started onboarding, for a journey that
+ * walks the onboarding wizard itself.
+ */
+export async function signUpForOnboarding(
+  page: Page,
+  options: ProvisionOptions = {},
+): Promise<JourneyUser> {
+  const user = await signUp(page, newJourneyUser(options.emailDomain));
+  await setUpAccount(page, user, options);
+  return user;
+}
+
+async function setUpAccount(
+  page: Page,
+  user: JourneyUser,
+  { grantTier = true, accountFlags = [] }: ProvisionOptions,
+) {
+  // Before anything reads the tier or the flags: the backend caches each.
+  if (user.id && grantTier) await grantSubscriptionTier(user.id);
+  if (user.id && !reusesJourneyAccount()) {
+    await turnOnForAccount(user.id, accountFlags);
+  }
+  await finishAccountSetup(page);
 }
 
 /**

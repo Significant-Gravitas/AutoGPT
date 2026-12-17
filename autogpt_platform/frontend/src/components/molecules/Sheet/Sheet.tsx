@@ -48,9 +48,17 @@ const sheetVariants = cva(
         right:
           "inset-y-0 right-0 h-full w-3/4 border-l data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right sm:max-w-sm",
       },
+      // "still" opens and closes in place for someone who asked for reduced
+      // motion; "slide" slides either way.
+      motion: {
+        slide: "",
+        still:
+          "motion-reduce:data-[state=closed]:animate-none motion-reduce:data-[state=open]:animate-none",
+      },
     },
     defaultVariants: {
       side: "right",
+      motion: "slide",
     },
   },
 );
@@ -62,13 +70,13 @@ interface SheetContentProps
 const SheetContent = React.forwardRef<
   React.ElementRef<typeof SheetPrimitive.Content>,
   SheetContentProps
->(({ side = "right", className, children, ...props }, ref) => (
+>(({ side = "right", motion, className, children, ...props }, ref) => (
   <SheetPortal>
     <SheetOverlay />
     <SheetPrimitive.Content
       ref={ref}
       data-slot="sheet-popup"
-      className={cn(sheetVariants({ side }), className)}
+      className={cn(sheetVariants({ side, motion }), className)}
       {...props}
     >
       <SheetPrimitive.Close

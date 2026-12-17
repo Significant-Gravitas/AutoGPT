@@ -34,7 +34,7 @@ from backend.util.feature_flag import Flag, get_flag_variant, read_as_boolean
 from . import action_shadow, chat_rules, held
 from . import review as review_store
 from .card_approval import approved_on_card
-from .classifier import DecidedBy, Judgement, supervise
+from .classifier import DecidedBy, Doubt, Judgement, supervise
 from .headline import Headline
 from .policy import (
     DEFAULT_MODE,
@@ -110,6 +110,8 @@ class Decision(BaseModel):
     # An active gate reached a verdict on this call: a card, a rule, the mode
     # or the supervisor. Nothing downstream asks again.
     decided: bool = False
+    # An identical call's card already waits: its late result names that call.
+    result_call_id: str | None = None
 
 
 class Ruling(BaseModel):
@@ -123,6 +125,8 @@ class Ruling(BaseModel):
     reason_kind: review_store.ReasonKind = "mode"
     by: Literal["rule", "mode", "supervisor"] = "mode"
     decided_by: DecidedBy | None = None
+    # The supervisor's doubt, scope or risk, which words its reason on a card.
+    doubt: Doubt | None = None
     spend: dict[str, int] | None = None
 
 
@@ -274,7 +278,7 @@ async def check_action(
     if review is not None and review.status == ReviewStatus.WAITING:
         # The first call's card and stored call stand; re-storing would
         # re-point the late result at the retry's tool call id.
-        return Decision(allowed=False, reason=_ALREADY_HELD, review_id=review_id)
+        return await _already_held(user_id, session_id, review_id)
     if await approved_on_card(tool_name, args, user_id, session_id):
         return Decision(allowed=True, approved=True, decided=True)
 
@@ -331,6 +335,7 @@ async def check_action(
         subject,
         ruling.decided_by,
         ruling.spend,
+        doubt=ruling.doubt,
     )
 
 
@@ -410,6 +415,7 @@ async def rule_on(
         reason_kind="supervisor",
         by="supervisor",
         decided_by=judgement.decided_by,
+        doubt=judgement.doubt,
     )
 
 
@@ -591,6 +597,8 @@ async def _park(
     subject: Subject | None,
     decided_by: DecidedBy | None,
     spend: dict[str, int] | None = None,
+    *,
+    doubt: Doubt | None = None,
 ) -> Decision:
     """Cards queue per chat: the call is kept so its answer can finish it,
     under the generation stamped on the card it opens. If an identical call's
@@ -610,28 +618,49 @@ async def _park(
         tool_call_id=call.tool_call_id,
         decided_by=decided_by,
         generation=call.generation,
+        doubt=doubt,
     )
     if headline is None:
         await held.forget(session.session_id, call)
         return Decision(allowed=False, reason=_UNRECORDABLE)
     if not await held.kept_for_its_card(user_id, session.session_id, call):
-        return Decision(allowed=False, reason=_ALREADY_HELD, review_id=call.review_id)
+        return await _already_held(user_id, session.session_id, call.review_id)
     return Decision(
         allowed=False, reason=reason, review_id=call.review_id, headline=headline
     )
 
 
-def refusal_message(reason: str, review_id: str | None) -> str:
-    """What the model reads instead of a result."""
+async def _already_held(user_id: str, session_id: str, review_id: str) -> Decision:
+    """An identical call's card waits under the id: its result will name that
+    call, not this one."""
+    return Decision(
+        allowed=False,
+        reason=_ALREADY_HELD,
+        review_id=review_id,
+        result_call_id=await held.card_call_id(user_id, session_id, review_id),
+    )
+
+
+def refusal_message(
+    reason: str, review_id: str | None, result_call_id: str | None = None
+) -> str:
+    """What the model reads instead of a result. *result_call_id* is the
+    identical call whose waiting card answers this one: the result names it."""
     if review_id is None:
         return (
             f"Nothing ran. {reason} Tell the user what you wanted to do and why, "
             "then stop. Do not retry or reach the same effect another way."
         )
+    names = (
+        f"naming call {result_call_id}, the identical call that opened the "
+        "card; nothing else arrives for this one"
+        if result_call_id
+        else "naming this call"
+    )
     return (
         f"Held for the user's approval (review {review_id}); nothing has run "
         f"yet. {reason} If they approve, the result arrives later as a "
-        "<held_call_result> naming this call. Carry on with whatever does not "
+        f"<held_call_result> {names}. Carry on with whatever does not "
         "depend on it. Do not retry it or reach the same effect another way."
     )
 

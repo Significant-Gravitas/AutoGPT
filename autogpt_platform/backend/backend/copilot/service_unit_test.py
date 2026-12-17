@@ -491,6 +491,56 @@ class TestUpdateTitleAsync:
         record.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_with_tasks_on_a_saved_title_lands_on_the_chats_task(self):
+        """The chat's first task takes the chat's title once it is saved, so
+        the sidebar and the task card say the same."""
+        order: list[str] = []
+        update = AsyncMock(side_effect=lambda *a, **k: order.append("saved") or True)
+        landed = AsyncMock(side_effect=lambda *a: order.append("landed"))
+        with (
+            patch(
+                "backend.copilot.service._generate_session_title",
+                new=AsyncMock(return_value=("Client Folders", None)),
+            ),
+            patch("backend.copilot.service.update_session_title", new=update),
+            patch("backend.copilot.service.tasks_may_be_on", return_value=True),
+            patch("backend.copilot.tasks.titles.chat_title_landed", new=landed),
+        ):
+            await _update_title_async("sess-6", "make folders", user_id="u")
+
+        landed.assert_awaited_once_with("sess-6", "u", "Client Folders")
+        assert order == ["saved", "landed"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "may_be_on, saved",
+        [(False, True), (True, False)],
+        ids=["tasks off", "title not saved"],
+    )
+    async def test_a_title_lands_on_no_task_with_tasks_off_or_not_saved(
+        self, may_be_on, saved
+    ):
+        landed = AsyncMock()
+        may = MagicMock(return_value=may_be_on)
+        with (
+            patch(
+                "backend.copilot.service._generate_session_title",
+                new=AsyncMock(return_value=("Client Folders", None)),
+            ),
+            patch(
+                "backend.copilot.service.update_session_title",
+                new=AsyncMock(return_value=saved),
+            ),
+            patch("backend.copilot.service.tasks_may_be_on", new=may),
+            patch("backend.copilot.tasks.titles.chat_title_landed", new=landed),
+        ):
+            await _update_title_async("sess-7", "make folders", user_id="u")
+
+        landed.assert_not_awaited()
+        if not saved:
+            may.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_fallback_title_with_response_persists_and_records_cost(self):
         """Fallback title is persisted while cost recording still runs."""
         resp = _build_completion(usage=_usage_with_cost(0.0001))

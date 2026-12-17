@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from backend.notifications import review_alerts
-from backend.notifications.push.triggers_test import _first_by, _snapshot
+from backend.notifications.review_push_fixtures import first_by, read_transaction
 
 
 @pytest.fixture
@@ -15,7 +15,7 @@ def alerts(mocker):
         raise_alert_condition=AsyncMock(),
     )
     mocker.patch.object(review_alerts, "alerts_db", db)
-    mocker.patch.object(review_alerts, "transaction", _snapshot)
+    mocker.patch.object(review_alerts, "transaction", read_transaction)
     mocker.patch.object(review_alerts, "push_review_waiting", AsyncMock())
     return db
 
@@ -32,7 +32,7 @@ def _waiting(mocker, rows):
     )
 
     async def find_first(*, where, order):
-        return _first_by(rows, order)
+        return first_by(rows, order)
 
     mocker.patch.object(
         review_alerts._QueueEnd,

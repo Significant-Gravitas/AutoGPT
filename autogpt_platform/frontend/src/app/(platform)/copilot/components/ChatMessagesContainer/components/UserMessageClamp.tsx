@@ -1,11 +1,23 @@
+import { cn } from "@/lib/utils";
 import { useLayoutEffect, useRef, useState } from "react";
+
+// The toggle's colours: on the person's dark bubble, or on the page.
+const TOGGLE_SURFACES = {
+  bubble: "text-foreground-disabled hover:text-foreground-inverse",
+  page: "text-foreground-tertiary hover:text-foreground-strong",
+} as const;
 
 interface Props {
   children: React.ReactNode;
   trailing?: React.ReactNode;
+  surface?: keyof typeof TOGGLE_SURFACES;
 }
 
-export function UserMessageClamp({ children, trailing }: Props) {
+export function UserMessageClamp({
+  children,
+  trailing,
+  surface = "bubble",
+}: Props) {
   const contentRef = useRef<HTMLDivElement>(null);
   const [isOverflowing, setIsOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -28,7 +40,10 @@ export function UserMessageClamp({ children, trailing }: Props) {
           {showToggle && (
             <button
               type="button"
-              className="text-caption font-medium text-foreground-disabled hover:text-foreground-inverse hover:underline"
+              className={cn(
+                "text-caption font-medium hover:underline",
+                TOGGLE_SURFACES[surface],
+              )}
               onClick={() => setExpanded(!expanded)}
             >
               {expanded ? "Show less" : "Read more"}

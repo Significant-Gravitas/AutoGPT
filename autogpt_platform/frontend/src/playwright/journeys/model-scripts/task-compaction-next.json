@@ -1,0 +1,49 @@
+{
+  "description": "After the compaction, the person tells the expert to carry on. The task record the platform hands the expert names the step in progress (Now: Send it.), so the expert carries on from there, not from the start, and finishes. expert-tasks-journey.spec.ts follows it (journey 8).",
+  "title": "The client update",
+  "turns": [
+    {
+      "expect_user_text": "Now: Send it.",
+      "text": "Sending the update now.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Draft it",
+                "status": "completed",
+                "activeForm": "Drafting it"
+              },
+              {
+                "content": "Check it",
+                "status": "completed",
+                "activeForm": "Checking it"
+              },
+              {
+                "content": "Send it",
+                "status": "completed",
+                "activeForm": "Sending it"
+              }
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 700,
+        "output_tokens": 30,
+        "cache_read_input_tokens": 31000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "The client update is sent.",
+      "usage": {
+        "input_tokens": 400,
+        "output_tokens": 8,
+        "cache_read_input_tokens": 31600,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

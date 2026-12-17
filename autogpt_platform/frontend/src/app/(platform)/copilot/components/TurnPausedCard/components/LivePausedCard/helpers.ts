@@ -1,9 +1,7 @@
 import type { AIConnectionOffer } from "@/app/api/__generated__/models/aIConnectionOffer";
 
-import {
-  parseProviderFailure,
-  type ProviderFailure,
-} from "../../../../providerFailure";
+import { apiFailureOf, continueFailure } from "../../../../continueFailure";
+import type { ProviderFailure } from "../../../../providerFailure";
 import type { TurnPause } from "../../../../turnPause";
 import { neverResets } from "../../helpers";
 
@@ -70,35 +68,25 @@ export type ContinueOutcome =
   | { kind: "failed"; description: string };
 
 export function continueOutcome(error: unknown): ContinueOutcome {
-  const failure = apiFailureOf(error);
-  if (failure?.status === 409 && failure.detail === "unsupported_connection") {
-    return {
-      kind: "failed",
-      description:
-        "This chat now runs on Microsoft 365 Copilot, which can't pick up a paused task. Switch its connection back to keep going.",
-    };
+  const failure = continueFailure(error);
+  switch (failure.kind) {
+    case "running":
+      return { kind: "running" };
+    case "usage_limit":
+      return { kind: "out_of_budget", resetsAt: failure.resetsAt };
+    case "unsupported":
+      return {
+        kind: "failed",
+        description:
+          "This chat now runs on Microsoft 365 Copilot, which can't pick up a paused task. Switch its connection back to keep going.",
+      };
+    case "plan":
+      return { kind: "failed", description: "Choose a plan to keep going." };
+    case "turn_cap":
+      return { kind: "failed", description: failure.message };
+    default:
+      return { kind: "failed", description: "Try again in a moment." };
   }
-  // One turn per chat: the one already running is the one to follow.
-  if (failure?.status === 409) return { kind: "running" };
-  const limit =
-    failure?.status === 429 ? parseProviderFailure(failure.detail) : null;
-  if (limit?.kind === "usage_limit") {
-    return {
-      kind: "out_of_budget",
-      resetsAt:
-        limit.resetsAt !== null
-          ? new Date(limit.resetsAt * 1000).toISOString()
-          : null,
-    };
-  }
-  if (failure?.status === 402) {
-    return { kind: "failed", description: "Choose a plan to keep going." };
-  }
-  // The running-turn cap explains itself.
-  if (failure?.status === 429 && typeof failure.detail === "string") {
-    return { kind: "failed", description: failure.detail };
-  }
-  return { kind: "failed", description: "Try again in a moment." };
 }
 
 export type AtResetOutcome =
@@ -125,24 +113,4 @@ export function atResetOutcome(error: unknown): AtResetOutcome {
         : "Couldn't set the resume",
     description: "Try again in a moment.",
   };
-}
-
-interface ApiFailure {
-  status: number;
-  detail: unknown;
-}
-
-/** The status and FastAPI `detail` of a call the generated client rejected. */
-function apiFailureOf(error: unknown): ApiFailure | null {
-  if (!error || typeof error !== "object") return null;
-  const { status, response } = error as {
-    status?: unknown;
-    response?: unknown;
-  };
-  if (typeof status !== "number") return null;
-  const detail =
-    response && typeof response === "object"
-      ? (response as { detail?: unknown }).detail
-      : undefined;
-  return { status, detail };
 }

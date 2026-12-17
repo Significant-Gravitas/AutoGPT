@@ -1,4 +1,5 @@
 import datetime
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -28,6 +29,19 @@ def no_alert_sync(mocker: pytest_mock.MockFixture):
     return mocker.patch(
         "backend.data.human_review.sync_awaiting_review", new=AsyncMock()
     )
+
+
+@pytest.fixture
+def answers(mocker: pytest_mock.MockFixture) -> AsyncMock:
+    """The answer writes, without a database: each returns the row it wrote,
+    in the order the test gives (by node_exec_id)."""
+
+    @asynccontextmanager
+    async def no_transaction():
+        yield Mock()
+
+    mocker.patch("backend.data.human_review.transaction", no_transaction)
+    return mocker.patch("backend.data.human_review._answer_if_waiting", new=AsyncMock())
 
 
 @pytest.fixture
@@ -303,6 +317,7 @@ async def test_get_pending_reviews_for_execution(
 async def test_process_all_reviews_for_execution_success(
     mocker: pytest_mock.MockFixture,
     sample_db_review,
+    answers: AsyncMock,
 ):
     """Test successful processing of reviews for an execution"""
     # Mock finding reviews
@@ -327,13 +342,7 @@ async def test_process_all_reviews_for_execution_success(
     updated_review.createdAt = datetime.datetime.now(datetime.timezone.utc)
     updated_review.updatedAt = datetime.datetime.now(datetime.timezone.utc)
     updated_review.reviewedAt = datetime.datetime.now(datetime.timezone.utc)
-    mock_prisma.return_value.update = AsyncMock(return_value=updated_review)
-
-    # Mock gather to simulate parallel updates
-    mocker.patch(
-        "backend.data.human_review.asyncio.gather",
-        new=AsyncMock(return_value=[updated_review]),
-    )
+    answers.return_value = updated_review
 
     # Mock the batched node_id resolution (AgentNodeExecution.prisma().find_many)
     mock_node_exec = Mock()
@@ -357,6 +366,8 @@ async def test_process_all_reviews_for_execution_success(
     assert "test_node_123" in result
     assert result["test_node_123"].status == ReviewStatus.APPROVED
     assert result["test_node_123"].node_id == "test_node_def_789"
+    [call] = answers.await_args_list
+    assert call.args[1:3] == ("test-user-123", "test_node_123")
 
     # The node id comes from the bare row: nothing is joined to it
     node_exec_read = mock_node_exec_prisma.return_value.find_many.await_args.kwargs
@@ -414,6 +425,7 @@ async def test_process_all_reviews_edit_permission_error(
 async def test_process_all_reviews_mixed_approval_rejection(
     mocker: pytest_mock.MockFixture,
     sample_db_review,
+    answers: AsyncMock,
 ):
     """Test processing mixed approval and rejection decisions"""
     # Create second review for rejection
@@ -478,10 +490,7 @@ async def test_process_all_reviews_mixed_approval_rejection(
     rejected_review.updatedAt = datetime.datetime.now(datetime.timezone.utc)
     rejected_review.reviewedAt = datetime.datetime.now(datetime.timezone.utc)
 
-    mocker.patch(
-        "backend.data.human_review.asyncio.gather",
-        new=AsyncMock(return_value=[approved_review, rejected_review]),
-    )
+    answers.side_effect = [approved_review, rejected_review]
 
     # Mock the batched node_id resolution (AgentNodeExecution.prisma().find_many)
     mock_node_execs = []
@@ -518,6 +527,7 @@ async def test_process_all_reviews_mixed_approval_rejection(
 @pytest.mark.asyncio(loop_scope="function")
 async def test_a_chat_with_legacy_and_new_rows_syncs_one_alert(
     mocker: pytest_mock.MockFixture,
+    answers: AsyncMock,
 ):
     def row(node_exec_id, graph_exec_id, graph_id, session_id):
         r = Mock()
@@ -547,10 +557,7 @@ async def test_a_chat_with_legacy_and_new_rows_syncs_one_alert(
     ]
     mock_prisma = mocker.patch("backend.data.human_review.PendingHumanReview.prisma")
     mock_prisma.return_value.find_many = AsyncMock(return_value=rows)
-    mock_prisma.return_value.update = AsyncMock()
-    mocker.patch(
-        "backend.data.human_review.asyncio.gather", new=AsyncMock(return_value=[])
-    )
+    answers.return_value = None
     sync = mocker.patch(
         "backend.data.human_review._sync_awaiting_review_safely", new=AsyncMock()
     )

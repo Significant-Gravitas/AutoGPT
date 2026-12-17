@@ -83,6 +83,36 @@ def expert_check_db():
     return expert_check_db
 
 
+def experiments_db():
+    if db.is_connected():
+        from backend.data import experiments as _experiments_db
+
+        experiments_db = _experiments_db
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        # One attempt: the tasks gate reads the arm before every task hook and
+        # answers "off" on any failure, so retries would only hold the turn.
+        experiments_db = get_database_manager_async_client(should_retry=False)
+
+    return experiments_db
+
+
+def expert_tasks_db():
+    if db.is_connected():
+        from backend.data import expert_tasks as _expert_tasks_db
+
+        expert_tasks_db = _expert_tasks_db
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        # One attempt: the task keeper runs after every turn and gives up
+        # quietly; retries would only hold the turn's executor slot.
+        expert_tasks_db = get_database_manager_async_client(should_retry=False)
+
+    return expert_tasks_db
+
+
 def feedback_prompts_db():
     if db.is_connected():
         from backend.data import feedback_prompts as _feedback_prompts_db
@@ -298,6 +328,21 @@ def review_db():
         review_db = get_database_manager_async_client()
 
     return review_db
+
+
+def review_alerts_db():
+    if db.is_connected():
+        from backend.notifications import review_alerts as _review_alerts
+
+        review_alerts = _review_alerts
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        # One attempt: the task keeper settles the chat's review alert after
+        # a turn and gives up quietly; the alert engine settles it anyway.
+        review_alerts = get_database_manager_async_client(should_retry=False)
+
+    return review_alerts
 
 
 def auth_ip_events_db():

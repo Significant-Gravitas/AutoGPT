@@ -1,0 +1,50 @@
+{
+  "description": "A new user with tasks on picks Home's suggested first task: the chat starts a starter task, and Otto's to-do list fills it in rather than starting another. The request carries the tasks prompt and tools. expert-tasks-journey.spec.ts follows it (journey 13).",
+  "title": "Plan my week",
+  "turns": [
+    {
+      "expect_tools_offered": ["TodoWrite", "offer_next_step"],
+      "expect_system_text": "### Tasks",
+      "text": "Here is how I will plan your week.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "List this week's meetings",
+                "status": "in_progress",
+                "activeForm": "Listing this week's meetings"
+              },
+              {
+                "content": "Block time to focus",
+                "status": "pending",
+                "activeForm": "Blocking time to focus"
+              },
+              {
+                "content": "Send the plan",
+                "status": "pending",
+                "activeForm": "Sending the plan"
+              }
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 2800,
+        "output_tokens": 50,
+        "cache_read_input_tokens": 20000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "I have started with your meetings.",
+      "usage": {
+        "input_tokens": 400,
+        "output_tokens": 10,
+        "cache_read_input_tokens": 20500,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

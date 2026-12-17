@@ -164,7 +164,10 @@ async def process_review_action(
 ) -> ReviewResponse:
     """Process reviews with approve or reject actions."""
     outcome = await process_reviews(
-        user_id, request.reviews, wait_for_other_cards=request.wait_for_other_cards
+        user_id,
+        request.reviews,
+        wait_for_other_cards=request.wait_for_other_cards,
+        surface=request.surface,
     )
 
     error_message = None

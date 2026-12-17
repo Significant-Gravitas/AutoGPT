@@ -100,11 +100,21 @@ def platform_credentials(route: RouteDecision) -> ProviderRoutingKwargs:
     return transport
 
 
+def has_platform_key() -> bool:
+    """Whether the chat transport has the platform key ``resolve_route``
+    needs; a local backend takes none. Reads settings only."""
+    return _has_key(routing_kwargs_for_chat_transport())
+
+
 def _require_platform_key(transport: ProviderRoutingKwargs) -> None:
     """Refuse a transport the platform has no key for; a local backend takes
     none."""
-    if not transport.api_key and transport.provider != "ollama":
+    if not _has_key(transport):
         raise InferenceError(_missing_api_key_message(transport.provider))
+
+
+def _has_key(transport: ProviderRoutingKwargs) -> bool:
+    return bool(transport.api_key) or transport.provider == "ollama"
 
 
 def _tier_model(config: ChatConfig, tier: InferenceTier) -> str:

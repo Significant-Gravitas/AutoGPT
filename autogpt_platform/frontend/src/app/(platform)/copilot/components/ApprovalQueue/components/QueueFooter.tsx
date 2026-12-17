@@ -1,9 +1,14 @@
 import { Button } from "@/components/atoms/Button/Button";
-import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 
 interface Props {
   rejectAll: {
     count: number;
+    // "Reject all 3", or the action's own words: "Don't send any".
+    label: string;
+    // The confirming button: "Reject all", or "Don't send any".
+    confirmLabel: string;
+    // Who is told none of them ran.
+    asker: string;
     confirming: boolean;
     onAsk: () => void;
     onCancel: () => void;
@@ -20,8 +25,7 @@ export function QueueFooter({ rejectAll, onContinue, busy }: Props) {
       {rejectAll?.confirming ? (
         <>
           <span role="alert" className="text-foreground-body">
-            Reject all {rejectAll.count}? {AUTOPILOT_NAME} will be told none of
-            them ran.
+            {rejectAll.label}? {rejectAll.asker} will be told none of them ran.
           </span>
           <Button
             size="xs"
@@ -30,7 +34,7 @@ export function QueueFooter({ rejectAll, onContinue, busy }: Props) {
             disabled={busy}
             onClick={rejectAll.onConfirm}
           >
-            Reject all
+            {rejectAll.confirmLabel}
           </Button>
           <Button
             size="xs"
@@ -48,7 +52,7 @@ export function QueueFooter({ rejectAll, onContinue, busy }: Props) {
           disabled={busy}
           onClick={rejectAll.onAsk}
         >
-          Reject all {rejectAll.count}…
+          {rejectAll.label}…
         </Button>
       ) : null}
       {onContinue && !rejectAll?.confirming && (

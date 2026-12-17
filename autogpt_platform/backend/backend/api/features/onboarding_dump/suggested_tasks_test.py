@@ -160,6 +160,68 @@ def test_a_list_stored_before_states_existed_reads_open_by_index(rows: RowStore)
     assert body["tasks"][2]["icon"] == intro.DEFAULT_PROMPT_ICON
 
 
+def test_a_row_keeps_its_ask_and_what_you_get_and_one_stored_before_has_none(
+    rows: RowStore,
+):
+    gets = [{"label": "Who churned", "detail": "accounts that cancelled"}]
+    rows.put(
+        [
+            {**STORED[0], "ask": "Want your unpaid invoices chased?", "gets": gets},
+            STORED[1],
+        ]
+    )
+
+    tasks = client.get(URL).json()["tasks"]
+
+    assert (tasks[0]["ask"], tasks[0]["gets"]) == (
+        "Want your unpaid invoices chased?",
+        gets,
+    )
+    assert "ask" not in tasks[1] and "gets" not in tasks[1]
+
+
+def test_a_malformed_ask_or_what_you_get_is_dropped_and_the_row_kept():
+    [task] = suggested_tasks.stored_tasks(
+        [
+            {
+                **STORED[0],
+                "ask": 7,
+                "gets": [
+                    {"label": "Who churned", "detail": "accounts that cancelled"},
+                    {"label": "No detail"},
+                    "a line",
+                    *[{"label": f"Line {n}", "detail": "more"} for n in range(5)],
+                ],
+            }
+        ]
+    )
+
+    assert task.title == STORED[0]["title"] and task.ask is None
+    assert [get.label for get in task.gets] == [
+        "Who churned",
+        "Line 0",
+        "Line 1",
+        "Line 2",
+    ]
+
+
+def test_a_row_without_an_ask_or_what_you_get_is_stored_as_it_always_was():
+    [task] = suggested_tasks.stored_tasks([{**STORED[0], "id": "0", "state": "open"}])
+
+    assert suggested_tasks.storable(task) == {
+        "title": STORED[0]["title"],
+        "prompt": STORED[0]["prompt"],
+        "icon": STORED[0]["icon"],
+        "expert_template_id": None,
+        "why": None,
+        "expert_name": None,
+        "id": "0",
+        "state": "open",
+        "session_id": None,
+        "updated_at": None,
+    }
+
+
 def test_the_list_outlives_the_greeting(rows: RowStore):
     rows.put(STORED)
 

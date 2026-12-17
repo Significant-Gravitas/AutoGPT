@@ -34,6 +34,7 @@ from backend.copilot.graphiti.scope import MemoryScope
 from backend.copilot.model import invalidate_session_cache
 from backend.copilot.scheduled_chats.forget import forget_routine
 from backend.copilot.sharing.db import disable_chat_session_share
+from backend.copilot.tasks.reset_hook import cancel_reset_tasks
 from backend.copilot.tools.e2b_sandbox import (
     SandboxOwner,
     find_owned_sandbox_id,
@@ -109,6 +110,7 @@ async def reset_expert(user_id: str, expert_id: str) -> ExpertResetResult:
         routines = await _reset_routines(user_id, expert_id, template.id)
     chats = await _archive_chats(user_id, expert_id)
     approvals = await _decline_waiting_approvals(user_id, expert_id)
+    await cancel_reset_tasks(user_id, expert_id)
     # Again, now nothing can reach the archived chats: catches an episode
     # whose ingestion landed while the steps above ran. One queued before the
     # reset can still land later; closing that needs a reset generation the

@@ -51,9 +51,13 @@ export interface Fact {
   at: string | null;
 }
 
+// A cadence the card cannot word falls back to the stored text, unless that
+// text is the cron itself (rows written before the server worded it).
 export function factText(fact: Fact) {
-  if (fact.cron) return cronText(fact.cron) ?? fact.text;
-  return fact.text;
+  if (!fact.cron) return fact.text;
+  const worded = cronText(fact.cron);
+  if (worded) return worded;
+  return fact.text.includes(fact.cron) ? "" : fact.text;
 }
 
 // The time a labelled fact names, which the card words relative to now.
@@ -68,12 +72,19 @@ export function shownFacts(facts: Fact[]) {
   return facts.filter((fact) => Boolean(factTime(fact) || factText(fact)));
 }
 
+// The library's wording; a shape it cannot word comes back as the cron itself.
 function cronText(cron: string) {
   try {
-    return humanizeCronExpression(cron);
+    const text = humanizeCronExpression(cron);
+    return text.startsWith("Cron Expression:") ? null : text;
   } catch {
     return null;
   }
+}
+
+// A schedule is shown only in words: one these formats cannot word is left out.
+export function isScheduleFormat(format: string | null | undefined) {
+  return format === "cron" || format === "seconds";
 }
 
 export function formattedText(
@@ -140,6 +151,9 @@ interface VisibleKeysArgs {
   // Show ids when nothing else would tell this call from another.
   idsWhenAlone: boolean;
   references?: Reference[];
+  // The arguments the server says the card shows, in order; null on a row
+  // written before it said so.
+  shown?: string[] | null;
 }
 
 export function visibleKeys({
@@ -148,7 +162,9 @@ export function visibleKeys({
   hiddenKeys,
   idsWhenAlone,
   references = [],
+  shown = null,
 }: VisibleKeysArgs) {
+  if (shown) return shownKeys(shown, values, hiddenKeys, references);
   const present = [...new Set(keys)].filter(
     (key) => !hiddenKeys.includes(key) && hasValue(values[key]),
   );
@@ -157,6 +173,24 @@ export function visibleKeys({
   const referenced = new Set(references.map((ref) => ref.key));
   const named = present.filter((key) => !isIdKey(key) || referenced.has(key));
   return named.length > 0 || !idsWhenAlone ? named : present;
+}
+
+// An id shows only as a name it resolved to, never as itself.
+function shownKeys(
+  shown: string[],
+  values: Record<string, unknown>,
+  hiddenKeys: string[],
+  references: Reference[],
+) {
+  const named = new Set(
+    references.filter((ref) => ref.name).map((ref) => ref.key),
+  );
+  return [...new Set(shown)].filter(
+    (key) =>
+      !hiddenKeys.includes(key) &&
+      hasValue(values[key]) &&
+      (!isIdKey(key) || named.has(key)),
+  );
 }
 
 export function isIdKey(key: string) {

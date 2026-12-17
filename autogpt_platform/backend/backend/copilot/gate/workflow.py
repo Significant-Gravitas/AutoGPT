@@ -158,6 +158,7 @@ def step_card_payload(
         reason=ruling.reason,
         reason_kind=ruling.reason_kind,
         decided_by=ruling.decided_by,
+        doubt=ruling.doubt,
         mode=mode,
         turn=turn,
         workflow=step,

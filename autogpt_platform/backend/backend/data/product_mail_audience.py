@@ -105,6 +105,11 @@ async def get_product_mail_standing(user_id: str) -> ProductMailStanding | None:
         ) from e
     if user is None:
         return None
+    return product_mail_standing(user)
+
+
+def product_mail_standing(user: User) -> ProductMailStanding:
+    """The standing of a row read with its ``subscriptionTrial``."""
     return ProductMailStanding(
         email=user.email,
         subscription_tier=user.subscriptionTier or SubscriptionTier.NO_TIER,

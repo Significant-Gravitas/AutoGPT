@@ -1,0 +1,125 @@
+{
+  "description": "Asked by Otto for a summary of the new posts, the expert writes a four-step to-do list and tries to draft the summary with the AI Text Generator on Claude. The stack has no platform model keys, so the block answers with a sign-in card for Anthropic (\"Connect your apps\"). The expert's next reply goes on without it: it holds open after three words until the journey releases it, then ticks every step and saves summary.md, and the last turn reports. With tasks on, the task needs the person the moment the card shows, naming the app, and ends Done with summary.md once the work finishes without the sign-in. expert-tasks-journey.spec.ts follows it (journey 25).",
+  "title": "The new posts summary",
+  "turns": [
+    {
+      "expect_user_text": "Delegated task from",
+      "expect_tools_offered": ["TodoWrite", "run_capability"],
+      "text": "On it: a summary of this week's new posts.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Read the new posts",
+                "status": "completed",
+                "activeForm": "Reading the new posts"
+              },
+              {
+                "content": "Draft the summary",
+                "status": "in_progress",
+                "activeForm": "Drafting the summary"
+              },
+              {
+                "content": "Check the summary",
+                "status": "pending",
+                "activeForm": "Checking the summary"
+              },
+              {
+                "content": "Save it as summary.md",
+                "status": "pending",
+                "activeForm": "Saving it as summary.md"
+              }
+            ]
+          }
+        },
+        {
+          "name": "run_capability",
+          "input": {
+            "id": "block:1f292d4a-41a4-4977-9684-7c8d560b9f91",
+            "input": {
+              "prompt": "Draft a short summary of this week's new posts.",
+              "model": "claude-haiku-4-5-20251001"
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3000,
+        "output_tokens": 120,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "run_capability",
+          "contains": "setup_requirements"
+        }
+      ],
+      "text": "I'll draft it myself from the posts instead.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Read the new posts",
+                "status": "completed",
+                "activeForm": "Reading the new posts"
+              },
+              {
+                "content": "Draft the summary",
+                "status": "completed",
+                "activeForm": "Drafting the summary"
+              },
+              {
+                "content": "Check the summary",
+                "status": "completed",
+                "activeForm": "Checking the summary"
+              },
+              {
+                "content": "Save it as summary.md",
+                "status": "completed",
+                "activeForm": "Saving it as summary.md"
+              }
+            ]
+          }
+        },
+        {
+          "name": "write_workspace_file",
+          "input": {
+            "filename": "summary.md",
+            "content": "# New posts this week\n\nThree new posts, summed up and checked.\n"
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 700,
+        "output_tokens": 90,
+        "cache_read_input_tokens": 25000,
+        "cache_creation_input_tokens": 0
+      },
+      "stream": {
+        "hold_after_words": 3
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "write_workspace_file",
+          "contains": "summary.md"
+        }
+      ],
+      "text": "The summary of the new posts is in summary.md.",
+      "usage": {
+        "input_tokens": 500,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 25700,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

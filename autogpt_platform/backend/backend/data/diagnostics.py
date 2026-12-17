@@ -40,6 +40,7 @@ SYSTEM_JOB_IDS = {
     "report_block_error_rates",
     "flush_matured_alerts",
     "send_due_briefings",
+    "send_due_task_updates",
 }
 
 

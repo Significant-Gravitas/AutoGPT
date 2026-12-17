@@ -290,6 +290,25 @@ def _card(status: ReviewStatus) -> PendingHumanReviewModel:
     )
 
 
+def test_a_step_card_keeps_the_supervisor_doubt():
+    payload = workflow.step_card_payload(
+        _BLOCK,
+        _INPUTS,
+        _STEP,
+        workflow.Ruling(
+            run=False,
+            reason="This sends something outside the platform.",
+            reason_kind="supervisor",
+            by="supervisor",
+            decided_by="jev+llm",
+            doubt="risk",
+        ),
+        mode="auto",
+        turn=1,
+    )
+    assert payload["doubt"] == "risk"
+
+
 @pytest.fixture
 def rows():
     db = SimpleNamespace(

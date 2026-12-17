@@ -19,7 +19,11 @@ from typing import Literal
 from pydantic import BaseModel
 
 from backend.copilot.config import ChatConfig
-from backend.copilot.continuation import KEEP_GOING_NOTE, RESUMED_AT_RESET_NOTE
+from backend.copilot.continuation import (
+    KEEP_GOING_NOTE,
+    RESUMED_AT_RESET_NOTE,
+    TRY_AGAIN_NOTE,
+)
 from backend.copilot.db import PaginatedMessages
 from backend.copilot.limit_tracking import LimitReading
 from backend.copilot.model import ChatMessage
@@ -63,7 +67,7 @@ _JITTER_SECONDS = 600
 _RESUME_AFTER_SEND = timedelta(seconds=60)
 # How many of the chat's latest rows the fire-time check reads.
 _RECENT_ROWS = 50
-_PICKUP_NOTES = (KEEP_GOING_NOTE, RESUMED_AT_RESET_NOTE)
+_PICKUP_NOTES = (KEEP_GOING_NOTE, RESUMED_AT_RESET_NOTE, TRY_AGAIN_NOTE)
 
 
 class NoResetAhead(Exception):

@@ -22,7 +22,7 @@ from zoneinfo import available_timezones
 
 from backend.data.notifications import PassWorkEvent, PassWorkKind
 from backend.data.user import BriefingCandidate
-from backend.notifications import alerts, briefing, lifecycle
+from backend.notifications import alerts, briefing, lifecycle, task_update_runner
 from backend.notifications.briefing_period import (
     BRIEFING_HOUR,
     is_briefing_due,
@@ -118,6 +118,10 @@ async def run_pass_work(event: PassWorkEvent) -> None:
             await _flush_user_alerts(event.user_id)
         elif event.kind is PassWorkKind.WELCOME:
             await lifecycle.send_welcome_for_session(event.context["session_id"])
+        elif event.kind is PassWorkKind.TASK_UPDATE:
+            await task_update_runner.send_task_update(
+                event.user_id, event.scheduled_for
+            )
         else:
             await _build_and_queue_briefing(event.user_id, event.scheduled_for)
     except Exception:

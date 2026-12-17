@@ -860,6 +860,7 @@ class BaseTool:
                 review_id=decision.review_id,
                 args=kwargs,
                 headline=decision.headline,
+                result_call_id=decision.result_call_id,
             ),
             None,
         )
@@ -950,6 +951,7 @@ class BaseTool:
         review_id: str | None = None,
         args: dict[str, Any] | None = None,
         headline: "Headline | None" = None,
+        result_call_id: str | None = None,
     ) -> StreamToolOutputAvailable:
         from backend.copilot.gate import refusal_message
         from backend.copilot.gate.headline import headline_for
@@ -959,7 +961,7 @@ class BaseTool:
             toolCallId=tool_call_id,
             toolName=self.name,
             output=ApprovalRequiredResponse(
-                message=refusal_message(reason, review_id),
+                message=refusal_message(reason, review_id, result_call_id),
                 session_id=session.session_id,
                 tool_name=self.name,
                 reason=reason,

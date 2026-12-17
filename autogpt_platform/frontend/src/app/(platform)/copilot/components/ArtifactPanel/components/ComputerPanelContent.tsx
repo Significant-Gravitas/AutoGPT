@@ -11,6 +11,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { desktopStreamRenderer } from "@/components/contextual/OutputRenderers/renderers/DesktopStreamRenderer";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { cn } from "@/lib/utils";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCopilotUIStore } from "../../../store";
 import { desktopStartFailure } from "./desktopStartFailure";
@@ -44,6 +45,7 @@ function Pill({ tone, label }: PillProps) {
 export function ComputerPanelContent({ sessionId }: Props) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const tasksOn = useGetFlag(Flag.EXPERT_TASKS) === true;
   const stream = useCopilotUIStore((s) => s.artifactPanel.computer);
   const registerComputerStream = useCopilotUIStore(
     (s) => s.registerComputerStream,
@@ -75,7 +77,7 @@ export function ComputerPanelContent({ sessionId }: Props) {
       onError: (error) => {
         toast({
           title: "Could not open the desktop",
-          description: desktopStartFailure(error),
+          description: desktopStartFailure(error, tasksOn),
           variant: "destructive",
         });
       },

@@ -283,8 +283,9 @@ async def queue_user_message(
     enforces it; internal block callers skip it).
 
     ``metadata`` lands on the user row the message is persisted as. It is
-    for internal senders only (a session messaging another session); the
-    HTTP path never passes it.
+    for internal senders only (a session messaging another session, or a
+    pick the person made on Home, marked ``home_answer``); the HTTP path
+    never passes it.
 
     The text gets the same input normalisation as a message that starts a
     turn: server-only blocks are stripped here, because a queued message

@@ -1,0 +1,56 @@
+[
+  {
+    "reason": "I found 12 more studios that fit. Want me to include them?",
+    "doubt": "scope",
+    "decided_by": "jev+llm",
+    "line": "I found 12 more studios that fit. Want me to include them?"
+  },
+  {
+    "reason": "this adds three studios you never mentioned",
+    "doubt": "scope",
+    "decided_by": "jev+llm",
+    "line": "This adds three studios you never mentioned. Want me to go ahead?"
+  },
+  {
+    "reason": "This adds three studios you never mentioned.",
+    "doubt": "scope",
+    "decided_by": "jev+llm",
+    "line": "This adds three studios you never mentioned. Want me to go ahead?"
+  },
+  {
+    "reason": "This sends the list to your Slack.",
+    "doubt": "risk",
+    "decided_by": "jev+llm",
+    "line": "Not sure this is safe. This sends the list to your Slack."
+  },
+  {
+    "reason": "this can't be undone",
+    "doubt": "risk",
+    "decided_by": "jev+llm",
+    "line": "Not sure this is safe. This can't be undone."
+  },
+  {
+    "reason": "Call researches specific companies the user never mentioned",
+    "doubt": null,
+    "decided_by": "llm",
+    "line": "I want to check this with you before I go ahead."
+  },
+  {
+    "reason": "Could not verify this action automatically.",
+    "doubt": null,
+    "decided_by": "llm",
+    "line": "I want to check this with you before I go ahead."
+  },
+  {
+    "reason": "it deletes data",
+    "doubt": null,
+    "decided_by": null,
+    "line": "Not sure this is safe: it deletes data"
+  },
+  {
+    "reason": "it deletes data",
+    "doubt": "something else",
+    "decided_by": null,
+    "line": "Not sure this is safe: it deletes data"
+  }
+]

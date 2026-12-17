@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.blocks import get_blocks
 from backend.copilot.constants import legacy_chat_session_id
+from backend.data.expert_task_models import AnswerSurface
 
 if TYPE_CHECKING:
     from prisma.models import PendingHumanReview
@@ -255,6 +256,10 @@ class ReviewRequest(BaseModel):
     wait_for_other_cards: bool = Field(
         False,
         description="Set by a chat's own queue, which can continue: no turn starts while other cards in the chat still wait",
+    )
+    surface: AnswerSurface | None = Field(
+        None,
+        description="Where the answer was given, for analytics only",
     )
 
     @field_validator("reviews", mode="before")

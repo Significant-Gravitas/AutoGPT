@@ -1,0 +1,62 @@
+import { TaskStatusDot } from "@/app/(platform)/copilot/components/ChatTasks/components/TaskStatusDot/TaskStatusDot";
+import { Text } from "@/components/atoms/Text/Text";
+import { getMemberLine } from "../../teamHelpers";
+import type { HomeTeamMemberView } from "../../types";
+import { ExpertFace } from "../ExpertByline/ExpertByline";
+import { faceTone, revealCell } from "./helpers";
+
+interface Props {
+  member: HomeTeamMemberView;
+  onOpen: (from: HTMLElement) => void;
+}
+
+// The ring is drawn inside the cell: below 580 px the row scrolls, and a
+// scroller clips anything drawn outside its children.
+export const TEAM_CELL_CLASS =
+  "flex w-[6.5rem] min-w-0 shrink-0 snap-start flex-col items-start gap-0.5 rounded-2xl p-2.5 text-left transition-colors duration-fast hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset focus-visible:outline-none motion-reduce:transition-none @min-[580px]:w-full";
+
+/** One teammate: face, name and the one line that says where they are. */
+export function TeamMemberButton({ member, onOpen }: Props) {
+  const line = getMemberLine(member);
+  const needsYou = member.state === "needs_you";
+  const tone = faceTone(member.state);
+  return (
+    <button
+      type="button"
+      onClick={(event) => onOpen(event.currentTarget)}
+      onFocus={revealCell}
+      aria-label={`${member.expert.name}, ${line}`}
+      className={TEAM_CELL_CLASS}
+    >
+      <span className="relative mb-1.5 inline-flex">
+        <ExpertFace expert={member.expert} size={44} />
+        {tone ? (
+          <TaskStatusDot
+            tone={tone}
+            place="face"
+            live={tone === "working"}
+            className="absolute right-0 bottom-0.5"
+          />
+        ) : null}
+      </span>
+      <Text
+        as="span"
+        variant="body"
+        weight="medium"
+        tone="primary"
+        className="max-w-full truncate"
+      >
+        {member.expert.name}
+      </Text>
+      <Text
+        as="span"
+        variant="body-sm"
+        weight={needsYou ? "medium" : undefined}
+        tone={needsYou ? "warning" : "secondary"}
+        className="line-clamp-2 max-w-full break-words"
+      >
+        {line}
+      </Text>
+    </button>
+  );
+}

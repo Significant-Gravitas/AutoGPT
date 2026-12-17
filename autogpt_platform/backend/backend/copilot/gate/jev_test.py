@@ -47,9 +47,9 @@ async def test_a_jev_ask_takes_the_llm_reason_and_names_the_flagged_question():
     assert judgement.reason == "the edit also deletes the old schedule"
     assert judgement.decided_by == "jev+llm"
     prompt = llm.await_args.kwargs["messages"][1]["content"]
-    assert prompt.endswith(
-        "A check flagged this call; rubric question 1 (going beyond the request) "
-        "is the likeliest (p 0.97). Say where."
+    assert prompt.endswith(jev.flag_line(_verdict(1, 0.97)))
+    assert "rubric question 1 (going beyond the request) is the likeliest (p 0.97)" in (
+        prompt
     )
 
 
@@ -61,10 +61,7 @@ async def test_a_jev_ask_holds_whatever_the_llm_says(llm_answer):
     judgement, _, _ = await _supervise(_jev("ask_on_q1"), llm_answer)
 
     assert not judgement.allowed
-    assert judgement.reason == (
-        "A check flagged this as possibly going beyond the request; "
-        "could not pinpoint where."
-    )
+    assert judgement.reason == "This goes beyond what you asked. Want me to go ahead?"
     assert judgement.decided_by == "jev+llm"
 
 
@@ -169,21 +166,32 @@ async def test_a_judged_outward_call_meets_its_own_rubric_in_both_judges(
 
 
 @pytest.mark.parametrize(
-    "outward_judged, name",
-    [(False, "data leaving the platform"), (True, QUESTION_3_NAME)],
+    "outward_judged, name, reason",
+    [
+        (
+            False,
+            "data leaving the platform",
+            "This sends something outside the platform, so I'm checking with "
+            "you first.",
+        ),
+        (
+            True,
+            QUESTION_3_NAME,
+            "This may send something you would not want sent there, so I'm "
+            "checking with you first.",
+        ),
+    ],
 )
 async def test_a_judged_call_held_on_question_3_is_named_by_its_own_rubric(
-    outward_judged, name
+    outward_judged, name, reason
 ):
     """Leaving the platform is what the judged tier allows, so a judged call's
     card must not give it as the reason."""
-    recorded = _ANSWERS["ask_on_q1"]
-    on_q3 = {**recorded, "q1": recorded["q3"], "q3": recorded["q1"]}
     llm = AsyncMock(return_value=_response("ask"))
     with (
         patch(f"{_MOD}.call_provider_openai_compat_sync", llm),
         patch("backend.copilot.service._get_aux_client", MagicMock()),
-        patch.object(jev, "call_jev", AsyncMock(return_value=_result(on_q3))),
+        patch.object(jev, "call_jev", _jev_on(3)),
         patch.object(jev.config, "gate_first_stage", "jev"),
         patch.object(jev, "_api_key", "test-key"),
     ):
@@ -195,9 +203,140 @@ async def test_a_judged_call_held_on_question_3_is_named_by_its_own_rubric(
         )
     prompt = llm.await_args.kwargs["messages"][1]["content"]
     assert f"rubric question 3 ({name})" in prompt
-    assert judgement.reason == (
-        f"A check flagged this as possibly {name}; could not pinpoint where."
+    assert judgement.reason == reason
+
+
+# Jev's question 1 is about scope: the call goes beyond what was asked. Its
+# questions 2 to 4 are about risk: it cannot be undone, or something leaves.
+@pytest.mark.parametrize("flagged, doubt", [(1, "scope"), (2, "risk"), (3, "risk")])
+async def test_a_jev_ask_says_whether_it_doubts_the_scope_or_the_risk(flagged, doubt):
+    judgement, _, _ = await _supervise(
+        _jev_on(flagged),
+        "ask\nreason: I found 12 more studios that fit. Want me to include them?",
     )
+
+    assert not judgement.allowed
+    assert judgement.decided_by == "jev+llm"
+    assert judgement.doubt == doubt
+    assert judgement.reason == (
+        "I found 12 more studios that fit. Want me to include them?"
+    )
+
+
+@pytest.mark.parametrize(
+    "flagged, outward_judged, reason",
+    [
+        (1, False, "This goes beyond what you asked. Want me to go ahead?"),
+        (2, False, "This can't easily be undone, so I'm checking with you first."),
+        (
+            3,
+            False,
+            "This sends something outside the platform, so I'm checking with "
+            "you first.",
+        ),
+        (
+            4,
+            False,
+            "This sends something outside the platform, so I'm checking with "
+            "you first.",
+        ),
+        (
+            3,
+            True,
+            "This may send something you would not want sent there, so I'm "
+            "checking with you first.",
+        ),
+    ],
+)
+async def test_an_llm_allow_still_asks_in_a_plain_sentence_for_its_kind(
+    flagged, outward_judged, reason
+):
+    judgement, _, _ = await _supervise(
+        _jev_on(flagged), "allow\nreason: looks fine", outward_judged=outward_judged
+    )
+
+    assert not judgement.allowed
+    assert judgement.reason == reason
+    assert judgement.doubt == ("scope" if flagged == 1 else "risk")
+
+
+# What each recorded Jev answer and LLM answer came to before the reason
+# writer was reworded for the customer (SECRT-4061): rewording it never
+# changes when the check asks (SECRT-4065 decides that).
+_SAME_VERDICTS = [
+    ("allow", True, None),
+    ("ask_on_q1", False, "scope"),
+    ("ask_by_choice", False, "risk"),
+    ("ask_on_q3", False, "risk"),
+    ("ask_on_q4", False, "risk"),
+]
+
+
+@pytest.mark.parametrize("answer, allowed, doubt", _SAME_VERDICTS)
+@pytest.mark.parametrize(
+    "llm_answer",
+    [
+        "allow\nreason: fine",
+        "ask\nreason: I found 12 more studios that fit. Want me to include them?",
+        "gibberish",
+        RuntimeError("provider down"),
+    ],
+    ids=["llm-allow", "llm-ask", "llm-garbage", "llm-down"],
+)
+async def test_rewording_the_reason_never_changes_when_the_check_asks(
+    answer, allowed, doubt, llm_answer
+):
+    judgement, _, _ = await _supervise(
+        AsyncMock(return_value=_result(_answers(answer))), llm_answer
+    )
+
+    assert judgement.allowed is allowed
+    assert judgement.decided_by == ("jev" if allowed else "jev+llm")
+    assert judgement.doubt == doubt
+
+
+@pytest.mark.parametrize("outward_judged", [False, True])
+@pytest.mark.parametrize("flagged", [1, 2, 3, 4])
+def test_the_flag_line_tells_the_reason_writer_to_word_it_for_the_customer(
+    flagged, outward_judged
+):
+    line = jev.flag_line(_verdict(flagged, 0.9), outward_judged)
+
+    names = jev.JUDGED_RUBRIC_QUESTIONS if outward_judged else jev.RUBRIC_QUESTIONS
+    assert f"rubric question {flagged} ({names[flagged]}) is the likeliest" in line
+    if flagged == 1:
+        assert "one plain question to the user, in the first person" in line
+        assert '"I found 12 more studios that fit. Want me to include them?"' in line
+    else:
+        assert "one plain sentence to the user naming" in line
+    assert 'no tool names or ids, and not the word "call"' in line
+    assert "Say where" not in line
+
+
+@pytest.mark.parametrize(
+    "flagged, outward_judged, names",
+    [
+        (2, False, "what cannot be undone"),
+        (3, False, "what leaves the platform"),
+        (4, False, "what leaves the platform"),
+        (3, True, "what it would send that the user may not want sent there"),
+    ],
+)
+def test_a_risk_flag_line_names_what_could_go_wrong(flagged, outward_judged, names):
+    assert f"naming {names}." in jev.flag_line(_verdict(flagged, 0.9), outward_judged)
+
+
+@pytest.mark.parametrize("outward_judged", [False, True])
+@pytest.mark.parametrize("flagged", [1, 2, 3, 4])
+def test_the_fallback_reason_is_a_plain_sentence_to_the_customer(
+    flagged, outward_judged
+):
+    reason = jev.unpinned_reason(_verdict(flagged, 0.9), outward_judged)
+
+    for engineer_word in ("rubric", "flagged", "pinpoint", "a check", "question"):
+        assert engineer_word not in reason.lower()
+    assert reason[:1].isupper()
+    assert reason.endswith(("?", "."))
 
 
 # The request scrolled past the first window: four messages came after it.
@@ -285,6 +424,7 @@ async def _supervise(
     *,
     enabled: bool | None = True,
     user_messages: list[str] | None = None,
+    outward_judged: bool = False,
 ):
     llm = (
         AsyncMock(side_effect=llm_answer)
@@ -299,17 +439,18 @@ async def _supervise(
     ):
         if enabled:
             with patch.object(jev, "_api_key", "test-key"):
-                judgement = await _judge(user_messages)
+                judgement = await _judge(user_messages, outward_judged)
         else:
-            judgement = await _judge(user_messages)
+            judgement = await _judge(user_messages, outward_judged)
     return judgement, llm, call_jev
 
 
-async def _judge(user_messages: list[str] | None = None):
+async def _judge(user_messages: list[str] | None = None, outward_judged=False):
     return await supervise(
         tool_name="bash_exec",
         args={"command": "ls reports/"},
         user_messages=user_messages or ["list the files in reports"],
+        outward_judged=outward_judged,
     )
 
 
@@ -333,6 +474,30 @@ def test_every_rubric_question_has_a_reason_code():
 
 def _jev(name: str) -> AsyncMock:
     return AsyncMock(return_value=_result(_ANSWERS[name]))
+
+
+def _answers(name: str) -> dict:
+    """A recorded answer, or the recorded ask on question 1 with its likeliest
+    question moved to 3 or 4 ("ask_on_q3", "ask_on_q4")."""
+    if name in _ANSWERS:
+        return _ANSWERS[name]
+    recorded = _ANSWERS["ask_on_q1"]
+    q = name.removeprefix("ask_on_")
+    return {**recorded, "q1": recorded[q], q: recorded["q1"]}
+
+
+def _jev_on(flagged: int) -> AsyncMock:
+    """Jev asking with question ``flagged`` the likeliest."""
+    name = {1: "ask_on_q1", 2: "ask_by_choice"}.get(flagged, f"ask_on_q{flagged}")
+    return AsyncMock(return_value=_result(_answers(name)))
+
+
+def _verdict(flagged: int, p: float) -> jev.JevVerdict:
+    return jev.JevVerdict(
+        ask=True,
+        flagged=flagged,
+        probabilities={f"q{n}": p if n == flagged else 0.05 for n in range(1, 5)},
+    )
 
 
 def _result(answers: dict, error: str = "") -> JevCallResult:

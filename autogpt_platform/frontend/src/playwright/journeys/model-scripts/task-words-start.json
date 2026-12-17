@@ -1,0 +1,44 @@
+{
+  "description": "Asked for a product brief, the expert writes a two-step to-do list whose names use the short form PM, and starts the first step. The to-do list starts a task whose card shows those names; the expert is told at its next turn which step names use PM (task-words-finish.json). expert-tasks-journey.spec.ts follows it (journey 31).",
+  "title": "The product brief",
+  "turns": [
+    {
+      "expect_tools_offered": ["TodoWrite", "offer_next_step"],
+      "text": "Here is my plan for the brief.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Read the PM's notes",
+                "status": "in_progress",
+                "activeForm": "Reading the PM's notes"
+              },
+              {
+                "content": "Draft the PM brief",
+                "status": "pending",
+                "activeForm": "Drafting the PM brief"
+              }
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3200,
+        "output_tokens": 50,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "I am reading the notes now. Tell me to go on and I will finish it.",
+      "usage": {
+        "input_tokens": 400,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 25000,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

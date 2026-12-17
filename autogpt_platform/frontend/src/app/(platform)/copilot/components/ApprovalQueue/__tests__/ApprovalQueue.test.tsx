@@ -21,6 +21,7 @@ import {
   heldReview,
   mail,
   CHAT_SESSION,
+  referenceCard,
   shell,
 } from "./fixtures";
 
@@ -165,7 +166,7 @@ test("from four cards up, a line with fields offers Review, not Approve", async 
 
   await queue();
   const lines = screen.getAllByRole("listitem");
-  const shellLine = lines.find((li) => within(li).queryByText(/sandbox/));
+  const shellLine = lines.find((li) => within(li).queryByText(/Run a command/));
   expect(shellLine).toBeDefined();
   expect(
     within(shellLine!).getByRole("button", { name: "Review" }),
@@ -229,13 +230,46 @@ test.each([
       args: { command: "ls" },
       reason: "it uploads a file.",
       reasonKind: kind,
-      headline: { ask: "Run a command in the sandbox" },
+      headline: { ask: "Run a command" },
     }),
   ]);
   renderQueue();
 
   expect(await screen.findByText(line)).toBeDefined();
 });
+
+test.each([
+  [
+    "scope",
+    "I found 12 more studios that fit. Want me to include them?",
+    "I found 12 more studios that fit. Want me to include them?",
+  ],
+  [
+    "risk",
+    "This sends the list to your Slack.",
+    "Not sure this is safe. This sends the list to your Slack.",
+  ],
+  [null, "it uploads a file.", "Not sure this is safe: it uploads a file."],
+])(
+  "a supervisor's %s doubt reads as the Expert's question or a risk",
+  async (doubt, reason, line) => {
+    serve([
+      heldReview({
+        id: "r",
+        tool: "bash_exec",
+        args: { command: "ls" },
+        reason,
+        reasonKind: "supervisor",
+        headline: { ask: "Run a command" },
+        extra: doubt ? { doubt } : {},
+      }),
+    ]);
+    renderQueue();
+
+    expect(await screen.findByText(line)).toBeDefined();
+    if (doubt === "scope") expect(screen.queryByText(/safe/)).toBeNull();
+  },
+);
 
 test("a call told apart only by its id shows the id and is not approved as a set", async () => {
   serve([deleteFolder("a", "f-111"), deleteFolder("b", "f-222")]);
@@ -336,3 +370,59 @@ test("a failed send leaves the chain row waiting", async () => {
   expect(useHeldAnswersStore.getState().answers).toEqual({});
   expect(screen.queryByText("Approved")).toBeNull();
 });
+
+// The server's own cards (reference_cards_test.py), shown through each
+// tool's allowlist.
+test("a part of the task shows its title and summary, never its prompt or settings", async () => {
+  serve([referenceCard("Part of the task: people")]);
+  renderQueue();
+
+  const article = await screen.findByRole("article");
+  const card = within(article);
+  expect(
+    card.getByRole("heading", {
+      name: /Start Find the right person at each studio/,
+    }),
+  ).toBeDefined();
+  expect(
+    card.getByText(
+      "Finds the head of partnerships at each of the three studios, from their own sites and public profiles.",
+    ),
+  ).toBeDefined();
+  const text = article.textContent ?? "";
+  expect(text).not.toMatch(/block:|run_capability|Brightwave/);
+  expect(text).not.toMatch(/Waits up to|4 minutes/);
+});
+
+test("a part of the task with no summary is one line: its title", async () => {
+  serve([referenceCard("Part of the task: recent work")]);
+  renderQueue();
+
+  const article = await screen.findByRole("article");
+  expect(
+    within(article).getByRole("heading", {
+      name: /Start Check what each studio shipped this year/,
+    }),
+  ).toBeDefined();
+  expect(article.textContent).not.toMatch(/launched this year|Waits up to/);
+});
+
+test.each([
+  ["Weekly routine", "Repeats", "Every Monday at 08:00", "0 8 * * 1", "churn"],
+  ["Routine in two hours", "Runs in", "2 hours", "7200", "PO number"],
+])(
+  "%s: a routine's card says when it runs in words, never its cron or prompt",
+  async (story, label, words, raw, prompt) => {
+    serve([referenceCard(story)]);
+    renderQueue();
+
+    const article = await screen.findByRole("article");
+    const card = within(article);
+    expect(card.getByText(label)).toBeDefined();
+    expect(card.getByText(words)).toBeDefined();
+    const text = article.textContent ?? "";
+    expect(text).not.toContain(raw);
+    expect(text).not.toContain(prompt);
+    expect(text).not.toMatch(/block:|run_capability|Instructions/);
+  },
+);

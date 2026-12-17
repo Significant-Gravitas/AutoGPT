@@ -2,12 +2,18 @@
 
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { HomeRecap } from "@/app/(platform)/home/components/HomeRecap/HomeRecap";
+import { HomeTasksFeed } from "@/app/(platform)/home/components/HomeTasksFeed/HomeTasksFeed";
 import { tourTarget } from "@/lib/tour-targets";
 import { useFirstRunTourAutoStart } from "@/app/(platform)/components/FirstRunTour/useFirstRunTourAutoStart";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { cn } from "@/lib/utils";
 import { motion } from "framer-motion";
-import { useEffect, type ComponentProps, type ReactNode } from "react";
+import {
+  useEffect,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useCopilotUIStore } from "../../store";
 import type { WorkspaceAttachment } from "../../helpers/workspaceAttachments";
@@ -31,6 +37,8 @@ import {
 import { useHomeComposer } from "./useHomeComposer";
 import { useRecipientPicker } from "./useRecipientPicker";
 import { duration } from "@/components/styles/motion";
+
+const COMPOSER_ID = "chat-input-empty";
 
 interface Props {
   isCreatingSession: boolean;
@@ -83,6 +91,12 @@ export function EmptySession({
   const { user } = useAuth();
   const greetingName = getGreetingName(user);
   const isLocalPCEnabled = useGetFlag(Flag.LOCAL_PC_EXECUTOR);
+  // Today's Home draws at once, as before tasks existed; the tasks Home
+  // takes its place only once the flag answers on.
+  const isTasksHome = useGetFlag(Flag.EXPERT_TASKS);
+  // With tasks on, today's Home can show for a moment before the flag
+  // answers; a view it already counted is not counted again.
+  const [isHomeViewCounted, setIsHomeViewCounted] = useState(false);
   const resetNewChatExecutionTarget = useCopilotUIStore(
     (state) => state.resetNewChatExecutionTarget,
   );
@@ -142,6 +156,13 @@ export function EmptySession({
   useEffect(() => {
     resetNewChatExecutionTarget();
   }, [resetNewChatExecutionTarget]);
+
+  // "Message Max" on Home addresses the composer to Max and puts the
+  // cursor in it, as picking Max in the recipient chip would.
+  function messageExpert(id: string | null) {
+    selectRecipient(id);
+    document.getElementById(COMPOSER_ID)?.focus();
+  }
 
   if (isKickoffStarting) {
     return <ExpertKickoffLoader expertName={expertName} />;
@@ -208,7 +229,7 @@ export function EmptySession({
                   <div className="mb-3 text-left">{usageNotice}</div>
                 )}
                 <ChatInput
-                  inputId="chat-input-empty"
+                  inputId={COMPOSER_ID}
                   draftKey={`new:${selectedExpert?.id ?? expertId ?? "default"}`}
                   stacked
                   voiceMode={voiceMode}
@@ -250,9 +271,11 @@ export function EmptySession({
           )}
 
           {/* The greeting's list once the greeting has retired. Each task
-              goes to its own owner, whoever the composer is addressed to. */}
+              goes to its own owner, whoever the composer is addressed to.
+              With tasks on, Home's cards offer the same tasks instead. */}
           {!intro.isVisible &&
             !intro.isAwaitingGreeting &&
+            !isTasksHome &&
             suggestions.isStored && (
               <SuggestedTasksBlock
                 suggestions={suggestions}
@@ -263,7 +286,20 @@ export function EmptySession({
             )}
         </div>
 
-        {!intro.isVisible && !intro.isAwaitingGreeting && <HomeRecap />}
+        {!intro.isVisible &&
+          !intro.isAwaitingGreeting &&
+          (isTasksHome ? (
+            <HomeTasksFeed
+              suggestions={suggestions}
+              canStartIdeas={
+                Boolean(onStartTask) && !isComposerDisabled && !atReset
+              }
+              onMessageExpert={messageExpert}
+              isViewCounted={isHomeViewCounted}
+            />
+          ) : (
+            <HomeRecap onViewed={() => setIsHomeViewCounted(true)} />
+          ))}
       </motion.div>
     </div>
   );

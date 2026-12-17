@@ -1,0 +1,76 @@
+{
+  "description": "Otto is asked for a weekly summary of new posts from an expert named by id in the message. It delegates it with delegate_to_expert, waiting for nothing (wait_for_result 0), so the expert's task is still open (its closing reply is held, task-repeat-expert.json) when Otto, in the same reply, offers to repeat the work every Friday at 8:00 with offer_next_step. Otto's chat has no task of its own, so the step belongs on the task it handed out, and shows as a next-step row on Otto's pointer card, the expert's card and Home's result card once that task is Done; a yes makes the routine the expert's. expert-tasks-journey.spec.ts follows it (journey 28).",
+  "title": "Weekly summary of new posts",
+  "turns": [
+    {
+      "expect_tools_offered": ["delegate_to_expert", "offer_next_step"],
+      "text": "I will ask your expert for this week's summary.",
+      "tool_calls": [
+        {
+          "name": "delegate_to_expert",
+          "input": {
+            "expert_id": {
+              "$from_user_text": {
+                "pattern": "Ask ([0-9a-f-]{36})"
+              }
+            },
+            "prompt": {
+              "$from_user_text": {
+                "pattern": ": (Put together a summary of this week's new posts \\[\\[script:task-repeat-expert#[A-Za-z0-9]+\\]\\])"
+              }
+            },
+            "wait_for_result": 0
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3100,
+        "output_tokens": 60,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "delegate_to_expert",
+          "contains": "still running"
+        }
+      ],
+      "text": "Your expert is putting the summary together in their chat.",
+      "tool_calls": [
+        {
+          "name": "offer_next_step",
+          "input": {
+            "ask": "Want this summary every Friday at 8:00?",
+            "button": "Yes, every Friday",
+            "title": "Weekly summary of new posts",
+            "prompt": "Put together a summary of this week's new posts, the same way as last time.",
+            "cron": "0 8 * * 5"
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 500,
+        "output_tokens": 60,
+        "cache_read_input_tokens": 25100,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "offer_next_step",
+          "contains": "Offered"
+        }
+      ],
+      "text": "Once it is ready, its card can repeat it every week.",
+      "usage": {
+        "input_tokens": 400,
+        "output_tokens": 15,
+        "cache_read_input_tokens": 25600,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

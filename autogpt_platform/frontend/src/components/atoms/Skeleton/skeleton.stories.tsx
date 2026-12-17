@@ -24,6 +24,11 @@ export const Default: Story = {
   render: () => <Skeleton className="h-4 w-48" />,
 };
 
+// Stops pulsing for someone who asked for reduced motion
+export const Still: Story = {
+  render: () => <Skeleton motion="still" className="h-4 w-48" />,
+};
+
 // Text loading patterns
 export const TextLines: Story = {
   render: renderTextLines,

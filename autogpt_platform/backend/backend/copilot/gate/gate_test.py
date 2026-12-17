@@ -363,6 +363,28 @@ async def test_a_supervisor_ask_parks_the_call(gate_on, clean_session_state):
     assert row.await_args.kwargs["reason_kind"] == "supervisor"
 
 
+@pytest.mark.parametrize("doubt", ["scope", "risk", None])
+async def test_a_supervisor_ask_carries_its_doubt_onto_the_card(
+    gate_on, clean_session_state, doubt
+):
+    judged = Judgement(
+        allowed=False,
+        reason="I found 12 more studios that fit. Want me to include them?",
+        decided_by="jev+llm" if doubt else "llm",
+        doubt=doubt,
+    )
+    with (
+        patch(f"{_GATE}.supervise", AsyncMock(return_value=judged)),
+        patch(
+            f"{_GATE}.review_store.open_review",
+            AsyncMock(return_value=Headline(ask="Run it")),
+        ) as row,
+    ):
+        decision = await check_action("delete_folder", {"id": "f"}, "u", _session())
+    assert not decision.allowed
+    assert row.await_args.kwargs["doubt"] == doubt
+
+
 @pytest.mark.parametrize("mode", ["ask_first", "auto"])
 async def test_outward_actions_ask_without_the_supervisor(
     gate_on, clean_session_state, mode
