@@ -88,7 +88,8 @@ class NodeRow:
 
 def _parks_for_review(row: NodeRow):
     """The block writes REVIEW and returns without output, so the run reports
-    COMPLETED (``_base.py`` ``_execute`` returns early on a pending review)."""
+    COMPLETED (``_base.py`` ``_execute`` returns early on a pending review: a
+    Human In The Loop step's, or a resumed step's still waiting)."""
 
     async def run(**_):
         row.status = ExecutionStatus.REVIEW
@@ -337,9 +338,9 @@ def test_a_restart_that_cannot_recheck_the_input_bills_nothing(harness):
 
 async def test_a_parked_block_reports_a_completed_run_with_nothing_to_bill():
     """The premise ``_parks_for_review`` stubs, through the real block run: a
-    block that parks for review yields nothing and its run reports COMPLETED."""
+    step resumed from a review that still waits parks again, yields nothing,
+    and its run reports COMPLETED."""
     block = StoreValueBlock()
-    block.is_irreversible_action = True
     row = NodeRow()
     processor = ExecutionProcessor()
     processor.creds_manager = MagicMock()
@@ -357,10 +358,8 @@ async def test_a_parked_block_reports_a_completed_run_with_nothing_to_bill():
         _, status = await processor._on_node_execution(
             node=Node(id=row.entry.node_id, block_id=block.id),
             node_exec=row.to_node_execution_entry(
-                ExecutionContext(
-                    graph_exec_id=GRAPH_EXEC_ID, sensitive_action_safe_mode=True
-                )
-            ),
+                ExecutionContext(graph_exec_id=GRAPH_EXEC_ID)
+            ).model_copy(update={"redispatched_from": ExecutionStatus.REVIEW}),
             node_exec_progress=progress,
             stats=stats,
             db_client=MagicMock(
