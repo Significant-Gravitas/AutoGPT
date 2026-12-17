@@ -5,16 +5,20 @@ added, the GIN index serves a status filter, the export streams every page, and
 Otto's summarize answers without paging."""
 
 import asyncio
+import logging
 import uuid
+from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
 
 import pytest
+from prisma.errors import RawQueryError
 from prisma.models import Collection, User
 
 from backend.api.features.collections.routes import csv_pages
 from backend.copilot.tools import collections_tool
 from backend.data.db import query_raw_with_schema, transaction
+from backend.data.db_errors import sqlstate_of
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
@@ -33,6 +37,7 @@ from .model import (
     workflow_writer,
 )
 from .query import Params, where_clause
+from .recompute_claim_test import DEADLOCK, TIMED_OUT, _failed
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -145,6 +150,61 @@ async def test_two_writes_adding_rows_to_each_others_link_targets_both_land(
         listed = await db.get_collection(user_id, name)
         assert listed is not None
         assert await _real_count(listed.id) == (2, 2)
+
+
+@pytest.mark.parametrize(
+    "faults, tries, failed",
+    [
+        ([], 1, None),
+        ([DEADLOCK], 2, None),
+        ([DEADLOCK] * db.WRITE_TRIES, 3, DEADLOCK),
+        ([TIMED_OUT], 1, TIMED_OUT),
+    ],
+    ids=[
+        "no fault",
+        "deadlocked once",
+        "deadlocked on every try",
+        "stopped by another error",
+    ],
+)
+async def test_a_write_tries_again_only_after_a_deadlock_and_at_most_three_times(
+    user_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    faults: list[str],
+    tries: int,
+    failed: str | None,
+):
+    """*faults* fails the write's tries in turn, after each has added its row."""
+    created = await db.create_collection(
+        user_id, "Notes", [FieldSpec(name="note", type=FieldType.TEXT)], writer=OWNER
+    )
+    store = db._store_fields
+    stored = 0
+
+    async def failing(*args: Any, **kwargs: Any) -> Collection:
+        nonlocal stored
+        updated = await store(*args, **kwargs)
+        stored += 1
+        if stored <= len(faults):
+            raise RawQueryError(_failed(faults[stored - 1]))
+        return updated
+
+    monkeypatch.setattr(db, "_store_fields", failing)
+
+    with pytest.raises(RawQueryError) if failed else nullcontext() as stopped:
+        await db.write_rows(user_id, "Notes", [{"note": "Call Ana"}], writer=SYNC)
+
+    assert (sqlstate_of(stopped.value) if stopped else None) == failed
+    assert stored == tries
+    page = await db.query_rows(user_id, created.id, RowQuery())
+    assert [r.values["note"] for r in page.rows] == ([] if failed else ["Call Ana"])
+    gave_up = [
+        r.__dict__.get("tries")
+        for r in caplog.records
+        if r.name == db.__name__ and r.levelno == logging.ERROR
+    ]
+    assert gave_up == ([db.WRITE_TRIES] if failed == DEADLOCK else [])
 
 
 async def _tickets(user_id: str, count: int) -> str:
