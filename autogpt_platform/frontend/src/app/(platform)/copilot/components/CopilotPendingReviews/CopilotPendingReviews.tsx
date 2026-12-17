@@ -1,6 +1,11 @@
 "use client";
 
-import { PendingReviewsList } from "@/components/organisms/PendingReviewsList/PendingReviewsList";
+import { toast } from "@/components/molecules/Toast/use-toast";
+import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
+import {
+  type GroupDecision,
+  PendingReviewsList,
+} from "@/components/organisms/PendingReviewsList/PendingReviewsList";
 import { COPILOT_GATE_NODE_PREFIX } from "@/components/organisms/PendingReviewsList/helpers";
 import { useCopilotChatActions } from "../CopilotChatActionsProvider/useCopilotChatActions";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
@@ -8,6 +13,7 @@ import type { ExpertIdentity } from "../../useExpertMap";
 import type { RunReviewTarget } from "../ChatMessagesContainer/helpers";
 import { ApprovalQueue } from "../ApprovalQueue/ApprovalQueue";
 import { isGateReview, toApprovalItem } from "../ApprovalQueue/helpers";
+import { answeredMessage, notedMessage, personsWords } from "./helpers";
 import { useCopilotPendingReviews } from "./useCopilotPendingReviews";
 
 type Props =
@@ -27,7 +33,7 @@ type Props =
  * every block, MCP or run review in one consolidated list.
  */
 export function CopilotPendingReviews(props: Props) {
-  const { onSend, onBackendTurn } = useCopilotChatActions();
+  const { onSend, onBackendTurn, assistantName } = useCopilotChatActions();
   const runs = "runs" in props ? props.runs : null;
   const expertName = "expertName" in props ? props.expertName : null;
   const expert = ("expert" in props ? props.expert : null) ?? null;
@@ -41,12 +47,29 @@ export function CopilotPendingReviews(props: Props) {
     (r) => !r.node_exec_id.startsWith(COPILOT_GATE_NODE_PREFIX),
   );
 
-  async function handleHeldCallAnswered(turnFollows: boolean) {
-    await refetch();
-    if (turnFollows) onBackendTurn?.();
+  // The answer is already in, so a send that fails hands the note back.
+  async function say(message: string) {
+    try {
+      await onSend(message);
+    } catch {
+      toast({
+        title: "Your answer was saved, but your note wasn't sent",
+        description: `Send it as a message: ${personsWords(message)}`,
+        variant: "destructive",
+      });
+    }
   }
 
-  async function handleReviewComplete() {
+  async function handleHeldCallAnswered(
+    turnFollows: boolean,
+    said: string | null,
+  ) {
+    await refetch();
+    if (turnFollows) onBackendTurn?.();
+    if (said) await say(said);
+  }
+
+  async function handleReviewComplete(decision?: GroupDecision) {
     const shownRuns = runIDs(otherReviews);
     const decidedRuns = shownRuns.length
       ? shownRuns
@@ -57,23 +80,18 @@ export function CopilotPendingReviews(props: Props) {
       (r) => !r.node_exec_id.startsWith(COPILOT_GATE_NODE_PREFIX),
     );
 
-    if (remaining.length > 0) return;
-
-    // Graph executions auto-resume after approval; chat reviews need resume_capability.
-    if (runs) {
-      const many = decidedRuns.length > 1;
-      onSend(
-        `All pending reviews have been processed. ` +
-          `The workflow execution${many ? "s" : ""} will resume automatically for approved reviews. ` +
-          `Use view_agent_output with ${decidedRuns.map((id) => `execution_id="${id}"`).join(", ")} to check the result${many ? "s" : ""}.`,
+    const left = remaining.length > 0;
+    // A note is never held back: kept only here, leaving the chat would lose it.
+    if (decision?.note) {
+      await say(
+        notedMessage(decision, {
+          left,
+          decidedRuns: runs ? decidedRuns : null,
+        }),
       );
-    } else {
-      onSend(
-        `All pending reviews have been processed. ` +
-          `For any approved reviews, call resume_capability with the corresponding review_id to execute them. ` +
-          `For rejected reviews, no further action is needed.`,
-      );
+      return;
     }
+    if (!left) onSend(answeredMessage(runs ? decidedRuns : null));
   }
 
   return (
@@ -100,6 +118,7 @@ export function CopilotPendingReviews(props: Props) {
         <PendingReviewsList
           reviews={otherReviews}
           onReviewComplete={handleReviewComplete}
+          noteFor={expertName ?? assistantName ?? AUTOPILOT_NAME}
         />
       )}
     </div>

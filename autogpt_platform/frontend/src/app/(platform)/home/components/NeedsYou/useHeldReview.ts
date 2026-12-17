@@ -8,6 +8,7 @@ import type {
   RuleScope,
 } from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
 import { toApprovalItem } from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
+import { noteMessage } from "@/components/molecules/ApprovalNoteField/helpers";
 import { useProcessReviews } from "@/hooks/useProcessReviews";
 import { trackFunnel } from "@/services/experts/experts-analytics";
 import { headlineButtonId, isHeldCall, receiptText } from "./helpers";
@@ -15,6 +16,8 @@ import { headlineButtonId, isHeldCall, receiptText } from "./helpers";
 export interface HeldReceipt {
   outcome: "approved" | "rejected" | "elsewhere";
   text: string;
+  // The note sent with the answer, shown with it.
+  note?: string;
 }
 
 export interface AttentionListRow {
@@ -42,6 +45,8 @@ export function useHeldReview({ items }: Args) {
   const [failed, setFailed] = useState<string[]>([]);
   const [receipts, setReceipts] = useState<Record<string, HeldReceipt>>({});
   const [announcement, setAnnouncement] = useState("");
+  // Each item's note, shared by its row and the dialog.
+  const [notes, setNotes] = useState<Record<string, string>>({});
   const seen = useRef(new Map<string, HomeAttentionItem>());
   const answeredHere = useRef(new Set<string>());
   const left = useRef(new Set<string>());
@@ -103,6 +108,10 @@ export function useHeldReview({ items }: Args) {
     for (const item of gone) answeredHere.current.add(item.id);
   }, [items]);
 
+  function setNote(itemID: string, text: string) {
+    setNotes((prev) => ({ ...prev, [itemID]: text }));
+  }
+
   // Resolves to the ids that landed; the list moves focus on, the dialog advances itself.
   async function decide(
     batch: HomeAttentionItem[],
@@ -137,13 +146,19 @@ export function useHeldReview({ items }: Args) {
         id: item.id,
         receipt: {
           outcome: approved ? "approved" : "rejected",
-          text: receiptText(toApprovalItem(item.review!), approved),
+          text: receiptText(
+            toApprovalItem(item.review!),
+            approved,
+            item.expert?.name,
+          ),
+          note: notes[item.id]?.trim() || undefined,
         } satisfies HeldReceipt,
       }));
       setReceipts((prev) => ({
         ...prev,
         ...Object.fromEntries(next.map((r) => [r.id, r.receipt])),
       }));
+      done.forEach((item) => setNote(item.id, ""));
       setAnnouncement(
         next.length === 1
           ? `${done[0].title}: ${next[0].receipt.text}`
@@ -188,6 +203,7 @@ export function useHeldReview({ items }: Args) {
     try {
       const res = await processReviews(
         chatItems.map((item) => ({
+          ...noteMessage(notes[item.id]),
           node_exec_id: item.review!.node_exec_id,
           approved,
           chat_rule: approved ? (rule ?? null) : null,
@@ -219,6 +235,8 @@ export function useHeldReview({ items }: Args) {
     pendingCount: items.filter((item) => !receipts[item.id]).length,
     statusOf: (itemID: string): CardStatus => statuses[itemID] ?? "idle",
     hasFailed: (itemID: string) => failed.includes(itemID),
+    noteOf: (itemID: string) => notes[itemID] ?? "",
+    setNote,
     decide,
     announcement,
   };

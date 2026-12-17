@@ -1981,3 +1981,44 @@ async def test_a_chat_lists_its_answered_cards_until_their_calls_run(
     ]
     assert [r["node_exec_id"] for r in pending.json()] == [waiting]
     assert after.json() == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "message, note",
+    [("Use the shared drive instead", "Use the shared drive instead"), ("", None)],
+)
+async def test_a_note_sent_with_a_rejection_reaches_the_chat_in_its_result(
+    client: httpx.AsyncClient,
+    setup_test_user: str,
+    test_user_id: str,
+    message: str,
+    note: str | None,
+) -> None:
+    """The card's note travels with the decision: the turn the answer starts
+    reads both in one row. An empty note sends the row a card without one did."""
+    session = await _new_session(test_user_id)
+    with patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True)):
+        card = await _hold(session, test_user_id, "a")
+        with patch("backend.copilot.executor.utils.dispatch_turn", AsyncMock()):
+            response = await client.post(
+                "/api/review/action",
+                json={
+                    "reviews": [
+                        {"node_exec_id": card, "approved": False, "message": message}
+                    ]
+                },
+            )
+        assert response.status_code == 200
+        [delivered] = await _resolved(test_user_id, session)
+
+    held_call = (delivered.metadata or {})["held_call"]
+    assert held_call["outcome"] == "rejected"
+    assert held_call.get("note") == note
+    opening = delivered.content.split("\n", 1)[0]
+    if note:
+        assert opening.endswith(f'user_note="{note}">')
+        assert "Follow the note" in delivered.content
+    else:
+        assert "user_note" not in delivered.content
+        assert "Do not retry it or reach the same effect" in delivered.content

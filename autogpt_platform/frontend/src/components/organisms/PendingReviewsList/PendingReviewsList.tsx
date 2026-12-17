@@ -5,6 +5,8 @@ import { PendingReviewCard } from "@/components/organisms/PendingReviewCard/Pend
 import { Text } from "@/components/atoms/Text/Text";
 import { Button } from "@/components/atoms/Button/Button";
 import { Switch } from "@/components/atoms/Switch/Switch";
+import { ApprovalNoteField } from "@/components/molecules/ApprovalNoteField/ApprovalNoteField";
+import { noteMessage } from "@/components/molecules/ApprovalNoteField/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useProcessReviews } from "@/hooks/useProcessReviews";
 import {
@@ -21,8 +23,17 @@ import { isGateReview, waitingOnLine } from "./helpers";
 
 interface PendingReviewsListProps {
   reviews: PendingHumanReviewModel[];
-  onReviewComplete?: () => void;
+  // The decision just sent; none when the server took no part of it.
+  onReviewComplete?: (decision?: GroupDecision) => void;
   emptyMessage?: string;
+  // Who reads a note: Otto or the Expert in a chat; elsewhere, the workflow.
+  noteFor?: string | null;
+}
+
+export interface GroupDecision {
+  approved: boolean;
+  title: string;
+  note: string | null;
 }
 
 // An expert's spend approval (backend SPEND_REVIEW_MARKER) unlocks her week,
@@ -33,6 +44,7 @@ export function PendingReviewsList({
   reviews,
   onReviewComplete,
   emptyMessage = "No pending reviews",
+  noteFor = null,
 }: PendingReviewsListProps) {
   const [reviewDataMap, setReviewDataMap] = useState<Record<string, string>>(
     () => {
@@ -60,6 +72,9 @@ export function PendingReviewsList({
   const [collapsedGroups, setCollapsedGroups] = useState<
     Record<string, boolean>
   >({});
+
+  // One note per group, which is answered as one.
+  const [notes, setNotes] = useState<Record<string, string>>({});
 
   const { toast } = useToast();
 
@@ -165,6 +180,7 @@ export function PendingReviewsList({
       }
 
       reviewItems.push({
+        ...noteMessage(notes[nodeId]),
         node_exec_id: review.node_exec_id,
         approved,
         reviewed_data: parsedData,
@@ -173,6 +189,7 @@ export function PendingReviewsList({
     }
 
     let submitted = false;
+    let decision: GroupDecision | undefined;
     try {
       const result = {
         approved_count: 0,
@@ -205,6 +222,15 @@ export function PendingReviewsList({
       }
 
       const succeeded = result.approved_count + result.rejected_count;
+      if (succeeded > 0) {
+        decision = {
+          approved,
+          title: groupTitle(groupReviews),
+          note: notes[nodeId]?.trim() || null,
+        };
+      }
+      if (failures.length === 0 && result.failed_count === 0)
+        setNotes((prev) => ({ ...prev, [nodeId]: "" }));
       if (failures.length > 0 && succeeded === 0) {
         toast({
           title: "Failed to process reviews",
@@ -226,7 +252,7 @@ export function PendingReviewsList({
       }
     } finally {
       setPendingAction(null);
-      if (submitted) onReviewComplete?.();
+      if (submitted) onReviewComplete?.(decision);
     }
   }
 
@@ -305,8 +331,7 @@ export function PendingReviewsList({
                 pendingAction?.nodeId === nodeId ? pendingAction.action : null;
 
               const firstReview = nodeReviews[0];
-              const reviewTitle =
-                firstReview?.action ?? firstReview?.instructions ?? "Review";
+              const reviewTitle = groupTitle(nodeReviews);
               const workflowName = firstReview?.agent_name;
 
               const getShortenedNodeId = (id: string) => {
@@ -396,6 +421,17 @@ export function PendingReviewsList({
                         </div>
                       )}
 
+                      {!isSpendReview(nodeId) && (
+                        <ApprovalNoteField
+                          reader={noteFor}
+                          value={notes[nodeId] ?? ""}
+                          disabled={isBusy}
+                          onChange={(text) =>
+                            setNotes((prev) => ({ ...prev, [nodeId]: text }))
+                          }
+                        />
+                      )}
+
                       <AttentionCard.Actions
                         placement="footer"
                         data-slot="pending-reviews-list-actions"
@@ -438,6 +474,10 @@ export function PendingReviewsList({
       )}
     </div>
   );
+}
+
+function groupTitle([first]: PendingHumanReviewModel[]) {
+  return first?.action ?? first?.instructions ?? "Review";
 }
 
 function isSpendReview(nodeId: string) {

@@ -1,6 +1,6 @@
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import { server } from "@/mocks/mock-server";
 import { render, screen, within } from "@/tests/integrations/test-utils";
@@ -47,4 +47,41 @@ test("an Expert's page reviews its held calls with Home's row and dialog", async
   expect(dialog.textContent).toContain("dana@acme.com");
   // Scoped to this Expert: two held calls, never Leo's.
   expect(within(dialog).getByText("1 of 2")).toBeDefined();
+});
+
+test("an Expert's page sends a held call's note with the answer", async () => {
+  const user = userEvent.setup();
+  const bare = homeHeldItem(folder("f1", "Q3 reports"), { expert: ada });
+  const sent: Record<string, unknown>[] = [];
+  server.use(
+    http.get(/\/api\/proxy\/api\/home(?:\?.*)?$/, () =>
+      HttpResponse.json(makeDashboard([bare])),
+    ),
+    http.post("*/api/review/action", async ({ request }) => {
+      const body = (await request.json()) as {
+        reviews: Record<string, unknown>[];
+      };
+      sent.push(...body.reviews);
+      return HttpResponse.json({
+        approved_count: 1,
+        rejected_count: 0,
+        failed_count: 0,
+      });
+    }),
+  );
+  render(<ExpertNeedsYouSection expert={{ id: ada.id } as Expert} />);
+
+  await user.type(
+    await screen.findByRole("textbox", { name: "Note for Ada" }),
+    "Put it under Finance",
+  );
+  await user.click(
+    screen.getByRole("button", { name: `Approve: ${bare.title}` }),
+  );
+
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]).toMatchObject({
+    approved: true,
+    message: "Put it under Finance",
+  });
 });

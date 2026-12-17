@@ -225,7 +225,16 @@ export function modeLabel(mode: string | null) {
   return null;
 }
 
-export function modeLine(mode: string | null) {
+// In an Expert's chat the line names the Expert, with no pronoun.
+export function modeLine(
+  mode: string | null,
+  expertName: string | null = null,
+) {
+  if (expertName) {
+    if (mode === "ask_first")
+      return `Ask First is on, so ${expertName} asks before changing anything outside the workspace.`;
+    return `${expertName} asks before anything that reaches outside the platform.`;
+  }
   if (mode === "ask_first")
     return `Ask First is on, so ${AUTOPILOT_NAME} asks before he changes anything outside his workspace.`;
   return `${AUTOPILOT_NAME} asks before anything that reaches outside the platform.`;
@@ -246,6 +255,12 @@ export function shownFieldKeys(item: ApprovalItem) {
 // The headline's object and whatever the preview already shows.
 export function hiddenFieldKeys(item: ApprovalItem) {
   return [...item.headlineKeys, ...(item.preview?.covers ?? [])];
+}
+
+// A workflow step's answer resumes its run and never wakes the chat, so a note
+// with it reaches Otto or the Expert only as a message sent from the chat.
+export function isWorkflowStep(item: ApprovalItem) {
+  return item.toolName === "workflow_step";
 }
 
 // Nothing to read beyond the headline, so a compact line may answer it in place.

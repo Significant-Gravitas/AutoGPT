@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { ApprovalNoteField } from "@/components/molecules/ApprovalNoteField/ApprovalNoteField";
 import type { Tone } from "@/components/styles/tones";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import type { CardStatus } from "@/app/(platform)/copilot/components/ApprovalQueue/components/ApprovalCard/ApprovalCard";
@@ -25,6 +26,9 @@ interface Props {
   avatarSize: number | null;
   onOpen: () => void;
   onDecide: (approved: boolean) => void;
+  note: string;
+  // None on a workflow step: from here, its answer reaches only the run.
+  onNote?: (text: string) => void;
 }
 
 export function HeldCallRow({
@@ -35,12 +39,15 @@ export function HeldCallRow({
   avatarSize,
   onOpen,
   onDecide,
+  note,
+  onNote,
 }: Props) {
   const [confirmReject, setConfirmReject] = useState(false);
   const read = isHeldRead(approval);
   const reason = reasonLine(approval);
   const mode = approval.reasonKind === "mode" ? modeLabel(approval.mode) : null;
   const busy = status !== "idle";
+  const who = item.expert?.name ?? AUTOPILOT_NAME;
   const approveLabel = read ? "Release" : "Approve";
   const rejectLabel = read ? "Keep it out" : "Reject";
 
@@ -116,6 +123,16 @@ export function HeldCallRow({
               clamp={!isInformed(approval)}
             />
           ) : null}
+          {onNote && (
+            <div className="mt-2">
+              <ApprovalNoteField
+                reader={who}
+                value={note}
+                disabled={busy}
+                onChange={onNote}
+              />
+            </div>
+          )}
         </div>
       </div>
 
@@ -169,7 +186,7 @@ export function HeldCallRow({
       </div>
       <span className="sr-only" aria-live="polite">
         {confirmReject
-          ? `Press again to ${rejectLabel.toLowerCase()} ${item.title}. ${read ? approval.reader : AUTOPILOT_NAME} will be told it didn't run.`
+          ? `Press again to ${rejectLabel.toLowerCase()} ${item.title}. ${read ? approval.reader : who} will be told it didn't run.`
           : ""}
       </span>
     </article>

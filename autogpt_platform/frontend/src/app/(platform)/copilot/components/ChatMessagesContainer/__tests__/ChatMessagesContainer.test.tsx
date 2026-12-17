@@ -1941,11 +1941,174 @@ describe("ChatMessagesContainer — held call rows", () => {
     ).toBeDefined();
   });
 
+  it.each([
+    [
+      "rejected",
+      'Approval answered: Post to "a.example.com". Declined; your note was sent to Otto.',
+      "Rejected: Use the shared drive instead",
+    ],
+    [
+      "approved",
+      'Approval answered: Post to "a.example.com". Result sent to Otto, with your note.',
+      "Approved: Use the shared drive instead",
+    ],
+    [
+      "expired",
+      'Approval answered: Post to "a.example.com". Expired; only your note was sent to Otto.',
+      "Use the shared drive instead",
+    ],
+  ])(
+    "shows the note sent with a %s card as the person's own message",
+    (outcome, label, bubble) => {
+      render(
+        <ChatMessagesContainer
+          {...baseProps}
+          messages={answeredCards([
+            {
+              id: "a",
+              outcome,
+              read: false,
+              note: "Use the shared drive instead",
+            },
+          ])}
+        />,
+      );
+
+      expect(screen.getByText(label)).toBeDefined();
+      const own = screen
+        .getAllByTestId("message-user")
+        .find((row) => row.textContent?.includes(bubble));
+      expect(own?.textContent).toBe(bubble);
+      // What the model reads stays out of the chat.
+      expect(screen.queryByText(/held_call_result/)).toBeNull();
+    },
+  );
+
+  it("shows one note for a result row the live chat holds twice", () => {
+    const rows = answeredCards([
+      { id: "a", outcome: "rejected", read: false, note: "Use the drive" },
+    ]);
+    const result = rows[rows.length - 1];
+    render(
+      <ChatMessagesContainer
+        {...baseProps}
+        messages={[...rows, { ...result, id: "result-a-live" }]}
+      />,
+    );
+
+    expect(screen.getAllByText("Rejected: Use the drive")).toHaveLength(1);
+    expect(
+      screen.getByText(
+        'Approval answered: Post to "a.example.com". Declined; your note was sent to Otto.',
+      ),
+    ).toBeDefined();
+  });
+
+  it("shows both notes when the same call is asked and answered again", () => {
+    const card = { id: "a", outcome: "rejected", read: false };
+    const first = answeredCards([{ ...card, note: "Use the drive" }]);
+    const again = answeredCards([{ ...card, note: "Use the drive" }]).map(
+      (row) => ({ ...row, id: `${row.id}-again` }),
+    );
+    render(
+      <ChatMessagesContainer {...baseProps} messages={[...first, ...again]} />,
+    );
+
+    expect(screen.getAllByText("Rejected: Use the drive")).toHaveLength(2);
+  });
+
+  const said = (text: string): Message => ({
+    id: "said",
+    role: "user",
+    parts: [{ type: "text", text }],
+  });
+
+  it.each([
+    [
+      "Approved: Then assign it to Sam\n\nThis answers the review “Send Email”. All pending reviews have been processed. For any approved reviews, call resume_capability with the corresponding review_id to execute them.",
+      "Approved: Then assign it to Sam",
+    ],
+    [
+      "Rejected: Wrong customer\n\nThis answers the review “Send Email”.",
+      "Rejected: Wrong customer",
+    ],
+    [
+      "All pending reviews have been processed. For rejected reviews, no further action is needed.",
+      "All pending reviews have been processed. For rejected reviews, no further action is needed.",
+    ],
+    [
+      "Approved: read it twice\n\nThen send it",
+      "Approved: read it twice\n\nThen send it",
+    ],
+  ])("draws only the person's words: %s", (text, shown) => {
+    render(<ChatMessagesContainer {...baseProps} messages={[said(text)]} />);
+
+    expect(screen.getByTestId("message-user").textContent).toBe(shown);
+  });
+
+  it("draws only the person's words while the message waits in the queue", () => {
+    render(
+      <ChatMessagesContainer
+        {...baseProps}
+        queuedMessages={[
+          "Approved: Then assign it to Sam\n\nThis answers the review “Send Email”. For any approved reviews, call resume_capability with the corresponding review_id to execute them.",
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("Approved: Then assign it to Sam")).toBeDefined();
+    expect(screen.queryByText(/resume_capability/)).toBeNull();
+  });
+
+  it("shows no message for a card answered without a note", () => {
+    render(
+      <ChatMessagesContainer
+        {...baseProps}
+        messages={answeredCards([
+          { id: "a", outcome: "rejected", read: false },
+        ])}
+      />,
+    );
+
+    expect(screen.queryAllByTestId("message-user")).toHaveLength(0);
+  });
+
+  it("names the Expert in the line, in an Expert's chat", () => {
+    render(
+      <ChatMessagesContainer
+        {...baseProps}
+        expertIdentity={{
+          id: "e1",
+          name: "Frankie",
+          avatarUrl: null,
+          role: null,
+          isArchived: false,
+          readOnlyReason: null,
+        }}
+        messages={answeredCards([
+          {
+            id: "a",
+            outcome: "rejected",
+            read: false,
+            note: "Use the shared drive instead",
+          },
+        ])}
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        'Approval answered: Post to "a.example.com". Declined; your note was sent to Frankie.',
+      ),
+    ).toBeDefined();
+  });
+
   interface AnsweredCard {
     id: string;
     outcome?: string;
     read?: boolean;
     body?: string;
+    note?: string;
   }
 
   // A turn's held cards, its wake row, and a result row per card, as the
@@ -1979,7 +2142,7 @@ describe("ChatMessagesContainer — held call rows", () => {
         ],
         metadata: { held_calls_answered: true },
       },
-      ...cards.map(({ id, outcome, read = true, body }) => ({
+      ...cards.map(({ id, outcome, read = true, body, note }) => ({
         id: `result-${id}`,
         role: "user" as const,
         parts: [
@@ -1994,6 +2157,7 @@ describe("ChatMessagesContainer — held call rows", () => {
             tool_name: "run_capability",
             tool_call_id: `call-${id}`,
             outcome,
+            ...(note ? { note } : {}),
           },
         },
       })),

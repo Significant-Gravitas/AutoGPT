@@ -4,7 +4,9 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { ApprovalFields } from "@/components/organisms/ApprovalFields/ApprovalFields";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { cn } from "@/lib/utils";
+import { useContext } from "react";
 import { approvalCardId } from "../ApprovalQueue/helpers";
+import { CopilotChatActionsContext } from "../CopilotChatActionsProvider/useCopilotChatActions";
 import type { HeldRowInfo, HeldState } from "./heldRow";
 
 const TAGS: Record<HeldState, { text: string; className: string }> = {
@@ -61,20 +63,27 @@ export function HeldTag({ state, read }: { state: HeldState; read?: boolean }) {
   );
 }
 
-const DETAIL: Record<Exclude<HeldState, "approved">, string> = {
-  waiting: `Nothing has run yet. ${AUTOPILOT_NAME} carried on without it.`,
-  rejected: `You rejected this, so it didn't run. ${AUTOPILOT_NAME} was told.`,
-  expired: `Approved, but it didn't run within an hour, so the approval lapsed. Ask ${AUTOPILOT_NAME} to try again.`,
-  unknown: `It may have run, but its result was lost. Check before relying on it.`,
-  closed: `It couldn't be carried out, so nothing ran. Ask ${AUTOPILOT_NAME} to try again if it's still needed.`,
-  "not-run": `${AUTOPILOT_NAME} couldn't open an approval for this, so nothing ran.`,
-};
+// `who` called the tool: the chat's Expert, or Otto.
+function stateDetail(
+  who: string,
+): Record<Exclude<HeldState, "approved">, string> {
+  return {
+    waiting: `Nothing has run yet. ${who} carried on without it.`,
+    rejected: `You rejected this, so it didn't run. ${who} was told.`,
+    expired: `Approved, but it didn't run within an hour, so the approval lapsed. Ask ${who} to try again.`,
+    unknown: `It may have run, but its result was lost. Check before relying on it.`,
+    closed: `It couldn't be carried out, so nothing ran. Ask ${who} to try again if it's still needed.`,
+    "not-run": `${who} couldn't open an approval for this, so nothing ran.`,
+  };
+}
 
-const READ_DETAIL: Partial<Record<HeldState, string>> = {
-  waiting: `Nothing from it has reached ${AUTOPILOT_NAME} yet. ${AUTOPILOT_NAME} carried on without it.`,
-  rejected: `You kept this out, so ${AUTOPILOT_NAME} never saw it.`,
-  unknown: `It isn't clear whether this reached ${AUTOPILOT_NAME}. Check before relying on it.`,
-};
+function readDetail(who: string): Partial<Record<HeldState, string>> {
+  return {
+    waiting: `Nothing from it has reached ${who} yet. ${who} carried on without it.`,
+    rejected: `You kept this out, so ${who} never saw it.`,
+    unknown: `It isn't clear whether this reached ${who}. Check before relying on it.`,
+  };
+}
 
 interface HeldCallDetailProps {
   held: HeldRowInfo;
@@ -82,6 +91,9 @@ interface HeldCallDetailProps {
 }
 
 export function HeldCallDetail({ held, showArgs = true }: HeldCallDetailProps) {
+  // Absent where the row is drawn outside a chat.
+  const who =
+    useContext(CopilotChatActionsContext)?.assistantName ?? AUTOPILOT_NAME;
   const card = showArgs ? held.card : undefined;
   if (held.state === "approved" && !card) return null;
   const reviewId = held.reviewId;
@@ -94,7 +106,10 @@ export function HeldCallDetail({ held, showArgs = true }: HeldCallDetailProps) {
   return (
     <div className="flex flex-col items-start gap-1 rounded-lg border border-border-base px-3 py-2 text-body text-foreground-secondary">
       {held.state !== "approved" && (
-        <p>{(held.read && READ_DETAIL[held.state]) || DETAIL[held.state]}</p>
+        <p>
+          {(held.read && readDetail(who)[held.state]) ||
+            stateDetail(who)[held.state]}
+        </p>
       )}
       {card && (
         <div className="w-full py-1">

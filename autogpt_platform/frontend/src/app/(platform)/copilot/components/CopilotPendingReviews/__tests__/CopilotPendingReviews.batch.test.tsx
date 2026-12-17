@@ -123,6 +123,27 @@ test("closing the review dialog part-way continues with what it answered", async
   expect(chat.answered).toEqual([[id("a")]]);
 });
 
+test("a note written in the box is there in the review dialog, which sends it", async () => {
+  const user = userEvent.setup();
+  const chat = serveChat([folder("a", "Alpha"), folder("b", "Beta")]);
+  renderChat();
+  const box = await screen.findByRole("region", { name: "Waiting for you" });
+  await user.type(
+    within(box).getAllByRole("textbox", { name: "Note for Otto" })[0],
+    "Put it under ",
+  );
+  await openReviewAll(user);
+
+  const dialog = await screen.findByRole("dialog");
+  await user.type(
+    within(dialog).getByRole("textbox", { name: "Note for Otto" }),
+    "Finance",
+  );
+  await user.click(within(dialog).getByRole("button", { name: "Reject" }));
+
+  await waitFor(() => expect(chat.notes).toEqual(["Put it under Finance"]));
+});
+
 test("closing the review dialog with nothing answered sends nothing", async () => {
   const user = userEvent.setup();
   const chat = serveChat([folder("a", "Alpha"), folder("b", "Beta")]);
@@ -146,6 +167,7 @@ function serveChat(reviews: PendingHumanReviewModel[]) {
   const chat = {
     answered: [] as string[][],
     waited: [] as (boolean | undefined)[],
+    notes: [] as (string | undefined)[],
     continues: 0,
   };
   server.use(
@@ -154,11 +176,16 @@ function serveChat(reviews: PendingHumanReviewModel[]) {
     ),
     http.post("*/api/review/action", async ({ request }) => {
       const body = (await request.json()) as {
-        reviews: { node_exec_id: string; approved: boolean }[];
+        reviews: {
+          node_exec_id: string;
+          approved: boolean;
+          message?: string;
+        }[];
         wait_for_other_cards?: boolean;
       };
       const ids = body.reviews.map((r) => r.node_exec_id);
       chat.waited.push(body.wait_for_other_cards);
+      chat.notes.push(...body.reviews.map((r) => r.message));
       body.reviews.forEach(({ node_exec_id, approved }) => {
         const row = waiting.get(node_exec_id);
         if (row)

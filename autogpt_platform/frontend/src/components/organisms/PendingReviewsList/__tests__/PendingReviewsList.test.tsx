@@ -411,3 +411,85 @@ test("an unreadable spend payload keeps the standard approval controls", () => {
   expect(screen.getByRole("button", { name: "Reject" })).toBeDefined();
   expect(screen.queryByRole("button", { name: "Keep going" })).toBeNull();
 });
+
+test("a group's note goes with every review its answer covers", async () => {
+  const captured = captureReviewAction();
+  const onReviewComplete = vi.fn();
+  render(
+    <PendingReviewsList
+      reviews={[
+        makeReview({ node_exec_id: "ne-1" }),
+        makeReview({ node_exec_id: "ne-2" }),
+      ]}
+      onReviewComplete={onReviewComplete}
+    />,
+  );
+
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Note" }),
+    "Wrong customer",
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Reject 2 reviews" }),
+  );
+
+  await waitFor(() => expect(onReviewComplete).toHaveBeenCalled());
+  expect(captured.body?.reviews.map((r) => r.message)).toEqual([
+    "Wrong customer",
+    "Wrong customer",
+  ]);
+  expect(onReviewComplete).toHaveBeenCalledWith({
+    approved: false,
+    title: "Send Email",
+    note: "Wrong customer",
+  });
+});
+
+test("an answer without a note sends none, and a failed one keeps the note", async () => {
+  const bodies: ReviewRequest[] = [];
+  server.use(
+    getPostV2ProcessReviewActionMockHandler200(async (info) => {
+      bodies.push((await info.request.json()) as ReviewRequest);
+      return { approved_count: 0, rejected_count: 0, failed_count: 1 };
+    }),
+  );
+  render(<PendingReviewsList reviews={[makeReview()]} />);
+
+  await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+  await waitFor(() => expect(bodies).toHaveLength(1));
+  expect(bodies[0].reviews[0]).not.toHaveProperty("message");
+
+  const field = screen.getByRole("textbox", {
+    name: "Note",
+  }) as HTMLInputElement;
+  await waitFor(() => expect(field.disabled).toBe(false));
+  await userEvent.type(field, "Wrong customer");
+  await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+  await waitFor(() => expect(bodies).toHaveLength(2));
+  expect(bodies[1].reviews[0].message).toBe("Wrong customer");
+  await waitFor(() => expect(field.disabled).toBe(false));
+  expect(field.value).toBe("Wrong customer");
+});
+
+test("a budget card has no note field", () => {
+  render(
+    <PendingReviewsList
+      reviews={[
+        makeReview({
+          node_exec_id: "expert-spend:exp-1:run-1",
+          node_id: "expert-spend:exp-1",
+          payload: {
+            expert: "Ana",
+            spent_credits: 300,
+            threshold_credits: 250,
+            window: "week",
+          },
+          editable: false,
+        }),
+      ]}
+    />,
+  );
+
+  expect(screen.getByRole("button", { name: "Keep going" })).toBeDefined();
+  expect(screen.queryByRole("textbox")).toBeNull();
+});

@@ -40,6 +40,7 @@
   "molecules/Accordion": "Use for a stack of titled sections that expand and collapse, with card, panel or plain looks. Not for one show/hide toggle (use Collapsible).",
   "molecules/Alert": "Use for an inline info, warning or error banner in the page flow. Not for a failed load with retry (use ErrorCard) or brief feedback (use Toast).",
   "molecules/AnchoredPanel": "Use for a hint panel positioned beside an element that takes no focus and never dismisses itself. Not for click-to-open floating content (use Popover).",
+  "molecules/ApprovalNoteField": "Use for the optional one-line note beside an Approve or Reject: names who reads it, and Enter never answers. Not for a general text field (use Input).",
   "molecules/AutopilotAvatar": "Use for Otto's avatar, framed or as a transparent cutout. Not for other experts (use ExpertAvatar) or people (use Avatar).",
   "molecules/Breadcrumbs": "Use for a slash-separated trail of page links ending in the current page name.",
   "molecules/Carousel": "Use for a horizontal or vertical slide strip built on Embla, with arrow-key scrolling and an api for custom controls.",

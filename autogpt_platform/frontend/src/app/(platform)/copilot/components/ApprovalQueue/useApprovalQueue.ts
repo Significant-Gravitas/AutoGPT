@@ -6,6 +6,7 @@ import {
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { ReviewStatus } from "@/app/api/__generated__/models/reviewStatus";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { noteMessage } from "@/components/molecules/ApprovalNoteField/helpers";
 import { useProcessReviews } from "@/hooks/useProcessReviews";
 import type { HeldReceipt } from "@/app/(platform)/home/components/NeedsYou/useHeldReview";
 import { HeldOutcomesContext } from "../ChatMessagesContainer/HeldOutcomesContext";
@@ -16,6 +17,7 @@ import {
   type ChatRule,
   type RuleScope,
   isHeldRead,
+  isWorkflowStep,
   toApprovalItem,
 } from "./helpers";
 import { duration } from "@/components/styles/motion";
@@ -28,7 +30,8 @@ interface Args {
   items: ApprovalItem[];
   answered?: PendingHumanReviewModel[];
   // Whether the chat's turn starts now; false while other cards still wait.
-  onAnswered: (turnFollows: boolean) => void;
+  // `said`: notes no turn carries, for the chat to send as the person's message.
+  onAnswered: (turnFollows: boolean, said: string | null) => void;
   onContinued?: () => void;
 }
 
@@ -51,6 +54,8 @@ export function useApprovalQueue({
   const [failed, setFailed] = useState<string[]>([]);
   const [receipts, setReceipts] = useState<Receipt[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
+  // Each card's note while it is open, sent with whichever answer reaches it.
+  const [notes, setNotes] = useState<Record<string, string>>({});
   const [confirmRejectAll, setConfirmRejectAll] = useState(false);
   const [continued, setContinued] = useState<Set<string>>(new Set());
   // The cards waiting when the box collapsed; a new one opens it again.
@@ -104,6 +109,18 @@ export function useApprovalQueue({
     seen.current = new Map(items.map((item) => [item.reviewId, item]));
   }, [items]);
 
+  // null forgets the note, once its answer is sent.
+  function setNote(ids: string[], text: string | null) {
+    setNotes((prev) => {
+      const next = { ...prev };
+      ids.forEach((id) => {
+        if (text === null) delete next[id];
+        else next[id] = text;
+      });
+      return next;
+    });
+  }
+
   async function answer(
     batch: ApprovalItem[],
     approved: boolean,
@@ -124,6 +141,7 @@ export function useApprovalQueue({
     try {
       const res = await processReviews(
         batch.map((item) => ({
+          ...noteMessage(notes[item.reviewId]),
           node_exec_id: item.reviewId,
           approved,
           chat_rule: approved ? (rule ?? null) : null,
@@ -146,10 +164,15 @@ export function useApprovalQueue({
           item,
           outcome: approved ? ("approved" as const) : ("rejected" as const),
           text: receiptText(item, approved),
+          note: notes[item.reviewId]?.trim() || undefined,
         })),
       ]);
       setConfirmRejectAll(false);
-      onAnswered(turnFollows);
+      setNote(ids, null);
+      const said = stepNotes(batch, approved, notes);
+      // A step wakes no turn, so with a note its message starts the only one.
+      const wakes = !said || batch.some((item) => !isWorkflowStep(item));
+      onAnswered(turnFollows && wakes, said);
     } else {
       ids.forEach((id) => answeredHere.current.delete(id));
       setFailed((prev) => [...prev, ...ids]);
@@ -230,6 +253,8 @@ export function useApprovalQueue({
     expand: () => setCollapsedOver(null),
     statusOf: (id: string) => statuses[id] ?? "idle",
     hasFailed: (id: string) => failed.includes(id),
+    noteOf: (id: string) => notes[id] ?? "",
+    setNote: (id: string, text: string | null) => setNote([id], text),
     openId,
     setOpenId,
     confirmRejectAll,
@@ -257,6 +282,22 @@ function isTurnStarting(
   >,
 ) {
   return !(res.status === 200 && res.data.awaiting_other_cards);
+}
+
+// A workflow step's note names its step: the chat never proposed it.
+function stepNotes(
+  batch: ApprovalItem[],
+  approved: boolean,
+  notes: Record<string, string>,
+) {
+  const lines = batch.flatMap((item) => {
+    const note = notes[item.reviewId]?.trim();
+    if (!note || !isWorkflowStep(item)) return [];
+    const { ask, object } = item.headline;
+    const step = object ? `${ask} ${object}` : ask;
+    return [`${approved ? "Approved" : "Rejected"} “${step}”: ${note}`];
+  });
+  return lines.join("\n") || null;
 }
 
 function receiptText(item: ApprovalItem, approved: boolean) {

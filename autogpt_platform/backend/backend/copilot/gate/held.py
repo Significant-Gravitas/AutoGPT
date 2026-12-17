@@ -17,6 +17,7 @@ the fold's pass for the card it read, which the call's gate spends just
 before the call runs.
 """
 
+import html
 import json
 import logging
 import uuid
@@ -105,6 +106,16 @@ _RESEND = (
     "Tell the user, and ask them to send the request again if it is still needed."
 )
 _NO_LONGER_OPEN = "Nothing ran: this card is no longer open."
+_DECLINED = (
+    "Nothing ran: the user declined this action. Do not retry it or "
+    "reach the same effect another way."
+)
+# The note says why, or what to do instead, so it outranks "don't retry".
+_DECLINED_WITH_NOTE = (
+    "Nothing ran: the user declined this action and wrote a note with their "
+    "answer (user_note). Follow the note. Do not retry this call as proposed "
+    "unless the note asks for it."
+)
 _MAY_HAVE_RUN = (
     "The approved action may have run, but its result was lost before it "
     "reached you. Tell the user, and check the outcome before relying on it."
@@ -585,7 +596,7 @@ async def _resolve(
     if call.cost_context is None or call.cost_context.user_id != user_id:
         if row is not None:
             await review_store.discard(row, user_id)
-        deliver(_result_row(call, _RESEND, "closed"))
+        deliver(_result_row(call, _RESEND, "closed", note=_note(row)))
         return
     with restore_cost_context(user_id, call.cost_context):
         if run:
@@ -610,6 +621,7 @@ def _deliver(
     cap: Callable[[str], str],
 ) -> None:
     shown = _card_copy(row)
+    note = _note(row)
     google_data = is_google_call(call.args) or is_google_output(output)
     image_result = parse_held_image(output) if outcome == "approved" else None
     if image_result is not None:
@@ -623,6 +635,7 @@ def _deliver(
                 shown,
                 google_data,
                 image=image_result.image if image_result else None,
+                note=note,
             )
         )
     except Exception:
@@ -637,6 +650,7 @@ def _deliver(
                 shown,
                 google_data,
                 image=image_result.image if image_result else None,
+                note=note,
             )
         )
 
@@ -670,20 +684,22 @@ async def _recover(
     it: a held call whose card is gone is never answered.
     """
     logger.warning(f"Held call {call.review_id} not delivered ({spend})", exc_info=True)
+    # The user's note goes with whatever the chat hears instead.
+    note = _note(row)
     if spend == "spent":
-        return [_result_row(call, _MAY_HAVE_RUN, "unknown")]
+        return [_result_row(call, _MAY_HAVE_RUN, "unknown", note=note)]
     if spend == "unconfirmed":
-        return [_result_row(call, UNCONFIRMED, "closed")]
+        return [_result_row(call, UNCONFIRMED, "closed", note=note)]
     try:
         rows = await review_db().get_reviews_by_node_exec_ids([call.review_id], user_id)
     except Exception:
-        return [_result_row(call, UNCONFIRMED, "closed")]
+        return [_result_row(call, UNCONFIRMED, "closed", note=note)]
     current = rows.get(call.review_id)
     if current is None or row is None or current.created_at != row.created_at:
-        return [_result_row(call, _NO_LONGER_OPEN, "closed")]
+        return [_result_row(call, _NO_LONGER_OPEN, "closed", note=note)]
     if await _rehold(session_id, call):
         return []
-    return [_result_row(call, UNCONFIRMED, "closed")]
+    return [_result_row(call, UNCONFIRMED, "closed", note=note)]
 
 
 def _result_row(
@@ -693,10 +709,16 @@ def _result_row(
     shown: dict[str, Any] | None = None,
     google_data: bool = False,
     image: ToolImage | None = None,
+    note: str | None = None,
 ) -> PendingMessage:
+    """The user row that carries a held call's result to the model. ``note``
+    is what the user wrote with their answer: an attribute, so the decision
+    and its reason arrive together and the output stays the tool's own."""
+    note_attribute = f' user_note="{_attribute(note)}"' if note else ""
     content = (
         f'<held_call_result tool="{call.tool_name}" '
-        f'tool_call_id="{call.tool_call_id}" review_id="{call.review_id}">\n'
+        f'tool_call_id="{call.tool_call_id}" review_id="{call.review_id}"'
+        f"{note_attribute}>\n"
         f"{output}\n</held_call_result>"
     )
     # A user row, not a tool result, so the traces cannot tie it to a Google
@@ -713,9 +735,29 @@ def _result_row(
                 "tool_call_id": call.tool_call_id,
                 # The chain row shows the answer without parsing the text.
                 "outcome": outcome,
+                **({"note": note} if note else {}),
                 **(shown or {}),
             }
         },
+    )
+
+
+def _note(card: "PendingHumanReviewModel | None") -> str | None:
+    """What the user wrote with their answer to the card, if anything."""
+    note = getattr(card, "review_message", None)
+    if not isinstance(note, str):
+        return None
+    return note.strip() or None
+
+
+def _attribute(text: str) -> str:
+    """``text`` as one quoted attribute value: on one line, with no quote or
+    angle bracket that would end the tag early for anything that parses it.
+    Spaces and apostrophes stay as written; a line break is a character
+    reference, so the note reads exactly as typed."""
+    escaped = html.escape(text, quote=False).replace('"', "&quot;")
+    return (
+        escaped.replace("\r\n", "&#10;").replace("\r", "&#10;").replace("\n", "&#10;")
     )
 
 
@@ -780,10 +822,7 @@ async def _settled(
             user_id,
             session.expert_id,
         )
-        return "rejected", (
-            "Nothing ran: the user declined this action. Do not retry it or "
-            "reach the same effect another way."
-        )
+        return "rejected", _DECLINED_WITH_NOTE if _note(row) else _DECLINED
     await review_store.discard(row, user_id)
     if expired(row):
         return "expired", EXPIRED

@@ -73,6 +73,8 @@ export function NeedsYou({ dashboard, className }: Props) {
               failed={held.hasFailed(item.id)}
               onOpen={() => carousel.openAt(item.id)}
               onDecide={(approved) => held.decide([item], approved)}
+              note={held.noteOf(item.id)}
+              onNote={(text) => held.setNote(item.id, text)}
             />
           ) : (
             <AttentionRow

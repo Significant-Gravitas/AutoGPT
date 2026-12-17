@@ -37,6 +37,11 @@ export function HeldReceiptRow({ approval, receipt, heading = false }: Props) {
         </span>
       )}
       <span className="shrink-0 text-foreground-subtle">· {receipt.text}</span>
+      {receipt.note && (
+        <span className="min-w-0 truncate text-foreground-subtle">
+          “{receipt.note}”
+        </span>
+      )}
     </div>
   );
 }
