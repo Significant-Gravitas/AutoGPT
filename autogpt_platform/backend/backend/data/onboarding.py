@@ -559,8 +559,10 @@ async def _hold_reward(
     """
     if str(step) in onboarding.heldRewards:
         return
-    await UserOnboarding.prisma().update(
-        where={"userId": user_id},
+    # Read at write time: a sign-in can pay the step after `onboarding` was read,
+    # and sweeps skip a paid step, so a hold pushed then would never clear.
+    await UserOnboarding.prisma().update_many(
+        where={"userId": user_id, "NOT": [{"rewardedFor": {"has": str(step)}}]},
         data={"heldRewards": {"push": str(step)}},
     )
 

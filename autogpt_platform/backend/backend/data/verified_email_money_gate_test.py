@@ -264,6 +264,36 @@ async def test_two_overlapping_holds_both_survive(server: SpinTestServer):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_hold_that_lands_after_its_step_was_paid_is_dropped(
+    server: SpinTestServer,
+):
+    """Two completions of one step can both read the address as unproven, and a
+    sign-in can pay the first one's hold before the second lands. Sweeps skip a
+    paid step, so a hold recorded then would read as owed for good."""
+    user_id = await _account(identity_verified=False)
+    try:
+        await UserOnboarding.prisma().create(
+            data={"userId": user_id, "completedSteps": [], "rewardedFor": []}
+        )
+        stale = await UserOnboarding.prisma().find_unique_or_raise(
+            where={"userId": user_id}
+        )
+        await UserOnboarding.prisma().update(
+            where={"userId": user_id},
+            data={
+                "completedSteps": [str(REWARDED_STEP)],
+                "rewardedFor": [str(REWARDED_STEP)],
+            },
+        )
+
+        await onboarding_module._hold_reward(user_id, stale, REWARDED_STEP)
+
+        assert (await get_user_onboarding(user_id)).heldRewards == []
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_hold_recorded_while_a_payout_runs_is_kept(server: SpinTestServer):
     """Around verifying, a completion that read the address as unproven can hold
     its step while the sweep pays another. The sweep is held at the payout until
@@ -281,7 +311,6 @@ async def test_a_hold_recorded_while_a_payout_runs_is_kept(server: SpinTestServe
             await release.wait()
         return paid
 
-    sweep: asyncio.Task | None = None
     try:
         with credit_model, no_notifications:
             await complete_onboarding_step(user_id, REWARDED_STEP)
@@ -293,19 +322,22 @@ async def test_a_hold_recorded_while_a_payout_runs_is_kept(server: SpinTestServe
                 sweep = asyncio.create_task(
                     onboarding_module.grant_held_onboarding_rewards(user_id)
                 )
-                await asyncio.wait_for(paying.wait(), timeout=30)
-                # The answer a request that read the proof before it landed holds.
-                with patch.object(
-                    onboarding_module,
-                    "user_proved_email",
-                    AsyncMock(return_value=False),
-                ):
-                    await complete_onboarding_step(user_id, late_step)
-                assert (
-                    str(late_step) in (await get_user_onboarding(user_id)).heldRewards
-                )
-                release.set()
-                await asyncio.wait_for(sweep, timeout=30)
+                try:
+                    await asyncio.wait_for(paying.wait(), timeout=30)
+                    # The answer a request that read the proof before it landed.
+                    with patch.object(
+                        onboarding_module,
+                        "user_proved_email",
+                        AsyncMock(return_value=False),
+                    ):
+                        await complete_onboarding_step(user_id, late_step)
+                    held = (await get_user_onboarding(user_id)).heldRewards
+                    assert str(late_step) in held
+                    release.set()
+                    await asyncio.wait_for(sweep, timeout=30)
+                finally:
+                    release.set()
+                    await _stop_sweeps([sweep])
 
         after = await get_user_onboarding(user_id)
         assert after.heldRewards == [str(late_step)]
@@ -313,9 +345,6 @@ async def test_a_hold_recorded_while_a_payout_runs_is_kept(server: SpinTestServe
         granted = await CreditTransaction.prisma().find_many(where={"userId": user_id})
         assert [t.amount for t in granted] == [REWARD_AMOUNT]
     finally:
-        release.set()
-        if sweep is not None:
-            await asyncio.gather(sweep, return_exceptions=True)
         await _cleanup(user_id)
 
 
@@ -480,11 +509,14 @@ async def test_a_sweep_cut_after_paying_is_finished_by_the_next_sign_in(
             )
             async with _signing_in(user_id) as (client, sweeps):
                 with patch.object(UserCredit, "onboarding_reward", pay_then_stall):
-                    assert (await client.post("/auth/user")).status_code == 200
-                    await asyncio.wait_for(paid.wait(), timeout=30)
-                    sweeps[0].cancel()
-                    with pytest.raises(asyncio.CancelledError):
-                        await sweeps[0]
+                    try:
+                        assert (await client.post("/auth/user")).status_code == 200
+                        await asyncio.wait_for(paid.wait(), timeout=30)
+                        sweeps[0].cancel()
+                        with pytest.raises(asyncio.CancelledError):
+                            await sweeps[0]
+                    finally:
+                        await _stop_sweeps(sweeps)
                 cut = await get_user_onboarding(user_id)
                 assert cut.heldRewards == [str(REWARDED_STEP)]
                 assert cut.rewardedFor == []
@@ -558,17 +590,21 @@ async def _signing_in(user_id: str):
         sweeps.append(spawn_background_task(coro, name=name))
         return sweeps[-1]
 
-    try:
-        with patch.object(user_routes, "spawn_background_task", side_effect=spawn):
+    with patch.object(user_routes, "spawn_background_task", side_effect=spawn):
+        try:
             # Not TestClient: it runs the app on its own event loop, and the
             # shared Prisma client belongs to this one.
             async with AsyncClient(
                 transport=ASGITransport(app=app), base_url="http://test"
             ) as client:
                 yield client, sweeps
-    finally:
-        # A test that fails mid-sign-in must not leave a sweep writing to the
-        # account its cleanup is deleting.
-        for sweep in sweeps:
-            sweep.cancel()
-        await asyncio.gather(*sweeps, return_exceptions=True)
+        finally:
+            await _stop_sweeps(sweeps)
+
+
+async def _stop_sweeps(sweeps: list[asyncio.Task]) -> None:
+    """Stop sweeps a failing test left running, inside the patches they run
+    under and before the account's cleanup; a finished sweep is untouched."""
+    for sweep in sweeps:
+        sweep.cancel()
+    await asyncio.gather(*sweeps, return_exceptions=True)
