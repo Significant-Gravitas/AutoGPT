@@ -119,7 +119,8 @@ async def test_invalid_model_guidance_does_not_echo_provider_payload():
 async def test_context_retry_keeps_outgoing_token_budget_positive(
     max_tokens: int | None,
 ):
-    model = LLMModel.CLAUDE_4_5_HAIKU
+    # Thinks by default, so a first cap of 512 or less goes out at the floor.
+    model = LLMModel.CLAUDE_5_5_OPUS
     _, data, requests, message = await _run_error(
         400,
         {

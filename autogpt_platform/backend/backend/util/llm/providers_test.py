@@ -28,6 +28,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from pydantic import ValidationError
 
+from backend.data.llm_registry.catalog import get_catalog
 from backend.util import egress_proxy
 from backend.util.llm import providers as providers_mod
 from backend.util.llm.http_attempts import record_http_request, record_http_response
@@ -776,6 +777,9 @@ class TestSmallCallNativeReasoning:
             # A model with no entry keeps its own effort, with room to reason.
             ("gpt-4.1", 16, (None, SMALL_CALL_REASONING_FLOOR)),
             ("gpt-6.3-astra", 16, (None, SMALL_CALL_REASONING_FLOOR)),
+            ("gpt-4.1", NO_REASONING_MAX_TOKENS, (None, SMALL_CALL_REASONING_FLOOR)),
+            # Effort defaults to none: sent nothing, and keeps its cap.
+            ("gpt-5.4-2026-03-05", 16, (None, 16)),
             (
                 "gpt-4.1",
                 NO_REASONING_MAX_TOKENS + 1,
@@ -796,6 +800,23 @@ class TestSmallCallNativeReasoning:
             {"effort": "low"},
             cap,
         )
+        assert small_call_openai_reasoning("gpt-6.3-astra", 16, ceiling) == (
+            None,
+            cap,
+        )
+
+    def test_every_enabled_model_has_room_for_the_floor(self):
+        """Callers that pass no ceiling send the floor as it is, so a model that
+        can't write that much would refuse the call."""
+        too_small = [
+            m.slug
+            for m in get_catalog().models
+            if m.is_enabled
+            and m.provider in ("openai", "anthropic", "open_router")
+            and m.max_output_tokens is not None
+            and m.max_output_tokens < SMALL_CALL_REASONING_FLOOR
+        ]
+        assert not too_small
 
     @pytest.mark.parametrize(
         ("model", "max_tokens", "expected"),
@@ -865,10 +886,16 @@ class TestSmallCallNativeReasoning:
                 NO_REASONING_MAX_TOKENS + 1,
                 ({}, NO_REASONING_MAX_TOKENS + 1),
             ),
+            # Doesn't think unless asked: sent nothing, and keeps its cap.
+            ("claude-sonnet-4-6", 16, ({}, 16)),
+            ("claude-opus-4-5-20251101", 16, ({}, 16)),
             # No entry: sent nothing, with room to think if it does.
-            ("claude-sonnet-4-6", 16, ({}, SMALL_CALL_REASONING_FLOOR)),
-            ("claude-opus-4-5-20251101", 16, ({}, SMALL_CALL_REASONING_FLOOR)),
             ("claude-opus-6", 16, ({}, SMALL_CALL_REASONING_FLOOR)),
+            (
+                "claude-opus-6",
+                NO_REASONING_MAX_TOKENS,
+                ({}, SMALL_CALL_REASONING_FLOOR),
+            ),
         ],
     )
     def test_anthropic_thinking_per_model(
@@ -955,8 +982,9 @@ class TestSmallCallNativeReasoning:
             ),
             # Near a full context window the floor can't pass the room left.
             ("claude-opus-5-5", 288, {"output_config": {"effort": "low"}}, 288),
-            ("claude-sonnet-4-6", None, {}, SMALL_CALL_REASONING_FLOOR),
-            ("claude-sonnet-4-6", 288, {}, 288),
+            ("claude-sonnet-4-6", None, {}, 16),
+            ("claude-opus-6", None, {}, SMALL_CALL_REASONING_FLOOR),
+            ("claude-opus-6", 288, {}, 288),
         ],
     )
     async def test_the_anthropic_request_carries_it(
@@ -1241,8 +1269,9 @@ class TestSmallCallReasoning:
             ("deepseek/deepseek-v4.1-flash", ({"reasoning": {"effort": "none"}}, 16)),
             # Optional with no effort levels: turned off.
             ("z-ai/glm-5", ({"reasoning": {"enabled": False}}, 16)),
+            # Doesn't reason unless asked: sent as it is.
+            ("google/gemini-3-flash-preview", ({}, 16)),
             # No entry: its own reasoning, with room for it.
-            ("google/gemini-3-flash-preview", ({}, SMALL_CALL_REASONING_FLOOR)),
             ("vendor/brand-new-model", ({}, SMALL_CALL_REASONING_FLOOR)),
         ],
     )
