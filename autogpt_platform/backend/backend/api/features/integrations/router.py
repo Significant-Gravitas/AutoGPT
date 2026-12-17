@@ -106,7 +106,11 @@ from backend.integrations.oauth.microsoft_identity import (
 from backend.integrations.oauth.microsoft_recovery import MicrosoftAuthError
 from backend.integrations.oauth.microsoft_tokens import browser_sign_in_available
 from backend.integrations.oauth.refresh_failure import without_reconnect_required
-from backend.integrations.providers import ProviderName, provider_key
+from backend.integrations.providers import (
+    ProviderName,
+    canonical_provider,
+    provider_key,
+)
 from backend.integrations.service_identity import (
     service_for_catalog_entry,
     service_for_credential,
@@ -353,11 +357,7 @@ class CredentialsMetaResponse(BaseModel):
         if isinstance(data, dict):
             prov = data.get("provider", "")
             if isinstance(prov, str) and prov.startswith("ProviderName."):
-                member = prov.removeprefix("ProviderName.")
-                try:
-                    data = {**data, "provider": ProviderName[member].value}
-                except KeyError:
-                    pass
+                data = {**data, "provider": canonical_provider(prov)}
         return data
 
     @staticmethod
