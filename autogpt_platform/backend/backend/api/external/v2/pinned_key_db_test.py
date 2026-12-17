@@ -625,14 +625,19 @@ async def test_a_key_that_isnt_pinned_still_reads_every_place(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-@pytest.mark.parametrize("key", ["pinned", "unpinned"])
+@pytest.mark.parametrize("key", ["pinned", "unpinned", "unpinned in a team"])
 async def test_a_key_changes_the_folders_it_reaches(
     v2: httpx.AsyncClient, world: World, key: str
 ):
-    """Folders the key makes, in its team when pinned and at the
-    organization's home otherwise: read, renamed, one moved under the other,
-    then both deleted, each where the folder is."""
-    headers = getattr(world, key)
+    """Folders the key makes where the request acts: in its team when pinned,
+    in the team a key that isn't pinned asks for, and at the organization's
+    home otherwise. Each is read, renamed, one moved under the other, then
+    both deleted, each where the folder is, not where the key is held."""
+    headers = (
+        {**world.unpinned, "X-Team-Id": world.rows[A].team or ""}
+        if key == "unpinned in a team"
+        else getattr(world, key)
+    )
     made = [
         await v2.post("/library/folders", headers=headers, json={"name": _name()})
         for _ in range(2)
