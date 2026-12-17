@@ -483,7 +483,10 @@ async def _newest_rows_within(
     fit, total, size = rows[0]["fit"], rows[0]["rows"], rows[0]["size"]
     if fit == total:
         return _Fit(limit, False, size)
-    return _Fit(max(1, fit), True, size)
+    # The floor can still take the whole window: one oversized row, alone in it,
+    # leaves nothing older, and a page that says otherwise reports a false cap.
+    taken = max(1, fit)
+    return _Fit(taken, taken < total, size)
 
 
 class _Fit(NamedTuple):

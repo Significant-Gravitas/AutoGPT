@@ -362,6 +362,28 @@ async def test_byte_budget_always_leaves_one_row():
     assert page.has_more is True
 
 
+@pytest.mark.asyncio
+async def test_one_oversized_row_alone_in_the_window_reports_no_more():
+    """The one-row floor can take the whole window: a single row larger than
+    the budget leaves nothing older, so the page must not claim a cap hit."""
+    with (
+        patch.object(PrismaChatSession, "prisma") as mock_session_prisma,
+        patch(
+            "backend.copilot.db.db.query_raw_with_schema",
+            AsyncMock(return_value=[{"fit": 0, "rows": 1, "size": 5_000_000}]),
+        ),
+    ):
+        find_first = AsyncMock(return_value=_make_session(messages=[_make_msg(0)]))
+        mock_session_prisma.return_value.find_first = find_first
+
+        page = await get_chat_messages_paginated(SESSION_ID, limit=50)
+
+    assert find_first.call_args.kwargs["include"]["Messages"]["take"] == 1
+    assert page is not None
+    assert [m.sequence for m in page.messages] == [0]
+    assert page.has_more is False
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_byte_budget_bounds_whole_session_load(setup_test_user, test_user_id):
     """The eager session load stops at the byte budget, not only at the row

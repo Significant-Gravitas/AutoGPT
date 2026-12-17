@@ -1203,6 +1203,7 @@ async def _get_session_from_db(session_id: str) -> ChatSession | None:
             len(page.messages) if at_row_cap else page.loaded_bytes,
             MAX_LOADED_CHAT_MESSAGES if at_row_cap else MAX_LOADED_CHAT_MESSAGE_BYTES,
             page.session.user_id,
+            session_id,
         )
 
     session = ChatSession(

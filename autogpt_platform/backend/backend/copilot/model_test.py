@@ -2002,6 +2002,8 @@ async def test_get_session_from_db_reports_the_cap_that_cut_the_page(
             row_cap if limit == "chat_history_rows" else MAX_LOADED_CHAT_MESSAGE_BYTES
         ),
         "user_id": "u1",
+        # Breadcrumbs are cleared, so the event names the chat itself.
+        "session_id": "sess-cap",
     }
 
 
