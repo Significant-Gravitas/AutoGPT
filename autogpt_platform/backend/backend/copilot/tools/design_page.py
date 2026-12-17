@@ -394,7 +394,7 @@ def _clipped(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
 
 
 def _fit(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
-    # Each section is charged in turn; one past what is left gives up rows.
+    # Each section is charged in turn; one past what is left gives up rows, then values.
     room = _PREVIEW_CHARS - _size(page.model_copy(update={"sections": []}))
     sections = []
     for section in page.sections:
@@ -409,7 +409,8 @@ def _fit(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
 
 
 def _one_row_less(section: Any) -> Any:
-    """*section* without the last row of its longest table, or None."""
+    """*section* without the last row of its longest table, else the last value of
+    its longest unshown output, or None."""
     if isinstance(section, PageCollectionTable):
         cut = {"rows": section.rows[:-1], "read_only": True}
         return section.model_copy(update=cut) if section.rows else None
@@ -427,7 +428,13 @@ def _one_row_less(section: Any) -> Any:
         if isinstance(b, TableBlock) and len(b.rows) > 1
     ]
     if not tables:
-        return None
+        outputs = section.other_outputs if isinstance(section, PageLatestResult) else {}
+        longest = max(outputs, key=lambda k: len(outputs[k]), default=None)
+        if longest is None or not outputs[longest]:
+            return None
+        return section.model_copy(
+            update={"other_outputs": {**outputs, longest: outputs[longest][:-1]}}
+        )
     at, table = max(tables, key=lambda t: _size(t[1]))
     keep = len(table.rows) - 1
     shorter = table.model_copy(update={"rows": table.rows[:keep]})

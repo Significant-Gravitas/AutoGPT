@@ -103,20 +103,24 @@ async def test_with_the_flag_off_a_turn_declares_exactly_what_dev_declares() -> 
 @pytest.mark.asyncio
 async def test_long_tables_are_cut_so_the_card_still_gets_its_page() -> None:
     response = await _preview(
-        ResolvedPage(title="Research", sections=[_long_result(i) for i in range(2)])
+        ResolvedPage(
+            title="Research", sections=[_long_result(0), _long_result(1, unshown=30)]
+        )
     )
 
     assert response.clipped and "shortened" in response.message
     assert response.page is not None
-    shown = []
+    shown, logged = [], []
     for section in response.page.sections:
         assert isinstance(section, PageLatestResult)
         (table,), (row_run,) = section.blocks, section.row_runs
         assert isinstance(table, TableBlock)
         assert row_run.values == [f"v{r}" for r in range(len(table.rows))]
         shown.append(len(table.rows))
-    # The budget is charged in page order, so the later table gives up rows.
+        logged.append(len(section.other_outputs["log"]))
+    # The budget is charged in page order, so the later section gives up rows.
     assert shown[0] == 20 and 1 <= shown[1] < 20
+    assert logged[0] == 0 and 0 < logged[1] < 30
 
 
 async def _preview(page: ResolvedPage) -> PageResponse:
@@ -143,8 +147,9 @@ async def _preview(page: ResolvedPage) -> PageResponse:
     return PageResponse.model_validate_json(result.output)
 
 
-def _long_result(index: int) -> PageLatestResult:
-    """A table of 20 rows of six 200-character cells, with a row button."""
+def _long_result(index: int, unshown: int = 0) -> PageLatestResult:
+    """A table of 20 rows of six 200-character cells, with a row button, and
+    *unshown* 2,000-character values of an output no card shows."""
     rows = [[f"{r:02d}" + "x" * 198] * 6 for r in range(20)]
     return PageLatestResult(
         kind="latest_result",
@@ -163,6 +168,7 @@ def _long_result(index: int) -> PageLatestResult:
                 values=[f"v{r}" for r in range(20)],
             )
         ],
+        other_outputs={"log": ["y" * 2_000] * unshown},
     )
 
 

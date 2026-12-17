@@ -8,7 +8,7 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { trackPageOpened } from "@/services/pages/pages-analytics";
 import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { pagePollInterval } from "../Page/helpers";
 import type { PageLive } from "../Page/Page";
 import { useFollowedRunIDs, useFollowedRunStore } from "../Page/store";
@@ -38,9 +38,16 @@ export function usePinnedPageMount(agent: LibraryAgent) {
   );
   // A 404 is a page unpinned or deleted elsewhere: the stock view comes back.
   const gone = query.error instanceof ApiError && query.error.status === 404;
-  const page = gone ? undefined : query.data;
+  // A failed read under a new run's key drops the placeholder; keep the last copy.
+  const [last, setLast] = useState(query.data);
+  if (query.data && query.data !== last) setLast(query.data);
+  const kept = last?.pinned_library_agent_id === agent.id ? last : undefined;
+  const page = gone ? undefined : (query.data ?? kept);
   // A failed refetch keeps the last page, so an unpin or delete drops it.
-  const dropPage = () => void queryClient.resetQueries({ queryKey });
+  function dropPage() {
+    setLast(undefined);
+    void queryClient.resetQueries({ queryKey });
+  }
   const actions = usePageActions({
     page,
     queryKey,

@@ -232,9 +232,10 @@ test("opens on the pinned page, in its order, where the empty state was, until i
   expect(screen.queryByTestId("page")).toBeNull();
 });
 
-test("starts a run from the form and follows it until it finishes", async () => {
+test("starts a run from the form and follows it, keeping the page while a read fails", async () => {
   const executions = vi.fn();
   const followed: string[][] = [];
+  let failed = false;
   serveLibrary();
   server.use(
     http.post(
@@ -248,13 +249,19 @@ test("starts a run from the form and follows it until it finishes", async () => 
       const runIDs = new URL(request.url).searchParams.getAll("run_id");
       followed.push(runIDs);
       if (!runIDs.includes("new-run")) return HttpResponse.json(page());
+      // The first read that follows the run fails; the page stays as it was.
+      if (!failed) {
+        failed = true;
+        return HttpResponse.json({ detail: "Unavailable" }, { status: 500 });
+      }
       return HttpResponse.json(
         page({ sections: withSection(2, { ...LEADS_TABLE, row_runs: [] }) }),
       );
     }),
   );
+  const queryClient = new QueryClient();
 
-  renderView();
+  renderView(queryClient);
 
   await userEvent.type(await screen.findByLabelText(/Company name/), "Acme");
   await userEvent.click(screen.getByRole("button", { name: "Find leads" }));
@@ -263,6 +270,16 @@ test("starts a run from the form and follows it until it finishes", async () => 
   expect(executions.mock.calls[0][0]).toMatchObject({
     inputs: { company: "Acme" },
   });
+  await waitFor(() =>
+    expect(
+      queryClient
+        .getQueryCache()
+        .findAll({ queryKey: getGetPinnedPageQueryKey("library-agent") })
+        .some((query) => query.state.status === "error"),
+    ).toBe(true),
+  );
+  expect(screen.getByTestId("page")).toBeDefined();
+  window.dispatchEvent(new Event("visibilitychange"));
   expect(await screen.findByText("Globex")).toBeDefined();
   expect(followed).toContainEqual(["new-run"]);
 });
@@ -449,10 +466,11 @@ test("moving and removing sections and unpinning reach their routes", async () =
   let pinned = true;
   serveLibrary();
   server.use(
+    // The read after the unpin fails; the standard view still comes back.
     http.get(PINNED_URL, () =>
       pinned
         ? HttpResponse.json(page())
-        : HttpResponse.json({ detail: "Not found" }, { status: 404 }),
+        : HttpResponse.json({ detail: "Unavailable" }, { status: 500 }),
     ),
     http.patch("/api/proxy/api/pages/:pageID", async ({ request }) => {
       const body = (await request.json()) as { unpin?: boolean };
