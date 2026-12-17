@@ -176,26 +176,9 @@ async def test_a_held_reward_arrives_when_the_address_is_proven(
     from the frontend; the account setup every sign-in and the verification
     link's own return make is where the held grant is paid."""
     user_id = await _account(identity_verified=False)
-    app = fastapi.FastAPI()
-    app.include_router(user_router)
-    app.dependency_overrides[get_jwt_payload] = lambda: {
-        "sub": user_id,
-        "email": f"{user_id}@example.com",
-        "role": "user",
-    }
     credit_model, no_notifications = _granting_credit_model()
-    sweeps: list[asyncio.Task] = []
-
-    def spawn(coro, *, name: str) -> asyncio.Task:
-        sweeps.append(spawn_background_task(coro, name=name))
-        return sweeps[-1]
-
     try:
-        with (
-            credit_model,
-            no_notifications,
-            patch.object(user_routes, "spawn_background_task", side_effect=spawn),
-        ):
+        with credit_model, no_notifications:
             await complete_onboarding_step(user_id, REWARDED_STEP)
             assert (
                 await CreditTransaction.prisma().count(where={"userId": user_id})
@@ -204,17 +187,13 @@ async def test_a_held_reward_arrives_when_the_address_is_proven(
             await AuthUser.prisma().update(
                 where={"id": user_id}, data={"emailVerified": True}
             )
-            # Not TestClient: it runs the app on its own event loop, and
-            # the shared Prisma client belongs to this one.
-            async with AsyncClient(
-                transport=ASGITransport(app=app), base_url="http://test"
-            ) as client:
+            async with _signing_in(user_id) as (client, sweeps):
                 assert (await client.post("/auth/user")).status_code == 200
                 # Paid once, however many sign-ins follow.
                 assert (await client.post("/auth/user")).status_code == 200
-            # Each sign-in starts the sweep after it answers.
-            assert len(sweeps) == 2
-            await asyncio.wait_for(asyncio.gather(*sweeps), timeout=30)
+                # Each sign-in starts the sweep after it answers.
+                assert len(sweeps) == 2
+                await asyncio.wait_for(asyncio.gather(*sweeps), timeout=30)
 
         granted = await CreditTransaction.prisma().find_many(where={"userId": user_id})
         assert [(t.transactionKey, t.amount) for t in granted] == [
@@ -223,7 +202,6 @@ async def test_a_held_reward_arrives_when_the_address_is_proven(
         onboarding = await get_user_onboarding(user_id)
         assert REWARDED_STEP in onboarding.rewardedFor
     finally:
-        app.dependency_overrides.clear()
         await _cleanup(user_id)
 
 
@@ -543,8 +521,17 @@ async def _signing_in(user_id: str):
         sweeps.append(spawn_background_task(coro, name=name))
         return sweeps[-1]
 
-    with patch.object(user_routes, "spawn_background_task", side_effect=spawn):
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        ) as client:
-            yield client, sweeps
+    try:
+        with patch.object(user_routes, "spawn_background_task", side_effect=spawn):
+            # Not TestClient: it runs the app on its own event loop, and the
+            # shared Prisma client belongs to this one.
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                yield client, sweeps
+    finally:
+        # A test that fails mid-sign-in must not leave a sweep writing to the
+        # account its cleanup is deleting.
+        for sweep in sweeps:
+            sweep.cancel()
+        await asyncio.gather(*sweeps, return_exceptions=True)
