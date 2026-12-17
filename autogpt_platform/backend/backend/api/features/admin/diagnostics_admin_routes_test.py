@@ -30,6 +30,14 @@ client = fastapi.testclient.TestClient(app)
 
 
 @pytest.fixture(autouse=True)
+def send_cancel(mocker: pytest_mock.MockFixture) -> AsyncMock:
+    return mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.send_graph_execution_cancel",
+        new_callable=AsyncMock,
+    )
+
+
+@pytest.fixture(autouse=True)
 def setup_app_admin_auth(mock_jwt_admin):
     """Setup admin auth overrides for all tests in this module"""
     app.dependency_overrides[get_jwt_payload] = mock_jwt_admin["get_jwt_payload"]
@@ -927,6 +935,43 @@ def test_stop_multiple_executions_stops_a_few_at_a_time(
 
     assert response.json()["stopped_count"] == len(ids)
     assert most_at_once == diagnostics_admin_routes.STOP_CONCURRENCY
+
+
+def test_stop_multiple_executions_sends_every_cancel_before_any_stop_waits(
+    mocker: pytest_mock.MockFixture,
+):
+    """A run waiting for one of the few stop slots has already been told to stop."""
+    ids = [f"exec-{n}" for n in range(3 * diagnostics_admin_routes.STOP_CONCURRENCY)]
+    mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.get_graph_execution_owners",
+        return_value={exec_id: "user-1" for exec_id in ids},
+    )
+    order: list[str] = []
+
+    async def cancel(*, graph_exec_id: str) -> None:
+        if graph_exec_id == "exec-0":
+            raise ConnectionError("broker unavailable")
+        order.append(f"cancel {graph_exec_id}")
+
+    async def stop(*, graph_exec_id: str, **_: object) -> None:
+        order.append(f"stop {graph_exec_id}")
+
+    mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.send_graph_execution_cancel",
+        side_effect=cancel,
+    )
+    mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.stop_graph_execution",
+        side_effect=stop,
+    )
+
+    response = client.post(
+        "/admin/diagnostics/executions/stop-bulk", json={"execution_ids": ids}
+    )
+
+    assert response.json()["stopped_count"] == len(ids)
+    # A cancel that fails doesn't hold back the others.
+    assert order[: len(ids) - 1] == [f"cancel {exec_id}" for exec_id in ids[1:]]
 
 
 def test_stop_multiple_executions_none_found(mocker: pytest_mock.MockFixture):

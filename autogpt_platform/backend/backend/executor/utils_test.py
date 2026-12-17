@@ -1311,6 +1311,36 @@ async def test_a_run_the_stop_ends_itself_is_published_as_terminated(
 
 
 @pytest.mark.asyncio
+async def test_a_run_resumed_before_the_event_read_is_published_as_stopped(
+    mocker: MockerFixture,
+):
+    """A resume can queue a stopped run again under the same ID before the stop
+    reads it for its event; the event still reports the stop."""
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_queue",
+        return_value=mocker.AsyncMock(),
+    )
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
+    store = mocker.patch("backend.executor.utils.execution_db")
+    store.get_graph_execution_status = mocker.AsyncMock(
+        return_value=ExecutionStatus.QUEUED
+    )
+    store.update_graph_execution_status = mocker.AsyncMock(return_value=True)
+    resumed = mocker.MagicMock(spec=GraphExecutionMeta)
+    resumed.status = ExecutionStatus.QUEUED
+    store.get_graph_execution_meta = mocker.AsyncMock(return_value=resumed)
+    bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
+    bus.return_value.publish = mocker.AsyncMock()
+
+    await stop_graph_execution(user_id="u", graph_exec_id="run-1", cascade=False)
+
+    bus.return_value.publish.assert_awaited_once()
+    assert bus.return_value.publish.await_args.args[0].status == (
+        ExecutionStatus.TERMINATED
+    )
+
+
+@pytest.mark.asyncio
 async def test_stop_graph_execution_cascades_to_child_with_reviews(
     mocker: MockerFixture,
 ):

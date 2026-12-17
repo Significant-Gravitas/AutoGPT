@@ -1562,7 +1562,7 @@ async def stop_graph_execution(
             ExecutionStatus.FAILED,
         ]:
             # If graph execution is terminated/completed/failed, cancellation is complete
-            await _publish_run_update(user_id, graph_exec_id)
+            await _publish_run_update(user_id, graph_exec_id, status)
             return
 
         if status in [
@@ -1609,7 +1609,9 @@ async def stop_graph_execution(
                     f"Could not send the second cancel for run #{graph_exec_id}",
                     exc_info=True,
                 )
-            await _publish_run_update(user_id, graph_exec_id)
+            await _publish_run_update(
+                user_id, graph_exec_id, ExecutionStatus.TERMINATED
+            )
             return
 
         if status == ExecutionStatus.RUNNING:
@@ -1635,7 +1637,9 @@ async def _publish_cancel(queue_client: AsyncRabbitMQ, graph_exec_id: str) -> No
     )
 
 
-async def _publish_run_update(user_id: str, graph_exec_id: str) -> None:
+async def _publish_run_update(
+    user_id: str, graph_exec_id: str, status: ExecutionStatus
+) -> None:
     # The one full read of a stop, for the event the UI and waiting blocks act on.
     # Deleted runs included: the owner can delete one while the stop waits.
     db = execution_db if prisma.is_connected() else get_database_manager_async_client()
@@ -1650,6 +1654,8 @@ async def _publish_run_update(user_id: str, graph_exec_id: str) -> None:
         )
         return
     if graph_exec:
+        # The status the stop confirmed: a resume can queue the run again before this.
+        graph_exec.status = status
         await get_async_execution_event_bus().publish(graph_exec)
 
 
