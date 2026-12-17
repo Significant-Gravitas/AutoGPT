@@ -84,25 +84,27 @@ async def test_long_tables_are_cut_so_the_card_still_gets_its_page() -> None:
     page = ResolvedPage(
         title="Research", sections=[_long_result(0), _long_result(1, unshown=30)]
     )
+    # Each section's shortest size is held back for those after it, so eight fit too.
+    crowded = page.model_copy(update={"sections": [_long_result(i) for i in range(8)]})
+    request = {"title": "Research", "sections": [{"kind": "text", "body": "Hi"}]}
     design = "backend.copilot.tools.design_page"
 
     with (
         patch(_FLAG, AsyncMock(return_value=True)),
         patch(f"{design}.check", AsyncMock(return_value=(PageSources(), []))),
-        patch(f"{design}.resolve_page", AsyncMock(return_value=page)),
+        patch(f"{design}.resolve_page", AsyncMock(side_effect=[page, crowded])),
         patch(
             "backend.copilot.tools.base._persist_and_summarize",
             AsyncMock(return_value="stored"),
         ) as stored,
     ):
-        result = await DesignPageTool().execute(
-            "user-1",
-            _session(),
-            "call-1",
-            page={"title": "Research", "sections": [{"kind": "text", "body": "Hi"}]},
-        )
+        result = await DesignPageTool().execute("user-1", _session(), "1", page=request)
+        eight = await DesignPageTool().execute("user-1", _session(), "2", page=request)
 
     stored.assert_not_awaited()
+    assert isinstance(eight.output, str)
+    eight_page = PageResponse.model_validate_json(eight.output).page
+    assert eight_page is not None and len(eight_page.sections) == 8
     assert isinstance(result.output, str)
     response = PageResponse.model_validate_json(result.output)
     assert response.clipped and "shortened" in response.message
