@@ -1,5 +1,6 @@
 """Tests for SearchFeatureRequestsTool and CreateFeatureRequestTool."""
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -304,32 +305,35 @@ class TestCreateFeatureRequestTool:
             _issue_lookup_response(issue_id="internal-1", project_id="other-project"),
             _issue_lookup_response(issue_id="internal-1", project_id=None),
             {"issue": None},
+            {"issue": {"project": {"id": _FAKE_PROJECT_ID}}},
             RuntimeError("Entity not found: Issue"),
         ],
-        ids=["other_project", "no_project", "no_issue", "lookup_error"],
+        ids=["other_project", "no_project", "no_issue", "no_issue_id", "lookup_error"],
     )
     @pytest.mark.asyncio(loop_scope="session")
-    async def test_existing_issue_outside_project_is_refused(self, lookup):
+    async def test_existing_issue_outside_project_is_refused(self, lookup, caplog):
         """Nothing is written unless the issue is in the feature requests project."""
         session = make_session(user_id=_TEST_USER_ID)
 
         patcher, client = _mock_linear_config()
         client.query.side_effect = [lookup]
 
-        with patcher:
+        with patcher, caplog.at_level(logging.ERROR):
             tool = CreateFeatureRequestTool()
             resp = await tool._execute(
                 user_id=_TEST_USER_ID,
                 session=session,
                 title="Me too",
                 description="Me too",
-                existing_issue_id="SEC-7",
+                existing_issue_id="OPS-7",
             )
 
         assert isinstance(resp, ErrorResponse)
         assert resp.error == "Unknown existing_issue_id"
         client.query.assert_awaited_once()
         client.mutate.assert_not_called()
+        # The refusal reaches Sentry, which takes ERROR and above.
+        assert [r.levelno for r in caplog.records] == [logging.ERROR]
 
     # ---- Validation errors -------------------------------------------------
 
