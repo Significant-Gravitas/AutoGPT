@@ -46,6 +46,7 @@ def steps(mocker):
         side_effect=lambda **kwargs: order.append("looked up")
         or runs[kwargs["deleted"]]
     )
+    execution_db.get_unfinished_child_graph_execution_ids = AsyncMock(return_value=[])
     stop = mocker.patch(
         "backend.api.features.orgs.member_runs.stop_graph_execution",
         new=AsyncMock(),
@@ -54,6 +55,7 @@ def steps(mocker):
         order=order,
         remove=org_db.remove_org_member,
         lookup=execution_db.get_graph_execution_ids,
+        children=execution_db.get_unfinished_child_graph_execution_ids,
         stop=stop,
     )
 
@@ -69,7 +71,7 @@ def _waits(stop: AsyncMock) -> dict[str, float]:
 async def test_removing_a_member_stops_their_unfinished_runs_in_the_org(steps):
     await _remove()
 
-    assert steps.order == ["removed", "looked up", "looked up", "looked up"]
+    assert steps.order == ["removed", "looked up", "looked up"]
     for call in steps.lookup.await_args_list:
         lookup = call.kwargs
         assert (lookup["user_id"], lookup["organization_id"]) == (MEMBER_ID, ORG_ID)
@@ -86,22 +88,29 @@ async def test_removing_a_member_stops_their_unfinished_runs_in_the_org(steps):
 
 
 @pytest.mark.asyncio
-async def test_a_child_run_started_while_its_parent_stops_is_stopped_too(steps):
-    """A run stopped while it starts a child run leaves the child out of the
-    first lookup. The child is stopped, and its parent isn't stopped twice."""
+async def test_a_child_run_started_while_its_parent_stops_is_stopped_once(steps):
+    """A child run started while its parent was being stopped is in no lookup;
+    it's found by its parent once the stops have ended. A child that was listed
+    is stopped from the list, so no run is stopped twice."""
     stopped: list[str] = []
     steps.stop.side_effect = lambda **kwargs: stopped.append(kwargs["graph_exec_id"])
-
-    def lookup(**kwargs):
-        if kwargs["deleted"]:
-            return []
-        return ["parent", "child"] if "parent" in stopped else ["parent"]
-
-    steps.lookup.side_effect = lookup
+    steps.lookup.side_effect = lambda **kwargs: (
+        [] if kwargs["deleted"] else ["parent", "listed-child"]
+    )
+    steps.children.side_effect = lambda run_id: (
+        ["listed-child", "late-child"]
+        if run_id == "parent" and run_id in stopped
+        else []
+    )
 
     await _remove()
 
-    assert stopped == ["parent", "child"]
+    assert stopped == ["parent", "listed-child", "late-child"]
+    cascades = {
+        c.kwargs["graph_exec_id"]: c.kwargs["cascade"]
+        for c in steps.stop.await_args_list
+    }
+    assert cascades == {"parent": False, "listed-child": False, "late-child": True}
 
 
 @pytest.mark.asyncio

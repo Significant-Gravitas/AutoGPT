@@ -108,6 +108,31 @@ async def test_a_removed_members_runs_in_the_org_are_stopped_once_they_are_out(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_child_run_given_the_members_own_org_is_stopped_with_its_parent(
+    server: SpinTestServer, users: list[str], monkeypatch: pytest.MonkeyPatch
+):
+    """A run that starts a child after its member has left gets the child the
+    member's own org, which the lookup by org can't see."""
+    owner, member = await _user(users), await _user(users)
+    org, own = await _create_org(owner), await _create_org(member)
+    await orgs_db.add_org_member(org.id, member)
+    parent = await _run(member, org.id, ExecutionStatus.RUNNING)
+    child = await _run(member, own.id, ExecutionStatus.RUNNING, parent=parent)
+    stopped: list[tuple[str, bool]] = []
+
+    async def stop(*, graph_exec_id: str, cascade: bool, **_) -> None:
+        stopped.append((graph_exec_id, cascade))
+
+    monkeypatch.setattr(member_runs, "stop_graph_execution", stop)
+
+    async with _as_owner(owner, org.id) as client:
+        response = await client.delete(f"/orgs/{org.id}/members/{member}")
+
+    assert response.status_code == 204, response.text
+    assert stopped == [(parent, False), (child, True)]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_removal_that_fails_part_way_keeps_the_membership(
     server: SpinTestServer, users: list[str], monkeypatch: pytest.MonkeyPatch
 ):
@@ -284,7 +309,9 @@ async def _owners(org_id: str) -> list[str]:
     return [m.userId for m in owners]
 
 
-async def _run(user_id: str, org_id: str, status: ExecutionStatus) -> str:
+async def _run(
+    user_id: str, org_id: str, status: ExecutionStatus, parent: str | None = None
+) -> str:
     """A run of a new graph of *user_id*'s, stored in *org_id*."""
     graph = await prisma.models.AgentGraph.prisma().create(
         data={"id": str(uuid.uuid4()), "version": 1, "name": "run", "userId": user_id}
@@ -296,6 +323,7 @@ async def _run(user_id: str, org_id: str, status: ExecutionStatus) -> str:
             "userId": user_id,
             "organizationId": org_id,
             "executionStatus": status,
+            "parentGraphExecutionId": parent,
         }
     )
     return run.id

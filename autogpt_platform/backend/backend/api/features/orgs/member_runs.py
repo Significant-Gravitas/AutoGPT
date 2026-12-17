@@ -47,17 +47,15 @@ async def stop_member_runs(org_id: str, user_id: str) -> None:
         ],
         STOP_CONCURRENCY,
     )
-    if not visible:
-        return
-    # A run stopped while it started a child run left the child out of the lookup;
-    # the stops waited for their runs to end, so this one finds it.
-    started_late = [
-        run_id
-        for run_id in await _unfinished_runs(org_id, user_id, deleted=False)
-        if run_id not in visible
-    ]
+    # A child started while its parent was being stopped, or given the member's own
+    # org once they left, is in no lookup, so it's found by its parent and cascades.
+    listed = {*visible, *deleted}
     await gather_bounded(
-        (_stop(org_id, user_id, run_id) for run_id in started_late), STOP_CONCURRENCY
+        (
+            _stop_unlisted_children(org_id, user_id, run_id, listed)
+            for run_id in [*visible, *deleted]
+        ),
+        STOP_CONCURRENCY,
     )
 
 
@@ -78,16 +76,36 @@ async def _unfinished_runs(org_id: str, user_id: str, deleted: bool) -> list[str
         return []
 
 
-async def _stop(
-    org_id: str, user_id: str, graph_exec_id: str, wait_timeout: float = 15.0
+async def _stop_unlisted_children(
+    org_id: str, user_id: str, run_id: str, listed: set[str]
 ) -> None:
     try:
-        # A child run has its parent's user and org, so it is in the list itself.
+        children = await execution_db.get_unfinished_child_graph_execution_ids(run_id)
+    except Exception:
+        logger.warning(
+            f"Couldn't look up the child runs of run #{run_id} of user {user_id}, "
+            f"who was removed from org {org_id}, to stop them",
+            exc_info=True,
+        )
+        return
+    for child_id in children:
+        if child_id not in listed:
+            await _stop(org_id, user_id, child_id, cascade=True)
+
+
+async def _stop(
+    org_id: str,
+    user_id: str,
+    graph_exec_id: str,
+    wait_timeout: float = 15.0,
+    cascade: bool = False,
+) -> None:
+    try:
         await stop_graph_execution(
             user_id=user_id,
             graph_exec_id=graph_exec_id,
             wait_timeout=wait_timeout,
-            cascade=False,
+            cascade=cascade,
         )
     except Exception:
         logger.warning(

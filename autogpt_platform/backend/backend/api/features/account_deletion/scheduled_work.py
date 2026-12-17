@@ -167,13 +167,10 @@ async def _stop_unfinished_runs(user_id: str) -> None:
         return
     # A run stopped while it started a child run left the child out of the list;
     # the stops waited for their runs to end, so this lookup finds it.
+    listed = set(run_ids)
     await _stop_runs(
         user_id,
-        [
-            run_id
-            for run_id in await _list_unfinished_runs(user_id)
-            if run_id not in run_ids
-        ],
+        [r for r in await _list_unfinished_runs(user_id) if r not in listed],
     )
 
 
