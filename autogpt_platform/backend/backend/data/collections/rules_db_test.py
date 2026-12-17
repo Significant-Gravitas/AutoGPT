@@ -849,18 +849,31 @@ async def test_removing_the_field_a_rule_watches_pauses_it_and_says_why(
         field="memo",
         inputs={"deal": "deal"},
     )
+    note = FieldSpec(name="note", type=TEXT)
+    link = FieldSpec(name="deal", type=FieldType.LINK, target="Deals")
+    await db.create_collection(user_id, "Notes", [note, link], writer=OWNER)
+    reads = RuleSpec(
+        name="Follow up",
+        event="row_added",
+        workflow=workflow.library_agent_id,
+        inputs={"stage": "deal.stage"},
+    )
+    await rule_store.set_rule(user_id, "Notes", reads, workflow)
 
     await db.change_schema(
         user_id, "Deals", SchemaChange(remove_fields=["Stage"]), writer=OWNER
     )
 
     paused = {
-        r.name: r.paused_reason for r in await rule_store.list_rules(user_id, deals)
+        r.name: r.paused_reason
+        for collection in (deals, "Notes")
+        for r in await rule_store.list_rules(user_id, collection)
     }
     assert paused == {
         "Score it": "Its field 'stage' was removed",
         "Welcome": "Its field 'stage' was removed",
         "Memo": None,
+        "Follow up": "Its field 'deal.stage' was removed",
     }
     assert (await _collection(deals)).activeRules == 1
     on = RuleUpdate(enabled=True)

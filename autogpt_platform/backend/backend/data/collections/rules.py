@@ -70,17 +70,21 @@ async def pause_on_removed_fields(
     tx: Any, collection: Collection, removed: list[str]
 ) -> None:
     """Pause each listening rule that watches a removed field or feeds a workflow
-    input from one; *collection* is as it was before the change."""
+    input from one, here or through a link to here; *collection* is as it was
+    before the change."""
     fields = FieldSet(stored_fields(collection.fields))
     gone = {f.name for name in removed if (f := fields.find(name)) is not None}
     if not gone:
         return
     listening = await CollectionRule.prisma(tx).find_many(
-        where={"collectionId": collection.id, "enabled": True, "pausedReason": None}
+        where={"userId": collection.userId, "enabled": True, "pausedReason": None},
+        include={"Collection": True},
     )
     for rule in listening:
-        read = [_source(fields, name) for name in _named(rule)]
+        here = rule.collectionId == collection.id
+        read = [_source(fields, name) for name in _named(rule)] if here else []
         hit = next((f.name for f in read if f is not None and f.name in gone), None)
+        hit = hit or _through_link(rule, collection.id, fields, gone)
         if hit is not None:
             await pause(tx, rule, removed_reason(hit))
 
@@ -105,6 +109,20 @@ def _named(rule: CollectionRule) -> list[str]:
 def _source(fields: FieldSet, name: str) -> CollectionField | None:
     # A source is a field's whole name, or a link field and a field it reads.
     return fields.find(name) or fields.find(name.partition(".")[0])
+
+
+def _through_link(
+    rule: CollectionRule, target: str, fields: FieldSet, gone: set[str]
+) -> str | None:
+    # A path through a link to *target* whose field there is going; a whole name wins.
+    own = FieldSet(stored_fields(rule.Collection and rule.Collection.fields))
+    for name in _named(rule):
+        link, _, hop = name.partition(".")
+        via = None if own.find(name) else own.find(link)
+        found = fields.find(hop) if via and via.target == target else None
+        if found is not None and found.name in gone:
+            return name
+    return None
 
 
 async def _top_run(tx: Any, user_id: str, run: str) -> AgentGraphExecution | None:
