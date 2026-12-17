@@ -98,7 +98,7 @@ Starts an outbound phone call in which a Famulor AI voice assistant talks to the
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Calls `POST /api/v1/calls` with the assistant ID and the destination number in E.164 format, plus optional per-call variables (strings, numbers or booleans the assistant can use in the conversation) and an optional caller ID from your Famulor numbers. The number and IDs are checked before anything is sent, and within one execution the request is sent once with no automatic retry. If an execution fails without a clear result, for example because the response was lost after Famulor accepted the call, check the call list before rerunning the block, because rerunning sends another request and can place a second call. Variable strings can be up to 2,000 characters long; longer values are rejected before anything is sent. If `wait_for_capacity` is on and all lines are busy, Famulor queues the call for up to 15 minutes and the block returns `queued: true` with the queued call's ID instead of a call ID. Waiting uses the assistant's assigned number, so the block refuses a Phone number ID together with `wait_for_capacity`. The call is placed and billed in the workspace behind your API key, so the block only accepts your own key.
+Calls `POST /api/v1/calls` with the assistant ID and the destination number in E.164 format, plus optional per-call variables (strings, numbers or booleans the assistant can use in the conversation) and an optional caller ID from your Famulor numbers. The number and IDs are checked before anything is sent, and within one execution the request is sent once with no automatic retry. If an execution fails without a clear result, for example because the response was lost after Famulor accepted the call, check the call list before rerunning the block, because rerunning sends another request and can place a second call. Variable strings can be up to 2,000 characters long; longer values are rejected before anything is sent. If `wait_for_capacity` is on and all lines are busy, Famulor queues the call for up to 15 minutes and the block returns `queued: true` with the scheduled callback's ID in `scheduled_callback_id` instead of a call ID. A scheduled callback ID is not a call ID, so do not pass it to Get Call. Waiting uses the assistant's assigned number, so the block refuses a Phone number ID together with `wait_for_capacity`. The call is placed and billed in the workspace behind your API key, so the block only accepts your own key.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -119,7 +119,7 @@ Calls `POST /api/v1/calls` with the assistant ID and the destination number in E
 | call_id | ID of the new call; empty when the call was queued | str |
 | status | Initial call status | str |
 | queued | True when the call waits for free capacity | bool |
-| scheduled_callback_id | ID of the queued call, when it was queued | str |
+| scheduled_callback_id | ID of the scheduled callback, when the call waits for free capacity | str |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

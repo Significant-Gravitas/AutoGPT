@@ -87,7 +87,7 @@ class FamulorMakeCallBlock(Block):
             description="True when the call waits for free capacity"
         )
         scheduled_callback_id: str = SchemaField(
-            description="ID of the queued call, when it was queued"
+            description="ID of the scheduled callback, when the call waits for free capacity"
         )
         error: str = SchemaField(description="Error message if the call failed")
 
