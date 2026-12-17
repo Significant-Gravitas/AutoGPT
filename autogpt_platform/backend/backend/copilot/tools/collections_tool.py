@@ -490,9 +490,9 @@ async def _summarize(
             conditions=summary.conditions,
         )
         cut = (
-            f" A summary returns at most {MAX_GROUPS} groups, the first in label "
-            "order, so later ones may be missing; narrow the conditions or use a "
-            "wider bucket."
+            f" A summary returns at most {MAX_GROUPS} groups: the first in label "
+            "order, or for a date the newest, so others may be missing; narrow the "
+            "conditions or use a wider bucket."
             if len(groups) >= MAX_GROUPS
             else ""
         )
@@ -501,7 +501,9 @@ async def _summarize(
             session_id=session_id,
             collection=collection,
             groups=groups,
-        ).from_outside()
+        ).from_outside(
+            *_outside_names(collection), [g.label for g in groups if g.label]
+        )
     (value,) = await collections_db().aggregate_rows(
         user_id, collection.id, [aggregate], summary.conditions
     )
@@ -510,7 +512,7 @@ async def _summarize(
         session_id=session_id,
         collection=collection,
         value=value,
-    ).from_outside()
+    ).from_outside(*_outside_names(collection))
 
 
 class _Summarize(BaseModel):

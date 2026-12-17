@@ -508,5 +508,8 @@ async def test_a_summary_cut_at_the_group_limit_says_so(user_id: str):
 
     summary = await collections_tool._summarize(user_id, args, "", "session")
 
-    assert len(getattr(summary, "groups")) == MAX_GROUPS
-    assert "narrow the conditions" in getattr(summary, "message")
+    groups, message = getattr(summary, "groups"), getattr(summary, "message")
+    assert len(groups) == MAX_GROUPS
+    # The oldest day is the one left out.
+    assert groups[0].label == (first + timedelta(days=1)).isoformat()
+    assert "for a date the newest" in message and "narrow the conditions" in message

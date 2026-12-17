@@ -24,7 +24,7 @@ MAX_NAME_CHARS = 80
 MAX_FIELD_NAME_CHARS = 60
 MAX_CONDITIONS = 3
 MAX_QUERY_LIMIT = 200
-# Groups a chart or a summary reads, the first in label order.
+# Groups a chart or a summary reads: the first in label order, or a date's newest.
 MAX_GROUPS = 100
 # Fields one link away a query fills in: two row buttons of six inputs each.
 MAX_HOPS = 12
