@@ -380,6 +380,81 @@ test("a row opens with every field, its held value and who changed what", async 
   expect(panel.getByText("$3,500")).toBeDefined();
 });
 
+test("only a change to a value looked up from a linked row says no rule ran on it", async () => {
+  serve([]);
+  server.use(
+    http.get(`${API}/invoices/rows/r1`, () =>
+      HttpResponse.json({
+        row: INV7,
+        related: [RELATED],
+        notes: [],
+        history: [
+          {
+            id: "h9",
+            at: "2026-11-21T14:11:00Z",
+            row_id: "r1",
+            row_title: "INV-7",
+            writer: "workflow:g1",
+            kind: "changed",
+            changes: { tier: { old: "Silver", new: "Gold" } },
+            looked_up: true,
+          },
+          {
+            id: "h8",
+            at: "2026-11-21T14:10:00Z",
+            row_id: "r1",
+            row_title: "INV-7",
+            writer: "workflow:g1",
+            kind: "changed",
+            changes: { total: { old: 300, new: 340 } },
+          },
+        ],
+      }),
+    ),
+  );
+  const panel = within(await openInvoice());
+
+  const notes = await panel.findAllByText(
+    "Rules don’t run on values looked up from a linked row.",
+  );
+  expect(
+    panel.getByText("A workflow changed total from 300 to 340"),
+  ).toBeDefined();
+  expect(notes).toHaveLength(1);
+  const entry = within(notes[0].closest("li") as HTMLElement);
+  expect(
+    entry.getByText("A workflow changed tier from Silver to Gold"),
+  ).toBeDefined();
+});
+
+test("a time in the row view shows in the zone the collection carries", async () => {
+  serve([]);
+  const fields = [...INVOICES.fields, { name: "sent", type: "date" }];
+  const row = {
+    ...INV7,
+    values: { ...INV7.values, sent: "2026-11-18T02:00:00Z" },
+  };
+  server.use(
+    http.get(`${API}/invoices`, () =>
+      HttpResponse.json({
+        collection: { ...INVOICES, fields },
+        limits: LIMITS,
+        zone: "America/New_York",
+      }),
+    ),
+    http.get(`${API}/invoices/rows/r1`, () =>
+      HttpResponse.json({ row, related: [], notes: [], history: [] }),
+    ),
+    // The profile's zone is not the one the server reads edits in.
+    http.get("/api/proxy/api/auth/user/timezone", () =>
+      HttpResponse.json({ timezone: "Asia/Tokyo" }),
+    ),
+  );
+  const panel = within(await openInvoice());
+
+  expect(await panel.findByText("2026-11-17 21:00 EST")).toBeDefined();
+});
+
 test("keeping my value from the row view declines the newer one", async () => {
   const writes: Write[] = [];
   serve(writes);
@@ -602,6 +677,47 @@ test("a failed lookup of the rows linking here says so and can be retried", asyn
   expect(
     await panel.findByRole("button", { name: "Customs fee" }),
   ).toBeDefined();
+});
+
+test("the rows linking here show a placeholder while they load", async () => {
+  serve([]);
+  const held: (() => void)[] = [];
+  let released = false;
+  function release() {
+    released = true;
+    held.splice(0).forEach((resolve) => resolve());
+  }
+  const asked = new Promise<void>((started) => {
+    server.use(
+      http.get(`${API}/invoices/rows/r1/related`, async () => {
+        started();
+        if (!released) {
+          await new Promise<void>((resolve) => held.push(resolve));
+        }
+        return HttpResponse.json({
+          rows: [line("l1", "Customs fee")],
+          total: 1,
+        });
+      }),
+    );
+  });
+
+  // Opening the row starts the held request, so it is released however this ends.
+  try {
+    const panel = within(await openInvoice());
+    await asked;
+    const section = await panel.findByRole("region", {
+      name: "Invoice lines linking here",
+    });
+    expect(section.querySelector('[data-slot="skeleton"]')).not.toBeNull();
+    expect(within(section).queryAllByRole("listitem")).toHaveLength(0);
+    release();
+    expect(
+      await panel.findByRole("button", { name: "Customs fee" }),
+    ).toBeDefined();
+  } finally {
+    release();
+  }
 });
 
 test("a note that fails to delete says the delete failed", async () => {

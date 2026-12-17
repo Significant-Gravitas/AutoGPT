@@ -24,7 +24,7 @@ MAX_NAME_CHARS = 80
 MAX_FIELD_NAME_CHARS = 60
 MAX_CONDITIONS = 3
 MAX_QUERY_LIMIT = 200
-# Groups a chart or a summary reads, the first in label order.
+# Groups a chart or a summary reads: the first in label order, or a date's newest.
 MAX_GROUPS = 100
 # Fields one link away a query fills in: two row buttons of six inputs each.
 MAX_HOPS = 12
@@ -55,11 +55,29 @@ class FieldType(str, Enum):
     SELECT = "select"
     MULTI_SELECT = "multi_select"
     CHECKBOX = "checkbox"
-    URL = "url"
-    EMAIL = "email"
+    URL = "text.url"
+    EMAIL = "text.email"
+    PHONE = "text.phone"
     LINK = "link"
     # Files in the owner's workspace, held by reference.
     FILE = "file"
+
+    @property
+    def is_text(self) -> bool:
+        """Text, plain or with a format: searched, matched and sorted as text."""
+        return self is FieldType.TEXT or self.value.startswith("text.")
+
+
+# The types a key can have; a type added later is refused until it is listed here.
+KEY_TYPES = frozenset(
+    {
+        FieldType.TEXT,
+        FieldType.NUMBER,
+        FieldType.URL,
+        FieldType.EMAIL,
+        FieldType.PHONE,
+    }
+)
 
 
 class CollectionField(BaseModel):
@@ -69,6 +87,9 @@ class CollectionField(BaseModel):
     unit: str | None = None
     # Earlier names of a renamed field, so a writer using one still lands here.
     aliases: list[str] = Field(default_factory=list)
+    # Named by a workflow, Otto, an expert or an import rather than the owner:
+    # outside text, which Otto's read screen judges.
+    named_from_outside: bool = False
     # A link field's target collection id; with owns, its rows are children of
     # the row each links to.
     target: str | None = None
@@ -127,11 +148,6 @@ def workflow_writer(graph_id: str) -> Writer:
     return f"workflow:{graph_id}"
 
 
-def graph_of(writer: Writer) -> str | None:
-    """The workflow a workflow writer names."""
-    return writer.removeprefix("workflow:") if writer.startswith("workflow:") else None
-
-
 def expert_writer(expert_id: str) -> Writer:
     return f"expert:{expert_id}"
 
@@ -160,6 +176,8 @@ class CollectionInfo(BaseModel):
     updated_at: datetime
     # A changed formula is being worked out again for every row.
     recomputing: bool = False
+    # As on a field: the name came from someone other than the owner.
+    named_from_outside: bool = False
 
 
 class LinkRef(BaseModel):
@@ -205,6 +223,13 @@ class CollectionRowRecord(BaseModel):
     def outside_values(self) -> dict[str, Any]:
         """Every value but those only the owner ever typed."""
         return {k: v for k, v in self.values.items() if k not in self.typed_fields}
+
+    def linked_values(self) -> list[Any]:
+        """What this row shows of other rows: the titles of the rows it links to
+        and of those a held value would link, and its values one link away."""
+        titles = [ref.title for refs in self.links.values() for ref in refs]
+        held = [t for held in self.pending_from.values() for t in held.titles or []]
+        return [part for part in (titles, held, list(self.hops.values())) if part]
 
 
 ChangeKind = Literal[
@@ -266,6 +291,8 @@ class RowChange(BaseModel):
     restorable: bool = False
     # The row is no longer in the collection: deleted, kept or not.
     row_gone: bool = False
+    # A formula's value looked up from another row changed, which runs no rule.
+    looked_up: bool = False
 
 
 class RowNote(BaseModel):
@@ -311,7 +338,8 @@ ConditionOp = Literal[
     "next_days",
     "this_month",
 ]
-Scalar = Annotated[str, Field(max_length=500)] | float | bool | None
+# int before float: pydantic would read 1042 as 1042.0, and a long id would lose digits.
+Scalar = Annotated[str, Field(max_length=500)] | int | float | bool | None
 
 
 class Condition(BaseModel):
@@ -407,8 +435,12 @@ class OwnedRowsError(CollectionError):
     """A delete would take rows that belong to the deleted ones with it."""
 
     def __init__(self, message: str, children: int):
-        super().__init__(message)
+        # Both in args, so the error crosses the DatabaseManager RPC as itself.
+        super().__init__(message, children)
         self.children = children
+
+    def __str__(self) -> str:
+        return str(self.args[0])
 
 
 class StaleRowError(CollectionError):

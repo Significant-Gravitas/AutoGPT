@@ -25,6 +25,10 @@ const USER_PAYLOAD_KEYS = new Set([
   // A collection row's cells: a text or date cell holds the string as stored.
   "values",
   "pending",
+  // A row's values one link away, which are another row's cells.
+  "hops",
+  // Text someone gave, never a server timestamp: a linked row's title among them.
+  "title",
 ]);
 
 /**

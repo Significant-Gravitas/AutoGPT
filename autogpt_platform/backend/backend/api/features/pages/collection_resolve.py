@@ -60,6 +60,7 @@ async def resolve_collection(
     sources: PageSources,
     user_id: str,
     today: date,
+    zone: str,
 ) -> PageSection:
     by_name = _by_name(source.fields)
     buttons = _buttons(section_buttons(section), sources, by_name)
@@ -72,28 +73,29 @@ async def resolve_collection(
         "index": index,
         "collection_id": source.id,
         "collection_name": source.name,
+        "collection_named_from_outside": source.named_from_outside,
         "paused_rules": await source.paused_rules(user_id),
         "recomputing": source.recomputing,
     }
     if isinstance(section, CollectionTableSection):
         return await _table(
-            section, source, user_id, today, by_name, keep, buttons, base
+            section, source, user_id, today, zone, by_name, keep, buttons, base
         )
     if isinstance(section, CollectionNumbersSection):
         return await _numbers(section, source, user_id, today, by_name, base)
     if isinstance(section, CollectionBoardSection):
         return await _board(
-            section, source, user_id, today, by_name, keep, buttons, base
+            section, source, user_id, today, zone, by_name, keep, buttons, base
         )
     if isinstance(section, CollectionCardsSection):
         return await _cards(
-            section, source, user_id, today, by_name, keep, buttons, base
+            section, source, user_id, today, zone, by_name, keep, buttons, base
         )
     if isinstance(section, CollectionActivitySection):
         changes = await source.activity(user_id, section.limit)
         return PageCollectionActivity(
             kind="collection_activity",
-            columns=[_column(f) for f in source.fields],
+            columns=[_column(f, zone) for f in source.fields],
             changes=changes,
             **base,
         )
@@ -106,6 +108,7 @@ async def _table(
     source: RowSource,
     user_id: str,
     today: date,
+    zone: str,
     by_name: dict[str, CollectionField],
     keep: set[str],
     buttons: list[PageButton],
@@ -119,7 +122,7 @@ async def _table(
             sort=section.sort,
             limit=TABLE_PAGE_ROWS,
             today=today,
-            hops=_hops(keep),
+            hops=_hops(keep, by_name),
         ),
     )
     names = {field.name for field in shown} | keep
@@ -127,7 +130,7 @@ async def _table(
         kind="collection_table",
         **base,
         title=section.title,
-        columns=[_column(f) for f in shown],
+        columns=[_column(f, zone) for f in shown],
         dropped_columns=[c for c in section.columns if c.casefold() not in by_name],
         rows=[_only(row, names) for row in page.rows],
         total=page.total,
@@ -178,6 +181,7 @@ async def _board(
     source: RowSource,
     user_id: str,
     today: date,
+    zone: str,
     by_name: dict[str, CollectionField],
     keep: set[str],
     buttons: list[PageButton],
@@ -195,7 +199,7 @@ async def _board(
                     conditions=[*section.filter, _in_column(group, option)],
                     limit=BOARD_COLUMN_ROWS,
                     today=today,
-                    hops=_hops(keep),
+                    hops=_hops(keep, by_name),
                 ),
             )
             for option in options
@@ -217,8 +221,8 @@ async def _board(
         **base,
         title=section.title,
         group_by=group.name,
-        card_title=_column(title),
-        card_fields=[_column(f) for f in fields],
+        card_title=_column(title, zone),
+        card_fields=[_column(f, zone) for f in fields],
         image_field=next(iter(image), None),
         columns=columns,
         read_only=not (section.editable and source.writable),
@@ -231,6 +235,7 @@ async def _cards(
     source: RowSource,
     user_id: str,
     today: date,
+    zone: str,
     by_name: dict[str, CollectionField],
     keep: set[str],
     buttons: list[PageButton],
@@ -245,7 +250,7 @@ async def _cards(
             sort=section.sort,
             limit=section.limit,
             today=today,
-            hops=_hops(keep),
+            hops=_hops(keep, by_name),
         ),
     )
     image = _image(section.image_field, by_name)
@@ -254,8 +259,8 @@ async def _cards(
         kind="collection_cards",
         **base,
         title=section.title,
-        card_title=_column(title),
-        card_fields=[_column(f) for f in fields],
+        card_title=_column(title, zone),
+        card_fields=[_column(f, zone) for f in fields],
         image_field=next(iter(image), None),
         rows=[_only(row, names) for row in page.rows],
         total=page.total,
@@ -354,12 +359,14 @@ def _with_count(title: str | None, shown: int, total: int) -> str | None:
     return f"{title} · {note}"[:120] if title else note
 
 
-def _column(field: CollectionField) -> PageTableColumn:
+def _column(field: CollectionField, zone: str) -> PageTableColumn:
     return PageTableColumn(
         field=field.name,
         type=field.type,
+        zone=zone if field.type is FieldType.DATE else None,
         options=field.options,
         unit=field.unit,
+        named_from_outside=field.named_from_outside,
         target=field.target,
         many=field.many,
         formula=field.formula,
@@ -390,8 +397,9 @@ def _only(row: CollectionRowRecord, names: set[str]) -> CollectionRowRecord:
     )
 
 
-def _hops(keep: set[str]) -> list[str]:
-    return sorted(name for name in keep if "." in name)
+def _hops(keep: set[str], by_name: dict[str, CollectionField]) -> list[str]:
+    # A field's own name with a dot in it ("Company.f1") is that field, not a hop.
+    return sorted(n for n in keep if "." in n and n.casefold() not in by_name)
 
 
 def _number_text(value: float | None, field: CollectionField | None, op: str) -> str:

@@ -5,10 +5,11 @@ import {
   useEditCollectionRow,
   useKeepCollectionRowValues,
 } from "@/app/api/__generated__/endpoints/collections/collections";
+import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { TableRow } from "./helpers";
 
 interface OwnedDelete {
@@ -21,6 +22,8 @@ export function useRowWrites(collectionID: string) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [owned, setOwned] = useState<OwnedDelete | null>(null);
+  // Row id -> the version each of our saves began on -> the version it made.
+  const ownSaves = useRef<Record<string, Record<number, number>>>({});
 
   function refresh() {
     return queryClient.invalidateQueries({
@@ -62,29 +65,56 @@ export function useRowWrites(collectionID: string) {
     onSuccess: refresh,
     onError: (e: unknown) => onWriteError(e),
   };
-  // A refused edit keeps its text open, and a second save replaces the row.
+  // A refused edit's toast is its caller's: saveCell says how to try again.
   const edit = useEditCollectionRow({
     mutation: {
-      onSuccess: refresh,
-      onError: (e: unknown) =>
-        onWriteError(e, "Save again to replace it with yours."),
+      onSuccess: (response, { rowId, data }) =>
+        onSaved(rowId, data.based_on, okData(response)),
     },
   });
   const add = useAddCollectionRow({ mutation });
   const remove = useDeleteCollectionRow({
     mutation: { onSuccess: refresh, onError: onDeleteError },
   });
-  const accept = useAcceptCollectionRowValues({ mutation });
-  const keep = useKeepCollectionRowValues({ mutation });
+  const accept = useAcceptCollectionRowValues({
+    mutation: {
+      onSuccess: (response, { rowId, data }) =>
+        onSaved(rowId, data.based_on, okData(response)),
+      onError: (e: unknown) => onWriteError(e),
+    },
+  });
+  const keep = useKeepCollectionRowValues({
+    mutation: {
+      onSuccess: (response, { rowId, data }) =>
+        onSaved(rowId, data.based_on, okData(response)),
+      onError: (e: unknown) => onWriteError(e),
+    },
+  });
 
   function choose(row: TableRow, field: string, use: boolean) {
     return settled(
       (use ? accept : keep).mutateAsync({
         collectionId: collectionID,
         rowId: row.id,
-        data: { fields: [field], based_on: row.revision },
+        data: { fields: [field], based_on: basedOnLatest(row, row.revision) },
       }),
     );
+  }
+
+  function onSaved(rowID: string, from: number, saved: TableRow | undefined) {
+    // An accept or keep that changed nothing returns the version it began on.
+    if (saved && saved.revision > from) {
+      ownSaves.current[rowID] = {
+        ...ownSaves.current[rowID],
+        [from]: saved.revision,
+      };
+    }
+    return refresh();
+  }
+
+  // Until the refetch lands, the row still shows the version a save of ours replaced.
+  function basedOnLatest(row: TableRow, revision: number) {
+    return afterOwnSaves(ownSaves.current[row.id], revision);
   }
 
   return {
@@ -100,13 +130,23 @@ export function useRowWrites(collectionID: string) {
       field: string,
       value: unknown,
       basedOn = row.revision,
+      // A refused edit keeps its text open, and a second save replaces the row.
+      conflictHint = "Save again to replace it with yours.",
     ) {
       return settled(
-        edit.mutateAsync({
-          collectionId: collectionID,
-          rowId: row.id,
-          data: { values: { [field]: value }, based_on: basedOn },
-        }),
+        edit
+          .mutateAsync({
+            collectionId: collectionID,
+            rowId: row.id,
+            data: {
+              values: { [field]: value },
+              based_on: basedOnLatest(row, basedOn),
+            },
+          })
+          .catch((error: unknown) => {
+            onWriteError(error, conflictHint);
+            throw error;
+          }),
       );
     },
     addRow(values: Record<string, unknown>) {
@@ -125,7 +165,8 @@ export function useRowWrites(collectionID: string) {
           rowId: row.id,
           params: withChildren ? { with_children: true } : undefined,
         });
-        setOwned(null);
+        // Only its own question: another row's may have opened meanwhile.
+        setOwned((current) => (current?.row.id === row.id ? null : current));
         return true;
       } catch (error) {
         const children = ownedCount(error);
@@ -150,6 +191,17 @@ async function settled(write: Promise<unknown>) {
   } catch {
     return false;
   }
+}
+
+/** *revision*, carried past every version only our own saves made; another
+ * writer's version breaks the chain, so their change still refuses the save. */
+function afterOwnSaves(
+  saves: Record<number, number> | undefined,
+  revision: number,
+) {
+  let at = revision;
+  while (saves?.[at] !== undefined) at = saves[at];
+  return at;
 }
 
 function ownedCount(error: unknown): number | null {

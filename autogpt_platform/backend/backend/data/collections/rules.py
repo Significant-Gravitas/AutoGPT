@@ -6,24 +6,33 @@ from typing import Any
 from prisma.models import (
     AgentGraphExecution,
     ChatMessage,
+    ChatSession,
+    Collection,
     CollectionRule,
     CollectionRuleFire,
 )
 
 from backend.data.db import execute_raw_with_schema
 
+from .fields import FieldSet, stored_fields
+from .model import CollectionField
 from .rule_model import NO_CAUSE, RuleCause
 
 # ExecutionTrigger.COLLECTION, written here so the store needn't import the executor.
 RULE_TRIGGER = "collection"
 # ExecutionTrigger.SUBGRAPH: a sub-workflow's run, its parent run in triggerRef.
 SUBGRAPH_TRIGGER = "subgraph"
+# ExecutionTrigger.COPILOT: a workflow Otto started, its chat in triggerRef.
+COPILOT_TRIGGER = "copilot"
 # On an Otto turn's user message, the run that turn runs inside: an AutoPilot step
 # sets it, so the step's collection writes are its run's, as a block's are.
 TURN_RUN_KEY = "graph_run_id"
 # On a turn another chat sent (a sub-session, a delegated task, a message), the
 # sending chat, as expert_delegation.sent_from_metadata writes it.
 SENT_FROM_KEY = "from_session_id"
+# A finished background subtask's report, which background_task.task_metadata
+# stamps on the chat that launched it; its turn goes on with the launching turn.
+STAGE_KEY, FOLLOW_UP = "background_task_stage", "followup"
 
 
 async def cause_of_write(
@@ -46,14 +55,56 @@ async def cause_of_run(tx: Any, user_id: str, run: str | None) -> RuleCause:
     execution = await _top_run(tx, user_id, run)
     if execution is None:
         return NO_CAUSE
-    if execution.triggerSource != RULE_TRIGGER or not execution.triggerRef:
+    starter = await _started_by(tx, user_id, execution)
+    if starter.triggerSource != RULE_TRIGGER or not starter.triggerRef:
         return RuleCause(run_id=execution.id)
     fire = await CollectionRuleFire.prisma(tx).find_first(
-        where={"id": execution.triggerRef, "userId": user_id}
+        where={"id": starter.triggerRef, "userId": user_id}
     )
     if fire is None:
         return RuleCause(run_id=execution.id)
     return RuleCause(rule_id=fire.ruleId, depth=fire.depth, run_id=execution.id)
+
+
+async def pause_on_removed_fields(
+    tx: Any, collection: Collection, removed: list[str]
+) -> None:
+    """Pause each listening rule that watches a removed field or feeds a workflow
+    input from one; *collection* is as it was before the change."""
+    fields = FieldSet(stored_fields(collection.fields))
+    gone = {f.name for name in removed if (f := fields.find(name)) is not None}
+    if not gone:
+        return
+    listening = await CollectionRule.prisma(tx).find_many(
+        where={"collectionId": collection.id, "enabled": True, "pausedReason": None}
+    )
+    for rule in listening:
+        read = [_source(fields, name) for name in _named(rule)]
+        hit = next((f.name for f in read if f is not None and f.name in gone), None)
+        if hit is not None:
+            await pause(tx, rule, removed_reason(hit))
+
+
+def missing_field(rule: CollectionRule, fields: FieldSet) -> str | None:
+    """The first field *rule* watches or feeds an input from that *fields* lacks."""
+    return next(
+        (n.partition(".")[0] for n in _named(rule) if _source(fields, n) is None),
+        None,
+    )
+
+
+def removed_reason(field: str) -> str:
+    return f"Its field '{field}' was removed"
+
+
+def _named(rule: CollectionRule) -> list[str]:
+    inputs = rule.inputs if isinstance(rule.inputs, dict) else {}
+    return [n for n in [rule.field or "", *map(str, inputs.values())] if n]
+
+
+def _source(fields: FieldSet, name: str) -> CollectionField | None:
+    # A source is a field's whole name, or a link field and a field it reads.
+    return fields.find(name) or fields.find(name.partition(".")[0])
 
 
 async def _top_run(tx: Any, user_id: str, run: str) -> AgentGraphExecution | None:
@@ -76,30 +127,71 @@ async def _top_run(tx: Any, user_id: str, run: str) -> AgentGraphExecution | Non
     return execution
 
 
+async def _started_by(
+    tx: Any, user_id: str, execution: AgentGraphExecution
+) -> AgentGraphExecution:
+    # A workflow Otto starts names only its chat; the run that chat's turn runs
+    # inside is the one whose rule, and depth, it answers to.
+    seen = {execution.id}
+    while execution.triggerSource == COPILOT_TRIGGER and execution.triggerRef:
+        parent = await _run_of_turn(tx, user_id, execution.triggerRef)
+        found = await _top_run(tx, user_id, parent) if parent else None
+        if found is None or found.id in seen:
+            break
+        seen.add(found.id)
+        execution = found
+    return execution
+
+
 async def _run_of_turn(tx: Any, user_id: str, session: str) -> str | None:
     # The turn's message is stored before its tools run, so it is the latest; a
     # turn another chat sent runs inside the run that chat's turn runs in.
     seen: set[str] = set()
     while session not in seen:
         seen.add(session)
+        message = await _turn_message(tx, user_id, session)
+        if message is None:
+            return None
+        metadata = message.metadata if isinstance(message.metadata, dict) else {}
+        run, sender = metadata.get(TURN_RUN_KEY), metadata.get(SENT_FROM_KEY)
+        if isinstance(run, str):
+            return run
+        if not isinstance(sender, str):
+            # A background subtask's turn names no sender; its chat names its parent.
+            sender = _delegated_by(message.Session)
+        if sender is None:
+            return None
+        session = sender
+    return None
+
+
+async def _turn_message(tx: Any, user_id: str, session: str) -> ChatMessage | None:
+    """The chat's latest user message, past any background follow-ups to the turn
+    that launched their task."""
+    before: dict[str, Any] = {}
+    while True:
         message = await ChatMessage.prisma(tx).find_first(
             where={
                 "sessionId": session,
                 "role": "user",
                 "Session": {"is": {"userId": user_id}},
+                **before,
             },
             order={"sequence": "desc"},
+            include={"Session": True},
         )
-        metadata = message.metadata if message else None
-        if not isinstance(metadata, dict):
+        if message is None:
             return None
-        run, sender = metadata.get(TURN_RUN_KEY), metadata.get(SENT_FROM_KEY)
-        if isinstance(run, str):
-            return run
-        if not isinstance(sender, str):
-            return None
-        session = sender
-    return None
+        metadata = message.metadata
+        if not isinstance(metadata, dict) or metadata.get(STAGE_KEY) != FOLLOW_UP:
+            return message
+        before = {"sequence": {"lt": message.sequence}}
+
+
+def _delegated_by(chat: ChatSession | None) -> str | None:
+    metadata = chat.metadata if chat and isinstance(chat.metadata, dict) else {}
+    parent = metadata.get("delegated_by_session_id")
+    return parent if isinstance(parent, str) else None
 
 
 async def pause(tx: Any, rule: CollectionRule, reason: str) -> None:

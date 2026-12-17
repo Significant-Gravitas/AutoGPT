@@ -10,9 +10,11 @@ import { useRulesPanel } from "./useRulesPanel";
 
 interface Props {
   collectionID: string;
+  zone: string | null;
+  dateFields: string[];
 }
 
-export function RulesPanel({ collectionID }: Props) {
+export function RulesPanel({ collectionID, zone, dateFields }: Props) {
   const panel = useRulesPanel(collectionID);
   return (
     <section aria-label="Rules" className="flex flex-col gap-2">
@@ -44,6 +46,7 @@ export function RulesPanel({ collectionID }: Props) {
           <RuleItem
             key={rule.id}
             rule={rule}
+            zone={rule.field && dateFields.includes(rule.field) ? zone : null}
             onEnabled={(enabled) => panel.setEnabled(rule.id, enabled)}
             onDelete={() => panel.deleteRule(rule.id)}
           />
@@ -55,10 +58,12 @@ export function RulesPanel({ collectionID }: Props) {
 
 function RuleItem({
   rule,
+  zone,
   onEnabled,
   onDelete,
 }: {
   rule: CollectionRuleInfo;
+  zone: string | null;
   onEnabled(enabled: boolean): void;
   onDelete(): void;
 }) {
@@ -76,7 +81,7 @@ function RuleItem({
           {rule.name}
         </Text>
         <Text variant="small" tone="secondary">
-          {ruleSentence(rule)}
+          {ruleSentence(rule, zone)}
         </Text>
         {rule.enabled && rule.paused_reason ? (
           <Text variant="small" tone="warning-strong">

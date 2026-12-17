@@ -16,8 +16,6 @@ MAX_FORMULA_DEPTH = 3
 _VALUE_TYPES = {
     FieldType.NUMBER: FieldType.NUMBER,
     FieldType.TEXT: FieldType.TEXT,
-    FieldType.URL: FieldType.TEXT,
-    FieldType.EMAIL: FieldType.TEXT,
     FieldType.SELECT: FieldType.TEXT,
     FieldType.DATE: FieldType.DATE,
     FieldType.CHECKBOX: FieldType.CHECKBOX,
@@ -362,7 +360,8 @@ def _value_type(field: CollectionField) -> FieldType:
         )
     if field.type is FieldType.FILE:
         raise CollectionError(f"'{field.name}' holds files, which a formula can't read")
-    return _VALUE_TYPES[field.type]
+    # A URL, an email or a phone number is read as the text it holds.
+    return FieldType.TEXT if field.type.is_text else _VALUE_TYPES[field.type]
 
 
 def _rollup_type(fn: str, field: CollectionField | None) -> FieldType:

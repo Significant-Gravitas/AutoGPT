@@ -36,8 +36,14 @@ from backend.copilot.scheduled_chats.outcomes import (
     text_hash,
     tool_failure_detail,
 )
+from backend.copilot.scheduled_chats.run_log import (
+    finished_event,
+    run_result,
+    started_event,
+)
 from backend.copilot.scheduled_chats.service import ScheduledRun
 from backend.copilot.tools.models import ResponseType
+from backend.data.activity_event import ActivityEventDraft
 from backend.monitoring.instrumentation import COPILOT_SCHEDULED_TURN_FAILURES
 from backend.util.clients import get_database_manager_async_client
 
@@ -48,6 +54,8 @@ logger = logging.getLogger(__name__)
 # How long a finished turn may spend recording its outcome. The turn is
 # already marked done; this only holds the worker.
 _RECORD_TIMEOUT_SECONDS = 20
+# How long a starting routine turn may spend logging that it started.
+_LOG_START_TIMEOUT_SECONDS = 5
 
 # A tool's error text can quote the user's data, and neither the log sinks nor
 # Sentry are redacted, so a failure is reported by its error code alone.
@@ -140,8 +148,23 @@ class ScheduledTurnWatch:
         reason = self._pause.get("reason")
         return PAUSE_ERROR_CODES.get(reason) if isinstance(reason, str) else None
 
+    async def start(self) -> None:
+        """Log that a routine's run started, for its run history. Never
+        raises, and bounded: the turn is about to run."""
+        routine_id = self._routine_id()
+        if routine_id is None:
+            return
+        draft = started_event(
+            routine_id=routine_id,
+            turn_id=self._entry.turn_id,
+            session_id=self._entry.session_id,
+            title=self._title(),
+        )
+        await self._log(draft, _LOG_START_TIMEOUT_SECONDS)
+
     async def record(self, turn_error: str | None) -> None:
-        """Count this run toward its schedule's failure streak.
+        """Count this run toward its schedule's failure streak, and log how a
+        routine's run ended for its run history.
 
         Never raises, and bounded: it runs in the turn's cleanup, after the
         turn has been marked done.
@@ -151,6 +174,7 @@ class ScheduledTurnWatch:
             # chat is the user's, not a schedule that can be paused.
             return
         outcome = self.outcome(turn_error)
+        await self._log_finished(turn_error, outcome)
         schedule_key = self._origin.routine_id or self._origin.schedule_id
         if outcome.neutral or schedule_key is None or self._entry.user_id is None:
             return
@@ -160,7 +184,7 @@ class ScheduledTurnWatch:
             schedule_id=self._origin.schedule_id,
             routine_id=self._origin.routine_id,
             session_id=self._entry.session_id,
-            title=schedule_title(routine_title=None, message=self._entry.message),
+            title=self._title(),
             outcome=outcome,
         )
         try:
@@ -173,6 +197,52 @@ class ScheduledTurnWatch:
                 "Could not record scheduled copilot turn %s toward its schedule's "
                 "failure streak",
                 self._entry.turn_id,
+                exc_info=True,
+            )
+
+    async def _log_finished(self, turn_error: str | None, outcome: RunOutcome) -> None:
+        routine_id = self._routine_id()
+        if routine_id is None:
+            return
+        status, reason = run_result(
+            outcome,
+            cancelled=turn_error == stream_registry.CANCELLED_MESSAGE,
+            # A pause at the account's own allowance, not the run's limits.
+            usage_limit=self._pause is not None and self._landed_error_code() is None,
+        )
+        draft = finished_event(
+            routine_id=routine_id,
+            turn_id=self._entry.turn_id,
+            session_id=self._entry.session_id,
+            title=self._title(),
+            status=status,
+            reason=reason,
+        )
+        await self._log(draft, _RECORD_TIMEOUT_SECONDS)
+
+    def _routine_id(self) -> str | None:
+        if self._origin.purpose != "followup" or self._entry.user_id is None:
+            return None
+        return self._origin.routine_id
+
+    def _title(self) -> str:
+        return schedule_title(routine_title=None, message=self._entry.message)
+
+    async def _log(self, draft: ActivityEventDraft, timeout: float) -> None:
+        if self._entry.user_id is None:
+            return
+        try:
+            await asyncio.wait_for(
+                get_database_manager_async_client().create_activity_event(
+                    self._entry.user_id, draft
+                ),
+                timeout=timeout,
+            )
+        except Exception:
+            logger.warning(
+                "Could not log routine run %s (%s)",
+                self._entry.turn_id,
+                draft.event_type,
                 exc_info=True,
             )
 
