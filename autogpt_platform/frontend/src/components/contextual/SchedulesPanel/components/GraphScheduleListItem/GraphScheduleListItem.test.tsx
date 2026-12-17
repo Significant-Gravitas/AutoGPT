@@ -25,6 +25,19 @@ describe("GraphScheduleListItem", () => {
     expect(screen.queryByText("Pending")).toBeNull();
   });
 
+  it("does not suggest resuming a finished one-time schedule", async () => {
+    render(
+      <GraphScheduleListItem
+        schedule={{ ...schedule, cron: "", next_run_time: "" }}
+      />,
+    );
+    await userEvent.setup().click(screen.getByLabelText("View schedule"));
+    expect(await screen.findByText("Next run")).toBeDefined();
+    expect(
+      screen.queryAllByTitle("Ask Otto to resume this schedule in chat."),
+    ).toHaveLength(0);
+  });
+
   it("shows the relative next run in both the row and the dialog", async () => {
     // The other side of nextRunValue: a schedule that is actually going to
     // fire. The row prefixes it, the dialog shows it bare, and neither says
@@ -35,7 +48,9 @@ describe("GraphScheduleListItem", () => {
         schedule={{ ...schedule, next_run_time: future }}
       />,
     );
-    expect(screen.getByText(/^Next in about 1 hour$/)).toBeDefined();
+    expect(screen.getByText(/^Next in about 1 hour$/).title).toBe(
+      new Date(future).toString(),
+    );
     expect(screen.queryByText("Paused")).toBeNull();
 
     await userEvent.setup().click(screen.getByLabelText("View schedule"));
