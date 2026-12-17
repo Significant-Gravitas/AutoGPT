@@ -115,7 +115,7 @@ async def test_invalid_model_guidance_does_not_echo_provider_payload():
     assert "https://developers.openai.com/api/docs/models" in message
 
 
-@pytest.mark.parametrize("max_tokens", [1, 2, None])
+@pytest.mark.parametrize("max_tokens", [1, 2, 600, None])
 async def test_context_retry_keeps_outgoing_token_budget_positive(
     max_tokens: int | None,
 ):
@@ -136,11 +136,13 @@ async def test_context_retry_keeps_outgoing_token_budget_positive(
     expected = [max_tokens or model.max_output_tokens]
     for _ in range(4):
         expected.append(max(1, int(expected[-1] * 0.85)))
-    # A cap of 512 or less goes out at the small-call floor, so a model that
-    # reasons has room to answer; the block's own budget still shrinks.
+    # A first cap of 512 or less goes out at the small-call floor, so a model
+    # that reasons has room to answer. Once the provider says the reply didn't
+    # fit, each retry sends the reduced cap itself: the floor can't undo it.
+    first = expected[0]
     sent = [
-        SMALL_CALL_REASONING_FLOOR if cap <= NO_REASONING_MAX_TOKENS else cap
-        for cap in expected
+        SMALL_CALL_REASONING_FLOOR if first <= NO_REASONING_MAX_TOKENS else first,
+        *expected[1:],
     ]
     assert [r["max_tokens"] for r in requests] == sent
     assert data.max_tokens == max(1, int(expected[-1] * 0.85))

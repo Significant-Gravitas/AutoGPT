@@ -1139,8 +1139,9 @@ class TestSmallCallWireRequest:
 class TestSmallCallReasoning:
     """A model's reasoning on OpenRouter counts against ``max_tokens``, so a
     small call on a model that reasons by default asks for its least: none on
-    Claude 5, the least effort plus a raised cap on a model in the table.
-    Bigger calls and other models keep theirs."""
+    Claude 5, the least effort plus a raised cap on a model in the table. A
+    model with no entry keeps its own reasoning, with the raised cap. Bigger
+    calls go as they are."""
 
     @pytest.mark.parametrize(
         ("model", "max_tokens", "off"),
