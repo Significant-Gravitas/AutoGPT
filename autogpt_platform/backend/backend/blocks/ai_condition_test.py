@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
+import openai
 import pytest
 
 from backend.blocks.ai_condition import (
@@ -302,6 +303,15 @@ class TestReasoningReplacementsAnswer:
         assert request["model"] == LLMModel.GEMINI_3_FLASH_PREVIEW.value
         assert "reasoning" not in request.get("extra_body", {})
         assert request["max_tokens"] == SMALL_CALL_REASONING_FLOOR
+
+    @pytest.mark.asyncio
+    async def test_a_new_openai_model_with_no_entry_gets_room_to_answer(self):
+        # Added to the catalog with no least effort listed: it reasons at its
+        # default effort, with room for the answer, and nothing it could refuse.
+        request = await _run_to_the_provider(LLMModel.GPT6_3_ASTRA)
+        assert request["model"] == LLMModel.GPT6_3_ASTRA.value
+        assert request["reasoning"] is openai.omit
+        assert request["max_output_tokens"] == SMALL_CALL_REASONING_FLOOR
 
     @pytest.mark.asyncio
     async def test_claude_with_no_entry_gets_room_to_answer(self):

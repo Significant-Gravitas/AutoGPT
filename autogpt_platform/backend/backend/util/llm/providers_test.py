@@ -28,7 +28,6 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from pydantic import ValidationError
 
-from backend.data.llm_registry.catalog import get_catalog
 from backend.util import egress_proxy
 from backend.util.llm import providers as providers_mod
 from backend.util.llm.http_attempts import record_http_request, record_http_response
@@ -777,7 +776,11 @@ class TestSmallCallNativeReasoning:
             # A model with no entry keeps its own effort, with room to reason.
             ("gpt-4.1", 16, (None, SMALL_CALL_REASONING_FLOOR)),
             ("gpt-6.3-astra", 16, (None, SMALL_CALL_REASONING_FLOOR)),
-            ("gpt-4.1", NO_REASONING_MAX_TOKENS + 1, (None, NO_REASONING_MAX_TOKENS + 1)),
+            (
+                "gpt-4.1",
+                NO_REASONING_MAX_TOKENS + 1,
+                (None, NO_REASONING_MAX_TOKENS + 1),
+            ),
         ],
     )
     def test_openai_least_effort_per_model(
