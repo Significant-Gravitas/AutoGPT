@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 
+from backend.copilot.learning.owner_actions import restore_version
 from backend.data import skill_version_store as store
 from backend.data import skill_versions as versions
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
@@ -14,20 +15,6 @@ from backend.data.skill_package import file_sha256
 from backend.data.skill_version_files import SkillVersionFile
 
 SCRIPT = SkillVersionFile.from_content("scripts/check.py", b"print('same')")
-
-
-async def _save(user: str, files=None, *, name: str = "store-check", **kwargs):
-    head = await versions.ensure_head(user, None, name)
-    return await versions.create_version(
-        user,
-        head=head,
-        content=f"Run {uuid4()}",
-        description="Store check",
-        triggers=[],
-        origin="saved_overnight",
-        files=files,
-        **kwargs,
-    )
 
 
 async def _held(user: str) -> set[str]:
@@ -355,6 +342,34 @@ async def test_a_version_pruned_mid_read_loses_its_files_and_lost_bytes_raise(
         await _cleanup(user)
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_pruned_version_cannot_be_restored(server, mocker):
+    """A pruned version has no body to restore, so the owner is told it can no
+    longer be used rather than handed an empty skill."""
+    mocker.patch.object(store, "MAX_VERSIONS_PER_SKILL", 1)
+    user = str(uuid4())
+    await _create_user(user)
+    try:
+        oldest = await _save(user)
+        await _save(user)
+        await _save(user)
+
+        stale = await versions.get_version(user, oldest.id)
+        assert stale is not None and stale.state == store.PRUNED_STATE
+
+        outcome = await restore_version(
+            user_id=user,
+            expert_id=None,
+            skill_name="store-check",
+            version_id=oldest.id,
+            actor_user_id=user,
+        )
+
+        assert outcome.status == "stale_eligibility"
+    finally:
+        await _cleanup(user)
+
+
 async def _settle(tasks: list[asyncio.Task]) -> None:
     """No save still holding the user's lock when the user row goes."""
     for task in tasks:
@@ -370,5 +385,19 @@ async def _edit(user: str, head, **kwargs):
         description="Edit",
         triggers=[],
         origin="edited",
+        **kwargs,
+    )
+
+
+async def _save(user: str, files=None, *, name: str = "store-check", **kwargs):
+    head = await versions.ensure_head(user, None, name)
+    return await versions.create_version(
+        user,
+        head=head,
+        content=f"Run {uuid4()}",
+        description="Store check",
+        triggers=[],
+        origin="saved_overnight",
+        files=files,
         **kwargs,
     )
