@@ -146,6 +146,7 @@
   "get_library_agent": "get_library_agent",
   "get_library_agent_by_graph_id": "get_library_agent_by_graph_id",
   "get_library_agent_id_by_graph_id": "get_library_agent_id_by_graph_id",
+  "get_library_agent_organizations_by_any_id": "get_library_agent_organizations_by_any_id",
   "get_library_agent_refs_by_graph_ids": "get_library_agent_refs_by_graph_ids",
   "get_link_token_info": "get_link_token_info",
   "get_link_token_status": "get_link_token_status",
@@ -157,6 +158,7 @@
   "get_or_create_human_review": "get_or_create_human_review",
   "get_or_create_workspace": "get_or_create_workspace",
   "get_org_credits": "get_org_credits",
+  "get_owned_graph_organizations": "get_owned_graph_organizations",
   "get_pending_alert_conditions": "get_pending_alert_conditions",
   "get_pending_publication_for_skill": "get_pending_publication_for_skill",
   "get_pending_reviews_for_chat_session": "get_pending_reviews_for_chat_session",
@@ -184,6 +186,7 @@
   "get_subscription_trial": "get_subscription_trial",
   "get_template": "get_template",
   "get_top_scored_runs": "get_top_scored_runs",
+  "get_unfinished_child_graph_execution_ids": "get_unfinished_child_graph_execution_ids",
   "get_usage_activation_state": "get_usage_activation_state",
   "get_user_by_id": "get_user_by_id",
   "get_user_chat_session_groups": "get_user_chat_session_groups",
@@ -201,6 +204,8 @@
   "get_users_with_matured_alerts": "get_users_with_matured_alerts",
   "get_version": "get_version",
   "get_version_packages": "get_version_packages",
+  "get_waiting_card_chat": "get_waiting_card_chat",
+  "get_waiting_review_ids_for_execution": "get_waiting_review_ids_for_execution",
   "get_workflow_label": "get_workflow_label",
   "get_workspace_file": "get_workspace_file",
   "get_workspace_file_by_path": "get_workspace_file_by_path",
@@ -283,7 +288,6 @@
   "reconcile_stripe_tier_for_user": "reconcile_stripe_tier_for_user",
   "record_bot_event": "record_bot_event",
   "record_chat_session_turn": "record_chat_session_turn",
-  "record_gate_approval": "record_gate_approval",
   "record_guild_joined": "record_guild_joined",
   "record_routine_fired": "record_routine_fired",
   "record_routine_thread": "record_routine_thread",
@@ -880,7 +884,6 @@
     "graph: backend.data.graph.GraphModel",
     "user_id: str",
     "hitl_safe_mode: bool = True",
-    "sensitive_action_safe_mode: bool = False",
     "create_library_agents_for_sub_graphs: bool = True",
     "folder_id: str | None = None",
     "is_hidden: bool = False",
@@ -1654,9 +1657,17 @@
   "get_library_agent_id_by_graph_id": {
    "params": [
     "user_id: str",
-    "graph_id: str"
+    "graph_id: str",
+    "organization_id: str | None = None"
    ],
    "returns": "str | None"
+  },
+  "get_library_agent_organizations_by_any_id": {
+   "params": [
+    "user_id: str",
+    "agent_ids: list[str]"
+   ],
+   "returns": "dict[str, list[str | None]]"
   },
   "get_library_agent_refs_by_graph_ids": {
    "params": [
@@ -1750,6 +1761,13 @@
     "org_id: str"
    ],
    "returns": "int"
+  },
+  "get_owned_graph_organizations": {
+   "params": [
+    "user_id: str",
+    "graph_ids: list[str]"
+   ],
+   "returns": "dict[str, str | None]"
   },
   "get_pending_alert_conditions": {
    "params": [
@@ -1915,7 +1933,8 @@
     "category: str | None = None",
     "page: int = 1",
     "page_size: int = 20",
-    "public_search: bool = False"
+    "public_search: bool = False",
+    "user_id: str | None = None"
    ],
    "returns": "backend.api.features.store.model.StoreAgentsResponse"
   },
@@ -1946,6 +1965,12 @@
     "limit: int"
    ],
    "returns": "list[backend.data.briefing_data.ScoredRun]"
+  },
+  "get_unfinished_child_graph_execution_ids": {
+   "params": [
+    "parent_exec_id: str"
+   ],
+   "returns": "list[str]"
   },
   "get_usage_activation_state": {
    "params": [
@@ -2068,6 +2093,20 @@
     "version_ids: list[str]"
    ],
    "returns": "dict[str, backend.api.features.store.skill_model.SkillVersionPackage]"
+  },
+  "get_waiting_card_chat": {
+   "params": [
+    "node_exec_ids: list[str]",
+    "user_id: str"
+   ],
+   "returns": "str | None"
+  },
+  "get_waiting_review_ids_for_execution": {
+   "params": [
+    "graph_exec_id: str",
+    "user_id: str"
+   ],
+   "returns": "list[str]"
   },
   "get_workflow_label": {
    "params": [
@@ -2522,7 +2561,8 @@
   },
   "list_workspace_folders": {
    "params": [
-    "workspace_id: str"
+    "workspace_id: str",
+    "include_internal: bool = True"
    ],
    "returns": "list[backend.data.workspace_folder.WorkspaceFolder]"
   },
@@ -2709,21 +2749,6 @@
     "turn_id: str"
    ],
    "returns": "bool"
-  },
-  "record_gate_approval": {
-   "params": [
-    "user_id: str",
-    "node_exec_id: str",
-    "graph_exec_id: str",
-    "graph_id: str",
-    "graph_version: int",
-    "input_data: dict[str, typing.Any] | list[typing.Any] | str | int | float | bool | None",
-    "block_name: str",
-    "message: str",
-    "organization_id: str | None = None",
-    "team_id: str | None = None"
-   ],
-   "returns": "backend.data.human_review.ReviewResult | None"
   },
   "record_guild_joined": {
    "params": [
