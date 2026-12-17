@@ -35207,7 +35207,7 @@
             "title": "Columns"
           },
           "rows": {
-            "items": { "items": {}, "type": "array" },
+            "items": { "items": {}, "type": "array", "maxItems": 30 },
             "type": "array",
             "maxItems": 200,
             "minItems": 1,
