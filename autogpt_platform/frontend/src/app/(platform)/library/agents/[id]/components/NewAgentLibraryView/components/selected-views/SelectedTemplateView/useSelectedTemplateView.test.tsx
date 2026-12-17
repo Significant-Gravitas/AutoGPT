@@ -1,5 +1,6 @@
 import { getGetV1GetSpecificGraphQueryKey } from "@/app/api/__generated__/endpoints/graphs/graphs";
 import { getGetV2GetLibraryAgentResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import {
   CredentialsProvidersContext,
   type CredentialsProvidersContextType,
@@ -445,7 +446,12 @@ function setupStepTemplate({ withOpenAI = false } = {}) {
 function renderStepTemplate({
   pinned,
   pending,
-}: { pinned?: boolean; pending?: Promise<void> } = {}) {
+  credentialsSchema,
+}: {
+  pinned?: boolean;
+  pending?: Promise<void>;
+  credentialsSchema?: LibraryAgent["credentials_input_schema"];
+} = {}) {
   const { agent, providers, saves, client, key } = setupStepTemplate({
     withOpenAI: !!pending,
   });
@@ -467,6 +473,8 @@ function renderStepTemplate({
             agent={{
               ...agent,
               graph_version: pinned ? 2 : 1,
+              credentials_input_schema:
+                credentialsSchema ?? agent.credentials_input_schema,
               input_schema: { properties: {} },
               trigger_setup_info: null,
             }}
@@ -510,6 +518,72 @@ test("an empty template field starts on a provider with a personal key", async (
   const provider = await screen.findByRole("combobox", { name: "Provider" });
   await waitFor(() => expect(provider.textContent).toBe("Anthropic"));
 });
+
+const modelField = {
+  credentials_provider: ["openai", "ollama"],
+  credentials_types: ["api_key"],
+  title: "Research",
+};
+
+test("marks optional and required template keys separately", async () => {
+  renderStepTemplate({
+    credentialsSchema: {
+      required: ["research"],
+      properties: {
+        research: modelField,
+        summary: { ...modelField, title: "Summary" },
+      },
+    },
+  });
+  expect(await screen.findByText("(optional)")).toBeDefined();
+  expect(screen.getByText("required")).toBeDefined();
+});
+
+test("distinguishes provider selectors even when the fields have the same title", async () => {
+  renderStepTemplate({
+    credentialsSchema: {
+      required: [],
+      properties: { first: modelField, second: modelField },
+    },
+  });
+  expect(
+    await screen.findByRole("combobox", { name: "Provider 1 of 2 (Research)" }),
+  ).toBeDefined();
+  expect(
+    screen.getByRole("combobox", { name: "Provider 2 of 2 (Research)" }),
+  ).toBeDefined();
+});
+
+test.each(["always", "if-selected"] as const)(
+  "a provider change on an empty field respects the %s clear policy",
+  async (clearOnProviderChange) => {
+    const onProviderChange = vi.fn();
+    const onSelectCredentials = vi.fn();
+    renderField(
+      <RunCredentialField
+        schema={{
+          ...modelField,
+          type: "object",
+          properties: {},
+          credentials_types: ["api_key"],
+        }}
+        clearOnProviderChange={clearOnProviderChange}
+        onProviderChange={onProviderChange}
+        onSelectCredentials={onSelectCredentials}
+      />,
+    );
+    await userEvent.click(screen.getByRole("combobox", { name: "Provider" }));
+    await userEvent.click(
+      await screen.findByRole("option", { name: /^openai$/i }),
+    );
+    expect(onProviderChange).toHaveBeenCalledWith("openai");
+    if (clearOnProviderChange === "always") {
+      expect(onSelectCredentials).toHaveBeenCalledWith(undefined);
+    } else {
+      expect(onSelectCredentials).not.toHaveBeenCalled();
+    }
+  },
+);
 
 test("waits for the step's provider before offering a personal fallback", async () => {
   let release!: () => void;
@@ -599,6 +673,7 @@ test("a provider edit while a step key loads keeps the field empty", async () =>
     );
     renderField(
       <RunCredentialField
+        clearOnProviderChange="always"
         schema={{
           type: "object",
           properties: {},

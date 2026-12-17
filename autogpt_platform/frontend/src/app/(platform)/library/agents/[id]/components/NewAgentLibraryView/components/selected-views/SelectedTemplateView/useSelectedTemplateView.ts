@@ -356,6 +356,7 @@ export function useSelectedTemplateView({
   return {
     template: query.data,
     versionAgent: version.versionAgent,
+    requiredCredentials: required,
     needsCredentialSave,
     hasNodeCredentialsError,
     retryNodeCredentials,

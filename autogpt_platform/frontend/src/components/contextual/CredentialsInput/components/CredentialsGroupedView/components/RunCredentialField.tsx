@@ -5,11 +5,15 @@ import { type ComponentProps, useId, useState } from "react";
 import { ProviderKeyNotice } from "./ProviderKeyNotice";
 
 type Props = ComponentProps<typeof CredentialsInput> & {
+  providerLabel?: string;
+  clearOnProviderChange: "always" | "if-selected";
   initialProvider?: string;
   onProviderChange?: (provider: string) => void;
 };
 
 export function RunCredentialField({
+  providerLabel,
+  clearOnProviderChange,
   initialProvider,
   onProviderChange,
   ...props
@@ -29,6 +33,7 @@ export function RunCredentialField({
       <Select
         id={id}
         label="Provider"
+        aria-label={providerLabel}
         placeholder="Choose a provider"
         options={providers.map((value) => ({
           value,
@@ -37,15 +42,11 @@ export function RunCredentialField({
         value={provider ?? ""}
         onValueChange={(next) => {
           if (next === provider) return;
-          if (onProviderChange) {
-            onProviderChange(next);
-            if (!selected) return;
-          } else {
-            // An empty template field may still be waiting for a saved
-            // step key. Record the edit so that key cannot replace it.
-            setChoice(next);
+          if (onProviderChange) onProviderChange(next);
+          else setChoice(next);
+          if (selected || clearOnProviderChange === "always") {
+            props.onSelectCredentials(undefined);
           }
-          props.onSelectCredentials(undefined);
         }}
       />
       {provider ? (

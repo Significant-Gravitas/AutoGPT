@@ -6,6 +6,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Input } from "@/components/atoms/Input/Input";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { RunCredentialField } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/components/RunCredentialField";
+import { getProviderLabels } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/helpers";
 import {
   getAgentCredentialsFields,
   getAgentInputFields,
@@ -56,6 +57,7 @@ export function SelectedTemplateView({
     handleStartTask,
     canStart,
     versionAgent,
+    requiredCredentials,
     needsCredentialSave,
     hasNodeCredentialsError,
     retryNodeCredentials,
@@ -80,6 +82,7 @@ export function SelectedTemplateView({
     : {};
   const inputFields = Object.entries(agentInputFields);
   const credentialFields = Object.entries(agentCredentialsFields);
+  const providerLabels = getProviderLabels(credentialFields);
   const triggerConfigFields = hasTriggerConfig
     ? Object.entries(getTriggerConfigFields(agent))
     : [];
@@ -224,6 +227,9 @@ export function SelectedTemplateView({
                   {credentialFields.map(([key, inputSubSchema]) => (
                     <RunCredentialField
                       key={key}
+                      isOptional={!requiredCredentials.includes(key)}
+                      providerLabel={providerLabels.get(key)}
+                      clearOnProviderChange="always"
                       initialProvider={initialProviderFor(key)}
                       schema={
                         { ...inputSubSchema, discriminator: undefined } as any

@@ -6,7 +6,7 @@ import {
   AccordionTrigger,
 } from "@/components/molecules/Accordion/Accordion";
 import { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
-import { CredentialField } from "./helpers";
+import { CredentialField, getProviderLabels } from "./helpers";
 import {
   PickerField,
   useCredentialsGroupedView,
@@ -76,12 +76,15 @@ export function CredentialsGroupedView({
 
   // A picker remounts when it moves out of the collapsed section.
   const [providers, setProviders] = useState<Record<string, string>>({});
+  const providerLabels = getProviderLabels(credentialFields);
 
   function renderField({ key, schema, pickerSchema, autoSelect }: PickerField) {
     const isOptional = !requiredCredentials.has(key);
     return (
       <RunCredentialField
         key={key}
+        providerLabel={providerLabels.get(key)}
+        clearOnProviderChange="if-selected"
         schema={{ ...schema, discriminator: undefined }}
         initialProvider={
           providers[key] ?? pickerSchema?.credentials_provider[0]
