@@ -17,7 +17,17 @@ class ArmVerdict(BaseModel):
     tier: str | None = None
     auth: str | None = None
     decided_by: Literal["jev", "llm", "policy"] | None = None
-    reason_code: Literal["table", "too_long", "judge_failed"] = "table"
+    # ``table``: the judge answered. The rest are why it could not: the call
+    # was too long, the models failed, or the shadow ran out of time, room or
+    # inputs for it.
+    reason_code: Literal[
+        "table",
+        "too_long",
+        "judge_failed",
+        "timeout",
+        "skipped_in_flight",
+        "inputs_failed",
+    ] = "table"
     # Why Sonnet was asked, in the tuned judge.
     escalated_for: Escalation | None = None
     stage1_outcome: Outcome | None = None
