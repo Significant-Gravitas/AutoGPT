@@ -4745,7 +4745,7 @@ async def test_a_new_graphs_entry_refused_on_its_key_is_asked_again_only_when_ke
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_agent_organizations_are_read_by_either_id(server: SpinTestServer):
+async def test_agent_scopes_are_read_by_either_id(server: SpinTestServer):
     """An id names the user's live entries as their own id and as their graph's;
     deleted entries and another user's are left out."""
     user_id, stranger_id = str(uuid.uuid4()), str(uuid.uuid4())
@@ -4793,11 +4793,14 @@ async def test_agent_organizations_are_read_by_either_id(server: SpinTestServer)
             )
         ]
 
-        organizations = await db.get_library_agent_organizations_by_any_id(
+        scopes = await db.get_library_agent_scopes_by_any_id(
             user_id, [older, archived, graph_id, deleted, theirs, "no-such-id"]
         )
 
-        assert {agent_id: sorted(ids) for agent_id, ids in organizations.items()} == {
+        assert {
+            agent_id: sorted(org for org, _ in found)
+            for agent_id, found in scopes.items()
+        } == {
             older: [org_a],
             archived: [org_b],
             graph_id: [org_a, org_b],

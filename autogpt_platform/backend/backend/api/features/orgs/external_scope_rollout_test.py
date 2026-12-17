@@ -201,13 +201,13 @@ async def test_v2_tenant_is_where_the_credential_was_issued(
 @pytest.mark.asyncio
 async def test_v2_mcp_credential_tenancy_acts_where_issued(v2_membership):
     """The MCP server resolves its tenant outside `resolve_tenant`."""
-    assert await v2_tenancy.resolve_credential_tenancy(
-        _v2_credential("shared", None)
-    ) == ("shared", None)
-    assert (
-        await v2_tenancy.resolve_credential_tenancy(_v2_credential("personal", None))
-        == PERSONAL
-    )
+    shared, personal = [
+        await v2_tenancy.resolve_credential_tenancy(_v2_credential(org, None))
+        for org in ("shared", "personal")
+    ]
+
+    assert (shared.organization_id, shared.team_id) == ("shared", None)
+    assert (personal.organization_id, personal.team_id) == PERSONAL
 
 
 def _credential(
