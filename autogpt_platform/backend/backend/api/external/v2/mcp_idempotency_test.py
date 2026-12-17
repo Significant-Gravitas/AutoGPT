@@ -10,8 +10,8 @@ from unittest import mock
 import pytest
 import pytest_mock
 from fastapi import HTTPException
-from mcp.server.fastmcp import FastMCP
-from mcp.types import CallToolRequest, CallToolRequestParams
+from mcp.client import Client
+from mcp.server.mcpserver import MCPServer
 from prisma.enums import APIKeyPermission
 
 from backend.api.external.v2 import idempotency as idempotency_store
@@ -33,19 +33,13 @@ RUN_SCOPES = [APIKeyPermission.RUN_AGENT, APIKeyPermission.WRITE_SCHEDULE]
 
 async def _call(arguments: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
     """Call `run_agent` over MCP: whether it failed, and the JSON it answered."""
-    server = create_mcp_server()
-    result = await server._mcp_server.request_handlers[CallToolRequest](
-        CallToolRequest(
-            method="tools/call",
-            params=CallToolRequestParams(name="run_agent", arguments=arguments),
-        )
-    )
-    reply = result.root
+    async with Client(create_mcp_server()) as client:
+        reply = await client.call_tool("run_agent", arguments)
     text = reply.content[0].text
     try:
-        return reply.isError, json.loads(text)
+        return reply.is_error, json.loads(text)
     except ValueError:
-        return reply.isError, {"text": text}
+        return reply.is_error, {"text": text}
 
 
 @pytest.fixture
@@ -335,10 +329,10 @@ async def test_a_caller_without_permission_hears_that_before_a_bad_key(
 
 async def test_only_run_agents_mcp_schema_offers_the_key():
     """Otto's own schema doesn't: its turns aren't retried by an HTTP client."""
-    listed = {t.name: t for t in await FastMCP.list_tools(create_mcp_server())}
+    listed = {t.name: t for t in await MCPServer.list_tools(create_mcp_server())}
 
     offering = [
-        n for n, t in listed.items() if RETRY_KEY in t.inputSchema["properties"]
+        n for n, t in listed.items() if RETRY_KEY in t.input_schema["properties"]
     ]
     assert offering == ["run_agent"]
     assert RETRY_KEY not in TOOL_REGISTRY["run_agent"].parameters["properties"]

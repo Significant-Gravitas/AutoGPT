@@ -7,9 +7,10 @@ from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
 import httpx
+import httpx2
 import pytest
 from autogpt_libs.auth import get_user_id
-from mcp.client.auth import OAuthClientProvider
+from mcp.client.auth import AuthorizationCodeResult, OAuthClientProvider
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
 from backend.api.external.v2.mcp_server import mcp_mount, protected_resource_metadata
@@ -56,8 +57,9 @@ async def sign_in(
     # An address of its own: the first call carries no token, and v2 allows 5
     # such calls a minute per address, a budget the default address shares
     # with every other test in the shard.
-    transport = httpx.ASGITransport(app=app, client=(own_address(), 1234))
-    async with mcp_mount.running(), httpx.AsyncClient(
+    # httpx2, not httpx: the SDK's OAuth client is an `httpx2.Auth`.
+    transport = httpx2.ASGITransport(app=app, client=(own_address(), 1234))
+    async with mcp_mount.running(), httpx2.AsyncClient(
         transport=transport, auth=provider
     ) as client:
         response = await client.post(
@@ -108,9 +110,14 @@ class ConsentPage:
         assert response.status_code == 200, response.text
         self._redirect_url = response.json()["redirect_url"]
 
-    async def callback(self) -> tuple[str, str | None]:
+    async def callback(self) -> AuthorizationCodeResult:
         query = parse_qs(urlparse(self._redirect_url).query)
-        return query["code"][0], query["state"][0]
+        # RFC 9207: the SDK checks the redirect's `iss` against the issuer.
+        return AuthorizationCodeResult(
+            code=query["code"][0],
+            state=query["state"][0],
+            iss=query.get("iss", [None])[0],
+        )
 
 
 class Storage:

@@ -1,21 +1,27 @@
 """The `/mcp` endpoint answers over HTTP once the host app's lifespan has run.
 
-Starlette never runs a mounted app's lifespan, and FastMCP starts the session
-manager that every request goes through in its lifespan. Mounted as-is, every
-request to `/api/v2/mcp/` was a 500: "Task group is not initialized".
+Starlette never runs a mounted app's lifespan, and the MCP app starts the
+session manager that every request goes through in its lifespan. Mounted as-is,
+every request to `/api/v2/mcp/` was a 500: "Task group is not initialized".
 """
 
 import contextlib
 from datetime import UTC, datetime
+from typing import Literal
 from unittest.mock import AsyncMock
 
 import fastapi
+import httpx2
 import pytest
 import pytest_mock
 from autogpt_libs.auth import forget_account_state, remember_account_closed
 from fastapi.testclient import TestClient
+from mcp.client import Client
+from mcp.client.streamable_http import streamable_http_client
+from mcp.types.version import LATEST_HANDSHAKE_VERSION, LATEST_MODERN_VERSION
 
 from backend.api.external.middleware import VerifiedCredential
+from backend.api.external.v2.mcp_idempotency import ToolReply
 from backend.api.external.v2.mcp_server import (
     ExternalAPITokenVerifier,
     MCPMount,
@@ -70,12 +76,63 @@ def test_an_authenticated_initialize_succeeds_through_the_mount(
         ),
     )
 
-    # A public hostname: FastMCP's default host check admitted only localhost.
+    # A public hostname: the SDK's default host check admits only localhost.
     with TestClient(_host(MCPMount()), base_url="https://backend.agpt.co") as client:
         response = client.post("/mcp/", headers=HEADERS, json=INITIALIZE)
 
     assert response.status_code == 200, response.text
     assert "autogpt-platform" in response.text
+
+
+@pytest.mark.parametrize(
+    "mode, era",
+    [("auto", LATEST_MODERN_VERSION), ("legacy", LATEST_HANDSHAKE_VERSION)],
+)
+async def test_a_client_of_either_protocol_era_works_through_the_mount(
+    mocker: pytest_mock.MockFixture, mode: Literal["auto", "legacy"], era: str
+) -> None:
+    """A 2026-07-28 client asks once with `server/discover` and has no
+    handshake; an older client runs `initialize` first. Over real HTTP, the
+    server answers both, and both list and call its tools."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.ExternalAPITokenVerifier.verify_token",
+        new_callable=AsyncMock,
+        return_value=TenantedAccessToken(
+            token="agpt_test",
+            client_id="user-1",
+            scopes=[],
+            organization_id="org-1",
+        ),
+    )
+    # The call path up to the tool, not the tool: no plan or database here.
+    mocker.patch(
+        "backend.api.external.v2.mcp_server._run_tool",
+        new_callable=AsyncMock,
+        return_value=ToolReply(text="checked", is_error=False),
+    )
+    mount = MCPMount()
+
+    async with (
+        mount.running(),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=mount),
+            headers={"Authorization": "Bearer agpt_test"},
+        ) as http,
+        Client(
+            streamable_http_client("https://mcp.agpt.co/", http_client=http),
+            mode=mode,
+        ) as client,
+    ):
+        negotiated = client.protocol_version
+        listed = await client.list_tools()
+        validated = await client.call_tool(
+            "validate_agent_graph", {"agent_json": {"nodes": [], "links": []}}
+        )
+
+    assert negotiated == era
+    assert "validate_agent_graph" in {tool.name for tool in listed.tools}
+    assert not validated.is_error
+    assert validated.content[0].text == "checked"
 
 
 def test_the_host_lifespan_can_run_more_than_once(

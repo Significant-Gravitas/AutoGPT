@@ -708,7 +708,10 @@ user, like every backend event. The event names are PostHog's own.
   tools and results unchanged.
 - **Session.** The server is stateless, so the SDK mints a session at
   `initialize` and returns it in the `Mcp-Session-Id` header, and a client
-  that sends it back keeps one `$session_id` across requests.
+  that sends it back keeps one `$session_id` across requests. A client on
+  protocol 2026-07-28 sends no `initialize`, so its events carry no
+  `$session_id`: the 7.x SDK would give every such caller the same
+  process-wide one (`for_user` drops it).
 
 | Event | Sender | Status | Required properties | Fires when |
 | --- | --- | --- | --- | --- |

@@ -504,10 +504,6 @@ class ExternalAPITokenVerifier(TokenVerifier):
 # ---------------------------------------------------------------------------
 
 
-# A `context` argument the client didn't send; see `_create_tool_handler`.
-_NOT_SENT: Any = object()
-
-
 def _create_tool_handler(
     tool: BaseTool,
     required_scopes: Sequence[str],
@@ -523,20 +519,17 @@ def _create_tool_handler(
     """
     reaches_resources = acts_on_resources(required_scopes)
 
-    async def handler(
-        ctx: Context, context: Any = _NOT_SENT, **kwargs: Any
-    ) -> str | CallToolResult:
-        # `context` is named so the analytics SDK passes it through: it drops a
-        # `context` argument from any tool whose function doesn't take one,
-        # and an argument the tool doesn't advertise is refused, not dropped.
-        if context is not _NOT_SENT:
-            kwargs["context"] = context
+    async def handler(ctx: Context, **kwargs: Any) -> str | CallToolResult:
         # Raised, not returned: a rejection returned as content is reported to
         # the client as a successful call whose text happens to say "denied".
         access_token = get_access_token()
         if not isinstance(access_token, TenantedAccessToken):
             raise ToolError("Authentication required")
 
+        # Held to what the client sent: the analytics SDK drops a `context`
+        # argument on its way to any tool that doesn't advertise one, and an
+        # argument a tool doesn't advertise is refused, not dropped.
+        kwargs = {**_sent_arguments(ctx), **kwargs}
         check_arguments(tool, kwargs)
         # Checked by run_with_retry_key, after the caller's permissions.
         sent_key = take_server_arguments(tool, kwargs).get(RETRY_KEY)
@@ -575,6 +568,16 @@ def _create_tool_handler(
         return reply.text
 
     return handler
+
+
+def _sent_arguments(ctx: Context) -> dict[str, Any]:
+    """The call's arguments as the client sent them, before any wrapper
+    between the request and the tool dropped one; none outside a request."""
+    try:
+        params = ctx.request_context.params
+    except ValueError:  # Called directly, with no request behind it.
+        return {}
+    return dict((params or {}).get("arguments") or {})
 
 
 async def _run_tool(

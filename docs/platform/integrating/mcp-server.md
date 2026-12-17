@@ -18,6 +18,7 @@ AutoGPT runs a [Model Context Protocol](https://modelcontextprotocol.io) server 
 On a self-hosted instance it is `$AUTOGPT_API_URL/mcp/`. AutoGPT Cloud also still answers at its earlier address, `https://backend.agpt.co/api/v2/mcp/`, so a client set up with it keeps working.
 
 * **Transport:** Streamable HTTP. Tool calls don't depend on each other: you pass the IDs from one result into the next call.
+* **Protocol:** MCP revision 2026-07-28, where a client asks once with `server/discover` and needs no handshake. Clients that start with the older `initialize` handshake (revisions up to 2025-11-25) work too.
 * **Authentication:** an [API key](authentication.md#create-an-api-key) sent as `Authorization: Bearer agpt_...`. OAuth access tokens work too, and a client can [sign in with OAuth](#sign-in-with-oauth) itself.
 * **Tools:** the server only lists the tools the key's permissions allow. Give the key exactly the powers you want the assistant to have.
 
