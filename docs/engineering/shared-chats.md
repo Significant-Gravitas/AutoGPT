@@ -192,5 +192,5 @@ Slices 1 and 2 stand on their own and can merge first; 3 needs 1; 3b needs 1–3
 - `backend/copilot/multiplayer_prompt_test.py`: the people section, memory off,
   the memory tools' refusal.
 
-The database tests need `RUN_ORG_ISOLATION_DB_TESTS=1` with a migrated database
-and Redis, like the other organization isolation tests.
+The database tests need a migrated database and Redis, like the other
+organization isolation tests.
