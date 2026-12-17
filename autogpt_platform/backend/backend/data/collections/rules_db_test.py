@@ -100,12 +100,18 @@ async def workflow(user_id: str) -> RuleWorkflow:
 
 @pytest.fixture
 async def sized(user_id: str, deals: str, workflow: RuleWorkflow) -> str:
-    """Companies; each deal's size read from its company, a rule on that size,
-    and Annual plan at tidewell.com. Returns the Companies collection's id."""
+    """Companies, each on a deal; each deal's size the sum of its companies'
+    employees, a rule on that size, and tidewell.com on Annual plan. A value a
+    deal looked up from its company would start no rule. Returns the Companies
+    collection's id."""
     companies = await db.create_collection(
         user_id,
         "Companies",
-        [FieldSpec(name="domain", type=TEXT), FieldSpec(name="employees", type=NUMBER)],
+        [
+            FieldSpec(name="domain", type=TEXT),
+            FieldSpec(name="employees", type=NUMBER),
+            FieldSpec(name="deal", type=FieldType.LINK, target="Deals"),
+        ],
         key_field="domain",
         writer=OWNER,
     )
@@ -114,19 +120,18 @@ async def sized(user_id: str, deals: str, workflow: RuleWorkflow) -> str:
         deals,
         SchemaChange(
             add_fields=[
-                FieldSpec(name="company", type=FieldType.LINK, target="Companies"),
-                FieldSpec(name="size", type=NUMBER, formula="company.employees"),
+                FieldSpec(name="size", type=NUMBER, formula="sum(Companies.employees)")
             ]
         ),
         writer=OWNER,
     )
+    await _add(user_id, "Annual plan")
     await db.write_rows(
         user_id,
         "Companies",
-        [{"domain": "tidewell.com", "employees": 40}],
+        [{"domain": "tidewell.com", "employees": 40, "deal": "Annual plan"}],
         writer=SYNC,
     )
-    await _add(user_id, "Annual plan", company="tidewell.com")
     await _rule(user_id, workflow, "Resize", "field_changed", field="size", inputs={})
     return companies.id
 
@@ -814,6 +819,7 @@ async def test_a_restore_fires_no_rule_on_a_formula_that_reads_its_row(
 async def test_an_undo_fires_no_rule_on_a_formula_that_reads_its_rows(
     user_id: str, sized: str, workflow: RuleWorkflow
 ):
+    await _add(user_id, "Pilot")
     run, _ = await _run(user_id, workflow)
     await db.update_row(
         user_id,
@@ -826,18 +832,17 @@ async def test_an_undo_fires_no_rule_on_a_formula_that_reads_its_rows(
     await db.write_rows(
         user_id,
         "Companies",
-        [{"domain": "oko.studio", "employees": 5}],
+        [{"domain": "oko.studio", "employees": 5, "deal": "Pilot"}],
         writer=SYNC,
         run=run,
     )
-    await _add(user_id, "Pilot", company="oko.studio")
-    assert len(await rule_dispatch.claim_rule_starts(now=NOW)) == 1
+    assert len(await rule_dispatch.claim_rule_starts(now=NOW)) == 2
 
     undone = await db.undo_run(user_id, run)
 
     assert undone.deleted == 1
     assert await _size(user_id, "Annual plan") == 40
-    assert await _size(user_id, "Pilot") is None
+    assert await _size(user_id, "Pilot") == 0
     assert await rule_dispatch.claim_rule_starts(now=NOW) == []
 
 
