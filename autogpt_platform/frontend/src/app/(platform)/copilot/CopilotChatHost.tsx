@@ -124,7 +124,6 @@ function ChatHostView({
     sessionChatStatus,
     sessionSentFrom,
     sessionAutopilotMode,
-    sessionIsMultiplayer,
     isInterviewSession,
     chatLlmAuthProvider,
     expertIdentity,
@@ -239,7 +238,6 @@ function ChatHostView({
             onBackendTurn={followBackendTurn}
             floatingControls={floatingControls}
             isLocalSession={isLocalSession}
-            sessionIsMultiplayer={sessionIsMultiplayer}
           />
         </InterviewSurfaceContext>
       </div>
