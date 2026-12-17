@@ -1320,8 +1320,8 @@ async def test_autopilot_session_skips_expert_tenancy_normalization() -> None:
     expert_store.expert_setup_status.assert_not_awaited()
     upsert.assert_not_awaited()
     assert driver_kwargs["session"] is session
-    assert driver_kwargs["organization_id"] == "entry-org"
-    assert driver_kwargs["team_id"] == "entry-team"
+    assert driver_kwargs["organization_id"] == "session-org"
+    assert driver_kwargs["team_id"] == "session-team"
 
 
 @pytest.mark.asyncio
@@ -1346,9 +1346,9 @@ async def test_a_turn_acts_in_the_default_org_once_its_owner_leaves_the_chats() 
         "personal-org",
         None,
     )
-    # The two channels are deliberately separate: the row moves, the entry
-    # keeps the pair it was queued with, which is what the charge reads.
-    assert driver_kwargs["organization_id"] == "entry-org"
+    # The charge still reads the entry; the engines read this pair, so their
+    # pre-tagging backfill cannot restore the organization just rejected.
+    assert driver_kwargs["organization_id"] == "personal-org"
     orgs_store.is_active_member.assert_awaited_once_with(
         "user-1", "session-org", "session-team"
     )
@@ -1359,6 +1359,59 @@ async def test_a_turn_acts_in_the_default_org_once_its_owner_leaves_the_chats() 
         "session-team",
     )
     upsert.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_owner_with_no_default_org_hands_the_engines_no_org() -> None:
+    """With no default pair to fall back to, the turn runs untenanted: the
+    engines must not take the entry's organization as a pre-tagging backfill
+    and put the rejected one back on the session."""
+    session = _autopilot_session()
+    expert_store = MagicMock()
+    expert_store.check_private_expert = AsyncMock()
+    orgs_store = _orgs_reads(member=False)
+    orgs_store.resolve_default_tenancy = AsyncMock(return_value=(None, None))
+
+    driver_kwargs = await _driver_kwargs_for_turn(
+        session,
+        expert_store=expert_store,
+        upsert=AsyncMock(),
+        orgs_store=orgs_store,
+    )
+
+    turn_session = driver_kwargs["session"]
+    assert (turn_session.organization_id, turn_session.team_id) == (None, None)
+    assert (driver_kwargs["organization_id"], driver_kwargs["team_id"]) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_an_untagged_chat_still_follows_the_entry() -> None:
+    """A chat from before organization tagging has no anchor of its own, so it
+    runs in the pair whatever queued the turn resolved."""
+    session = _autopilot_session()
+    session.organization_id = None
+    session.team_id = None
+    expert_store = MagicMock()
+    expert_store.check_private_expert = AsyncMock()
+    orgs_store = _orgs_reads(member=True)
+
+    driver_kwargs = await _driver_kwargs_for_turn(
+        session,
+        expert_store=expert_store,
+        upsert=AsyncMock(),
+        orgs_store=orgs_store,
+    )
+
+    turn_session = driver_kwargs["session"]
+    assert (turn_session.organization_id, turn_session.team_id) == (
+        "entry-org",
+        "entry-team",
+    )
+    assert (driver_kwargs["organization_id"], driver_kwargs["team_id"]) == (
+        "entry-org",
+        "entry-team",
+    )
+    orgs_store.is_active_member.assert_not_awaited()
 
 
 def _autopilot_session() -> ChatSession:

@@ -904,7 +904,9 @@ class CoPilotProcessor:
             session = await _normalize_private_expert_session_tenancy(session)
             # The row still names the org, so the chat stays in its listings;
             # only this turn's work and charge follow current membership.
-            turn_org_id, turn_team_id = await resolve_session_tenancy(session)
+            turn_org_id, turn_team_id = await resolve_session_tenancy(
+                session, entry.organization_id, entry.team_id
+            )
             if (turn_org_id, turn_team_id) != (
                 session.organization_id,
                 session.team_id,
@@ -1189,14 +1191,8 @@ class CoPilotProcessor:
                 permissions=entry.permissions,
                 envelope=envelope,
                 request_arrival_at=entry.request_arrival_at,
-                organization_id=(
-                    session.organization_id
-                    if session.expert_id is not None
-                    else entry.organization_id
-                ),
-                team_id=(
-                    session.team_id if session.expert_id is not None else entry.team_id
-                ),
+                organization_id=turn_org_id,
+                team_id=turn_team_id,
                 credential_lease=credential_lease,
                 session=session,
             )

@@ -1275,7 +1275,9 @@ async def upsert_chat_session(
         try:
             existing_cached = await _get_session_from_cache(session.session_id)
             cache_it = True
+            anchor: tuple[str | None, str | None] | None = None
             if existing_cached:
+                anchor = (existing_cached.organization_id, existing_cached.team_id)
                 updates: dict[str, Any] = {"is_pinned": existing_cached.is_pinned}
                 if existing_cached.title:
                     updates["title"] = existing_cached.title
@@ -1317,9 +1319,14 @@ async def upsert_chat_session(
                 # Without them this turn's copy could be stale, so leave the
                 # cache empty and let the next read go to the database.
                 cache_it = stored is not None
-                session = stored or session
+                if stored is not None:
+                    session, anchor = stored
             if cache_it:
-                await cache_chat_session(session)
+                await cache_chat_session(
+                    session
+                    if persist_tenancy
+                    else _cached_with_stored_tenancy(session, anchor)
+                )
         except Exception as e:
             # If DB succeeded but cache failed, raise cache error
             if db_error is None:
@@ -1338,6 +1345,31 @@ async def upsert_chat_session(
             ) from db_error
 
         return session
+
+
+def _cached_with_stored_tenancy(
+    session: ChatSession,
+    anchor: tuple[str | None, str | None] | None,
+) -> ChatSession:
+    """*session* as the cache should hold it: with the organization the row
+    names rather than the pair this turn happens to run under.
+
+    A turn runs in the pair ``resolve_session_tenancy`` gives it, the owner's
+    default once they have left the chat's organization, and only a tenancy
+    upsert moves the row. A cache that learned the turn's pair would hand it
+    to the next turn, which reads the session from there and adopts a
+    client-named retry against it. A row naming no organization has no anchor
+    to keep: it follows whatever queued the turn, as it always has.
+    """
+    if (
+        anchor is None
+        or anchor[0] is None
+        or anchor == (session.organization_id, session.team_id)
+    ):
+        return session
+    return session.model_copy(
+        update={"organization_id": anchor[0], "team_id": anchor[1]}
+    )
 
 
 class ChatSessionSaveFields(BaseModel):
@@ -2422,10 +2454,13 @@ async def update_session_autopilot_mode(
         return True
 
 
-async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | None:
+async def _with_stored_mutable_metadata(
+    session: ChatSession,
+) -> tuple[ChatSession, tuple[str | None, str | None] | None] | None:
     """``session`` with the database's approval mode and interview stage,
-    ending and first task, the metadata written outside a turn's own copy, or
-    None if those could not be read."""
+    ending and first task, the metadata written outside a turn's own copy,
+    and the row's own organization and team, or None if the row could not be
+    read."""
     try:
         stored = await chat_db().get_chat_session_metadata(session.session_id)
     except Exception as e:
@@ -2434,7 +2469,8 @@ async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | N
         )
         return None
     if stored is None:
-        return session
+        return session, None
+    anchor = (stored.organization_id, stored.team_id)
     update = {
         "autopilot_mode": stored.metadata.autopilot_mode,
         "onboarding_interview_stage": stored.metadata.onboarding_interview_stage,
@@ -2445,8 +2481,8 @@ async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | N
     }
     merged = session.metadata.model_copy(update=update)
     if merged == session.metadata:
-        return session
-    return session.model_copy(update={"metadata": merged})
+        return session, anchor
+    return session.model_copy(update={"metadata": merged}), anchor
 
 
 async def update_session_interview_stage(
