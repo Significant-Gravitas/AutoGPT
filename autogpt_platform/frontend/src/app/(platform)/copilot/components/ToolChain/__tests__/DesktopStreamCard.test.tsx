@@ -1,7 +1,7 @@
 import { getPostV2StartSessionDesktopMockHandler } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { server } from "@/mocks/mock-server";
 import { capturePostHogEvent } from "@/services/analytics/posthog-capture";
-import { render, screen } from "@/tests/integrations/test-utils";
+import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -98,6 +98,37 @@ describe("DesktopStreamCard", () => {
     expect(capturePostHogEvent).toHaveBeenCalledWith("desktop_stream_ended", {
       seconds_live: 10,
     });
+  });
+
+  it("keeps the frame and keeps checking when a check fails for another reason", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "Date"],
+      shouldAdvanceTime: true,
+    });
+    const answers = [200, 502, 200];
+    let checks = 0;
+    server.use(
+      http.get("/api/proxy/api/desktop-preview/stream", () => {
+        const status = answers[Math.min(checks++, answers.length - 1)];
+        return status === 200
+          ? HttpResponse.json({ url: LIVE_STREAM })
+          : HttpResponse.json({ detail: "Bad Gateway" }, { status });
+      }),
+    );
+    render(<DesktopStreamCard stream={OWNED} />);
+
+    expect(
+      await screen.findByTitle("Interactive desktop (sbx-1)"),
+    ).toBeDefined();
+
+    // A proxy error says nothing about the stream, so the card asks again.
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await waitFor(() => expect(checks).toBe(3));
+
+    expect(screen.getByTitle("Interactive desktop (sbx-1)")).toBeDefined();
+    expect(screen.queryByText("This live desktop has stopped.")).toBeNull();
+    expect(capturePostHogEvent).not.toHaveBeenCalled();
   });
 
   it("reconnects a stream that had already stopped, without counting it", async () => {

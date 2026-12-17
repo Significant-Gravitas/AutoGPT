@@ -214,7 +214,10 @@ interface FrameNoticeProps {
 
 function FrameNotice({ textSize, children, action }: FrameNoticeProps) {
   return (
-    <div className="flex aspect-video w-full flex-col items-center justify-center gap-3 bg-surface-inverse-hover px-6">
+    <div
+      role="status"
+      className="flex aspect-video w-full flex-col items-center justify-center gap-3 bg-surface-inverse-hover px-6"
+    >
       <Text
         variant={textSize === "body-md" ? "body-md" : "body"}
         leading={textSize === "body-md" ? undefined : "5"}

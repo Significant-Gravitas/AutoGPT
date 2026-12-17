@@ -6,9 +6,8 @@ export type StreamLiveness = "checking" | "live" | "ended" | "unknown";
 
 const POLL_MS = 10_000;
 
-/** Whether the box still serves the stream behind an owner-bound preview link.
- *  Every pause of the box (the end of each AutoPilot turn among them) stops
- *  the stream, and the link's `/stream` lookup then answers 404. */
+/** Whether the box still serves the stream behind an owner-bound preview link;
+ *  a pause (each turn end among them) stops it, and its `/stream` lookup answers 404. */
 export function useDesktopStreamLiveness(
   url: string,
   enabled: boolean,
