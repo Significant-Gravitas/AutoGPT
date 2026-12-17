@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from backend.api.features.pages.db import RepeatedWorkflow
-from backend.copilot.model import ChatMessage, ChatSession
+from backend.copilot.model import ONBOARDING_INTERVIEW_KIND, ChatMessage, ChatSession
 from backend.copilot.sdk.service import _maybe_prepend_page_suggestion
 from backend.copilot.service import (
     PAGE_SUGGESTION_TAG,
@@ -65,18 +65,21 @@ async def test_a_preview_shown_earlier_in_the_session_silences_that_workflow(
     assert "lib-report" in notice
 
 
+@pytest.mark.parametrize(
+    "hidden, kind",
+    [(frozenset({DESIGN_PAGE_TOOL}), None), (frozenset(), ONBOARDING_INTERVIEW_KIND)],
+    ids=["flag or surface", "onboarding interview's allowlist"],
+)
 async def test_no_block_where_the_tool_is_hidden(
-    counted: MagicMock, monkeypatch
+    counted: MagicMock, monkeypatch, hidden: frozenset[str], kind: str | None
 ) -> None:
     monkeypatch.setattr(
-        page_suggestion,
-        "pages_disabled_tools",
-        AsyncMock(return_value=frozenset({DESIGN_PAGE_TOOL})),
+        page_suggestion, "pages_disabled_tools", AsyncMock(return_value=hidden)
     )
+    session = _session()
+    session.metadata.kind = kind
 
-    assert (
-        await page_suggestion.build_page_suggestion_notice("user-1", _session()) == ""
-    )
+    assert await page_suggestion.build_page_suggestion_notice("user-1", session) == ""
     counted.repeated_workflows.assert_not_awaited()
 
 

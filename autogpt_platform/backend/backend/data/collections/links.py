@@ -516,9 +516,9 @@ async def _lock_rows(tx: Any, ids: set[str]) -> None:
             linked_from[link.toRowId].add(link.fromRowId)
     order: list[str] = []
     while linked_from:
-        # Rows linked in a loop, which no order covers, go by id.
+        # A loop, which no order covers, starts at its smallest id.
         ready = sorted(i for i, by in linked_from.items() if not by) or [
-            min(linked_from)
+            _on_a_loop(linked_from)
         ]
         order += ready
         for row_id in ready:
@@ -580,3 +580,14 @@ def _count(n: int) -> str:
 
 def _escape_like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _on_a_loop(linked_from: dict[str, set[str]]) -> str:
+    """With no row free, walking back from any row along the rows linking to it
+    comes round to a loop; the rows the loop links to keep waiting for it."""
+    walk: dict[str, int] = {}
+    row_id = min(linked_from)
+    while row_id not in walk:
+        walk[row_id] = len(walk)
+        row_id = min(linked_from[row_id])
+    return min(r for r, i in walk.items() if i >= walk[row_id])

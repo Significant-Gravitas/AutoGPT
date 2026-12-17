@@ -1,7 +1,9 @@
 """Relative dates, grouping, and the owner's field renames and type changes,
 against a real Postgres."""
 
+import json
 import uuid
+from contextlib import nullcontext
 from datetime import UTC, date, datetime, tzinfo
 from unittest.mock import patch
 
@@ -253,10 +255,11 @@ async def test_a_renamed_field_keeps_its_rows_and_its_old_name_writes_to_it(
     row = (await db.query_rows(user_id, found.id, RowQuery(search="Kickoff"))).rows[0]
     await db.edit_row(user_id, found.id, row.id, {"hours": 1.5}, based_on=row.revision)
 
+    # A control character the stored field list drops must not split the rows from it.
     renamed = await db.change_schema(
         user_id,
         found.id,
-        SchemaChange(rename_fields=[FieldRename(field="hours", to="estimate")]),
+        SchemaChange(rename_fields=[FieldRename(field="hours", to="esti\x0bmate")]),
         writer=OWNER,
     )
     await db.update_row(user_id, found.id, {"hours": 4}, writer=NUDGE, row_id=row.id)
@@ -551,6 +554,62 @@ async def test_after_a_retype_an_unchanged_automated_value_is_not_held_again(
     stored = await CollectionRow.prisma().find_unique(where={"id": crates.id})
     assert stored is not None
     assert stored.data["eta"] == 5 and "eta" not in stored.sourceData
+
+
+@pytest.mark.parametrize("to", [FieldType.SELECT, FieldType.MULTI_SELECT])
+async def test_after_a_retype_to_a_choice_an_unchanged_automated_value_is_not_held(
+    user_id: str, to: FieldType
+):
+    first = await db.write_rows(
+        user_id, "Tasks", [{"state": "Todo"}, {"state": "todo"}], writer=NUDGE
+    )
+    row = first.rows[1]
+    await db.edit_row(
+        user_id, first.collection.id, row.id, {"state": "Doing"}, based_on=row.revision
+    )
+
+    # "todo" settles on the option "Todo" that the first row taught the field.
+    await db.change_schema(
+        user_id,
+        "Tasks",
+        SchemaChange(change_types=[TypeChange(field="state", type=to)]),
+        writer=OWNER,
+    )
+    again = await db.update_row(
+        user_id, "Tasks", {"state": "todo"}, writer=NUDGE, row_id=row.id
+    )
+
+    assert again.pending == {}
+
+
+@pytest.mark.parametrize(
+    "change,extra",
+    [
+        (SchemaChange(rename_fields=[FieldRename(field="f0", to="longer_name")]), {}),
+        (SchemaChange(change_types=[TypeChange(field="f0", type=FieldType.TEXT)]), {}),
+        # Over 8 KB only in Postgres, which writes 1e-20 out in full: this one applies.
+        (SchemaChange(rename_fields=[FieldRename(field="f0", to="g0")]), {"n": 1e-20}),
+    ],
+    ids=["rename", "retype", "a same-length rename beside a small number"],
+)
+async def test_a_schema_change_is_refused_only_if_it_takes_a_row_past_8_kb(
+    user_id: str, change: SchemaChange, extra: dict[str, float]
+):
+    # Filled to 8,192 bytes as the write path measures them, the most a row may hold.
+    values = {"f0": True} | extra | {f"p{i}": "x" * 2_000 for i in range(4)}
+    values["p4"] = "x" * (8_192 - len(json.dumps(values | {"p4": ""})))
+    await db.write_rows(user_id, "Full", [values], writer=NUDGE)
+
+    refusal = pytest.raises(CollectionError, match="at most 8 KB")
+    with nullcontext() if extra else refusal:
+        await db.change_schema(user_id, "Full", change, writer=OWNER)
+
+    name = "g0" if extra else "f0"
+    found = await db.get_collection(user_id, "Full")
+    assert found is not None
+    assert [(f.name, f.type) for f in found.fields][0] == (name, FieldType.CHECKBOX)
+    (row,) = (await db.query_rows(user_id, "Full", RowQuery())).rows
+    assert row.values == {(name if k == "f0" else k): v for k, v in values.items()}
 
 
 async def test_an_edit_read_before_a_retype_is_refused_as_stale(user_id: str):
