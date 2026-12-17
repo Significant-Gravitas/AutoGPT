@@ -932,6 +932,21 @@
     }
   },
   {
+    "name": "mcp_launchdarkly",
+    "display_name": "LaunchDarkly",
+    "description": "Look up and manage LaunchDarkly feature flags, targeting and rollouts, run experiments, work with AI configs, and search logs, traces and errors.",
+    "mcp_server": {
+      "server_url": "https://mcp.launchdarkly.com/mcp",
+      "documentation_url": "https://launchdarkly.com/docs/home/getting-started/mcp-hosted",
+      "setup_instructions": "Sign in with your LaunchDarkly account and approve access. Otto acts as you, with your LaunchDarkly role, so it can change flags in production. Not available for LaunchDarkly EU or federal accounts.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "launchdarkly"
+    }
+  },
+  {
     "name": "mcp_linear",
     "display_name": "Linear",
     "description": "Search and update issues, projects, and documents.",
