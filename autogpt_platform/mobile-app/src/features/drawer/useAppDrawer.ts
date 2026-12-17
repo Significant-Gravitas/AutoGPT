@@ -6,10 +6,11 @@ import { useState } from "react";
 import {
   DRAWER_SESSION_LIMIT,
   groupChatsByExpert,
-  searchChats,
+  type RoutineMatch,
 } from "@/features/drawer/helpers";
+import { useDrawerSearch } from "@/features/drawer/useDrawerSearch";
 import { chatKeys, listSessionsPage } from "@/lib/api/chat";
-import { expertKeys, listExperts } from "@/lib/api/experts";
+import { expertKeys, listExperts, type Expert } from "@/lib/api/experts";
 import { useSession } from "@/lib/auth/nativeSession";
 import { signOut } from "@/lib/session";
 import { openHome } from "@/features/home/openHome";
@@ -21,13 +22,14 @@ export function useAppDrawer(
 ) {
   const pathname = usePathname();
   const session = useSession();
-  const [query, setQuery] = useState("");
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const { data, isLoading, isError, refetch, isRefetching } = useQuery({
     queryKey: chatKeys.sessions,
     queryFn: () => listSessionsPage({ limit: DRAWER_SESSION_LIMIT }),
   });
   const experts = useQuery({ queryKey: expertKeys.list, queryFn: listExperts });
+  const groups = groupChatsByExpert(data?.sessions ?? [], experts.data ?? []);
+  const search = useDrawerSearch({ groups, experts: experts.data ?? [] });
 
   const activeSessionID = pathname.startsWith(CHAT_PATH_PREFIX)
     ? pathname.slice(CHAT_PATH_PREFIX.length)
@@ -38,7 +40,7 @@ export function useAppDrawer(
   }
 
   function closeSearch() {
-    setQuery("");
+    search.reset();
     setIsSearchOpen(false);
   }
 
@@ -50,6 +52,22 @@ export function useAppDrawer(
       params: { sessionId: sessionID },
     });
     navigation.closeDrawer();
+  }
+
+  function openExpert(expert: Expert) {
+    closeSearch();
+    openHome(expert.id);
+    navigation.closeDrawer();
+  }
+
+  // A routine lives in its expert's chat panel, so it opens their latest chat.
+  function openRoutine({ expert }: RoutineMatch) {
+    const latest = groups.find((group) => group.key === expert.id)?.latest;
+    if (latest) {
+      openChat(latest.id);
+      return;
+    }
+    openExpert(expert);
   }
 
   function newChat() {
@@ -87,22 +105,26 @@ export function useAppDrawer(
     void signOut();
   }
 
-  const groups = groupChatsByExpert(data?.sessions ?? [], experts.data ?? []);
-
   // Names and avatars come from the experts list, so a pull refreshes both.
   function refreshAll() {
-    return Promise.all([refetch(), experts.refetch()]);
+    return Promise.all([refetch(), experts.refetch(), search.refetch()]);
   }
 
   return {
-    query,
-    setQuery,
+    query: search.query,
+    setQuery: search.setQuery,
+    scope: search.scope,
+    setScope: search.setScope,
     isSearchOpen,
     openSearch,
     closeSearch,
-    isSearching: query.trim().length > 0,
+    isSearching: search.query.trim().length > 0,
     groups,
-    matches: searchChats(groups, query),
+    sections: search.sections,
+    isSearchPending: search.isPending,
+    searchFailures: search.failures,
+    openFile: search.openFile,
+    setOpenFile: search.setOpenFile,
     isLoading,
     isError,
     refetch: refreshAll,
@@ -112,6 +134,8 @@ export function useAppDrawer(
     userImage: session?.user.image,
     activeSessionID,
     openChat,
+    openExpert,
+    openRoutine,
     newChat,
     openTeam,
     openMarketplace,
