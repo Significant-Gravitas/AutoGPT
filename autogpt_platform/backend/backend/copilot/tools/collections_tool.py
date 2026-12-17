@@ -667,8 +667,8 @@ def catalogue() -> dict[str, Any]:
             "back with each file's file_id, name and removed. Clearing one leaves "
             "the file in their files.",
             "A field with a formula is worked out on every write and stored, so it "
-            "filters, sorts and sums like its type; nothing writes it. "
-            + FORMULA_ALLOWED,
+            "filters, sorts and sums like its type; nothing writes it, and its "
+            "value doesn't count toward row_bytes. " + FORMULA_ALLOWED,
             "A link field points at rows of another collection (target, by name): "
             "write the other row's key or id, a list when many; a row reads back "
             "with links {field: [{id, title}]}. With owns, its rows belong to the "

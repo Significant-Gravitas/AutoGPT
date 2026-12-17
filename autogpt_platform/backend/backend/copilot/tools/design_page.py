@@ -3,11 +3,12 @@
 import json
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from backend.api.features.pages.design import MAX_SECTIONS, PageDesign
 from backend.api.features.pages.resolve import resolve_page
 from backend.api.features.pages.resolved import (
+    PageCards,
     PageCollectionActivity,
     PageCollectionBoard,
     PageCollectionCards,
@@ -23,6 +24,7 @@ from backend.api.features.pages.resolved import (
     PageTableColumn,
     PageWaiting,
     ResolvedPage,
+    _CollectionSourced,
 )
 from backend.api.features.pages.service import (
     check,
@@ -35,8 +37,11 @@ from backend.copilot.gate.subject import NO_OP, Subject
 from backend.copilot.model import ChatSession
 from backend.data.collections.model import (
     OWNER,
+    ChangeKind,
     CollectionRowRecord,
     FieldChange,
+    HeldFrom,
+    LinkRef,
     RowChange,
 )
 from backend.data.collections.titles import UNTITLED, title_text
@@ -45,17 +50,20 @@ from backend.util.feature_flag import Flag, is_feature_enabled
 
 from .base import BaseTool
 from .models import ErrorResponse, ResponseType, ToolResponseBase
-from .render_ui_models import compact_schema
+from .render_ui_models import TableBlock, compact_schema
 
 DESIGN_PAGE_TOOL = "design_page"
 # Tool data replays into context on later turns; the page shows the rest.
 _MAX_OUTPUT_CHARS = 2_000
 _MAX_REPORTED_PROBLEMS = 5
-# The chat's copy of a page's collection tables: each table's first rows, cells
-# cut short, within one budget for them all; the page itself shows them whole.
+# The whole page's share of the tool output limit (base.py's 45,000); past it
+# the chat gets a stored copy's summary, which the card can't draw.
+_PREVIEW_CHARS = 40_000
+# A collection table's preview: its first rows, cells cut short.
 _PREVIEW_ROWS = 10
 _PREVIEW_CELL_CHARS = 200
-_PREVIEW_TABLE_CHARS = 25_000
+# A previewed list (links, held titles, options): its first items, then a count.
+_PREVIEW_ITEMS = 5
 
 
 class PageResponse(ToolResponseBase):
@@ -66,7 +74,7 @@ class PageResponse(ToolResponseBase):
     design: dict[str, Any] | None = None
     catalogue: dict[str, Any] | None = None
     saved: bool = False
-    # A collection table on the page was cut for the chat; the card says so.
+    # A table on the page was cut to fit the chat; the card says so.
     clipped: bool = False
 
 
@@ -285,6 +293,8 @@ def _page_response(
     saved: bool,
 ) -> ToolResponseBase:
     page, clipped = _clipped(page)
+    if clipped:
+        message += " Long tables are shortened here; the page shows every row."
     return PageResponse(
         message=message,
         session_id=session_id,
@@ -298,6 +308,9 @@ def _outside_parts(page: ResolvedPage, sources: PageSources) -> list[Any]:
     """Every value on *page* read from a run, a review or memory, not written by Otto."""
     parts: list[Any] = []
     for s in page.sections:
+        if isinstance(s, _CollectionSourced) and s.paused_rules:
+            # A reason can name a removed field someone else gave the collection.
+            parts.append([r.reason for r in s.paused_rules])
         if isinstance(s, PageLatestResult):
             parts += [s.blocks, s.other_outputs, [r.values for r in s.row_runs]]
         elif isinstance(s, PageRunHistory):
@@ -384,8 +397,12 @@ def _outside_names(
     ),
     fields: list[str],
 ) -> list[list[str]]:
-    """The collection's name and *fields*, where someone other than the owner
-    gave them."""
+    """The collection's name and those of *fields* the section shows, where
+    someone other than the owner gave them."""
+    # Matched in the JSON the gate judges: a declared name it can't find there
+    # gets the whole response judged, the owner's own values included.
+    shown = section.model_dump_json(exclude_none=True)
+    fields = [f for f in fields if json.dumps(f, ensure_ascii=False)[1:-1] in shown]
     named = [section.collection_name] if section.collection_named_from_outside else []
     return [named + fields] if named or fields else []
 
@@ -407,8 +424,8 @@ def _outside_row(row: CollectionRowRecord, key_field: str | None) -> list[Any]:
 
 
 def _clipped(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
-    """*page* with each long output cut down for the transcript, and whether a
-    collection table on it was cut."""
+    """*page* with each long output cut down for the transcript, within one
+    budget for the whole page, and whether a table on it was cut."""
     sections = [
         (
             s.model_copy(
@@ -430,54 +447,187 @@ def _clipped(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
         )
         for s in page.sections
     ]
-    return _clip_tables(page.model_copy(update={"sections": sections}))
+    # No change line reads an option; dropped before _fit compares, it is no cut.
+    sections = [
+        (
+            s.model_copy(
+                update={
+                    "columns": [c.model_copy(update={"options": []}) for c in s.columns]
+                }
+            )
+            if isinstance(s, PageCollectionActivity)
+            else s
+        )
+        for s in sections
+    ]
+    return _fit(page.model_copy(update={"sections": sections}))
 
 
-def _clip_tables(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
-    room = _PREVIEW_TABLE_CHARS
+def _fit(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
+    # Each section is charged in turn; one past what is left gives up rows, then values.
+    room = _PREVIEW_CHARS - _size(page.model_copy(update={"sections": []}))
+    # What each section takes at its shortest, held back for the ones after it.
+    least = [_size(_shortest(s)) for s in page.sections]
     sections = []
-    for section in page.sections:
+    for at, section in enumerate(page.sections):
+        own = room - sum(least[at + 1 :])
         if isinstance(section, PageCollectionTable):
-            section, room = _clip_table(section, room)
+            section = _clip_table(section, own)
+        elif isinstance(section, (PageCollectionCards, PageCollectionBoard)):
+            section = _clip_cards(section)
+        elif isinstance(section, PageCollectionActivity):
+            section = _clip_activity(section)
+        while _size(section) > own and (less := _one_row_less(section)) is not None:
+            section = less
+        room -= _size(section)
         sections.append(section)
     cut = any(new is not old for old, new in zip(page.sections, sections))
     return page.model_copy(update={"sections": sections}), cut
 
 
-def _clip_table(
-    table: PageCollectionTable, room: int
-) -> tuple[PageCollectionTable, int]:
-    """*table*'s first rows that fit in *room* characters, and the room left.
-    Its columns are charged first, keeping only the options shown rows use
-    when every option would not fit."""
-    candidates = [
-        row.model_copy(
-            update={
-                "key": _clip_cell(row.key),
-                "values": {k: _clip_cell(v) for k, v in row.values.items()},
-                "pending": {k: _clip_cell(v) for k, v in row.pending.items()},
-            }
-        )
-        for row in table.rows[:_PREVIEW_ROWS]
+def _shortest(section: Any) -> Any:
+    if isinstance(section, PageCollectionTable):
+        section = _clip_table(section, 0)
+    while (less := _one_row_less(section)) is not None:
+        section = less
+    return section
+
+
+def _one_row_less(section: Any) -> Any:
+    """*section* without the last row of its longest table, else the last value of
+    its longest unshown output, or None."""
+    if isinstance(section, PageCollectionTable):
+        cut = {"rows": section.rows[:-1], "read_only": True}
+        return section.model_copy(update=cut) if section.rows else None
+    if isinstance(section, PageCollectionCards):
+        cut = {"rows": section.rows[:-1]}
+        return section.model_copy(update=cut) if section.rows else None
+    if isinstance(section, PageCollectionActivity):
+        cut = {"changes": section.changes[:-1]}
+        return section.model_copy(update=cut) if section.changes else None
+    if isinstance(section, PageCollectionBoard):
+        return _board_row_less(section)
+    blocks = (
+        section.blocks if isinstance(section, (PageLatestResult, PageCards)) else []
+    )
+    tables = [
+        (i, b)
+        for i, b in enumerate(blocks)
+        if isinstance(b, TableBlock) and len(b.rows) > 1
     ]
+    if not tables:
+        outputs = section.other_outputs if isinstance(section, PageLatestResult) else {}
+        longest = max(outputs, key=lambda k: len(outputs[k]), default=None)
+        if longest is None or not outputs[longest]:
+            return None
+        return section.model_copy(
+            update={"other_outputs": {**outputs, longest: outputs[longest][:-1]}}
+        )
+    at, table = max(tables, key=lambda t: _size(t[1]))
+    keep = len(table.rows) - 1
+    shorter = table.model_copy(update={"rows": table.rows[:keep]})
+    update: dict[str, Any] = {
+        "blocks": [shorter if i == at else b for i, b in enumerate(blocks)]
+    }
+    if isinstance(section, PageLatestResult):
+        update["row_runs"] = [
+            (
+                r.model_copy(update={"values": r.values[:keep]})
+                if r.block_index == at
+                else r
+            )
+            for r in section.row_runs
+        ]
+    return section.model_copy(update=update)
+
+
+def _board_row_less(board: PageCollectionBoard) -> PageCollectionBoard | None:
+    full = [c for c in board.columns if c.rows]
+    if not full:
+        return None
+    longest = max(full, key=_size)
+    columns = [
+        c.model_copy(update={"rows": c.rows[:-1]}) if c is longest else c
+        for c in board.columns
+    ]
+    return board.model_copy(update={"columns": columns, "read_only": True})
+
+
+def _clip_table(table: PageCollectionTable, room: int) -> PageCollectionTable:
+    """*table*'s first rows with their cells cut short, keeping only the options
+    shown rows use when every option would not fit in *room* characters."""
+    rows = [_clip_row(row) for row in table.rows[:_PREVIEW_ROWS]]
     columns = table.columns
-    if _size(columns) > room:
-        columns = _used_options(columns, candidates)
-    room = max(room - _size(columns), 0)
-    rows = []
-    for row in candidates:
-        size = len(row.model_dump_json())
-        if size > room:
-            break
-        room -= size
-        rows.append(row)
+    if sum(_size(c) for c in columns) > room:
+        columns = _used_options(columns, rows)
     if rows == table.rows and columns is table.columns:
-        return table, room
+        return table
     # Edited from the card, a cut cell would save the cut text as its value, and
     # a select cut to the options shown would offer only those.
+    return table.model_copy(
+        update={"rows": rows, "columns": columns, "read_only": True}
+    )
+
+
+def _clip_cards(
+    section: PageCollectionCards | PageCollectionBoard,
+) -> PageCollectionCards | PageCollectionBoard:
+    """*section* with its cards' cells cut short, as a table's are."""
+    if isinstance(section, PageCollectionCards):
+        rows = [_clip_row(row) for row in section.rows]
+        if rows == section.rows:
+            return section
+        return section.model_copy(update={"rows": rows})
+    columns = [
+        c.model_copy(update={"rows": [_clip_row(row) for row in c.rows]})
+        for c in section.columns
+    ]
+    if columns == section.columns:
+        return section
+    return section.model_copy(update={"columns": columns, "read_only": True})
+
+
+def _clip_row(row: CollectionRowRecord) -> CollectionRowRecord:
+    return row.model_copy(
+        update={
+            "key": _clip_cell(row.key),
+            "values": {k: _clip_cell(v) for k, v in row.values.items()},
+            "pending": {k: _clip_cell(v) for k, v in row.pending.items()},
+            "pending_from": {k: _clip_held(h) for k, h in row.pending_from.items()},
+            "links": {k: _clip_links(refs) for k, refs in row.links.items()},
+            "hops": {k: _clip_cell(v) for k, v in row.hops.items()},
+        }
+    )
+
+
+def _clip_activity(activity: PageCollectionActivity) -> PageCollectionActivity:
+    """*activity*'s newest changes, each title and value cut short."""
+    changes = [
+        change.model_copy(
+            update={
+                "row_title": _clip_cell(change.row_title),
+                "changes": {
+                    name: _clip_change(change.kind, value)
+                    for name, value in change.changes.items()
+                },
+            }
+        )
+        for change in activity.changes[:_PREVIEW_ROWS]
+    ]
+    if changes == activity.changes:
+        return activity
+    return activity.model_copy(update={"changes": changes})
+
+
+def _clip_change(kind: ChangeKind, value: FieldChange) -> FieldChange:
+    # The card names a deleted link by diffing old and new, so both keep every title.
+    cut = _clip_each if kind == "link_cleared" else _clip_cell
+    return value.model_copy(update={"old": cut(value.old), "new": cut(value.new)})
+
+
+def _clip_each(value: Any) -> Any:
     return (
-        table.model_copy(update={"rows": rows, "columns": columns, "read_only": True}),
-        room,
+        [_clip_cell(v) for v in value] if isinstance(value, list) else _clip_cell(value)
     )
 
 
@@ -496,11 +646,31 @@ def _used_options(
     ]
 
 
-def _size(columns: list[PageTableColumn]) -> int:
-    return len(json.dumps([c.model_dump(mode="json") for c in columns]))
+def _size(model: BaseModel) -> int:
+    return len(model.model_dump_json())
+
+
+def _clip_links(refs: list[LinkRef]) -> list[LinkRef]:
+    shown = [
+        ref.model_copy(update={"title": _clip_cell(ref.title)})
+        for ref in refs[:_PREVIEW_ITEMS]
+    ]
+    if len(refs) <= _PREVIEW_ITEMS:
+        return shown
+    # Like every chip, the one counting the rest opens the linked collection.
+    return [*shown, LinkRef(id="more", title=f"+{len(refs) - _PREVIEW_ITEMS} more")]
+
+
+def _clip_held(held: HeldFrom) -> HeldFrom:
+    return held.model_copy(update={"titles": _clip_cell(held.titles)})
 
 
 def _clip_cell(value: Any) -> Any:
+    if isinstance(value, list):
+        shown = [_clip_cell(item) for item in value[:_PREVIEW_ITEMS]]
+        more = len(value) - len(shown)
+        # The card joins a list with commas: "A, B, and 15 more".
+        return [*shown, f"and {more} more"] if more else shown
     if not isinstance(value, str) or len(value) <= _PREVIEW_CELL_CHARS:
         return value
     return value[: _PREVIEW_CELL_CHARS - 1] + "…"

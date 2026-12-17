@@ -9,7 +9,7 @@ from prisma.models import Collection, CollectionRow, CollectionRowLink
 from pydantic import BaseModel, Field
 
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema
-from backend.util.json import SafeJson
+from backend.util.json import SafeJson, sanitize_string
 
 from . import computed, links
 from .fields import (
@@ -21,6 +21,7 @@ from .fields import (
     key_text,
     name_key,
     stored_fields,
+    written_size,
 )
 from .model import (
     MAX_FIELD_NAME_CHARS,
@@ -28,6 +29,7 @@ from .model import (
     MAX_FORMULA_CHARS,
     MAX_FORMULAS,
     MAX_NAME_CHARS,
+    MAX_ROW_BYTES,
     CollectionError,
     CollectionField,
     FieldSpec,
@@ -87,7 +89,13 @@ class SchemaChange(BaseModel):
             self.change_formulas
             or self.change_types
             or any(spec.formula for spec in self.add_fields)
+            or self.adds_back()
         )
+
+    def adds_back(self) -> bool:
+        """Whether a removed field is added again by name, with its cells empty."""
+        removed = {name.strip().casefold() for name in self.remove_fields}
+        return any(s.name.strip().casefold() in removed for s in self.add_fields)
 
 
 async def apply_schema_change(
@@ -116,7 +124,8 @@ async def apply_schema_change(
             title_field = None
     for rename in change.rename_fields:
         old = fields.require(rename.field)
-        new = rename.to.strip()
+        # Cleaned as the stored field list will be, so the rows' key matches it.
+        new = sanitize_string(rename.to).strip()
         check_field_name(new)
         clash = fields.find(new)
         if clash is not None and clash is not old:
@@ -138,6 +147,8 @@ async def apply_schema_change(
         field = fields.require(retype.field)
         key_retyped |= field.name == key_field and field.type is not retype.type
         await _retype(tx, locked.id, fields, field, retype.type)
+    if change.rename_fields or change.change_types:
+        await _refuse_a_row_past_its_size(tx, locked.id, fields)
     for spec in change.add_fields:
         field = await links.link_field(
             tx, user_id, spec, self_id=locked.id, self_name=locked.name
@@ -225,6 +236,28 @@ async def _rename_in_rows(tx: Any, collection_id: str, old: str, new: str) -> No
     )
 
 
+async def _refuse_a_row_past_its_size(
+    tx: Any, collection_id: str, fields: FieldSet
+) -> None:
+    # Rows rewritten in SQL skip check_row_size; refusing rolls the whole change back.
+    # Postgres writes small numbers in full, so its count only picks rows to measure.
+    flagged = await query_raw_with_schema(
+        'SELECT "data"::text AS data FROM {schema_prefix}"CollectionRow" '
+        'WHERE "collectionId" = $1 AND octet_length(("data" - ARRAY('
+        "SELECT jsonb_array_elements_text($3::jsonb)))::text) > $2",
+        collection_id,
+        MAX_ROW_BYTES,
+        json.dumps(fields.formula_names()),
+        client=tx,
+    )
+    sizes = [written_size(json.loads(r["data"]), fields) for r in flagged]
+    if any(size > MAX_ROW_BYTES for size in sizes):
+        raise CollectionError(
+            f"A row holds at most {MAX_ROW_BYTES // 1024} KB; this change would "
+            "take one past it"
+        )
+
+
 async def _retype(
     tx: Any,
     collection_id: str,
@@ -274,7 +307,7 @@ async def _retype(
     # After every row, so the source matches the options the rows settled on.
     for update in updates:
         source = _converted_source(
-            target, {field.name: update.pop("s_raw")}, fields.zone
+            staged.require(field.name), {field.name: update.pop("s_raw")}, fields.zone
         )
         if source is not None:
             update["s_op"] = "set" if field.name in source else "drop"

@@ -4,6 +4,7 @@ through a link following that row, a changed formula recomputed in batches,
 and the schema changes the formulas no longer fit refused."""
 
 import asyncio
+import json
 import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -32,6 +33,7 @@ from backend.util.test import SpinTestServer
 from . import computed, db, rule_dispatch, rule_store
 from .fields import stored_fields
 from .model import (
+    MAX_ROW_BYTES,
     OWNER,
     Aggregate,
     CollectionError,
@@ -49,6 +51,8 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 SYNC = workflow_writer("graph-crm-sync")
 TEXT, NUMBER, LINK = FieldType.TEXT, FieldType.NUMBER, FieldType.LINK
+# With a 2,000-character lookup beside them, a row is just past 8 KB.
+_TEXTS = {f"text {n}": "x" * 1_550 for n in range(4)}
 
 
 @pytest.fixture
@@ -428,6 +432,30 @@ async def test_a_formula_collection_made_during_a_retype_of_its_source_waits_for
             )
 
 
+async def test_a_collection_deleted_while_a_formula_on_it_is_added_refuses_one(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    """Items is deleted while Orders adds a total of it: the delete, which runs
+    second, sees the new reader."""
+    orders = [FieldSpec(name="order", type=TEXT)]
+    await db.create_collection(user_id, "Orders", orders, writer=OWNER)
+    items = [
+        FieldSpec(name="amount", type=NUMBER),
+        FieldSpec(name="order", type=LINK, target="Orders"),
+    ]
+    await db.create_collection(user_id, "Items", items, writer=OWNER)
+    total = SchemaChange(add_fields=[_formula("total", "sum(Items.amount)")])
+
+    with pytest.raises(CollectionError, match="A formula in 'Orders'"):
+        async with _racing(
+            monkeypatch,
+            "check_change",
+            lambda: db.delete_collection(user_id, "Items"),
+            after=True,
+        ):
+            await db.change_schema(user_id, "Orders", total, writer=OWNER)
+
+
 async def test_a_value_read_through_a_link_follows_the_linked_row(
     user_id: str, crm: dict[str, str]
 ):
@@ -451,6 +479,7 @@ async def test_a_value_read_through_a_link_follows_the_linked_row(
     "field, change, looked_up",
     [
         ("size", "headcount", True),
+        ("size", "headcount, company links back", True),
         ("size", "company deleted", True),
         ("total", "line added", False),
         ("total", "line deleted", False),
@@ -772,17 +801,16 @@ async def test_changes_to_two_collections_that_read_each_other_both_land(
     monkeypatch.setattr(computed, hold, meet_then)
     if change == "retype":
         retype = SchemaChange(change_types=[TypeChange(field="n", type=TEXT)])
-        await asyncio.gather(
-            db.change_schema(user_id, "Left", retype, writer=OWNER),
-            db.change_schema(user_id, "Right", retype, writer=OWNER),
-        )
+        async with asyncio.TaskGroup() as both:
+            both.create_task(db.change_schema(user_id, "Left", retype, writer=OWNER))
+            both.create_task(db.change_schema(user_id, "Right", retype, writer=OWNER))
     else:
-        await asyncio.gather(
-            db.update_row(user_id, "Left", {"note": "a"}, writer=SYNC, row_id=left.id),
-            db.update_row(
-                user_id, "Right", {"note": "b"}, writer=SYNC, row_id=right.id
-            ),
-        )
+        async with asyncio.TaskGroup() as both:
+            for name, row, text in (("Left", left, "a"), ("Right", right, "b")):
+                note = {"note": text}
+                both.create_task(
+                    db.update_row(user_id, name, note, writer=SYNC, row_id=row.id)
+                )
         for name, row, text in (("Left", left, "a"), ("Right", right, "b")):
             stored = await db.get_row(user_id, name, row_id=row.id)
             assert stored is not None and stored.values["note"] == text
@@ -824,6 +852,40 @@ async def test_a_formula_declared_with_a_new_collection_takes_its_type(user_id: 
         await db.create_collection(
             user_id, "Broken", [_formula("bad", "nope + 1")], writer=OWNER
         )
+
+
+async def test_a_rows_formulas_dont_count_toward_its_size(user_id: str):
+    notes = await _grown_past_8_kb(user_id)
+
+    await db.update_row(
+        user_id, "Notes", {"text 1": "y" * 1_550}, writer=SYNC, key="n1"
+    )
+    await db.write_rows(
+        user_id, "Notes", [{"note": "n2", **_TEXTS, "source": "s1"}], writer=SYNC
+    )
+
+    assert (await _values(user_id, "Notes", "n1"))["text 1"] == "y" * 1_550
+    assert await _stored_bytes(notes, "n2") > MAX_ROW_BYTES
+
+
+@pytest.mark.parametrize(
+    "field, to",
+    [("text 0", "text 9"), ("echo", "lookup")],
+    ids=["another field", "the formula field"],
+)
+async def test_a_row_grown_by_its_formulas_leaves_its_fields_renamable(
+    user_id: str, field: str, to: str
+):
+    notes = await _grown_past_8_kb(user_id)
+
+    await db.change_schema(
+        user_id,
+        notes,
+        SchemaChange(rename_fields=[FieldRename(field=field, to=to)]),
+        writer=OWNER,
+    )
+
+    assert to in await _values(user_id, "Notes", "n1")
 
 
 async def _run(user_id: str, *, fire: str | None = None) -> str:
@@ -899,6 +961,20 @@ async def _change(user_id: str, change: str) -> None:
             await db.update_row(
                 user_id, "Companies", {"employees": 55}, writer=SYNC, key="tidewell.com"
             )
+        case "headcount, company links back":
+            # A link to the deal that no roll-up of Deals reads.
+            back = FieldSpec(name="lead", type=LINK, target="Deals")
+            await db.change_schema(
+                user_id, "Companies", SchemaChange(add_fields=[back]), writer=OWNER
+            )
+            await db.update_row(
+                user_id,
+                "Companies",
+                {"lead": "Annual"},
+                writer=SYNC,
+                key="tidewell.com",
+            )
+            await _change(user_id, "headcount")
         case "company deleted":
             await db.delete_rows(
                 user_id, "Companies", keys=["tidewell.com"], writer=SYNC
@@ -926,6 +1002,7 @@ async def _met_or_waited_on(met: asyncio.Barrier, pid: int) -> None:
         await _waited_on_or_done(pid, arrived)
     finally:
         arrived.cancel()
+        await asyncio.gather(arrived, return_exceptions=True)
 
 
 async def _waited_on_or_done(pid: int, other: asyncio.Future[Any]) -> None:
@@ -990,6 +1067,50 @@ async def _values(user_id: str, collection: str, key: str) -> dict[str, Any]:
     row = await db.get_row(user_id, collection, key=key)
     assert row is not None
     return row.values
+
+
+async def _grown_past_8_kb(user_id: str) -> str:
+    """Notes' row n1, past 8 KB once its lookup of a linked row grew: a write to
+    that row grows it, and no write to n1 can shrink it."""
+    await db.create_collection(
+        user_id,
+        "Sources",
+        [FieldSpec(name="name", type=TEXT), FieldSpec(name="body", type=TEXT)],
+        key_field="name",
+        writer=OWNER,
+    )
+    notes = await db.create_collection(
+        user_id,
+        "Notes",
+        [
+            FieldSpec(name="note", type=TEXT),
+            *[FieldSpec(name=name, type=TEXT) for name in _TEXTS],
+            FieldSpec(name="source", type=LINK, target="Sources"),
+        ],
+        key_field="note",
+        writer=OWNER,
+    )
+    echo = FieldSpec(name="echo", type=TEXT, formula="source.body")
+    await db.change_schema(
+        user_id, notes.id, SchemaChange(add_fields=[echo]), writer=OWNER
+    )
+    await db.write_rows(user_id, "Sources", [{"name": "s1", "body": "a"}], writer=SYNC)
+    await db.write_rows(
+        user_id, "Notes", [{"note": "n1", **_TEXTS, "source": "s1"}], writer=SYNC
+    )
+    await db.update_row(
+        user_id, "Sources", {"body": "b" * 2_000}, writer=SYNC, key="s1"
+    )
+    assert await _stored_bytes(notes.id, "n1") > MAX_ROW_BYTES
+    return notes.id
+
+
+async def _stored_bytes(collection_id: str, key: str) -> int:
+    row = await CollectionRow.prisma().find_first(
+        where={"collectionId": collection_id, "key": key}
+    )
+    assert row is not None
+    return len(json.dumps(row.data, ensure_ascii=False).encode())
 
 
 async def _totals(user_id: str) -> tuple[Any, Any]:

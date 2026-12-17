@@ -92,8 +92,8 @@ async def _start(start: RuleStart) -> None:
 
 
 def _reason(error: Exception) -> str:
-    """What the owner reads on a paused rule; an unknown error says nothing of
-    the backend's internals."""
+    """What the owner reads on a paused rule, in our own words: an error's text
+    can quote the row, and an unknown one the backend's internals."""
     if isinstance(error, (GraphNotFoundError, GraphNotInLibraryError)):
         return "The workflow is no longer in your library"
     if isinstance(error, InsufficientBalanceError):
@@ -101,5 +101,5 @@ def _reason(error: Exception) -> str:
     if isinstance(error, (UserPaywalledError, UserBannedError)):
         return "Your account can't run workflows right now"
     if isinstance(error, GraphValidationError):
-        return f"The workflow refused the row: {error}"
+        return "The workflow refused the row"
     return "The run couldn't start"
