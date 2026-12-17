@@ -74,6 +74,9 @@ async def mark_removed(
 ) -> None:
     """Each file a cell names but the owner has since deleted, marked removed."""
     names = [f.name for f in fields.fields if f.type is FieldType.FILE]
+    for record in records:
+        # A file's name and details come from Files, not from what the owner typed.
+        record.typed_fields = [n for n in record.typed_fields if n not in names]
     ids = {
         ref["file_id"]
         for record in records

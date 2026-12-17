@@ -101,14 +101,16 @@ async def expenses(server: SpinTestServer) -> dict[str, Any]:
     return {"user": user_id, "id": created.id, "mine": mine, "theirs": theirs[0]}
 
 
-async def test_a_reference_is_checked_and_reads_back_as_the_owners_file(expenses):
+@pytest.mark.parametrize("by_owner", [False, True], ids=["workflow", "owner"])
+async def test_a_reference_is_checked_and_reads_back_as_the_owners_file(
+    expenses, by_owner: bool
+):
     user, mine = expenses["user"], expenses["mine"]
-    await db.write_rows(
-        user,
-        "Expenses",
-        [{"item": "Taxi", "receipt": f"workspace://{mine[0]}"}],
-        writer=INTAKE,
-    )
+    row = {"item": "Taxi", "receipt": f"workspace://{mine[0]}"}
+    if by_owner:
+        await db.add_row(user, expenses["id"], row)
+    else:
+        await db.write_rows(user, "Expenses", [row], writer=INTAKE)
 
     taxi = await db.get_row(user, "Expenses", key="Taxi")
     assert taxi is not None
@@ -121,6 +123,8 @@ async def test_a_reference_is_checked_and_reads_back_as_the_owners_file(expenses
             "removed": False,
         }
     ]
+    # Even the owner's own file reads as from outside: its details are Files'.
+    assert "receipt" in taxi.outside_values()
 
 
 @pytest.mark.parametrize(
