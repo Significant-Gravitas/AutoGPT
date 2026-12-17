@@ -148,10 +148,8 @@ class NotificationPayload(pydantic.BaseModel):
 
 
 class OnboardingNotificationPayload(NotificationPayload):
-    # Typed enum: notifications fire on fresh completions and on payouts of held
-    # rewards (``reward_granted``), where ``step`` is always a current
-    # ``OnboardingStep`` (or ``None`` for ``increment_runs``). Legacy step names
-    # live only in stored rows, never in emitted notifications.
+    # Typed enum: completions and held-reward payouts name a current step (``None``
+    # for ``increment_runs``); legacy step names live only in stored rows.
     step: OnboardingStep | None
     # On ``step_completed``: the step's reward waits for a proven address.
     reward_held: bool = False

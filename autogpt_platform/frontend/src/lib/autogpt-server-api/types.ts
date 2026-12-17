@@ -954,9 +954,8 @@ export interface OnboardingNotificationPayload {
   type: "onboarding";
   // `reward_granted`: a reward held for an unproven address has been paid.
   event: "step_completed" | "increment_runs" | "reward_granted";
-  // Typed enum: notifications fire on fresh completions and payouts, so `step`
-  // is always a current OnboardingStep (or null for `increment_runs`). Legacy
-  // step names live only in stored rows, never in emitted notifications.
+  // Completions and payouts name a current step (null for `increment_runs`);
+  // legacy step names live only in stored rows.
   step: OnboardingStep | null;
   // On `step_completed`: the step's reward waits for a proven address.
   reward_held?: boolean;
