@@ -31,7 +31,7 @@ from backend.data.skill_revocations import (
 from backend.data.skill_revocations import (
     latest_independent_version_id as latest_independent_version_id,
 )
-from backend.data.skill_version_files import SkillVersionFile
+from backend.data.skill_version_files import SkillVersionFile, version_files_json
 from backend.data.skill_version_queries import list_version_summaries
 from backend.data.skill_version_store import (
     SkillVersionFilesMissingError,
@@ -360,6 +360,9 @@ async def create_version(
                 if files is not None:
                     package = await store_version_files(tx, user_id, files)
                     data["packageManifest"] = manifest_json(package)
+                    # Until SECRT-4251 stops writing it, a pod on the previous
+                    # release reads this copy and nothing else.
+                    data["packageFiles"] = version_files_json(files)
                 row = await tx.skillversion.create(data=data)
         except prisma.errors.UniqueViolationError:
             continue

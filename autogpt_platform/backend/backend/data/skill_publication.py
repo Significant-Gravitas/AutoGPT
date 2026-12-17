@@ -29,7 +29,7 @@ from backend.data.skill_reviews import (
     review_data,
     upsert_review_in,
 )
-from backend.data.skill_version_files import SkillVersionFile
+from backend.data.skill_version_files import SkillVersionFile, version_files_json
 from backend.data.skill_version_store import (
     manifest_json,
     prune_version_history,
@@ -140,6 +140,9 @@ async def commit_version(
         if draft.files is not None:
             package = await store_version_files(tx, user_id, draft.files)
             data["packageManifest"] = manifest_json(package)
+            # Until SECRT-4251 stops writing it, a pod on the previous
+            # release reads this copy and nothing else.
+            data["packageFiles"] = version_files_json(draft.files)
         try:
             row = await tx.skillversion.create(data=data)
         except prisma.errors.UniqueViolationError:

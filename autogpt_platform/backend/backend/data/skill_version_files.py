@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import BaseModel, TypeAdapter, field_validator
 
 from backend.data.skill_package import file_sha256, package_tree_sha256
+from backend.util.json import SafeJson
 
 
 class SkillVersionFile(BaseModel):
@@ -32,6 +33,14 @@ class SkillVersionFile(BaseModel):
             content_base64=base64.b64encode(content).decode("ascii"),
             is_executable=is_executable,
         )
+
+
+def version_files_json(files: list[SkillVersionFile] | None) -> SafeJson:
+    """The inline copy a pod on the previous release reads. Written beside the
+    manifest until the release that stops writing it (SECRT-4251)."""
+    if files is None:
+        return SafeJson(None)
+    return SafeJson([f.model_dump() for f in files])
 
 
 def parse_version_files(value: Any) -> list[SkillVersionFile] | None:

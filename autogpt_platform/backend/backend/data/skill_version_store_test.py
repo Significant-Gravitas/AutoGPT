@@ -7,12 +7,14 @@ from uuid import uuid4
 import pytest
 
 from backend.copilot.learning.owner_actions import restore_version
+from backend.data import skill_publication as publication
 from backend.data import skill_version_store as store
 from backend.data import skill_versions as versions
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
 from backend.data.skill_learning_test import _cleanup, _create_user, _source
 from backend.data.skill_package import file_sha256
-from backend.data.skill_version_files import SkillVersionFile
+from backend.data.skill_publication import VersionDraft
+from backend.data.skill_version_files import SkillVersionFile, parse_version_files
 
 SCRIPT = SkillVersionFile.from_content("scripts/check.py", b"print('same')")
 
@@ -115,6 +117,7 @@ async def test_history_keeps_the_newest_versions_and_what_open_work_points_at(
         assert whole == {1, 2, 3, 4, 6, 7, 8}
         assert [v.version for v in pruned] == [5]
         assert pruned[0].content == "" and pruned[0].files is None
+        assert await _inline(user, pruned[0].id) is None
         assert await store.prune_version_history(user, head.id) == 0
         assert await _held(user) == {_sha(a), _sha(b), _sha(c)}
         assert await _held(other) == {_sha(d)}
@@ -343,6 +346,37 @@ async def test_a_version_pruned_mid_read_loses_its_files_and_lost_bytes_raise(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_pod_on_the_previous_release_still_reads_this_release_s_files(server):
+    """Until the release that stops writing it, every version this one writes
+    carries the inline copy a previous-release reader knows, beside the
+    manifest. Retention clears both, so the bound still holds."""
+    user = str(uuid4())
+    await _create_user(user)
+    try:
+        saved = await _save(user, [SCRIPT])
+        head = await versions.ensure_head(user, None, "committed-skill")
+        committed = await publication.commit_version(
+            user,
+            head=head,
+            draft=VersionDraft(
+                content="Committed procedure",
+                description="Test",
+                origin="saved_overnight",
+                files=[SCRIPT],
+            ),
+            expected_current_version=head.current_version,
+        )
+        assert committed.committed and committed.version is not None
+
+        for version in (saved, committed.version):
+            # What a pod on the previous release reads, and nothing else.
+            inline = parse_version_files(await _inline(user, version.id))
+            assert inline == [SCRIPT], f"v{version.version} has no inline copy"
+    finally:
+        await _cleanup(user)
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_pruned_version_cannot_be_restored(server, mocker):
     """A pruned version has no body to restore, so the owner is told it can no
     longer be used rather than handed an empty skill."""
@@ -401,3 +435,13 @@ async def _save(user: str, files=None, *, name: str = "store-check", **kwargs):
         files=files,
         **kwargs,
     )
+
+
+async def _inline(user: str, version_id: str):
+    rows = await query_raw_with_schema(
+        'SELECT "packageFiles" FROM {schema_prefix}"SkillVersion" '
+        'WHERE "id" = $1 AND "userId" = $2',
+        version_id,
+        user,
+    )
+    return rows[0]["packageFiles"]
