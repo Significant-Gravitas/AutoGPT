@@ -186,7 +186,7 @@ async def test_running_executions_are_stopped(
 
     await stop_user_work(USER_ID)
 
-    list_runs.assert_awaited_once_with(
+    lookup = call(
         user_id=USER_ID,
         statuses=[
             ExecutionStatus.INCOMPLETE,
@@ -194,6 +194,7 @@ async def test_running_executions_are_stopped(
             ExecutionStatus.RUNNING,
         ],
     )
+    assert list_runs.await_args_list == [lookup, lookup]
     assert stop_run.await_args_list == [
         call(
             user_id=USER_ID,
@@ -203,6 +204,23 @@ async def test_running_executions_are_stopped(
         )
         for run_id in ("run-1", "run-2")
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_child_run_started_while_its_parent_stops_is_stopped_too(
+    scheduler: MagicMock, list_runs: AsyncMock, stop_run: AsyncMock
+):
+    """A run stopped while it starts a child run leaves the child out of the
+    first lookup. The child is stopped, and its parent isn't stopped twice."""
+    stopped: list[str] = []
+    stop_run.side_effect = lambda **kwargs: stopped.append(kwargs["graph_exec_id"])
+    list_runs.side_effect = lambda **_: (
+        ["parent", "child"] if "parent" in stopped else ["parent"]
+    )
+
+    await stop_user_work(USER_ID)
+
+    assert stopped == ["parent", "child"]
 
 
 @pytest.mark.asyncio

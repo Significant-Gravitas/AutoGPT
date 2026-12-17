@@ -161,15 +161,36 @@ async def _detach_triggered_nodes(user_id: str) -> None:
 
 
 async def _stop_unfinished_runs(user_id: str) -> None:
+    run_ids = await _list_unfinished_runs(user_id)
+    await _stop_runs(user_id, run_ids)
+    if not run_ids:
+        return
+    # A run stopped while it started a child run left the child out of the list;
+    # the stops waited for their runs to end, so this lookup finds it.
+    await _stop_runs(
+        user_id,
+        [
+            run_id
+            for run_id in await _list_unfinished_runs(user_id)
+            if run_id not in run_ids
+        ],
+    )
+
+
+async def _list_unfinished_runs(user_id: str) -> list[str]:
     run_ids = await attempt_step(
         "list unfinished runs",
         user_id,
         get_graph_execution_ids(user_id=user_id, statuses=_UNFINISHED_STATUSES),
     )
+    return run_ids or []
+
+
+async def _stop_runs(user_id: str, run_ids: list[str]) -> None:
     await gather_bounded(
         (
             attempt_step(f"stop run #{run_id}", user_id, _stop_run(user_id, run_id))
-            for run_id in run_ids or []
+            for run_id in run_ids
         ),
         STOP_CONCURRENCY,
     )

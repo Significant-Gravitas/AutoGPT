@@ -47,6 +47,18 @@ async def stop_member_runs(org_id: str, user_id: str) -> None:
         ],
         STOP_CONCURRENCY,
     )
+    if not visible:
+        return
+    # A run stopped while it started a child run left the child out of the lookup;
+    # the stops waited for their runs to end, so this one finds it.
+    started_late = [
+        run_id
+        for run_id in await _unfinished_runs(org_id, user_id, deleted=False)
+        if run_id not in visible
+    ]
+    await gather_bounded(
+        (_stop(org_id, user_id, run_id) for run_id in started_late), STOP_CONCURRENCY
+    )
 
 
 async def _unfinished_runs(org_id: str, user_id: str, deleted: bool) -> list[str]:

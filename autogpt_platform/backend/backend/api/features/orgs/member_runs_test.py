@@ -69,7 +69,7 @@ def _waits(stop: AsyncMock) -> dict[str, float]:
 async def test_removing_a_member_stops_their_unfinished_runs_in_the_org(steps):
     await _remove()
 
-    assert steps.order == ["removed", "looked up", "looked up"]
+    assert steps.order == ["removed", "looked up", "looked up", "looked up"]
     for call in steps.lookup.await_args_list:
         lookup = call.kwargs
         assert (lookup["user_id"], lookup["organization_id"]) == (MEMBER_ID, ORG_ID)
@@ -83,6 +83,25 @@ async def test_removing_a_member_stops_their_unfinished_runs_in_the_org(steps):
     assert (waits["run-1"], waits["run-2"]) == (15.0, 15.0)
     # A child run is in the list itself, so no stop reaches past its own run.
     assert {call.kwargs["cascade"] for call in steps.stop.await_args_list} == {False}
+
+
+@pytest.mark.asyncio
+async def test_a_child_run_started_while_its_parent_stops_is_stopped_too(steps):
+    """A run stopped while it starts a child run leaves the child out of the
+    first lookup. The child is stopped, and its parent isn't stopped twice."""
+    stopped: list[str] = []
+    steps.stop.side_effect = lambda **kwargs: stopped.append(kwargs["graph_exec_id"])
+
+    def lookup(**kwargs):
+        if kwargs["deleted"]:
+            return []
+        return ["parent", "child"] if "parent" in stopped else ["parent"]
+
+    steps.lookup.side_effect = lookup
+
+    await _remove()
+
+    assert stopped == ["parent", "child"]
 
 
 @pytest.mark.asyncio
