@@ -985,7 +985,7 @@ async def _insert(
     formulas: computed.Formulas,
 ) -> CollectionRow:
     state = state.model_copy(update={"data": await formulas.row(None, state.data)})
-    check_row_size(state.data)
+    check_row_size(state.data, fields)
     created = await CollectionRow.prisma(tx).create(
         data={
             "collectionId": locked.id,
@@ -1021,7 +1021,7 @@ async def _save(
     kept: bool = False,
 ) -> CollectionRow:
     state = state.model_copy(update={"data": await formulas.row(row.id, state.data)})
-    check_row_size(state.data)
+    check_row_size(state.data, fields)
     saved = await CollectionRow.prisma(tx).update(
         where={"id": row.id},
         data={

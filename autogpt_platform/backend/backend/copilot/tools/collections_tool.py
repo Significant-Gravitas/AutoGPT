@@ -593,8 +593,8 @@ def catalogue() -> dict[str, Any]:
             "A person's edit to a cell stands over a different value you write; "
             "the page offers them yours.",
             "A field with a formula is worked out on every write and stored, so it "
-            "filters, sorts and sums like its type; nothing writes it. "
-            + FORMULA_ALLOWED,
+            "filters, sorts and sums like its type; nothing writes it, and its "
+            "value doesn't count toward row_bytes. " + FORMULA_ALLOWED,
             "A link field points at rows of another collection (target, by name): "
             "write the other row's key or id, a list when many; a row reads back "
             "with links {field: [{id, title}]}. With owns, its rows belong to the "

@@ -85,6 +85,9 @@ class FieldSet:
     def links(self) -> list[CollectionField]:
         return [f for f in self.fields if f.type is FieldType.LINK]
 
+    def formula_names(self) -> list[str]:
+        return [f.name for f in self.fields if f.formula]
+
     def coerce_row(self, values: dict[str, Any], *, grow: bool) -> dict[str, Any]:
         """*values* keyed by canonical field name and converted to each type;
         with *grow*, an unknown name becomes a field of the inferred type. Only
@@ -236,13 +239,21 @@ def name_key(name: str) -> str:
     return " ".join(name.split()).casefold()
 
 
-def check_row_size(values: dict[str, Any]) -> None:
-    size = len(json.dumps(values, ensure_ascii=False).encode())
+def check_row_size(values: dict[str, Any], fields: FieldSet) -> None:
+    size = written_size(values, fields)
     if size > MAX_ROW_BYTES:
         raise CollectionError(
             f"A row holds at most {MAX_ROW_BYTES // 1024} KB; this one is "
             f"{math.ceil(size / 1024)} KB"
         )
+
+
+def written_size(values: dict[str, Any], fields: FieldSet) -> int:
+    """The bytes a row's typed and written values take. A formula's value is left
+    out: a write to another row can grow it, and each is cut to MAX_TEXT_CHARS."""
+    formulas = set(fields.formula_names())
+    written = {name: value for name, value in values.items() if name not in formulas}
+    return len(json.dumps(written, ensure_ascii=False).encode())
 
 
 def key_text(value: Any) -> str | None:

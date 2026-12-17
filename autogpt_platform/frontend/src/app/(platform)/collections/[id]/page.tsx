@@ -73,7 +73,7 @@ function CollectionView() {
             <Text variant="small" tone="secondary">
               Holds up to {view.limits.rows.toLocaleString("en-US")} rows and{" "}
               {view.limits.fields} fields, {view.limits.row_bytes / 1024} KB a
-              row.
+              row, not counting formulas.
             </Text>
           ) : null}
         </div>

@@ -4,6 +4,7 @@ through a link following that row, a changed formula recomputed in batches,
 and the schema changes the formulas no longer fit refused."""
 
 import asyncio
+import json
 import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -32,6 +33,7 @@ from backend.util.test import SpinTestServer
 from . import computed, db, rule_dispatch, rule_store
 from .fields import stored_fields
 from .model import (
+    MAX_ROW_BYTES,
     OWNER,
     Aggregate,
     CollectionError,
@@ -49,6 +51,8 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 SYNC = workflow_writer("graph-crm-sync")
 TEXT, NUMBER, LINK = FieldType.TEXT, FieldType.NUMBER, FieldType.LINK
+# With a 2,000-character lookup beside them, a row is just past 8 KB.
+_TEXTS = {f"text {n}": "x" * 1_550 for n in range(4)}
 
 
 @pytest.fixture
@@ -850,6 +854,20 @@ async def test_a_formula_declared_with_a_new_collection_takes_its_type(user_id: 
         )
 
 
+async def test_a_rows_formulas_dont_count_toward_its_size(user_id: str):
+    notes = await _grown_past_8_kb(user_id)
+
+    await db.update_row(
+        user_id, "Notes", {"text 1": "y" * 1_550}, writer=SYNC, key="n1"
+    )
+    await db.write_rows(
+        user_id, "Notes", [{"note": "n2", **_TEXTS, "source": "s1"}], writer=SYNC
+    )
+
+    assert (await _values(user_id, "Notes", "n1"))["text 1"] == "y" * 1_550
+    assert await _stored_bytes(notes, "n2") > MAX_ROW_BYTES
+
+
 async def _run(user_id: str, *, fire: str | None = None) -> str:
     """A run of a new workflow; with *fire*, the run that rule fire started."""
     graph = await AgentGraph.prisma().create(
@@ -1029,6 +1047,50 @@ async def _values(user_id: str, collection: str, key: str) -> dict[str, Any]:
     row = await db.get_row(user_id, collection, key=key)
     assert row is not None
     return row.values
+
+
+async def _grown_past_8_kb(user_id: str) -> str:
+    """Notes' row n1, past 8 KB once its lookup of a linked row grew: a write to
+    that row grows it, and no write to n1 can shrink it."""
+    await db.create_collection(
+        user_id,
+        "Sources",
+        [FieldSpec(name="name", type=TEXT), FieldSpec(name="body", type=TEXT)],
+        key_field="name",
+        writer=OWNER,
+    )
+    notes = await db.create_collection(
+        user_id,
+        "Notes",
+        [
+            FieldSpec(name="note", type=TEXT),
+            *[FieldSpec(name=name, type=TEXT) for name in _TEXTS],
+            FieldSpec(name="source", type=LINK, target="Sources"),
+        ],
+        key_field="note",
+        writer=OWNER,
+    )
+    echo = FieldSpec(name="echo", type=TEXT, formula="source.body")
+    await db.change_schema(
+        user_id, notes.id, SchemaChange(add_fields=[echo]), writer=OWNER
+    )
+    await db.write_rows(user_id, "Sources", [{"name": "s1", "body": "a"}], writer=SYNC)
+    await db.write_rows(
+        user_id, "Notes", [{"note": "n1", **_TEXTS, "source": "s1"}], writer=SYNC
+    )
+    await db.update_row(
+        user_id, "Sources", {"body": "b" * 2_000}, writer=SYNC, key="s1"
+    )
+    assert await _stored_bytes(notes.id, "n1") > MAX_ROW_BYTES
+    return notes.id
+
+
+async def _stored_bytes(collection_id: str, key: str) -> int:
+    row = await CollectionRow.prisma().find_first(
+        where={"collectionId": collection_id, "key": key}
+    )
+    assert row is not None
+    return len(json.dumps(row.data, ensure_ascii=False).encode())
 
 
 async def _totals(user_id: str) -> tuple[Any, Any]:
