@@ -176,7 +176,9 @@ test("the plain view shows the fields, the limits and every row", async () => {
     await screen.findByRole("heading", { name: "Follow-ups" }),
   ).toBeDefined();
   expect(
-    screen.getByText("Holds up to 5,000 rows and 30 fields, 8 KB a row."),
+    screen.getByText(
+      "Holds up to 5,000 rows and 30 fields, 8 KB a row, not counting formulas.",
+    ),
   ).toBeDefined();
   expect(
     await screen.findByText("Send Brightline the revised quote"),
@@ -731,8 +733,11 @@ test("the plain view renames a field and exports its rows", async () => {
   );
   // The download navigates away; stubbed last, since requests read the location.
   vi.stubGlobal("location", { ...window.location, assign });
-  await userEvent.click(screen.getByRole("button", { name: "Export CSV" }));
-  vi.unstubAllGlobals();
+  try {
+    await userEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+  } finally {
+    vi.unstubAllGlobals();
+  }
 
   expect(assign).toHaveBeenCalledWith(
     "/api/proxy/api/collections/col-1/export",

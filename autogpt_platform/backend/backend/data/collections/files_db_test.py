@@ -101,14 +101,16 @@ async def expenses(server: SpinTestServer) -> dict[str, Any]:
     return {"user": user_id, "id": created.id, "mine": mine, "theirs": theirs[0]}
 
 
-async def test_a_reference_is_checked_and_reads_back_as_the_owners_file(expenses):
+@pytest.mark.parametrize("by_owner", [False, True], ids=["workflow", "owner"])
+async def test_a_reference_is_checked_and_reads_back_as_the_owners_file(
+    expenses, by_owner: bool
+):
     user, mine = expenses["user"], expenses["mine"]
-    await db.write_rows(
-        user,
-        "Expenses",
-        [{"item": "Taxi", "receipt": f"workspace://{mine[0]}"}],
-        writer=INTAKE,
-    )
+    row = {"item": "Taxi", "receipt": f"workspace://{mine[0]}"}
+    if by_owner:
+        await db.add_row(user, expenses["id"], row)
+    else:
+        await db.write_rows(user, "Expenses", [row], writer=INTAKE)
 
     taxi = await db.get_row(user, "Expenses", key="Taxi")
     assert taxi is not None
@@ -121,6 +123,8 @@ async def test_a_reference_is_checked_and_reads_back_as_the_owners_file(expenses
             "removed": False,
         }
     ]
+    # Even the owner's own file reads as from outside: its details are Files'.
+    assert "receipt" in taxi.outside_values()
 
 
 @pytest.mark.parametrize(
@@ -142,17 +146,23 @@ async def test_another_users_file_is_refused(expenses, written):
 
 
 @pytest.mark.parametrize(
-    "path, writer, refused",
+    "path, writer, refused, copied",
     [
-        ("/sessions/chat-b/secret.pdf", expert_writer("expert-a"), True),
-        ("/sessions/chat-a/notes.pdf", expert_writer("expert-a"), False),
-        ("/receipts/lunch.png", expert_writer("expert-a"), False),
-        ("/sessions/chat-b/secret.pdf", OTTO, False),
-        ("/sessions/chat-b/secret.pdf", "a workflow expert-a runs", True),
+        ("/sessions/chat-b/secret.pdf", expert_writer("expert-a"), True, False),
+        ("/sessions/chat-a/notes.pdf", expert_writer("expert-a"), False, False),
+        ("/receipts/lunch.png", expert_writer("expert-a"), False, False),
+        ("/sessions/chat-b/secret.pdf", OTTO, False, False),
+        ("/sessions/chat-b/secret.pdf", "a workflow expert-a runs", True, False),
+        ("/sessions/chat-b/secret.pdf", expert_writer("expert-a"), True, True),
     ],
 )
 async def test_an_expert_writes_only_files_in_its_scope(
-    expenses, monkeypatch: pytest.MonkeyPatch, path: str, writer: str, refused: bool
+    expenses,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    writer: str,
+    refused: bool,
+    copied: bool,
 ):
     """Expert A, in its chat-a, reads its own conversations and Noor's own files,
     never another expert's conversation in chat-b."""
@@ -177,11 +187,23 @@ async def test_an_expert_writes_only_files_in_its_scope(
         }
     )
     row = {"item": "Taxi", "receipt": f"workspace://{made.id}"}
+    if copied:
+        # The owner attached it to the receipt; the expert names it there and in a
+        # new cell, where the receipt holding it exempts nothing.
+        await db.add_row(user, expenses["id"], row)
+        copy = SchemaChange(add_fields=[FieldSpec(name="copy", type=FieldType.FILE)])
+        await db.change_schema(user, "Expenses", copy, writer=OWNER)
+        row = {**row, "copy": row["receipt"]}
 
     async def write() -> None:
         if writer.startswith("expert:") or writer == OTTO:
             await db.write_rows(
-                user, "Expenses", [row], writer=writer, session="chat-a"
+                user,
+                "Expenses",
+                [row],
+                writer=writer,
+                session="chat-a",
+                match_on_key=copied,
             )
             return
         block = AddToCollectionBlock()
@@ -200,7 +222,8 @@ async def test_an_expert_writes_only_files_in_its_scope(
     if refused:
         with pytest.raises(CollectionError, match="outside this expert's scope"):
             await write()
-        assert await db.get_row(user, "Expenses", key="Taxi") is None
+        after = await db.get_row(user, "Expenses", key="Taxi")
+        assert (after.values.get("copy") if copied else after) is None
         return
     await write()
     taxi = await db.get_row(user, "Expenses", key="Taxi")

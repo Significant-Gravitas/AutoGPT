@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { usePostV1UpdateUserTimezone } from "@/app/api/__generated__/endpoints/auth/auth";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { invalidateZoneReaders } from "@/lib/react-query/invalidateZoneReaders";
 import { useQueryClient } from "@tanstack/react-query";
 
 /**
@@ -27,15 +28,11 @@ export const useTimezoneDetection = (currentTimezone?: string) => {
         return;
       }
 
-      // Fire-and-forget timezone update - we don't need to wait for response
-      updateTimezone.mutate({
-        data: { timezone: browserTimezone } as any,
-      });
-
-      // Invalidate queries to refresh the data
-      await queryClient.invalidateQueries({
-        queryKey: ["/api/auth/user/timezone"],
-      });
+      // Fire-and-forget; what reads the zone is refreshed once it is saved.
+      updateTimezone.mutate(
+        { data: { timezone: browserTimezone } as any },
+        { onSuccess: () => void invalidateZoneReaders(queryClient) },
+      );
 
       // Show success notification
       toast({

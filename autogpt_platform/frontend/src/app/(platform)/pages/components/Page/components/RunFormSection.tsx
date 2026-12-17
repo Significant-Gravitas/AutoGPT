@@ -111,7 +111,10 @@ function LiveForm({
         values={run.inputValues}
         onChange={setInput}
       />
-      {credentialFields.length ? (
+      {credentialFields.length && run.isResolvingCredentials ? (
+        // Shown early, the picker would claim a field before the steps' keys arrive.
+        <Skeleton className="h-14 w-full" />
+      ) : credentialFields.length ? (
         <CredentialsGroupedView
           credentialFields={credentialFields}
           requiredCredentials={
@@ -123,6 +126,8 @@ function LiveForm({
           inputValues={run.inputValues}
           onCredentialChange={run.handleCredentialChange}
           onAutoSelect={run.handleCredentialAutoSelect}
+          nodeCredentials={run.nodeCredentials}
+          nodeCredentialsUnknown={run.nodeCredentialsUnknown}
           clearedFields={run.clearedFields}
         />
       ) : null}

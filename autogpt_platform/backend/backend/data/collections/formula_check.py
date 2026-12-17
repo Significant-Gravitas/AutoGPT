@@ -5,6 +5,8 @@ order a row works them out.
 A formula may read another row only for a value that row works out from
 itself, so a write updates the rows that read it and stops there."""
 
+import json
+
 from pydantic import BaseModel
 
 from .fields import FieldSet
@@ -45,7 +47,7 @@ class Rollup(BaseModel):
 
     @property
     def key(self) -> str:
-        return f"{self.fn}:{self.source}:{self.link}:{self.field or ''}"
+        return json.dumps([self.fn, self.source, self.link, self.field or ""])
 
 
 class Checked(BaseModel):
