@@ -1,4 +1,5 @@
-import { Text, View } from "react-native";
+import { useQueryClient } from "@tanstack/react-query";
+import { AppState, Text, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -7,7 +8,9 @@ import { Toast } from "@/components/Toast";
 import { useToast } from "@/components/useToast";
 import { PushPrimer } from "@/features/push/PushPrimer";
 import { usePushPrimer } from "@/features/push/usePushPrimer";
+import { endTaskActivity, startTaskActivity } from "@/features/taskActivity/taskActivity";
 import type { SessionDetail } from "@/lib/api/chat";
+import { expertKeys, type Expert } from "@/lib/api/experts";
 import { tapSend, tapStop } from "@/lib/haptics";
 import { createStyles, spacing, type } from "@/lib/theme";
 
@@ -42,6 +45,7 @@ export function ChatThread({
   onDraftSent,
 }: Props) {
   const primer = usePushPrimer();
+  const queryClient = useQueryClient();
   const {
     messages,
     status,
@@ -58,6 +62,8 @@ export function ChatThread({
     detail,
     isCached,
     onFirstSend: handleFirstSend,
+    onSent: handleSent,
+    onReplySeen: handleReplySeen,
   });
   const files = useAttachments(sessionID);
   const { toast, show: showToast } = useToast();
@@ -95,6 +101,19 @@ export function ChatThread({
 
   function handleFirstSend() {
     void primer.offer();
+  }
+
+  // The lock screen follows a task started here, until it is seen to finish.
+  function handleSent() {
+    void startTaskActivity({
+      sessionID,
+      expertID: detail.expert_id,
+      experts: queryClient.getQueryData<Expert[]>(expertKeys.list),
+    });
+  }
+
+  function handleReplySeen() {
+    if (AppState.currentState === "active") void endTaskActivity(sessionID);
   }
 
   function handleAttach() {

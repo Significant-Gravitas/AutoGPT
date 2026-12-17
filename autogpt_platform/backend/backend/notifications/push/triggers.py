@@ -54,7 +54,7 @@ async def push_chat_finished(
         # out, and a failure there may be a schedule's, not the person's.
         if turn_origin is None and status == "failed":
             return
-        context = await _load_reply_context(user_id, session_id, status, turn_origin)
+        context = await load_reply_context(user_id, session_id, status, turn_origin)
         if context is None:
             return
         message = compose_reply(context)
@@ -89,7 +89,7 @@ async def push_review_waiting(
 
 # The single place a finished chat's reply context is loaded: its last
 # assistant message, its open question and the name of who answered.
-async def _load_reply_context(
+async def load_reply_context(
     user_id: str,
     session_id: str,
     status: Literal["completed", "failed"],

@@ -1,8 +1,10 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import type { UIMessage } from "ai";
 
 import { hasAskedForPush, isPushOff } from "@/features/push/pushState";
 import { pushStatus } from "@/features/push/registerForPush";
+import { startTaskActivity } from "@/features/taskActivity/taskActivity";
 import type { SessionDetail } from "@/lib/api/chat";
 
 import { ChatThread } from "../components/ChatThread";
@@ -118,6 +120,11 @@ jest.mock("@/features/push/pushState", () => ({
   savePushOff: jest.fn(),
 }));
 
+jest.mock("@/features/taskActivity/taskActivity", () => ({
+  startTaskActivity: jest.fn(async () => undefined),
+  endTaskActivity: jest.fn(async () => undefined),
+}));
+
 function detailWith(messages: unknown[]): SessionDetail {
   return {
     id: SESSION,
@@ -130,7 +137,11 @@ function detailWith(messages: unknown[]): SessionDetail {
 }
 
 async function renderThread(detail: SessionDetail) {
-  await render(<ChatThread sessionID={SESSION} detail={detail} isCached={false} recipientName={null} />);
+  await render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChatThread sessionID={SESSION} detail={detail} isCached={false} recipientName={null} />
+    </QueryClientProvider>,
+  );
 }
 
 async function send() {
@@ -194,4 +205,15 @@ it("does not offer push in a chat whose earlier messages are not loaded yet", as
 
   await waitFor(() => expect(screen.queryByText(PRIMER)).toBeNull());
   expect(pushStatus).not.toHaveBeenCalled();
+});
+
+it("puts the task on the lock screen when a message goes out", async () => {
+  await renderThread(detailWith([]));
+  expect(startTaskActivity).not.toHaveBeenCalled();
+
+  await send();
+
+  expect(startTaskActivity).toHaveBeenCalledWith(
+    expect.objectContaining({ sessionID: SESSION, expertID: null }),
+  );
 });

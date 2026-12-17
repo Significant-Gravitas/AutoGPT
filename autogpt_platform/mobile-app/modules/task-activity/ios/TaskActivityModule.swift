@@ -1,0 +1,130 @@
+import ActivityKit
+import ExpoModulesCore
+import Foundation
+
+struct StartOptions: Record {
+  @Field var sessionId: String = ""
+  @Field var name: String = ""
+  @Field var tint: String = ""
+  @Field var avatarUrl: String? = nil
+  @Field var link: String = ""
+}
+
+// Starts the lock screen activity for a task begun on this phone, and passes
+// its push token to JavaScript, which hands it to the backend. Updates and the
+// end arrive by push; the app ends an activity itself only when the person saw
+// the reply in the app, and all of them at sign-out.
+public class TaskActivityModule: Module {
+  private let watched = WatchedActivities()
+
+  public func definition() -> ModuleDefinition {
+    Name("AutoGPTTaskActivity")
+
+    Events("onPushToken", "onEnd")
+
+    Function("isEnabled") { () -> Bool in
+      ActivityAuthorizationInfo().areActivitiesEnabled
+    }
+
+    AsyncFunction("start") { (options: StartOptions) async throws -> String? in
+      guard ActivityAuthorizationInfo().areActivitiesEnabled else { return nil }
+      // One activity per chat: a new task there replaces the last one.
+      for activity in Activity<TaskActivityAttributes>.activities
+      where activity.attributes.sessionId == options.sessionId {
+        await activity.end(nil, dismissalPolicy: .immediate)
+      }
+      let attributes = TaskActivityAttributes(
+        sessionId: options.sessionId,
+        name: options.name,
+        tint: options.tint,
+        avatarFile: await AvatarStore.save(options.avatarUrl),
+        link: options.link,
+        startedAt: Date()
+      )
+      let activity = try Activity.request(
+        attributes: attributes,
+        content: ActivityContent(
+          state: TaskActivityAttributes.ContentState(phase: "working"),
+          staleDate: nil
+        ),
+        pushType: .token
+      )
+      self.watch(activity, resend: false)
+      return activity.id
+    }
+
+    // At launch and on return to the app: tokens again, and the ends missed
+    // while the app was not running.
+    AsyncFunction("resume") { () in
+      for activity in Activity<TaskActivityAttributes>.activities {
+        self.watch(activity, resend: true)
+      }
+    }
+
+    // The task finished in front of the person: nothing to keep on the lock screen.
+    AsyncFunction("end") { (sessionId: String) async in
+      for activity in Activity<TaskActivityAttributes>.activities
+      where activity.attributes.sessionId == sessionId {
+        await activity.end(nil, dismissalPolicy: .immediate)
+      }
+    }
+
+    AsyncFunction("endAll") { () async in
+      for activity in Activity<TaskActivityAttributes>.activities {
+        await activity.end(nil, dismissalPolicy: .immediate)
+      }
+      AvatarStore.clear()
+    }
+  }
+
+  private func watch(_ activity: Activity<TaskActivityAttributes>, resend: Bool) {
+    let info: [String: Any] = [
+      "activityId": activity.id,
+      "sessionId": activity.attributes.sessionId,
+      "startedAt": activity.attributes.startedAt.timeIntervalSince1970,
+    ]
+    if activity.activityState == .ended || activity.activityState == .dismissed {
+      sendEvent("onEnd", info)
+      return
+    }
+    if resend, let token = activity.pushToken {
+      sendEvent("onPushToken", info.merging(["token": hex(token)] as [String: Any]) { $1 })
+    }
+    guard watched.insert(activity.id) else { return }
+    Task { [weak self] in
+      for await token in activity.pushTokenUpdates {
+        self?.sendEvent("onPushToken", info.merging(["token": hex(token)] as [String: Any]) { $1 })
+      }
+    }
+    Task { [weak self] in
+      for await state in activity.activityStateUpdates
+      where state == .ended || state == .dismissed {
+        self?.watched.remove(activity.id)
+        self?.sendEvent("onEnd", info)
+        return
+      }
+    }
+  }
+}
+
+private func hex(_ data: Data) -> String {
+  data.map { String(format: "%02x", $0) }.joined()
+}
+
+private final class WatchedActivities {
+  private let lock = NSLock()
+  private var ids = Set<String>()
+
+  /// True when the id was not watched yet.
+  func insert(_ id: String) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return ids.insert(id).inserted
+  }
+
+  func remove(_ id: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    ids.remove(id)
+  }
+}

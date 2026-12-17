@@ -23,7 +23,14 @@
         "usesNonExemptEncryption": false
       },
       "entitlements": {
-        "com.apple.developer.usernotifications.time-sensitive": true
+        "com.apple.developer.usernotifications.time-sensitive": true,
+        "com.apple.security.application-groups": [
+          "group.co.agpt.autogpt.app"
+        ]
+      },
+      "infoPlist": {
+        "NSSupportsLiveActivities": true,
+        "NSSupportsLiveActivitiesFrequentUpdates": true
       }
     },
     "android": {
@@ -68,6 +75,7 @@
       ],
       "expo-sqlite",
       "./plugins/app-intents/withAppIntents",
+      "@bacons/apple-targets",
       [
         "expo-notifications",
         {

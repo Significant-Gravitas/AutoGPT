@@ -1,5 +1,6 @@
 import * as Notifications from "expo-notifications";
 
+import { endTaskActivities } from "@/features/taskActivity/taskActivity";
 import { endSession } from "@/lib/auth/nativeSession";
 import { signOut } from "@/lib/session";
 
@@ -11,6 +12,7 @@ jest.mock("@/lib/auth/nativeSession", () => ({
   confirmSession: jest.fn(),
   endSession: jest.fn(async () => undefined),
 }));
+jest.mock("@/features/taskActivity/taskActivity", () => ({ endTaskActivities: jest.fn() }));
 jest.mock("@/lib/auth/token", () => ({ clearAccessToken: jest.fn() }));
 jest.mock("@/lib/analytics/client", () => ({ resetAnalytics: jest.fn() }));
 jest.mock("@/lib/sharedFiles", () => ({ clearSharedFiles: jest.fn() }));
@@ -31,6 +33,12 @@ it("clears the last account's notifications and badge on sign-out", async () => 
   expect(notifications.dismissAllNotificationsAsync).toHaveBeenCalledTimes(1);
   expect(notifications.setBadgeCountAsync).toHaveBeenCalledWith(0);
   expect(endSession).toHaveBeenCalledTimes(1);
+});
+
+it("takes the last account's tasks off the lock screen on sign-out", async () => {
+  await signOut();
+
+  expect(endTaskActivities).toHaveBeenCalledTimes(1);
 });
 
 it("signs out even when the notifications can't be cleared", async () => {

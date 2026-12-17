@@ -51,7 +51,8 @@ model AuthSession {
   userId         String
   user           AuthUser @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  MobilePushDevices MobilePushDevice[]
+  MobilePushDevices   MobilePushDevice[]
+  MobileLiveActivities MobileLiveActivity[]
 
   @@index([userId])
   @@map("UserAuthSession")
@@ -255,6 +256,7 @@ model User {
   AlertConditions       AlertCondition[]
   PushSubscriptions     PushSubscription[]
   MobilePushDevices     MobilePushDevice[]
+  MobileLiveActivities  MobileLiveActivity[]
   FeedbackPrompts       FeedbackPrompt[]
   PendingHumanReviews   PendingHumanReview[]
   Workspace             UserWorkspace?
@@ -1070,6 +1072,7 @@ model ChatSession {
 
   SharedChatFiles  SharedChatFile[]
   ChatLinkedShares ChatLinkedShare[]
+  LiveActivities   MobileLiveActivity[]
 
   // Single compound index covers (a) the cap-count (count by userId +
   // chatStatus), (b) the queue-list ORDER BY updatedAt asc, AND (c) the
@@ -1539,6 +1542,34 @@ model MobilePushDevice {
   failCount    Int       @default(0)
   lastFailedAt DateTime?
 
+  @@index([userId])
+  @@index([authSessionId])
+}
+
+// A running task followed from an iPhone's lock screen (a Live Activity). The
+// phone starts it and sends its APNs push token; the backend pushes the
+// chat's progress to that token until the turn ends.
+model MobileLiveActivity {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userId String
+  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Signing out deletes the session, and the row with it.
+  authSessionId String
+  AuthSession   AuthSession @relation(fields: [authSessionId], references: [id], onDelete: Cascade)
+
+  chatSessionId String
+  ChatSession   ChatSession @relation(fields: [chatSessionId], references: [id], onDelete: Cascade)
+
+  // ActivityKit's id for the activity, made on the phone.
+  activityId   String  @unique
+  pushToken    String
+  showPreviews Boolean @default(true)
+
+  @@index([chatSessionId, userId])
   @@index([userId])
   @@index([authSessionId])
 }

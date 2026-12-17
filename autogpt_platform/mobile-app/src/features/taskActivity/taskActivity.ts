@@ -1,0 +1,155 @@
+import { requireOptionalNativeModule } from "expo";
+import { Platform } from "react-native";
+
+import { showPreviews } from "@/features/push/pushState";
+import type { Expert } from "@/lib/api/experts";
+import { registerLiveActivity, removeLiveActivity } from "@/lib/api/liveActivities";
+
+import { activityIdentity, chatLink, registrationKey } from "./helpers";
+
+// The iPhone's lock screen and Dynamic Island follow a task started from the
+// phone. `modules/task-activity` starts the activity and hands over its push
+// token; the backend pushes each step to that token and ends it.
+
+interface TokenEvent {
+  activityId: string;
+  sessionId: string;
+  token: string;
+  /** Unix seconds. */
+  startedAt: number;
+}
+
+interface EndEvent {
+  activityId: string;
+  sessionId: string;
+}
+
+interface Subscription {
+  remove(): void;
+}
+
+interface NativeTaskActivity {
+  isEnabled(): boolean;
+  start(options: {
+    sessionId: string;
+    name: string;
+    tint: string;
+    avatarUrl: string | null;
+    link: string;
+  }): Promise<string | null>;
+  resume(): Promise<void>;
+  end(sessionId: string): Promise<void>;
+  endAll(): Promise<void>;
+  addListener(event: "onPushToken", listener: (event: TokenEvent) => void): Subscription;
+  addListener(event: "onEnd", listener: (event: EndEvent) => void): Subscription;
+}
+
+const native =
+  Platform.OS === "ios"
+    ? requireOptionalNativeModule<NativeTaskActivity>("AutoGPTTaskActivity")
+    : null;
+
+// What the server already has, so a token seen again isn't sent again.
+const registered = new Set<string>();
+// Starts still under way, so an end can't overtake the start it should end.
+const starting = new Map<string, Promise<void>>();
+
+interface StartArgs {
+  sessionID: string;
+  expertID: string | null;
+  /** The team list as the app last loaded it. */
+  experts: Expert[] | undefined;
+}
+
+/** Shows the task on the lock screen. Never throws: the message is sent either way. */
+export function startTaskActivity(args: StartArgs) {
+  if (!native) return Promise.resolve();
+  const start = requestActivity(native, args).finally(() => {
+    if (starting.get(args.sessionID) === start) starting.delete(args.sessionID);
+  });
+  starting.set(args.sessionID, start);
+  return start;
+}
+
+async function requestActivity(
+  native: NativeTaskActivity,
+  { sessionID, expertID, experts }: StartArgs,
+) {
+  try {
+    if (!native.isEnabled()) return;
+    const identity = activityIdentity(expertID, experts);
+    await native.start({
+      sessionId: sessionID,
+      name: identity.name,
+      tint: identity.tint,
+      avatarUrl: identity.avatarUrl,
+      link: chatLink(sessionID),
+    });
+  } catch {
+    // Live Activities turned off for the app, or too many at once.
+  }
+}
+
+/** Passes tokens to the server as they come, and forgets ended activities. */
+export function watchTaskActivities() {
+  if (!native) return () => undefined;
+  const tokens = native.addListener("onPushToken", (event) => {
+    void sendToken(event);
+  });
+  const ends = native.addListener("onEnd", (event) => {
+    void forget(event.activityId);
+  });
+  resumeTaskActivities();
+  return () => {
+    tokens.remove();
+    ends.remove();
+  };
+}
+
+/** Sends every running activity's token again, e.g. after the previews choice changed. */
+export function resumeTaskActivities() {
+  native?.resume().catch(() => undefined);
+}
+
+/** The task finished while its chat was on screen, so the person saw it. */
+export async function endTaskActivity(sessionID: string) {
+  if (!native) return;
+  await starting.get(sessionID);
+  await native.end(sessionID).catch(() => undefined);
+}
+
+/** At sign-out: nothing of this account stays on the lock screen. The server
+ * drops its tokens with the session. */
+export function endTaskActivities() {
+  registered.clear();
+  native?.endAll().catch(() => undefined);
+}
+
+async function sendToken({ activityId, sessionId, token, startedAt }: TokenEvent) {
+  const previews = showPreviews();
+  const key = registrationKey(activityId, token, previews);
+  if (registered.has(key)) return;
+  try {
+    await registerLiveActivity({
+      activity_id: activityId,
+      session_id: sessionId,
+      push_token: token,
+      show_previews: previews,
+      started_at: startedAt,
+    });
+    registered.add(key);
+  } catch {
+    // The next resume sends it again.
+  }
+}
+
+async function forget(activityID: string) {
+  for (const key of registered) {
+    if (key.startsWith(`${activityID}:`)) registered.delete(key);
+  }
+  try {
+    await removeLiveActivity(activityID);
+  } catch {
+    // The server drops it when the task ends, or with the session.
+  }
+}
