@@ -19,6 +19,8 @@ So a change waits for the writes already under way, and a write that starts afte
 
 Close-out writes are made without a check: a run's final status, stats and refunds, and a turn's cost record. They record work done before the access went.
 
+Six request paths check once and hold nothing themselves: a chat's session actions (`_live_chat_session_action` in `backend/api/features/chat/routes.py`), a workspace file's download, preview, rename and storage usage, workspace folder changes, a store submission's media and image generation, a library entry's thumbnail and its search embedding. Each asks `has_live_resource_access` (`backend/data/tenancy.py`), which takes no lock, and then acts. A change waits for one of them only where its route holds the locks, as the store media routes do (Requests, below). The workspace file and folder routes take none, so a rename or a folder change under way there can land just after a removal; the caller's next request is refused.
+
 ## Long work runs under guards
 
 Work that can last minutes, such as Otto's turns and tool calls, workflow steps, memory reads and deliveries to a chat platform, holds no locks. It runs under a guard instead (`backend/data/db_accessors.py`):
