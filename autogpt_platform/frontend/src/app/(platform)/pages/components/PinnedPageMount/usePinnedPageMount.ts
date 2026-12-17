@@ -4,6 +4,7 @@ import {
 } from "@/app/api/__generated__/endpoints/pages/pages";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { okData } from "@/app/api/helpers";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { trackPageOpened } from "@/services/pages/pages-analytics";
 import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
@@ -35,7 +36,9 @@ export function usePinnedPageMount(agent: LibraryAgent) {
       },
     },
   );
-  const page = query.data;
+  // A 404 is a page unpinned or deleted elsewhere: the stock view comes back.
+  const gone = query.error instanceof ApiError && query.error.status === 404;
+  const page = gone ? undefined : query.data;
   // A failed refetch keeps the last page, so an unpin or delete drops it.
   const dropPage = () => void queryClient.resetQueries({ queryKey });
   const actions = usePageActions({
@@ -45,7 +48,8 @@ export function usePinnedPageMount(agent: LibraryAgent) {
     onUnpinned: dropPage,
   });
 
-  const opened = Boolean(page);
+  // A disabled query still holds its cached page, which the stock view hides.
+  const opened = enabled && Boolean(page);
   useEffect(() => {
     if (opened) trackPageOpened("library");
   }, [opened, agent.id]);

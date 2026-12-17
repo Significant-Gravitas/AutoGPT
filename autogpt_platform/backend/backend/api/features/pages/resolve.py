@@ -789,7 +789,7 @@ async def _bound_value(
         return None
     run = await reader.latest(target.graph_id)
     values = run.outputs.get(ref.output) if run else None
-    if not values:
+    if not values or values[-1] is None:
         return None
     return _as_input(values[-1], schema)
 
@@ -904,7 +904,7 @@ def _table(card: TableCard, latest: dict[str, Any]) -> tuple[TableBlock, list[An
     rows = _as_list(latest[card.output])
     shown = rows[:_MAX_TABLE_ROWS]
     cells = [
-        [_clip(_format(_cell(row, column.key)), 200) for column in card.columns]
+        [_clip(_cell_text(_cell(row, column.key)), 200) for column in card.columns]
         for row in shown
     ]
     block = TableBlock(
@@ -914,6 +914,13 @@ def _table(card: TableCard, latest: dict[str, Any]) -> tuple[TableBlock, list[An
         rows=cells,
     )
     return block, shown
+
+
+def _cell_text(value: Any) -> str:
+    # One blank cell would otherwise drop its whole table, row buttons included.
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return "—"
+    return _format(value)
 
 
 def _chart(card: ChartCard, latest: dict[str, Any]) -> ChartBlock:

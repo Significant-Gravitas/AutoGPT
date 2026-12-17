@@ -1,5 +1,11 @@
-import { getGetV1GetSpecificGraphMockHandler422 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
+import {
+  getGetV1GetSpecificGraphMockHandler,
+  getGetV1GetSpecificGraphMockHandler422,
+  getGetV1GetSpecificGraphResponseMock,
+} from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
 import { getGetV2GetLibraryAgentResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
+import { getGetPageQueryKey } from "@/app/api/__generated__/endpoints/pages/pages";
+import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import type { ResolvedPage } from "@/app/api/__generated__/models/resolvedPage";
 import { server } from "@/mocks/mock-server";
 import {
@@ -102,12 +108,13 @@ function page(overrides: Partial<ResolvedPage> = {}): ResolvedPage {
             instructions: "Approve this invoice",
             editable: false,
             status: "WAITING",
+            created_at: new Date("2026-11-21T12:00:00Z"),
           },
         ],
       },
     ],
     ...overrides,
-  } as ResolvedPage;
+  };
 }
 
 test("the list says how to get a first page, and asking opens a chat to fill in", async () => {
@@ -309,9 +316,21 @@ function historyRows() {
 
 test("run history sorts by a column, and a saved template starts a run the page follows", async () => {
   const executed: string[] = [];
+  const sent: string[][] = [];
+  // Seven workflows' runs, a swap's leftover among them: a read sends the newest six.
+  const followed = [1, 2, 3, 4, 5, 6, 7].map((n) => `lib-${n}`);
+  useFollowedRunStore.setState({
+    runs: {
+      "page-1": Object.fromEntries(followed.map((id) => [id, `old-${id}`])),
+    },
+  });
   server.use(
-    http.get("/api/proxy/api/pages/:pageID", () =>
-      HttpResponse.json(
+    http.get("/api/proxy/api/pages/:pageID", ({ request }) => {
+      const runIDs = new URL(request.url).searchParams.getAll("run_id");
+      sent.push(runIDs);
+      // The read that follows the new run fails; the page stays as it was.
+      if (runIDs.includes("run-9")) return SERVER_ERROR();
+      return HttpResponse.json(
         page({
           sections: [
             {
@@ -348,8 +367,8 @@ test("run history sorts by a column, and a saved template starts a run the page 
             },
           ],
         }),
-      ),
-    ),
+      );
+    }),
     http.post(
       "/api/proxy/api/library/presets/:presetID/execute",
       ({ params }) => {
@@ -358,8 +377,9 @@ test("run history sorts by a column, and a saved template starts a run the page 
       },
     ),
   );
+  const queryClient = new QueryClient();
 
-  render(<PageViewPage />);
+  render(<PageViewPage />, { queryClient });
 
   expect(await screen.findByText("Acme")).toBeDefined();
   expect(historyRows()).toEqual(["Brightline", "Acme", "Oko"]);
@@ -374,10 +394,20 @@ test("run history sorts by a column, and a saved template starts a run the page 
   await userEvent.click(screen.getByRole("button", { name: "Weekly sweep" }));
   await waitFor(() => expect(executed).toEqual(["preset-1"]));
   await waitFor(() =>
-    expect(useFollowedRunStore.getState().runs["page-1"]).toEqual({
-      "lib-1": "run-9",
-    }),
+    expect(sent.at(-1)).toEqual([
+      ...followed.slice(2).map((id) => `old-${id}`),
+      "run-9",
+    ]),
   );
+  await waitFor(() =>
+    expect(
+      queryClient
+        .getQueryCache()
+        .findAll({ queryKey: getGetPageQueryKey("page-1") })
+        .some((query) => query.state.status === "error"),
+    ).toBe(true),
+  );
+  expect(screen.getByText("Acme")).toBeDefined();
 });
 
 test("a run that won't start says so, and empty sections say what they wait for", async () => {
@@ -558,7 +588,7 @@ test("a column mixing numbers and text sorts one way, whatever order the runs ca
 
 test("an edit to a waiting approval survives another one arriving", async () => {
   let reads = 0;
-  function approval(id: string, to: string) {
+  function approval(id: string, to: string): PendingHumanReviewModel {
     return {
       node_exec_id: id,
       node_id: "node-1",
@@ -569,6 +599,7 @@ test("an edit to a waiting approval survives another one arriving", async () => 
       payload: { to },
       editable: true,
       status: "WAITING",
+      created_at: new Date("2026-11-21T12:00:00Z"),
     };
   }
   server.use(
@@ -576,9 +607,9 @@ test("an edit to a waiting approval survives another one arriving", async () => 
       reads += 1;
       const reviews = [approval("a", "first@example.com")];
       if (reads > 1) reviews.push(approval("b", "second@example.com"));
-      const sections = [
+      const sections: ResolvedPage["sections"] = [
         { kind: "waiting", index: 0, scope_name: null, reviews },
-      ] as unknown as ResolvedPage["sections"];
+      ];
       return HttpResponse.json(page({ sections }));
     }),
   );
@@ -715,47 +746,115 @@ function firecrawlProviders(): CredentialsProvidersContextType {
   };
 }
 
+function scrapeAgent(required: string[] = []) {
+  return getGetV2GetLibraryAgentResponseMock({
+    id: "lib-1",
+    graph_id: "graph-1",
+    graph_version: 1,
+    name: "Scrape",
+    can_access_graph: true,
+    input_schema: { type: "object", properties: {}, required: [] },
+    credentials_input_schema: {
+      type: "object",
+      properties: {
+        [FIRECRAWL]: {
+          credentials_provider: ["firecrawl"],
+          credentials_types: ["api_key"],
+          title: "Credentials",
+          type: "object",
+          properties: {
+            id: { title: "Id", type: "string" },
+            provider: { const: "firecrawl", type: "string" },
+            type: { const: "api_key", type: "string" },
+          },
+          required: ["id", "provider", "type"],
+        },
+      },
+      required,
+    },
+    has_external_trigger: false,
+    trigger_setup_info: null,
+    has_sensitive_action: false,
+    has_human_in_the_loop: false,
+    recommended_schedule_cron: null,
+  });
+}
+
+const SCRAPE_FORM = page({
+  sections: [{ ...topicForm(0, "lib-1", "x"), fields: [] }],
+});
+
+test("a page's run form waits for the steps' saved keys and starts on the user's", async () => {
+  let release = () => {};
+  const graphReady = new Promise<void>((resolve) => (release = resolve));
+  const { id, title } = USER_FIRECRAWL_KEY;
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json(SCRAPE_FORM),
+    ),
+    // A required key, which the form would otherwise start on the platform's.
+    http.get("/api/proxy/api/library/agents/:libraryAgentID", () =>
+      HttpResponse.json(scrapeAgent([FIRECRAWL])),
+    ),
+    // The step's own key arrives after the form shows.
+    getGetV1GetSpecificGraphMockHandler(async () => {
+      await graphReady;
+      return getGetV1GetSpecificGraphResponseMock({
+        id: "graph-1",
+        version: 1,
+        links: [],
+        sub_graphs: [],
+        nodes: [
+          {
+            id: "scrape-step",
+            block_id: "firecrawl-scrape",
+            graph_id: "graph-1",
+            graph_version: 1,
+            input_default: {
+              credentials: {
+                id,
+                provider: "firecrawl",
+                type: "api_key",
+                title,
+              },
+            },
+            metadata: {},
+            input_links: [],
+            output_links: [],
+          },
+        ],
+      });
+    }),
+  );
+  // The saved keys load after the form mounts, as they do in the app.
+  const view = render(
+    <CredentialsProvidersContext.Provider value={null}>
+      <PageViewPage />
+    </CredentialsProvidersContext.Provider>,
+  );
+  expect(
+    await screen.findByRole("button", { name: "Run lib-1" }),
+  ).toBeDefined();
+  view.rerender(
+    <CredentialsProvidersContext.Provider value={firecrawlProviders()}>
+      <PageViewPage />
+    </CredentialsProvidersContext.Provider>,
+  );
+  release();
+
+  const picker = (await screen.findByRole("combobox", {
+    name: FIRECRAWL_PICKER,
+  })) as HTMLSelectElement;
+  await waitFor(() => expect(picker.value).toBe(id));
+});
+
 test("an optional credential cleared on a page's form stays cleared when the keys change", async () => {
   server.use(
     http.get("/api/proxy/api/pages/:pageID", () =>
-      HttpResponse.json(
-        page({ sections: [{ ...topicForm(0, "lib-1", "x"), fields: [] }] }),
-      ),
+      HttpResponse.json(SCRAPE_FORM),
     ),
     http.get("/api/proxy/api/library/agents/:libraryAgentID", () =>
-      HttpResponse.json(
-        getGetV2GetLibraryAgentResponseMock({
-          id: "lib-1",
-          graph_id: "graph-1",
-          graph_version: 1,
-          name: "Scrape",
-          can_access_graph: true,
-          input_schema: { type: "object", properties: {}, required: [] },
-          credentials_input_schema: {
-            type: "object",
-            properties: {
-              [FIRECRAWL]: {
-                credentials_provider: ["firecrawl"],
-                credentials_types: ["api_key"],
-                title: "Credentials",
-                type: "object",
-                properties: {
-                  id: { title: "Id", type: "string" },
-                  provider: { const: "firecrawl", type: "string" },
-                  type: { const: "api_key", type: "string" },
-                },
-                required: ["id", "provider", "type"],
-              },
-            },
-            required: [],
-          },
-          has_external_trigger: false,
-          trigger_setup_info: null,
-          has_sensitive_action: false,
-          has_human_in_the_loop: false,
-          recommended_schedule_cron: null,
-        }),
-      ),
+      HttpResponse.json(scrapeAgent()),
     ),
     // The steps' saved keys can't be read, so the form never settles on them.
     getGetV1GetSpecificGraphMockHandler422(),

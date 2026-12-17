@@ -6,14 +6,16 @@ import pytest
 from backend.api.features.pages.resolved import (
     PageCollectionNumbers,
     PageCollectionTable,
+    PageLatestResult,
     PageTableColumn,
     ResolvedPage,
+    RowRun,
 )
 from backend.api.features.pages.sources import PageSources
 from backend.copilot.gate.policy import Effect, effect_for
 from backend.copilot.gate.subject import NO_OP
 from backend.copilot.model import ChatSession
-from backend.copilot.tools.render_ui_models import StatItem, StatsBlock
+from backend.copilot.tools.render_ui_models import StatItem, StatsBlock, TableBlock
 from backend.data.collections.model import (
     CollectionField,
     CollectionInfo,
@@ -23,11 +25,11 @@ from backend.data.collections.model import (
 
 from . import flag_disabled_tools, get_available_tools
 from .design_page import (
-    _PREVIEW_TABLE_CHARS,
+    _PREVIEW_CHARS,
     DESIGN_PAGE_TOOL,
     DesignPageTool,
     PageResponse,
-    _clip_tables,
+    _fit,
     _outside_parts,
     pages_disabled_tools,
 )
@@ -95,15 +97,28 @@ async def test_with_the_flag_off_a_turn_declares_exactly_what_dev_declares() -> 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tables", [1, 4], ids=["one long table", "four long tables"])
-async def test_long_collection_tables_are_cut_so_the_card_still_gets_its_page(
-    tables: int,
-) -> None:
-    page = ResolvedPage(
-        title="Research", sections=[_long_table(i) for i in range(tables)]
+async def test_long_tables_are_cut_so_the_card_still_gets_its_page() -> None:
+    response = await _preview(
+        ResolvedPage(title="Research", sections=[_long_result(i) for i in range(2)])
     )
-    design = "backend.copilot.tools.design_page"
 
+    assert response.clipped and "shortened" in response.message
+    assert response.page is not None
+    shown = []
+    for section in response.page.sections:
+        assert isinstance(section, PageLatestResult)
+        (table,), (row_run,) = section.blocks, section.row_runs
+        assert isinstance(table, TableBlock)
+        assert row_run.values == [f"v{r}" for r in range(len(table.rows))]
+        shown.append(len(table.rows))
+    # The budget is charged in page order, so the later table gives up rows.
+    assert shown[0] == 20 and 1 <= shown[1] < 20
+
+
+async def _preview(page: ResolvedPage) -> PageResponse:
+    """The tool's preview of *page*, which must stay under the output limit:
+    past it the chat gets a stored copy's summary, which the card can't draw."""
+    design = "backend.copilot.tools.design_page"
     with (
         patch(_FLAG, AsyncMock(return_value=True)),
         patch(f"{design}.check", AsyncMock(return_value=(PageSources(), []))),
@@ -117,14 +132,45 @@ async def test_long_collection_tables_are_cut_so_the_card_still_gets_its_page(
             "user-1",
             _session(),
             "call-1",
-            page={"title": "Research", "sections": [{"kind": "text", "body": "Hi"}]},
+            page={"title": page.title, "sections": [{"kind": "text", "body": "Hi"}]},
         )
-
-    # Past the output limit the chat gets a stored copy's summary, which the card
-    # can't draw.
     stored.assert_not_awaited()
     assert isinstance(result.output, str)
-    response = PageResponse.model_validate_json(result.output)
+    return PageResponse.model_validate_json(result.output)
+
+
+def _long_result(index: int) -> PageLatestResult:
+    """A table of 20 rows of six 200-character cells, with a row button."""
+    rows = [[f"{r:02d}" + "x" * 198] * 6 for r in range(20)]
+    return PageLatestResult(
+        kind="latest_result",
+        index=index,
+        library_agent_id="lib-1",
+        workflow_name="Research",
+        blocks=[TableBlock(type="table", columns=["a"] * 6, rows=rows)],
+        row_runs=[
+            RowRun(
+                block_index=0,
+                label="Open",
+                library_agent_id="lib-1",
+                graph_id="g1",
+                graph_version=1,
+                input="id",
+                values=[f"v{r}" for r in range(20)],
+            )
+        ],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tables", [1, 4], ids=["one long table", "four long tables"])
+async def test_long_collection_tables_are_cut_so_the_card_still_gets_its_page(
+    tables: int,
+) -> None:
+    response = await _preview(
+        ResolvedPage(title="Research", sections=[_long_table(i) for i in range(tables)])
+    )
+
     assert response.clipped is True and response.page is not None
     shown = response.page.sections
     assert all(isinstance(s, PageCollectionTable) and s.read_only for s in shown)
@@ -170,45 +216,27 @@ async def test_a_preview_counts_column_options_against_its_budget() -> None:
             for i in range(2)
         ],
     )
-    design = "backend.copilot.tools.design_page"
 
-    with (
-        patch(_FLAG, AsyncMock(return_value=True)),
-        patch(f"{design}.check", AsyncMock(return_value=(PageSources(), []))),
-        patch(f"{design}.resolve_page", AsyncMock(return_value=page)),
-        patch(
-            "backend.copilot.tools.base._persist_and_summarize",
-            AsyncMock(return_value="stored"),
-        ) as stored,
-    ):
-        result = await DesignPageTool().execute(
-            "user-1",
-            _session(),
-            "call-1",
-            page={"title": "Pipeline", "sections": [{"kind": "text", "body": "Hi"}]},
-        )
+    shown = (await _preview(page)).page
 
-    stored.assert_not_awaited()
-    assert isinstance(result.output, str)
-    shown = PageResponse.model_validate_json(result.output).page
     assert shown is not None
     tables = [s for s in shown.sections if isinstance(s, PageCollectionTable)]
     assert len(tables) == 2 and all(t.read_only for t in tables)
-    assert sum(len(t.model_dump_json()) for t in tables) < _PREVIEW_TABLE_CHARS
+    assert sum(len(t.model_dump_json()) for t in tables) < _PREVIEW_CHARS
 
 
 def test_an_overflowing_row_leaves_its_room_to_the_next_table() -> None:
     # Each row of the first is about 9.6 KB once its cells are cut to 200
-    # characters, so its third overflows with room to spare.
-    wide = _table(0, [f"note_{n}" for n in range(45)], FieldType.TEXT, rows=3)
+    # characters, so its fourth overflows the page's budget with room to spare.
+    wide = _table(0, [f"note_{n}" for n in range(45)], FieldType.TEXT, rows=5)
     small = _table(1, ["note"], FieldType.TEXT, rows=1)
 
-    page, cut = _clip_tables(ResolvedPage(title="Notes", sections=[wide, small]))
+    page, cut = _fit(ResolvedPage(title="Notes", sections=[wide, small]))
 
     first, second = page.sections
     assert isinstance(first, PageCollectionTable)
     assert isinstance(second, PageCollectionTable)
-    assert cut is True and len(first.rows) == 2
+    assert cut is True and len(first.rows) == 3
     assert len(second.rows) == 1
 
 
