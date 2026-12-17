@@ -27,10 +27,12 @@ from unittest.mock import patch
 import pytest
 from openpyxl import Workbook
 from openpyxl.styles import Font
+from openpyxl.xml.constants import SHEET_MAIN_NS
 
 from backend.blocks import spreadsheet
 from backend.blocks.spreadsheet import ReadSpreadsheetBlock
 from backend.data.execution import ExecutionContext
+from backend.util import file_content_parser
 from backend.util.file import get_exec_file_path
 from backend.util.type import MediaFileType
 
@@ -674,3 +676,110 @@ def _read_excel_csv(target: Path, delimiter: str, quotechar: str) -> str:
     text = io.StringIO()
     frame.to_csv(text, index=False, header=False, sep=delimiter, quotechar=quotechar)
     return text.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_a_page_converts_no_row_past_it(monkeypatch):
+    """A header makes a page one row wider than a chunk, which used to leave the
+    row after it to a second chunk, filled to the chunk's size."""
+    cells: dict[str, object] = {"A1": "n"}
+    cells |= {f"A{row}": f"r{row}" for row in range(2, 12)}
+    target = save_workbook("chunked.xlsx", cells)
+    # Four rows a chunk, so a four-row page and its header span two of them.
+    monkeypatch.setattr(spreadsheet, "XLSX_CHUNK_CELLS", 4)
+    converted: list[int] = []
+    rows_as_csv = spreadsheet._rows_as_csv
+
+    def counting(data, input_data, **kwargs):
+        converted.append(len(data))
+        return rows_as_csv(data, input_data, **kwargs)
+
+    monkeypatch.setattr(spreadsheet, "_rows_as_csv", counting)
+
+    page = await read_outputs(file_input=MediaFileType(target.name), max_rows=4)
+
+    assert [row["n"] for row in page["rows"]] == ["r2", "r3", "r4", "r5"]
+    assert page["next_skip_rows"] == 4
+    # The header and the page's four rows, and nothing past them.
+    assert sum(converted) == 5
+
+
+@pytest.mark.asyncio
+async def test_a_read_converts_no_more_cells_than_the_cap(monkeypatch):
+    """A sparse sheet pads every row to its widest, and columns skip_columns
+    drops leave the output small, so only this cap bounds the conversion."""
+    target = save_workbook("sparse.xlsx", {"A1": "a", "E1": "e", "A6": "last"})
+    inputs = {
+        "file_input": MediaFileType(target.name),
+        "has_header": False,
+        "skip_columns": [str(column) for column in range(1, 5)],
+    }
+    whole = await read_rows(**inputs)
+    # Five cells a row, so two rows a read.
+    monkeypatch.setattr(spreadsheet, "MAX_XLSX_CELLS_CONVERTED", 10)
+
+    with pytest.raises(ValueError, match="more cells to convert"):
+        await read_rows(**inputs)
+
+    pages = await read_in_pages(100, **inputs)
+    assert [len(page) for page in pages] == [2, 2, 2]
+    assert [row for page in pages for row in page] == whole
+
+
+@pytest.mark.asyncio
+async def test_a_workbook_is_refused_before_it_is_loaded(monkeypatch):
+    """load_workbook reads a sheet that carries no <dimension> element through
+    to its end, keeping an object per element, so the caps run before it."""
+    import openpyxl
+
+    sheet_xml = (
+        '<?xml version="1.0"?>'
+        f'<worksheet xmlns="{SHEET_MAIN_NS}"><sheetData>'
+        + "<row/>" * 200
+        + "</sheetData></worksheet>"
+    )
+    target = save_workbook_with_raw_sheet("elements.xlsx", sheet_xml)
+    monkeypatch.setattr(file_content_parser, "MAX_XLSX_SHEET_XML_ELEMENTS", 50)
+
+    def loaded(*args, **kwargs):
+        raise AssertionError("the workbook was loaded before its XML was checked")
+
+    monkeypatch.setattr(openpyxl, "load_workbook", loaded)
+
+    with pytest.raises(ValueError, match="XML elements"):
+        await read_rows(file_input=MediaFileType(target.name))
+
+
+@pytest.mark.asyncio
+async def test_a_cell_keeps_its_byte_order_mark_on_every_page():
+    """Each chunk is parsed on its own and every parser strips a byte-order mark
+    from its first value, which read_excel's single parser takes from the
+    sheet's first cell alone."""
+    target = save_workbook("bom.xlsx", {"A1": "1", "A2": "\ufeffdata", "A3": "3"})
+    inputs = {"file_input": MediaFileType(target.name), "has_header": False}
+
+    whole = await read_rows(**inputs)
+    pages = await read_in_pages(1, **inputs)
+
+    assert [row["0"] for row in whole] == ["1", "\ufeffdata", "3"]
+    assert [row for page in pages for row in page] == whole
+
+
+def save_workbook_with_raw_sheet(name: str, sheet_xml: str) -> Path:
+    """A workbook whose sheet XML is written here, so it can leave out the
+    <dimension> element openpyxl always writes."""
+    source = save_workbook(f"source-of-{name}", {"A1": "a"})
+    target = Path(get_exec_file_path(GRAPH_EXEC_ID, "")) / name
+    replaced = 0
+    with (
+        zipfile.ZipFile(source) as original,
+        zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive,
+    ):
+        for member in original.infolist():
+            if member.filename == "xl/worksheets/sheet1.xml":
+                archive.writestr(member.filename, sheet_xml)
+                replaced += 1
+            else:
+                archive.writestr(member, original.read(member.filename))
+    assert replaced == 1, f"no sheet to replace in {name}"
+    return target

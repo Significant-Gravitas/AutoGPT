@@ -78,6 +78,9 @@ MAX_XLSX_SHEET_CELLS = 500_000
 MAX_XLSX_SHEET_CHARACTERS = 32 * 1024 * 1024
 # How deep a sheet's XML may nest; a worksheet's elements nest under ten deep.
 MAX_XLSX_SHEET_XML_DEPTH = 64
+# The cells a sheet may list, plus a row per cell to carry them: what
+# load_workbook builds an object per for a sheet with no <dimension>.
+MAX_XLSX_SHEET_XML_ELEMENTS = MAX_XLSX_SHEET_CELLS_LISTED + MAX_XLSX_SHEET_ROWS
 
 # ---------------------------------------------------------------------------
 # Extension / MIME → format label mapping
@@ -438,6 +441,7 @@ def check_xlsx_sheet_size(
 
     if not zipfile.is_zipfile(file):
         return
+    check_xlsx_sheet_xml(file, source=source)
     workbook = load_workbook(file, read_only=True, data_only=True, keep_links=False)
     try:
         if not workbook.worksheets:
@@ -482,16 +486,25 @@ def _walk_sheet_reporting(
 class XlsxSheetTooLarge(ValueError):
     """A sheet reads to more than one of the .xlsx sheet caps."""
 
-    def __init__(self, limit_name: str, counted: int, limit: int, what: str):
-        super().__init__(f"The sheet {what}, more than can be read.")
+    def __init__(
+        self,
+        limit_name: str,
+        counted: int,
+        limit: int,
+        what: str,
+        subject: str = "sheet",
+    ):
+        super().__init__(f"The {subject} {what}, more than can be read.")
         self.limit_name, self.counted, self.limit = limit_name, counted, limit
 
 
 def _walk_sheet(sheet: Any, *, bound_memory: bool) -> tuple[int, int]:
     """The sheet's last row with a value and its widest row, raising
     ``XlsxSheetTooLarge`` at the first sheet cap passed. Without ``bound_memory``
-    only the rows, row-cells and listed-cells caps apply."""
-    _scan_sheet_xml(sheet)
+    only the rows, row-cells and listed-cells caps apply.
+
+    The caps on the sheet's XML are check_xlsx_sheet_xml's, which runs before the
+    workbook is loaded; this reads the sheet openpyxl has already parsed."""
     # Read every cell, as pandas does.
     sheet.reset_dimensions()
     listed = last_row = width = characters = 0
@@ -537,14 +550,55 @@ def _walk_sheet(sheet: Any, *, bound_memory: bool) -> tuple[int, int]:
     return last_row, width
 
 
-def _scan_sheet_xml(sheet: Any) -> None:
-    """Check the row-cells, listed-cells and depth caps on the sheet's XML,
-    counting its cells as openpyxl reads them, before any of its rows is read."""
+def check_xlsx_sheet_xml(
+    file: str | IO[bytes],
+    *,
+    source: Literal["spreadsheet_block", "file_content_parser"],
+) -> None:
+    """Refuse a workbook whose XML holds more than the caps allow, reporting each
+    refusal to Sentry.
+
+    Runs before the workbook is opened, because ``load_workbook`` parses a sheet
+    that carries no ``<dimension>`` element through to its end, and builds a tree
+    for every part it reads. Each part is counted, so no sheet is reached by a
+    path this would have to resolve to find.
+    """
+    if not zipfile.is_zipfile(file):
+        return
+    with zipfile.ZipFile(file) as archive:
+        for member in archive.infolist():
+            if member.filename.endswith(".xml"):
+                _scan_member_xml(archive, member, source)
+
+
+def _scan_member_xml(archive: zipfile.ZipFile, member: Any, source: str) -> None:
+    try:
+        _scan_xml(archive, member)
+    except XlsxSheetTooLarge as e:
+        _report_xlsx_refusal(
+            "xlsx sheet over size limit",
+            e.limit_name,
+            source,
+            counted=e.counted,
+            limit=e.limit,
+        )
+        raise
+
+
+def _scan_xml(archive: zipfile.ZipFile, member: Any) -> None:
+    """Check the element, row-cells, listed-cells and depth caps on one part's
+    XML, counting cells as openpyxl reads them.
+
+    Only a worksheet's XML is shallow by construction, a theme's is not, so the
+    depth cap stays the sheet's. Cells are a sheet's too: the counters key on the
+    spreadsheet namespace's own row tag.
+    """
     from openpyxl.xml.constants import SHEET_MAIN_NS
 
-    archive = sheet.parent._archive
-    member = archive.getinfo(sheet._worksheet_path)
-    cells = _SheetCells(row_tag=f"{SHEET_MAIN_NS} row")
+    cells = _SheetCells(
+        row_tag=f"{SHEET_MAIN_NS} row",
+        is_worksheet="/worksheets/" in f"/{member.filename}",
+    )
     parser = expat.ParserCreate(namespace_separator=" ")
     parser.StartElementHandler = cells.start
     parser.EndElementHandler = cells.end
@@ -553,26 +607,38 @@ def _scan_sheet_xml(sheet: Any) -> None:
             parser.Parse(chunk, False)
         parser.Parse(b"", True)
     except expat.ExpatError as e:
-        raise ValueError(f"The sheet's XML can't be read: {e}") from e
+        raise ValueError(f"The workbook's XML can't be read: {e}") from e
 
 
 class _SheetCells:
     """Counts cells as openpyxl does: every child of a row is a cell, at the column
     its reference names or else the one after the cell before it."""
 
-    def __init__(self, row_tag: str):
+    def __init__(self, row_tag: str, is_worksheet: bool = True):
         self.row_tag = row_tag
+        self.is_worksheet = is_worksheet
         # Per open element: [cells, column] for a row, None for anything else.
         self.open: list[list[int] | None] = []
-        self.listed = 0
+        self.listed = self.elements = 0
 
     def start(self, tag: str, attributes: dict[str, str]) -> None:
-        if len(self.open) >= MAX_XLSX_SHEET_XML_DEPTH:
+        if self.is_worksheet and len(self.open) >= MAX_XLSX_SHEET_XML_DEPTH:
             raise XlsxSheetTooLarge(
                 "MAX_XLSX_SHEET_XML_DEPTH",
                 len(self.open) + 1,
                 MAX_XLSX_SHEET_XML_DEPTH,
                 f"nests its XML more than {MAX_XLSX_SHEET_XML_DEPTH} deep",
+            )
+        self.elements += 1
+        if self.elements > MAX_XLSX_SHEET_XML_ELEMENTS:
+            # An element a row does not carry is not a cell, so only this bounds
+            # what loading the workbook builds for it.
+            raise XlsxSheetTooLarge(
+                "MAX_XLSX_SHEET_XML_ELEMENTS",
+                self.elements,
+                MAX_XLSX_SHEET_XML_ELEMENTS,
+                f"holds more than {MAX_XLSX_SHEET_XML_ELEMENTS:,} XML elements",
+                subject="workbook",
             )
         row = self.open[-1] if self.open else None
         if row is not None:

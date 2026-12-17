@@ -18,7 +18,11 @@ from backend.blocks._base import (
 from backend.data.execution import ExecutionContext
 from backend.data.model import ContributorDetails, SchemaField
 from backend.util.file import get_exec_file_path, store_media_file
-from backend.util.file_content_parser import check_xlsx_unpacked_size, xlsx_sheet_shape
+from backend.util.file_content_parser import (
+    check_xlsx_sheet_xml,
+    check_xlsx_unpacked_size,
+    xlsx_sheet_shape,
+)
 from backend.util.type import MediaFileType
 
 logger = logging.getLogger(__name__)
@@ -34,6 +38,9 @@ PAGE_WITHOUT_MAX_ROWS = False
 # Rows of an Excel sheet are converted a few at a time, up to either budget.
 XLSX_CHUNK_CELLS = 50_000
 XLSX_CHUNK_CHARACTERS = 1_000_000
+# The padded cells one read converts: every row is padded to the sheet's
+# widest and a read returns fewer cells than that, so MAX_ROWS_SIZE cannot.
+MAX_XLSX_CELLS_CONVERTED = 2_000_000
 
 
 class ReadSpreadsheetBlock(Block):
@@ -280,6 +287,7 @@ def _xlsx_csv_lines(
 
         workbook_file = io.BytesIO(Path(file_path).read_bytes())
         check_xlsx_unpacked_size(workbook_file, source="spreadsheet_block")
+        check_xlsx_sheet_xml(workbook_file, source="spreadsheet_block")
         workbook = load_workbook(
             workbook_file, read_only=True, data_only=True, keep_links=False
         )
@@ -294,18 +302,26 @@ def _xlsx_csv_lines(
             # the sheet never reaches is not walked.
             skipped_here = max(0, min(skipped.stop, last_row + 1) - skipped.start)
             sheet_rows[0] = max(0, last_row - skipped_here - int(input_data.has_header))
-            per_chunk = max(1, XLSX_CHUNK_CELLS // max(width, 1))
+            # The walk ends with the page, so no row past it is read or
+            # converted, and a row past it cannot refuse the page.
+            walk_to = last_row
             if input_data.max_rows is not None:
-                # A row the page does not return is never converted, so a row
-                # past the page cannot refuse the page.
-                per_chunk = min(
-                    per_chunk, input_data.max_rows + int(input_data.has_header)
+                walk_to = min(
+                    walk_to,
+                    int(input_data.has_header)
+                    + input_data.skip_rows
+                    + input_data.max_rows,
                 )
+            if walk_to < 1:
+                # openpyxl reads max_row=0 as no bound, and walks the sheet.
+                return
+            per_chunk = max(1, XLSX_CHUNK_CELLS // max(width, 1))
             first_seen: dict[tuple[int, bool], Any] = {}
             skip_columns = set(input_data.skip_columns)
             chunk: list[list[Any]] = []
-            characters = 0
-            for number, cells in enumerate(sheet.iter_rows(max_row=last_row), 1):
+            characters = converted = 0
+            chunk_holds_first_row = False
+            for number, cells in enumerate(sheet.iter_rows(max_row=walk_to), 1):
                 # A skipped row is read too: its values set what later ones print as.
                 values = _row_values(cells, width, first_seen)
                 if number in skipped:
@@ -324,27 +340,46 @@ def _xlsx_csv_lines(
                 if row_characters > MAX_ROWS_SIZE:
                     # The rows read so far are a page of their own; the caller gets
                     # them, and the row too large to return starts the next page.
-                    if chunk:
-                        yield from _rows_as_csv(chunk, input_data)
-                    raise SheetRowTooLarge(
+                    yield from _flush(chunk, input_data, chunk_holds_first_row)
+                    raise SheetReadTooLarge(
                         "a row of the sheet is too large for this block to read",
                         "MAX_ROWS_SIZE",
                         row_characters,
                         MAX_ROWS_SIZE,
                     )
+                converted += len(values)
+                if converted > MAX_XLSX_CELLS_CONVERTED:
+                    yield from _flush(chunk, input_data, chunk_holds_first_row)
+                    raise SheetReadTooLarge(
+                        "the sheet has more cells to convert than one read takes; read it "
+                        "in pages by setting max_rows",
+                        "MAX_XLSX_CELLS_CONVERTED",
+                        converted,
+                        MAX_XLSX_CELLS_CONVERTED,
+                    )
+                if not chunk:
+                    chunk_holds_first_row = number == 1
                 chunk.append(values)
                 characters += row_characters
                 if len(chunk) == per_chunk or characters >= XLSX_CHUNK_CHARACTERS:
-                    yield from _rows_as_csv(chunk, input_data)
+                    yield from _flush(chunk, input_data, chunk_holds_first_row)
                     chunk, characters = [], 0
-            if chunk:
-                yield from _rows_as_csv(chunk, input_data)
+            yield from _flush(chunk, input_data, chunk_holds_first_row)
         finally:
             workbook.close()
     except RowsTooLarge:
         raise
     except Exception as e:
         raise ValueError(f"Unable to read Excel file: {e}") from e
+
+
+def _flush(
+    chunk: list[list[Any]],
+    input_data: ReadSpreadsheetBlock.Input,
+    holds_first_row: bool,
+) -> Iterator[str]:
+    if chunk:
+        yield from _rows_as_csv(chunk, input_data, holds_first_row=holds_first_row)
 
 
 def _is_excel(file_path: str | None) -> bool:
@@ -382,7 +417,7 @@ def _row_values(
 def _refuse_a_header_over_its_budget(values: list[Any]) -> None:
     characters = sum(len(str(value)) for value in values)
     if characters > MAX_ROWS_NAMES_SIZE:
-        raise SheetRowTooLarge(
+        raise SheetReadTooLarge(
             "the sheet's header is too large for this block to read",
             "MAX_ROWS_NAMES_SIZE",
             characters,
@@ -397,7 +432,10 @@ def _without_skipped(values: list[Any], skip_columns: set[str]) -> list[Any]:
 
 
 def _rows_as_csv(
-    data: list[list[Any]], input_data: ReadSpreadsheetBlock.Input
+    data: list[list[Any]],
+    input_data: ReadSpreadsheetBlock.Input,
+    *,
+    holds_first_row: bool = True,
 ) -> io.StringIO:
     """Rows of values as read_excel parses them, written to CSV."""
     from pandas.io.parsers import TextParser
@@ -414,6 +452,10 @@ def _rows_as_csv(
         keep_default_na=False,
         skip_blank_lines=False,
     ).read()
+    if not holds_first_row and frame.size and isinstance(data[0][0], str):
+        # Every parser strips a BOM from its first value; read_excel parses the
+        # sheet with one, so only its first cell loses one.
+        frame.iat[0, 0] = data[0][0]
     # Write the CSV with the same dialect it is parsed with, otherwise a
     # non-default delimiter yields a single column.
     text = io.StringIO()
@@ -499,9 +541,9 @@ def _collect_rows(
             rows.append(processed)
             if stop_at_cap and len(rows) == max_rows:
                 return rows, read
-    except SheetRowTooLarge:
-        # A row too large to return ends the page it falls in; the caller
-        # gets the rows before it, and the next page starts at it.
+    except SheetReadTooLarge:
+        # What the sheet holds past the page ends the page it falls in; the
+        # caller gets the rows before it, and the next page starts there.
         if not rows or max_rows is None:
             raise
         return rows, read
@@ -516,8 +558,9 @@ class RowsTooLarge(ValueError):
         self.limit_name, self.counted, self.limit = limit_name, counted, limit
 
 
-class SheetRowTooLarge(RowsTooLarge):
-    """A sheet's row holds more than one output can, raised while reading it."""
+class SheetReadTooLarge(RowsTooLarge):
+    """A sheet holds more in one row, or in cells to convert, than one read
+    takes, raised while reading it."""
 
 
 def _utf8_size(text: str) -> int:
