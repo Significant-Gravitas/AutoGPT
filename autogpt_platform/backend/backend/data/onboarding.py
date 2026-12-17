@@ -420,6 +420,11 @@ _STEP_REWARDS: dict[OnboardingStep, int] = {
 }
 
 
+# A miss means another write landed in between; the payout is keyed per step, so
+# a retry pays nothing twice.
+_RECORD_PAID_ATTEMPTS = 5
+
+
 async def grant_held_onboarding_rewards(user_id: str) -> None:
     """Grant the rewards this gate held while the address was unproven.
 
@@ -500,16 +505,36 @@ async def _reward_user(user_id: str, onboarding: UserOnboarding, step: Onboardin
 
     user_credit_model = await get_user_credit_model(user_id)
     await user_credit_model.onboarding_reward(user_id, reward, step)
-    await UserOnboarding.prisma().update(
-        where={"userId": user_id},
-        data={
-            # str(step): persist a plain str (consistent with
-            # update_user_onboarding); robust whether step is a StrEnum or a str.
-            "rewardedFor": list(set(onboarding.rewardedFor + [str(step)])),
-            # Cleared in the same write that pays it: a payout that lands and
-            # then fails to record would otherwise be paid again by the sweep.
-            "heldRewards": [s for s in onboarding.heldRewards if s != str(step)],
-        },
+    await _record_paid(user_id, onboarding, step)
+
+
+async def _record_paid(
+    user_id: str, onboarding: UserOnboarding, step: OnboardingStep
+) -> None:
+    """Move the paid step from `heldRewards` to `rewardedFor`, writing only over
+    the lists it read, so a hold pushed while the payout ran is kept."""
+    for _ in range(_RECORD_PAID_ATTEMPTS):
+        written = await UserOnboarding.prisma().update_many(
+            where={
+                "userId": user_id,
+                "rewardedFor": {"equals": onboarding.rewardedFor},
+                "heldRewards": {"equals": onboarding.heldRewards},
+            },
+            data={
+                # str(step): persist a plain str (consistent with
+                # update_user_onboarding); robust whether step is a StrEnum or a str.
+                "rewardedFor": list(set(onboarding.rewardedFor + [str(step)])),
+                "heldRewards": [s for s in onboarding.heldRewards if s != str(step)],
+            },
+        )
+        if written:
+            return
+        onboarding = await UserOnboarding.prisma().find_unique_or_raise(
+            where={"userId": user_id}
+        )
+    raise RuntimeError(
+        f"Onboarding reward {step} paid to user {user_id} but not recorded: "
+        "the row kept changing"
     )
 
 

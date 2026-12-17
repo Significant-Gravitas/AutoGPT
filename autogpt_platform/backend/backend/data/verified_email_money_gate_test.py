@@ -286,6 +286,62 @@ async def test_two_overlapping_holds_both_survive(server: SpinTestServer):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_hold_recorded_while_a_payout_runs_is_kept(server: SpinTestServer):
+    """Around verifying, a completion that read the address as unproven can hold
+    its step while the sweep pays another. The sweep is held at the payout until
+    that hold has landed, so its clearing write is the one that could drop it."""
+    user_id = await _account(identity_verified=False)
+    credit_model, no_notifications = _granting_credit_model()
+    paying, release = asyncio.Event(), asyncio.Event()
+    real_reward = UserCredit.onboarding_reward
+    late_step = OnboardingStep.MARKETPLACE_ADD_AGENT
+
+    async def pay_then_wait(self, *args, **kwargs):
+        paid = await real_reward(self, *args, **kwargs)
+        paying.set()
+        async with asyncio.timeout(30):
+            await release.wait()
+        return paid
+
+    sweep: asyncio.Task | None = None
+    try:
+        with credit_model, no_notifications:
+            await complete_onboarding_step(user_id, REWARDED_STEP)
+            await AuthUser.prisma().update(
+                where={"id": user_id}, data={"emailVerified": True}
+            )
+            forget_user_email_verification(user_id)
+            with patch.object(UserCredit, "onboarding_reward", pay_then_wait):
+                sweep = asyncio.create_task(
+                    onboarding_module.grant_held_onboarding_rewards(user_id)
+                )
+                await asyncio.wait_for(paying.wait(), timeout=30)
+                # The answer a request that read the proof before it landed holds.
+                with patch.object(
+                    onboarding_module,
+                    "user_proved_email",
+                    AsyncMock(return_value=False),
+                ):
+                    await complete_onboarding_step(user_id, late_step)
+                assert (
+                    str(late_step) in (await get_user_onboarding(user_id)).heldRewards
+                )
+                release.set()
+                await asyncio.wait_for(sweep, timeout=30)
+
+        after = await get_user_onboarding(user_id)
+        assert after.heldRewards == [str(late_step)]
+        assert after.rewardedFor == [str(REWARDED_STEP)]
+        granted = await CreditTransaction.prisma().find_many(where={"userId": user_id})
+        assert [t.amount for t in granted] == [REWARD_AMOUNT]
+    finally:
+        release.set()
+        if sweep is not None:
+            await asyncio.gather(sweep, return_exceptions=True)
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_the_sweep_pays_only_what_this_gate_held(server: SpinTestServer):
     """A step completed before it carried a reward is not a held grant.
 

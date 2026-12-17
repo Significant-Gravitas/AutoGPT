@@ -92,7 +92,7 @@ async def test_reward_user_grants_expected_amount(
         AsyncMock(return_value=credit_model),
     )
     mock_prisma = mocker.patch("backend.data.onboarding.UserOnboarding.prisma")
-    mock_prisma.return_value.update = AsyncMock()
+    mock_prisma.return_value.update_many = AsyncMock(return_value=1)
 
     await _reward_user("user-1", onboarding, step)
 
@@ -162,7 +162,7 @@ async def test_reward_user_accepts_plain_string_step(
         AsyncMock(return_value=credit_model),
     )
     mock_prisma = mocker.patch("backend.data.onboarding.UserOnboarding.prisma")
-    mock_prisma.return_value.update = AsyncMock()
+    mock_prisma.return_value.update_many = AsyncMock(return_value=1)
 
     # Pass a raw string typed as OnboardingStep to mimic the endpoint boundary.
     await _reward_user(
@@ -170,7 +170,8 @@ async def test_reward_user_accepts_plain_string_step(
     )
 
     credit_model.onboarding_reward.assert_called_once()
-    persisted = mock_prisma.return_value.update.call_args.kwargs["data"]["rewardedFor"]
+    paying_write = mock_prisma.return_value.update_many.call_args.kwargs
+    persisted = paying_write["data"]["rewardedFor"]
     assert persisted == ["ONBOARDING_COMPLETE"]
 
 
