@@ -622,9 +622,14 @@ async def test_a_recovered_turn_starts_like_any_turn_under_the_blocks_filter():
     filter the first run had, ``render_ui`` still withheld."""
     schedule_turn = AsyncMock()
     session = AsyncMock(return_value=MagicMock())
+    # Unstubbed, the membership read on the entry's pair reaches the live
+    # database manager, whose retries hold the suite for the best part of an hour.
+    orgs = MagicMock()
+    orgs.is_active_member = AsyncMock(return_value=True)
     with (
         patch("backend.copilot.executor.utils.schedule_turn", schedule_turn),
         patch("backend.copilot.model.get_chat_session", session),
+        patch("backend.copilot.model.orgs_db", return_value=orgs),
     ):
         await _enqueue_for_recovery(
             "sess-1",

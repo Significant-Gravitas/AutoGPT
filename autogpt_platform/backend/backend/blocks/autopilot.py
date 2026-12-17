@@ -1009,7 +1009,7 @@ async def _enqueue_for_recovery(
         from backend.copilot.executor.utils import (  # avoid circular import
             schedule_turn,
         )
-        from backend.copilot.model import get_chat_session
+        from backend.copilot.model import get_chat_session, resolve_turn_tenancy
         from backend.copilot.tools.render_ui import without_render_ui
         from backend.copilot.tree import TreeRefusal
 
@@ -1021,6 +1021,12 @@ async def _enqueue_for_recovery(
             )
             return
 
+        # The one entry builder that would otherwise pass its pair on
+        # unchecked: a recovery runs and charges where its owner belongs now.
+        organization_id, team_id = await resolve_turn_tenancy(
+            user_id, organization_id, team_id
+        )
+
         try:
             await asyncio.wait_for(
                 schedule_turn(
@@ -1030,8 +1036,8 @@ async def _enqueue_for_recovery(
                     message=message,
                     tool_call_id=_AUTOPILOT_TOOL_CALL_ID,
                     tool_name=_AUTOPILOT_TOOL_NAME,
-                    # The run's own pair, fixed when the run was queued; the
-                    # chat's is resolved per turn in the executor.
+                    # The run's own pair, checked just above; the chat's is
+                    # resolved per turn in the executor.
                     organization_id=organization_id,
                     team_id=team_id,
                     llm_auth_provider=session.metadata.llm_auth_provider,

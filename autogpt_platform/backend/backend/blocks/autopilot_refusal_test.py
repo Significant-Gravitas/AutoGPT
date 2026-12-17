@@ -159,6 +159,33 @@ async def test_where_credits_cant_pay_the_refusal_doesnt_send_the_user_to_top_up
 @pytest.mark.asyncio
 async def test_a_recovery_run_is_still_the_blocks_turn():
     """So it may run on the credit balance as the first run could."""
+    kwargs = await _recovery_entry(_recovery_orgs(member=True))
+
+    assert kwargs["tool_name"] == "autopilot_block"
+    # Charged where the run is, not where the chat's row says.
+    assert (kwargs["organization_id"], kwargs["team_id"]) == ("run-org", "run-team")
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_run_drops_an_organization_its_owner_has_left():
+    """The run's pair was checked when the run was queued, which was then: a
+    recovery neither runs nor charges where its owner no longer belongs."""
+    orgs = _recovery_orgs(member=False)
+
+    kwargs = await _recovery_entry(orgs)
+
+    assert (kwargs["organization_id"], kwargs["team_id"]) == ("personal-org", None)
+    orgs.is_active_member.assert_awaited_once_with("user-1", "run-org", "run-team")
+
+
+def _recovery_orgs(*, member: bool) -> MagicMock:
+    store = MagicMock()
+    store.is_active_member = AsyncMock(return_value=member)
+    store.resolve_default_tenancy = AsyncMock(return_value=("personal-org", None))
+    return store
+
+
+async def _recovery_entry(orgs: MagicMock) -> dict:
     session = MagicMock()
     session.metadata.llm_auth_provider = "platform"
     session.metadata.llm_credential_id = None
@@ -170,6 +197,7 @@ async def test_a_recovery_run_is_still_the_blocks_turn():
         patch(
             "backend.copilot.model.get_chat_session", AsyncMock(return_value=session)
         ),
+        patch("backend.copilot.model.orgs_db", return_value=orgs),
         patch("backend.copilot.executor.utils.schedule_turn", enqueue),
     ):
         await _enqueue_for_recovery(
@@ -183,10 +211,7 @@ async def test_a_recovery_run_is_still_the_blocks_turn():
         )
 
     enqueue.assert_awaited_once()
-    assert enqueue.await_args.kwargs["tool_name"] == "autopilot_block"
-    # Charged where the run is, not where the chat's row says.
-    kwargs = enqueue.await_args.kwargs
-    assert (kwargs["organization_id"], kwargs["team_id"]) == ("run-org", "run-team")
+    return enqueue.await_args.kwargs
 
 
 @pytest.mark.asyncio

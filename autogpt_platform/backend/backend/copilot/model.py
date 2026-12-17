@@ -2090,11 +2090,25 @@ async def resolve_session_tenancy(
         return session.organization_id, session.team_id
     if not session.organization_id:
         return fallback_organization_id, fallback_team_id
-    if await orgs_db().is_active_member(
+    return await resolve_turn_tenancy(
         session.user_id, session.organization_id, session.team_id
-    ):
-        return session.organization_id, session.team_id
-    return await orgs_db().resolve_default_tenancy(session.user_id)
+    )
+
+
+async def resolve_turn_tenancy(
+    user_id: str, organization_id: str | None, team_id: str | None
+) -> tuple[str | None, str | None]:
+    """The organization and team *user_id* may run a turn in, given the pair
+    that turn inherits, and otherwise their default.
+
+    Membership alone, as above: a role term would answer which roles may run
+    work, a separate question. Nothing to inherit stays as it is.
+    """
+    if not organization_id:
+        return organization_id, team_id
+    if await orgs_db().is_active_member(user_id, organization_id, team_id):
+        return organization_id, team_id
+    return await orgs_db().resolve_default_tenancy(user_id)
 
 
 async def get_or_create_builder_session(
