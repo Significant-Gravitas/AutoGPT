@@ -412,6 +412,8 @@ def _fit(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
 
 
 def _shortest(section: Any) -> Any:
+    if isinstance(section, PageCollectionTable):
+        section = _clip_table(section, 0)
     while (less := _one_row_less(section)) is not None:
         section = less
     return section

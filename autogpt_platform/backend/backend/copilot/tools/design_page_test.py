@@ -261,7 +261,7 @@ async def test_a_preview_counts_column_options_against_its_budget() -> None:
     page = ResolvedPage(
         title="Pipeline",
         sections=[
-            _table(i, [f"stage_{n}" for n in range(30)], FieldType.SELECT, options)
+            _table(i, [f"stage_{n}" for n in range(12)], FieldType.SELECT, options)
             for i in range(2)
         ],
     )
@@ -270,7 +270,9 @@ async def test_a_preview_counts_column_options_against_its_budget() -> None:
 
     assert shown is not None
     tables = [s for s in shown.sections if isinstance(s, PageCollectionTable)]
-    assert len(tables) == 2 and all(t.read_only for t in tables)
+    # Each fits alone, not both: page order decides which gives up its options.
+    assert len(tables) == 2 and tables[1].read_only
+    assert all(column.options == options for column in tables[0].columns)
     assert sum(len(t.model_dump_json()) for t in tables) < _PREVIEW_CHARS
 
 
