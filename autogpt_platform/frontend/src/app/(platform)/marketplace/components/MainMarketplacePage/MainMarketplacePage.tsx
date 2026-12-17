@@ -2,6 +2,7 @@
 import { PublishAgentModal } from "@/components/contextual/PublishAgentModal/PublishAgentModal";
 import type { PublishState } from "@/components/contextual/PublishAgentModal/usePublishAgentModal";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+import { useMountEffect } from "@/hooks/useMountEffect";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { useState } from "react";
 import { BecomeACreator } from "../BecomeACreator/BecomeACreator";
@@ -10,7 +11,10 @@ import { ExpertsSection } from "../ExpertsSection/ExpertsSection";
 import { HeroSection } from "../HeroSection/HeroSection";
 import { MainMarketplacePageLoading } from "../MainMarketplacePageLoading";
 import { MarketplaceTabIntro } from "../MarketplaceTabIntro/MarketplaceTabIntro";
-import { AGENTS_SECTION_ID } from "../MarketplaceTabIntro/helpers";
+import {
+  AGENTS_SECTION_ID,
+  isSectionVisit,
+} from "../MarketplaceTabIntro/helpers";
 import { SkillsList } from "../SkillsList/SkillsList";
 import { WorkflowsShelf } from "../WorkflowsShelf/WorkflowsShelf";
 import { useMainMarketplacePage } from "./useMainMarketplacePage";
@@ -21,6 +25,10 @@ export function MainMarkeplacePage() {
     step: "select",
     submissionData: null,
   });
+  // Unknown until mounted: the hash is client-only, and the intro stays
+  // closed until then so server and first client render agree.
+  const [isSectionLink, setIsSectionLink] = useState<boolean | null>(null);
+  useMountEffect(() => setIsSectionLink(isSectionVisit()));
   function openPublishing() {
     setPublishState({ isOpen: true, step: "select", submissionData: null });
   }
@@ -99,7 +107,9 @@ export function MainMarkeplacePage() {
         targetState={publishState}
         onStateChange={setPublishState}
       />
-      <MarketplaceTabIntro canShow={!publishState.isOpen} />
+      <MarketplaceTabIntro
+        canShow={isSectionLink === false && !publishState.isOpen}
+      />
     </div>
   );
 }

@@ -932,6 +932,21 @@
     }
   },
   {
+    "name": "mcp_launchdarkly",
+    "display_name": "LaunchDarkly",
+    "description": "Look up and manage LaunchDarkly feature flags, targeting and rollouts, run experiments, work with AI configs, and search logs, traces and errors.",
+    "mcp_server": {
+      "server_url": "https://mcp.launchdarkly.com/mcp",
+      "documentation_url": "https://launchdarkly.com/docs/home/getting-started/mcp-hosted",
+      "setup_instructions": "Sign in with your LaunchDarkly account and approve access. Otto acts as you, with your LaunchDarkly role, so it can change flags in production. Not available for LaunchDarkly EU or federal accounts.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "launchdarkly"
+    }
+  },
+  {
     "name": "mcp_linear",
     "display_name": "Linear",
     "description": "Search and update issues, projects, and documents.",
@@ -1061,6 +1076,24 @@
         "oauth"
       ],
       "icon_id": "neon"
+    }
+  },
+  {
+    "name": "mcp_netlify",
+    "display_name": "Netlify",
+    "description": "List and create Netlify sites, check deploys and traffic, deploy a site, manage environment variables and forms, and start Netlify agent runs.",
+    "mcp_server": {
+      "server_url": "https://mcp.netlify.com/mcp",
+      "documentation_url": "https://docs.netlify.com/build/build-with-ai/agent-setup-guides/agent-setup-overview/",
+      "setup_instructions": "Sign in with your Netlify account and approve access. Otto acts as you, with your Netlify permissions, so it can deploy sites and change environment variables.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "legacy_server_urls": [
+        "https://netlify-mcp.netlify.app/mcp"
+      ],
+      "icon_id": "netlify"
     }
   },
   {

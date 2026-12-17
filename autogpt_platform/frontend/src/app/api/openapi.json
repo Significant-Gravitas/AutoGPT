@@ -8213,7 +8213,7 @@
       "get": {
         "tags": ["v1"],
         "summary": "Open Desktop Preview",
-        "description": "Redirect the desktop's owner to its live stream.\n\nThe stream URL carries the desktop's password, so it is only ever\ndisclosed here, to the user the token was issued to, and marked\n``no-store`` so no cache or referrer keeps a copy.",
+        "description": "Redirect the desktop's owner to its live stream.\n\nThe stream URL carries the desktop's password, so it is only ever\ndisclosed here, to the user the token was issued to, and marked\n``no-store`` so no cache or referrer keeps a copy.  A link whose stream\nhas stopped goes to a page saying so instead: its URL would wake the\npaused box with nothing to show.",
         "operationId": "getV1OpenDesktopPreview",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -24144,6 +24144,7 @@
           },
           "part_index": {
             "type": "integer",
+            "exclusiveMaximum": 4800.0,
             "minimum": 0.0,
             "title": "Part Index"
           },

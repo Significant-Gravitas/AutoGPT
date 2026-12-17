@@ -62,6 +62,7 @@ from backend.data.model import (
     PLATFORM_FUNDED_COST_KEY,
     USER_TIMEZONE_NOT_SET,
     APIKeyCredentials,
+    CredentialsFieldInfo,
     CredentialsMetaInput,
     GraphInput,
     NodeExecutionStats,
@@ -86,6 +87,7 @@ from backend.executor.run_started import report_started_run
 from backend.integrations.credentials_store import (
     CredentialsSnapshot,
     is_system_credential,
+    provider_matches,
     retired_system_credential_message,
 )
 from backend.monitoring.instrumentation import record_graph_execution
@@ -368,10 +370,11 @@ def _with_schema_defaults(
 ) -> BlockInput:
     """The input `Block._execute` runs on: `None` values dropped, values coerced
     to the schema's types as `validate_exec` does (an Orchestrator tool call's
-    arguments are priced before it), schema defaults filled in, and each LLM
-    model as the block runs it (`Block.with_retired_models_replaced`). Cost
-    filters are matched against this, with each credentials input marked by
-    whether the platform pays for its key.
+    arguments are priced before it), what the schema fills from the other inputs
+    (`fill_omitted_input`), then its defaults, and each LLM model as the block
+    runs it (`Block.with_retired_models_replaced`). Cost filters are matched
+    against this, with each credentials input marked by whether the platform
+    pays for its key.
 
     ``resolved_model`` is the model a run recorded when it started
     (`NodeExecutionStats.resolved_model`), and a run that has started is
@@ -389,6 +392,7 @@ def _with_schema_defaults(
         coerce_inputs_to_schema(provided, block.input_schema)
     except ConversionError:
         pass  # the others are coerced; the run refuses the one that can't be
+    provided = block.input_schema.fill_omitted_input(provided)
     merged = block.with_retired_models_replaced(
         {**defaults, **provided}, resolved_model
     )
@@ -741,6 +745,12 @@ async def _validate_node_input_credentials(
                 ] = f"{CRED_ERR_INVALID_PREFIX} {e}"
                 continue
 
+            if not credentials_fit_field(
+                credentials_meta, credentials_fields_info[field_name]
+            ):
+                credential_errors[node.id][field_name] = CRED_ERR_INVALID_TYPE_MISMATCH
+                continue
+
             if is_refused_sdk_default(credentials_meta.id):
                 credential_errors[node.id][field_name] = (
                     f"{CRED_ERR_NOT_AVAILABLE_PREFIX} "
@@ -938,6 +948,20 @@ async def _validate_node_input_credentials(
             nodes_to_skip.add(node.id)
 
     return credential_errors, nodes_to_skip
+
+
+def credentials_fit_field(
+    credentials_meta: CredentialsMetaInput, field_info: CredentialsFieldInfo
+) -> bool:
+    """Whether a step's credentials are of a provider and type its field takes.
+
+    An SDK provider's field is an untyped ``CredentialsMetaInput``, so only its
+    field info, not the annotation, holds it to its provider and type.
+    """
+    return (
+        any(provider_matches(credentials_meta.provider, p) for p in field_info.provider)
+        and credentials_meta.type in field_info.supported_types
+    )
 
 
 async def _user_timezone(user_id: str) -> str:
@@ -2050,7 +2074,7 @@ async def _add_graph_execution(
 
         # Tenant a NEW execution at creation: several callers arrive with a
         # falsy organization_id — legacy schedules (empty organizationId),
-        # sub-graphs inheriting an untenanted parent's ExecutionContext (see
+        # sub-graphs whose ExecutionContext carries no org (see
         # AgentExecutorBlock), or any caller that omits tenancy. Resolve the
         # user's default org/team so create_graph_execution gets a non-null
         # value and the ExecutionContext built below inherits it.
@@ -2061,9 +2085,8 @@ async def _add_graph_execution(
         # re-tenanting an existing row under a different org.
         #
         # Only resolve when NEITHER field was supplied — never overwrite an
-        # explicit team_id. resolve_default_tenancy is best-effort: an
-        # unresolvable org or a raised lookup yields (None, None) and the row
-        # is created untenanted rather than crashing the run.
+        # explicit team_id. resolve_default_tenancy is best-effort: on
+        # (None, None) create_graph_execution resolves the personal org itself.
         if not organization_id and not team_id:
             from backend.api.features.orgs.db import resolve_default_tenancy
 
@@ -2198,8 +2221,8 @@ async def _add_graph_execution(
             update={"organization_id": organization_id, "team_id": team_id}
         )
     elif execution_context.organization_id is None and graph_exec.organization_id:
-        # A caller-supplied context (e.g. a sub-graph's, whose parent run is
-        # untenanted) may have no org/team. Backfill from the persisted row
+        # A caller-supplied context (e.g. a sub-graph's) may have no
+        # org/team. Backfill from the persisted row
         # so billing and sub-graph runs aren't tenant-blind.
         execution_context = execution_context.model_copy(
             update={
