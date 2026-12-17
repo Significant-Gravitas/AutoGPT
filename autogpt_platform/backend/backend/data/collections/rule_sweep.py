@@ -22,7 +22,7 @@ from prisma.models import (
 
 from backend.data.db import query_raw_with_schema, transaction
 
-from . import rule_dispatch
+from . import rule_dispatch, rules
 from .rule_model import GIVE_UP_AFTER, RuleStart
 from .rule_store import GONE_WORKFLOW
 from .rules import RULE_TRIGGER
@@ -125,6 +125,10 @@ async def _claim_again(
     )
     if agent is None or rule.Collection is None:
         await _settle(tx, fire, "failed", error=GONE_WORKFLOW)
+        return None
+    if rule.expertId and not await rule_dispatch._installed(tx, rule, agent):
+        await _settle(tx, fire, "failed", error=rule_dispatch.UNINSTALLED)
+        await rules.pause(tx, rule, rule_dispatch.UNINSTALLED)
         return None
     # The dispatcher's own claim, keyed by the lost one: one sweep wins it.
     claimed = await query_raw_with_schema(

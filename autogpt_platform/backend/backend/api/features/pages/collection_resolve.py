@@ -281,13 +281,15 @@ async def _chart(
         conditions=section.filter,
         today=today,
     )
+    # An average, min or max of no values has no point to plot; a sum of none is 0.
+    points = [g for g in groups if g.value is not None or section.value == "sum"]
     block = None
-    if groups:
-        shown = groups[-CHART_POINTS:]
+    if points:
+        shown = points[-CHART_POINTS:]
         name = "Rows" if section.value == "count" or measured is None else measured.name
         block = ChartBlock(
             type="chart",
-            title=_with_count(section.title, len(shown), len(groups)),
+            title=_with_count(section.title, len(shown), len(points)),
             kind=section.chart,
             x_labels=[
                 _clip(_group_label(g.label, section.bucket, group)) for g in shown
@@ -351,7 +353,11 @@ def _with_count(title: str | None, shown: int, total: int) -> str | None:
     if shown == total:
         return title
     note = f"{shown} of {total} points"
-    return f"{title} · {note}"[:120] if title else note
+    if not title:
+        return note
+    # Only the title is shortened: the note is all that says points were left out.
+    room = 120 - len(note) - 3
+    return f"{title if len(title) <= room else title[: room - 1] + '…'} · {note}"
 
 
 def _column(field: CollectionField, zone: str) -> PageTableColumn:

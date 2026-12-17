@@ -868,6 +868,26 @@ async def test_a_rows_formulas_dont_count_toward_its_size(user_id: str):
     assert await _stored_bytes(notes, "n2") > MAX_ROW_BYTES
 
 
+@pytest.mark.parametrize(
+    "field, to",
+    [("text 0", "text 9"), ("echo", "lookup")],
+    ids=["another field", "the formula field"],
+)
+async def test_a_row_grown_by_its_formulas_leaves_its_fields_renamable(
+    user_id: str, field: str, to: str
+):
+    notes = await _grown_past_8_kb(user_id)
+
+    await db.change_schema(
+        user_id,
+        notes,
+        SchemaChange(rename_fields=[FieldRename(field=field, to=to)]),
+        writer=OWNER,
+    )
+
+    assert to in await _values(user_id, "Notes", "n1")
+
+
 async def _run(user_id: str, *, fire: str | None = None) -> str:
     """A run of a new workflow; with *fire*, the run that rule fire started."""
     graph = await AgentGraph.prisma().create(

@@ -6,14 +6,21 @@ interface FollowedRunState {
   follow(pageKey: string, libraryAgentID: string, runID: string): void;
 }
 
+// The most runs a page read takes (routes.py's RunIDs).
+const MAX_FOLLOWED_RUNS = 6;
+
 // Outlives the page: the library view remounts it when a first run swaps its layout.
-export const useFollowedRunStore = create<FollowedRunState>((set) => ({
+export const useFollowedRunStore = create<FollowedRunState>((set, get) => ({
   runs: {},
   follow(pageKey, libraryAgentID, runID) {
+    // Newest last, so the six a read sends are the latest even after a swap.
+    const others = Object.entries(get().runs[pageKey] ?? {}).filter(
+      ([id]) => id !== libraryAgentID,
+    );
     set((state) => ({
       runs: {
         ...state.runs,
-        [pageKey]: { ...state.runs[pageKey], [libraryAgentID]: runID },
+        [pageKey]: Object.fromEntries([...others, [libraryAgentID, runID]]),
       },
     }));
   },
@@ -21,5 +28,5 @@ export const useFollowedRunStore = create<FollowedRunState>((set) => ({
 
 export function useFollowedRunIDs(pageKey: string) {
   const runs = useFollowedRunStore((s) => s.runs[pageKey]);
-  return runs ? Object.values(runs) : [];
+  return runs ? Object.values(runs).slice(-MAX_FOLLOWED_RUNS) : [];
 }

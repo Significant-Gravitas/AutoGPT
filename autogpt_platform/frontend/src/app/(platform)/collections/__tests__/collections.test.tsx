@@ -733,8 +733,11 @@ test("the plain view renames a field and exports its rows", async () => {
   );
   // The download navigates away; stubbed last, since requests read the location.
   vi.stubGlobal("location", { ...window.location, assign });
-  await userEvent.click(screen.getByRole("button", { name: "Export CSV" }));
-  vi.unstubAllGlobals();
+  try {
+    await userEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+  } finally {
+    vi.unstubAllGlobals();
+  }
 
   expect(assign).toHaveBeenCalledWith(
     "/api/proxy/api/collections/col-1/export",

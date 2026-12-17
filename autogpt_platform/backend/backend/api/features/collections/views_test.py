@@ -316,21 +316,32 @@ async def test_a_chart_draws_its_latest_50_groups_and_clips_a_long_label(desk):
             {
                 "kind": "collection_chart",
                 "source": source,
+                "title": "T" * 120,
                 "group_by": "posted_on",
                 "bucket": "day",
                 "filter": [{"field": "posted_on", "op": "not_empty"}],
             },
             {"kind": "collection_chart", "source": source, "group_by": "status"},
+            # "held up" has a status and no volume: nothing to average.
+            {
+                "kind": "collection_chart",
+                "source": source,
+                "group_by": "status",
+                "value": "average",
+                "value_field": "volume",
+            },
         ),
     )
 
-    by_day, by_status = page.sections[:2]
+    by_day, by_status, average = page.sections[:3]
     assert problems == []
     assert isinstance(by_day, PageCollectionChart) and by_day.block
-    assert by_day.block.title == "50 of 52 points"
+    assert by_day.block.title == "T" * 101 + "… · 50 of 52 points"
     assert by_day.block.x_labels[-1] == "2026-11-12"
     assert isinstance(by_status, PageCollectionChart) and by_status.block
     assert by_status.block.x_labels[-2] == long_status[:59] + "…"
+    assert isinstance(average, PageCollectionChart) and average.block
+    assert long_status[:59] + "…" not in average.block.x_labels
 
 
 @pytest.mark.parametrize(
