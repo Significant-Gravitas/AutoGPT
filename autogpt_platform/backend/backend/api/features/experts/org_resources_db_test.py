@@ -21,10 +21,6 @@ from backend.copilot.tools import skills
 from backend.data import skill_versions
 from backend.data.db import prisma
 from backend.data.skill_learning import owner_key_for, upsert_source_revision
-from backend.data.tenancy import (
-    connect_live_transaction_lease_database,
-    disconnect_live_transaction_lease_database,
-)
 from backend.data.workspace import get_or_create_workspace
 from backend.util.exceptions import (
     ExpertNotFoundError,
@@ -42,7 +38,6 @@ async def organizations(mocker, tmp_path):
     connected_here = not prisma.is_connected()
     if connected_here:
         await prisma.connect()
-    lease_connected_here = await connect_live_transaction_lease_database()
     user = await prisma.user.create(
         data={"id": str(uuid4()), "email": f"{uuid4()}@example.invalid"}
     )
@@ -74,8 +69,6 @@ async def organizations(mocker, tmp_path):
         await prisma.organization.delete_many(
             where={"id": {"in": [org.id for org in orgs]}}
         )
-        if lease_connected_here:
-            await disconnect_live_transaction_lease_database()
         if connected_here:
             await prisma.disconnect()
 

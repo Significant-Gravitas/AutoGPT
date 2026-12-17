@@ -49,8 +49,7 @@ async def _graph_lock(_group_id: str, *, wait_seconds: float):
 async def test_a_removal_during_an_episode_commits_at_once_and_the_episode_finishes(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
-    """Every lease held, as tests run: a member's episode for their team's
-    shared memory is being written when an admin starts removing them. The
+    """A member's episode for their team's shared memory is being written when an admin starts removing them. The
     removal takes the scope's locks and commits while the episode is still
     being written; the episode then finishes and is written."""
     owner, member = await accounts.personal(), await accounts.personal()

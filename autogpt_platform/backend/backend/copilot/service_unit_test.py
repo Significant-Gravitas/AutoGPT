@@ -590,8 +590,8 @@ class TestUpdateTitleAsync:
     async def test_access_lost_during_the_model_call_stops_it_and_the_title_write(
         self, live_title_scope
     ):
-        """The model call runs under checks of the user's access, not a lease:
-        the first check that says no stops it, and nothing is written."""
+        """The model call runs under checks of the user's access: the first
+        check that says no stops it, and nothing is written."""
         provider_started = asyncio.Event()
 
         async def blocked_provider(*_args, **_kwargs):

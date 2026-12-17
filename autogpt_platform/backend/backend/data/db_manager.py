@@ -2,7 +2,7 @@ import logging
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any, Concatenate, ParamSpec, TypeVar, cast
+from typing import TYPE_CHECKING, Concatenate, ParamSpec, TypeVar, cast
 
 from prisma.enums import ContentType
 
@@ -219,11 +219,6 @@ from backend.data.human_review import (
     reopen_review,
     update_review_processed_status,
 )
-from backend.data.lease_holder import (
-    lease_holder_address,
-    live_lease_holder,
-    refuse_unroutable_leases,
-)
 from backend.data.mobile_push_device import (
     delete_mobile_push_device,
     delete_mobile_push_devices_by_token,
@@ -258,27 +253,7 @@ from backend.data.subscription_trial import (
     list_trials_ending_unrenewed,
     record_subscription_trial_cost,
 )
-from backend.data.tenancy import (
-    acquire_agent_graph_attachment_lease,
-    acquire_alert_condition_delivery_lease,
-    acquire_live_resource_lease,
-    acquire_live_resource_scopes_lease,
-    acquire_store_listing_version_delivery_lease,
-    check_live_transaction_lease_database,
-    connect_live_transaction_lease_database,
-    disconnect_live_transaction_lease_database,
-    has_live_resource_access,
-    has_live_tenancy,
-    is_agent_graph_attachment_lease_active,
-    is_alert_condition_delivery_lease_active,
-    is_live_resource_lease_active,
-    is_store_listing_version_delivery_lease_active,
-    release_agent_graph_attachment_lease,
-    release_alert_condition_delivery_lease,
-    release_all_live_transaction_leases,
-    release_live_resource_lease,
-    release_store_listing_version_delivery_lease,
-)
+from backend.data.tenancy import has_live_resource_access, has_live_tenancy
 from backend.data.understanding import (
     get_business_understanding,
     upsert_business_understanding,
@@ -343,28 +318,6 @@ logger = logging.getLogger(__name__)
 P = ParamSpec("P")
 R = TypeVar("R")
 
-LEASE_HOLDER_CALLS = frozenset(
-    {
-        "acquire_live_resource_lease",
-        "acquire_live_resource_scopes_lease",
-        "is_live_resource_lease_active",
-        "release_live_resource_lease",
-        "acquire_agent_graph_attachment_lease",
-        "release_agent_graph_attachment_lease",
-        "is_agent_graph_attachment_lease_active",
-        "acquire_alert_condition_delivery_lease",
-        "release_alert_condition_delivery_lease",
-        "is_alert_condition_delivery_lease_active",
-        "acquire_store_listing_version_delivery_lease",
-        "release_store_listing_version_delivery_lease",
-        "is_store_listing_version_delivery_lease_active",
-        "acquire_platform_link_lease",
-        "release_platform_link_lease",
-        "is_platform_link_lease_active",
-    }
-)
-"""The calls about a live lease, each sent to the replica holding the lease
-its ``lease_id`` names (`backend.data.lease_holder`). No other call routes."""
 
 SCOPED_WRITES: frozenset[str] = frozenset(
     {
@@ -532,11 +485,7 @@ class DatabaseManager(AppService):
             logger.info(f"[{self.service_name}] ⏳ Connecting to Database...")
             db.bound_pool_wait(db.DATABASE_MANAGER_POOL_WAIT_SECONDS)
             await db.connect()
-            lease_database_owned = False
             try:
-                lease_database_owned = await connect_live_transaction_lease_database()
-                refuse_unroutable_leases()
-
                 # Load the block registry before serving. The first RPC that needs a
                 # block loads it otherwise, on this event loop, and every RPC waits.
                 load_started = time.monotonic()
@@ -550,14 +499,7 @@ class DatabaseManager(AppService):
                 yield
             finally:
                 logger.info(f"[{self.service_name}] ⏳ Disconnecting Database...")
-                try:
-                    if lease_database_owned:
-                        try:
-                            await release_all_live_transaction_leases()
-                        finally:
-                            await disconnect_live_transaction_lease_database()
-                finally:
-                    await db.disconnect()
+                await db.disconnect()
 
     async def health_check(self) -> str:
         if not db.is_connected():
@@ -569,8 +511,6 @@ class DatabaseManager(AppService):
             result = await db.query_raw_with_schema("SELECT 1 as health_check")
             if not result or result[0].get("health_check") != 1:
                 raise UnhealthyServiceError("Database query test failed")
-            if not await check_live_transaction_lease_database():
-                raise UnhealthyServiceError("Lease database query test failed")
         except Exception as e:
             raise UnhealthyServiceError(f"Database health check failed: {e}")
 
@@ -906,28 +846,6 @@ class DatabaseManager(AppService):
     resolve_default_tenancy = _(resolve_default_tenancy)
     has_live_tenancy = _(has_live_tenancy)
     has_live_resource_access = _(has_live_resource_access)
-    live_lease_holder = _(live_lease_holder)
-    acquire_live_resource_lease = _(acquire_live_resource_lease)
-    acquire_live_resource_scopes_lease = _(acquire_live_resource_scopes_lease)
-    release_live_resource_lease = _(release_live_resource_lease)
-    is_live_resource_lease_active = _(is_live_resource_lease_active)
-    acquire_agent_graph_attachment_lease = _(acquire_agent_graph_attachment_lease)
-    release_agent_graph_attachment_lease = _(release_agent_graph_attachment_lease)
-    is_agent_graph_attachment_lease_active = _(is_agent_graph_attachment_lease_active)
-    acquire_alert_condition_delivery_lease = _(acquire_alert_condition_delivery_lease)
-    release_alert_condition_delivery_lease = _(release_alert_condition_delivery_lease)
-    is_alert_condition_delivery_lease_active = _(
-        is_alert_condition_delivery_lease_active
-    )
-    acquire_store_listing_version_delivery_lease = _(
-        acquire_store_listing_version_delivery_lease
-    )
-    release_store_listing_version_delivery_lease = _(
-        release_store_listing_version_delivery_lease
-    )
-    is_store_listing_version_delivery_lease_active = _(
-        is_store_listing_version_delivery_lease_active
-    )
     get_shared_memory_org_access = _(get_shared_memory_org_access)
     list_shared_memory_team_access = _(list_shared_memory_team_access)
     get_shared_memory_hold_buffer = _(get_shared_memory_hold_buffer)
@@ -935,9 +853,6 @@ class DatabaseManager(AppService):
 
     find_server_link_owner = _(platform_linking_db.find_server_link_owner)
     find_user_link_owner = _(platform_linking_db.find_user_link_owner)
-    acquire_platform_link_lease = _(platform_linking_db.acquire_platform_link_lease)
-    release_platform_link_lease = _(platform_linking_db.release_platform_link_lease)
-    is_platform_link_lease_active = _(platform_linking_db.is_platform_link_lease_active)
     resolve_server_link = _(platform_linking_db.resolve_server_link)
     resolve_user_link = _(platform_linking_db.resolve_user_link)
     create_server_link_token = _(platform_linking_db.create_server_link_token)
@@ -1249,12 +1164,6 @@ class DatabaseManagerClient(AppServiceClient):
         return DatabaseManager
 
     @classmethod
-    def route(cls, method_name: str, params: dict[str, Any]) -> str | None:
-        if method_name not in LEASE_HOLDER_CALLS:
-            return None
-        return lease_holder_address(params)
-
-    @classmethod
     def call_headers(cls) -> dict[str, str]:
         return acting_for_headers()
 
@@ -1283,28 +1192,6 @@ class DatabaseManagerClient(AppServiceClient):
 
     # Orgs
     has_live_resource_access = _(d.has_live_resource_access)
-    live_lease_holder = _(d.live_lease_holder)
-    acquire_live_resource_lease = _(d.acquire_live_resource_lease)
-    acquire_live_resource_scopes_lease = _(d.acquire_live_resource_scopes_lease)
-    release_live_resource_lease = _(d.release_live_resource_lease)
-    is_live_resource_lease_active = _(d.is_live_resource_lease_active)
-    acquire_agent_graph_attachment_lease = _(d.acquire_agent_graph_attachment_lease)
-    release_agent_graph_attachment_lease = _(d.release_agent_graph_attachment_lease)
-    is_agent_graph_attachment_lease_active = _(d.is_agent_graph_attachment_lease_active)
-    acquire_alert_condition_delivery_lease = _(d.acquire_alert_condition_delivery_lease)
-    release_alert_condition_delivery_lease = _(d.release_alert_condition_delivery_lease)
-    is_alert_condition_delivery_lease_active = _(
-        d.is_alert_condition_delivery_lease_active
-    )
-    acquire_store_listing_version_delivery_lease = _(
-        d.acquire_store_listing_version_delivery_lease
-    )
-    release_store_listing_version_delivery_lease = _(
-        d.release_store_listing_version_delivery_lease
-    )
-    is_store_listing_version_delivery_lease_active = _(
-        d.is_store_listing_version_delivery_lease_active
-    )
     get_shared_memory_org_access = _(d.get_shared_memory_org_access)
     list_shared_memory_team_access = _(d.list_shared_memory_team_access)
     get_shared_memory_hold_buffer = _(d.get_shared_memory_hold_buffer)
@@ -1345,10 +1232,6 @@ class DatabaseManagerClient(AppServiceClient):
     add_store_agent_to_library = _(d.add_store_agent_to_library)
     validate_graph_execution_permissions = _(d.validate_graph_execution_permissions)
 
-    acquire_platform_link_lease = _(d.acquire_platform_link_lease)
-    release_platform_link_lease = _(d.release_platform_link_lease)
-    is_platform_link_lease_active = _(d.is_platform_link_lease_active)
-
     # Expert run posts (executor completion hook)
     append_expert_run_message = _(d.append_expert_run_message)
     get_library_agent_id_by_graph_id = _(d.get_library_agent_id_by_graph_id)
@@ -1387,12 +1270,6 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     @classmethod
     def get_service_type(cls):
         return DatabaseManager
-
-    @classmethod
-    def route(cls, method_name: str, params: dict[str, Any]) -> str | None:
-        if method_name not in LEASE_HOLDER_CALLS:
-            return None
-        return lease_holder_address(params)
 
     @classmethod
     def call_headers(cls) -> dict[str, str]:
@@ -1682,36 +1559,11 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     resolve_default_tenancy = d.resolve_default_tenancy
     has_live_tenancy = d.has_live_tenancy
     has_live_resource_access = d.has_live_resource_access
-    live_lease_holder = d.live_lease_holder
-    acquire_live_resource_lease = d.acquire_live_resource_lease
-    acquire_live_resource_scopes_lease = d.acquire_live_resource_scopes_lease
-    release_live_resource_lease = d.release_live_resource_lease
-    is_live_resource_lease_active = d.is_live_resource_lease_active
-    acquire_agent_graph_attachment_lease = d.acquire_agent_graph_attachment_lease
-    release_agent_graph_attachment_lease = d.release_agent_graph_attachment_lease
-    is_agent_graph_attachment_lease_active = d.is_agent_graph_attachment_lease_active
-    acquire_alert_condition_delivery_lease = d.acquire_alert_condition_delivery_lease
-    release_alert_condition_delivery_lease = d.release_alert_condition_delivery_lease
-    is_alert_condition_delivery_lease_active = (
-        d.is_alert_condition_delivery_lease_active
-    )
-    acquire_store_listing_version_delivery_lease = (
-        d.acquire_store_listing_version_delivery_lease
-    )
-    release_store_listing_version_delivery_lease = (
-        d.release_store_listing_version_delivery_lease
-    )
-    is_store_listing_version_delivery_lease_active = (
-        d.is_store_listing_version_delivery_lease_active
-    )
     get_shared_memory_org_access = d.get_shared_memory_org_access
     list_shared_memory_team_access = d.list_shared_memory_team_access
     get_shared_memory_hold_buffer = d.get_shared_memory_hold_buffer
     resolve_member_tenancy = d.resolve_member_tenancy
     find_user_link_owner = d.find_user_link_owner
-    acquire_platform_link_lease = d.acquire_platform_link_lease
-    release_platform_link_lease = d.release_platform_link_lease
-    is_platform_link_lease_active = d.is_platform_link_lease_active
     resolve_server_link = d.resolve_server_link
     resolve_user_link = d.resolve_user_link
     create_server_link_token = d.create_server_link_token

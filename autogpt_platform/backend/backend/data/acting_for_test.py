@@ -23,7 +23,7 @@ from backend.data.acting_for import (
     set_acting_for,
 )
 from backend.data.credit import UsageTransactionMetadata
-from backend.data.db_accessors import context_without_live_leases
+from backend.data.db_accessors import detached_context
 from backend.data.db_manager import (
     DatabaseManager,
     DatabaseManagerAsyncClient,
@@ -58,11 +58,11 @@ def test_calls_made_inside_acting_for_name_its_scope_and_no_others():
 
 
 def test_work_that_outlives_what_started_it_names_no_scope():
-    """It starts as it starts without leases: a write it makes names a scope
+    """It starts without its caller's scope: a write it makes names a scope
     of its own, or none, a close-out."""
     with acting_for("user-1", "org-1", "team-1", "execute"):
         assert copy_context().run(acting_for_headers) != {}
-        assert context_without_live_leases().run(acting_for_headers) == {}
+        assert detached_context().run(acting_for_headers) == {}
 
 
 def test_a_scope_set_for_a_stream_is_set_only_in_its_context():

@@ -1,6 +1,5 @@
 """Otto schedules a workflow holding nothing across the call to the scheduler
-(`RunAgentTool._schedule_agent`), against Postgres with every lease held, as
-tests run. A change that takes the workflow's attachment lock, as a grant or
+(`RunAgentTool._schedule_agent`), against Postgres. A change that takes the workflow's attachment lock, as a grant or
 a transfer does, commits while the scheduler is still making the job. The
 library attach is checked in its own call, and the scheduler checks the
 access again just before it writes the job."""

@@ -7,8 +7,7 @@ from autogpt_libs.auth.models import RequestContext
 
 from backend.data import request_scopes, tenancy
 from backend.data.checked_calls import checking_in_call
-from backend.data.lease_policy import request_needs_locks
-from backend.util.settings import LiveLeaseMode
+from backend.data.lock_policy import request_needs_locks
 
 
 def _context(
@@ -34,23 +33,16 @@ def _context(
 
 
 @pytest.mark.parametrize(
-    "mode, personal, owner, needs_locks",
+    "personal, owner, needs_locks",
     [
-        (LiveLeaseMode.OFF, True, True, False),
-        (LiveLeaseMode.TEAM_ORGS, True, True, False),
-        (LiveLeaseMode.ALL, True, True, True),
-        (LiveLeaseMode.OFF, True, False, True),
-        (LiveLeaseMode.OFF, False, True, True),
-        (LiveLeaseMode.TEAM_ORGS, False, True, True),
+        (True, True, False),
+        (True, False, True),
+        (False, True, True),
         # A context that didn't read whether its org is personal.
-        (LiveLeaseMode.OFF, None, True, True),
+        (None, True, True),
     ],
 )
-def test_only_a_personal_orgs_owner_goes_without_locks_and_not_under_all(
-    set_live_leases, mode, personal, owner, needs_locks
-):
-    set_live_leases(mode)
-
+def test_only_a_personal_orgs_owner_goes_without_locks(personal, owner, needs_locks):
     assert request_needs_locks(_context(personal=personal, owner=owner)) is needs_locks
 
 
@@ -60,12 +52,10 @@ def test_only_a_personal_orgs_owner_goes_without_locks_and_not_under_all(
     ids=["the org's home", "its default team", "a workspace that isn't the default"],
 )
 def test_a_personal_owner_goes_without_locks_only_at_home_and_in_the_default_team(
-    set_live_leases, team_id, default_team, needs_locks
+    team_id, default_team, needs_locks
 ):
     """A non-default workspace can be archived or left, so its owner's
     requests there take the locks."""
-    set_live_leases(LiveLeaseMode.OFF)
-
     context = _context(team_id=team_id, default_team=default_team)
 
     assert request_needs_locks(context) is needs_locks
@@ -231,14 +221,13 @@ def test_work_started_to_outlive_the_request_has_no_record():
 @pytest.mark.parametrize(
     "barrier, takes_locks",
     [({}, False), ({"request_limited": False}, True), ({"client": object()}, True)],
-    ids=["the request's own", "not limited to the request", "a lease's own client"],
+    ids=["the request's own", "not limited to the request", "a client of its own"],
 )
 async def test_only_the_requests_own_barrier_answers_from_the_record(
-    set_live_leases, mocker, barrier, takes_locks
+    mocker, barrier, takes_locks
 ):
-    """A barrier a lease holds on its own client, or one not limited to the
-    request, takes the locks on a scope the request verified as needing none."""
-    set_live_leases(LiveLeaseMode.OFF)
+    """A barrier given a client of its own, or one not limited to the request,
+    takes the locks on a scope the request verified as needing none."""
     locked = mocker.patch.object(tenancy, "_lock_live_scope", AsyncMock())
     mocker.patch.object(
         tenancy, "_get_live_context", AsyncMock(return_value=_context())
@@ -289,7 +278,7 @@ async def test_a_workflow_locks_transaction_is_shared_in_a_request_or_checked_wr
         yield tx
 
     client.tx = transaction
-    # The request's own client: a lease's barrier passes one of its own.
+    # The request's own client: a barrier given one of its own passes it.
     monkeypatch.setattr(tenancy, "prisma", client)
 
     with ExitStack() as where:

@@ -34,7 +34,7 @@ What a caller and a write rely on, in one place:
 - A create looks its key up before it checks and writes (`created_once`),
   unless it checks nothing first (`inserted_once`).
 - Work a call starts and leaves running once answered starts as a first send
-  (`backend.data.db_accessors.context_without_live_leases`); started any
+  (`backend.data.db_accessors.detached_context`); started any
   other way, it keeps the call's attempt.
 - Attempt 2 can be a first send, when the first attempt never connected
   (`answering_a_resend`): a row found under the key is then taken for the
@@ -101,7 +101,7 @@ def answering_a_resend() -> bool:
     writes it makes in process and the tasks it starts included: on a
     resend, what those find of theirs is the first send's too. Work it
     leaves running once answered is not the call's, and starts as a first
-    send (`backend.data.db_accessors.context_without_live_leases`); a task
+    send (`backend.data.db_accessors.detached_context`); a task
     started any other way keeps the call's attempt for as long as it runs,
     so one that outlives the call must not start inside one. Only a call to
     the database manager says; a function a process calls on its own,

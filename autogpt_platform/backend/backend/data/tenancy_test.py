@@ -6,7 +6,6 @@ from datetime import timedelta
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock, call
-from uuid import uuid4
 
 import pytest
 from autogpt_libs.auth.models import RequestContext
@@ -34,7 +33,6 @@ from backend.data.tenancy import (
     writable_organization_ids,
 )
 from backend.util.exceptions import NotAuthorizedError, ScopeLocksBusyError
-from backend.util.settings import LiveLeaseMode
 
 
 def test_live_action_transaction_timeout_uses_real_minutes():
@@ -50,38 +48,6 @@ def _tx() -> MagicMock:
     tx.execute_raw = AsyncMock(return_value=0)
     tx.agentgraph.find_first = AsyncMock(return_value=None)
     return tx
-
-
-@pytest.mark.asyncio
-async def test_live_transaction_lease_database_lifecycle_and_health(mocker):
-    connected = False
-    lease_client = MagicMock()
-
-    def is_connected():
-        return connected
-
-    async def connect():
-        nonlocal connected
-        connected = True
-
-    async def disconnect():
-        nonlocal connected
-        connected = False
-
-    lease_client.is_connected.side_effect = is_connected
-    lease_client.connect = AsyncMock(side_effect=connect)
-    lease_client.disconnect = AsyncMock(side_effect=disconnect)
-    lease_client.query_raw = AsyncMock(return_value=[{"health_check": 1}])
-    mocker.patch.object(tenancy, "live_transaction_lease_prisma", lease_client)
-
-    assert not tenancy.is_live_transaction_lease_database_connected()
-    assert await tenancy.connect_live_transaction_lease_database()
-    assert not await tenancy.connect_live_transaction_lease_database()
-    assert tenancy.is_live_transaction_lease_database_connected()
-    lease_client.connect.assert_awaited_once()
-    assert await tenancy.check_live_transaction_lease_database()
-    await tenancy.disconnect_live_transaction_lease_database()
-    assert not tenancy.is_live_transaction_lease_database_connected()
 
 
 @pytest.mark.asyncio
@@ -553,17 +519,17 @@ async def test_work_started_without_the_requests_tenancy_opens_its_own_transacti
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("request_transaction_open", [True, False])
-async def test_a_leases_own_client_never_takes_a_request_slot(
+async def test_a_barrier_given_its_own_client_never_takes_a_request_slot(
     mocker, monkeypatch, request_transaction_open: bool
 ):
-    """A lease's barrier passes its own client: inside a request, whether or
-    not the request's transaction is open, its transaction is a direct one on
-    that client, on the lease pool's slots."""
+    """A barrier given a client of its own: inside a request, whether or not
+    the request's transaction is open, its transaction is a direct one on that
+    client, never the request's or a slot."""
     _fake_transactions(mocker)
-    lease_tx = MagicMock()
-    lease_client = MagicMock()
-    lease_client.tx.return_value.__aenter__ = AsyncMock(return_value=lease_tx)
-    lease_client.tx.return_value.__aexit__ = AsyncMock(return_value=False)
+    own_tx = MagicMock()
+    own_client = MagicMock()
+    own_client.tx.return_value.__aenter__ = AsyncMock(return_value=own_tx)
+    own_client.tx.return_value.__aexit__ = AsyncMock(return_value=False)
     slots_taken = 0
     take_slot = tenancy.request_slot
 
@@ -582,8 +548,8 @@ async def test_a_leases_own_client_never_takes_a_request_slot(
             if request_transaction_open
             else nullcontext()
         ):
-            async with tenancy._request_or_direct_transaction(lease_client) as tx:
-                assert tx is lease_tx
+            async with tenancy._request_or_direct_transaction(own_client) as tx:
+                assert tx is own_tx
 
     assert slots_taken == int(request_transaction_open)
 
@@ -1320,431 +1286,6 @@ async def test_get_user_team_ids_excludes_org_billing_only_member(mocker):
     mock_prisma.teammember.find_many.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_live_resource_lease_holds_and_releases_barrier(mocker):
-    entered = False
-    exited = False
-    request_limited = True
-
-    @asynccontextmanager
-    async def barrier(*_args, **kwargs):
-        nonlocal entered, exited, request_limited
-        entered = True
-        request_limited = kwargs["request_limited"]
-        try:
-            yield True
-        finally:
-            exited = True
-
-    mocker.patch.object(tenancy, "live_resource_access_barrier", barrier)
-
-    lease_id = await tenancy.acquire_live_resource_lease(
-        "user-1", "org-1", "team-1", "execute"
-    )
-
-    assert lease_id is not None
-    assert entered is True
-    assert request_limited is False
-    assert exited is False
-    assert await tenancy.release_live_resource_lease(lease_id) is True
-    assert exited is True
-    assert await tenancy.release_live_resource_lease(lease_id) is False
-
-
-@pytest.mark.asyncio
-async def test_resource_acquisition_timeout_cleans_an_unclaimed_holder(mocker):
-    entered = asyncio.Event()
-
-    @asynccontextmanager
-    async def blocked(*_args, **_kwargs):
-        entered.set()
-        await asyncio.Event().wait()
-        yield True
-
-    mocker.patch.object(tenancy, "live_resource_access_barrier", blocked)
-    mocker.patch.object(tenancy, "LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS", 0.01)
-    with pytest.raises(TimeoutError):
-        await asyncio.wait_for(
-            tenancy.acquire_live_resource_lease("owner", "org", None, "execute"), 5
-        )
-    assert entered.is_set()
-    assert not tenancy._live_transaction_lease_holders
-    assert not tenancy._live_resource_leases
-    assert tenancy._get_live_transaction_lease_slots("resource")._value == 3
-
-
-@pytest.mark.asyncio
-async def test_abandoned_resource_holder_expires_and_restores_capacity(mocker):
-    @asynccontextmanager
-    async def allowed(*_args, **_kwargs):
-        yield True
-
-    mocker.patch.object(tenancy, "live_resource_access_barrier", allowed)
-    mocker.patch.object(tenancy, "LIVE_RESOURCE_LEASE_TIMEOUT_SECONDS", 0.01)
-    lease = await tenancy.acquire_live_resource_lease("owner", "org", None, "execute")
-    assert lease is not None
-    holder = tenancy._live_resource_leases[lease][1]
-    await asyncio.wait_for(holder, 5)
-    assert not await tenancy.is_live_resource_lease_active(lease)
-    assert not tenancy._live_transaction_lease_holders
-    assert tenancy._get_live_transaction_lease_slots("resource")._value == 3
-
-
-@pytest.mark.asyncio
-async def test_nested_persistent_lease_classes_make_progress_without_deadlock(mocker):
-    active = {"resource": 0, "attachment": 0, "delivery": 0}
-    peak = {"resource": 0, "attachment": 0, "delivery": 0}
-    first_wave_ready = asyncio.Event()
-    release_first_wave = asyncio.Event()
-    innermost = 0
-
-    @asynccontextmanager
-    async def resource_barrier(*_args, **kwargs):
-        assert kwargs["client"] is tenancy.live_transaction_lease_prisma
-        active["resource"] += 1
-        peak["resource"] = max(peak["resource"], active["resource"])
-        try:
-            yield True
-        finally:
-            active["resource"] -= 1
-
-    @asynccontextmanager
-    async def attachment_barrier(_graph_ids, *, client=None):
-        assert client is tenancy.live_transaction_lease_prisma
-        active["attachment"] += 1
-        peak["attachment"] = max(peak["attachment"], active["attachment"])
-        try:
-            yield
-        finally:
-            active["attachment"] -= 1
-
-    @asynccontextmanager
-    async def delivery_barrier(_condition_ids, *, client=None):
-        nonlocal innermost
-        assert client is tenancy.live_transaction_lease_prisma
-        active["delivery"] += 1
-        peak["delivery"] = max(peak["delivery"], active["delivery"])
-        innermost += 1
-        if innermost == tenancy.LIVE_TRANSACTION_LEASE_CLASS_LIMIT:
-            first_wave_ready.set()
-        try:
-            yield
-        finally:
-            active["delivery"] -= 1
-
-    mocker.patch.object(tenancy, "live_resource_access_barrier", resource_barrier)
-    mocker.patch.object(tenancy, "agent_graph_attachment_barriers", attachment_barrier)
-    mocker.patch.object(tenancy, "alert_condition_delivery_barriers", delivery_barrier)
-
-    async def run_nested_chain(index: int):
-        resource_id = await tenancy.acquire_live_resource_lease(
-            f"user-{index}", "org-1", None, "execute"
-        )
-        assert resource_id is not None
-        attachment_id = await tenancy.acquire_agent_graph_attachment_lease(
-            [f"graph-{index}"]
-        )
-        delivery_id = await tenancy.acquire_alert_condition_delivery_lease(
-            [f"condition-{index}"]
-        )
-        if index < tenancy.LIVE_TRANSACTION_LEASE_CLASS_LIMIT:
-            await release_first_wave.wait()
-        assert await tenancy.release_alert_condition_delivery_lease(delivery_id)
-        assert await tenancy.release_agent_graph_attachment_lease(attachment_id)
-        assert await tenancy.release_live_resource_lease(resource_id)
-
-    tasks = [
-        asyncio.create_task(run_nested_chain(index))
-        for index in range(tenancy.LIVE_TRANSACTION_LEASE_CLASS_LIMIT + 1)
-    ]
-    await asyncio.wait_for(first_wave_ready.wait(), timeout=10)
-    await asyncio.sleep(0)
-    assert active == {
-        "resource": tenancy.LIVE_TRANSACTION_LEASE_CLASS_LIMIT,
-        "attachment": tenancy.LIVE_TRANSACTION_LEASE_CLASS_LIMIT,
-        "delivery": tenancy.LIVE_TRANSACTION_LEASE_CLASS_LIMIT,
-    }
-    assert not any(task.done() for task in tasks)
-
-    release_first_wave.set()
-    await asyncio.wait_for(asyncio.gather(*tasks), timeout=10)
-    assert peak == {
-        "resource": tenancy.LIVE_TRANSACTION_LEASE_CLASS_LIMIT,
-        "attachment": tenancy.LIVE_TRANSACTION_LEASE_CLASS_LIMIT,
-        "delivery": tenancy.LIVE_TRANSACTION_LEASE_CLASS_LIMIT,
-    }
-    assert active == {"resource": 0, "attachment": 0, "delivery": 0}
-
-
-@pytest.mark.asyncio
-async def test_a_refused_resource_lease_holds_nothing(mocker):
-    """When the barrier refuses access, no lease is granted: its body is
-    closed, no holder is left and the slot is free again."""
-    exited = False
-
-    @asynccontextmanager
-    async def refused(*_args, **_kwargs):
-        nonlocal exited
-        try:
-            yield False
-        finally:
-            exited = True
-
-    mocker.patch.object(tenancy, "live_resource_access_barrier", refused)
-
-    lease_id = await tenancy.acquire_live_resource_lease(
-        "user-1", "org-1", None, "execute"
-    )
-
-    assert lease_id is None
-    assert exited is True
-    assert not tenancy._live_resource_leases
-    assert not tenancy._live_transaction_lease_holders
-    assert (
-        tenancy._get_live_transaction_lease_slots("resource")._value
-        == tenancy.LIVE_TRANSACTION_LEASE_CLASS_LIMIT
-    )
-
-
-@pytest.mark.asyncio
-async def test_a_refused_named_lease_may_be_asked_for_again(mocker):
-    """A refused lease was never granted, so its name isn't remembered as
-    released: a retry of the acquire asks again and is refused again, rather
-    than being told its caller gave the lease up."""
-
-    @asynccontextmanager
-    async def refused(*_args, **_kwargs):
-        yield False
-
-    mocker.patch.object(tenancy, "live_resource_access_barrier", refused)
-
-    for _ in range(2):
-        lease_id = await tenancy.acquire_live_resource_lease(
-            "user-1", "org-1", None, "execute", lease_id="named", idle_seconds=10
-        )
-        assert lease_id is None
-
-    assert not tenancy._live_resource_leases
-    assert not tenancy._live_transaction_lease_holders
-
-
-@pytest.mark.asyncio
-async def test_a_named_scopes_lease_is_held_under_its_name_until_released(mocker):
-    """The multi-scope lease takes a caller's name too: granted under it, with
-    the scopes the barrier allowed, deduplicated and sorted, and held until
-    released."""
-    asked: list[list[tuple[str, str | None]]] = []
-
-    @asynccontextmanager
-    async def barrier(_user_id, normalized, _access):
-        asked.append(normalized)
-        yield [normalized[0]]
-
-    mocker.patch.object(tenancy, "_live_resource_scopes_lease_barrier", barrier)
-    # A fresh name: a released one stays remembered in the module's table.
-    name = f"scopes-lease-{uuid4()}"
-
-    lease_id, authorized = await tenancy.acquire_live_resource_scopes_lease(
-        "user-1",
-        [("org-1", "team-1"), ("org-1", None), ("org-1", None)],
-        "view",
-        lease_id=name,
-        idle_seconds=10,
-    )
-
-    assert (lease_id, authorized) == (name, [("org-1", None)])
-    assert asked == [[("org-1", None), ("org-1", "team-1")]]
-    assert await tenancy.is_live_resource_lease_active(name)
-    assert await tenancy.release_live_resource_lease(name)
-    assert not tenancy._live_resource_leases
-
-
-@pytest.mark.asyncio
-async def test_a_store_listing_version_lease_holds_its_row_until_released(mocker):
-    tx = _store_listing_transaction(mocker, rows=[{"id": "version-1"}])
-
-    lease_id = await tenancy.acquire_store_listing_version_delivery_lease("version-1")
-
-    assert await tenancy.is_store_listing_version_delivery_lease_active(lease_id)
-    tx.query_raw.assert_awaited_once()
-    assert "FOR SHARE" in tx.query_raw.await_args.args[0]
-    assert await tenancy.release_store_listing_version_delivery_lease(lease_id)
-    assert not await tenancy.is_store_listing_version_delivery_lease_active(lease_id)
-    assert not tenancy._live_transaction_lease_holders
-
-
-@pytest.mark.asyncio
-async def test_a_gone_store_listing_version_gets_no_lease(mocker):
-    _store_listing_transaction(mocker, rows=[])
-
-    with pytest.raises(ValueError, match="no longer exists"):
-        await tenancy.acquire_store_listing_version_delivery_lease("version-1")
-
-    assert not tenancy._live_transaction_lease_holders
-
-
-@pytest.mark.asyncio
-async def test_releasing_all_notification_source_leases_ends_every_kind(mocker):
-    _store_listing_transaction(mocker, rows=[{"id": "version-1"}])
-
-    @asynccontextmanager
-    async def condition_barrier(_condition_ids, *, client=None):
-        yield
-
-    mocker.patch.object(tenancy, "alert_condition_delivery_barriers", condition_barrier)
-    alert = await tenancy.acquire_alert_condition_delivery_lease(["condition-1"])
-    version = await tenancy.acquire_store_listing_version_delivery_lease("version-1")
-
-    await tenancy.release_all_notification_source_leases()
-
-    assert not await tenancy.is_alert_condition_delivery_lease_active(alert)
-    assert not await tenancy.is_store_listing_version_delivery_lease_active(version)
-    assert not tenancy._live_transaction_lease_holders
-
-
-def _store_listing_transaction(mocker, *, rows: list[dict]) -> MagicMock:
-    """A lease slot whose transaction's ``FOR SHARE`` read returns *rows*."""
-    tx = MagicMock()
-    tx.query_raw = AsyncMock(return_value=rows)
-    client = MagicMock()
-
-    @asynccontextmanager
-    async def transaction(*_args, **_kwargs):
-        yield tx
-
-    client.tx = transaction
-
-    @asynccontextmanager
-    async def slot(_lease_class):
-        yield client
-
-    mocker.patch.object(tenancy, "_live_transaction_lease_slot", slot)
-    return tx
-
-
-@pytest.mark.asyncio
-async def test_personal_resource_lease_bypasses_persistent_transaction_pool(mocker):
-    @asynccontextmanager
-    async def barrier(*_args, **kwargs):
-        assert kwargs.get("client") is None
-        yield True
-
-    slot = mocker.patch.object(tenancy, "_live_transaction_lease_slot")
-    mocker.patch.object(tenancy, "live_resource_access_barrier", barrier)
-
-    lease_id = await tenancy.acquire_live_resource_lease(
-        "user-1", None, None, "execute"
-    )
-
-    assert lease_id is not None
-    slot.assert_not_called()
-    assert await tenancy.release_live_resource_lease(lease_id)
-
-
-@pytest.mark.asyncio
-async def test_cancel_queued_resource_lease_acquisition_restores_holder_registry(
-    mocker,
-):
-    @asynccontextmanager
-    async def barrier(*_args, **_kwargs):
-        yield True
-
-    mocker.patch.object(tenancy, "live_resource_access_barrier", barrier)
-    active_ids = await asyncio.gather(
-        *(
-            tenancy.acquire_live_resource_lease(
-                f"active-user-{index}", "org-1", None, "execute"
-            )
-            for index in range(tenancy.LIVE_TRANSACTION_LEASE_CLASS_LIMIT)
-        )
-    )
-    queued = asyncio.create_task(
-        tenancy.acquire_live_resource_lease("queued-user", "org-1", None, "execute")
-    )
-    await asyncio.sleep(0)
-    queued.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(queued, timeout=10)
-
-    assert len(tenancy._live_transaction_lease_holders) == len(active_ids)
-    for lease_id in active_ids:
-        assert lease_id is not None
-        assert await tenancy.release_live_resource_lease(lease_id)
-    assert not tenancy._live_transaction_lease_holders
-
-
-@pytest.mark.asyncio
-async def test_shutdown_cancels_active_and_queued_lease_holders(mocker):
-    @asynccontextmanager
-    async def barrier(*_args, **_kwargs):
-        yield True
-
-    mocker.patch.object(tenancy, "live_resource_access_barrier", barrier)
-    active_ids = await asyncio.gather(
-        *(
-            tenancy.acquire_live_resource_lease(
-                f"active-user-{index}", "org-1", None, "execute"
-            )
-            for index in range(tenancy.LIVE_TRANSACTION_LEASE_CLASS_LIMIT)
-        )
-    )
-    queued = asyncio.create_task(
-        tenancy.acquire_live_resource_lease("queued-user", "org-1", None, "execute")
-    )
-    for _ in range(10):
-        if len(tenancy._live_transaction_lease_holders) == len(active_ids) + 1:
-            break
-        await asyncio.sleep(0)
-    assert len(tenancy._live_transaction_lease_holders) == len(active_ids) + 1
-
-    await tenancy.release_all_live_transaction_leases()
-
-    for _ in range(10):
-        if queued.done():
-            break
-        await asyncio.sleep(0)
-    assert queued.done()
-    with pytest.raises(asyncio.CancelledError):
-        await queued
-    assert not tenancy._live_transaction_lease_holders
-    assert all(lease_id is not None for lease_id in active_ids)
-    active_statuses = await asyncio.gather(
-        *(
-            tenancy.is_live_resource_lease_active(lease_id)
-            for lease_id in active_ids
-            if lease_id is not None
-        )
-    )
-    assert not any(active_statuses)
-
-
-@pytest.mark.asyncio
-async def test_graph_attachment_lease_holds_sorted_scope_until_release(mocker):
-    entered_ids: list[str] | None = None
-    exited = False
-
-    @asynccontextmanager
-    async def barrier(graph_ids, *, client=None):
-        nonlocal entered_ids, exited
-        assert client is tenancy.live_transaction_lease_prisma
-        entered_ids = sorted(graph_ids)
-        try:
-            yield
-        finally:
-            exited = True
-
-    mocker.patch.object(tenancy, "agent_graph_attachment_barriers", barrier)
-
-    lease_id = await tenancy.acquire_agent_graph_attachment_lease(
-        ["graph-b", "graph-a", "graph-b"]
-    )
-
-    assert entered_ids == ["graph-a", "graph-b"]
-    assert exited is False
-    assert await tenancy.release_agent_graph_attachment_lease(lease_id) is True
-    assert exited is True
-
-
 def _membership_row(*, org_billing=False, team_billing=False) -> dict:
     """The one row the live membership read returns: an ordinary org member,
     in the named team."""
@@ -2031,28 +1572,19 @@ def _verified_personal_owner() -> RequestContext:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "user_id, org_id, mode, reads_the_org_membership",
-    [
-        ("u1", "org-1", LiveLeaseMode.OFF, False),
-        ("u2", "org-1", LiveLeaseMode.OFF, True),
-        ("u1", "org-2", LiveLeaseMode.OFF, True),
-        ("u1", "org-1", LiveLeaseMode.ALL, True),
-    ],
-    ids=["the verified personal owner", "another user", "another org", "under all"],
+    "user_id, org_id, reads_the_org_membership",
+    [("u1", "org-1", False), ("u2", "org-1", True), ("u1", "org-2", True)],
+    ids=["the verified personal owner", "another user", "another org"],
 )
 async def test_get_user_team_ids_reads_the_org_membership_unless_the_request_verified_it(
     members,
-    set_live_leases,
     user_id: str,
     org_id: str,
-    mode: LiveLeaseMode,
     reads_the_org_membership: bool,
 ):
     """A personal org's owner's membership of that org, verified by the
     request where it takes no locks, isn't read again; every other user's and
-    org's in the same request is, and so is the owner's under ``all``. Their
-    teams are read either way."""
-    set_live_leases(mode)
+    org's in the same request is. Their teams are read either way."""
     members.teammember.find_many.return_value = [_team_member("team-a")]
 
     with request_scopes.request_scope_record():

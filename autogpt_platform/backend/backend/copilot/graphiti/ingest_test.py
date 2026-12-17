@@ -969,18 +969,20 @@ class TestConversationTurnIngestion:
 
 class TestWorkerIdleTimeout:
     @pytest.mark.asyncio
-    async def test_worker_drops_inherited_remote_lease_for_repeated_payloads(
+    async def test_worker_drops_inherited_live_scopes_for_repeated_payloads(
         self,
     ) -> None:
-        from backend.data import db_accessors
+        from types import MappingProxyType
 
-        user_id = "lease-context-user"
-        group_id = "org_lease-context"
+        from backend.data import tenancy
+
+        user_id = "detached-context-user"
+        group_id = "org_detached-context"
         client = MagicMock(add_episode=AsyncMock(return_value=MagicMock()))
-        seen_contexts: list[tuple] = []
+        seen_contexts: list = []
 
         async def has_live_resource_access(*_args):
-            seen_contexts.append(db_accessors._active_live_resource_leases.get())
+            seen_contexts.append(tenancy._active_live_scopes.get())
             return True
 
         scope_db = MagicMock(has_live_resource_access=has_live_resource_access)
@@ -990,7 +992,7 @@ class TestWorkerIdleTimeout:
                 "name": name,
                 "episode_body": "{}",
                 "source": EpisodeType.text,
-                "source_description": "lease context regression",
+                "source_description": "detached context regression",
                 "reference_time": datetime.now(timezone.utc),
                 "group_id": group_id,
                 "custom_extraction_instructions": "",
@@ -1000,8 +1002,8 @@ class TestWorkerIdleTimeout:
                 },
             }
 
-        stale_token = db_accessors._active_live_resource_leases.set(
-            (MagicMock(name="released-outer-lease"),)  # type: ignore[arg-type]
+        stale_token = tenancy._active_live_scopes.set(
+            MappingProxyType({("caller", "org", "team"): tenancy._HeldRead(None)})
         )
         try:
             with (
@@ -1029,14 +1031,14 @@ class TestWorkerIdleTimeout:
                 queue = ingest._get_loop_state().group_queues[group_id]
                 await asyncio.wait_for(queue.join(), timeout=10)
         finally:
-            db_accessors._active_live_resource_leases.reset(stale_token)
+            tenancy._active_live_scopes.reset(stale_token)
             state = ingest._get_loop_state()
             worker = state.group_workers.get(group_id)
             if worker is not None:
                 worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
 
-        assert seen_contexts == [(), ()]
+        assert seen_contexts == [{}, {}]
         assert client.add_episode.await_count == 2
 
     @pytest.mark.asyncio

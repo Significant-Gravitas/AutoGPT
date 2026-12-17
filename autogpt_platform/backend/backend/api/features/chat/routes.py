@@ -251,10 +251,8 @@ from backend.data.db_accessors import (
     ChatSessionAccessGuard,
     LiveResourceAccessRevoked,
     LiveResourceAccessUnconfirmed,
-    LiveResourceLeaseGuard,
     background_task_db,
     credit_db,
-    live_resource_lease,
     require_exact_chat_session_scope,
 )
 from backend.data.entitlement import enforce_payment_paywall, is_user_paywalled
@@ -501,24 +499,23 @@ async def _live_chat_session_action(
     access: Literal["view", "create", "execute", "delete"],
     *,
     participants: bool = False,
-) -> AsyncIterator[LiveResourceLeaseGuard]:
+) -> AsyncIterator[None]:
+    """An action on the chat by *user_id*, once a check says they may still
+    take it: access to the chat's workspace, and the chat still theirs, or
+    one they are in. A refusal, then or from the action, is a 404."""
     try:
-        async with live_resource_lease(
+        if not await credit_db().has_live_resource_access(
+            user_id, session.organization_id, session.team_id, access
+        ):
+            raise LiveResourceAccessRevoked("workspace_access_revoked")
+        await require_exact_chat_session_scope(
+            session.session_id,
             user_id,
             session.organization_id,
             session.team_id,
-            access,
-        ) as allowed:
-            if not allowed:
-                raise LiveResourceAccessRevoked("workspace_access_revoked")
-            await require_exact_chat_session_scope(
-                session.session_id,
-                user_id,
-                session.organization_id,
-                session.team_id,
-                participants=participants,
-            )
-            yield allowed
+            participants=participants,
+        )
+        yield
     except LiveResourceAccessRevoked as exc:
         raise HTTPException(status_code=404, detail="Session not found") from exc
 
@@ -529,9 +526,9 @@ def _chat_session_guard(
     *,
     participants: bool = True,
 ) -> ChatSessionAccessGuard:
-    """Checks, without a lease, that *user_id* may still read the chat. A
-    stream or a read writes nothing a membership change has to wait for, so
-    it holds no lease slot or locks, however long it runs."""
+    """Checks that *user_id* may still read the chat. A stream or a read
+    writes nothing a membership change has to wait for, so it holds no locks,
+    however long it runs."""
     return ChatSessionAccessGuard(
         credit_db(),
         session.session_id,
@@ -1351,8 +1348,8 @@ async def list_session_groups(
 async def _require_live_scopes(
     user_id: str, scopes: list[tuple[str, str | None]]
 ) -> None:
-    """A list's check, without a lease: the reader may still view every
-    workspace it lists chats from."""
+    """A list's check: the reader may still view every workspace it lists
+    chats from."""
     allowed = await asyncio.gather(
         *(
             has_live_resource_access(user_id, organization_id, team_id, "view")

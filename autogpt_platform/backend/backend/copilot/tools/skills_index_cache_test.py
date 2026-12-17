@@ -4,7 +4,6 @@ lands while a rebuild is still reading the folder."""
 
 import asyncio
 import uuid
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -188,13 +187,6 @@ async def test_a_committed_rename_invalidates_after_failure(error):
         fake.files["/skills/brief/notes.md"] = fake.files.pop(path)
         raise error
 
-    @asynccontextmanager
-    async def lease(*_args, **_kwargs):
-        async def run(awaitable):
-            return await awaitable
-
-        yield SimpleNamespace(run=run)
-
     ctx = SimpleNamespace(user_id=USER, org_id="org-1", team_id="team-1")
     manager = SimpleNamespace(
         get_file_info=AsyncMock(return_value=SimpleNamespace(path=path))
@@ -216,7 +208,13 @@ async def test_a_committed_rename_invalidates_after_failure(error):
             routes, "get_workspace", AsyncMock(return_value=SimpleNamespace(id="ws"))
         ),
         patch.object(routes, "_manager", return_value=manager),
-        patch.object(routes, "live_resource_lease", lease),
+        patch.object(
+            routes,
+            "credit_db",
+            return_value=SimpleNamespace(
+                has_live_resource_access=AsyncMock(return_value=True)
+            ),
+        ),
         patch.object(routes, "rename_workspace_file", rename),
     ):
         assert await _names() == ["brief"]

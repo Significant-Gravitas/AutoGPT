@@ -21,10 +21,6 @@ from backend.data.execution import (
     get_graph_execution,
 )
 from backend.data.model import _BaseCredentials
-from backend.data.tenancy import (
-    connect_live_transaction_lease_database,
-    disconnect_live_transaction_lease_database,
-)
 from backend.data.user import create_default_user
 from backend.executor import ExecutionManager, Scheduler
 from backend.notifications.notifications import NotificationManager
@@ -44,7 +40,6 @@ class SpinTestServer:
             register_system_tasks=False, throwaway_jobstores=True
         )
         self.notif_manager = NotificationManager()
-        self._lease_database_owned = False
 
     @staticmethod
     def test_get_user_id():
@@ -59,7 +54,6 @@ class SpinTestServer:
             self.notif_manager.__enter__()
 
             await db.connect()
-            self._lease_database_owned = await connect_live_transaction_lease_database()
             await initialize_blocks()
             await create_default_user()
             self._require_running_services()
@@ -79,11 +73,7 @@ class SpinTestServer:
                 try:
                     await redis_client.disconnect_async()
                 finally:
-                    try:
-                        if self._lease_database_owned:
-                            await disconnect_live_transaction_lease_database()
-                    finally:
-                        await db.disconnect()
+                    await db.disconnect()
             finally:
                 # Read just before stopping them, which is what makes them
                 # exit. Without a preload (CI) a service can still be starting

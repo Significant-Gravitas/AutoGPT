@@ -37,7 +37,7 @@ from backend.data.auth.oauth import (
     validate_access_token,
 )
 from backend.data.db import prisma
-from backend.data.lease_policy import scope_needs_locks
+from backend.data.lock_policy import scope_needs_locks
 from backend.data.tenancy import (
     ResourceAccess,
     has_live_resource_access,
@@ -86,16 +86,15 @@ async def _live_authorization_principal(
     """Check that the credential is still live, with the permissions asked
     for, as the web app's requests check a member's live role, under the
     rule that decides which of those take locks
-    (`backend.data.lease_policy.scope_needs_locks`).
+    (`backend.data.lock_policy.scope_needs_locks`).
 
     A credential acting in its owner's own personal scope is read once, with
-    no row lock and no transaction, under ``off`` and ``team_orgs``: no change
-    can end the owner's access there, so nothing waits on its requests, and a
-    revocation is refused from its next request on. Any other takes the shared
-    lock on its rows in the request's transaction, which a revocation waits
-    for, held while the route acts. *bounded_wait* for the check that admits
-    the request: refused with 503 rather than queued when every request slot
-    stays taken."""
+    no row lock and no transaction: no change can end the owner's access
+    there, so nothing waits on its requests, and a revocation is refused from
+    its next request on. Any other takes the shared lock on its rows in the
+    request's transaction, which a revocation waits for, held while the route
+    acts. *bounded_wait* for the check that admits the request: refused with
+    503 rather than queued when every request slot stays taken."""
     if not scope_needs_locks(auth.in_owners_personal_scope):
         await _check_live_principal(prisma, auth, permissions, lock=False)
         yield

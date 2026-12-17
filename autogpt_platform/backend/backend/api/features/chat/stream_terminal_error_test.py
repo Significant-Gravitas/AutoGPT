@@ -166,7 +166,7 @@ def test_recovered_error_retains_strict_legacy_error_shape(message):
 
 
 async def test_a_resumed_stream_stops_once_the_readers_access_goes(mocker):
-    """A resumed stream holds no lease: it checks the reader's access once a
+    """A resumed stream holds no locks: it checks the reader's access once a
     second (here far more often) and ends, with no further frame, once it is
     gone, even while it waits for the next frame."""
     access = {"allowed": True}

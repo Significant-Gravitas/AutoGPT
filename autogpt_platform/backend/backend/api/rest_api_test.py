@@ -125,8 +125,6 @@ def _concrete_paths(routes: list[BaseRoute]):
 # Only awaited calls are seen; every migration today is async.
 _LIFESPAN_STARTUP_AWAITS = {
     "backend.data.db.connect",
-    # The org tenancy barriers hold their advisory locks on this connection.
-    "connect_live_transaction_lease_database",
     "backend.data.redis_client.get_redis_async",
     "backend.data.block.initialize_blocks",
     "_run_data_migrations",

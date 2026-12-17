@@ -838,7 +838,6 @@ class TestWarmContextFanOut:
 
         assert result is None
         search_mock.assert_not_awaited()
-        scope_db.acquire_live_resource_lease.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_read_whose_access_goes_while_it_runs_is_dropped(self) -> None:

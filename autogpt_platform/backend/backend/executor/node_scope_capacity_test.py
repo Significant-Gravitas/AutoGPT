@@ -29,4 +29,3 @@ async def test_scope_guard_cancels_running_work_when_membership_changes():
     with pytest.raises(LiveResourceAccessRevoked, match="workspace_access_revoked"):
         await asyncio.wait_for(guard.run(action()), 10)
     assert cancelled.is_set()
-    client.acquire_live_resource_lease.assert_not_called()

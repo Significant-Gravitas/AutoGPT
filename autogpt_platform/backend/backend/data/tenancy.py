@@ -45,23 +45,18 @@ from prisma.errors import DataError
 from prisma.models import OrgMember, TeamMember
 from prisma.types import AgentGraphWhereInput, TeamMemberWhereInput
 
-from backend.data import live_leases, request_slots
+from backend.data import request_slots
 from backend.data.checked_calls import (
     forget_checked_call,
     in_a_checked_call,
     transaction_overran,
 )
 from backend.data.db import (
-    DATABASE_URL,
-    HTTP_TIMEOUT,
     TRANSACTION_TIMEOUT,
-    add_param,
     prisma,
 )
 from backend.data.db_errors import LOCK_NOT_AVAILABLE, sqlstate
-from backend.data.lease_mode import unheld_lease_id
-from backend.data.lease_policy import holds_lease, request_needs_locks
-from backend.data.live_leases import LiveLeases
+from backend.data.lock_policy import request_needs_locks
 from backend.data.request_scopes import (
     checked_context,
     forget_request_scopes,
@@ -81,7 +76,6 @@ from backend.util.exceptions import (
     RequestSlotUnavailableError,
     ScopeLocksBusyError,
 )
-from backend.util.retry import conn_retry
 
 logger = logging.getLogger(__name__)
 LIVE_ACTION_TRANSACTION_TIMEOUT = timedelta(minutes=31)
@@ -101,14 +95,6 @@ OUTSIDE_REQUEST_LOCK_TIMEOUT = timedelta(seconds=10)
 # partly committed asks again instead of answering busy
 # (`backend.api.features.orgs.member_removal._until_not_busy`).
 CHANGE_LOCK_TIMEOUT = timedelta(seconds=5)
-LIVE_TRANSACTION_LEASE_CLASS_LIMIT = 3
-LIVE_TRANSACTION_LEASE_POOL_LIMIT = LIVE_TRANSACTION_LEASE_CLASS_LIMIT * 3 + 3
-LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS = 5.0
-LIVE_RESOURCE_LEASE_TIMEOUT_SECONDS = 60.0
-LiveTransactionLeaseClass = Literal["resource", "attachment", "delivery"]
-_live_transaction_lease_slots: dict[
-    asyncio.AbstractEventLoop, dict[LiveTransactionLeaseClass, asyncio.Semaphore]
-] = {}
 
 
 # What code that opens the request's transaction, or is handed it, runs on it
@@ -241,75 +227,6 @@ class _RequestTransaction:
 _active_live_request_transaction: ContextVar[_RequestTransaction | None] = ContextVar(
     "active_live_request_transaction", default=None
 )
-
-
-live_transaction_lease_prisma = Prisma(
-    auto_register=False,
-    http={"timeout": HTTP_TIMEOUT},
-    datasource={
-        "url": add_param(
-            DATABASE_URL,
-            "connection_limit",
-            str(LIVE_TRANSACTION_LEASE_POOL_LIMIT),
-        )
-    },
-)
-
-
-def _get_live_transaction_lease_slots(
-    lease_class: LiveTransactionLeaseClass,
-) -> asyncio.Semaphore:
-    loop = asyncio.get_running_loop()
-    slots = _live_transaction_lease_slots.get(loop)
-    if slots is None:
-        new_slots: dict[LiveTransactionLeaseClass, asyncio.Semaphore] = {
-            name: asyncio.Semaphore(LIVE_TRANSACTION_LEASE_CLASS_LIMIT)
-            for name in ("resource", "attachment", "delivery")
-        }
-        _live_transaction_lease_slots[loop] = new_slots
-        slots = new_slots
-    return slots[lease_class]
-
-
-@conn_retry("Prisma lease", "Acquiring connection")
-async def connect_live_transaction_lease_database() -> bool:
-    if live_transaction_lease_prisma.is_connected():
-        return False
-    await live_transaction_lease_prisma.connect()
-    return True
-
-
-@conn_retry("Prisma lease", "Releasing connection")
-async def disconnect_live_transaction_lease_database() -> None:
-    if live_transaction_lease_prisma.is_connected():
-        await live_transaction_lease_prisma.disconnect()
-
-
-def is_live_transaction_lease_database_connected() -> bool:
-    return live_transaction_lease_prisma.is_connected()
-
-
-async def check_live_transaction_lease_database() -> bool:
-    if not live_transaction_lease_prisma.is_connected():
-        return False
-    result = await live_transaction_lease_prisma.query_raw("SELECT 1 AS health_check")
-    return result == [{"health_check": 1}]
-
-
-@asynccontextmanager
-async def _live_transaction_lease_slot(
-    lease_class: LiveTransactionLeaseClass,
-) -> AsyncIterator[Prisma]:
-    slots = _get_live_transaction_lease_slots(lease_class)
-    async with asyncio.timeout(LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS):
-        await slots.acquire()
-    try:
-        async with asyncio.timeout(
-            LIVE_RESOURCE_LEASE_TIMEOUT_SECONDS if lease_class == "resource" else None
-        ):
-            yield live_transaction_lease_prisma
-    finally:
-        slots.release()
 
 
 @asynccontextmanager
@@ -524,9 +441,9 @@ async def _request_or_direct_transaction(
         with active.hand_out(borrow) as joined:
             yield joined
         return
-    # A lease's barrier passes its own client: its transaction is on the
-    # lease pool's slots, never on a request's, even in a request. Any other
-    # call outside a request takes a plain transaction of its own.
+    # A barrier given a client of its own takes its transaction on that
+    # client, never the request's, even in a request. Any other call outside
+    # a request takes a plain transaction of its own.
     if client is None and (in_request() or in_a_checked_call()):
         # Nothing is open yet: a personal owner's call, whose scopes needed no
         # locks (`_unlocked_context`, or a checked write's first read in
@@ -657,18 +574,6 @@ _active_actor_scopes: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
 _active_graph_scopes: ContextVar[frozenset[str]] = ContextVar(
     "active_graph_scopes", default=frozenset()
 )
-_LIVE_RESOURCE_LEASES = LiveLeases()
-_GRAPH_ATTACHMENT_LEASES = LiveLeases()
-_ALERT_CONDITION_LEASES = LiveLeases()
-_STORE_LISTING_VERSION_LEASES = LiveLeases()
-# The granted resource leases and every lease's holder, by the names the
-# lease tests read.
-_live_resource_leases = _LIVE_RESOURCE_LEASES.held
-_live_transaction_lease_holders = live_leases.holders
-
-
-async def release_all_live_transaction_leases() -> None:
-    await live_leases.release_all_holders()
 
 
 def context_without_live_tenancy_scopes() -> Context:
@@ -1079,10 +984,10 @@ def _unlocked_context(
     client: Prisma | None = None,
 ) -> RequestContext | None:
     """The context this request verified for the scope when the scope needs
-    no locks (`backend.data.lease_policy.request_needs_locks`), else None.
+    no locks (`backend.data.lock_policy.request_needs_locks`), else None.
 
-    Only a request's own barrier answers from it: not one a lease holds on its
-    own client, nor one that isn't limited to the request."""
+    Only a request's own barrier answers from it: not one given a client of
+    its own, nor one that isn't limited to the request."""
     if not request_limited or client is not None:
         return None
     verified = verified_context(user_id, organization_id, team_id)
@@ -1240,12 +1145,8 @@ def _checked_read(
     holds them too.
 
     None for a barrier that creates, runs or deletes: it takes the locks
-    again and holds them while it acts. None for a lease's barrier (a
-    *client* of its own, or not *request_limited*) too: a lease must hold
-    something, so with the request's locks let go it takes its own. That is
-    safe then: no change is waiting on the request for them, so the lease
-    can't queue behind one that waits for the request while the request
-    waits for the lease (`backend.data.live_leases`)."""
+    again and holds them while it acts. None too for a barrier given a
+    *client* of its own, or not *request_limited*: it takes its own locks."""
     if not for_view or not request_limited or client is not None:
         return None
     return checked_context(*scope)
@@ -1257,12 +1158,6 @@ def _relying_on_the_request() -> Iterator[None]:
     joining a transaction: while the request's transaction is open, those
     locks are the request's, so the current task is inside a barrier on it,
     as a task that joined it is (`_RequestTransaction.joined_by_current_task`).
-
-    A lease's holder inherits the request's context and takes its own locks on
-    the lease pool, so its reuse of those registers too. That is safe while
-    every lease a route takes ends inside its handler, before the request
-    ends its transaction, as all of them do now: a holder still reusing them
-    then would be cancelled and counted, as a task outliving the request is.
     """
     active = _active_live_request_transaction.get()
     if active is None or not active.is_open:
@@ -1339,267 +1234,6 @@ async def live_resource_access_barrier(
         for_view=access == "view",
     ) as ctx:
         yield _allows_resource_access(ctx, team_id, access)
-
-
-@asynccontextmanager
-async def _live_resource_lease_barrier(
-    user_id: str,
-    organization_id: str | None,
-    team_id: str | None,
-    access: ResourceAccess,
-) -> AsyncIterator[bool]:
-    if organization_id is None:
-        async with live_resource_access_barrier(
-            user_id,
-            organization_id,
-            team_id,
-            access,
-            request_limited=False,
-        ) as allowed:
-            yield allowed
-        return
-
-    async with _live_transaction_lease_slot("resource") as client:
-        async with live_resource_access_barrier(
-            user_id,
-            organization_id,
-            team_id,
-            access,
-            request_limited=False,
-            client=client,
-        ) as allowed:
-            yield allowed
-
-
-async def acquire_live_resource_lease(
-    user_id: str,
-    organization_id: str | None,
-    team_id: str | None,
-    access: ResourceAccess,
-    *,
-    lease_id: str | None = None,
-    idle_seconds: float | None = None,
-) -> str | None:
-    """A lease on *user_id*'s live access, or None when they don't have it.
-    A caller that names the lease (*lease_id*) and gives an *idle_seconds*
-    can't leave it held: see `backend.data.live_leases`. One this process
-    doesn't hold (`backend.data.lease_policy`) is only the access check."""
-    if not await holds_lease(lease_id, [organization_id]):
-        if not await has_live_resource_access(
-            user_id, organization_id, team_id, access
-        ):
-            return None
-        return unheld_lease_id(lease_id)
-    granted_id, allowed = await _LIVE_RESOURCE_LEASES.acquire(
-        lambda: _live_resource_lease_barrier(user_id, organization_id, team_id, access),
-        timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
-        task_name="live-resource-lease",
-        log_name="Live resource lease",
-        lease_id=lease_id,
-        idle_seconds=idle_seconds,
-    )
-    if allowed:
-        return granted_id
-    # Nothing was granted, so a retry of this acquire may ask again.
-    await _LIVE_RESOURCE_LEASES.release(granted_id, remember=False)
-    return None
-
-
-async def acquire_live_resource_scopes_lease(
-    user_id: str,
-    scopes: list[tuple[str, str | None]],
-    access: ResourceAccess,
-    *,
-    lease_id: str | None = None,
-    idle_seconds: float | None = None,
-) -> tuple[str, list[tuple[str, str | None]]]:
-    """A lease on *user_id*'s live access to every scope of *scopes* it may
-    *access*, and those scopes. Held, all together, when any is in a team org
-    under ``team_orgs``; one this process doesn't hold is only the checks."""
-    normalized = sorted(set(scopes), key=lambda scope: (scope[0], scope[1] or ""))
-    if not await holds_lease(lease_id, [org_id for org_id, _ in normalized]):
-        authorized = [
-            (org_id, team_id)
-            for org_id, team_id in normalized
-            if await has_live_resource_access(user_id, org_id, team_id, access)
-        ]
-        return unheld_lease_id(lease_id), authorized
-    return await _LIVE_RESOURCE_LEASES.acquire(
-        lambda: _live_resource_scopes_lease_barrier(user_id, normalized, access),
-        timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
-        task_name="live-resource-scopes-lease",
-        log_name="Multi-scope live resource lease",
-        lease_id=lease_id,
-        idle_seconds=idle_seconds,
-    )
-
-
-@asynccontextmanager
-async def _live_resource_scopes_lease_barrier(
-    user_id: str,
-    normalized: list[tuple[str, str | None]],
-    access: ResourceAccess,
-) -> AsyncIterator[list[tuple[str, str | None]]]:
-    """The scopes of *normalized* that *user_id* may *access*, every one's
-    live-tenancy locks held in one transaction while this is open."""
-    async with _live_transaction_lease_slot("resource") as client:
-        async with client.tx(timeout=LIVE_ACTION_TRANSACTION_TIMEOUT) as tx:
-            locked_actors: set[tuple[str, str]] = set()
-            for organization_id, team_id in normalized:
-                actor_scope = (user_id, organization_id)
-                await _lock_live_scope(
-                    tx,
-                    user_id,
-                    organization_id,
-                    team_id,
-                    actor_scope_locked=actor_scope in locked_actors,
-                )
-                locked_actors.add(actor_scope)
-
-            authorized: list[tuple[str, str | None]] = []
-            for organization_id, team_id in normalized:
-                ctx = await _get_live_context(user_id, organization_id, team_id, tx)
-                if _allows_resource_access(ctx, team_id, access):
-                    authorized.append((organization_id, team_id))
-            yield authorized
-
-
-async def release_live_resource_lease(lease_id: str) -> bool:
-    return await _LIVE_RESOURCE_LEASES.release(lease_id)
-
-
-async def is_live_resource_lease_active(lease_id: str) -> bool:
-    return _LIVE_RESOURCE_LEASES.is_active(lease_id)
-
-
-async def release_all_live_resource_leases() -> None:
-    await _LIVE_RESOURCE_LEASES.release_all()
-
-
-async def acquire_agent_graph_attachment_lease(
-    graph_ids: list[str],
-    *,
-    lease_id: str | None = None,
-    organization_ids: list[str | None] | None = None,
-) -> str:
-    """A lease on *graph_ids*' attachments, run or scheduled from
-    *organization_ids*, the orgs that decide it under ``team_orgs``."""
-    if not await holds_lease(lease_id, organization_ids):
-        return unheld_lease_id(lease_id)
-    lease_id, _ = await _GRAPH_ATTACHMENT_LEASES.acquire(
-        lambda: _graph_attachment_lease_barrier(graph_ids),
-        timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
-        task_name="graph-attachment-lease",
-        log_name="Graph attachment lease",
-        lease_id=lease_id,
-    )
-    return lease_id
-
-
-@asynccontextmanager
-async def _graph_attachment_lease_barrier(graph_ids: list[str]) -> AsyncIterator[None]:
-    async with _live_transaction_lease_slot("attachment") as client:
-        async with agent_graph_attachment_barriers(
-            sorted(set(graph_ids)), client=client
-        ):
-            yield
-
-
-async def release_agent_graph_attachment_lease(lease_id: str) -> bool:
-    return await _GRAPH_ATTACHMENT_LEASES.release(lease_id)
-
-
-async def is_agent_graph_attachment_lease_active(lease_id: str) -> bool:
-    return _GRAPH_ATTACHMENT_LEASES.is_active(lease_id)
-
-
-async def release_all_agent_graph_attachment_leases() -> None:
-    await _GRAPH_ATTACHMENT_LEASES.release_all()
-
-
-async def acquire_alert_condition_delivery_lease(
-    condition_ids: list[str],
-    *,
-    lease_id: str | None = None,
-    organization_ids: list[str | None] | None = None,
-) -> str:
-    """A lease on *condition_ids*, delivered in *organization_ids*, the orgs
-    that decide it under ``team_orgs``."""
-    if not await holds_lease(lease_id, organization_ids):
-        return unheld_lease_id(lease_id)
-    lease_id, _ = await _ALERT_CONDITION_LEASES.acquire(
-        lambda: _alert_condition_lease_barrier(condition_ids),
-        timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
-        task_name="alert-condition-lease",
-        log_name="Alert condition lease",
-        lease_id=lease_id,
-    )
-    return lease_id
-
-
-@asynccontextmanager
-async def _alert_condition_lease_barrier(
-    condition_ids: list[str],
-) -> AsyncIterator[None]:
-    async with _live_transaction_lease_slot("delivery") as client:
-        async with alert_condition_delivery_barriers(condition_ids, client=client):
-            yield
-
-
-async def release_alert_condition_delivery_lease(lease_id: str) -> bool:
-    return await _ALERT_CONDITION_LEASES.release(lease_id)
-
-
-async def is_alert_condition_delivery_lease_active(lease_id: str) -> bool:
-    return _ALERT_CONDITION_LEASES.is_active(lease_id)
-
-
-async def acquire_store_listing_version_delivery_lease(
-    version_id: str,
-    *,
-    lease_id: str | None = None,
-    organization_ids: list[str | None] | None = None,
-) -> str:
-    """A lease on the listing version *version_id*, its verdict delivered in
-    *organization_ids*, the orgs that decide it under ``team_orgs``."""
-    if not await holds_lease(lease_id, organization_ids):
-        return unheld_lease_id(lease_id)
-    lease_id, _ = await _STORE_LISTING_VERSION_LEASES.acquire(
-        lambda: _store_listing_version_lease_barrier(version_id),
-        timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
-        task_name="store-listing-version-lease",
-        log_name="Store listing version lease",
-        lease_id=lease_id,
-    )
-    return lease_id
-
-
-@asynccontextmanager
-async def _store_listing_version_lease_barrier(version_id: str) -> AsyncIterator[None]:
-    async with _live_transaction_lease_slot("delivery") as client:
-        async with client.tx(timeout=LIVE_ACTION_TRANSACTION_TIMEOUT) as tx:
-            rows = await tx.query_raw(
-                'SELECT "id" FROM "StoreListingVersion" WHERE "id" = $1 FOR SHARE',
-                version_id,
-            )
-            if not rows:
-                raise ValueError("Store listing version no longer exists")
-            yield
-
-
-async def release_store_listing_version_delivery_lease(lease_id: str) -> bool:
-    return await _STORE_LISTING_VERSION_LEASES.release(lease_id)
-
-
-async def is_store_listing_version_delivery_lease_active(lease_id: str) -> bool:
-    return _STORE_LISTING_VERSION_LEASES.is_active(lease_id)
-
-
-async def release_all_notification_source_leases() -> None:
-    await asyncio.gather(
-        _ALERT_CONDITION_LEASES.release_all(),
-        _STORE_LISTING_VERSION_LEASES.release_all(),
-    )
 
 
 @asynccontextmanager
@@ -1734,11 +1368,10 @@ def view_takes_workflow_locks(
 
     Not where the scope takes no live-tenancy locks either (`_unlocked_context`):
     the request's own context verified it, and it is a personal org's owner's,
-    at the org's home or in its default team, outside ``all``. Such a view
-    that overlaps one of those changes returns the workflow as it was just
-    before the change or just after. Every other view takes the lock, one in
-    another workspace of a personal org or under ``all`` included, and so does
-    every write, everywhere.
+    at the org's home or in its default team. Such a view that overlaps one
+    of those changes returns the workflow as it was just before the change or
+    just after. Every other view takes the lock, one in another workspace of
+    a personal org included, and so does every write, everywhere.
 
     *workflows_in*: the organization and team of each workflow a view read
     without the lock, for a view checked in the request's scope rather than

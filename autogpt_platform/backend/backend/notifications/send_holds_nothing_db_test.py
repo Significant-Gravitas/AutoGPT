@@ -61,8 +61,7 @@ async def _a_member(accounts: Accounts) -> tuple[str, str, str, str]:
 async def test_a_removal_during_an_alert_email_commits_at_once_and_the_email_goes(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
-    """Every lease held, as tests run: a member's alert email is being sent
-    when an admin starts removing them. The removal takes the scope's locks
+    """A member's alert email is being sent when an admin starts removing them. The removal takes the scope's locks
     and commits while the email is still being sent; the email then goes,
     and its conditions are finalized."""
     user_id, owner_id, org_id, team_id = await _a_member(accounts)
@@ -138,8 +137,7 @@ async def test_a_removal_during_an_alert_email_commits_at_once_and_the_email_goe
 async def test_a_removal_while_an_alert_email_is_built_drops_it(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
-    """Every lease held, as tests run: an admin removes a member while their
-    alert email is being built. Their access, read again just before the
+    """An admin removes a member while their alert email is being built. Their access, read again just before the
     send, no longer covers the email: nothing is sent or finalized. The next
     pass resolves that scope's conditions and sends for the rest."""
     user_id, owner_id, org_id, team_id = await _a_member(accounts)
@@ -227,8 +225,7 @@ async def test_a_removal_while_an_alert_email_is_built_drops_it(
 async def test_a_removal_while_a_briefing_is_built_drops_it_and_its_pass_runs_again(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
-    """Every lease held, as tests run: an admin removes a member while their
-    briefing is being built. Their access, read again just before the send,
+    """An admin removes a member while their briefing is being built. Their access, read again just before the send,
     no longer covers it: nothing is sent or finalized, and the pass gives its
     claim back and raises. No other pass comes in the briefing hour, so it is
     the consumer's retry of that pass, the claim taken again, that resolves

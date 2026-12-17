@@ -326,8 +326,8 @@ class TestExpertScope:
     async def test_create_session_asks_for_create_access_and_stops_without_it(
         self, block
     ):
-        """A check of the user's access to create there, not a lease: without
-        it no session is made, and the session's own call checks again."""
+        """A check of the user's access to create there: without it no session
+        is made, and the session's own call checks again."""
         create = AsyncMock()
         access = MagicMock(has_live_resource_access=AsyncMock(return_value=False))
         with (
