@@ -1927,10 +1927,12 @@ async def test_save_session_to_db_backfill_failure_keeps_flag_set(
     assert flushed.tool_calls_pending_save is False
 
 
-# ─── _get_session_from_db cap-hit warning ──────────────────────────────
+# ─── _get_session_from_db cap-hit report ───────────────────────────────
 
 
-def _make_paginated_response(*, has_more: bool, message_count: int):
+def _make_paginated_response(
+    *, has_more: bool, message_count: int, loaded_bytes: int = 0
+):
     """Build a PaginatedMessages stub for _get_session_from_db tests."""
     from datetime import UTC, datetime
 
@@ -1953,19 +1955,22 @@ def _make_paginated_response(*, has_more: bool, message_count: int):
         has_more=has_more,
         oldest_sequence=messages[0].sequence if messages else None,
         session=info,
+        loaded_bytes=loaded_bytes,
     )
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_get_session_from_db_warns_when_cap_engages(
+async def test_get_session_from_db_reports_a_cap_hit_at_error(
     mocker: MockerFixture, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """When ``get_chat_messages_paginated`` reports ``has_more=True`` (the
-    cap engaged on the LLM-context path), ``_get_session_from_db`` must
-    forward the cap-hit warning so observers can see context loss."""
+    """A cap hit on the LLM-context path is logged at ERROR, which is what
+    reaches Sentry, naming both caps and what was loaded against them."""
+    from .db import MAX_LOADED_CHAT_MESSAGE_BYTES, MAX_LOADED_CHAT_MESSAGES
     from .model import _get_session_from_db
 
-    page = _make_paginated_response(has_more=True, message_count=3)
+    page = _make_paginated_response(
+        has_more=True, message_count=3, loaded_bytes=4_194_304
+    )
     mock_db = mocker.MagicMock()
     mock_db.get_chat_messages_paginated = mocker.AsyncMock(return_value=page)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_db)
@@ -1974,10 +1979,29 @@ async def test_get_session_from_db_warns_when_cap_engages(
         session = await _get_session_from_db("sess-cap")
 
     assert session is not None and len(session.messages) == 3
-    cap_warnings = [
-        r for r in caplog.records if "loaded with capped messages" in r.getMessage()
+    capped = [
+        r for r in caplog.records if "history was capped on load" in r.getMessage()
     ]
-    assert len(cap_warnings) == 1
+    assert len(capped) == 1
+    assert capped[0].levelname == "ERROR"
+    assert capped[0].__dict__["json_fields"] == {
+        "session_id": "sess-cap",
+        "user_id": "u1",
+        "loaded_messages": 3,
+        "message_cap": MAX_LOADED_CHAT_MESSAGES,
+        "loaded_bytes": 4_194_304,
+        "byte_cap": MAX_LOADED_CHAT_MESSAGE_BYTES,
+    }
+
+
+def test_a_cap_report_drops_the_request_it_was_raised_during() -> None:
+    """Sentry's Starlette integration attaches the posted body to every event
+    of a request, which on a chat route is the user's own message."""
+    from .model import _without_request_data
+
+    event = {"message": "capped", "request": {"data": "what the user typed"}}
+
+    assert _without_request_data(event, {}) == {"message": "capped"}
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1997,10 +2021,9 @@ async def test_get_session_from_db_silent_when_below_cap(
     with caplog.at_level("WARNING", logger="backend.copilot.model"):
         await _get_session_from_db("sess-cap")
 
-    cap_warnings = [
-        r for r in caplog.records if "loaded with capped messages" in r.getMessage()
-    ]
-    assert cap_warnings == []
+    assert [
+        r for r in caplog.records if "history was capped on load" in r.getMessage()
+    ] == []
 
 
 @pytest.mark.asyncio(loop_scope="session")

@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, AsyncIterator, Literal, Self, cast
 
+import sentry_sdk
 from openai.types.chat import (
     ChatCompletionAssistantMessageParam,
     ChatCompletionDeveloperMessageParam,
@@ -23,6 +24,7 @@ from prisma.enums import APIKeyPermission
 from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from pydantic import BaseModel, Field, PrivateAttr
+from sentry_sdk.types import Event, Hint
 
 from backend.data.db_accessors import chat_db, chat_db_is_local, experts_db, library_db
 from backend.data.graph import GraphSettings
@@ -1177,7 +1179,7 @@ async def _get_session_from_db(session_id: str) -> ChatSession | None:
     generic paginated function.
     """
     # Local import to avoid the model→db→model cycle.
-    from .db import MAX_LOADED_CHAT_MESSAGES
+    from .db import MAX_LOADED_CHAT_MESSAGE_BYTES, MAX_LOADED_CHAT_MESSAGES
 
     page = await chat_db().get_chat_messages_paginated(
         session_id, limit=MAX_LOADED_CHAT_MESSAGES
@@ -1186,11 +1188,24 @@ async def _get_session_from_db(session_id: str) -> ChatSession | None:
         return None
 
     if page.has_more:
-        logger.warning(
-            f"Session {session_id} loaded with capped messages "
-            f"({len(page.messages)}) — older history must come from transcript "
-            "checkpoint or context will be lost"
-        )
+        # ERROR so the cap reaches Sentry: without the transcript checkpoint
+        # the dropped history is context the turn silently answers without.
+        with sentry_sdk.new_scope() as scope:
+            scope.add_event_processor(_without_request_data)
+            logger.error(
+                "Chat session history was capped on load; older messages must "
+                "come from the transcript checkpoint or their context is lost",
+                extra={
+                    "json_fields": {
+                        "session_id": session_id,
+                        "user_id": page.session.user_id,
+                        "loaded_messages": len(page.messages),
+                        "message_cap": MAX_LOADED_CHAT_MESSAGES,
+                        "loaded_bytes": page.loaded_bytes,
+                        "byte_cap": MAX_LOADED_CHAT_MESSAGE_BYTES,
+                    }
+                },
+            )
 
     session = ChatSession(
         **page.session.model_dump(),
@@ -1205,6 +1220,16 @@ async def _get_session_from_db(session_id: str) -> ChatSession | None:
     )
 
     return session
+
+
+def _without_request_data(event: Event, _hint: Hint) -> Event:
+    """A Sentry event without the request it was raised during.
+
+    The Starlette integration attaches the posted body, which on a chat route
+    is the user's own message; a history-cap report has no use for it.
+    """
+    event.pop("request", None)
+    return event
 
 
 async def upsert_chat_session(

@@ -442,8 +442,8 @@ async def test_a_session_the_caller_cannot_see_is_not_sized():
 async def test_expansions_fetch_within_what_the_page_left_of_the_budget(
     mock_db: tuple[AsyncMock, AsyncMock],
 ):
-    """The page, the tool-boundary scan and the visibility scan share one
-    budget: each is sized against what the ones before it left."""
+    """The page and each backward scan share one budget: every fetch is sized
+    against what the ones before it left."""
     find_first, find_many = mock_db
     find_first.return_value = _make_session(messages=[_make_msg(5, role="tool")])
     find_many.side_effect = [[_make_msg(4, role="tool")], [_make_msg(3, role="user")]]
@@ -462,6 +462,63 @@ async def test_expansions_fetch_within_what_the_page_left_of_the_budget(
     assert [call.kwargs["take"] for call in find_many.await_args_list] == [1, 1]
     assert page is not None
     assert [m.sequence for m in page.messages] == [3, 4, 5]
+
+
+@pytest.mark.asyncio
+async def test_boundary_scan_reaches_the_owner_once_the_budget_is_spent(
+    mock_db: tuple[AsyncMock, AsyncMock],
+):
+    """A page the byte budget cut mid-tool-group still gets its owning
+    assistant. With nothing left of the budget every fetch is one row, so the
+    scan has to keep going rather than stop on the first tool row it reads."""
+    find_first, find_many = mock_db
+    find_first.return_value = _make_session(messages=[_make_msg(9, role="tool")])
+    find_many.side_effect = [
+        [_make_msg(8, role="tool")],
+        [_make_msg(7, role="tool")],
+        [_make_msg(6, role="assistant")],
+    ]
+
+    with patch(
+        "backend.copilot.db._newest_rows_within",
+        AsyncMock(side_effect=lambda *_: _Fit(1, True, 900)),
+    ):
+        page = await get_chat_messages_paginated(SESSION_ID, limit=50)
+
+    assert page is not None
+    assert [m.sequence for m in page.messages] == [6, 7, 8, 9]
+    assert [call.kwargs["take"] for call in find_many.await_args_list] == [1, 1, 1]
+
+
+@pytest.mark.asyncio
+async def test_visibility_scan_reaches_a_message_once_the_budget_is_spent(
+    mock_db: tuple[AsyncMock, AsyncMock],
+):
+    """A page of nothing but tool rows still carries a message to render, which
+    the frontend needs to draw any bubble at all for the turn: the visibility
+    scan keeps going a row at a time after the budget is gone."""
+    find_first, find_many = mock_db
+    find_first.return_value = _make_session(messages=[_make_msg(9, role="tool")])
+    find_many.side_effect = [
+        # The boundary scan stops on its own row limit without an owner...
+        [_make_msg(8, role="tool")],
+        # ...so the visibility scan walks back to the user message.
+        [_make_msg(7, role="tool")],
+        [_make_msg(6, role="user")],
+    ]
+
+    with (
+        patch("backend.copilot.db._BOUNDARY_SCAN_LIMIT", 1),
+        patch(
+            "backend.copilot.db._newest_rows_within",
+            AsyncMock(side_effect=lambda *_: _Fit(1, True, 900)),
+        ),
+    ):
+        page = await get_chat_messages_paginated(SESSION_ID, limit=50)
+
+    assert page is not None
+    assert [m.sequence for m in page.messages] == [6, 7, 8, 9]
+    assert [m.role for m in page.messages][0] == "user"
 
 
 # ---------- Visibility guarantee ----------

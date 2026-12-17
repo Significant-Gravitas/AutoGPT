@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple
 
@@ -58,6 +58,9 @@ class PaginatedMessages(BaseModel):
     has_more: bool
     oldest_sequence: int | None
     session: ChatSessionInfo
+    # Stored bytes of the rows loaded. At or over MAX_LOADED_CHAT_MESSAGE_BYTES
+    # the byte cap cut the page; below it the row cap did.
+    loaded_bytes: int = 0
 
 
 # Cap on messages eagerly loaded with a session. Set above the realistic p99
@@ -305,6 +308,7 @@ async def get_chat_messages_paginated(
         has_more=has_more,
         oldest_sequence=messages[0].sequence if messages else None,
         session=session_info,
+        loaded_bytes=MAX_LOADED_CHAT_MESSAGE_BYTES - budget_left,
     )
 
 
@@ -316,41 +320,29 @@ async def _expand_tool_boundary(
     budget: int,
 ) -> tuple[list[Any], bool, int]:
     """Expand backward from the oldest message to include the owning assistant
-    message when the page starts mid-tool-group, within *budget* stored bytes;
-    returns what is left of it."""
-    boundary_where: ChatMessageWhereInput = {
-        "sessionId": session_id,
-        "sequence": {"lt": results[0].sequence},
-    }
-    if user_id is not None:
-        boundary_where["Session"] = {"is": {"userId": user_id}}
-    fit = await _newest_rows_within(
-        session_id, _BOUNDARY_SCAN_LIMIT, {"lt": results[0].sequence}, budget
+    message when the page starts mid-tool-group; returns what is left of
+    *budget* stored bytes."""
+    boundary_msgs, budget = await _scan_back(
+        session_id,
+        results[0].sequence,
+        user_id,
+        _BOUNDARY_SCAN_LIMIT,
+        budget,
+        lambda msg: msg.role != "tool",
     )
-    extra = await PrismaChatMessage.prisma().find_many(
-        where=boundary_where, order={"sequence": "desc"}, take=fit.rows
-    )
-    # Find the first non-tool message (should be the assistant)
-    boundary_msgs = []
-    found_owner = False
-    for msg in extra:
-        boundary_msgs.append(msg)
-        if msg.role != "tool":
-            found_owner = True
-            break
-    boundary_msgs.reverse()
-    if not found_owner:
+    if not boundary_msgs or boundary_msgs[-1].role == "tool":
         logger.warning(
             "Boundary expansion did not find owning assistant message "
             "for session=%s before sequence=%s (%d msgs scanned)",
             session_id,
             results[0].sequence,
-            len(extra),
+            len(boundary_msgs),
         )
     if boundary_msgs:
+        boundary_msgs.reverse()
         results = boundary_msgs + results
-        has_more = boundary_msgs[0].sequence > 0
-    return results, has_more, budget - fit.size
+        has_more = results[0].sequence > 0
+    return results, has_more, budget
 
 
 _VISIBILITY_EXPAND_LIMIT = 200
@@ -364,47 +356,72 @@ async def _expand_for_visibility(
     budget: int,
 ) -> tuple[list[Any], bool, int]:
     """Expand backward until the page contains at least one user or assistant
-    message, so the chat is never blank, within *budget* stored bytes; returns
-    what is left of it."""
-    expand_where: ChatMessageWhereInput = {
-        "sessionId": session_id,
-        "sequence": {"lt": results[0].sequence},
-    }
-    if user_id is not None:
-        expand_where["Session"] = {"is": {"userId": user_id}}
-    fit = await _newest_rows_within(
-        session_id, _VISIBILITY_EXPAND_LIMIT, {"lt": results[0].sequence}, budget
+    message, so the chat is never blank; returns what is left of *budget*
+    stored bytes."""
+    prepend, budget = await _scan_back(
+        session_id,
+        results[0].sequence,
+        user_id,
+        _VISIBILITY_EXPAND_LIMIT,
+        budget,
+        lambda msg: msg.role in ("user", "assistant"),
     )
-    extra = await PrismaChatMessage.prisma().find_many(
-        where=expand_where, order={"sequence": "desc"}, take=fit.rows
-    )
-    budget -= fit.size
-    if not extra:
+    if not prepend:
         return results, has_more, budget
-
-    # Collect messages until we find a visible one (user/assistant)
-    prepend = []
-    found_visible = False
-    for msg in extra:
-        prepend.append(msg)
-        if msg.role in ("user", "assistant"):
-            found_visible = True
-            break
-
-    if not found_visible:
+    if prepend[-1].role not in ("user", "assistant"):
         logger.warning(
             "Visibility expansion did not find any user/assistant message "
             "for session=%s before sequence=%s (%d msgs scanned)",
             session_id,
             results[0].sequence,
-            len(extra),
+            len(prepend),
         )
-
     prepend.reverse()
-    if prepend:
-        results = prepend + results
-        has_more = prepend[0].sequence > 0
+    results = prepend + results
+    has_more = results[0].sequence > 0
     return results, has_more, budget
+
+
+async def _scan_back(
+    session_id: str,
+    before_sequence: int,
+    user_id: str | None,
+    limit: int,
+    budget: int,
+    stop: Callable[[Any], bool],
+) -> tuple[list[Any], int]:
+    """Rows older than *before_sequence*, newest first, up to and including the
+    first one *stop* accepts, at most *limit* of them; returns what is left of
+    *budget* stored bytes.
+
+    Fetched a budget's worth at a time, and on past an exhausted budget: a page
+    that stops mid-tool-group, or that renders no message at all, is malformed
+    whatever it cost, so reaching *stop* outranks the byte cap the way the
+    one-row floor in :func:`_newest_rows_within` already does.
+    """
+    where: ChatMessageWhereInput = {"sessionId": session_id}
+    if user_id is not None:
+        where["Session"] = {"is": {"userId": user_id}}
+    scanned: list[Any] = []
+    oldest = before_sequence
+    while len(scanned) < limit:
+        fit = await _newest_rows_within(
+            session_id, limit - len(scanned), {"lt": oldest}, budget
+        )
+        budget -= fit.size
+        rows = await PrismaChatMessage.prisma().find_many(
+            where={**where, "sequence": {"lt": oldest}},
+            order={"sequence": "desc"},
+            take=fit.rows,
+        )
+        if not rows:
+            return scanned, budget
+        for row in rows:
+            scanned.append(row)
+            if stop(row):
+                return scanned, budget
+        oldest = rows[-1].sequence
+    return scanned, budget
 
 
 async def _newest_rows_within(
