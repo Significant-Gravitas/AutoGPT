@@ -1,10 +1,11 @@
-"""The workspace routes check a join policy before any database call."""
+"""A workspace request's join policy is checked before any database call."""
 
 from unittest.mock import AsyncMock
 
 import pytest
 from autogpt_libs.auth.models import RequestContext
 from prisma.enums import TeamJoinPolicy
+from pydantic import ValidationError
 from pytest_mock import MockerFixture
 
 from backend.api.features.orgs import team_routes
@@ -14,36 +15,10 @@ ORG_ID = "org-1"
 WS_ID = "ws-1"
 
 
-@pytest.mark.asyncio
-async def test_create_refuses_an_unknown_join_policy_before_writing(
-    mocker: MockerFixture,
-):
-    create = mocker.patch.object(team_routes.team_db, "create_team", AsyncMock())
-
-    with pytest.raises(ValueError):
-        await team_routes.create_team(
-            org_id=ORG_ID,
-            request=CreateTeamRequest(name="Dev", join_policy="SECRET"),
-            ctx=_owner_ctx(),
-        )
-    create.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_update_refuses_an_unknown_join_policy_before_writing(
-    mocker: MockerFixture,
-):
-    mocker.patch.object(team_routes.team_db, "get_team", AsyncMock())
-    update = mocker.patch.object(team_routes.team_db, "update_team", AsyncMock())
-
-    with pytest.raises(ValueError):
-        await team_routes.update_team(
-            org_id=ORG_ID,
-            ws_id=WS_ID,
-            request=UpdateTeamRequest(join_policy="SECRET"),
-            ctx=_owner_ctx(),
-        )
-    update.assert_not_awaited()
+@pytest.mark.parametrize("request_model", [CreateTeamRequest, UpdateTeamRequest])
+def test_a_request_refuses_an_unknown_join_policy(request_model):
+    with pytest.raises(ValidationError, match="join_policy"):
+        request_model(name="Dev", join_policy="SECRET")
 
 
 @pytest.mark.asyncio

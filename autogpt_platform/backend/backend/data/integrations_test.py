@@ -6,6 +6,7 @@ import prisma.models
 import pytest
 
 from backend.data import integrations
+from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import get_or_create_user
 from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
@@ -59,6 +60,26 @@ async def test_a_webhooks_triggers_are_found_and_detached_by_graph(
     assert not await integrations.webhooks_have_triggers([webhook_id])
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_webhook_joins_its_tenants_team_and_leaves_it_with_none(
+    server: SpinTestServer,
+):
+    user_id = await _user()
+    org_id, team_id = await tenancy_for_new_row(user_id, None)
+    assert team_id
+    webhook_id = await _webhook(user_id)
+
+    await integrations.set_webhook_tenancy(
+        webhook_id, organization_id=org_id, team_id=team_id
+    )
+    assert await _stored_team(webhook_id) == team_id
+
+    await integrations.set_webhook_tenancy(
+        webhook_id, organization_id=org_id, team_id=None
+    )
+    assert await _stored_team(webhook_id) is None
+
+
 async def _user() -> str:
     user_id = str(uuid.uuid4())
     await get_or_create_user({"sub": user_id, "email": f"wh-{user_id}@example.com"})
@@ -110,3 +131,10 @@ async def _attached(webhook_id: str) -> list[prisma.models.AgentPreset]:
     return await prisma.models.AgentPreset.prisma().find_many(
         where={"webhookId": webhook_id}
     )
+
+
+async def _stored_team(webhook_id: str) -> str | None:
+    webhook = await prisma.models.IntegrationWebhook.prisma().find_unique_or_raise(
+        where={"id": webhook_id}
+    )
+    return webhook.teamId

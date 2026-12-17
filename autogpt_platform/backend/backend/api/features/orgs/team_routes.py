@@ -6,7 +6,6 @@ from autogpt_libs.auth import get_request_context, requires_org_permission
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, check_org_permission
 from fastapi import APIRouter, HTTPException, Security
-from prisma.enums import TeamJoinPolicy
 from prisma.types import TeamUpdateInput
 
 from backend.api.org_rollout import org_rollout_cleanup
@@ -66,7 +65,7 @@ async def create_team(
         name=request.name,
         user_id=ctx.user_id,
         description=request.description,
-        join_policy=TeamJoinPolicy(request.join_policy),
+        join_policy=request.join_policy,
     )
 
 
@@ -115,7 +114,7 @@ async def update_team(
     if request.description is not None:
         data["description"] = request.description
     if request.join_policy is not None:
-        data["joinPolicy"] = TeamJoinPolicy(request.join_policy)
+        data["joinPolicy"] = request.join_policy
     return await team_db.update_team(ws_id, data)
 
 
