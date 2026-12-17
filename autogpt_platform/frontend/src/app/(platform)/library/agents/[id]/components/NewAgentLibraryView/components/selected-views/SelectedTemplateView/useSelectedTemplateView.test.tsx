@@ -5,6 +5,7 @@ import {
   type CredentialsProvidersContextType,
 } from "@/providers/agent-credentials/credentials-provider";
 import { server } from "@/mocks/mock-server";
+import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
 import { RunCredentialField } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/components/RunCredentialField";
 import userEvent from "@testing-library/user-event";
 import {
@@ -19,6 +20,11 @@ import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { useSelectedTemplateView } from "./useSelectedTemplateView";
+import { SelectedTemplateView } from "./SelectedTemplateView";
+
+vi.mock("../SelectedViewLayout", () => ({
+  SelectedViewLayout: ({ children }: { children: ReactNode }) => children,
+}));
 
 // Keep the provider selector real. The nested key picker needs no accounts.
 vi.mock("@/components/contextual/CredentialsInput/CredentialsInput", () => ({
@@ -430,8 +436,69 @@ function setupStepTemplate() {
         ),
       },
     );
-  return { render, executions, saves, key, client };
+  return { render, executions, saves, key, client, agent, providers };
 }
+
+function renderStepTemplate({ pinned = false } = {}) {
+  const { agent, providers, saves, client } = setupStepTemplate();
+  server.use(
+    http.get("*/api/graphs/graph-1", () =>
+      pinned
+        ? new HttpResponse(null, { status: 404 })
+        : HttpResponse.json({ version: 1, nodes: [] }),
+    ),
+  );
+  renderField(
+    <QueryClientProvider client={client}>
+      <CredentialsProvidersContext.Provider value={providers}>
+        <TooltipProvider>
+          <SelectedTemplateView
+            agent={{
+              ...agent,
+              graph_version: pinned ? 2 : 1,
+              input_schema: { properties: {} },
+              trigger_setup_info: null,
+            }}
+            templateId="preset-1"
+          />
+        </TooltipProvider>
+      </CredentialsProvidersContext.Provider>
+    </QueryClientProvider>,
+  );
+  return saves;
+}
+
+test("an unavailable pinned version keeps template edits and deletion available", async () => {
+  const saves = renderStepTemplate({ pinned: true });
+  expect(await screen.findByText("Task Credentials")).toBeDefined();
+  expect(
+    screen.getByText("Failed to load the template’s workflow version"),
+  ).toBeDefined();
+  const name = await screen.findByDisplayValue("With step");
+  await userEvent.type(name, " edited");
+  expect(
+    screen
+      .getByRole("button", { name: "Delete template" })
+      .hasAttribute("disabled"),
+  ).toBe(false);
+  expect(
+    screen
+      .getByRole("button", { name: "Start task from template" })
+      .hasAttribute("disabled"),
+  ).toBe(true);
+  await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() =>
+    expect(saves).toEqual([
+      expect.objectContaining({ name: "With step edited" }),
+    ]),
+  );
+});
+
+test("an empty template field starts on a provider with a personal key", async () => {
+  renderStepTemplate();
+  const provider = await screen.findByRole("combobox", { name: "Provider" });
+  await waitFor(() => expect(provider.textContent).toBe("Anthropic"));
+});
 
 test("a step key covers the run but stays out of preset saves", async () => {
   const { render, executions, saves, key } = setupStepTemplate();
@@ -515,7 +582,7 @@ test("a provider edit while a step key loads keeps the field empty", async () =>
     );
     await userEvent.click(screen.getByRole("combobox", { name: "Provider" }));
     await userEvent.click(
-      await screen.findByRole("option", { name: /openai/i }),
+      await screen.findByRole("option", { name: /^openai$/i }),
     );
     expect(Object.hasOwn(result.current.credentials, "llm")).toBe(true);
   } finally {

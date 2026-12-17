@@ -1156,7 +1156,7 @@ test("switching provider clears the step key and blocks a run until a matching k
   );
   expect(
     await screen.findByRole("button", {
-      name: /Add API key|Connect Anthropic/i,
+      name: /^(Add API key|Connect Anthropic)$/i,
     }),
   ).toBeDefined();
   expect(screen.queryByRole("combobox", { name: LLM_PICKER })).toBeNull();
@@ -1193,7 +1193,7 @@ test.each([
     );
     expect(
       await screen.findByRole("button", {
-        name: /Add API key|Connect Anthropic/i,
+        name: /^(Add API key|Connect Anthropic)$/i,
       }),
     ).toBeDefined();
     expect(

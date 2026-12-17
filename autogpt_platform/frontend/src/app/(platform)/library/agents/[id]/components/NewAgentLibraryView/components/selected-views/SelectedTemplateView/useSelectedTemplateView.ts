@@ -21,6 +21,7 @@ import { CredentialsProvidersContext } from "@/providers/agent-credentials/crede
 import {
   type CredentialFieldSchema,
   findNodeCredential,
+  findOwnCredentialProvider,
   toCredentialsInput,
 } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/node-credentials";
 import { useSavedNodeCredentials } from "../../modals/RunAgentModal/useSavedNodeCredentials";
@@ -107,6 +108,11 @@ export function useSelectedTemplateView({
 
   // Use the same key for display and execution, never for preset saves.
   const providers = useContext(CredentialsProvidersContext);
+  function initialProviderFor(key: string) {
+    const field = fields?.[key];
+    return field && findOwnCredentialProvider(field, providers);
+  }
+
   const missing = required.filter(
     (key) =>
       hasProviderChoice(key) &&
@@ -347,14 +353,11 @@ export function useSelectedTemplateView({
     retryNodeCredentials,
     isRetryingNodeCredentials,
     isLoadingNodeCredentials,
-    retryVersion: version.hasError ? version.retry : undefined,
+    initialProviderFor,
+    hasVersionError: version.hasError,
+    retryVersion: version.isRetrying ? undefined : version.retry,
     isLoading: query.isLoading || version.isLoading,
-    error:
-      query.error ||
-      httpError ||
-      (version.hasError
-        ? new Error("Failed to load the template’s workflow version")
-        : undefined),
+    error: query.error || httpError,
     name,
     setName,
     description,

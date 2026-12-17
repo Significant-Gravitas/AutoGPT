@@ -60,6 +60,8 @@ export function SelectedTemplateView({
     hasNodeCredentialsError,
     retryNodeCredentials,
     isRetryingNodeCredentials,
+    initialProviderFor,
+    hasVersionError,
     retryVersion,
     isSaving,
     isStarting,
@@ -104,7 +106,6 @@ export function SelectedTemplateView({
             : undefined
         }
         context="template"
-        onRetry={retryVersion}
       />
     );
   }
@@ -188,8 +189,17 @@ export function SelectedTemplateView({
               </RunDetailCard>
             )}
 
-            {credentialFields.length > 0 && (
+            {(hasVersionError || credentialFields.length > 0) && (
               <RunDetailCard title="Task Credentials">
+                {hasVersionError && (
+                  <ErrorCard
+                    context="task credentials"
+                    responseError={{
+                      message: "Failed to load the template’s workflow version",
+                    }}
+                    onRetry={retryVersion}
+                  />
+                )}
                 {hasNodeCredentialsError && (
                   <ErrorCard
                     context="saved step credentials"
@@ -214,6 +224,7 @@ export function SelectedTemplateView({
                   {credentialFields.map(([key, inputSubSchema]) => (
                     <RunCredentialField
                       key={key}
+                      initialProvider={initialProviderFor(key)}
                       schema={
                         { ...inputSubSchema, discriminator: undefined } as any
                       }
