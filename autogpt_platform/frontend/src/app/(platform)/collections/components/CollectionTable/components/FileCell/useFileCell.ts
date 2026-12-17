@@ -13,8 +13,8 @@ export function useFileCell({ collectionID, refs, onSave }: Args) {
   const { toast } = useToast();
   const picker = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
-  // A remove is built from the files shown, so the next write waits until the row refreshes.
-  const [isWriting, setIsWriting] = useState(false);
+  // A write is built from the files shown, so the next waits until the row refreshes.
+  const [writes, setWrites] = useState(0);
   // An upload outlasts its render; save against the row as it is when it lands.
   const latest = useRef({ refs, onSave });
   useEffect(() => {
@@ -33,7 +33,7 @@ export function useFileCell({ collectionID, refs, onSave }: Args) {
         });
       }
       const now = latest.current;
-      await now.onSave([...now.refs, added].map(asWrite));
+      await held(now.onSave([...now.refs, added].map(asWrite)));
     } catch (error) {
       toast({
         title: "That file couldn't be added",
@@ -46,17 +46,22 @@ export function useFileCell({ collectionID, refs, onSave }: Args) {
     }
   }
 
-  async function remove(ref: FileRef) {
+  function remove(ref: FileRef) {
     const kept = refs.filter((other) => other.file_id !== ref.file_id);
-    setIsWriting(true);
+    return held(onSave(kept.length ? kept.map(asWrite) : null));
+  }
+
+  // A count, so a write that ends under another doesn't re-enable the buttons.
+  async function held<T>(save: Promise<T>) {
+    setWrites((n) => n + 1);
     try {
-      return await onSave(kept.length ? kept.map(asWrite) : null);
+      return await save;
     } finally {
-      setIsWriting(false);
+      setWrites((n) => n - 1);
     }
   }
 
-  return { picker, uploading, isWriting, add, remove };
+  return { picker, uploading, isWriting: writes > 0, add, remove };
 }
 
 function asWrite(ref: FileRef) {
