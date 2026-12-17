@@ -113,3 +113,25 @@ async def test_a_link_from_before_streams_were_named_is_taken_as_current(cryptor
     with _redis_holding(None) as redis:
         assert await stream_is_current(preview) is True
     redis.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_stream_state_counts_as_stopped(cryptor):
+    """A Redis outage sends the viewer to the screen-off page, not an error."""
+    preview = resolve_preview_link(
+        "owner",
+        _token(
+            create_preview_link(
+                "owner",
+                "https://6080-sandbox.e2b.app/vnc.html?password=pw-1",
+                stream_key="copilot:e2b:sandbox:s1:stream",
+                password="pw-1",
+            )
+        ),
+    )
+    assert preview is not None
+    with patch(
+        "backend.util.desktop_preview.get_redis_async",
+        AsyncMock(side_effect=ConnectionError("redis down")),
+    ):
+        assert await stream_is_current(preview) is False

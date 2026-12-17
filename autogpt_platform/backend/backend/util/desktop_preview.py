@@ -15,6 +15,7 @@ redirected (``stream_is_current``).
 """
 
 import hmac
+import logging
 from typing import Literal, Optional
 from urllib.parse import urlencode
 
@@ -23,6 +24,8 @@ from pydantic import BaseModel, ValidationError
 
 from backend.data.redis_client import get_redis_async
 from backend.util.encryption import JSONCryptor
+
+logger = logging.getLogger(__name__)
 
 # The token is bound to the owner and only redeemable with the owner's
 # session, so its lifetime is about how long a stored chat card keeps
@@ -36,7 +39,7 @@ class DesktopPreview(BaseModel):
     url: str
     # Where the owner's current stream password is kept, and the one this
     # link's stream started under (the encrypted token already carries it in
-    # *url*).  Absent on links issued before.
+    # *url*).  None on legacy links, which ``stream_is_current`` takes as current.
     stream_key: Optional[str] = None
     stream_password: Optional[str] = None
 
@@ -86,12 +89,17 @@ async def stream_is_current(preview: DesktopPreview) -> bool:
     The owner's stream password is dropped or blanked when the stream stops
     and expires with the box's running time, so any other value means the
     stream behind this link is gone.  A link from before streams were named
-    cannot tell, and is taken as current.
+    cannot tell, and is taken as current.  When Redis cannot be read the
+    stream is taken as gone: the viewer is told so instead of seeing an error.
     """
     if preview.stream_key is None or preview.stream_password is None:
         return True
-    redis = await get_redis_async()
-    raw = await redis.get(preview.stream_key)
+    try:
+        redis = await get_redis_async()
+        raw = await redis.get(preview.stream_key)
+    except Exception:
+        logger.warning("Could not read the desktop stream state", exc_info=True)
+        return False
     current = raw.decode() if isinstance(raw, bytes) else raw
     if not current:
         return False
