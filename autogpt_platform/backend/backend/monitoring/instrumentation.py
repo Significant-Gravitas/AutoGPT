@@ -142,6 +142,15 @@ RATE_LIMIT_HITS = Counter(
     labelnames=["endpoint"],  # Removed user_id to prevent cardinality explosion
 )
 
+ONBOARDING_VOICE_REFUSALS = Counter(
+    "autogpt_onboarding_voice_refusals_total",
+    "Onboarding voice calls refused at a budget, by scope (voice_interview: "
+    "the account's voice budget; voice_start: the start budget) and the "
+    "window that refused it (hour or day for the start budget, lifetime for "
+    "the voice budget, which has no window)",
+    labelnames=["scope", "window"],
+)
+
 SERVICE_INFO = Info(
     "autogpt_service",
     "Service information",
@@ -357,6 +366,13 @@ def record_rate_limit_hit(endpoint: str, user_id: str):
         user_id: User identifier (kept for future sampling/debugging)
     """
     RATE_LIMIT_HITS.labels(endpoint=endpoint).inc()
+
+
+def record_onboarding_voice_refusal(scope: str, window: str):
+    """Record an onboarding voice call refused at the budget *scope*, by
+    the *window* that refused it: ``hour`` or ``day`` for the start budget,
+    ``lifetime`` for the account's voice budget."""
+    ONBOARDING_VOICE_REFUSALS.labels(scope=scope, window=window).inc()
 
 
 def record_graph_operation(operation: str, status: str):

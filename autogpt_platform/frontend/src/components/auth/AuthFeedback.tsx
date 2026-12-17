@@ -1,4 +1,3 @@
-import { Text } from "@/components/atoms/Text/Text";
 import { HelpItem } from "@/components/auth/help-item";
 import { Card, CardContent } from "@/components/atoms/Card/Card";
 import {
@@ -66,23 +65,12 @@ export default function AuthFeedback({
           <Card variant="panel" className="overflow-hidden">
             <CardContent padding="none">
               <div className="divide-y divide-separator">
-                <Text
-                  variant="body"
-                  weight="medium"
-                  leading="5"
-                  as="span"
-                  tone="error"
-                  className="my-3 block text-center"
-                >
-                  The provided email may not be allowed to sign up.
-                </Text>
                 <HelpItem
-                  title="AutoGPT Platform is currently in closed beta. "
-                  description="You can join "
-                  linkText="the waitlist here"
-                  href="https://agpt.co/waitlist"
+                  title="Need a hand?"
+                  description="Email us at"
+                  linkText="contact@agpt.co"
+                  href="mailto:contact@agpt.co"
                 />
-                <HelpItem title="Make sure you use the same email address you used to sign up for the waitlist." />
                 <HelpItem
                   title="You can self host the platform!"
                   description="Visit our"
@@ -127,9 +115,9 @@ export default function AuthFeedback({
 
             <HelpItem
               title="Interested in the cloud-hosted version?"
-              description="Join our"
-              linkText="waitlist here"
-              href="https://agpt.co/waitlist"
+              description="Try it at"
+              linkText="agpt.co"
+              href="https://agpt.co"
             />
           </div>
         </Card>

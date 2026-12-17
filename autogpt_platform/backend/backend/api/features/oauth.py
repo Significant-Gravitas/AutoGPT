@@ -13,6 +13,7 @@ Flow:
 7. App uses access token to call external API endpoints
 """
 
+import asyncio
 import base64
 import io
 import logging
@@ -52,6 +53,7 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.features.local_executor.gating import is_local_executor_enabled
+from backend.api.features.local_executor.oauth_app import is_local_pc_app
 from backend.api.features.oauth_client_metadata import (
     ClientMetadataError,
     client_host,
@@ -63,6 +65,7 @@ from backend.api.features.oauth_client_metadata import (
 from backend.api.features.oauth_client_policy import redirect_host_blocked
 from backend.api.features.oauth_metadata import oauth_issuer
 from backend.api.features.oauth_registration import router as registration_router
+from backend.api.middleware.body_limit import request_body_limit
 from backend.api.utils.validation_errors import bounded_validation_errors
 from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.tools.local_pc_shim import get_shim_manager
@@ -183,6 +186,11 @@ class OAuthApplicationPublicInfo(BaseModel):
         default=False,
         description="client_host is one the instance lists as verified",
     )
+    local_pc: bool = Field(
+        default=False,
+        description="The application is this instance's own app for connecting "
+        "a computer as a Local PC, which signs in from that computer",
+    )
 
 
 # ============================================================================
@@ -252,6 +260,7 @@ async def get_oauth_app_info(
         self_registered=app.owner_id is None,
         client_host=(host := client_host(app)),
         verified=bool(host and is_verified_client_host(host)),
+        local_pc=is_local_pc_app(app.client_id),
     )
 
 
@@ -640,12 +649,17 @@ _TOKEN_REQUEST_BODY_SCHEMA = {
 }
 
 
+# A token request is a handful of short fields.
+TOKEN_REQUEST_BODY_LIMIT = 64 * 1024
+
+
 @router.post(
     "/token",
     response_model=TokenResponse,
     openapi_extra={"requestBody": _TOKEN_REQUEST_BODY_SCHEMA},
     responses={422: {"description": "The token request is malformed"}},
 )
+@request_body_limit(TOKEN_REQUEST_BODY_LIMIT)
 async def token(
     http_request: Request,
 ) -> TokenResponse | JSONResponse:
@@ -1170,6 +1184,9 @@ async def update_app_logo(
 LOGO_MIN_SIZE = 512
 LOGO_MAX_SIZE = 2048
 LOGO_ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
+# The Pillow parsers for LOGO_ALLOWED_TYPES. The content type is only what the
+# client declared, so the bytes are handed to these parsers and no others.
+LOGO_ALLOWED_FORMATS = ("JPEG", "PNG", "WEBP")
 LOGO_MAX_FILE_SIZE = 3 * 1024 * 1024  # 3MB
 
 
@@ -1241,8 +1258,7 @@ async def upload_app_logo(
 
     # Validate image dimensions
     try:
-        image = Image.open(io.BytesIO(file_bytes))
-        width, height = image.size
+        width, height = await asyncio.to_thread(_logo_size, file_bytes)
 
         if width != height:
             raise HTTPException(
@@ -1318,6 +1334,11 @@ async def upload_app_logo(
     )
 
     return updated_app
+
+
+def _logo_size(raw: bytes) -> tuple[int, int]:
+    with Image.open(io.BytesIO(raw), formats=LOGO_ALLOWED_FORMATS) as image:
+        return image.size
 
 
 async def _delete_app_current_logo_file(app: OAuthApplicationInfo):

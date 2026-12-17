@@ -61,6 +61,19 @@ sign-in. On Windows the server takes its port exclusively
 (`SO_EXCLUSIVEADDRUSE`), so a port another program listens on counts as busy
 and the next one is tried.
 
+What the server answers a request to `/callback` with is the last page of the
+sign-in, and the only one this computer serves (`sign_in_pages.py`). There is
+one for a sign-in that was approved and one for each way the browser can come
+back without one: refused, unfinished, or not this sign-in's. Each is whole in
+one answer, since the server closes once it has its answer: AutoGPT's logo, a
+heading and a sentence, with the page's own style and one line of script
+allowed by their hashes in a `Content-Security-Policy` that allows nothing
+else. The script takes the query, and with it the one-time code, out of the
+address bar. Nothing the request carried is written into a page. The approved
+page is sent when the code arrives, before it is exchanged, so it says the
+computer is being connected and not that it is; it links to the site the
+sign-in pages are on, as the way back to a chat.
+
 ### Operator setup (per-environment)
 
 Each platform deployment registers the app once, in its own database. The
@@ -103,10 +116,10 @@ container prints SQL for the same row:
 
 ```bash
 poetry run oauth-tool generate-app \
-    --name "AutoGPT Local Executor" \
+    --name "AutoGPT Local PC Connection" \
     --client-id "autogpt-local-executor" \
     --public \
-    --description "Local PC shim for the AutoGPT hosted platform" \
+    --description "AutoGPT on a computer you connect, so Otto can work in the folders you choose there." \
     --redirect-uris \
       "http://localhost:41899/callback,http://localhost:41900/callback,\
 http://localhost:41901/callback,http://localhost:41902/callback,\
@@ -393,5 +406,6 @@ External API tools, and API keys cannot carry it. The WebSocket handshake
 requires that scope in addition to an active access token and session
 ownership. A token without the scope is refused with HTTP 403, and the shim
 asks for `autogpt-shim auth` to be run again. Individual executor capabilities
-remain opt-in through shim configuration, HELLO capability advertisement,
+are decided apart from the scope: by shim configuration (shell and computer
+use are on unless turned off there), HELLO capability advertisement,
 platform feature flags, and the per-session computer-use consent gate.
