@@ -2,7 +2,7 @@ import asyncio
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from zoneinfo import ZoneInfo
 
 import prisma
@@ -445,7 +445,12 @@ async def grant_held_onboarding_rewards(user_id: str) -> None:
         current = await UserOnboarding.prisma().find_unique_or_raise(
             where={"userId": user_id}
         )
-        await _reward_user(user_id, current, OnboardingStep(step))
+        paid_step = OnboardingStep(step)
+        if await _reward_user(user_id, current, paid_step) == "paid":
+            # A page that read the hold before this sweep shows it until told.
+            await _send_onboarding_notification(
+                user_id, paid_step, event="reward_granted"
+            )
 
 
 async def _record_reply_step_shown(user_id: str, shown: str) -> None:
@@ -483,12 +488,14 @@ async def _record_reply_step_shown(user_id: str, shown: str) -> None:
         )
 
 
-async def _reward_user(user_id: str, onboarding: UserOnboarding, step: OnboardingStep):
+async def _reward_user(
+    user_id: str, onboarding: UserOnboarding, step: OnboardingStep
+) -> Literal["paid", "held"] | None:
     """Internal grant: callers must derive user_id from authenticated identity
     or a verified webhook's stored owner, never an untrusted request field."""
     reward = _STEP_REWARDS.get(step, 0)
     if reward == 0:
-        return
+        return None
 
     if step == OnboardingStep.ONBOARDING_COMPLETE:
         trial = await get_subscription_trial(user_id)
@@ -497,15 +504,16 @@ async def _reward_user(user_id: str, onboarding: UserOnboarding, step: Onboardin
 
     # Skip if already rewarded
     if step in onboarding.rewardedFor:
-        return
+        return None
 
     if not await user_proved_email(user_id):
         await _hold_reward(user_id, onboarding, step)
-        return
+        return "held"
 
     user_credit_model = await get_user_credit_model(user_id)
     await user_credit_model.onboarding_reward(user_id, reward, step)
     await _record_paid(user_id, onboarding, step)
+    return "paid"
 
 
 async def _record_paid(
@@ -573,12 +581,17 @@ async def complete_onboarding_step(user_id: str, step: OnboardingStep):
         )
         if step == OnboardingStep.ONBOARDING_COMPLETE:
             track_onboarding_completed(user_id=user_id)
-        await _reward_user(user_id, onboarding, step)
-        await _send_onboarding_notification(user_id, step)
+        outcome = await _reward_user(user_id, onboarding, step)
+        await _send_onboarding_notification(
+            user_id, step, reward_held=outcome == "held"
+        )
 
 
 async def _send_onboarding_notification(
-    user_id: str, step: OnboardingStep | None, event: str = "step_completed"
+    user_id: str,
+    step: OnboardingStep | None,
+    event: str = "step_completed",
+    reward_held: bool = False,
 ):
     """
     Sends an onboarding notification to the user.
@@ -587,6 +600,7 @@ async def _send_onboarding_notification(
         type="onboarding",
         event=event,
         step=step,
+        reward_held=reward_held,
     )
     await AsyncRedisNotificationEventBus().publish(
         NotificationEvent(user_id=user_id, payload=payload)

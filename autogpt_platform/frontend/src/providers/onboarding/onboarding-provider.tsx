@@ -63,6 +63,7 @@ const OnboardingContext = createContext<
       step: number;
       setStep: (step: number) => void;
       completeStep: (step: FrontendOnboardingStep) => void;
+      refreshState: () => void;
     }
   | undefined
 >(undefined);
@@ -407,23 +408,23 @@ export default function OnboardingProvider({
     setCompletion,
   ]);
 
+  const refreshState = useCallback(() => {
+    fetchOnboarding().catch((error) => {
+      // Leaving the page cuts this read off. The next notification or page
+      // load reads onboarding again, so it isn't an error to report.
+      if (isAbortError(error) || isNetworkError(error)) return;
+      console.error("Failed to refresh onboarding:", error);
+    });
+  }, [fetchOnboarding]);
+
   const handleOnboardingNotification = useCallback(
     (notification: WebSocketNotification) => {
       if (!isLoggedIn || notification.type !== "onboarding") {
         return;
       }
-
-      fetchOnboarding().catch((error) => {
-        // Leaving the page cuts this read off. The next notification or page
-        // load reads onboarding again, so it isn't an error to report.
-        if (isAbortError(error) || isNetworkError(error)) return;
-        console.error(
-          "Failed to refresh onboarding after notification:",
-          error,
-        );
-      });
+      refreshState();
     },
-    [fetchOnboarding, isLoggedIn],
+    [refreshState, isLoggedIn],
   );
 
   useEffect(() => {
@@ -510,8 +511,16 @@ export default function OnboardingProvider({
       step,
       setStep,
       completeStep,
+      refreshState,
     }),
-    [state, isOnboardingComplete, updateState, step, completeStep],
+    [
+      state,
+      isOnboardingComplete,
+      updateState,
+      step,
+      completeStep,
+      refreshState,
+    ],
   );
 
   return (

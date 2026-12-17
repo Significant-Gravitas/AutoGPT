@@ -952,11 +952,14 @@ export interface UserOnboarding {
 
 export interface OnboardingNotificationPayload {
   type: "onboarding";
-  event: "step_completed" | "increment_runs";
-  // Typed enum: notifications only fire on fresh completions, so `step` is
-  // always a current OnboardingStep (or null for `increment_runs`). Legacy step
-  // names live only in stored rows, never in emitted notifications.
+  // `reward_granted`: a reward held for an unproven address has been paid.
+  event: "step_completed" | "increment_runs" | "reward_granted";
+  // Typed enum: notifications fire on fresh completions and payouts, so `step`
+  // is always a current OnboardingStep (or null for `increment_runs`). Legacy
+  // step names live only in stored rows, never in emitted notifications.
   step: OnboardingStep | null;
+  // On `step_completed`: the step's reward waits for a proven address.
+  reward_held?: boolean;
 }
 
 export type WebSocketNotification =

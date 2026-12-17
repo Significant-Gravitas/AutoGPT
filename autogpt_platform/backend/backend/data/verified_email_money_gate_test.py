@@ -8,7 +8,7 @@ an in-process double for it would absorb every mutation to the gate.
 
 import asyncio
 import contextlib
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 from uuid import uuid4
 
 import fastapi
@@ -377,6 +377,43 @@ async def test_a_held_reward_is_recorded_then_paid_once_and_cleared(
         paid = await get_user_onboarding(user_id)
         assert paid.rewardedFor == [str(REWARDED_STEP)]
         assert paid.heldRewards == []
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_wallet_is_told_a_reward_is_held_and_then_paid(
+    server: SpinTestServer,
+):
+    """The wallet reads held rewards once, then on onboarding notices: a held
+    completion must not be celebrated, and a payout must reach a page already
+    open, or it shows the reward on hold until a reload."""
+    user_id = await _account(identity_verified=False)
+    credit_model, no_notifications = _granting_credit_model()
+    notify = AsyncMock()
+    try:
+        with (
+            credit_model,
+            no_notifications,
+            patch.object(onboarding_module, "_send_onboarding_notification", notify),
+        ):
+            await complete_onboarding_step(user_id, REWARDED_STEP)
+            notify.assert_awaited_once_with(user_id, REWARDED_STEP, reward_held=True)
+
+            # Every sign-in sweeps; one that pays nothing says nothing.
+            await onboarding_module.grant_held_onboarding_rewards(user_id)
+            assert notify.await_count == 1
+
+            await AuthUser.prisma().update(
+                where={"id": user_id}, data={"emailVerified": True}
+            )
+            forget_user_email_verification(user_id)
+            await onboarding_module.grant_held_onboarding_rewards(user_id)
+            await onboarding_module.grant_held_onboarding_rewards(user_id)
+
+        assert notify.await_args_list[1:] == [
+            call(user_id, REWARDED_STEP, event="reward_granted")
+        ]
     finally:
         await _cleanup(user_id)
 
