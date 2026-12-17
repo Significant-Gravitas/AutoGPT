@@ -13,7 +13,9 @@ from datetime import datetime, timedelta, timezone
 from backend.api.features.pages.db import RepeatedWorkflow
 from backend.copilot.expert_context import escape_prompt_xml_tags
 from backend.copilot.model import ChatSession
+from backend.copilot.permissions import denied_tool_names
 from backend.copilot.service import PAGE_SUGGESTION_TAG
+from backend.copilot.session_permissions import resolve_session_permissions
 from backend.data.db_accessors import pages_db
 
 from .design_page import DESIGN_PAGE_TOOL, pages_disabled_tools
@@ -33,7 +35,9 @@ async def build_page_suggestion_notice(
     if not user_id:
         return ""
     try:
-        if DESIGN_PAGE_TOOL in await pages_disabled_tools(session):
+        # An onboarding interview's allowlist withholds it too.
+        hidden = denied_tool_names(resolve_session_permissions(session))
+        if DESIGN_PAGE_TOOL in hidden | await pages_disabled_tools(session):
             return ""
         since = datetime.now(timezone.utc) - WINDOW
         found = await pages_db().repeated_workflows(user_id, since, EARLIER_USES)

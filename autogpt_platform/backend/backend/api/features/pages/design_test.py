@@ -262,6 +262,7 @@ def test_the_page_limits_hold(sections: list[dict[str, Any]], message: str) -> N
         ("AgentInputBlock", "anything", True),
         ("AgentDateInputBlock", "2025-03-19", True),
         ("AgentDateInputBlock", "not-a-date", False),
+        ("AgentDateInputBlock", "20250319", False),
         ("AgentTimeInputBlock", "09:30:00", True),
         ("AgentTimeInputBlock", "25:99", False),
     ],
