@@ -33,7 +33,7 @@ from backend.api.features.pages.service import (
 from backend.api.features.pages.sources import PageSources
 from backend.copilot.gate.subject import NO_OP, Subject
 from backend.copilot.model import ChatSession
-from backend.data.collections.model import CollectionRowRecord
+from backend.data.collections.model import CollectionRowRecord, HeldFrom, LinkRef
 from backend.data.db_accessors import pages_db
 from backend.util.feature_flag import Flag, is_feature_enabled
 
@@ -51,6 +51,8 @@ _PREVIEW_CHARS = 40_000
 # A collection table's preview: its first rows, cells cut short.
 _PREVIEW_ROWS = 10
 _PREVIEW_CELL_CHARS = 200
+# A link cell's preview: its first links, then one chip counting the rest.
+_PREVIEW_LINKS = 10
 
 
 class PageResponse(ToolResponseBase):
@@ -479,14 +481,17 @@ def _board_row_less(board: PageCollectionBoard) -> PageCollectionBoard | None:
 
 
 def _clip_table(table: PageCollectionTable, room: int) -> PageCollectionTable:
-    """*table*'s first rows with their cells cut short, keeping only the options
-    shown rows use when every option would not fit in *room* characters."""
+    """*table*'s first rows with their cells and links cut short, keeping only
+    the options shown rows use when every option would not fit in *room* characters."""
     rows = [
         row.model_copy(
             update={
                 "key": _clip_cell(row.key),
                 "values": {k: _clip_cell(v) for k, v in row.values.items()},
                 "pending": {k: _clip_cell(v) for k, v in row.pending.items()},
+                "pending_from": {k: _clip_held(h) for k, h in row.pending_from.items()},
+                "links": {k: _clip_links(refs) for k, refs in row.links.items()},
+                "hops": {k: _clip_cell(v) for k, v in row.hops.items()},
             }
         )
         for row in table.rows[:_PREVIEW_ROWS]
@@ -520,6 +525,23 @@ def _used_options(
 
 def _size(model: BaseModel) -> int:
     return len(model.model_dump_json())
+
+
+def _clip_links(refs: list[LinkRef]) -> list[LinkRef]:
+    shown = [
+        ref.model_copy(update={"title": _clip_cell(ref.title)})
+        for ref in refs[:_PREVIEW_LINKS]
+    ]
+    if len(refs) <= _PREVIEW_LINKS:
+        return shown
+    # Like every chip, the one counting the rest opens the linked collection.
+    return [*shown, LinkRef(id="more", title=f"+{len(refs) - _PREVIEW_LINKS} more")]
+
+
+def _clip_held(held: HeldFrom) -> HeldFrom:
+    if not held.titles:
+        return held
+    return held.model_copy(update={"titles": [_clip_cell(t) for t in held.titles]})
 
 
 def _clip_cell(value: Any) -> Any:

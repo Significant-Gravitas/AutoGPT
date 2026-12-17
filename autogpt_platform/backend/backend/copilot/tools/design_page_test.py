@@ -31,12 +31,14 @@ from backend.data.collections.model import (
 
 from . import flag_disabled_tools, get_available_tools
 from .design_page import (
+    _PREVIEW_CELL_CHARS,
     _PREVIEW_CHARS,
     DESIGN_PAGE_TOOL,
     DesignPageTool,
     PageResponse,
     _fit,
     _outside_parts,
+    _page_response,
     pages_disabled_tools,
 )
 
@@ -300,28 +302,47 @@ def test_an_overflowing_row_leaves_its_room_to_the_next_table() -> None:
     assert len(second.rows) == 1
 
 
-def test_a_previewed_rows_link_titles_held_titles_and_hops_reach_the_judge() -> None:
-    table = _table(0, ["deal"], FieldType.TEXT, rows=1)
-    row = table.rows[0]
+@pytest.mark.asyncio
+async def test_a_previewed_rows_links_and_hops_are_cut_and_still_judged() -> None:
+    # Five link cells of 20 long titles each: whole, one row passes the page's budget.
+    long = "t" * 400
+    links = {
+        f"company_{n}": [
+            LinkRef(id=f"c{i}", title=f"Linked {i} {long}") for i in range(20)
+        ]
+        for n in range(5)
+    }
+    table = _table(0, ["deal"], FieldType.TEXT, rows=2)
     table.rows = [
         row.model_copy(
             update={
-                "links": {"company": [LinkRef(id="c1", title="Linked title")]},
-                "pending": {"company": "c2"},
+                "links": links,
+                "pending": {"company_0": "c20"},
                 "pending_from": {
-                    "company": HeldFrom(
-                        writer="workflow:g1", at=row.created_at, titles=["Held title"]
+                    "company_0": HeldFrom(
+                        writer="workflow:g1", at=row.created_at, titles=[f"Held {long}"]
                     )
                 },
-                "hops": {"company.domain": "hop.example"},
+                "hops": {"company_0.domain": f"hop.example {long}"},
             }
         )
+        for row in table.rows
     ]
-
     page = ResolvedPage(title="Deals", sections=[table])
-    parts = str(_outside_parts(page, PageSources()))
 
-    assert all(v in parts for v in ("Linked title", "Held title", "hop.example"))
+    shown = (await _preview(page)).page
+    judged = str(_page_response("", "s1", page, PageSources(), saved=False).outside)
+
+    assert shown is not None
+    (preview,) = shown.sections
+    assert isinstance(preview, PageCollectionTable) and len(preview.rows) == 2
+    row = preview.rows[0]
+    refs = row.links["company_0"]
+    assert [r.id for r in refs] == [f"c{i}" for i in range(10)] + ["more"]
+    assert refs[-1].title == "+10 more"
+    held = row.pending_from["company_0"].titles or []
+    cut = [refs[0].title, held[0], row.hops["company_0.domain"]]
+    assert all(len(t) == _PREVIEW_CELL_CHARS and t in judged for t in cut)
 
 
 @pytest.mark.parametrize("from_outside", [True, False], ids=["a workflow's", "owner's"])
