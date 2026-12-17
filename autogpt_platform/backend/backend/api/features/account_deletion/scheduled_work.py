@@ -35,6 +35,9 @@ STOP_CONCURRENCY = 4
 # How long, in all, the second lookup waits for runs whose stops timed out to end,
 # so a child one of them was starting is listed by then.
 LATE_CHILD_WAIT_SECONDS = 5.0
+# The most the run stops add to the request, under the web proxy's 30 s limit;
+# past it the remaining waits are skipped, the cancels having gone out first.
+RUN_STOPS_DEADLINE_SECONDS = 20.0
 
 _UNFINISHED_STATUSES = [
     ExecutionStatus.INCOMPLETE,
@@ -65,11 +68,8 @@ async def stop_user_work(user_id: str) -> None:
     Best effort: each call that fails is logged and the rest still run, and
     this never raises, so the account can still be closed. Every call is
     bounded in time: it waits up to 5 s for running AutoPilot turns to end,
-    and with every service hung it returns in about a minute, plus up to
-    ``STEP_TIMEOUT_SECONDS`` for each round of run cancels, about
-    ``STOP_WAIT_TIMEOUT_SECONDS`` for every ``STOP_CONCURRENCY`` running runs,
-    each stop cut off at ``STEP_TIMEOUT_SECONDS``, and up to
-    ``LATE_CHILD_WAIT_SECONDS`` for runs that outlast their stop.
+    and with every service hung it returns in about a minute, plus at most
+    ``RUN_STOPS_DEADLINE_SECONDS`` for stopping its unfinished runs.
     """
     if not user_id:
         # An empty id would turn the run listing into "every user's runs".
@@ -168,19 +168,28 @@ async def _detach_triggered_nodes(user_id: str) -> None:
 
 
 async def _stop_unfinished_runs(user_id: str) -> None:
-    run_ids = await _list_unfinished_runs(user_id)
-    slow = await _stop_runs(user_id, run_ids)
-    if not run_ids:
-        return
-    await attempt_step("wait for slow runs to end", user_id, _await_end(user_id, slow))
-    # A run stopped while it started a child run left the child out of the list;
-    # by now the run has ended, so this lookup finds it.
-    listed = set(run_ids)
-    await _stop_runs(
-        user_id,
-        [r for r in await _list_unfinished_runs(user_id) if r not in listed],
-        cascade=True,
-    )
+    try:
+        async with asyncio.timeout(RUN_STOPS_DEADLINE_SECONDS):
+            run_ids = await _list_unfinished_runs(user_id)
+            slow = await _stop_runs(user_id, run_ids)
+            if not run_ids:
+                return
+            await attempt_step(
+                "wait for slow runs to end", user_id, _await_end(user_id, slow)
+            )
+            # A run stopped while it started a child run left the child out of the
+            # list; by now the run has ended, so this lookup finds it.
+            listed = set(run_ids)
+            await _stop_runs(
+                user_id,
+                [r for r in await _list_unfinished_runs(user_id) if r not in listed],
+                cascade=True,
+            )
+    except TimeoutError:
+        logger.warning(
+            f"Account deletion stopped waiting on the runs of user {user_id} after "
+            f"{RUN_STOPS_DEADLINE_SECONDS:.0f}s"
+        )
 
 
 async def _list_unfinished_runs(user_id: str) -> list[str]:
@@ -197,7 +206,12 @@ async def _stop_runs(
 ) -> list[str]:
     """Stop the runs, and return those still running when their stop gave up."""
     # Every cancel goes out first: the slots below bound only the waits for runs to end.
-    await attempt_step("send its runs their cancels", user_id, _send_cancels(run_ids))
+    for run_id in run_ids:
+        await attempt_step(
+            f"send run #{run_id} its cancel",
+            user_id,
+            send_graph_execution_cancel(graph_exec_id=run_id),
+        )
     ended = await gather_bounded(
         (
             attempt_step(
@@ -221,11 +235,6 @@ async def _await_end(user_id: str, run_ids: list[str]) -> None:
 async def _is_unfinished(user_id: str, run_id: str) -> bool:
     status = await get_graph_execution_status(user_id=user_id, execution_id=run_id)
     return status in _UNFINISHED_STATUSES
-
-
-async def _send_cancels(run_ids: list[str]) -> None:
-    for run_id in run_ids:
-        await send_graph_execution_cancel(graph_exec_id=run_id)
 
 
 async def _stop_run(user_id: str, run_id: str, cascade: bool) -> bool:

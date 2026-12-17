@@ -102,7 +102,7 @@ async def test_a_child_run_started_while_its_parent_stops_is_stopped_once(steps)
     steps.lookup.side_effect = lambda **kwargs: (
         [] if kwargs["deleted"] else ["parent", "listed-child"]
     )
-    steps.children.side_effect = lambda run_id: (
+    steps.children.side_effect = lambda run_id, user_id: (
         [c for c in ["listed-child", "late-child"] if c not in stopped]
         if run_id == "parent"
         else []
@@ -111,6 +111,7 @@ async def test_a_child_run_started_while_its_parent_stops_is_stopped_once(steps)
     await _remove()
 
     assert stopped == ["parent", "listed-child", "late-child"]
+    assert {c.kwargs["user_id"] for c in steps.children.await_args_list} == {MEMBER_ID}
     cascades = {
         c.kwargs["graph_exec_id"]: c.kwargs["cascade"]
         for c in steps.stop.await_args_list
@@ -123,7 +124,7 @@ async def test_a_deleted_runs_child_is_stopped_through_it(steps):
     steps.lookup.side_effect = lambda **kwargs: (
         ["deleted-parent"] if kwargs["deleted"] else []
     )
-    steps.children.side_effect = lambda run_id: (
+    steps.children.side_effect = lambda run_id, user_id: (
         ["child"] if run_id == "deleted-parent" else []
     )
 
@@ -152,7 +153,7 @@ async def test_a_listed_child_whose_stop_failed_is_stopped_again_by_its_parent(s
     steps.lookup.side_effect = lambda **kwargs: (
         [] if kwargs["deleted"] else ["parent", "listed-child"]
     )
-    steps.children.side_effect = lambda run_id: (
+    steps.children.side_effect = lambda run_id, user_id: (
         [c for c in ["listed-child"] if c not in ended] if run_id == "parent" else []
     )
 
