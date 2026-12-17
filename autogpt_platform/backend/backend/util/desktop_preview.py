@@ -14,7 +14,6 @@ show.  So a link whose stream is no longer the owner's current one is not
 redirected (``stream_is_current``).
 """
 
-import hashlib
 import hmac
 from typing import Literal, Optional
 from urllib.parse import urlencode
@@ -35,10 +34,11 @@ class DesktopPreview(BaseModel):
     purpose: Literal["e2b-desktop-preview"]
     user_id: str
     url: str
-    # Where the owner's current stream password is kept, and a digest of the
-    # one this link's stream started under.  Absent on links issued before.
+    # Where the owner's current stream password is kept, and the one this
+    # link's stream started under (the encrypted token already carries it in
+    # *url*).  Absent on links issued before.
     stream_key: Optional[str] = None
-    password_digest: Optional[str] = None
+    stream_password: Optional[str] = None
 
 
 def create_preview_link(
@@ -62,7 +62,7 @@ def create_preview_link(
             user_id=user_id,
             url=live_url,
             stream_key=stream_key,
-            password_digest=_digest(password) if password else None,
+            stream_password=password or None,
         ).model_dump()
     )
     return f"/api/proxy/api/desktop-preview?{urlencode({'token': token})}"
@@ -88,15 +88,11 @@ async def stream_is_current(preview: DesktopPreview) -> bool:
     stream behind this link is gone.  A link from before streams were named
     cannot tell, and is taken as current.
     """
-    if preview.stream_key is None or preview.password_digest is None:
+    if preview.stream_key is None or preview.stream_password is None:
         return True
     redis = await get_redis_async()
     raw = await redis.get(preview.stream_key)
     current = raw.decode() if isinstance(raw, bytes) else raw
     if not current:
         return False
-    return hmac.compare_digest(_digest(current), preview.password_digest)
-
-
-def _digest(password: str) -> str:
-    return hashlib.sha256(password.encode()).hexdigest()
+    return hmac.compare_digest(current.encode(), preview.stream_password.encode())
