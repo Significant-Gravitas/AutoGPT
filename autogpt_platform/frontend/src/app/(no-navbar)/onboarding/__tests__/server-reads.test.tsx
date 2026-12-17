@@ -11,7 +11,9 @@ import OnboardingLayout from "../layout";
 import OnboardingPage from "../page";
 import type { OnboardingPrefill } from "../prefill";
 import { readOnboardingPrefill } from "../server/readOnboardingPrefill";
+import { writeLocalProgress } from "../progress";
 import { useOnboardingWizardStore } from "../store";
+import { makeProgress } from "./progress-fixture";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn(), push: vi.fn(), refresh: vi.fn() }),
@@ -234,6 +236,26 @@ describe("/onboarding with the server's first-render reads", () => {
 
     expect(await screen.findByTestId("step-team")).toBeDefined();
     await waitFor(() => expect(browserReads).toEqual(["/api/onboarding"]));
+  });
+
+  test("a later revision this device saved since the server's read is read afresh", async () => {
+    writeLocalProgress(
+      USER_ID,
+      makeProgress({ currentStep: "team" }),
+      false,
+      3,
+    );
+    const prefill = fullPrefill();
+    prefill.onboardingState = {
+      ...prefill.onboardingState!,
+      wizardRevision: 2,
+    };
+    vi.mocked(readOnboardingPrefill).mockResolvedValue(prefill);
+
+    await onboardingPage();
+
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+    expect(browserReads).toEqual(["/api/onboarding"]);
   });
 
   test("the setup placeholder shows until the server's reads answer", async () => {

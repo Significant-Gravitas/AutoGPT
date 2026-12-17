@@ -41,7 +41,8 @@ export function takeServerRead(read: ServerRead | null, userID: string) {
 }
 
 // *serverRead* is the account's onboarding state as the server read it for
-// this page's first render; with it the browser doesn't ask again.
+// this page's first render; with it the browser doesn't ask again, unless
+// this device already holds a later revision (another tab saved since).
 export async function loadWizardProgress(
   userID: string,
   reloadLatest: boolean,
@@ -51,7 +52,10 @@ export async function loadWizardProgress(
   const cached = readLocalProgress(userID);
   const local = reloadLatest ? null : cached;
   try {
-    const result = serverRead
+    const isServerReadCurrent =
+      !!serverRead &&
+      (cached?.revision ?? 0) <= (serverRead.wizardRevision ?? 0);
+    const result = isServerReadCurrent
       ? { status: 200 as const, data: serverRead }
       : await readOnboardingState(abort);
     if (result.status !== 200) throw new Error("Could not load onboarding.");
