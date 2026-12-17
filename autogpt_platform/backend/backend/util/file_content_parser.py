@@ -560,15 +560,15 @@ def check_xlsx_sheet_xml(
 
     Runs before the workbook is opened, because ``load_workbook`` parses a sheet
     that carries no ``<dimension>`` element through to its end, and builds a tree
-    for every part it reads. Each part is counted, so no sheet is reached by a
-    path this would have to resolve to find.
+    for every part it reads. Every member is counted, whatever it is named, since
+    openpyxl takes a sheet's path from the workbook's relationships and does not
+    look at its extension.
     """
     if not zipfile.is_zipfile(file):
         return
     with zipfile.ZipFile(file) as archive:
         for member in archive.infolist():
-            if member.filename.endswith(".xml"):
-                _scan_member_xml(archive, member, source)
+            _scan_member_xml(archive, member, source)
 
 
 def _scan_member_xml(archive: zipfile.ZipFile, member: Any, source: str) -> None:
@@ -586,19 +586,17 @@ def _scan_member_xml(archive: zipfile.ZipFile, member: Any, source: str) -> None
 
 
 def _scan_xml(archive: zipfile.ZipFile, member: Any) -> None:
-    """Check the element, row-cells, listed-cells and depth caps on one part's
+    """Check the element, row-cells, listed-cells and depth caps on one member's
     XML, counting cells as openpyxl reads them.
 
     Only a worksheet's XML is shallow by construction, a theme's is not, so the
-    depth cap stays the sheet's. Cells are a sheet's too: the counters key on the
+    depth cap stays the sheet's, and a member is a worksheet by its root element
+    rather than by its name. Cells are a sheet's too: the counters key on the
     spreadsheet namespace's own row tag.
     """
     from openpyxl.xml.constants import SHEET_MAIN_NS
 
-    cells = _SheetCells(
-        row_tag=f"{SHEET_MAIN_NS} row",
-        is_worksheet="/worksheets/" in f"/{member.filename}",
-    )
+    cells = _SheetCells(namespace=SHEET_MAIN_NS)
     parser = expat.ParserCreate(namespace_separator=" ")
     parser.StartElementHandler = cells.start
     parser.EndElementHandler = cells.end
@@ -606,22 +604,27 @@ def _scan_xml(archive: zipfile.ZipFile, member: Any) -> None:
         for chunk in iter_member(archive, member, max_bytes=MAX_XLSX_MEMBER_BYTES):
             parser.Parse(chunk, False)
         parser.Parse(b"", True)
-    except expat.ExpatError as e:
-        raise ValueError(f"The workbook's XML can't be read: {e}") from e
+    except expat.ExpatError:
+        # A member that is not XML is an image or a binary part; one that is
+        # XML and malformed is openpyxl's to refuse, by the part it needs.
+        return
 
 
 class _SheetCells:
     """Counts cells as openpyxl does: every child of a row is a cell, at the column
     its reference names or else the one after the cell before it."""
 
-    def __init__(self, row_tag: str, is_worksheet: bool = True):
-        self.row_tag = row_tag
-        self.is_worksheet = is_worksheet
+    def __init__(self, namespace: str):
+        self.row_tag = f"{namespace} row"
+        self.worksheet_tag = f"{namespace} worksheet"
+        self.is_worksheet = False
         # Per open element: [cells, column] for a row, None for anything else.
         self.open: list[list[int] | None] = []
         self.listed = self.elements = 0
 
     def start(self, tag: str, attributes: dict[str, str]) -> None:
+        if not self.open:
+            self.is_worksheet = tag == self.worksheet_tag
         if self.is_worksheet and len(self.open) >= MAX_XLSX_SHEET_XML_DEPTH:
             raise XlsxSheetTooLarge(
                 "MAX_XLSX_SHEET_XML_DEPTH",

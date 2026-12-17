@@ -765,9 +765,13 @@ async def test_a_cell_keeps_its_byte_order_mark_on_every_page():
     assert [row for page in pages for row in page] == whole
 
 
-def save_workbook_with_raw_sheet(name: str, sheet_xml: str) -> Path:
+def save_workbook_with_raw_sheet(
+    name: str, sheet_xml: str, member: str = "xl/worksheets/sheet1.xml"
+) -> Path:
     """A workbook whose sheet XML is written here, so it can leave out the
-    <dimension> element openpyxl always writes."""
+    <dimension> element openpyxl always writes, and be stored under any name:
+    openpyxl takes the sheet's path from the relationships, which this rewrites.
+    """
     source = save_workbook(f"source-of-{name}", {"A1": "a"})
     target = Path(get_exec_file_path(GRAPH_EXEC_ID, "")) / name
     replaced = 0
@@ -775,11 +779,74 @@ def save_workbook_with_raw_sheet(name: str, sheet_xml: str) -> Path:
         zipfile.ZipFile(source) as original,
         zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive,
     ):
-        for member in original.infolist():
-            if member.filename == "xl/worksheets/sheet1.xml":
-                archive.writestr(member.filename, sheet_xml)
+        for info in original.infolist():
+            if info.filename == "xl/worksheets/sheet1.xml":
+                archive.writestr(member, sheet_xml)
                 replaced += 1
-            else:
-                archive.writestr(member, original.read(member.filename))
+                continue
+            data = original.read(info.filename)
+            if info.filename in ("xl/_rels/workbook.xml.rels", "[Content_Types].xml"):
+                tail = member.removeprefix("xl/").encode()
+                data = data.replace(b"worksheets/sheet1.xml", tail)
+                data = data.replace(
+                    b"/xl/worksheets/sheet1.xml", b"/" + member.encode()
+                )
+            archive.writestr(info, data)
     assert replaced == 1, f"no sheet to replace in {name}"
     return target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_header", [True, False])
+async def test_a_negative_skip_rows_skips_nothing(has_header):
+    """skip_rows takes any int, and a negative one skipped nothing before the
+    page bounded the sheet walk."""
+    target = save_workbook(
+        "negative-skip.xlsx", {f"A{row}": f"r{row}" for row in range(1, 6)}
+    )
+    inputs = {
+        "file_input": MediaFileType(target.name),
+        "has_header": has_header,
+        "max_rows": 1,
+    }
+
+    none_skipped = await read_rows(**inputs, skip_rows=0)
+    negative = await read_rows(**inputs, skip_rows=-1)
+
+    assert len(none_skipped) == 1
+    assert negative == none_skipped
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cap, at_cap, refusal",
+    [
+        ("MAX_XLSX_SHEET_XML_ELEMENTS", 4, "XML elements"),
+        ("MAX_XLSX_SHEET_XML_DEPTH", 3, "nests its XML"),
+    ],
+)
+async def test_a_sheet_stored_under_any_name_is_refused_before_it_loads(
+    monkeypatch, cap, at_cap, refusal
+):
+    """openpyxl takes a sheet's path from the workbook's relationships and never
+    looks at its name, so the scan counts every member rather than the .xml ones."""
+    import openpyxl
+
+    sheet_xml = (
+        '<?xml version="1.0"?>'
+        f'<worksheet xmlns="{SHEET_MAIN_NS}"><sheetData>'
+        '<row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c></row>'
+        "</sheetData></worksheet>"
+    )
+    target = save_workbook_with_raw_sheet(
+        "named.xlsx", sheet_xml, member="xl/worksheets/sheet1.bin"
+    )
+    monkeypatch.setattr(file_content_parser, cap, at_cap)
+
+    def loaded(*args, **kwargs):
+        raise AssertionError("the workbook was loaded before its XML was checked")
+
+    monkeypatch.setattr(openpyxl, "load_workbook", loaded)
+
+    with pytest.raises(ValueError, match=refusal):
+        await read_rows(file_input=MediaFileType(target.name))

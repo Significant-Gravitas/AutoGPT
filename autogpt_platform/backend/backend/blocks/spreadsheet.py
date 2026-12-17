@@ -309,8 +309,8 @@ def _xlsx_csv_lines(
                 walk_to = min(
                     walk_to,
                     int(input_data.has_header)
-                    + input_data.skip_rows
-                    + input_data.max_rows,
+                    # skip_rows takes any int, and a negative one skips nothing.
+                    + max(input_data.skip_rows, 0) + input_data.max_rows,
                 )
             if walk_to < 1:
                 # openpyxl reads max_row=0 as no bound, and walks the sheet.
