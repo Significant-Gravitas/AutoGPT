@@ -90,16 +90,16 @@ async def test_removing_a_member_stops_their_unfinished_runs_in_the_org(steps):
 @pytest.mark.asyncio
 async def test_a_child_run_started_while_its_parent_stops_is_stopped_once(steps):
     """A child run started while its parent was being stopped is in no lookup;
-    it's found by its parent once the stops have ended. A child that was listed
-    is stopped from the list, so no run is stopped twice."""
+    it's found by its parent once the stops have ended. A listed child that its
+    own stop ended isn't stopped again."""
     stopped: list[str] = []
     steps.stop.side_effect = lambda **kwargs: stopped.append(kwargs["graph_exec_id"])
     steps.lookup.side_effect = lambda **kwargs: (
         [] if kwargs["deleted"] else ["parent", "listed-child"]
     )
     steps.children.side_effect = lambda run_id: (
-        ["listed-child", "late-child"]
-        if run_id == "parent" and run_id in stopped
+        [c for c in ["listed-child", "late-child"] if c not in stopped]
+        if run_id == "parent"
         else []
     )
 
@@ -111,6 +111,32 @@ async def test_a_child_run_started_while_its_parent_stops_is_stopped_once(steps)
         for c in steps.stop.await_args_list
     }
     assert cascades == {"parent": False, "listed-child": False, "late-child": True}
+
+
+@pytest.mark.asyncio
+async def test_a_listed_child_whose_stop_failed_is_stopped_again_by_its_parent(steps):
+    """Its parent's lookup still finds it unfinished, so it gets a second stop."""
+    attempts: list[str] = []
+    ended: set[str] = set()
+
+    async def stop(*, graph_exec_id: str, **_) -> None:
+        attempts.append(graph_exec_id)
+        if attempts.count(graph_exec_id) == 1 and graph_exec_id == "listed-child":
+            raise ConnectionError("cancel not sent")
+        ended.add(graph_exec_id)
+
+    steps.stop.side_effect = stop
+    steps.lookup.side_effect = lambda **kwargs: (
+        [] if kwargs["deleted"] else ["parent", "listed-child"]
+    )
+    steps.children.side_effect = lambda run_id: (
+        [c for c in ["listed-child"] if c not in ended] if run_id == "parent" else []
+    )
+
+    await _remove()
+
+    assert attempts == ["parent", "listed-child", "listed-child"]
+    assert ended == {"parent", "listed-child"}
 
 
 @pytest.mark.asyncio

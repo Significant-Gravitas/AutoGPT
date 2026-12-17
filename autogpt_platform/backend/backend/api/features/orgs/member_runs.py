@@ -47,12 +47,11 @@ async def stop_member_runs(org_id: str, user_id: str) -> None:
         ],
         STOP_CONCURRENCY,
     )
-    # A child started while its parent was being stopped, or given the member's own
-    # org once they left, is in no lookup, so it's found by its parent and cascades.
-    listed = {*visible, *deleted}
+    # Then each run's unfinished children: one in no lookup (started as its parent
+    # stopped, or given the member's own org once they left) or whose stop failed.
     await gather_bounded(
         (
-            _stop_unlisted_children(org_id, user_id, run_id, listed)
+            _stop_unfinished_children(org_id, user_id, run_id)
             for run_id in [*visible, *deleted]
         ),
         STOP_CONCURRENCY,
@@ -76,9 +75,7 @@ async def _unfinished_runs(org_id: str, user_id: str, deleted: bool) -> list[str
         return []
 
 
-async def _stop_unlisted_children(
-    org_id: str, user_id: str, run_id: str, listed: set[str]
-) -> None:
+async def _stop_unfinished_children(org_id: str, user_id: str, run_id: str) -> None:
     try:
         children = await execution_db.get_unfinished_child_graph_execution_ids(run_id)
     except Exception:
@@ -89,8 +86,7 @@ async def _stop_unlisted_children(
         )
         return
     for child_id in children:
-        if child_id not in listed:
-            await _stop(org_id, user_id, child_id, cascade=True)
+        await _stop(org_id, user_id, child_id, cascade=True)
 
 
 async def _stop(
