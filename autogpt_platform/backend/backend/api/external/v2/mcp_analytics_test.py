@@ -11,11 +11,11 @@ from typing import Any
 from unittest import mock
 
 import fastapi
+import httpx2
 import posthog as posthog_contexts
 import pytest
 import pytest_mock
 from fastapi.testclient import TestClient
-import httpx2
 from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.mcpserver import MCPServer

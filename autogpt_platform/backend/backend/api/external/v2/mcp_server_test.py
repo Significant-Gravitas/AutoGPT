@@ -13,9 +13,9 @@ from urllib.parse import urlparse
 import pytest
 import pytest_mock
 from fastapi import HTTPException
-from mcp.server.auth.provider import AccessToken
 from mcp import MCPError
 from mcp.client import Client
+from mcp.server.auth.provider import AccessToken
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, ListToolsResult
