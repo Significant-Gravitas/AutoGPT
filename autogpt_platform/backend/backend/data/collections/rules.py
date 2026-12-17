@@ -97,6 +97,21 @@ def missing_field(rule: CollectionRule, fields: FieldSet) -> str | None:
     )
 
 
+async def missing_through_link(
+    tx: Any, rule: CollectionRule, fields: FieldSet
+) -> str | None:
+    """The first `link.field` *rule* reads whose field the linked collection lacks."""
+    for name in _named(rule):
+        link, _, hop = name.partition(".")
+        via = None if fields.find(name) else fields.find(link)
+        if via is None or via.target is None:
+            continue
+        target = await Collection.prisma(tx).find_unique(where={"id": via.target})
+        if target and FieldSet(stored_fields(target.fields)).find(hop) is None:
+            return name
+    return None
+
+
 def removed_reason(field: str) -> str:
     return f"Its field '{field}' was removed"
 

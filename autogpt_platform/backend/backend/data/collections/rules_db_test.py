@@ -861,7 +861,7 @@ async def test_removing_the_field_a_rule_watches_pauses_it_and_says_why(
         workflow=workflow.library_agent_id,
         inputs={"stage": "deal.stage"},
     )
-    await rule_store.set_rule(user_id, "Notes", reads, workflow)
+    follow_up = await rule_store.set_rule(user_id, "Notes", reads, workflow)
 
     await db.change_schema(
         user_id, "Deals", SchemaChange(remove_fields=["Stage"]), writer=OWNER
@@ -882,10 +882,14 @@ async def test_removing_the_field_a_rule_watches_pauses_it_and_says_why(
     on = RuleUpdate(enabled=True)
     still = await rule_store.update_rule(user_id, deals, score.id, on)
     assert still.paused_reason == "Its field 'stage' was removed"
+    linked = await rule_store.update_rule(user_id, "Notes", follow_up.id, on)
+    assert linked.paused_reason == "Its field 'deal.stage' was removed"
     back = SchemaChange(add_fields=[FieldSpec(name="stage", type=SELECT)])
     await db.change_schema(user_id, "Deals", back, writer=OWNER)
     resumed = await rule_store.update_rule(user_id, deals, score.id, on)
     assert resumed.paused_reason is None
+    relinked = await rule_store.update_rule(user_id, "Notes", follow_up.id, on)
+    assert relinked.paused_reason is None
 
 
 async def test_a_workflow_otto_starts_in_a_rules_run_keeps_the_rules_depth(
