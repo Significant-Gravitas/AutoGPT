@@ -96,6 +96,8 @@ RELATED_ROWS = 20
 MAX_ACTIVITY = 30
 # Tries at a schema change Postgres keeps stopping for a deadlock with a recompute.
 SCHEMA_CHANGE_TRIES = 3
+# Tries at a write Postgres keeps stopping for a deadlock with another write.
+WRITE_TRIES = 3
 
 logger = logging.getLogger(__name__)
 
@@ -155,102 +157,130 @@ async def write_rows(
     whose workflow writes, whose file scope a new file is checked against."""
     zone = await owner_zone(user_id)
     scope = await _file_scope(user_id, expert or expert_of(writer), session)
-    async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection, create=create, writer=writer)
-        cause = await rules.cause_of_write(tx, user_id, run, session)
-        fields = FieldSet(_fields(locked), zone=zone)
-        formulas = await computed.formulas(tx, user_id, locked, fields)
-        key_field = _key_field(fields, locked.keyField)
-        if match_on_key and key_field is None:
-            raise CollectionError(
-                f"'{locked.name}' has no key field to match on; give it one, or add "
-                "without matching"
-            )
-        count = locked.rowCount
-        total = await limits.user_rows(tx, user_id)
-        result = WriteResult(collection=_info(locked, count), rows=[])
-        written: list[CollectionRow] = []
-        for index, raw in enumerate(rows):
-            values = fields.coerce_row(raw, grow=True)
-            key = key_text(values.get(key_field)) if key_field else None
-            step = f"{write_id}#{index}" if write_id and len(rows) > 1 else write_id
-            existing = await _existing(tx, locked.id, key, None if key else step)
-            # The same step's row is its own retry: a redispatch or a client retry.
-            if existing is not None and (
-                key is None or (step is not None and existing.writeId == step)
-            ):
-                written.append(existing)
-                continue
-            values = await links.resolve(
-                tx,
-                locked,
-                fields,
-                values,
-                writer=writer,
-                row_id=existing.id if existing else None,
-                create_missing=create_missing_links,
-                cause=cause,
-            )
-            values = await files.resolve(
-                tx,
-                user_id,
-                fields,
-                values,
-                _as_dict(existing.data) if existing else None,
-                scope,
-            )
-            if existing is not None:
-                if not match_on_key:
+    tried = 0
+    while True:
+        tried += 1
+        try:
+            async with transaction() as tx:
+                locked = await _lock(
+                    tx, user_id, collection, create=create, writer=writer
+                )
+                cause = await rules.cause_of_write(tx, user_id, run, session)
+                fields = FieldSet(_fields(locked), zone=zone)
+                formulas = await computed.formulas(tx, user_id, locked, fields)
+                key_field = _key_field(fields, locked.keyField)
+                if match_on_key and key_field is None:
                     raise CollectionError(
-                        f"A row with {key_field} '{key}' exists; match on key to update it"
+                        f"'{locked.name}' has no key field to match on; give it one, or add "
+                        "without matching"
                     )
-                merged = automated_write(_state(existing), values, _by(writer, cause))
-                for name in merged.held:
-                    result.held[name] = result.held.get(name, 0) + 1
-                saved = (
-                    await _save(
+                count = locked.rowCount
+                total = await limits.user_rows(tx, user_id)
+                result = WriteResult(collection=_info(locked, count), rows=[])
+                written: list[CollectionRow] = []
+                for index, raw in enumerate(rows):
+                    values = fields.coerce_row(raw, grow=True)
+                    key = key_text(values.get(key_field)) if key_field else None
+                    step = (
+                        f"{write_id}#{index}"
+                        if write_id and len(rows) > 1
+                        else write_id
+                    )
+                    existing = await _existing(
+                        tx, locked.id, key, None if key else step
+                    )
+                    # The same step's row is its own retry: a redispatch or a client retry.
+                    if existing is not None and (
+                        key is None or (step is not None and existing.writeId == step)
+                    ):
+                        written.append(existing)
+                        continue
+                    values = await links.resolve(
                         tx,
                         locked,
-                        existing,
-                        merged.state,
+                        fields,
+                        values,
+                        writer=writer,
+                        row_id=existing.id if existing else None,
+                        create_missing=create_missing_links,
+                        cause=cause,
+                    )
+                    if create_missing_links and fields.links():
+                        # A row a missing link added counts too, here or elsewhere.
+                        now = await Collection.prisma(tx).find_unique(
+                            where={"id": locked.id}
+                        )
+                        count = now.rowCount if now else count
+                        total = await limits.user_rows(tx, user_id)
+                    values = await files.resolve(
+                        tx,
+                        user_id,
+                        fields,
+                        values,
+                        _as_dict(existing.data) if existing else None,
+                        scope,
+                    )
+                    if existing is not None:
+                        if not match_on_key:
+                            raise CollectionError(
+                                f"A row with {key_field} '{key}' exists; match on key to update it"
+                            )
+                        merged = automated_write(
+                            _state(existing), values, _by(writer, cause)
+                        )
+                        for name in merged.held:
+                            result.held[name] = result.held.get(name, 0) + 1
+                        saved = (
+                            await _save(
+                                tx,
+                                locked,
+                                existing,
+                                merged.state,
+                                writer,
+                                fields,
+                                key=key,
+                                cause=cause,
+                                formulas=formulas,
+                            )
+                            if merged.changed
+                            else existing
+                        )
+                        result.updated += int(merged.changed)
+                        written.append(saved)
+                        continue
+                    limits.refuse_when_full(locked.name, count, total)
+                    created = await _insert(
+                        tx,
+                        locked,
+                        new_row(values, by_person=False),
                         writer,
                         fields,
-                        key=key,
+                        key,
+                        step,
                         cause=cause,
                         formulas=formulas,
                     )
-                    if merged.changed
-                    else existing
+                    count += 1
+                    total += 1
+                    result.added += 1
+                    written.append(created)
+                await formulas.finish(writer, cause)
+                locked = await _store_fields(tx, locked, fields)
+        except DataError as e:
+            # A write locks its own collection before those it adds rows to, so two
+            # writes can wait on each other's; a fresh transaction goes after.
+            if sqlstate_of(e) != DEADLOCK_DETECTED:
+                raise
+            if tried == WRITE_TRIES:
+                logger.error(
+                    "A collection write deadlocked on every try",
+                    extra={"user_id": user_id, "tries": tried},
                 )
-                result.updated += int(merged.changed)
-                written.append(saved)
-                continue
-            if create_missing_links and fields.links():
-                # A row a missing link added above counts too, here or elsewhere.
-                now = await Collection.prisma(tx).find_unique(where={"id": locked.id})
-                count = now.rowCount if now else count
-                total = await limits.user_rows(tx, user_id)
-            limits.refuse_when_full(locked.name, count, total)
-            created = await _insert(
-                tx,
-                locked,
-                new_row(values, by_person=False),
-                writer,
-                fields,
-                key,
-                step,
-                cause=cause,
-                formulas=formulas,
-            )
-            count += 1
-            total += 1
-            result.added += 1
-            written.append(created)
-        await formulas.finish(writer, cause)
-        locked = await _store_fields(tx, locked, fields)
-    result.collection = _info(locked, count)
-    result.rows = await _with_links(user_id, written, fields.fields)
-    return result
+                raise
+            continue
+        result.collection = _info(locked, count)
+        result.rows = await _with_links(user_id, written, fields.fields)
+        return result
 
 
 async def update_row(

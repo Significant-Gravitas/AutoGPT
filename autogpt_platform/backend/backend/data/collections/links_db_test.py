@@ -456,6 +456,17 @@ async def test_a_row_a_missing_self_link_adds_counts_toward_the_row_limit(
         )
     assert [r.key for r in await _rows(user_id, "Tasks")] == ["Plan"]
 
+    # A match adds no row, so it goes ahead and reports the row its link added.
+    matched = await db.write_rows(
+        user_id,
+        "Tasks",
+        [{"task": "Plan", "after": "Build"}],
+        writer=SYNC,
+        match_on_key=True,
+        create_missing_links=True,
+    )
+    assert matched.collection.row_count == 2
+
 
 async def test_another_users_collection_and_rows_are_no_link_target(
     user_id: str, crm: dict[str, str]

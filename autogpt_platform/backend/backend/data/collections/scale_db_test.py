@@ -18,7 +18,7 @@ from backend.data.db import query_raw_with_schema, transaction
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
-from . import db
+from . import db, links
 from .fields import FieldSet
 from .model import (
     MAX_GROUPS,
@@ -72,28 +72,79 @@ async def test_the_stored_count_stays_true_under_concurrent_adds_and_deletes(
         return await real_lock(*args, **kwargs)
 
     monkeypatch.setattr(db, "_lock", all_start_together)
-    await asyncio.wait_for(
-        asyncio.gather(
-            db.delete_rows(user_id, "Tickets", row_ids=doomed[:4], writer=SYNC),
-            *[
+    # A TaskGroup cancels and awaits the other writers when one fails.
+    async with asyncio.timeout(60), asyncio.TaskGroup() as group:
+        group.create_task(
+            db.delete_rows(user_id, "Tickets", row_ids=doomed[:4], writer=SYNC)
+        )
+        for batch in range(3):
+            group.create_task(
                 db.write_rows(
                     user_id,
                     "Tickets",
                     [{"ticket": f"N-{batch}-{n}"} for n in range(5)],
                     writer=SYNC,
                 )
-                for batch in range(3)
-            ],
-            db.delete_rows(user_id, "Tickets", row_ids=doomed[4:7], writer=SYNC),
-        ),
-        timeout=60,
-    )
+            )
+        group.create_task(
+            db.delete_rows(user_id, "Tickets", row_ids=doomed[4:7], writer=SYNC)
+        )
 
     assert await _real_count(collection_id) == (12 + 15 - 7, 12 + 15 - 7)
     listed = await db.get_collection(user_id, collection_id)
     assert listed is not None and listed.row_count == 20
     await db.delete_collection(user_id, collection_id)
     assert await Collection.prisma().find_unique(where={"id": collection_id}) is None
+
+
+async def test_two_writes_adding_rows_to_each_others_link_targets_both_land(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    for name in ("Companies", "People"):
+        await db.create_collection(
+            user_id,
+            name,
+            [FieldSpec(name="key", type=FieldType.TEXT)],
+            "key",
+            writer=OWNER,
+        )
+    company = FieldSpec(name="company", type=FieldType.LINK, target="Companies")
+    person = FieldSpec(name="person", type=FieldType.LINK, target="People")
+    for name, fields in (("Deals", [company, person]), ("Leads", [person, company])):
+        title = FieldSpec(name="title", type=FieldType.TEXT)
+        await db.create_collection(
+            user_id, name, [title, *fields], "title", writer=OWNER
+        )
+    # Each write adds the row its first link misses, then waits for the other's.
+    barrier = asyncio.Barrier(2)
+    real_add = links._add_by_key
+    waited: set[asyncio.Task[Any]] = set()
+
+    async def add_then_wait(*args: Any, **kwargs: Any) -> str:
+        added = await real_add(*args, **kwargs)
+        task = asyncio.current_task()
+        if task is not None and task not in waited:
+            waited.add(task)
+            await asyncio.wait_for(barrier.wait(), timeout=10)
+        return added
+
+    monkeypatch.setattr(links, "_add_by_key", add_then_wait)
+    rows = {
+        "Deals": {"title": "Pilot", "company": "oko.studio", "person": "ana"},
+        "Leads": {"title": "Ben", "person": "ben", "company": "brightline.io"},
+    }
+    async with asyncio.timeout(60), asyncio.TaskGroup() as group:
+        for name, row in rows.items():
+            group.create_task(
+                db.write_rows(
+                    user_id, name, [row], writer=SYNC, create_missing_links=True
+                )
+            )
+
+    for name in ("Companies", "People"):
+        listed = await db.get_collection(user_id, name)
+        assert listed is not None
+        assert await _real_count(listed.id) == (2, 2)
 
 
 async def _tickets(user_id: str, count: int) -> str:
