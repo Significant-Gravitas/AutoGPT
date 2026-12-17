@@ -223,7 +223,7 @@ async def test_an_expert_writes_only_files_in_its_scope(
         with pytest.raises(CollectionError, match="outside this expert's scope"):
             await write()
         after = await db.get_row(user, "Expenses", key="Taxi")
-        assert (after.values.get("copy") if after else None) is None
+        assert (after.values.get("copy") if copied else after) is None
         return
     await write()
     taxi = await db.get_row(user, "Expenses", key="Taxi")
