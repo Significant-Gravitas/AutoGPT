@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import { Text } from "@/components/atoms/Text/Text";
 
-export const metadata: Metadata = { title: "Desktop view ended" };
+export const metadata: Metadata = {
+  title: "Desktop view ended – AutoGPT Platform",
+};
 
 export default function DesktopScreenOffPage() {
   return (
