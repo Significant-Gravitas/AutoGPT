@@ -124,6 +124,23 @@ class _InFlight:
         self._flights: dict[Any, asyncio.Future[Any]] = {}
         self.turns = asyncio.Semaphore(max_concurrent)
 
+    async def run_batch(self, key: str, compute: Callable[[], Awaitable[T]]) -> T:
+        """Share an unversioned batch only until its database read starts.
+
+        Without a generation, a later caller could arrive after another
+        worker cleared the cache and must not join a read already in progress.
+        """
+        batch_key = (None, key)
+
+        async def read() -> T:
+            async with self.turns:
+                # Admit concurrent misses even when Redis failed immediately.
+                await asyncio.sleep(0)
+                del self._flights[batch_key]
+                return await compute()
+
+        return await self.run(batch_key, read, _private_copies)
+
     async def run(
         self,
         key: Any,
@@ -498,14 +515,13 @@ def cached(
                     try:
                         namespace = _namespace(await _generation())
                     except Exception as exc:
-                        # A different worker may clear the cache while Redis
-                        # reads fail here. Limit concurrency, but don't share
-                        # a result without knowing its generation.
                         logger.warning(
                             "Cannot read cache generation for %s: %r", func_name, exc
                         )
-                        async with _in_flight().turns:
-                            return await target_func(*args, **kwargs)
+                        return await _in_flight().run_batch(
+                            _make_redis_key(key, func_name),
+                            lambda: target_func(*args, **kwargs),
+                        )
                 redis_key = _make_redis_key(key, namespace) if shared_cache else ""
 
                 if shared_cache:

@@ -1821,9 +1821,15 @@ class TestSharedCacheOnAnEventLoop:
         assert calls == 1
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("versioned", [False, True])
+    @pytest.mark.parametrize(
+        "versioned, generation_available",
+        [(False, False), (True, False), (True, True)],
+    )
     async def test_callers_missing_a_key_share_one_computation_while_redis_is_unreachable(
-        self, monkeypatch: pytest.MonkeyPatch, versioned: bool
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        versioned: bool,
+        generation_available: bool,
     ):
         """Nothing is stored while Redis can't be reached, so without sharing,
         each caller would compute the value in turn. Each gets a copy of its
@@ -1836,10 +1842,13 @@ class TestSharedCacheOnAnEventLoop:
                 raise RedisConnectionError("Redis value is unreachable")
 
         async def unreachable():
+            if not generation_available:
+                raise RedisConnectionError("Redis is unreachable")
             return MissingValues()
 
         monkeypatch.setattr(cache_module, "_get_async_redis", unreachable)
-        everyone_in = callers_in_flight(monkeypatch, 3)
+        count = 20
+        everyone_in = callers_in_flight(monkeypatch, count)
         finish = asyncio.Event()
         calls = 0
 
@@ -1851,7 +1860,7 @@ class TestSharedCacheOnAnEventLoop:
             return {"answer": key}
 
         key = _unique("unreachable")
-        callers = [asyncio.create_task(unreachable_lookup(key)) for _ in range(3)]
+        callers = [asyncio.create_task(unreachable_lookup(key)) for _ in range(count)]
         try:
             async with asyncio.timeout(_HANG_SECONDS):
                 await everyone_in.wait()
@@ -1861,8 +1870,8 @@ class TestSharedCacheOnAnEventLoop:
             finish.set()
             async with asyncio.timeout(_HANG_SECONDS):
                 await asyncio.gather(*callers, return_exceptions=True)
-        assert results == [{"answer": key}] * 3
-        assert len({id(result) for result in results}) == 3
+        assert results == [{"answer": key}] * count
+        assert len({id(result) for result in results}) == count
         assert calls == 1
 
     @pytest.mark.asyncio
