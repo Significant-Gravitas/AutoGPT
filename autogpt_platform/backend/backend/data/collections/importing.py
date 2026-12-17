@@ -360,7 +360,7 @@ def _refusal(fields: FieldSet, values: dict[str, Any], key: str | None) -> str |
     if key is not None and values.get(key) is None:
         return f"It has no {key}"
     try:
-        check_row_size(fields.coerce_row(values, grow=False))
+        check_row_size(fields.coerce_row(values, grow=False), fields)
     except CollectionError as error:
         return str(error)
     return None

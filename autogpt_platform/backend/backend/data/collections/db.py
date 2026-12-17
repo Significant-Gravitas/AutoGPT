@@ -902,6 +902,8 @@ async def keep_pending_values(
 async def delete_collection(user_id: str, collection: str) -> bool:
     """Deletes the collection and its rows; refused while another collection links to it."""
     async with transaction() as tx:
+        # First, as a formula change takes it, so one of the two sees the other.
+        await computed.lock_schema_changes(tx, user_id)
         try:
             found = await _lock(tx, user_id, collection, create=False)
         except CollectionNotFoundError:
@@ -966,7 +968,9 @@ async def change_schema(
                     )
                     raise
                 continue
-            if claimed and computed.formulas_moved(locked, updated):
+            if claimed and (
+                computed.formulas_moved(locked, updated) or change.adds_back()
+            ):
                 await computed.recompute(user_id, updated.id)
             return _info(updated, updated.rowCount)
     finally:
@@ -1195,7 +1199,7 @@ async def _insert(
     formulas: computed.Formulas,
 ) -> CollectionRow:
     state = state.model_copy(update={"data": await formulas.row(None, state.data)})
-    check_row_size(state.data)
+    check_row_size(state.data, fields)
     created = await CollectionRow.prisma(tx).create(
         data={
             "collectionId": locked.id,
@@ -1230,7 +1234,7 @@ async def _save(
     formulas: computed.Formulas,
 ) -> CollectionRow:
     state = state.model_copy(update={"data": await formulas.row(row.id, state.data)})
-    check_row_size(state.data)
+    check_row_size(state.data, fields)
     saved = await CollectionRow.prisma(tx).update(
         where={"id": row.id},
         data={

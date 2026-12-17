@@ -2,6 +2,8 @@ import { useEffect, useRef } from "react";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { usePostV1UpdateUserTimezone } from "@/app/api/__generated__/endpoints/auth/auth";
+import { invalidateZoneReaders } from "@/lib/react-query/invalidateZoneReaders";
+import { useQueryClient } from "@tanstack/react-query";
 
 /**
  * Hook to silently detect and set user's timezone ONLY during actual onboarding flow
@@ -10,6 +12,7 @@ import { usePostV1UpdateUserTimezone } from "@/app/api/__generated__/endpoints/a
  */
 export const useOnboardingTimezoneDetection = () => {
   const updateTimezone = usePostV1UpdateUserTimezone();
+  const queryClient = useQueryClient();
   const hasAttemptedDetection = useRef(false);
   const pathname = usePathname();
   const { user, isUserLoading } = useAuth();
@@ -47,10 +50,11 @@ export const useOnboardingTimezoneDetection = () => {
           return;
         }
 
-        // Fire-and-forget timezone update - we don't need to wait for response
-        updateTimezone.mutate({
-          data: { timezone: browserTimezone } as any,
-        });
+        // Fire-and-forget; what reads the zone is refreshed once it is saved.
+        updateTimezone.mutate(
+          { data: { timezone: browserTimezone } as any },
+          { onSuccess: () => void invalidateZoneReaders(queryClient) },
+        );
 
         console.info(
           `Timezone automatically set to ${browserTimezone} during onboarding flow`,
@@ -65,5 +69,5 @@ export const useOnboardingTimezoneDetection = () => {
     };
 
     detectAndSetTimezone();
-  }, [isOnOnboardingRoute, updateTimezone, user, isUserLoading]); // Use computed boolean to reduce re-renders
+  }, [isOnOnboardingRoute, updateTimezone, queryClient, user, isUserLoading]); // Use computed boolean to reduce re-renders
 };

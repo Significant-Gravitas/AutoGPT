@@ -52,11 +52,13 @@ async def resolve(
     if not names:
         return values
     held = {
-        ref["file_id"]: ref
+        (name, ref["file_id"]): ref
         for name in names
         for ref in _refs((current or {}).get(name))
     }
-    wanted = {ref["file_id"] for name in names for ref in values[name]} - held.keys()
+    wanted = {
+        r["file_id"] for n in names for r in values[n] if (n, r["file_id"]) not in held
+    }
     found = await _owned(tx, user_id, wanted)
     missing = sorted(wanted - found.keys())
     if missing:
@@ -65,8 +67,13 @@ async def resolve(
         raise CollectionError(f"There's no file '{shown}' in your files")
     if scope is not None:
         await _refuse_outside(tx, scope, found)
-    known = {**held, **found}
-    return {**values, **{n: [known[r["file_id"]] for r in values[n]] for n in names}}
+    return {
+        **values,
+        **{
+            n: [held.get((n, r["file_id"])) or found[r["file_id"]] for r in values[n]]
+            for n in names
+        },
+    }
 
 
 async def mark_removed(
@@ -74,6 +81,9 @@ async def mark_removed(
 ) -> None:
     """Each file a cell names but the owner has since deleted, marked removed."""
     names = [f.name for f in fields.fields if f.type is FieldType.FILE]
+    for record in records:
+        # A file's name and details come from Files, not from what the owner typed.
+        record.typed_fields = [n for n in record.typed_fields if n not in names]
     ids = {
         ref["file_id"]
         for record in records

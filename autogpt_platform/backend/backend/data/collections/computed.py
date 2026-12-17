@@ -5,6 +5,7 @@ transaction, and a changed formula recomputes its collection in batches."""
 
 import json
 import logging
+import math
 from typing import Any
 
 from prisma.errors import DataError
@@ -217,10 +218,14 @@ async def refresh_readers(
     links = FieldSet(stored_fields(collection.fields)).links()
     written_ids = list({after.id for _, after in written})
     for reader in readers:
+        plan = await plan_for(
+            tx, user_id, reader, FieldSet(stored_fields(reader.fields))
+        )
+        rolled = {r.link for c in plan for r in c.rollups if r.source == collection.id}
         rolling_up = {
             target
             for link in links
-            if link.target == reader.id
+            if link.target == reader.id and link.name in rolled
             for before, after in written
             for row in (before, after)
             if row is not None
@@ -587,7 +592,11 @@ async def _rollup_values(
 def _rollup_value(rollup: Rollup, value: Any) -> Any:
     if value is None or rollup.type is FieldType.DATE:
         return value
-    return int(value) if rollup.fn == "count" else float(value)
+    if rollup.fn == "count":
+        return int(value)
+    # A numeric sum can pass a float's range, which no formula can take.
+    number = float(value)
+    return number if math.isfinite(number) else None
 
 
 def _aggregate(rollup: Rollup) -> str:

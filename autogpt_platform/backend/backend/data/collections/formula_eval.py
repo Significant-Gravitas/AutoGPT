@@ -4,6 +4,7 @@ read through its links and its roll-ups over the rows that link here.
 A missing input or a division by zero leaves the cell empty, because a zero
 would read as a result; joining text treats a missing part as no text."""
 
+import json
 import math
 from datetime import date
 from typing import Any
@@ -58,7 +59,7 @@ class Evaluator:
             )
             return _as(read, node.type)
         if node.op == "rollup":
-            return self.rollups.get(f"{node.value}:{':'.join(node.path)}")
+            return self.rollups.get(json.dumps([node.value, *node.path]))
         if node.op == "neg":
             operand = self.value(node.args[0])
             return None if operand is None else -float(operand)

@@ -1098,22 +1098,34 @@ async def test_two_rows_that_link_to_each_other_are_edited_at_once(
     assert await _link_triples(crm["companies"]) == {(tidewell, "lead", pilot.id)}
 
 
+@pytest.mark.parametrize("lines_link_each_other", [False, True])
 async def test_a_line_linking_to_its_invoice_while_the_invoice_is_deleted_does_not_deadlock(
-    user_id: str, monkeypatch: pytest.MonkeyPatch
+    user_id: str, monkeypatch: pytest.MonkeyPatch, lines_link_each_other: bool
 ):
     await _invoices_with_lines(user_id)
     corrects = FieldSpec(name="corrects", type=LINK, target="Invoices")
     await db.change_schema(
         user_id, "Lines", SchemaChange(add_fields=[corrects]), writer=OWNER
     )
-    # Line 1b's id sorts after its invoice's, so an id-order lock takes INV-1 first.
-    await execute_raw_with_schema(
-        'UPDATE {schema_prefix}"CollectionRow" SET "id" = $1 '
-        'WHERE "userId" = $2 AND "key" = $3',
-        f"ffffffff-ffff-4fff-bfff-{uuid.uuid4().hex[:12]}",
-        user_id,
-        "1b",
-    )
+    # Both lines' ids sort after their invoice's, so an id-order lock takes INV-1 first.
+    for line, line_id in (("1a", "fffffffe"), ("1b", "ffffffff")):
+        await execute_raw_with_schema(
+            'UPDATE {schema_prefix}"CollectionRow" SET "id" = $1 '
+            'WHERE "userId" = $2 AND "key" = $3',
+            f"{line_id}-ffff-4fff-bfff-{uuid.uuid4().hex[:12]}",
+            user_id,
+            line,
+        )
+    if lines_link_each_other:
+        # A loop no order covers, among the lines; INV-1 still goes after it.
+        related = FieldSpec(name="related", type=LINK, target="Lines")
+        await db.change_schema(
+            user_id, "Lines", SchemaChange(add_fields=[related]), writer=OWNER
+        )
+        for line, other in (("1a", "1b"), ("1b", "1a")):
+            await db.update_row(
+                user_id, "Lines", {"related": other}, writer=SYNC, key=line
+            )
     real_one, real_delete = db._one, links.delete_rows
     deleting: list[asyncio.Task[int]] = []
     failed: list[Exception] = []

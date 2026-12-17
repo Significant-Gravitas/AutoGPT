@@ -12,7 +12,10 @@ from prisma.models import (
     AgentGraph,
     AgentGraphExecution,
     CollectionRowChange,
+    CollectionRule,
     CollectionRuleFire,
+    Expert,
+    ExpertWorkflow,
     LibraryAgent,
 )
 
@@ -211,15 +214,40 @@ async def test_a_lost_run_is_not_started_again_once_its_owner_has_collections_of
     assert fire is not None and (fire.status, fire.error) == left
 
 
+async def test_an_experts_lost_run_is_not_started_again_once_it_lost_the_workflow(
+    user_id: str,
+):
+    expert = await Expert.prisma().create(
+        data={"ownerUserId": user_id, "name": "Scout", "role": "Sales", "identity": "."}
+    )
+    (lost,) = await _lost_claims(user_id, ["Annual plan"], expert_id=expert.id)
+    # As experts_db.remove_workflow takes it away, in the hour before the sweep.
+    await ExpertWorkflow.prisma().delete_many(where={"expertId": expert.id})
+
+    assert lost.expert_id == expert.id
+    assert await _swept(user_id, LATER) == []
+    fire = await CollectionRuleFire.prisma().find_unique(where={"id": lost.fire_id})
+    rule = await CollectionRule.prisma().find_unique(where={"id": lost.rule_id})
+    assert fire is not None and fire.error == rule_dispatch.UNINSTALLED
+    assert rule is not None and rule.pausedReason == rule_dispatch.UNINSTALLED
+
+
 async def _lost_claim(user_id: str) -> RuleStart:
     (start,) = await _lost_claims(user_id, ["Annual plan"])
     return start
 
 
-async def _lost_claims(user_id: str, deals: list[str]) -> list[RuleStart]:
+async def _lost_claims(
+    user_id: str, deals: list[str], expert_id: str | None = None
+) -> list[RuleStart]:
     """A rule's runs claimed at CLAIMED whose starts never happened, as when the
-    scheduler dies between the claim and the start."""
+    scheduler dies between the claim and the start; *expert_id*'s, if given."""
     workflow = await _workflow(user_id)
+    if expert_id:
+        await ExpertWorkflow.prisma().create(
+            data={"expertId": expert_id, "libraryAgentId": workflow.library_agent_id}
+        )
+        workflow = workflow.model_copy(update={"expert_id": expert_id})
     spec = RuleSpec.model_validate(
         {
             "name": "Welcome",
