@@ -11,6 +11,7 @@ from backend.data.human_review import (
     _CardChat,
     _WaitingReviewID,
     cancel_pending_reviews_for_execution,
+    create_auto_approval_record,
     get_or_create_human_review,
     get_pending_reviews_for_execution,
     get_pending_reviews_for_user,
@@ -18,6 +19,7 @@ from backend.data.human_review import (
     get_waiting_card_chat,
     has_pending_reviews_for_graph_exec,
     process_all_reviews_for_execution,
+    record_gate_approval,
 )
 
 
@@ -27,6 +29,15 @@ def no_alert_sync(mocker: pytest_mock.MockFixture):
     tests' own loops; `notifications/review_alerts_test.py` covers it."""
     return mocker.patch(
         "backend.data.human_review.sync_awaiting_review", new=AsyncMock()
+    )
+
+
+@pytest.fixture(autouse=True)
+def _personal_org(mocker: pytest_mock.MockerFixture):
+    """A review written without an org takes the user's personal one."""
+    mocker.patch(
+        "backend.data.tenancy.personal_org_tenancy",
+        AsyncMock(return_value=("org-personal", "team-default")),
     )
 
 
@@ -59,11 +70,12 @@ async def test_get_or_create_human_review_new(
     sample_db_review,
 ):
     """Test creating a new human review"""
-    # Mock the upsert to return a new review (created_at == updated_at)
+    # No review yet, so the upsert writes one
     sample_db_review.status = ReviewStatus.WAITING
     sample_db_review.processed = False
 
     mock_prisma = mocker.patch("backend.data.human_review.PendingHumanReview.prisma")
+    mock_prisma.return_value.find_unique = AsyncMock(return_value=None)
     mock_prisma.return_value.upsert = AsyncMock(return_value=sample_db_review)
 
     result = await get_or_create_human_review(
@@ -93,7 +105,7 @@ async def test_get_or_create_human_review_approved(
     sample_db_review.reviewMessage = "Looks good"
 
     mock_prisma = mocker.patch("backend.data.human_review.PendingHumanReview.prisma")
-    mock_prisma.return_value.upsert = AsyncMock(return_value=sample_db_review)
+    mock_prisma.return_value.find_unique = AsyncMock(return_value=sample_db_review)
 
     result = await get_or_create_human_review(
         user_id="test-user-123",
@@ -111,6 +123,64 @@ async def test_get_or_create_human_review_approved(
     assert result.status == ReviewStatus.APPROVED
     assert result.data == {"data": "test payload"}
     assert result.message == "Looks good"
+
+
+_REVIEW_WRITES = {
+    "review": lambda: get_or_create_human_review(
+        user_id="test-user-123",
+        node_exec_id="test_node_123",
+        graph_exec_id="test_graph_exec_456",
+        graph_id="test_graph_789",
+        graph_version=1,
+        input_data={"data": "test payload"},
+        message="Please review",
+        editable=True,
+        alert=False,
+    ),
+    "gate approval": lambda: record_gate_approval(
+        user_id="test-user-123",
+        node_exec_id="test_node_123",
+        graph_exec_id="test_graph_exec_456",
+        graph_id="test_graph_789",
+        graph_version=1,
+        input_data={"data": "test payload"},
+        block_name="Send email",
+        message="Approved in chat",
+    ),
+    "auto-approval record": lambda: create_auto_approval_record(
+        user_id="test-user-123",
+        node_id="node-1",
+        payload={"data": "test payload"},
+        graph_exec_id="test_graph_exec_456",
+        graph_id="test_graph_789",
+        graph_version=1,
+    ),
+}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("write", list(_REVIEW_WRITES))
+async def test_a_review_found_again_looks_up_no_org(
+    mocker: pytest_mock.MockFixture, sample_db_review, write: str
+):
+    """A resumed run finds its review as it stands: the org and team a review
+    is written to are looked up only for a new one."""
+    tenancy = mocker.patch(
+        "backend.data.human_review.tenancy_for_new_row",
+        AsyncMock(return_value=("org-personal", "team-default")),
+    )
+    mocker.patch(
+        "backend.data.human_review.get_graph_execution_meta",
+        AsyncMock(return_value=Mock(organization_id=None, team_id=None)),
+    )
+    mock_prisma = mocker.patch("backend.data.human_review.PendingHumanReview.prisma")
+    mock_prisma.return_value.find_unique = AsyncMock(return_value=sample_db_review)
+    mock_prisma.return_value.upsert = AsyncMock(return_value=sample_db_review)
+
+    await _REVIEW_WRITES[write]()
+
+    tenancy.assert_not_awaited()
+    mock_prisma.return_value.upsert.assert_not_awaited()
 
 
 @pytest.mark.asyncio(loop_scope="function")
