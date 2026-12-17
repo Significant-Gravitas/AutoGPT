@@ -20,12 +20,15 @@ from backend.api.features.account_deletion.scheduled_work import (
 )
 from backend.data.execution import ExecutionStatus
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
+from backend.executor.utils import CancelExecutionEvent
 from backend.util.exceptions import NotFoundError
 
 MODULE = "backend.api.features.account_deletion.scheduled_work"
 AUTOPILOT_MODULE = "backend.api.features.account_deletion.autopilot_work"
 BEST_EFFORT_MODULE = "backend.api.features.account_deletion.best_effort"
 USER_ID = "user-1"
+# Ends a test that hangs; far longer than any wait a passing test makes.
+_HANG_SECONDS = 10
 
 
 def _graph_schedule(job_id: str, schedule_id: str | None) -> GraphExecutionJobInfo:
@@ -99,8 +102,10 @@ def stop_run(mocker: MockerFixture) -> AsyncMock:
 
 
 @pytest.fixture(autouse=True)
-def send_cancel(mocker: MockerFixture) -> AsyncMock:
-    return mocker.patch(f"{MODULE}.send_graph_execution_cancel", new_callable=AsyncMock)
+def cancel_queue(mocker: MockerFixture) -> AsyncMock:
+    queue = AsyncMock()
+    mocker.patch("backend.executor.utils.get_async_execution_queue", return_value=queue)
+    return queue
 
 
 @pytest.fixture(autouse=True)
@@ -188,15 +193,12 @@ async def test_running_executions_are_stopped(
 
     await stop_user_work(USER_ID)
 
-    lookup = call(
-        user_id=USER_ID,
-        statuses=[
-            ExecutionStatus.INCOMPLETE,
-            ExecutionStatus.QUEUED,
-            ExecutionStatus.RUNNING,
-        ],
-    )
-    assert list_runs.await_args_list == [lookup, lookup]
+    idle = [ExecutionStatus.INCOMPLETE, ExecutionStatus.QUEUED]
+    assert list_runs.await_args_list == [
+        call(user_id=USER_ID, statuses=idle),
+        call(user_id=USER_ID, statuses=[ExecutionStatus.RUNNING]),
+        call(user_id=USER_ID, statuses=[*idle, ExecutionStatus.RUNNING]),
+    ]
     assert stop_run.await_args_list == [
         call(
             user_id=USER_ID,
@@ -258,11 +260,11 @@ async def test_every_run_is_sent_its_cancel_before_any_stop_waits(
     scheduler: MagicMock,
     list_runs: AsyncMock,
     stop_run: AsyncMock,
-    send_cancel: AsyncMock,
+    cancel_queue: AsyncMock,
 ):
     """A run waiting for one of the few stop slots has already been told to stop."""
     runs = [f"run-{n}" for n in range(3 * STOP_CONCURRENCY)]
-    list_runs.return_value = runs
+    list_runs.side_effect = _runs(running=runs)
     waits = asyncio.Event()
 
     async def stop(**_: object) -> None:
@@ -272,8 +274,7 @@ async def test_every_run_is_sent_its_cancel_before_any_stop_waits(
     deletion = asyncio.create_task(stop_user_work(USER_ID))
     try:
         await asyncio.wait_for(_stops_started(stop_run), timeout=10)
-        sent = [c.kwargs["graph_exec_id"] for c in send_cancel.await_args_list]
-        assert sorted(sent) == sorted(runs)
+        assert sorted(_cancelled(cancel_queue)) == sorted(runs)
     finally:
         waits.set()
         await deletion
@@ -289,26 +290,25 @@ async def test_a_cancel_that_fails_doesnt_hold_back_the_others(
     scheduler: MagicMock,
     list_runs: AsyncMock,
     stop_run: AsyncMock,
-    send_cancel: AsyncMock,
+    cancel_queue: AsyncMock,
 ):
     runs = [f"run-{n}" for n in range(3 * STOP_CONCURRENCY)]
-    list_runs.return_value = runs
+    list_runs.side_effect = _runs(running=runs)
     waits = asyncio.Event()
 
-    async def cancel(*, graph_exec_id: str) -> None:
-        if graph_exec_id == "run-0":
+    async def publish(*, message: str, **_: object) -> None:
+        if CancelExecutionEvent.model_validate_json(message).graph_exec_id == "run-0":
             raise ConnectionError("broker unavailable")
 
     async def stop(**_: object) -> None:
         await waits.wait()
 
-    send_cancel.side_effect = cancel
+    cancel_queue.publish_message.side_effect = publish
     stop_run.side_effect = stop
     deletion = asyncio.create_task(stop_user_work(USER_ID))
     try:
         await asyncio.wait_for(_stops_started(stop_run), timeout=10)
-        sent = [c.kwargs["graph_exec_id"] for c in send_cancel.await_args_list]
-        assert sorted(sent) == sorted(runs)
+        assert sorted(_cancelled(cancel_queue)) == sorted(runs)
     finally:
         waits.set()
         await deletion
@@ -319,14 +319,14 @@ async def test_a_stop_that_hangs_cannot_carry_the_step_past_its_deadline(
     scheduler: MagicMock,
     list_runs: AsyncMock,
     stop_run: AsyncMock,
-    send_cancel: AsyncMock,
+    cancel_queue: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ):
     """Every cancel has gone out, so past the deadline the rest of the waits are
     skipped; the account still closes."""
     monkeypatch.setattr(scheduled_work, "RUN_STOPS_DEADLINE_SECONDS", 0.2)
-    list_runs.return_value = ["run-1", "run-2"]
+    list_runs.side_effect = _runs(running=["run-1", "run-2"])
 
     async def stop(**_: object) -> None:
         await asyncio.Event().wait()
@@ -336,8 +336,7 @@ async def test_a_stop_that_hangs_cannot_carry_the_step_past_its_deadline(
     with caplog.at_level(logging.WARNING, logger=scheduled_work.__name__):
         await asyncio.wait_for(stop_user_work(USER_ID), timeout=5)
 
-    sent = [c.kwargs["graph_exec_id"] for c in send_cancel.await_args_list]
-    assert sent == ["run-1", "run-2"]
+    assert _cancelled(cancel_queue) == ["run-1", "run-2"]
     assert [r.levelno for r in caplog.records if USER_ID in r.getMessage()] == [
         logging.WARNING
     ]
@@ -349,8 +348,62 @@ async def test_no_unfinished_runs_means_no_second_lookup(
 ):
     await stop_user_work(USER_ID)
 
-    list_runs.assert_awaited_once()
+    assert list_runs.await_count == 2, "the idle and running lookups, no second pass"
     stop_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_queued_run_is_stopped_before_slow_running_runs_use_up_the_deadline(
+    scheduler: MagicMock,
+    list_runs: AsyncMock,
+    stop_run: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A queued run ignores its cancel, so only its stop ends it; it gets one
+    before any wait on a running run."""
+    monkeypatch.setattr(scheduled_work, "RUN_STOPS_DEADLINE_SECONDS", 0.3)
+    running = [f"running-{n}" for n in range(2 * STOP_CONCURRENCY)]
+    list_runs.side_effect = _runs(running=running, queued=["queued"])
+    stopped: list[str] = []
+
+    async def stop(*, graph_exec_id: str, **_: object) -> None:
+        if graph_exec_id in running:
+            await asyncio.Event().wait()
+        stopped.append(graph_exec_id)
+
+    stop_run.side_effect = stop
+
+    await asyncio.wait_for(stop_user_work(USER_ID), timeout=_HANG_SECONDS)
+
+    assert stopped == ["queued"]
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_cancel_doesnt_keep_the_others_from_going_out(
+    scheduler: MagicMock,
+    list_runs: AsyncMock,
+    stop_run: AsyncMock,
+    cancel_queue: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(scheduled_work, "RUN_STOPS_DEADLINE_SECONDS", 1.0)
+    monkeypatch.setattr("backend.executor.utils.CANCELS_TIMEOUT_SECONDS", 0.2)
+    runs = [f"run-{n}" for n in range(3)]
+    list_runs.side_effect = _runs(running=runs)
+    sent: list[str] = []
+
+    async def publish(*, message: str, **_: object) -> None:
+        run_id = CancelExecutionEvent.model_validate_json(message).graph_exec_id
+        if run_id == "run-0":
+            await asyncio.Event().wait()
+        sent.append(run_id)
+
+    cancel_queue.publish_message.side_effect = publish
+
+    await asyncio.wait_for(stop_user_work(USER_ID), timeout=_HANG_SECONDS)
+
+    assert sorted(sent) == ["run-1", "run-2"]
+    assert stop_run.await_count == len(runs)
 
 
 @pytest.mark.asyncio
@@ -390,7 +443,9 @@ async def test_schedules_are_removed_before_runs_are_listed(
 
     await stop_user_work(USER_ID)
 
-    assert [c[0] for c in order.mock_calls] == ["delete_schedule", "list_runs"]
+    names = [c[0] for c in order.mock_calls]
+    assert names[0] == "delete_schedule"
+    assert names[1:] == ["list_runs"] * 2, "the idle runs, then the running ones"
 
 
 @pytest.mark.asyncio
@@ -533,7 +588,7 @@ async def test_nothing_raises_when_every_step_fails(
 
     await stop_user_work(USER_ID)
 
-    assert len(_errors(caplog)) == 5
+    assert len(_errors(caplog)) == 6, "the idle and the running lookups each fail"
 
 
 @pytest.mark.asyncio
@@ -667,7 +722,7 @@ async def test_triggers_go_before_turns_and_turns_before_runs(
         "detach_node",
         "unlink_chats",
     ]
-    assert names[4:] == ["cancel_turns", "list_runs"]
+    assert names[4:] == ["cancel_turns", "list_runs", "list_runs"]
 
 
 @pytest.mark.asyncio
@@ -768,6 +823,21 @@ async def test_with_every_call_hung_it_still_returns_promptly(
 
     await asyncio.wait_for(stop_user_work(USER_ID), timeout=2)
 
-    assert len(_errors(caplog)) == 8
+    assert len(_errors(caplog)) == 9, "both run lookups time out"
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert any("AutoPilot turn" in w and USER_ID in w for w in warnings)
+
+
+def _cancelled(queue: AsyncMock) -> list[str]:
+    return [
+        CancelExecutionEvent.model_validate_json(c.kwargs["message"]).graph_exec_id
+        for c in queue.publish_message.await_args_list
+    ]
+
+
+def _runs(running: tuple[str, ...] | list[str] = (), queued: tuple[str, ...] = ()):
+    """A lookup answering by status, newest first, the running runs being newest."""
+    return lambda *, statuses, **_: [
+        *(r for r in running if ExecutionStatus.RUNNING in statuses),
+        *(r for r in queued if ExecutionStatus.QUEUED in statuses),
+    ]

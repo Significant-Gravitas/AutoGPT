@@ -99,7 +99,10 @@ async def test_a_removed_members_runs_in_the_org_are_stopped_once_they_are_out(
         stopped.append((graph_exec_id, membership is not None))
 
     monkeypatch.setattr(member_runs, "stop_graph_execution", stop)
-    monkeypatch.setattr(member_runs, "send_graph_execution_cancel", AsyncMock())
+    monkeypatch.setattr(
+        "backend.executor.utils.get_async_execution_queue",
+        AsyncMock(return_value=AsyncMock()),
+    )
 
     async with _as_owner(owner, org.id) as client:
         response = await client.delete(f"/orgs/{org.id}/members/{member}")
@@ -126,7 +129,10 @@ async def test_a_child_run_given_the_members_own_org_is_stopped_with_its_parent(
         stopped.append((graph_exec_id, cascade))
 
     monkeypatch.setattr(member_runs, "stop_graph_execution", stop)
-    monkeypatch.setattr(member_runs, "send_graph_execution_cancel", AsyncMock())
+    monkeypatch.setattr(
+        "backend.executor.utils.get_async_execution_queue",
+        AsyncMock(return_value=AsyncMock()),
+    )
 
     async with _as_owner(owner, org.id) as client:
         response = await client.delete(f"/orgs/{org.id}/members/{member}")
