@@ -39,6 +39,7 @@ from backend.api.request_path.conftest import (
 from backend.data import tenancy
 from backend.data.db import prisma
 from backend.util.exceptions import ConflictError
+from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -602,15 +603,20 @@ async def test_a_rename_to_general_waits_for_one_that_frees_the_name(
         return await team_db.update_team(team_id, {"name": name})
 
     freeing = asyncio.create_task(rename(clash.id, "Ops crew", owner))
+    taking: asyncio.Task[TeamResponse] | None = None
     try:
         async with asyncio.timeout(LOCK_WAIT):
             await written.wait()
         taking = asyncio.create_task(rename(default, "General", member))
         waited_on = await waiting_on([org_lock])
-    finally:
         release.set()
-        await freeing
-    taken = await taking
+        async with asyncio.timeout(LOCK_WAIT):
+            await freeing
+            taken = await taking
+    finally:
+        # Neither rename outlives a test that fails part way.
+        release.set()
+        await cancel_left_running(*(task for task in (freeing, taking) if task))
 
     assert waited_on == org_lock
     assert taken.name == "General"

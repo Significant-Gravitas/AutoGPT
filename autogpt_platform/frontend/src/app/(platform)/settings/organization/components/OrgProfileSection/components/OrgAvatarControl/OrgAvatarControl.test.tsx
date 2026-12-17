@@ -52,6 +52,23 @@ describe("OrgAvatarControl", () => {
     expect(avatar.getAttribute("src")).toBe(
       "/api/proxy/api/orgs/org-1/avatar/logo.png",
     );
+    expect(screen.queryByTestId("org-avatar-initials")).toBeNull();
+  });
+
+  // An avatar the server can't find, such as one kept on a server's own disk
+  // before avatars moved to the bucket, shows the initials instead of nothing.
+  it("falls back to org initials when the avatar image can't be loaded", () => {
+    render(
+      <OrgAvatarControl
+        org={{ ...ORG, avatar_url: "/api/orgs/org-1/avatar/old.png" }}
+        isAdmin
+        onSaved={vi.fn()}
+      />,
+    );
+
+    fireEvent.error(screen.getByRole("img", { name: "Acme Corp" }));
+
+    expect(screen.getByTestId("org-avatar-initials").textContent).toBe("AC");
   });
 
   it("uploads the selected image as multipart and refreshes the org", async () => {

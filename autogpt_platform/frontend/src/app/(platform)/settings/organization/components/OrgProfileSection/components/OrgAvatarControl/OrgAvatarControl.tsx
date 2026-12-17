@@ -1,7 +1,11 @@
 "use client";
 
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
-import { Avatar, AvatarImage } from "@/components/atoms/Avatar/Avatar";
+import {
+  Avatar,
+  AvatarFallback,
+  AvatarImage,
+} from "@/components/atoms/Avatar/Avatar";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import {
@@ -34,14 +38,15 @@ export function OrgAvatarControl({ org, isAdmin, onSaved }: Props) {
             height={64}
             unoptimized={isProtectedOrgAvatarUrl(avatarUrl)}
           />
-        ) : (
+        ) : null}
+        <AvatarFallback accessibleLabel={org.name}>
           <span
             className="flex h-full w-full items-center justify-center text-lead font-medium text-foreground-secondary"
             data-testid="org-avatar-initials"
           >
             {getOrgInitials(org.name)}
           </span>
-        )}
+        </AvatarFallback>
       </Avatar>
 
       {isAdmin ? (
