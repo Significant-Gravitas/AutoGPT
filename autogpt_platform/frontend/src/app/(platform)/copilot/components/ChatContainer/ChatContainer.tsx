@@ -59,8 +59,6 @@ import type { SentFrom } from "../../sentFrom";
 import type { AutopilotMode } from "../../autopilotModeStore";
 import { AutopilotModeSelector } from "../ChatInput/components/AutopilotModeSelector/AutopilotModeSelector";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
-import { ChatPeopleButton } from "../../sharing/ChatPeopleButton/ChatPeopleButton";
-import { useChatAuthors } from "../../sharing/useChatAuthors";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { isHeldCallRow } from "../ChatMessagesContainer/heldCallRows";
 import {
@@ -163,8 +161,6 @@ export interface ChatContainerProps {
   floatingControls?: FloatingControls;
   /** The chat runs on the user's Local PC, so it has no cloud computer. */
   isLocalSession?: boolean;
-  /** Other people are in the chat with its creator. */
-  sessionIsMultiplayer?: boolean;
 }
 
 const NO_OP_SEND = () => undefined;
@@ -223,27 +219,8 @@ export const ChatContainer = ({
   onBackendTurn,
   floatingControls,
   isLocalSession = false,
-  sessionIsMultiplayer = false,
 }: ChatContainerProps) => {
   const isTaskBarEnabled = useGetFlag(Flag.TASK_PROGRESS_BAR);
-  const isOrgCollaborationEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
-  const authors = useChatAuthors({
-    sessionId,
-    organizationId: sessionOrganizationId,
-    teamId: sessionTeamId,
-    isMultiplayer: sessionIsMultiplayer,
-  });
-  // Chats with an expert, and chats outside an organization, can't have
-  // other people in them yet.
-  const canHavePeople =
-    sessionIsMultiplayer ||
-    (isOrgCollaborationEnabled &&
-      !!sessionOrganizationId &&
-      !expertIdentity &&
-      !isResolvingExpertIdentity);
-  // Read when the people dialog opens, so the header keeps its props while
-  // a reply streams.
-  const readMessages = useStableCallback(() => messages);
   useAutoOpenArtifacts({
     sessionId,
     messages,
@@ -594,16 +571,6 @@ export const ChatContainer = ({
                     expert={chatExpert}
                     hideIntegrationsOnMobile={floatingControls === "newLayout"}
                     hideComputer={isLocalSession}
-                    leading={
-                      canHavePeople ? (
-                        <ChatPeopleButton
-                          sessionId={sessionId}
-                          organizationId={sessionOrganizationId}
-                          teamId={sessionTeamId}
-                          readMessages={readMessages}
-                        />
-                      ) : null
-                    }
                   />
                 </div>
                 <ChatMessagesContainer
@@ -632,7 +599,6 @@ export const ChatContainer = ({
                   expertIdentity={expertIdentity}
                   isResolvingExpertIdentity={isResolvingExpertIdentity}
                   floatingControls={floatingControls}
-                  authors={authors}
                 />
                 {archivedExpertIdentity ? (
                   <>

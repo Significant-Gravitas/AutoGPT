@@ -158,6 +158,15 @@ describe("OrganizationSettingsPage", () => {
     ]);
   });
 
+  it("shows a team org's owner no shared memory settings, which the rollout leaves out", async () => {
+    mockOrg();
+    render(<OrganizationSettingsPage />);
+
+    expect(await screen.findByTestId("org-profile-section")).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "Shared memory" })).toBeNull();
+    expect(screen.queryByText("Hold new memories for review")).toBeNull();
+  });
+
   it("keeps the members roster on the Members tab, separate from invitations", async () => {
     mockOrg();
     render(<OrganizationSettingsPage />);
