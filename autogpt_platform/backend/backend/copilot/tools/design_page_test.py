@@ -226,12 +226,20 @@ async def test_long_cards_and_boards_are_cut_so_the_card_still_gets_its_page() -
     )
 
     response = await _preview(ResolvedPage(title="Research", sections=[cards, board]))
+    alone = await _preview(ResolvedPage(title="Research", sections=[board]))
 
     assert response.clipped is True and response.page is not None
     shown_cards, shown_board = response.page.sections
     assert isinstance(shown_cards, PageCollectionCards)
     assert isinstance(shown_board, PageCollectionBoard) and shown_board.read_only
-    assert 0 < len(shown_cards.rows) < 24
+    assert alone.page is not None
+    (only_board,) = alone.page.sections
+    assert isinstance(only_board, PageCollectionBoard)
+    # Cut like a table's cells, a dozen cards fit: in the cards, or on a board alone.
+    on_board = [row for column in only_board.columns for row in column.rows]
+    assert 12 <= len(shown_cards.rows) < 24 and len(on_board) >= 12
+    cut = {len(row.values["note_0"]) for row in [*shown_cards.rows, *on_board]}
+    assert cut == {_PREVIEW_CELL_CHARS}
 
 
 def _long_table(index: int) -> PageCollectionTable:

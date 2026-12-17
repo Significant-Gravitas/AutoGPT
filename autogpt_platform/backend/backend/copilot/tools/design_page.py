@@ -407,6 +407,8 @@ def _fit(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
         own = room - sum(least[at + 1 :])
         if isinstance(section, PageCollectionTable):
             section = _clip_table(section, own)
+        elif isinstance(section, (PageCollectionCards, PageCollectionBoard)):
+            section = _clip_cards(section)
         while _size(section) > own and (less := _one_row_less(section)) is not None:
             section = less
         room -= _size(section)
@@ -481,21 +483,9 @@ def _board_row_less(board: PageCollectionBoard) -> PageCollectionBoard | None:
 
 
 def _clip_table(table: PageCollectionTable, room: int) -> PageCollectionTable:
-    """*table*'s first rows with their cells and links cut short, keeping only
-    the options shown rows use when every option would not fit in *room* characters."""
-    rows = [
-        row.model_copy(
-            update={
-                "key": _clip_cell(row.key),
-                "values": {k: _clip_cell(v) for k, v in row.values.items()},
-                "pending": {k: _clip_cell(v) for k, v in row.pending.items()},
-                "pending_from": {k: _clip_held(h) for k, h in row.pending_from.items()},
-                "links": {k: _clip_links(refs) for k, refs in row.links.items()},
-                "hops": {k: _clip_cell(v) for k, v in row.hops.items()},
-            }
-        )
-        for row in table.rows[:_PREVIEW_ROWS]
-    ]
+    """*table*'s first rows with their cells cut short, keeping only the options
+    shown rows use when every option would not fit in *room* characters."""
+    rows = [_clip_row(row) for row in table.rows[:_PREVIEW_ROWS]]
     columns = table.columns
     if sum(_size(c) for c in columns) > room:
         columns = _used_options(columns, rows)
@@ -505,6 +495,37 @@ def _clip_table(table: PageCollectionTable, room: int) -> PageCollectionTable:
     # a select cut to the options shown would offer only those.
     return table.model_copy(
         update={"rows": rows, "columns": columns, "read_only": True}
+    )
+
+
+def _clip_cards(
+    section: PageCollectionCards | PageCollectionBoard,
+) -> PageCollectionCards | PageCollectionBoard:
+    """*section* with its cards' cells cut short, as a table's are."""
+    if isinstance(section, PageCollectionCards):
+        rows = [_clip_row(row) for row in section.rows]
+        if rows == section.rows:
+            return section
+        return section.model_copy(update={"rows": rows})
+    columns = [
+        c.model_copy(update={"rows": [_clip_row(row) for row in c.rows]})
+        for c in section.columns
+    ]
+    if columns == section.columns:
+        return section
+    return section.model_copy(update={"columns": columns, "read_only": True})
+
+
+def _clip_row(row: CollectionRowRecord) -> CollectionRowRecord:
+    return row.model_copy(
+        update={
+            "key": _clip_cell(row.key),
+            "values": {k: _clip_cell(v) for k, v in row.values.items()},
+            "pending": {k: _clip_cell(v) for k, v in row.pending.items()},
+            "pending_from": {k: _clip_held(h) for k, h in row.pending_from.items()},
+            "links": {k: _clip_links(refs) for k, refs in row.links.items()},
+            "hops": {k: _clip_cell(v) for k, v in row.hops.items()},
+        }
     )
 
 
