@@ -1638,9 +1638,16 @@ async def _publish_run_update(user_id: str, graph_exec_id: str) -> None:
     # The one full read of a stop, for the event the UI and waiting blocks act on.
     # Deleted runs included: the owner can delete one while the stop waits.
     db = execution_db if prisma.is_connected() else get_database_manager_async_client()
-    graph_exec = await db.get_graph_execution_meta(
-        execution_id=graph_exec_id, user_id=user_id, include_deleted=True
-    )
+    try:
+        graph_exec = await db.get_graph_execution_meta(
+            execution_id=graph_exec_id, user_id=user_id, include_deleted=True
+        )
+    except Exception:
+        # The run has ended either way, so a failed read loses only its event.
+        logger.warning(
+            f"Could not read run #{graph_exec_id} for its closing event", exc_info=True
+        )
+        return
     if graph_exec:
         await get_async_execution_event_bus().publish(graph_exec)
 

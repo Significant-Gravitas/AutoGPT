@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import time
 from datetime import datetime, timezone
 from typing import Optional, cast
@@ -5139,3 +5140,40 @@ async def test_an_expert_run_on_the_retired_ideogram_key_reaches_validation(
             )
         },
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["QUEUED", "COMPLETED"])
+async def test_a_failed_read_for_the_closing_event_does_not_fail_the_stop(
+    mocker: MockerFixture, caplog: pytest.LogCaptureFixture, status: str
+):
+    """The run has ended once its status reads or is written as such, so a read
+    that fails after that loses only the event, and is logged."""
+    from backend.data.execution import ExecutionStatus
+    from backend.executor import utils
+
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_queue",
+        return_value=mocker.AsyncMock(),
+    )
+    store = mocker.patch("backend.executor.utils.execution_db")
+    store.get_graph_execution_status = mocker.AsyncMock(
+        return_value=ExecutionStatus(status)
+    )
+    store.update_graph_execution_status = mocker.AsyncMock(return_value=True)
+    store.get_graph_execution_meta = mocker.AsyncMock(
+        side_effect=ConnectionError("database unavailable")
+    )
+    bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
+    bus.return_value.publish = mocker.AsyncMock()
+
+    with caplog.at_level(logging.WARNING, logger=utils.__name__):
+        await utils.stop_graph_execution(
+            user_id="u", graph_exec_id="run-1", cascade=False
+        )
+
+    bus.return_value.publish.assert_not_awaited()
+    assert [r.levelno for r in caplog.records if "run-1" in r.getMessage()] == [
+        logging.WARNING
+    ]
