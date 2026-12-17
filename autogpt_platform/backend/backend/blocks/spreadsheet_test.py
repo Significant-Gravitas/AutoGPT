@@ -269,7 +269,9 @@ async def test_excel_within_the_caps_is_not_reported(workbook_path):
 
 
 @pytest.mark.asyncio
-async def test_excel_sheet_listing_past_the_cells_cap_is_refused_unread():
+async def test_excel_reading_to_past_the_cells_cap_is_refused_unread():
+    """Each row openpyxl hands the walk is padded to its own last cell, so a
+    column-16384 cell in every row costs every column before it."""
     target = save_workbook("big.xlsx", {f"XFD{row}": None for row in range(1, 400)})
     try:
         with (
@@ -278,7 +280,7 @@ async def test_excel_sheet_listing_past_the_cells_cap_is_refused_unread():
                 "_rows_as_csv",
                 side_effect=AssertionError("a row was read"),
             ) as rows_as_csv,
-            pytest.raises(ValueError, match="lists more than"),
+            pytest.raises(ValueError, match="reads to more than"),
         ):
             await read_rows(file_input=MediaFileType(target.name))
     finally:
@@ -664,7 +666,7 @@ async def test_excel_reads_as_read_excel_does(monkeypatch, delimiter, quotechar)
 
 
 def _read_excel_csv(target: Path, delimiter: str, quotechar: str) -> str:
-    """The CSV the block read an Excel sheet as before it streamed sheets."""
+    """The sheet as one read_excel-then-to_csv pass writes it, to compare with."""
     import pandas as pd
 
     frame = pd.read_excel(
@@ -680,8 +682,8 @@ def _read_excel_csv(target: Path, delimiter: str, quotechar: str) -> str:
 
 @pytest.mark.asyncio
 async def test_a_page_converts_no_row_past_it(monkeypatch):
-    """A header makes a page one row wider than a chunk, which used to leave the
-    row after it to a second chunk, filled to the chunk's size."""
+    """A page converts its own rows and no others, even where its header makes it
+    one row wider than a chunk."""
     cells: dict[str, object] = {"A1": "n"}
     cells |= {f"A{row}": f"r{row}" for row in range(2, 12)}
     target = save_workbook("chunked.xlsx", cells)
@@ -765,6 +767,19 @@ async def test_a_cell_keeps_its_byte_order_mark_on_every_page():
     assert [row for page in pages for row in page] == whole
 
 
+@pytest.mark.asyncio
+async def test_a_row_too_large_in_bytes_is_refused_as_the_sheet_is_read(monkeypatch):
+    """Both row checks count UTF-8 bytes, as MAX_ROWS_SIZE does, so a row of
+    multi-byte text is refused where the sheet is read, not after it converts."""
+    monkeypatch.setattr(spreadsheet, "MAX_ROWS_SIZE", 40)
+    # Thirty characters and ninety bytes: under the cap counted either way but
+    # over it in bytes, which is what the cap counts.
+    target = save_workbook("multibyte.xlsx", {"A1": "\u5024" * 30})
+
+    with pytest.raises(ValueError, match="too large for this block to read"):
+        await read_rows(file_input=MediaFileType(target.name), has_header=False)
+
+
 def save_workbook_with_raw_sheet(
     name: str, sheet_xml: str, member: str = "xl/worksheets/sheet1.xml"
 ) -> Path:
@@ -799,8 +814,7 @@ def save_workbook_with_raw_sheet(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("has_header", [True, False])
 async def test_a_negative_skip_rows_skips_nothing(has_header):
-    """skip_rows takes any int, and a negative one skipped nothing before the
-    page bounded the sheet walk."""
+    """skip_rows takes any int, and a negative one skips nothing."""
     target = save_workbook(
         "negative-skip.xlsx", {f"A{row}": f"r{row}" for row in range(1, 6)}
     )

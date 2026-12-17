@@ -73,6 +73,9 @@ MAX_XLSX_TOTAL_BYTES = 200 * 1024 * 1024
 # columns), cells in the table read from it, and characters of text.
 MAX_XLSX_SHEET_ROWS = 1_048_576
 MAX_XLSX_SHEET_CELLS_LISTED = 5_000_000
+# What reading the sheet steps through: openpyxl pads each row to its own
+# last listed cell, so a row's far-right cell costs every column before it.
+MAX_XLSX_SHEET_CELLS_WALKED = 5_000_000
 MAX_XLSX_ROW_CELLS = 16_384
 MAX_XLSX_SHEET_CELLS = 500_000
 MAX_XLSX_SHEET_CHARACTERS = 32 * 1024 * 1024
@@ -501,13 +504,14 @@ class XlsxSheetTooLarge(ValueError):
 def _walk_sheet(sheet: Any, *, bound_memory: bool) -> tuple[int, int]:
     """The sheet's last row with a value and its widest row, raising
     ``XlsxSheetTooLarge`` at the first sheet cap passed. Without ``bound_memory``
-    only the rows, row-cells and listed-cells caps apply.
+    only the rows and walked-cells caps apply. The cells a sheet LISTS are the
+    pre-load scan's to count; this counts the values openpyxl hands it.
 
     The caps on the sheet's XML are check_xlsx_sheet_xml's, which runs before the
     workbook is loaded; this reads the sheet openpyxl has already parsed."""
     # Read every cell, as pandas does.
     sheet.reset_dimensions()
-    listed = last_row = width = characters = 0
+    walked = last_row = width = characters = 0
     for number, row in enumerate(sheet.iter_rows(values_only=True), start=1):
         if number > MAX_XLSX_SHEET_ROWS:
             raise XlsxSheetTooLarge(
@@ -516,19 +520,19 @@ def _walk_sheet(sheet: Any, *, bound_memory: bool) -> tuple[int, int]:
                 MAX_XLSX_SHEET_ROWS,
                 f"has more than {MAX_XLSX_SHEET_ROWS:,} rows",
             )
-        listed += len(row)
+        walked += len(row)
         used = len(row)
         while used and row[used - 1] in (None, ""):
             used -= 1
         if used:
             last_row, width = number, max(width, used)
             characters += sum(_csv_length(v) for v in row[:used] if v is not None)
-        if listed > MAX_XLSX_SHEET_CELLS_LISTED:
+        if walked > MAX_XLSX_SHEET_CELLS_WALKED:
             raise XlsxSheetTooLarge(
-                "MAX_XLSX_SHEET_CELLS_LISTED",
-                listed,
-                MAX_XLSX_SHEET_CELLS_LISTED,
-                f"lists more than {MAX_XLSX_SHEET_CELLS_LISTED:,} cells",
+                "MAX_XLSX_SHEET_CELLS_WALKED",
+                walked,
+                MAX_XLSX_SHEET_CELLS_WALKED,
+                f"reads to more than {MAX_XLSX_SHEET_CELLS_WALKED:,} cells",
             )
         if not bound_memory:
             continue

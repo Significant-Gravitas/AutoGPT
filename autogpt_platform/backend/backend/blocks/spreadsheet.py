@@ -333,7 +333,7 @@ def _xlsx_csv_lines(
                 elif skip_columns:
                     values = _without_skipped(values, skip_columns)
                 row_characters = sum(
-                    len(str(value))
+                    _utf8_size(str(value))
                     for i, value in enumerate(values)
                     if str(i) not in skip_columns
                 )
@@ -415,7 +415,7 @@ def _row_values(
 
 
 def _refuse_a_header_over_its_budget(values: list[Any]) -> None:
-    characters = sum(len(str(value)) for value in values)
+    characters = sum(_utf8_size(str(value)) for value in values)
     if characters > MAX_ROWS_NAMES_SIZE:
         raise SheetReadTooLarge(
             "the sheet's header is too large for this block to read",

@@ -772,7 +772,10 @@ class TestXlsxSheetSize:
         "cap, at_cap, cells",
         [
             ("MAX_XLSX_SHEET_ROWS", 3, {"A1": "a", "A3": "c"}),
+            # Six cells listed in the XML, and six values the walk steps through,
+            # so each cap is driven on its own: the dense sheet pads nothing.
             ("MAX_XLSX_SHEET_CELLS_LISTED", 6, {f"{c}{r}": c for c in "ABC" for r in (1, 2)}),
+            ("MAX_XLSX_SHEET_CELLS_WALKED", 6, {"A1": "a", "C1": "c", "C2": "d"}),
             ("MAX_XLSX_ROW_CELLS", 3, {"A1": "a", "C1": "c"}),
             # openpyxl writes worksheet > sheetData > row > c > is > t.
             ("MAX_XLSX_SHEET_XML_DEPTH", 6, {"A1": "a"}),
@@ -780,7 +783,7 @@ class TestXlsxSheetSize:
             ("MAX_XLSX_SHEET_CHARACTERS", 10, {"A1": "x" * 10}),
             ("MAX_XLSX_SHEET_CHARACTERS", 309, {"A1": 1e308}),
         ],
-        ids=["rows", "cells-listed", "row-cells", "xml-depth", "cells", "text", "whole-number-float"],
+        ids=["rows", "cells-listed", "cells-walked", "row-cells", "xml-depth", "cells", "text", "whole-number-float"],
     )  # fmt: skip
     @pytest.mark.parametrize("past_cap", [False, True])
     def test_a_sheet_at_a_cap_is_read_and_one_past_it_is_refused(
