@@ -135,6 +135,44 @@ async def test_a_client_of_either_protocol_era_works_through_the_mount(
     assert validated.content[0].text == "checked"
 
 
+def test_a_request_is_answered_by_a_pod_that_never_saw_the_client(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """The platform runs several pods behind one URL, so a client's next
+    request can land anywhere: the server keeps no session to look up."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.ExternalAPITokenVerifier.verify_token",
+        new_callable=AsyncMock,
+        return_value=TenantedAccessToken(
+            token="agpt_test",
+            client_id="user-1",
+            scopes=[],
+            organization_id="org-1",
+        ),
+    )
+    base = "https://mcp.agpt.co"
+
+    with (
+        TestClient(_host(MCPMount()), base_url=base) as pod_a,
+        TestClient(_host(MCPMount()), base_url=base) as pod_b,
+    ):
+        initialized = pod_a.post("/mcp/", headers=HEADERS, json=INITIALIZE)
+        session = initialized.headers.get("mcp-session-id")
+        listed = pod_b.post(
+            "/mcp/",
+            headers={
+                **HEADERS,
+                "MCP-Protocol-Version": "2025-06-18",
+                **({"Mcp-Session-Id": session} if session else {}),
+            },
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        )
+
+    assert initialized.status_code == 200, initialized.text
+    assert listed.status_code == 200, listed.text
+    assert "validate_agent_graph" in listed.text
+
+
 def test_the_host_lifespan_can_run_more_than_once(
     mocker: pytest_mock.MockFixture,
 ) -> None:
