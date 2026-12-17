@@ -9,30 +9,41 @@ import {
 import { ConsentWithdrawalReload } from "@/services/consent/ConsentWithdrawalReload";
 import { SetupAnalytics } from "../index";
 
-vi.mock("next/script", () => ({
-  default: ({
-    id,
-    src,
-    strategy,
-    dangerouslySetInnerHTML: inline,
-    onLoad: _onLoad,
-    ...attributes
-  }: {
-    id?: string;
-    src?: string;
-    strategy?: string;
-    dangerouslySetInnerHTML?: { __html?: string };
-    onLoad?: unknown;
-  }) => (
-    <div
-      data-testid={`script:${id ?? src}`}
-      data-src={src}
-      data-strategy={strategy}
-      data-inline={inline?.__html}
-      {...attributes}
-    />
-  ),
-}));
+// Every src the page ever mounted, which is what next/script starts loading;
+// unmounting the element afterwards does not call that back.
+const mounted = vi.hoisted(() => ({ srcs: [] as string[] }));
+vi.mock("next/script", async () => {
+  const { useEffect } = await import("react");
+  return {
+    default: function Script({
+      id,
+      src,
+      strategy,
+      dangerouslySetInnerHTML: inline,
+      onLoad: _onLoad,
+      ...attributes
+    }: {
+      id?: string;
+      src?: string;
+      strategy?: string;
+      dangerouslySetInnerHTML?: { __html?: string };
+      onLoad?: unknown;
+    }) {
+      useEffect(() => {
+        if (src) mounted.srcs.push(src);
+      }, [src]);
+      return (
+        <div
+          data-testid={`script:${id ?? src}`}
+          data-src={src}
+          data-strategy={strategy}
+          data-inline={inline?.__html}
+          {...attributes}
+        />
+      );
+    },
+  };
+});
 
 // The root layout re-renders on client navigation only through usePathname,
 // and Next writes the new URL to history in an insertion effect after that render.
@@ -72,13 +83,17 @@ function queryScript(name: string) {
 }
 
 beforeEach(() => {
+  mounted.srcs.length = 0;
   vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "CLOUD");
   vi.stubEnv("NEXT_PUBLIC_COOKIEBOT_CBID", "");
 });
 
 afterEach(() => {
   removeCookiebot();
-  setPage("/", "");
+  setBrowserURL("/");
+  route.url = "/";
+  // An own property, so deleting it gives the document its own getter back.
+  Reflect.deleteProperty(document, "referrer");
   vi.unstubAllEnvs();
 });
 
@@ -87,7 +102,11 @@ function setPage(path: string, referrer: string) {
   route.url = path;
   Object.defineProperty(document, "referrer", {
     configurable: true,
-    value: referrer && `https://platform.agpt.co${referrer}`,
+    value:
+      referrer &&
+      (referrer.startsWith("http")
+        ? referrer
+        : `https://platform.agpt.co${referrer}`),
   });
 }
 
@@ -190,6 +209,8 @@ describe("with NEXT_PUBLIC_COOKIEBOT_CBID", () => {
     setPage("/reset-password?token=one-time-link-value", "");
     render(<SetupAnalytics host="platform.agpt.co" ga={GA} />);
     expect(queryScript(DATAFAST_SRC)).toBeNull();
+    // Held from the first commit: a mount starts the load whatever follows.
+    expect(mounted.srcs).not.toContain(DATAFAST_SRC);
 
     navigate("/marketplace");
 
@@ -230,12 +251,14 @@ describe("with NEXT_PUBLIC_COOKIEBOT_CBID", () => {
     ["/copilot?sessionId=chat-1&token=one-time-link-value", "", false],
     // Only the browser sees a fragment, which is why the check runs there.
     ["/auth/callback#access_token=one-time-link-value", "", false],
+    ["/marketplace", "https://other.site/copilot?sessionId=chat-1", false],
   ])("loads DataFast on %s after %s: %s", (path, referrer, loads) => {
     installCookiebot({ statistics: true });
     setPage(path, referrer);
     render(<SetupAnalytics host="platform.agpt.co" ga={GA} />);
 
     expect(queryScript(DATAFAST_SRC) !== null).toBe(loads);
+    expect(mounted.srcs.includes(DATAFAST_SRC)).toBe(loads);
   });
 });
 

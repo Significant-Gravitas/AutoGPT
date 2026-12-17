@@ -17,7 +17,9 @@ export function useSetupAnalytics(host: string) {
   const query = useSearchParams().toString();
   // Held until checked: Next writes a navigation's URL to history after rendering it.
   const [holdsCredential, setHoldsCredential] = useState(true);
-  useEffect(() => setHoldsCredential(pageHoldsCredential()), [pathname, query]);
+  // Path and query only: a fragment dropped on the spot keeps the hold until the
+  // next navigation, which is the safe way to be wrong.
+  useEffect(() => setHoldsCredential(urlsCarryCredential()), [pathname, query]);
   const { googleTag, dataFast } = resolveAnalyticsLoading({
     host,
     isLocal: environment.isLocal(),
@@ -43,7 +45,7 @@ export function useSetupAnalytics(host: string) {
   };
 }
 
-function pageHoldsCredential() {
+function urlsCarryCredential() {
   return [window.location.href, document.referrer].some((url) => {
     const withoutChatID = withoutChatSessionID(url);
     return redactURLSecrets(withoutChatID) !== withoutChatID;
