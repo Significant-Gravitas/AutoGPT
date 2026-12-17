@@ -40,7 +40,7 @@ def _info(sandbox_id: str, state: SandboxState, mounts: str = "attached"):
         started_at=datetime(2026, 9, 5, 12, 0, tzinfo=timezone.utc),
         cpu_count=1,
         memory_mb=2048,
-        template_id="agpt-desktop-1x2-cfc276e0",
+        template_id="agpt-desktop-1x2-a8372fd1",
         metadata={"autogpt_kind": "shell", "autogpt_mounts": mounts},
     )
 
@@ -81,7 +81,7 @@ def _LIVE_STREAM(sandbox_id: str) -> DesktopStream:
 def _owner_bound_links():
     with patch(
         f"{_C}.create_preview_link",
-        side_effect=lambda user_id, url: f"preview://{user_id}/token",
+        side_effect=lambda user_id, url, **_: f"preview://{user_id}/token",
     ) as link:
         yield link
 
@@ -315,7 +315,7 @@ class TestOpenDesktop:
         redis_p, get_p, cls_p, cfg_p = self._patches(redis, sandbox, desktop)
         with redis_p, get_p as get_mock, cls_p as desktop_cls, cfg_p as cfg:
             cfg.e2b_sandbox_timeout = 420
-            cfg.e2b_sandbox_template = "agpt-desktop-1x2-cfc276e0"
+            cfg.e2b_sandbox_template = "agpt-desktop-1x2-a8372fd1"
             cfg.e2b_sandbox_on_timeout = "pause"
             stream, first_time, shared = await open_desktop(
                 owner, mounts, "k", user_id=_USER, session_id=_SESSION
@@ -328,7 +328,7 @@ class TestOpenDesktop:
             owner,
             "k",
             timeout=420,
-            template="agpt-desktop-1x2-cfc276e0",
+            template="agpt-desktop-1x2-a8372fd1",
             on_timeout="pause",
             volume_mounts=mounts,
             user_id=_USER,
@@ -359,7 +359,14 @@ class TestOpenDesktop:
             stream, _, _ = await open_desktop(owner, {}, "k", user_id=_USER)
         # The live URL went into the link for this user, and only the link
         # comes out.
-        _owner_bound_links.assert_called_once_with(_USER, _LIVE_STREAM("sb-1").url)
+        # The link also names the stream, so it stops redirecting once the
+        # stream is stopped.
+        _owner_bound_links.assert_called_once_with(
+            _USER,
+            _LIVE_STREAM("sb-1").url,
+            stream_key=owner.stream_key(),
+            password="secret",
+        )
         assert stream.url == f"preview://{_USER}/token"
         assert stream.requires_auth is True
         assert "secret" not in stream.model_dump_json()

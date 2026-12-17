@@ -879,6 +879,9 @@ def test_status_of_an_installed_entry_says_how_to_enable_and_disable_it(
 ) -> None:
     _installed(platform_name, home)
     monkeypatch.setattr(install_mod, "_current_platform_for_install", lambda: platform_name)
+    # The service manager, which `status` asks whether the step is done
+    # already, can't be asked here: the step is offered.
+    monkeypatch.setattr(install_mod, "run_command", lambda argv, timeout: _missing_tool(argv))
 
     cli._print_autostart_status()
 
@@ -1141,18 +1144,15 @@ def test_real_launchd_stops_a_loaded_agent_by_its_label_alone(
 
 @_real_manager
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="systemd is Linux's")
-def test_real_systemd_stops_and_disables_a_unit_before_its_file_goes(tmp_path: Path) -> None:
+def test_real_systemd_stops_and_disables_a_unit_before_its_file_goes(
+    tmp_path: Path, real_systemd_unit: Path
+) -> None:
+    """The unit is a throwaway one, and what is done with it is taken back
+    by the fixture that hands it over (tests/conftest.py), also where this
+    fails half way: enabling it makes folders in the real config home."""
     assert _REAL_RUN_COMMAND is not None
-    if _real(["systemctl", "--user", "show-environment"]).returncode != 0:
-        pytest.skip("no systemd user manager to ask")
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
-    if not runtime:
-        pytest.skip("no XDG_RUNTIME_DIR to keep a throwaway unit in")
-    unit = f"autogpt-shim-test-{uuid.uuid4().hex[:12]}.service"
-    # The user manager reads units from here too, and it is gone at logout.
-    units = Path(runtime) / "systemd" / "user"
-    units.mkdir(parents=True, exist_ok=True)
-    unit_file = units / unit
+    unit_file = real_systemd_unit
+    unit = unit_file.name
     nothing = install_mod._stop_systemd(_REAL_RUN_COMMAND, unit=unit, entry_installed=False)
     assert (nothing.found, nothing.problem) == (False, None)
 
@@ -1163,24 +1163,19 @@ def test_real_systemd_stops_and_disables_a_unit_before_its_file_goes(tmp_path: P
         "[Install]\nWantedBy=default.target\n",
         encoding="utf-8",
     )
-    try:
-        assert _real(["systemctl", "--user", "daemon-reload"]).returncode == 0
-        started = _real(["systemctl", "--user", "enable", "--now", unit])
-        assert started.returncode == 0, started.stderr
-        _wait_for(lambda: _is_beating(tmp_path), "the unit to start")
+    assert _real(["systemctl", "--user", "daemon-reload"]).returncode == 0
+    started = _real(["systemctl", "--user", "enable", "--now", unit])
+    assert started.returncode == 0, started.stderr
+    _wait_for(lambda: _is_beating(tmp_path), "the unit to start")
 
-        stopped = install_mod._stop_systemd(_REAL_RUN_COMMAND, unit=unit, entry_installed=True)
+    stopped = install_mod._stop_systemd(_REAL_RUN_COMMAND, unit=unit, entry_installed=True)
 
-        assert stopped.problem is None, stopped.problem
-        assert stopped.found is True
-        assert not _is_beating(tmp_path)
-        shown = _real(["systemctl", "--user", "show", "-p", "ActiveState,UnitFileState", unit])
-        assert "ActiveState=inactive" in shown.stdout
-        assert "UnitFileState=enabled" not in shown.stdout
-    finally:
-        _real(["systemctl", "--user", "disable", "--now", unit])
-        unit_file.unlink(missing_ok=True)
-        _real(["systemctl", "--user", "daemon-reload"])
+    assert stopped.problem is None, stopped.problem
+    assert stopped.found is True
+    assert not _is_beating(tmp_path)
+    shown = _real(["systemctl", "--user", "show", "-p", "ActiveState,UnitFileState", unit])
+    assert "ActiveState=inactive" in shown.stdout
+    assert "UnitFileState=enabled" not in shown.stdout
 
 
 @_real_manager

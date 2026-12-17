@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates from 26 February to 4 March 2026: AutoPilot connects to apps over MCP, takes file uploads in chat and browses the web for you."
+layout:
+  description:
+    visible: false
+---
+
 # Connect any app, share files, and let AutoPilot browse for you
 
 *February 26 – March 4, 2026*

@@ -25,7 +25,7 @@ export function SearchFilterChips({ onFilterChange, ...counts }: Props) {
   }
 
   return (
-    <div className="flex gap-2.5">
+    <div className="flex flex-wrap gap-2.5">
       {getFilterOptions(counts).map((filter) => {
         const isSelected = selected === filter.value;
         const isDisabled = filter.value !== "all" && filter.count === 0;

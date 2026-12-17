@@ -186,9 +186,6 @@ async def test_learn_load_update_restore_against_real_storage(server: SpinTestSe
             AsyncMock(return_value=True),
         ), patch(
             "backend.util.workspace.scan_content_safe", AsyncMock()
-        ), patch(
-            "backend.copilot.tools.skills.is_skills_feature_enabled",
-            AsyncMock(return_value=True),
         ):
             turn1 = await _persist_turn(session, 0, "Validate sample import rows.")
             source = await record_chat_turn(

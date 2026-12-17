@@ -26,13 +26,14 @@ from pydantic import (
 import backend.blocks._base as block_types
 from backend.data.credential_scope import scope_error
 from backend.data.model import CredentialsMetaInput
+from backend.integrations.providers import ProviderName
 from backend.util.text_limits import (
     MAX_CRON_LENGTH,
     MAX_DESCRIPTION_LENGTH,
+    MAX_GRAPH_NAME_LENGTH,
     MAX_ID_LENGTH,
     MAX_INSTRUCTIONS_LENGTH,
     MAX_LIST_ENTRIES,
-    MAX_LONG_NAME_LENGTH,
     MAX_NAME_LENGTH,
     MAX_SECRET_LENGTH,
     MAX_SUMMARY_LENGTH,
@@ -158,7 +159,7 @@ class GraphNode(BaseModel):
 class GraphCreateRequest(BaseModel):
     """Graph model for creating or updating an agent graph."""
 
-    name: str = Field(max_length=MAX_LONG_NAME_LENGTH, description="Graph name")
+    name: str = Field(max_length=MAX_GRAPH_NAME_LENGTH, description="Graph name")
     description: str = Field(
         default="", max_length=MAX_INSTRUCTIONS_LENGTH, description="Graph description"
     )
@@ -1352,6 +1353,11 @@ class _CredentialCreateBase(BaseModel):
         max_length=MAX_NAME_LENGTH,
         description="User-friendly name for this credential",
     )
+
+    @field_validator("provider")
+    @classmethod
+    def validate_provider(cls, provider: str) -> str:
+        return ProviderName(provider).value
 
 
 class APIKeyCredentialCreateRequest(_CredentialCreateBase):

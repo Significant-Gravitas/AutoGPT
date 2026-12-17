@@ -12,6 +12,8 @@ from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, check_org_permission
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Security
 
+from backend.api.org_rollout import org_rollout_cleanup
+
 from . import db as org_db
 from .member_runs import stop_member_runs
 from .model import (
@@ -25,6 +27,7 @@ from .model import (
     UpdateOrgData,
     UpdateOrgRequest,
 )
+from .rollout import org_collaboration_enabled, require_org_creation
 
 router = APIRouter()
 
@@ -49,6 +52,9 @@ async def create_org(
     request: CreateOrgRequest,
     user_id: Annotated[str, Security(get_user_id)],
 ) -> OrgResponse:
+    """Create a team organization owned by the caller. Needs organizations
+    turned on for the caller's own account."""
+    await require_org_creation(user_id)
     return await org_db.create_org(
         name=request.name,
         slug=request.slug,
@@ -66,7 +72,14 @@ async def create_org(
 async def list_orgs(
     user_id: Annotated[str, Security(get_user_id)],
 ) -> list[OrgResponse]:
-    return await org_db.list_user_orgs(user_id)
+    orgs = await org_db.list_user_orgs(user_id)
+    # A personal-only list is returned without asking the gate, so the common
+    # case reads nothing more.
+    if all(org.is_personal for org in orgs):
+        return orgs
+    if await org_collaboration_enabled(user_id):
+        return orgs
+    return [org for org in orgs if org.is_personal]
 
 
 @router.get(
@@ -114,6 +127,7 @@ async def update_org(
     tags=["orgs"],
     status_code=204,
 )
+@org_rollout_cleanup
 async def delete_org(
     org_id: str,
     ctx: Annotated[
@@ -123,22 +137,6 @@ async def delete_org(
 ) -> None:
     _verify_org_path(ctx, org_id)
     await org_db.delete_org(org_id)
-
-
-@router.post(
-    "/{org_id}/convert",
-    summary="Convert personal org to team org",
-    tags=["orgs"],
-)
-async def convert_org(
-    org_id: str,
-    ctx: Annotated[
-        RequestContext,
-        Security(requires_org_permission(OrgAction.DELETE_ORG)),
-    ],
-) -> OrgResponse:
-    _verify_org_path(ctx, org_id)
-    return await org_db.convert_personal_org(org_id, ctx.user_id)
 
 
 # --- Members ---
@@ -195,6 +193,7 @@ async def update_member(
     tags=["orgs"],
     status_code=204,
 )
+@org_rollout_cleanup
 async def remove_member(
     org_id: str,
     uid: str,

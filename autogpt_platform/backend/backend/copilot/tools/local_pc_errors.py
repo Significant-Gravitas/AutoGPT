@@ -282,34 +282,60 @@ def _file_too_large(
     )
 
 
+# Where the local executor's docs say how to install it with pipx, and how
+# to add computer use's driver to such an install. The package is on no
+# package index, so a command that installs it by name can't work.
+_PIPX_GUIDE = (
+    "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/"
+    "README.md#with-pipx"
+)
+_COMPUTER_USE_GUIDE = (
+    "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/"
+    "docs/COMPUTER_USE.md#turning-it-on"
+)
+
+
 def _dependency_missing(
     code: str, message: str, details: dict, shim: "LocalPCShim | None"
 ) -> str:
     if details.get("dependency") == "cua-driver":
         return (
             f"The local executor can't run cua-driver: {message or 'not installed'}. "
-            "Ask the user to reinstall it with "
-            "`pipx install 'autogpt-local-executor[computer-use]'` and run "
+            "What the user does depends on how they installed the local executor. "
+            "An install made with the command from AutoGPT's Local PC setup has "
+            "cua-driver inside it, so one without it is damaged: they run that "
+            "command again, which puts the install back in place. An install made "
+            "with pipx has no cua-driver until they add it with `pipx inject`; "
+            f"{_COMPUTER_USE_GUIDE} gives the command. Then ask them to run "
             "`autogpt-shim doctor`."
         )
     dep = details.get("dep")
     extra = details.get("extra")
     op = details.get("op")
+    # What the setup command installs holds computer use and none of the
+    # package's other extras, and has no environment to add packages to.
+    with_pipx = (
+        "The install that the command from AutoGPT's Local PC setup makes "
+        "doesn't have it and can't have it added: the `hardware` and `local-llm` "
+        "extras need the local executor installed with pipx, with the extra's "
+        f"packages added to that install. {_PIPX_GUIDE} shows how."
+    )
     if not dep:
         # Fallback: passthrough message — the shim's wording is usually
-        # already specific (e.g. "Pillow is required for screenshots").
+        # already specific (e.g. "Pillow is required for screenshots"). It
+        # names no package, so nothing is said of extras or of pipx here:
+        # a shim that can't run a program it holds reports this too, and
+        # an extra doesn't help that.
         return (
             f"The shim host is missing a runtime dependency for this op: "
-            f"{message or '<no detail>'}. Ask the user to install the "
-            "needed extra with `pipx install autogpt-local-executor[<extra>]`."
+            f"{message or '<no detail>'}. Ask the user to run "
+            "`autogpt-shim doctor` on that computer, which says what is missing."
         )
     op_clause = f" for {op}" if op else ""
-    extra_clause = f"[{extra}]" if extra else "[<extra>]"
+    extra_clause = f"the `{extra}` extra" if extra else "one of the extras"
     return (
         f"The shim host needs the '{dep}' Python package installed{op_clause}. "
-        f"Ask the user to run `pipx install autogpt-local-executor{extra_clause}` "
-        "to add it. Common extras: computer-use (cua-driver), hardware "
-        "(pyserial)."
+        f"It comes with {extra_clause} of the local executor. {with_pipx}"
     )
 
 
