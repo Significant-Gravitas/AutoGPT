@@ -685,6 +685,8 @@ async def keep_pending_values(
 async def delete_collection(user_id: str, collection: str) -> bool:
     """Deletes the collection and its rows; refused while another collection links to it."""
     async with transaction() as tx:
+        # First, as a formula change takes it, so one of the two sees the other.
+        await computed.lock_schema_changes(tx, user_id)
         try:
             found = await _lock(tx, user_id, collection, create=False)
         except CollectionNotFoundError:

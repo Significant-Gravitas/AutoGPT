@@ -428,6 +428,30 @@ async def test_a_formula_collection_made_during_a_retype_of_its_source_waits_for
             )
 
 
+async def test_a_collection_deleted_while_a_formula_on_it_is_added_refuses_one(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    """Items is deleted while Orders adds a total of it: the delete, which runs
+    second, sees the new reader."""
+    orders = [FieldSpec(name="order", type=TEXT)]
+    await db.create_collection(user_id, "Orders", orders, writer=OWNER)
+    items = [
+        FieldSpec(name="amount", type=NUMBER),
+        FieldSpec(name="order", type=LINK, target="Orders"),
+    ]
+    await db.create_collection(user_id, "Items", items, writer=OWNER)
+    total = SchemaChange(add_fields=[_formula("total", "sum(Items.amount)")])
+
+    with pytest.raises(CollectionError, match="A formula in 'Orders'"):
+        async with _racing(
+            monkeypatch,
+            "check_change",
+            lambda: db.delete_collection(user_id, "Items"),
+            after=True,
+        ):
+            await db.change_schema(user_id, "Orders", total, writer=OWNER)
+
+
 async def test_a_value_read_through_a_link_follows_the_linked_row(
     user_id: str, crm: dict[str, str]
 ):
