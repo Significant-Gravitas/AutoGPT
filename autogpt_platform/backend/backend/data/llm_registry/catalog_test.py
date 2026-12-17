@@ -1568,6 +1568,32 @@ def test_mistral_large_4_bills_at_authored_rates():
     assert large_entry.supports_reasoning is True
 
 
+def test_mistral_5_models_bill_at_authored_rates():
+    """Mistral 5 Flash and Nano (OpenRouter live rate as of 2026-12-17, with
+    its 50% launch discount applied): flat tier and per-1M projections must
+    match the authored catalog entries."""
+    expected = {
+        "mistralai/mistral-5-flash": (15.75, 45.0, 1.875),
+        "mistralai/mistral-5-nano": (7.875, 22.5, 0.9375),
+    }
+    for slug, (usd_in, usd_out, cache_read) in expected.items():
+        model = LLMModel(slug)
+        assert MODEL_COST[model] == 1
+        assert TOKEN_COST[model].model_dump() == {
+            "input": usd_in,
+            "output": usd_out,
+            "cache_read": cache_read,
+            "cache_creation": 0.0,
+        }
+        assert MODEL_METADATA[model].max_output_tokens == 262144
+        entry = next(m for m in CATALOG.models if m.slug == slug)
+        assert entry.price_tier == 1
+        assert entry.context_window == 1048576
+        assert entry.supports_image_input is True
+        # They reason by default on OpenRouter.
+        assert entry.supports_reasoning is True
+
+
 # ---- files sent with a prompt (OPEN-2502) ---------------------------------
 
 # The providers ``backend.util.llm.attachments.user_message`` shapes file

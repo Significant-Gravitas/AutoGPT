@@ -44,7 +44,6 @@ httpx = { extras = ["socks"], version = "^0.28.1" }
 jinja2 = "^3.1.6"
 jsonref = "^1.1.0"
 jsonschema = "^4.25.0"
-langfuse = "^3.14.1"
 markdown-it-py = "^4.0.0"
 mem0ai = "1.0.8"
 # Pinned to an upstream master commit until a moviepy release allows pillow 13
@@ -106,7 +105,7 @@ exa-py = ">=1.14.20,<3.0.0"
 croniter = "^6.0.0"
 stagehand = "^3.4.0"
 gravitas-md2gdocs = "^0.1.0"
-posthog = "^7.6.0"
+posthog = "^7.80.3"
 fpdf2 = "^2.8.6"
 openpyxl = "^3.1.5"
 pymssql = "^2.3.2"
@@ -136,6 +135,7 @@ pytest-cov = "^7.1.0"
 pytest-mock = "^3.15.1"
 pytest-watcher = "^0.6.3"
 ruff = ">=0.15,<0.18"
+vulture = "^2.16"
 # NOTE: please insert new dependencies in their alphabetical location
 
 [build-system]
@@ -161,10 +161,12 @@ voice-relay = "backend.voice_relay.serve:main"
 cli = "backend.cli:main"
 format = "scripts.linter:format"
 lint = "scripts.linter:lint"
+dead-code = "scripts.dead_code:main"
 test = "scripts.run_tests:test"
 load-store-agents = "test.load_store_agents:run"
 export-api-schema = "backend.cli.generate_openapi_json:main"
 gen-prisma-stub = "scripts.gen_prisma_types_stub:main"
+optimize-prisma-runtime = "scripts.optimize_prisma_runtime:main"
 brain-dump-eval = "backend.api.features.onboarding_dump.brain_dump_eval:main"
 expert-style-eval = "backend.copilot.eval.style.runner:main"
 memory-schedule-backfill = "backend.copilot.dream.registry_backfill:main"
@@ -191,6 +193,74 @@ omit = [
     # Source checks: CI runs them in their own job without coverage, so the
     # test shards would report every line of them as missed.
     "backend/util/architecture*_test.py",
+]
+
+[tool.vulture]
+# `poetry run dead-code` reads this; it reports only functions, methods,
+# classes and properties, and fails on those missing from dead-code-baseline.txt.
+paths = [".", "../autogpt_libs"]
+exclude = ["*/.venv/*", "*/test/fixtures/*"]
+min_confidence = 60
+# Registered by decorator and called by the framework, never by name.
+ignore_decorators = [
+    "@pytest.fixture",
+    "@pytest_asyncio.fixture",
+    "@pytest.hookimpl",
+    "@*.get",
+    "@*.post",
+    "@*.put",
+    "@*.patch",
+    "@*.delete",
+    "@*.head",
+    "@*.options",
+    "@*.websocket",
+    "@*.api_route",
+    "@*.exception_handler",
+    "@*.middleware",
+    "@*.on_event",
+    "@expose",
+    "@field_validator",
+    "@model_validator",
+    "@field_serializer",
+    "@model_serializer",
+    "@computed_field",
+    "@pydantic.*",
+    "@click.*",
+    "@*.command",
+    "@*.group",
+    "@*.event",
+    "@*.tool",
+]
+# Called by name from outside our code: the block registry loads every *Block,
+# and the rest are hooks of Enum, pydantic, html.parser, http.server, io,
+# Sentry transports, pytest, PyYAML, smtplib, jinja2, PEP 562 and the MCP SDK.
+ignore_names = [
+    "*Block",
+    "_missing_",
+    "model_post_init",
+    "settings_customise_sources",
+    "handle_starttag",
+    "handle_endtag",
+    "handle_startendtag",
+    "handle_data",
+    "handle_entityref",
+    "handle_charref",
+    "handle_comment",
+    "do_[A-Z]*",
+    "readinto",
+    "capture_envelope",
+    "pytest_*",
+    "ignore_aliases",
+    "fetch_alias",
+    "fetch_anchor",
+    "_get_socket",
+    "wrap_str_format",
+    "__getattr__",
+    "__dir__",
+    "get_tokens",
+    "set_tokens",
+    "get_client_info",
+    "set_client_info",
 ]
 
 [tool.pytest-watcher]
