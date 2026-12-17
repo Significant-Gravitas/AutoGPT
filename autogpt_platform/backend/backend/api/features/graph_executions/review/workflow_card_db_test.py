@@ -72,7 +72,7 @@ def flags():
     async def read(flag, user_id, default=False):
         return values[flag]
 
-    with patch("backend.copilot.gate.is_feature_enabled", AsyncMock(side_effect=read)):
+    with patch("backend.copilot.gate.get_flag_variant", AsyncMock(side_effect=read)):
         yield values
 
 
