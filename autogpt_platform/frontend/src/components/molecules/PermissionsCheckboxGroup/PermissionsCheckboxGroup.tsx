@@ -4,9 +4,11 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import type { PermissionGroup } from "@/lib/api-key-scopes";
 import { CheckmarkSquare02Icon, SquareIcon } from "@hugeicons/core-free-icons";
+import type { ReactNode } from "react";
 
 interface Props {
   label: string;
+  description?: ReactNode;
   idPrefix: string;
   groups: PermissionGroup[];
   value: APIKeyPermission[];
@@ -16,6 +18,7 @@ interface Props {
 
 export function PermissionsCheckboxGroup({
   label,
+  description,
   idPrefix,
   groups,
   value,
@@ -23,6 +26,10 @@ export function PermissionsCheckboxGroup({
   "aria-describedby": describedBy,
 }: Props) {
   const labelID = `${idPrefix}-permissions-label`;
+  const descriptionID = `${idPrefix}-permissions-description`;
+  const groupDescribedBy = description
+    ? [descriptionID, describedBy].filter(Boolean).join(" ")
+    : describedBy;
 
   function toggle(permission: APIKeyPermission) {
     if (value.includes(permission)) {
@@ -34,13 +41,20 @@ export function PermissionsCheckboxGroup({
 
   return (
     <div data-slot="permissions-checkbox-group" className="flex flex-col gap-2">
-      <Text id={labelID} variant="large" weight="medium" as="span">
-        {label}
-      </Text>
+      <div className="flex flex-col gap-0.5">
+        <Text id={labelID} variant="large" weight="medium" as="span">
+          {label}
+        </Text>
+        {description && (
+          <Text id={descriptionID} variant="small" tone="secondary">
+            {description}
+          </Text>
+        )}
+      </div>
       <div
         role="group"
         aria-labelledby={labelID}
-        aria-describedby={describedBy}
+        aria-describedby={groupDescribedBy}
         className="flex max-h-[min(320px,30vh)] flex-col gap-5 overflow-y-auto overscroll-contain pr-1"
       >
         {groups.map((group) => (
