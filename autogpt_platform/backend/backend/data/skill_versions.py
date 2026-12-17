@@ -33,7 +33,7 @@ from backend.data.skill_revocations import (
     latest_independent_version_id as latest_independent_version_id,
 )
 from backend.data.skill_version_files import SkillVersionFile, version_files_json
-from backend.data.skill_version_queries import list_version_summaries
+from backend.data.skill_version_queries import list_version_summaries, version_summary
 from backend.data.skill_version_store import (
     SkillVersionFilesMissingError,
     manifest_json,
@@ -409,6 +409,16 @@ async def get_version(user_id: str, version_id: str) -> SkillVersionRecord | Non
             raise
         files = None
     return SkillVersionRecord.from_db(row, files)
+
+
+async def get_version_summary(
+    user_id: str, version_id: str
+) -> SkillVersionRecord | None:
+    """The version without its package, for a caller that needs its identity
+    rather than its bytes: files missing from the store cannot fail this read.
+    ``files`` is ``None`` here whether or not the version has a package."""
+    row = await version_summary(user_id, version_id)
+    return SkillVersionRecord.from_db(row, None) if row is not None else None
 
 
 async def list_versions(
