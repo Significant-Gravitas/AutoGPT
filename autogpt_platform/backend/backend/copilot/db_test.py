@@ -479,15 +479,30 @@ async def test_boundary_scan_reaches_the_owner_once_the_budget_is_spent(
         [_make_msg(6, role="assistant")],
     ]
 
-    with patch(
-        "backend.copilot.db._newest_rows_within",
-        AsyncMock(side_effect=lambda *_: _Fit(1, True, 900)),
-    ):
+    # The page spends the whole budget, so every scan is down to its one-row
+    # floor and has to read on with nothing left.
+    sized = AsyncMock(
+        side_effect=[
+            _Fit(1, True, MAX_LOADED_CHAT_MESSAGE_BYTES),
+            _Fit(1, True, 900),
+            _Fit(1, True, 900),
+            _Fit(1, True, 900),
+        ]
+    )
+
+    with patch("backend.copilot.db._newest_rows_within", sized):
         page = await get_chat_messages_paginated(SESSION_ID, limit=50)
 
     assert page is not None
     assert [m.sequence for m in page.messages] == [6, 7, 8, 9]
     assert [call.kwargs["take"] for call in find_many.await_args_list] == [1, 1, 1]
+    # Nothing left of the budget from the first scan on.
+    assert [call.args[3] for call in sized.await_args_list] == [
+        MAX_LOADED_CHAT_MESSAGE_BYTES,
+        0,
+        -900,
+        -1_800,
+    ]
 
 
 @pytest.mark.asyncio
@@ -507,12 +522,20 @@ async def test_visibility_scan_reaches_a_message_once_the_budget_is_spent(
         [_make_msg(6, role="user")],
     ]
 
+    # The page spends the whole budget, so every scan is down to its one-row
+    # floor and has to read on with nothing left.
+    sized = AsyncMock(
+        side_effect=[
+            _Fit(1, True, MAX_LOADED_CHAT_MESSAGE_BYTES),
+            _Fit(1, True, 900),
+            _Fit(1, True, 900),
+            _Fit(1, True, 900),
+        ]
+    )
+
     with (
         patch("backend.copilot.db._BOUNDARY_SCAN_LIMIT", 1),
-        patch(
-            "backend.copilot.db._newest_rows_within",
-            AsyncMock(side_effect=lambda *_: _Fit(1, True, 900)),
-        ),
+        patch("backend.copilot.db._newest_rows_within", sized),
     ):
         page = await get_chat_messages_paginated(SESSION_ID, limit=50)
 
