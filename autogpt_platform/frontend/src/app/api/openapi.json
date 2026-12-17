@@ -36751,7 +36751,8 @@
             ],
             "title": "Catalogue"
           },
-          "saved": { "type": "boolean", "title": "Saved", "default": false }
+          "saved": { "type": "boolean", "title": "Saved", "default": false },
+          "clipped": { "type": "boolean", "title": "Clipped", "default": false }
         },
         "type": "object",
         "required": ["message"],

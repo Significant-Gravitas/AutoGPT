@@ -5,6 +5,7 @@ id) or experts. Text and cards hold the only values a design stores; nothing a
 model writes is a URL or markup.
 """
 
+import re
 from collections.abc import Callable
 from datetime import date, datetime, time
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
@@ -486,8 +487,15 @@ def _parses_as(declared_format: str | None, value: str) -> bool:
     return True
 
 
+def _calendar_date(value: str) -> date:
+    # The run form shows only YYYY-MM-DD; fromisoformat also takes 20250319.
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise ValueError(f"{value!r} is not YYYY-MM-DD")
+    return date.fromisoformat(value)
+
+
 _FORMAT_PARSERS: dict[str, Callable[[str], object]] = {
-    "date": date.fromisoformat,
+    "date": _calendar_date,
     "time": time.fromisoformat,
     "date-time": datetime.fromisoformat,
 }

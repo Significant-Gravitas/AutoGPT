@@ -222,7 +222,14 @@ async def test_a_row_button_carries_each_rows_value_and_a_bound_field_starts_fro
 
 
 TYPED_SOURCE = agent(
-    "source", outputs={"rows": {"type": "array"}, "urgent": {}, "tags": {}, "note": {}}
+    "source",
+    outputs={
+        "rows": {"type": "array"},
+        "urgent": {},
+        "tags": {},
+        "note": {},
+        "none": {},
+    },
 )
 TYPED_TARGET = agent(
     "target",
@@ -231,6 +238,7 @@ TYPED_TARGET = agent(
         "note": {"anyOf": [{"type": "string"}, {"type": "null"}]},
         "urgent": {"type": "boolean"},
         "tags": {"type": "array"},
+        "title": {"type": "string"},
     },
 )
 LONG_NOTE = "x" * 600
@@ -254,14 +262,15 @@ def row_table(column: str) -> dict[str, Any]:
 async def test_a_row_button_and_a_bound_field_pass_values_as_their_input_takes_them(
     fakes: Fakes,
 ) -> None:
-    """Display text (1,234, a clipped note, "false") never reaches a run."""
+    """Display text (1,234, a clipped note, "false", a blank's "—") never reaches a run."""
     fakes.latest["graph-source"] = run(
         "s1",
         {
-            "rows": [[{"id": 1234, "note": LONG_NOTE}, {"id": 5678, "note": "short"}]],
+            "rows": [[{"id": 1234, "note": LONG_NOTE}, {"id": 5678, "note": ""}]],
             "urgent": [False],
             "tags": [["a", "b"]],
             "note": [{"k": 1}],
+            "none": [None],
         },
         "graph-source",
     )
@@ -269,6 +278,14 @@ async def test_a_row_button_and_a_bound_field_pass_values_as_their_input_takes_t
         {"input": name, "from_output": {"workflow": "source", "output": name}}
         for name in ("urgent", "tags", "note")
     ]
+    # An output with no value leaves the field on its default, not "null".
+    bound.append(
+        {
+            "input": "title",
+            "default": "fallback",
+            "from_output": {"workflow": "source", "output": "none"},
+        }
+    )
 
     result, form = (
         await resolve(
@@ -285,11 +302,13 @@ async def test_a_row_button_and_a_bound_field_pass_values_as_their_input_takes_t
     ).sections
 
     assert result.kind == "latest_result" and form.kind == "run_form"
-    assert [r.values for r in result.row_runs] == [[1234, 5678], [LONG_NOTE, "short"]]
-    assert [(f.input, f.default) for f in form.fields[:3]] == [
+    assert [r.values for r in result.row_runs] == [[1234, 5678], [LONG_NOTE, ""]]
+    assert result.blocks[1].rows[1] == ["5,678", "—"]
+    assert [(f.input, f.default) for f in form.fields[:4]] == [
         ("urgent", False),
         ("tags", ["a", "b"]),
         ("note", '{"k": 1}'),
+        ("title", "fallback"),
     ]
 
 

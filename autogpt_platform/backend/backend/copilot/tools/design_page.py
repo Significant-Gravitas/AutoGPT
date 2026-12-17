@@ -3,11 +3,12 @@
 import json
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from backend.api.features.pages.design import MAX_SECTIONS, PageDesign
 from backend.api.features.pages.resolve import resolve_page
 from backend.api.features.pages.resolved import (
+    PageCards,
     PageExpertLearned,
     PageExpertWork,
     PageLatestResult,
@@ -30,12 +31,15 @@ from backend.util.feature_flag import Flag, is_feature_enabled
 
 from .base import BaseTool
 from .models import ErrorResponse, ResponseType, ToolResponseBase
-from .render_ui_models import compact_schema
+from .render_ui_models import TableBlock, compact_schema
 
 DESIGN_PAGE_TOOL = "design_page"
 # Tool data replays into context on later turns; the page shows the rest.
 _MAX_OUTPUT_CHARS = 2_000
 _MAX_REPORTED_PROBLEMS = 5
+# The whole page's share of the tool output limit (base.py's 45,000); past it
+# the chat gets a stored copy's summary, which the card can't draw.
+_PREVIEW_CHARS = 40_000
 
 
 class PageResponse(ToolResponseBase):
@@ -46,6 +50,8 @@ class PageResponse(ToolResponseBase):
     design: dict[str, Any] | None = None
     catalogue: dict[str, Any] | None = None
     saved: bool = False
+    # A table on the page was cut to fit the chat; the page shows it whole.
+    clipped: bool = False
 
 
 class DesignPageTool(BaseTool):
@@ -248,9 +254,11 @@ def catalogue() -> dict[str, Any]:
 def _page_response(
     message: str, session_id: str, page: ResolvedPage, *, saved: bool
 ) -> ToolResponseBase:
-    page = _clipped(page)
+    page, clipped = _clipped(page)
+    if clipped:
+        message += " Long tables are shortened here; the page shows every row."
     return PageResponse(
-        message=message, session_id=session_id, page=page, saved=saved
+        message=message, session_id=session_id, page=page, saved=saved, clipped=clipped
     ).from_outside(*_outside_parts(page))
 
 
@@ -276,8 +284,9 @@ def _outside_parts(page: ResolvedPage) -> list[Any]:
     return parts
 
 
-def _clipped(page: ResolvedPage) -> ResolvedPage:
-    """*page* with each long output cut down for the transcript."""
+def _clipped(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
+    """*page* with each long output cut down for the transcript, within one
+    budget for the whole page, and whether a table on it was cut."""
     sections = [
         (
             s.model_copy(
@@ -299,7 +308,54 @@ def _clipped(page: ResolvedPage) -> ResolvedPage:
         )
         for s in page.sections
     ]
-    return page.model_copy(update={"sections": sections})
+    return _fit(page.model_copy(update={"sections": sections}))
+
+
+def _fit(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
+    # Each section is charged in turn; one past what is left gives up table rows.
+    room = _PREVIEW_CHARS - _size(page.model_copy(update={"sections": []}))
+    sections = []
+    for section in page.sections:
+        while _size(section) > room and (less := _one_row_less(section)) is not None:
+            section = less
+        room -= _size(section)
+        sections.append(section)
+    cut = any(new is not old for old, new in zip(page.sections, sections))
+    return page.model_copy(update={"sections": sections}), cut
+
+
+def _one_row_less(section: Any) -> Any:
+    """*section* without the last row of its longest table, or None."""
+    blocks = (
+        section.blocks if isinstance(section, (PageLatestResult, PageCards)) else []
+    )
+    tables = [
+        (i, b)
+        for i, b in enumerate(blocks)
+        if isinstance(b, TableBlock) and len(b.rows) > 1
+    ]
+    if not tables:
+        return None
+    at, table = max(tables, key=lambda t: _size(t[1]))
+    keep = len(table.rows) - 1
+    shorter = table.model_copy(update={"rows": table.rows[:keep]})
+    update: dict[str, Any] = {
+        "blocks": [shorter if i == at else b for i, b in enumerate(blocks)]
+    }
+    if isinstance(section, PageLatestResult):
+        update["row_runs"] = [
+            (
+                r.model_copy(update={"values": r.values[:keep]})
+                if r.block_index == at
+                else r
+            )
+            for r in section.row_runs
+        ]
+    return section.model_copy(update=update)
+
+
+def _size(model: BaseModel) -> int:
+    return len(model.model_dump_json())
 
 
 def _clip_value(value: Any) -> Any:
