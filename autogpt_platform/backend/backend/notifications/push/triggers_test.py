@@ -17,14 +17,13 @@ from backend.copilot.model import (
     ChatSessionOrigin,
     PendingQuestion,
 )
-from backend.data import notification_bus
 from backend.data.alerts import AlertConditionDTO
 from backend.data.notification_bus import (
     AsyncRedisNotificationEventBus,
     NotificationEvent,
 )
 from backend.notifications import review_alerts
-from backend.notifications.push import triggers
+from backend.notifications.push import delivery, triggers
 from backend.notifications.review_alerts import sync_awaiting_review
 
 USER = "user-1"
@@ -37,24 +36,6 @@ async def _settle() -> None:
     """Let the fire-and-forget push tasks run to the end."""
     for _ in range(10):
         await asyncio.sleep(0)
-
-
-@pytest.fixture
-def sent(mocker):
-    messages: list = []
-
-    async def _send(user_id, message):
-        messages.append((user_id, message))
-        return 1
-
-    mocker.patch.object(triggers, "send_to_user", side_effect=_send)
-    return messages
-
-
-@pytest.fixture
-def web_push(mocker):
-    mocker.patch.object(AsyncRedisNotificationEventBus, "publish_event", AsyncMock())
-    return mocker.patch.object(notification_bus, "send_push_for_user", AsyncMock())
 
 
 # ---------- waiting approvals ---------- #
@@ -234,7 +215,7 @@ async def test_a_resolved_alert_raised_again_counts_from_zero(mocker, alerts, se
 @pytest.mark.asyncio
 async def test_a_failing_sender_does_not_fail_the_review_sync(mocker, alerts):
     mocker.patch.object(
-        triggers, "send_to_user", AsyncMock(side_effect=RuntimeError("Expo down"))
+        delivery, "send_to_user", AsyncMock(side_effect=RuntimeError("Expo down"))
     )
     _seed_waiting(mocker, 1)
 
@@ -445,7 +426,7 @@ async def test_other_events_send_nothing_to_the_phone(chat, sent, web_push):
 @pytest.mark.asyncio
 async def test_a_failing_sender_does_not_fail_the_publish(mocker, chat, web_push):
     mocker.patch.object(
-        triggers, "send_to_user", AsyncMock(side_effect=RuntimeError("Expo down"))
+        delivery, "send_to_user", AsyncMock(side_effect=RuntimeError("Expo down"))
     )
     chat.chats.get_chat_messages_paginated.return_value = _chat(
         messages=[ChatMessage(role="assistant", content="Done.", sequence=1)],

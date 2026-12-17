@@ -1,0 +1,85 @@
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { server } from "@/mocks/mock-server";
+import { render, waitFor } from "@/tests/integrations/test-utils";
+import { WebPresenceReporter } from "../WebPresenceReporter";
+
+interface Report {
+  tab_id: string;
+  active: boolean;
+}
+
+const user = { id: "user-1", email: "a@b.co", user_metadata: {} };
+let reports: Report[] = [];
+let focused = true;
+
+beforeEach(() => {
+  reports = [];
+  focused = true;
+  vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+  server.use(
+    http.post("*/api/push/web-presence", async ({ request }) => {
+      reports.push((await request.json()) as Report);
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
+});
+
+function signIn() {
+  useAuthStore.setState({ user, hasLoadedUser: true, isUserLoading: false });
+}
+
+describe("WebPresenceReporter", () => {
+  test("says the tab is in use, then that it is not once it loses focus", async () => {
+    signIn();
+    render(<WebPresenceReporter />);
+
+    await waitFor(() => expect(reports).toHaveLength(1));
+    expect(reports[0].active).toBe(true);
+    expect(reports[0].tab_id).toMatch(/^[A-Za-z0-9_-]+$/);
+
+    focused = false;
+    window.dispatchEvent(new Event("blur"));
+
+    await waitFor(() => expect(reports).toHaveLength(2));
+    expect(reports[1]).toEqual({ tab_id: reports[0].tab_id, active: false });
+  });
+
+  test("a touch on a tab that was left reports it in use again", async () => {
+    focused = false;
+    signIn();
+    render(<WebPresenceReporter />);
+
+    focused = true;
+    window.dispatchEvent(new Event("pointerdown"));
+
+    await waitFor(() => expect(reports).toHaveLength(1));
+    expect(reports[0].active).toBe(true);
+  });
+
+  test("closing the page says the tab is no longer in use", async () => {
+    signIn();
+    const { unmount } = render(<WebPresenceReporter />);
+    await waitFor(() => expect(reports).toHaveLength(1));
+
+    unmount();
+
+    await waitFor(() => expect(reports).toHaveLength(2));
+    expect(reports[1].active).toBe(false);
+  });
+
+  test("reports nothing while signed out", async () => {
+    render(<WebPresenceReporter />);
+    window.dispatchEvent(new Event("pointerdown"));
+
+    // Give a report that should not exist the time to arrive.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(reports).toEqual([]);
+  });
+});
