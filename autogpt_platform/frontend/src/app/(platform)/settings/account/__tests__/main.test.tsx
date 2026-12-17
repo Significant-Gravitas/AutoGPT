@@ -7,8 +7,11 @@ import {
   getPostV1UpdateNotificationPreferencesMockHandler,
   getPostV1UpdateUserTimezoneMockHandler,
 } from "@/app/api/__generated__/endpoints/auth/auth.msw";
+import { getGetCollectionQueryKey } from "@/app/api/__generated__/endpoints/collections/collections";
+import { getGetPageQueryKey } from "@/app/api/__generated__/endpoints/pages/pages";
 import type { NotificationPreference } from "@/app/api/__generated__/models/notificationPreference";
 import type { NotificationPreferenceDTO } from "@/app/api/__generated__/models/notificationPreferenceDTO";
+import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 
 import { server } from "@/mocks/mock-server";
@@ -343,8 +346,12 @@ describe("SettingsPreferencesPage", () => {
     });
   });
 
-  test("saving a timezone change posts the new value", async () => {
+  test("saving a timezone change posts the new value and refreshes what shows times in it", async () => {
     let submittedTimezone: string | undefined;
+    // A collection or page read before the save shows and edits its times in the old zone.
+    const queryClient = new QueryClient();
+    const cached = [getGetCollectionQueryKey("c1"), getGetPageQueryKey("p1")];
+    cached.forEach((key) => queryClient.setQueryData(key, { status: 200 }));
 
     server.use(
       getGetV1GetNotificationPreferencesMockHandler(defaultPreferences),
@@ -357,7 +364,7 @@ describe("SettingsPreferencesPage", () => {
       }),
     );
 
-    render(<SettingsPreferencesPage />);
+    render(<SettingsPreferencesPage />, { queryClient });
 
     const select = await screen.findByRole("combobox", { name: "Timezone" });
     fireEvent.click(select);
@@ -378,6 +385,11 @@ describe("SettingsPreferencesPage", () => {
     await waitFor(() => {
       expect(submittedTimezone).toBe("Europe/London");
     });
+    await waitFor(() =>
+      expect(
+        cached.map((key) => queryClient.getQueryState(key)?.isInvalidated),
+      ).toEqual([true, true]),
+    );
   });
 
   test("Save is enabled on first paint when server timezone is not-set, and saves the detected browser tz", async () => {
