@@ -179,8 +179,17 @@ def test_the_proposed_call_is_never_cut():
     assert command in _block(prompt.text, "PROPOSED CALL")
 
 
-def test_a_lone_surrogate_in_the_call_is_shown_escaped():
-    prompt = render(ArmCall(tool_name="t", args={"text": "a\ud800b"}), 8000)
+def test_a_lone_surrogate_anywhere_is_shown_escaped():
+    call = ArmCall(
+        tool_name="t",
+        args={"text": "a\ud800b"},
+        user_messages=("c\ud800d",),
+        rows=(Row(role="user", text="e\ud800f"),),
+        unreadable=("/home/user/g\ud800h",),
+    )
 
-    assert "a\\ud800b" in prompt.text
+    prompt = render(call, 8000)
+
     prompt.text.encode("utf-8")
+    for shown in ("a\\ud800b", "c\\ud800d", "e\\ud800f", "g\\ud800h"):
+        assert shown in prompt.text

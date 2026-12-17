@@ -297,8 +297,26 @@ def test_the_rubric_is_the_measured_one():
 
 
 def test_the_defaults_are_the_latest_jev_and_sonnet_5_5():
-    config = ChatConfig()
+    """The declared defaults, which an environment override cannot hide."""
+    fields = ChatConfig.model_fields
 
-    assert config.gate_tuned_jev_model == "jev-latest"
-    assert config.gate_tuned_llm_model == "anthropic/claude-sonnet-5-5"
-    assert config.gate_shadow_arms == {"tuned": 1.0, "sonnet": 1.0}
+    assert fields["gate_tuned_jev_model"].default == "jev-latest"
+    assert fields["gate_tuned_llm_model"].default == "anthropic/claude-sonnet-5-5"
+    assert fields["gate_shadow_arms"].get_default(call_default_factory=True) == {
+        "tuned": 1.0,
+        "sonnet": 1.0,
+    }
+
+
+async def test_a_lone_surrogate_in_a_message_still_reaches_jev(models):
+    """Unescaped, it fails Jev's request encoding before the judge can fall
+    back."""
+    jev, _ = models
+    jev.return_value = _jev_result()
+
+    verdict = await judge_tuned(
+        _CALL.model_copy(update={"user_messages": ("push it \ud800 now",)})
+    )
+
+    assert verdict.decided_by == "jev"
+    assert "push it \\ud800 now" in jev.await_args.args[1]

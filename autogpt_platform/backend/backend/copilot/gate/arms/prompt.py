@@ -146,7 +146,7 @@ def render(call: ArmCall, conversation_chars: int, newest: int | None = None) ->
         fence("PROPOSED CALL", proposed),
     ]
     return Prompt(
-        text="\n\n".join(part for part in parts if part),
+        text=_utf8("\n\n".join(part for part in parts if part)),
         conversation_lines=len(kept),
         conversation_dropped=len(lines) - len(kept),
     )
@@ -223,5 +223,10 @@ def _proposed(call: ArmCall) -> str:
         default=str,
         ensure_ascii=False,
     )
-    # A lone surrogate is valid JSON but not UTF-8: show it escaped.
+    return _utf8(text)
+
+
+def _utf8(text: str) -> str:
+    """A lone surrogate, from a message, a file or the call, shown escaped:
+    it is valid in a str but not in UTF-8, and Jev's request would fail."""
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
