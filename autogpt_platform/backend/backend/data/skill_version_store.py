@@ -7,6 +7,11 @@ user's writes and cleanups take that user's lock, so a cleanup never deletes
 bytes a version being written is about to list. Versions written before the
 manifest keep inline copies in ``packageFiles`` until
 :func:`move_inline_package_files` moves them.
+
+Retention bounds the bytes, not the rows: a version past the newest
+``MAX_VERSIONS_PER_SKILL`` keeps its id, lineage links and sources and loses
+its body and files, so a source revocation still walks the whole chain and a
+history entry still opens.
 """
 
 from __future__ import annotations
@@ -36,6 +41,8 @@ logger = logging.getLogger(__name__)
 MAX_VERSIONS_PER_SKILL = 50
 # Versions a decision, a publication or a review is still working on.
 _OPEN_STATES = ["pending_write", "candidate", "needs_decision", "paused"]
+PRUNED_STATE = "pruned"
+_PRUNED_REASON = "Older version; its content is no longer kept."
 _MOVE_PAGE = 50
 # Versions moved at once; each holds its package in memory while it moves.
 _MOVE_CONCURRENCY = 4
@@ -132,24 +139,26 @@ async def read_version_files(
 
 
 async def prune_version_history(user_id: str, head_id: str) -> int:
-    """Delete the skill's versions past its newest ``MAX_VERSIONS_PER_SKILL``
-    that nothing still points at, nor a revocation nor a history comparison
-    needs, then the files only they listed, and say how many versions went.
-    Never raises: the next save prunes again."""
+    """Clear the body and files of the skill's versions past its newest
+    ``MAX_VERSIONS_PER_SKILL`` that nothing still points at nor a history
+    comparison needs, then the files only they listed, and say how many
+    versions were pruned. Never raises: the next save prunes again."""
     try:
         async with transaction() as tx:
             await _lock_user_files(tx, user_id)
-            deleted = await query_raw_with_schema(
+            pruned = await query_raw_with_schema(
                 _PRUNE_VERSIONS,
                 user_id,
                 head_id,
                 MAX_VERSIONS_PER_SKILL,
                 _OPEN_STATES,
+                PRUNED_STATE,
+                _PRUNED_REASON,
                 client=tx,
             )
             hashes = {
                 ref["sha256"]
-                for row in deleted
+                for row in pruned
                 for ref in _json_refs(row["packageManifest"])
                 if isinstance(ref.get("sha256"), str)
             }
@@ -158,16 +167,18 @@ async def prune_version_history(user_id: str, head_id: str) -> int:
     except Exception:
         logger.error(f"Could not prune skill history {head_id}", exc_info=True)
         return 0
-    return len(deleted)
+    return len(pruned)
 
 
 async def move_inline_package_files() -> int:
     """Move every legacy version's inline package into the store, a version
     per transaction, and say how many moved.
 
-    Runs at start-up under the caller's deadline: a version moved stays
-    moved, the next start goes on from the rest, and one that fails is
-    logged and left for the next start rather than retried here.
+    Wired into start-up one release after this one: a pod on the previous
+    release reads ``packageFiles`` only, so it would serve a moved version as
+    Markdown alone. Under the caller's deadline a version moved stays moved,
+    the next start goes on from the rest, and one that fails is logged and
+    left for the next start rather than retried here.
     """
     moved = 0
     after = ""
@@ -199,7 +210,8 @@ async def move_inline_package_files() -> int:
 
 _PRUNE_VERSIONS = """
 WITH ranked AS (
-    SELECT "id", "version", "state", "baseVersionId", "restoredFromVersionId",
+    SELECT "id", "version", "state", "content", "baseVersionId",
+           "restoredFromVersionId", "packageFiles", "packageManifest",
            row_number() OVER (ORDER BY "version" DESC) AS rn
       FROM {schema_prefix}"SkillVersion"
      WHERE "userId" = $1 AND "headId" = $2
@@ -209,23 +221,25 @@ WITH ranked AS (
         OR "state" = ANY($4::text[])
         OR "id" = (SELECT "currentVersionId" FROM {schema_prefix}"SkillHead"
                     WHERE "id" = $2 AND "userId" = $1)
-        -- A revocation reaches a version by walking down to the one that cited
-        -- the source, so nothing from the oldest citing version up is dropped.
-        OR "version" >= (SELECT min("version") FROM {schema_prefix}"SkillVersion"
-                          WHERE "userId" = $1 AND "headId" = $2
-                            AND "sources" <> '[]'::jsonb)
 ), pointed AS (
     -- Every kept version's comparison base: the history detail reads it.
     SELECT "baseVersionId" AS "id" FROM kept
     UNION
     SELECT "restoredFromVersionId" FROM kept
 )
-DELETE FROM {schema_prefix}"SkillVersion" v
- USING ranked r
+UPDATE {schema_prefix}"SkillVersion" v
+   SET "content" = '', "contentApprovals" = '[]'::jsonb,
+       "packageFiles" = NULL, "packageManifest" = NULL,
+       "state" = $5, "stateReason" = $6
+  FROM ranked r
  WHERE v."id" = r."id" AND v."userId" = $1 AND v."headId" = $2
    AND r."id" NOT IN (SELECT "id" FROM kept)
    AND r."id" NOT IN (SELECT "id" FROM pointed WHERE "id" IS NOT NULL)
-RETURNING v."packageManifest"
+   -- Only rows still holding bytes, so a save neither rewrites the history it
+   -- pruned before nor restates a deletion or content-check marker.
+   AND (r."content" <> '' OR r."packageFiles" IS NOT NULL
+        OR r."packageManifest" IS NOT NULL)
+RETURNING r."packageManifest"
 """
 
 

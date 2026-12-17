@@ -16,7 +16,7 @@ from backend.data.skill_version_files import SkillVersionFile
 SCRIPT = SkillVersionFile.from_content("scripts/check.py", b"print('same')")
 
 
-async def _save(user: str, files, *, name: str = "store-check", **kwargs):
+async def _save(user: str, files=None, *, name: str = "store-check", **kwargs):
     head = await versions.ensure_head(user, None, name)
     return await versions.create_version(
         user,
@@ -120,8 +120,15 @@ async def test_history_keeps_the_newest_versions_and_what_open_work_points_at(
         await _save(user, [a], restored_from_version_id=v4.id)
         await _save(user, [a])
 
-        kept = await versions.list_versions(user, "personal", "store-check")
-        assert sorted(v.version for v in kept) == [1, 2, 3, 4, 6, 7, 8]
+        listed = await versions.list_versions(user, "personal", "store-check")
+        whole = {v.version for v in listed if v.state != store.PRUNED_STATE}
+        pruned = [v for v in listed if v.state == store.PRUNED_STATE]
+
+        assert sorted(v.version for v in listed) == [1, 2, 3, 4, 5, 6, 7, 8]
+        assert whole == {1, 2, 3, 4, 6, 7, 8}
+        assert [v.version for v in pruned] == [5]
+        assert pruned[0].content == "" and pruned[0].files is None
+        assert await store.prune_version_history(user, head.id) == 0
         assert await _held(user) == {_sha(a), _sha(b), _sha(c)}
         assert await _held(other) == {_sha(d)}
         stored = await versions.get_version(other, others.id)
@@ -230,10 +237,10 @@ async def _until_blocked_or_done(task: asyncio.Task) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_retention_keeps_the_ancestry_a_source_revocation_walks(server, mocker):
-    """A version cites a source, later saves do not, and the retention drops
-    the citing one: withdrawing the source must still reach the newest."""
-    mocker.patch.object(store, "MAX_VERSIONS_PER_SKILL", 3)
+async def test_a_source_cited_at_version_1_still_reaches_a_skill_past_its_cap(server):
+    """Withdrawing a chat learned at v1 of a skill with more versions than the
+    cap: the pruned v1 keeps the sources the walk seeds on and the links above
+    it, so the newest version still goes unavailable."""
     user = str(uuid4())
     await _create_user(user)
     try:
@@ -241,10 +248,13 @@ async def test_retention_keeps_the_ancestry_a_source_revocation_walks(server, mo
         head = await versions.ensure_head(user, None, "sourced-skill")
         cited = await _edit(user, head, sources=[{"source_id": source.id}])
         newest = cited
-        for _ in range(5):
+        for _ in range(store.MAX_VERSIONS_PER_SKILL + 9):
             newest = await _edit(user, head, base_version_id=newest.id)
 
-        assert await versions.get_version(user, cited.id) is not None
+        seed = await versions.get_version(user, cited.id)
+        assert seed is not None and seed.state == store.PRUNED_STATE
+        assert seed.content == "" and seed.sources == [{"source_id": source.id}]
+
         affected = await versions.invalidate_source_versions(
             user, source.id, "withdrawn"
         )
@@ -252,6 +262,31 @@ async def test_retention_keeps_the_ancestry_a_source_revocation_walks(server, mo
         assert newest.id in {version.id for version in affected}
         walked = await versions.get_version(user, newest.id)
         assert walked is not None and walked.state == "invalidated"
+    finally:
+        await _cleanup(user)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_version_a_withdrawal_falls_back_to_is_never_a_pruned_one(
+    server, mocker
+):
+    """A pruned version has no body to restore, so a withdrawal that reaches
+    the current version pauses the skill rather than falling back to one."""
+    mocker.patch.object(store, "MAX_VERSIONS_PER_SKILL", 1)
+    user = str(uuid4())
+    await _create_user(user)
+    try:
+        head = await versions.ensure_head(user, None, "store-check")
+        older = [await _save(user) for _ in range(2)]
+        current = await _save(user)
+
+        assert await versions.latest_independent_version_id(user, head.id) == current.id
+        await versions.set_version_state(user, current.id, "invalidated")
+
+        assert await versions.latest_independent_version_id(user, head.id) is None
+        for version in older:
+            stale = await versions.get_version(user, version.id)
+            assert stale is not None and stale.state == store.PRUNED_STATE
     finally:
         await _cleanup(user)
 
@@ -278,17 +313,20 @@ async def test_retention_keeps_the_base_of_every_version_the_history_lists(
         for version in listed:
             assert version.base_version_id is not None
             base = await versions.get_version(user, version.base_version_id)
-            assert base is not None, f"v{version.version} cannot open: base pruned"
+            assert (
+                base is not None and base.content
+            ), f"v{version.version} has nothing to compare against: base pruned"
     finally:
         await _cleanup(user)
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_version_pruned_mid_read_is_a_miss_and_lost_bytes_still_raise(
+async def test_a_version_pruned_mid_read_loses_its_files_and_lost_bytes_raise(
     server, mocker
 ):
     """``get_version`` reads the row, then the files: a save between the two
-    takes the version, while bytes gone from a version still there is a loss."""
+    prunes the version, while bytes gone from a version it left alone is a
+    loss."""
     mocker.patch.object(store, "MAX_VERSIONS_PER_SKILL", 1)
     user = str(uuid4())
     await _create_user(user)
@@ -301,7 +339,9 @@ async def test_a_version_pruned_mid_read_is_a_miss_and_lost_bytes_still_raise(
             return await real_read(row)
 
         mocker.patch.object(versions, "read_version_files", prune_then_read)
-        assert await versions.get_version(user, doomed.id) is None
+        caught = await versions.get_version(user, doomed.id)
+        assert caught is not None and caught.state == store.PRUNED_STATE
+        assert caught.content == "" and caught.files is None
 
         mocker.patch.object(versions, "read_version_files", real_read)
         kept = await _save(user, [_file("kept.md", "here")])

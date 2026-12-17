@@ -2037,7 +2037,8 @@ model SkillVersion {
   Head   SkillHead @relation(fields: [headId], references: [id], onDelete: Cascade)
 
   version Int
-  // Full rendered SKILL.md for this version (frontmatter + body).
+  // Full rendered SKILL.md for this version (frontmatter + body); empty once
+  // retention prunes the version, and on a deletion or content-check marker.
   content     String
   contentHash String
   // Legacy inline package copies; null once moved to packageManifest.
@@ -2068,7 +2069,8 @@ model SkillVersion {
   limits   String[] @default([])
 
   // "ready" | "pending_write" | "candidate" | "needs_decision" |
-  // "blocked_content" | "paused" | "archived" | "invalidated" | "stale"
+  // "blocked_content" | "paused" | "archived" | "invalidated" | "stale" |
+  // "pruned" (kept for its lineage; body and files cleared) | "deleted"
   state       String @default("ready")
   stateReason String @default("")
   // Content-check outcome for blocked versions: pattern class + step only.
