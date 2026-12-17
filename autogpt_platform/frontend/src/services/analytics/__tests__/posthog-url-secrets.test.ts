@@ -137,6 +137,36 @@ describe("scrubURLSecrets", () => {
     expect(scrubbed?.properties.$current_url).toBe(MASKED_RESET_LINK);
   });
 
+  it("joins the clicks of two shares of one page under their masked key", () => {
+    const heatmap = event({
+      event: "$$heatmap",
+      properties: {
+        $heatmap_data: {
+          "https://platform.agpt.co/share/chat/sh4re-0ne": [
+            { x: 1, y: 2, target_fixed: false, type: "click" },
+          ],
+          "https://platform.agpt.co/share/chat/sh4re-tw0": [
+            { x: 3, y: 4, target_fixed: false, type: "click" },
+          ],
+          "https://platform.agpt.co/home": [
+            { x: 5, y: 6, target_fixed: false, type: "rageclick" },
+          ],
+        },
+      },
+    });
+
+    const data = scrubURLSecrets(heatmap)?.properties.$heatmap_data;
+
+    expect(Object.keys(data)).toEqual([
+      `https://platform.agpt.co/share/chat/${REDACTED}`,
+      "https://platform.agpt.co/home",
+    ]);
+    expect(data[`https://platform.agpt.co/share/chat/${REDACTED}`]).toEqual([
+      { x: 1, y: 2, target_fixed: false, type: "click" },
+      { x: 3, y: 4, target_fixed: false, type: "click" },
+    ]);
+  });
+
   it("passes on an event an earlier hook dropped", () => {
     expect(scrubURLSecrets(null)).toBeNull();
   });

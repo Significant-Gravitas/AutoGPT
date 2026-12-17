@@ -94,12 +94,20 @@ function scrub(value: unknown, depth = 0): unknown {
   }
   if (Array.isArray(value)) return value.map((item) => scrub(item, depth + 1));
   if (!isPlainObject(value)) return value;
-  return Object.fromEntries(
-    Object.entries(value).map(([name, item]) => [
-      redactURLSecrets(name),
-      scrub(item, depth + 1),
-    ]),
-  );
+  // Two URLs that mask to one key are the same page, so their values are
+  // joined: a heatmap's click lists would otherwise keep only the last.
+  const scrubbed = new Map<string, unknown>();
+  for (const [name, item] of Object.entries(value)) {
+    const key = redactURLSecrets(name);
+    const masked = scrub(item, depth + 1);
+    const taken = scrubbed.get(key);
+    if (Array.isArray(taken) && Array.isArray(masked)) {
+      for (const entry of masked) taken.push(entry);
+    } else {
+      scrubbed.set(key, masked);
+    }
+  }
+  return Object.fromEntries(scrubbed);
 }
 
 function isPlainObject(value: object) {

@@ -48,6 +48,10 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  // shutdown() leaves heatmaps' document listeners installed; turning it off removes them.
+  for (const client of clients.filter((c) => c.config.capture_heatmaps)) {
+    client.set_config({ capture_heatmaps: false });
+  }
   await Promise.all(clients.map((client) => client.shutdown()));
   clients = [];
   for (const listener of lifecycleListeners) {
