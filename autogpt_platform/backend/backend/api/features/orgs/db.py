@@ -821,12 +821,13 @@ async def _becomes_company(tx: Prisma, org_id: str, user_id: str) -> None:
     passes on, as a new team org's would. The default team becomes General,
     and everyone active in the organization is in it with their organization
     role (`general_team`), as a personal organization's members from before
-    that rule may not be. `_check_conversion` took their locks."""
+    that rule may not be: two statements, however many members there are.
+    `_check_conversion` took their locks."""
     await enable_for_owner_grant(tx, org_id, user_id)
     await general_team.name_default_team_general(tx, org_id)
-    for member_id in await _active_member_ids(tx, org_id):
-        await general_team.add_to_default_teams(tx, org_id, member_id)
-        await general_team.mirror_org_roles(tx, org_id, member_id)
+    member_ids = await _active_member_ids(tx, org_id)
+    await general_team.add_to_default_teams(tx, org_id, member_ids)
+    await general_team.mirror_org_roles(tx, org_id, member_ids)
 
 
 async def _active_member_ids(client: Prisma, org_id: str) -> list[str]:
@@ -1017,7 +1018,7 @@ async def update_org_member(
             )
             await _revoke_pending_member_invitations(org_id, user_id, tx)
             # Every live default team holds the new role too.
-            await general_team.mirror_org_roles(tx, org_id, user_id)
+            await general_team.mirror_org_roles(tx, org_id, [user_id])
 
     members = await list_org_members(org_id)
     match = next((m for m in members if m.user_id == user_id), None)
@@ -1332,9 +1333,10 @@ async def transfer_ownership(
             new_owner_id,
             client=tx,
         )
-        # Both now hold their new roles in the default team too.
-        for user_id in (current_owner_id, new_owner_id):
-            await general_team.mirror_org_roles(tx, org_id, user_id)
+        # Both hold their new organization roles in the default team as well.
+        await general_team.mirror_org_roles(
+            tx, org_id, [current_owner_id, new_owner_id]
+        )
 
 
 # ---------------------------------------------------------------------------

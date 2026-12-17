@@ -9,14 +9,14 @@ organization's owner and admins are the default team's admins, and its billing
 managers its billing managers (`is_admin`, `mirror_org_roles`, and the
 migration `20261214130000_general_team_name`). A personal organization that
 becomes a company may have members from before this rule: the conversion puts
-each of them in the default team and gives them their roles there
+them all in the default team and gives them their roles there
 (`add_to_default_teams`).
 
 The name General is the default team's alone: no other team takes it, in any
 case or spacing (`is_reserved_name`). A company's default team can be renamed
-only to General, so one left on "Default" beside another team called General
-gets the name once that team is renamed; a personal organization's can't be
-renamed."""
+only to General, in any such spelling, which is saved as General; so one left
+on "Default" beside another team called General gets the name once that team
+is renamed. A personal organization's can't be renamed."""
 
 import logging
 import re
@@ -25,7 +25,7 @@ import unicodedata
 from prisma import Prisma
 from prisma.models import OrgMember
 
-from backend.data.db import execute_raw_with_schema
+from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.data.team_names import GENERAL_TEAM_NAME, PERSONAL_DEFAULT_TEAM_NAME
 
 logger = logging.getLogger(__name__)
@@ -71,29 +71,35 @@ def is_admin(member: OrgMember) -> bool:
     return member.isOwner or member.isAdmin
 
 
-async def mirror_org_roles(client: Prisma, org_id: str, user_id: str) -> int:
-    """Set *user_id*'s roles in every live default team of *org_id* from their
-    organization membership, as `is_admin` says, and return how many
-    memberships that was. None is logged: everyone in a company is in its
-    default team."""
-    mirrored = await execute_raw_with_schema(
-        _MIRROR_ROLES, org_id, user_id, client=client
-    )
-    if mirrored == 0:
-        logger.warning(
-            f"Organization {org_id} has no live default team membership of "
-            f"user {user_id} to give their organization role"
-        )
-    return mirrored
+async def mirror_org_roles(client: Prisma, org_id: str, user_ids: list[str]) -> int:
+    """Set each of *user_ids*' roles in every live default team of *org_id*
+    from their organization membership, as `is_admin` says, in one statement,
+    and return how many memberships that was. Everyone in a company is in its
+    default team, so one of them with no membership there is logged. A
+    personal organization's members from before that rule may have none."""
+    rows = await query_raw_with_schema(_MIRROR_ROLES, org_id, user_ids, client=client)
+    missing = sorted(set(user_ids) - {row["userId"] for row in rows})
+    if missing and not await _is_personal(client, org_id):
+        for user_id in missing:
+            logger.warning(
+                f"Organization {org_id} has no live default team membership of "
+                f"user {user_id} to give their organization role"
+            )
+    return len(rows)
 
 
-async def add_to_default_teams(client: Prisma, org_id: str, user_id: str) -> int:
-    """Put *user_id*, if they are active in *org_id*, in each of its live
+async def add_to_default_teams(client: Prisma, org_id: str, user_ids: list[str]) -> int:
+    """Put each of *user_ids* who is active in *org_id* in each of its live
     default teams they have no membership of, with their organization role
-    (`is_admin`); how many teams that was."""
+    (`is_admin`), in one statement; how many memberships that was."""
     return await execute_raw_with_schema(
-        _ADD_TO_DEFAULT_TEAMS, org_id, user_id, client=client
+        _ADD_TO_DEFAULT_TEAMS, org_id, user_ids, client=client
     )
+
+
+async def _is_personal(client: Prisma, org_id: str) -> bool:
+    org = await client.organization.find_unique(where={"id": org_id})
+    return org is not None and org.isPersonal
 
 
 async def name_default_team_general(client: Prisma, org_id: str) -> None:
@@ -121,8 +127,14 @@ def is_reserved_name(name: str) -> bool:
 
 
 def _comparable(name: str) -> str:
+    return _readable(name).casefold()
+
+
+def _readable(name: str) -> str:
+    """*name* as `is_reserved_name` compares it, but with its case: in NFKC,
+    without invisible characters or the spaces around it."""
     normal = unicodedata.normalize("NFKC", name)
-    return _INVISIBLE.sub("", normal).strip(SPACES).casefold()
+    return _INVISIBLE.sub("", normal).strip(SPACES)
 
 
 def removal_refusal(team_name: str, is_personal: bool) -> str:
@@ -173,9 +185,11 @@ def rename_refusal(team_name: str, is_personal: bool) -> str:
 
 
 def general_taken_refusal(other_team_name: str) -> str:
+    """Names the other team as it reads, without the invisible characters or
+    the full-width letters its stored name may have."""
     return (
-        f"Another team is already called {other_team_name}. Rename that team "
-        f"first, and then this one can be called {GENERAL_TEAM_NAME}."
+        f'Another team is already called "{_readable(other_team_name)}". Rename '
+        f"that team first, and then this one can be called {GENERAL_TEAM_NAME}."
     )
 
 
@@ -195,9 +209,10 @@ _MIRROR_ROLES = """
       AND t."orgId" = $1
       AND t."isDefault"
       AND t."archivedAt" IS NULL
-      AND m."userId" = $2
+      AND m."userId" = ANY($2::text[])
       AND o."orgId" = t."orgId"
       AND o."userId" = m."userId"
+    RETURNING m."userId"
 """
 
 _ADD_TO_DEFAULT_TEAMS = """
@@ -217,7 +232,7 @@ _ADD_TO_DEFAULT_TEAMS = """
     WHERE t."orgId" = $1
       AND t."isDefault"
       AND t."archivedAt" IS NULL
-      AND o."userId" = $2
+      AND o."userId" = ANY($2::text[])
       AND o."status" = 'ACTIVE'
       AND NOT EXISTS (
           SELECT 1 FROM {schema_prefix}"TeamMember" m
@@ -227,7 +242,9 @@ _ADD_TO_DEFAULT_TEAMS = """
 
 # Any team of the organization counts, an archived one too: archiving renames
 # a team with a "[deleted ...]" suffix, so one never matches, and an archived
-# team keeps its name under the unique constraint.
+# team keeps its name under the unique constraint. The name is compared as
+# `is_reserved_name` compares it, and as the three statements of the migration
+# `20261214130000_general_team_name` that compare one do.
 _NAME_GENERAL = """
     UPDATE {schema_prefix}"Team" t
     SET "name" = $2, "updatedAt" = now() AT TIME ZONE 'UTC'

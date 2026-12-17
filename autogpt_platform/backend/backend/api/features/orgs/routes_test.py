@@ -964,11 +964,10 @@ class TestOrgDbTransferOwnership:
         assert '"isOwner" = true, "isAdmin" = true' in promote.args[0]
         assert promote.args[1:] == (ORG_ID, OTHER_USER_ID)
         assert release.kwargs["client"] is promote.kwargs["client"] is self.prisma
-        # Both now hold their new roles in the default team, in the same
-        # transaction.
+        # Both hold their new roles in the default team, in the same
+        # transaction and one statement.
         assert [call.args for call in self.mirror.await_args_list] == [
-            (self.prisma, ORG_ID, USER_ID),
-            (self.prisma, ORG_ID, OTHER_USER_ID),
+            (self.prisma, ORG_ID, [USER_ID, OTHER_USER_ID]),
         ]
 
     @pytest.mark.asyncio
@@ -2162,7 +2161,11 @@ class TestInvitationAcceptance:
         self.prisma.organization.find_first = AsyncMock(
             return_value=_make_org(isPersonal=False)
         )
-        self.prisma.team.find_many = AsyncMock(return_value=[MagicMock(id="team-1")])
+        # An invited team, not the default one, whose roles are the
+        # organization's (`general_team`).
+        self.prisma.team.find_many = AsyncMock(
+            return_value=[MagicMock(id="team-1", isDefault=False)]
+        )
         self.prisma.orginvitation.update_many = AsyncMock(return_value=1)
         self.prisma.orgmember.upsert = AsyncMock(return_value=MagicMock())
         self.prisma.teammember.upsert = AsyncMock(return_value=MagicMock())
@@ -4205,7 +4208,7 @@ class TestPRReviewBugsRound2:
             ORG_ID, OTHER_USER_ID, is_admin=True, is_billing_manager=None
         )
 
-        self.mirror.assert_awaited_once_with(self.prisma, ORG_ID, OTHER_USER_ID)
+        self.mirror.assert_awaited_once_with(self.prisma, ORG_ID, [OTHER_USER_ID])
 
     @pytest.mark.asyncio
     async def test_update_org_billing_role_syncs_default_workspace(self):
@@ -4221,7 +4224,7 @@ class TestPRReviewBugsRound2:
             ORG_ID, OTHER_USER_ID, is_admin=False, is_billing_manager=True
         )
 
-        self.mirror.assert_awaited_once_with(self.prisma, ORG_ID, OTHER_USER_ID)
+        self.mirror.assert_awaited_once_with(self.prisma, ORG_ID, [OTHER_USER_ID])
 
     # --- Bug: test_assign_seat asserts wrong seat type ---
 
