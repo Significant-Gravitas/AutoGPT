@@ -13,7 +13,9 @@ from datetime import datetime, timezone
 
 import prisma.models
 import prisma.types
+from pydantic import ValidationError
 
+from backend.api.utils.validation_errors import loggable_validation_errors
 from backend.copilot.permissions import CopilotPermissions
 from backend.util.clients import get_scheduler_client
 
@@ -190,10 +192,16 @@ async def create_routine_schedules(
     user_timezone: str,
     replaces: list[str],
     permissions: CopilotPermissions | None,
-) -> list[str]:
+) -> tuple[list[str], CopilotPermissions | None]:
+    """Create the routine's jobs. Returns their ids and the filter they carry,
+    which the caller stores on the row."""
     scheduler = get_scheduler_client()
     if permissions is None and replaces:
         permissions = await _replaced_jobs_permissions(user_id, replaces)
+    if permissions is None:
+        # Switching off deletes the jobs, so a routine switched back on has
+        # none to inherit from. The row keeps the filter they carried.
+        permissions = stored_permissions(row)
     created: list[str] = []
     # A one-shot is one job with no cron; a cadence is one job per cron. Both
     # carry ``routine_id``, which is what tells the fire path there is a row
@@ -231,7 +239,25 @@ async def create_routine_schedules(
                     f"#{row.id} after a failed enable: {type(e).__name__}: {e}"
                 )
         raise
-    return created
+    return created, permissions
+
+
+def stored_permissions(row: prisma.models.ExpertRoutine) -> CopilotPermissions | None:
+    """The filter stored on the row. One that no longer parses refuses the
+    switch rather than letting the routine run with no filter at all."""
+    if row.permissions is None:
+        return None
+    try:
+        return CopilotPermissions.model_validate(row.permissions)
+    except ValidationError as e:
+        logger.error(
+            f"Unreadable tool filter on routine #{row.id}: "
+            f"{loggable_validation_errors(e)}"
+        )
+        raise ValueError(
+            "This routine's saved tool limits could not be read; set it up "
+            "again in chat."
+        ) from e
 
 
 async def _replaced_jobs_permissions(

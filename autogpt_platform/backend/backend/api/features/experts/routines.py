@@ -208,7 +208,8 @@ async def enable_routine(
     confirmation, in the context block, and in any UI reading the row.
 
     *permissions* is the filter of the turn switching it on, which every fire
-    runs under; without one, jobs it replaces pass theirs on.
+    runs under; without one, jobs it replaces pass theirs on, and with no jobs
+    the filter stored on the row applies. Whichever wins is stored again.
 
     Creates one scheduler job per cron, or exactly one for a ``run_at``. A
     partial failure leaves nothing behind: a routine that fires at 08:30 but
@@ -289,7 +290,7 @@ async def enable_routine(
         and row.sessionMode == prisma.enums.ExpertRoutineSession.THREAD
         else None
     )
-    schedule_ids = await create_routine_schedules(
+    schedule_ids, resolved_permissions = await create_routine_schedules(
         user_id=user_id,
         expert_id=expert_id,
         row=row,
@@ -313,6 +314,11 @@ async def enable_routine(
         # Re-arming a spent one-shot makes it pending again; leaving the old
         # stamp would enable a row that still reads as already run.
         "firedAt": None,
+        "permissions": prisma.Json(
+            resolved_permissions.model_dump(mode="json")
+            if resolved_permissions is not None
+            else None
+        ),
     }
     # ``None`` means "leave the grant as it is", which is what an owner
     # adjusting a cadence expects. Only an explicit answer moves it, in either
