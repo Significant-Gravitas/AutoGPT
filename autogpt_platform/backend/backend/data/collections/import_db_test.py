@@ -69,6 +69,7 @@ async def test_a_file_becomes_a_new_collection_with_the_chosen_types_and_key(
     info = result.collection
     assert info.key_field == "invoice"
     types = {f.name: f.type for f in info.fields}
+    assert all(f.named_from_outside for f in info.fields)
     assert types["supplier"] is FieldType.SELECT
     assert types["amount"] is FieldType.NUMBER
     rows = await db.query_rows(user_id, info.id, RowQuery(limit=10))
@@ -232,6 +233,7 @@ async def test_a_table_otto_showed_is_kept_with_its_types_guessed(
     )
 
     types = {f.name: f.type for f in result.collection.fields}
+    assert all(f.named_from_outside for f in result.collection.fields)
     assert types == {
         "Supplier": FieldType.TEXT,
         "Spend": FieldType.NUMBER,
