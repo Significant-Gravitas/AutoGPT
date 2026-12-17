@@ -8,6 +8,7 @@ route that names a folder makes.
 from collections.abc import Callable
 from typing import Any, Mapping, Optional
 
+import prisma.types
 from fastapi import HTTPException
 from fastapi.exceptions import RequestValidationError
 from starlette import status
@@ -68,6 +69,17 @@ async def folder_in_tenant(folder_id: str, auth: TenantContext) -> InternalFolde
     if scope is None or not (await folder_reach(auth))(*scope):
         raise NotFoundError(f"Folder #{folder_id} not found")
     return await library_db.get_folder(folder_id, auth.user_id, *scope)
+
+
+def folder_reach_where(auth: TenantContext) -> prisma.types.LibraryFolderWhereInput:
+    """Where `folder_reach` can find a folder, as a filter on the query that
+    lists them: the credential's organization, and for a key not pinned to a
+    team its untagged folders too. A listing then reads one organization's
+    folders, not every folder its user has. The team is left to
+    `folder_reach`, which judges each folder read."""
+    if auth.team_id_restriction is not None:
+        return {"organizationId": auth.organization_id}
+    return {"OR": [{"organizationId": auth.organization_id}, {"organizationId": None}]}
 
 
 async def folder_reach(

@@ -14,6 +14,7 @@ import prisma.enums
 import prisma.errors
 import prisma.fields
 import prisma.models
+import prisma.types
 import pytest
 
 from backend.api.features.experts import experts_db
@@ -1044,6 +1045,30 @@ async def test_fetch_folders_org_home_scope_excludes_team_folders(mocker):
         order={"createdAt": "asc"},
         include=None,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_folder_listing_reads_only_where_its_reach_filter_matches(mocker):
+    client = MagicMock(find_many=AsyncMock(return_value=[]))
+    mocker.patch("prisma.models.LibraryFolder.prisma", return_value=client)
+    reach: prisma.types.LibraryFolderWhereInput = {"organizationId": "org-1"}
+
+    await db.list_folders(
+        "user-1", parent_id="folder-1", include_relations=False, reach=reach
+    )
+    await db.get_folder_tree("user-1", reach=reach)
+
+    assert [
+        awaited.kwargs["where"] for awaited in client.find_many.await_args_list
+    ] == [
+        {
+            "userId": "user-1",
+            "isDeleted": False,
+            "parentId": "folder-1",
+            "AND": [reach],
+        },
+        {"userId": "user-1", "isDeleted": False, "AND": [reach]},
+    ]
 
 
 @pytest.mark.asyncio

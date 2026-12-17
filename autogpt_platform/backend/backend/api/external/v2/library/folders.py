@@ -20,7 +20,7 @@ from ..models import (
 )
 from ..pagination import Page, PageRequest, page_request
 from ..tenancy import TenantContext, require_resource_permission
-from .helpers import folder_in_tenant, folder_reach
+from .helpers import folder_in_tenant, folder_reach, folder_reach_where
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,9 @@ async def list_folders(
 ) -> Page[LibraryFolder]:
     """List folders in the user's library."""
     reached = await folder_reach(auth)
-    folders = await library_db.list_folders(user_id=auth.user_id, parent_id=parent_id)
+    folders = await library_db.list_folders(
+        user_id=auth.user_id, parent_id=parent_id, reach=folder_reach_where(auth)
+    )
 
     return page.slice(
         [
@@ -70,7 +72,9 @@ async def get_folder_tree(
     Pagination applies to the root folders; each item carries its whole subtree.
     """
     reached = await folder_reach(auth)
-    tree = await library_db.get_folder_tree(user_id=auth.user_id)
+    tree = await library_db.get_folder_tree(
+        user_id=auth.user_id, reach=folder_reach_where(auth)
+    )
 
     return page.slice(
         [LibraryFolderTree.from_internal(f) for f in _reached_tree(tree, reached)]

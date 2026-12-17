@@ -2866,6 +2866,7 @@ async def list_folders(
     include_relations: bool = True,
     organization_id: str | None = None,
     team_id_restriction: str | None = None,
+    reach: prisma.types.LibraryFolderWhereInput | None = None,
 ) -> list[library_model.LibraryFolder]:
     """
     Lists folders for a user, optionally filtered by parent.
@@ -2875,6 +2876,7 @@ async def list_folders(
         parent_id: If provided, only returns folders with this parent.
                    If None, returns root-level folders.
         include_relations: Whether to include agent and subfolder relations for counts.
+        reach: Only the folders this filter matches too (`_fetch_user_folders`).
 
     Returns:
         A list of LibraryFolder objects.
@@ -2887,6 +2889,7 @@ async def list_folders(
         include_relations=include_relations,
         organization_id=organization_id,
         team_id_restriction=team_id_restriction,
+        reach=reach,
     )
 
     return [
@@ -2903,12 +2906,14 @@ async def get_folder_tree(
     user_id: str,
     organization_id: str | None = None,
     team_id_restriction: str | None = None,
+    reach: prisma.types.LibraryFolderWhereInput | None = None,
 ) -> list[library_model.LibraryFolderTree]:
     """
     Gets the full folder tree for a user.
 
     Args:
         user_id: The ID of the user.
+        reach: Only the folders this filter matches too (`_fetch_user_folders`).
 
     Returns:
         A list of LibraryFolderTree objects (root folders with nested children).
@@ -2920,6 +2925,7 @@ async def get_folder_tree(
         user_id,
         organization_id=organization_id,
         team_id_restriction=team_id_restriction,
+        reach=reach,
     )
 
     # Build a map of folder ID to folder data
@@ -2962,6 +2968,7 @@ async def _fetch_user_folders(
     include_relations: bool = True,
     organization_id: str | None = None,
     team_id_restriction: str | None = None,
+    reach: prisma.types.LibraryFolderWhereInput | None = None,
 ) -> list[prisma.models.LibraryFolder]:
     """
     Shared helper to fetch folders for a user with consistent query params.
@@ -2974,6 +2981,10 @@ async def _fetch_user_folders(
         organization_id, team_id_restriction: With ``organization_id``, only
             the folders in exactly this organization and team (``None`` being
             the organization's home).
+        reach: Only the folders this filter matches too, such as the
+            organization an External API credential reaches. It is the
+            query's ``AND``, so it narrows the read and replaces none of the
+            other keys.
 
     Returns:
         A list of raw Prisma LibraryFolder records.
@@ -2987,6 +2998,8 @@ async def _fetch_user_folders(
         where_clause["teamId"] = team_id_restriction
     if extra_where:
         where_clause.update(extra_where)
+    if reach is not None:
+        where_clause["AND"] = [reach]
 
     return await prisma.models.LibraryFolder.prisma().find_many(
         where=where_clause,
