@@ -265,12 +265,12 @@ def test_before_send_output_survives_the_sdk_transport() -> None:
     )
 
 
-def test_before_send_filters_an_api_secret_frame_local() -> None:
-    def sign(api_key: str, api_secret: str):
+def test_before_send_filters_api_secrets_from_frame_locals() -> None:
+    def sign(api_key: str, api_secret: str, auth_token: str):
         raise RuntimeError("the token could not be signed")
 
     try:
-        sign("FAKE-KEY-ID", "FAKE-API-SECRET-997")
+        sign("FAKE-KEY-ID", "FAKE-API-SECRET-997", "FAKE-AUTH-TOKEN-998")
     except RuntimeError:
         event, hint = event_from_exception(
             sys.exc_info(), client_options=DEFAULT_OPTIONS
@@ -283,6 +283,7 @@ def test_before_send_filters_an_api_secret_frame_local() -> None:
     assert raising_frame["vars"] == {
         "api_key": "[Filtered]",
         "api_secret": "[Filtered]",
+        "auth_token": "[Filtered]",
     }
 
 
