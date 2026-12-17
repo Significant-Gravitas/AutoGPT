@@ -24,7 +24,11 @@ import { useCopilotStream } from "@/app/(platform)/copilot/useCopilotStream";
 import { useGetV2GetSession } from "@/app/api/__generated__/endpoints/chat/chat";
 import { isKey } from "@/lib/keyboard";
 import { retryUnlessClientError } from "../../helpers/graphLoadError";
-import { getDeploymentModelStatus, isNoModelError } from "./helpers";
+import {
+  getDeploymentModelStatus,
+  isNoModelError,
+  runToFollow,
+} from "./helpers";
 import { useBuilderChatSend } from "./useBuilderChatSend";
 
 interface UseBuilderChatPanelArgs {
@@ -454,17 +458,8 @@ export function useBuilderChatPanel({
             });
           }
         } else if (part.type === "tool-run_agent") {
-          // run_agent's output can be either ExecutionStartedResponse
-          // (async enqueue → execution_id on output directly) or
-          // AgentOutputResponse for a sync wait_for_result path
-          // (execution_id nested under output.execution).
-          const direct = output.execution_id;
-          const nested = (output.execution as Record<string, unknown> | null)
-            ?.execution_id;
-          const execId = typeof direct === "string" ? direct : nested;
-          if (typeof execId === "string" && /^[\w-]+$/i.test(execId)) {
-            setQueryStates({ flowExecutionID: execId });
-          }
+          const execID = runToFollow(output);
+          if (execID) setQueryStates({ flowExecutionID: execID });
         }
       }
     }
