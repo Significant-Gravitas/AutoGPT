@@ -1,4 +1,3 @@
-import os
 from uuid import uuid4
 
 import pytest
@@ -24,13 +23,7 @@ from backend.data.tenancy import (
     disconnect_live_transaction_lease_database,
 )
 
-pytestmark = [
-    pytest.mark.asyncio,
-    pytest.mark.skipif(
-        os.environ.get("RUN_ORG_ISOLATION_DB_TESTS") != "1",
-        reason="Requires an isolated migrated PostgreSQL database and Redis cluster",
-    ),
-]
+pytestmark = pytest.mark.asyncio
 
 
 class People(BaseModel):

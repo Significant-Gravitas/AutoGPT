@@ -1,7 +1,6 @@
 """The people-in-a-chat routes, and a chat's own routes as its people use
 them, against a real database."""
 
-import os
 from uuid import uuid4
 
 import fastapi
@@ -26,13 +25,7 @@ from backend.data.tenancy import (
 )
 from backend.util.exceptions import NotFoundError
 
-pytestmark = [
-    pytest.mark.asyncio,
-    pytest.mark.skipif(
-        os.environ.get("RUN_ORG_ISOLATION_DB_TESTS") != "1",
-        reason="Requires an isolated migrated PostgreSQL database and Redis cluster",
-    ),
-]
+pytestmark = pytest.mark.asyncio
 
 
 class Chat(BaseModel):
