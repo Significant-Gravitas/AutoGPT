@@ -155,18 +155,23 @@ export function resetChatState() {
 
 /** Wait until the transcript has not changed for `quietMs`. */
 export async function waitForStableTranscript(quietMs = 1500, timeout = 15000) {
+  const interval = 100;
   let last = JSON.stringify(readTranscript());
-  let since = Date.now();
+  let quietFor = 0;
+  let checkedAt = Date.now();
   await waitFor(
     () => {
       const now = JSON.stringify(readTranscript());
-      if (now !== last) {
-        last = now;
-        since = Date.now();
-      }
-      expect(Date.now() - since).toBeGreaterThanOrEqual(quietMs);
+      const at = Date.now();
+      // A check credits at most one interval: a runner that stalled for
+      // seconds has not run the page's due timers yet.
+      quietFor =
+        now === last ? quietFor + Math.min(at - checkedAt, interval) : 0;
+      last = now;
+      checkedAt = at;
+      expect(quietFor).toBeGreaterThanOrEqual(quietMs);
     },
-    { timeout, interval: 100 },
+    { timeout, interval },
   );
   return readTranscript();
 }
