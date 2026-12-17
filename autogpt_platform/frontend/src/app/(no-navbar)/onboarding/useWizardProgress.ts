@@ -2,7 +2,6 @@ import {
   getV1OnboardingState,
   patchV1UpdateOnboardingState,
 } from "@/app/api/__generated__/endpoints/onboarding/onboarding";
-import type { UserOnboarding } from "@/app/api/__generated__/models/userOnboarding";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
@@ -12,7 +11,11 @@ import {
   resumeStep,
   sameProgress,
 } from "./progress";
-import { loadWizardProgress } from "./loadWizardProgress";
+import {
+  loadWizardProgress,
+  type ServerRead,
+  takeServerRead,
+} from "./loadWizardProgress";
 import { clearSkippedRecordings } from "./steps/BrainDumpStep/recordingStore";
 import { createProgressSaver } from "./progress-saver";
 import {
@@ -35,7 +38,7 @@ export function useWizardProgress({
   steps: StepLayout;
   hasPaywall?: boolean;
   /** The onboarding state the server read for this page's first render. */
-  serverRead?: { userID: string; state: UserOnboarding } | null;
+  serverRead?: ServerRead | null;
 }) {
   const router = useRouter();
   const params = useSearchParams();
@@ -60,9 +63,8 @@ export function useWizardProgress({
   // Names and numbers this page's saves, so a save it stopped waiting for
   // that lands later can't get its next save refused (#17158).
   const writer = useRef<{ id: string; seq: number } | null>(null);
-  // The server's read stands in for the first load only: a retry, or a
-  // reload after the account changed, asks the server again.
-  const pendingServerRead = useRef(serverRead);
+  const latestServerRead = useRef(serverRead);
+  latestServerRead.current = serverRead;
 
   // The read only needs the account, so it runs while the layout's own reads
   // are in flight; the effect below applies it once the layout is ready.
@@ -70,10 +72,9 @@ export function useWizardProgress({
     if (!userID || !isUserSettled) return;
     const abort = new AbortController();
     const serverState =
-      attempt === 0 && pendingServerRead.current?.userID === userID
-        ? pendingServerRead.current.state
+      attempt === 0
+        ? takeServerRead(latestServerRead.current, userID)
         : undefined;
-    pendingServerRead.current = null;
     const load: EarlyLoad = {
       userID,
       attempt,

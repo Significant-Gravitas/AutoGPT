@@ -47,7 +47,11 @@ export function useOnboardingPage() {
     steps,
     hasPaywall: isPaymentEnabled,
     serverRead: prefill?.onboardingState
-      ? { userID: prefill.userID, state: prefill.onboardingState }
+      ? {
+          userID: prefill.userID,
+          readAt: prefill.readAt,
+          state: prefill.onboardingState,
+        }
       : null,
   });
   const currentStep =

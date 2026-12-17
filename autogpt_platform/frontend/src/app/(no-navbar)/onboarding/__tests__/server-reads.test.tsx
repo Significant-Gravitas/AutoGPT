@@ -71,10 +71,13 @@ function flags(overrides: Record<string, unknown> = {}) {
   };
 }
 
+// Each server read is told apart by its time, so every test reads anew.
+let readAt = Date.now();
+
 function fullPrefill(overrides: Partial<OnboardingPrefill> = {}) {
   return {
     userID: USER_ID,
-    readAt: Date.now(),
+    readAt: ++readAt,
     platformConfig: { payment_enabled: true },
     featureFlags: flags(),
     signInProviders: ["credential"],
@@ -216,6 +219,21 @@ describe("/onboarding with the server's first-render reads", () => {
       "/api/credits/subscription",
       "/api/onboarding",
     ]);
+  });
+
+  test("a wizard mounted again from the same server read asks for its progress afresh", async () => {
+    const prefill = fullPrefill();
+    vi.mocked(readOnboardingPrefill).mockResolvedValue(prefill);
+    const first = await onboardingPage();
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+    first.unmount();
+    useOnboardingWizardStore.getState().reset();
+
+    // As a back navigation does with the payload Next kept.
+    await onboardingPage();
+
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+    await waitFor(() => expect(browserReads).toEqual(["/api/onboarding"]));
   });
 
   test("the setup placeholder shows until the server's reads answer", async () => {
