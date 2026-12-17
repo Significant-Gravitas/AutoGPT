@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from graphiti_core.edges import EntityEdge
 
-from backend.copilot.graphiti import scope_lock
+from backend.copilot.graphiti import rollout, scope_lock
 from backend.copilot.graphiti.memory_model import (
     ForgetResult,
     MemoryForgetFailure,
@@ -40,6 +40,7 @@ _MODULE = "backend.copilot.tools.graphiti_forget"
 
 @pytest.fixture(autouse=True)
 def _enable_shared_memory_rollout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rollout, "SHARED_MEMORY", True)
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
 
 
