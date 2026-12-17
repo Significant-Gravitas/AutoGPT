@@ -4,19 +4,22 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from backend.api.features.pages.resolved import (
+    BoardColumn,
     PageCollectionBoard,
     PageCollectionCards,
     PageCollectionChart,
     PageCollectionNumbers,
     PageCollectionTable,
+    PageLatestResult,
     PageTableColumn,
     ResolvedPage,
+    RowRun,
 )
 from backend.api.features.pages.sources import PageSources
 from backend.copilot.gate.policy import Effect, effect_for
 from backend.copilot.gate.subject import NO_OP
 from backend.copilot.model import ChatSession
-from backend.copilot.tools.render_ui_models import StatItem, StatsBlock
+from backend.copilot.tools.render_ui_models import StatItem, StatsBlock, TableBlock
 from backend.data.collections.model import (
     CollectionField,
     CollectionInfo,
@@ -28,11 +31,11 @@ from backend.data.collections.model import (
 
 from . import flag_disabled_tools, get_available_tools
 from .design_page import (
-    _PREVIEW_TABLE_CHARS,
+    _PREVIEW_CHARS,
     DESIGN_PAGE_TOOL,
     DesignPageTool,
     PageResponse,
-    _clip_tables,
+    _fit,
     _outside_parts,
     pages_disabled_tools,
 )
@@ -100,15 +103,37 @@ async def test_with_the_flag_off_a_turn_declares_exactly_what_dev_declares() -> 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tables", [1, 4], ids=["one long table", "four long tables"])
-async def test_long_collection_tables_are_cut_so_the_card_still_gets_its_page(
-    tables: int,
-) -> None:
-    page = ResolvedPage(
-        title="Research", sections=[_long_table(i) for i in range(tables)]
+async def test_long_tables_are_cut_so_the_card_still_gets_its_page() -> None:
+    response = await _preview(
+        ResolvedPage(
+            title="Research", sections=[_long_result(0), _long_result(1, unshown=30)]
+        )
     )
-    design = "backend.copilot.tools.design_page"
+    # Each section's shortest size is held back for those after it, so eight fit too.
+    eight = await _preview(
+        ResolvedPage(title="Research", sections=[_long_result(i) for i in range(8)])
+    )
 
+    assert eight.page is not None and len(eight.page.sections) == 8
+    assert response.clipped and "shortened" in response.message
+    assert response.page is not None
+    shown, logged = [], []
+    for section in response.page.sections:
+        assert isinstance(section, PageLatestResult)
+        (table,), (row_run,) = section.blocks, section.row_runs
+        assert isinstance(table, TableBlock)
+        assert row_run.values == [f"v{r}" for r in range(len(table.rows))]
+        shown.append(len(table.rows))
+        logged.append(len(section.other_outputs["log"]))
+    # The budget is charged in page order, so the later section gives up rows.
+    assert shown[0] == 20 and 1 <= shown[1] < 20
+    assert logged[0] == 0 and 0 < logged[1] < 30
+
+
+async def _preview(page: ResolvedPage) -> PageResponse:
+    """The tool's preview of *page*, which must stay under the output limit:
+    past it the chat gets a stored copy's summary, which the card can't draw."""
+    design = "backend.copilot.tools.design_page"
     with (
         patch(_FLAG, AsyncMock(return_value=True)),
         patch(f"{design}.check", AsyncMock(return_value=(PageSources(), []))),
@@ -122,14 +147,48 @@ async def test_long_collection_tables_are_cut_so_the_card_still_gets_its_page(
             "user-1",
             _session(),
             "call-1",
-            page={"title": "Research", "sections": [{"kind": "text", "body": "Hi"}]},
+            page={"title": page.title, "sections": [{"kind": "text", "body": "Hi"}]},
         )
-
-    # Past the output limit the chat gets a stored copy's summary, which the card
-    # can't draw.
     stored.assert_not_awaited()
     assert isinstance(result.output, str)
-    response = PageResponse.model_validate_json(result.output)
+    return PageResponse.model_validate_json(result.output)
+
+
+def _long_result(index: int, unshown: int = 0, tables: int = 1) -> PageLatestResult:
+    """*tables* tables of 20 rows of six 200-character cells, each with a row button,
+    and *unshown* 2,000-character values of an output no card shows."""
+    rows = [[f"{r:02d}" + "x" * 198] * 6 for r in range(20)]
+    return PageLatestResult(
+        kind="latest_result",
+        index=index,
+        library_agent_id="lib-1",
+        workflow_name="Research",
+        blocks=[TableBlock(type="table", columns=["a"] * 6, rows=rows)] * tables,
+        row_runs=[
+            RowRun(
+                block_index=t,
+                label="Open",
+                library_agent_id="lib-1",
+                graph_id="g1",
+                graph_version=1,
+                input="id",
+                values=[f"v{r}" for r in range(20)],
+            )
+            for t in range(tables)
+        ],
+        other_outputs={"log": ["y" * 2_000] * unshown},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tables", [1, 4], ids=["one long table", "four long tables"])
+async def test_long_collection_tables_are_cut_so_the_card_still_gets_its_page(
+    tables: int,
+) -> None:
+    response = await _preview(
+        ResolvedPage(title="Research", sections=[_long_table(i) for i in range(tables)])
+    )
+
     assert response.clipped is True and response.page is not None
     shown = response.page.sections
     assert all(isinstance(s, PageCollectionTable) and s.read_only for s in shown)
@@ -137,6 +196,40 @@ async def test_long_collection_tables_are_cut_so_the_card_still_gets_its_page(
     assert isinstance(first, PageCollectionTable)
     assert (len(first.rows), first.total) == (10, 50)
     assert len(first.rows[0].values["note_0"]) == 200
+
+
+@pytest.mark.asyncio
+async def test_long_cards_and_boards_are_cut_so_the_card_still_gets_its_page() -> None:
+    rows = _long_table(0).rows[:24]
+    note = PageTableColumn(field="note_0", type=FieldType.TEXT)
+    source = {"collection_id": "c0", "collection_name": "Research notes"}
+    cards = PageCollectionCards(
+        kind="collection_cards",
+        index=0,
+        card_title=note,
+        card_fields=[note],
+        rows=rows,
+        total=24,
+        **source,
+    )
+    board = PageCollectionBoard(
+        kind="collection_board",
+        index=1,
+        group_by="stage",
+        card_title=note,
+        card_fields=[note],
+        read_only=False,
+        **source,
+        columns=[BoardColumn(option=o, rows=rows, total=24) for o in ("New", "Done")],
+    )
+
+    response = await _preview(ResolvedPage(title="Research", sections=[cards, board]))
+
+    assert response.clipped is True and response.page is not None
+    shown_cards, shown_board = response.page.sections
+    assert isinstance(shown_cards, PageCollectionCards)
+    assert isinstance(shown_board, PageCollectionBoard) and shown_board.read_only
+    assert 0 < len(shown_cards.rows) < 24
 
 
 def _long_table(index: int) -> PageCollectionTable:
@@ -171,49 +264,39 @@ async def test_a_preview_counts_column_options_against_its_budget() -> None:
     page = ResolvedPage(
         title="Pipeline",
         sections=[
-            _table(i, [f"stage_{n}" for n in range(30)], FieldType.SELECT, options)
+            _table(i, [f"stage_{n}" for n in range(12)], FieldType.SELECT, options)
             for i in range(2)
         ],
     )
-    design = "backend.copilot.tools.design_page"
 
-    with (
-        patch(_FLAG, AsyncMock(return_value=True)),
-        patch(f"{design}.check", AsyncMock(return_value=(PageSources(), []))),
-        patch(f"{design}.resolve_page", AsyncMock(return_value=page)),
-        patch(
-            "backend.copilot.tools.base._persist_and_summarize",
-            AsyncMock(return_value="stored"),
-        ) as stored,
-    ):
-        result = await DesignPageTool().execute(
-            "user-1",
-            _session(),
-            "call-1",
-            page={"title": "Pipeline", "sections": [{"kind": "text", "body": "Hi"}]},
-        )
+    shown = (await _preview(page)).page
 
-    stored.assert_not_awaited()
-    assert isinstance(result.output, str)
-    shown = PageResponse.model_validate_json(result.output).page
     assert shown is not None
     tables = [s for s in shown.sections if isinstance(s, PageCollectionTable)]
-    assert len(tables) == 2 and all(t.read_only for t in tables)
-    assert sum(len(t.model_dump_json()) for t in tables) < _PREVIEW_TABLE_CHARS
+    # Each fits alone, not both: page order decides which gives up its options.
+    assert len(tables) == 2 and tables[1].read_only
+    assert all(column.options == options for column in tables[0].columns)
+    assert sum(len(t.model_dump_json()) for t in tables) < _PREVIEW_CHARS
+    # Its options also give way to the room the sections after it need.
+    after = [_long_result(i, tables=4) for i in range(1, 5)]
+    crowded = await _preview(
+        page.model_copy(update={"sections": [page.sections[0], *after]})
+    )
+    assert crowded.page is not None and len(crowded.page.sections) == 5
 
 
 def test_an_overflowing_row_leaves_its_room_to_the_next_table() -> None:
-    # Each row of the first is about 7.9 KB once its cells are cut to 200
-    # characters, so its third overflows with room to spare.
-    wide = _table(0, [f"note_{n}" for n in range(36)], FieldType.TEXT, rows=3)
+    # Each row of the first is about 9.8 KB once its cells are cut to 200
+    # characters, so its fourth overflows the page's budget with room to spare.
+    wide = _table(0, [f"note_{n}" for n in range(45)], FieldType.TEXT, rows=5)
     small = _table(1, ["note"], FieldType.TEXT, rows=1)
 
-    page, cut = _clip_tables(ResolvedPage(title="Notes", sections=[wide, small]))
+    page, cut = _fit(ResolvedPage(title="Notes", sections=[wide, small]))
 
     first, second = page.sections
     assert isinstance(first, PageCollectionTable)
     assert isinstance(second, PageCollectionTable)
-    assert cut is True and len(first.rows) == 2
+    assert cut is True and len(first.rows) == 3
     assert len(second.rows) == 1
 
 
@@ -250,9 +333,13 @@ def test_a_page_declares_the_names_someone_else_gave_its_collection(
     table.columns[0].named_from_outside = from_outside
     # Neither is a column, yet the key field and a hand-edited field show by name.
     table.key_field = "lead_id"
-    table.rows[0].manual_fields = ["budget"]
+    table.rows[0].manual_fields = ["budget", 'say "hi"']
     fields = {"stage": from_outside, "note": False, "lead_id": from_outside}
-    pipeline = _pipeline("c0", fields | {"budget": from_outside}, from_outside)
+    named = {"budget": from_outside, 'say "hi"': from_outside}
+    # Named by a workflow, but not on this page: nothing to locate.
+    pipeline = _pipeline(
+        "c0", fields | named | {"deal_size": from_outside}, from_outside
+    )
     numbers = PageCollectionNumbers(
         kind="collection_numbers",
         index=1,
@@ -269,7 +356,7 @@ def test_a_page_declares_the_names_someone_else_gave_its_collection(
 
     names = [p for p in parts if isinstance(p, list) and "Pipeline" in p]
     assert names == (
-        [["Pipeline", "stage", "lead_id", "budget"], ["Pipeline"]]
+        [["Pipeline", "stage", "lead_id", "budget", 'say "hi"'], ["Pipeline"]]
         if from_outside
         else []
     )
@@ -315,7 +402,7 @@ def test_cards_a_board_and_a_chart_declare_the_names_someone_else_gave(
         {**source, "kind": "collection_chart", "index": 2}
     )
 
-    # "stage" groups the board but is on no card; a card's row can still name it.
+    # "stage" groups the board and is on no card, so only the board shows it.
     fields = {"deal": from_outside, "note": False, "stage": from_outside}
     pipeline = _pipeline("c1", fields, from_outside)
 
@@ -325,8 +412,9 @@ def test_cards_a_board_and_a_chart_declare_the_names_someone_else_gave(
     )
 
     names = [p for p in parts if isinstance(p, list) and "Pipeline" in p]
-    every = ["Pipeline", "deal", "stage"]
-    assert names == ([every, every, ["Pipeline"]] if from_outside else [])
+    on_board = ["Pipeline", "deal", "stage"]
+    expected = [["Pipeline", "deal"], on_board, ["Pipeline"]]
+    assert names == (expected if from_outside else [])
 
 
 def test_learned_card_options_are_judged_even_when_no_row_matches() -> None:
