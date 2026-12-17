@@ -754,7 +754,9 @@ async def change_schema(
                     )
                     raise
                 continue
-            if claimed and computed.formulas_moved(locked, updated):
+            if claimed and (
+                computed.formulas_moved(locked, updated) or change.adds_back()
+            ):
                 await computed.recompute(user_id, updated.id)
             return _info(updated, count)
     finally:

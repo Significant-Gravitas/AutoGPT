@@ -87,7 +87,13 @@ class SchemaChange(BaseModel):
             self.change_formulas
             or self.change_types
             or any(spec.formula for spec in self.add_fields)
+            or self.adds_back()
         )
+
+    def adds_back(self) -> bool:
+        """Whether a removed field is added again by name, with its cells empty."""
+        removed = {name.strip().casefold() for name in self.remove_fields}
+        return any(s.name.strip().casefold() in removed for s in self.add_fields)
 
 
 async def apply_schema_change(

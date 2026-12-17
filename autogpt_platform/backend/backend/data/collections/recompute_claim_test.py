@@ -70,11 +70,15 @@ def passes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 NEW_FORMULA = SchemaChange(
     change_formulas=[FormulaChange(field="weighted", formula="amount * 3")]
 )
+AMOUNT_AGAIN = SchemaChange(
+    remove_fields=["amount"],
+    add_fields=[FieldSpec(name="amount", type=FieldType.NUMBER)],
+)
 DEADLOCK, TIMED_OUT = "40P01", "57014"
 
 
 @pytest.mark.parametrize(
-    "change, faults, tries, failed, recomputed",
+    "change, faults, tries, failed, weighted",
     [
         (
             SchemaChange(
@@ -83,7 +87,7 @@ DEADLOCK, TIMED_OUT = "40P01", "57014"
             [],
             1,
             None,
-            False,
+            80,
         ),
         (
             SchemaChange(
@@ -92,16 +96,18 @@ DEADLOCK, TIMED_OUT = "40P01", "57014"
             [],
             1,
             None,
-            False,
+            80,
         ),
-        (NEW_FORMULA, [], 1, None, True),
-        (NEW_FORMULA, [DEADLOCK], 2, None, True),
-        (NEW_FORMULA, [DEADLOCK] * db.SCHEMA_CHANGE_TRIES, 3, DEADLOCK, False),
-        (NEW_FORMULA, [TIMED_OUT], 1, TIMED_OUT, False),
+        (AMOUNT_AGAIN, [], 1, None, None),
+        (NEW_FORMULA, [], 1, None, 120),
+        (NEW_FORMULA, [DEADLOCK], 2, None, 120),
+        (NEW_FORMULA, [DEADLOCK] * db.SCHEMA_CHANGE_TRIES, 3, DEADLOCK, 80),
+        (NEW_FORMULA, [TIMED_OUT], 1, TIMED_OUT, 80),
     ],
     ids=[
         "same type",
         "same formula",
+        "a field the formula reads removed and added again",
         "new formula",
         "new formula, deadlocked once after its claim",
         "new formula, deadlocked on every try",
@@ -117,7 +123,7 @@ async def test_only_a_change_that_moves_a_formula_recomputes(
     faults: list[str],
     tries: int,
     failed: str | None,
-    recomputed: bool,
+    weighted: int | None,
 ):
     """*faults* fails the change's tries in turn, after each has claimed and applied."""
     user_id, collection_id = deals
@@ -138,10 +144,11 @@ async def test_only_a_change_that_moves_a_formula_recomputes(
         await db.change_schema(user_id, collection_id, change, writer=OWNER)
 
     assert (sqlstate_of(stopped.value) if stopped else None) == failed
-    assert passes == ([collection_id] if recomputed else [])
+    # Recomputed is any value but 80, what the rows hold before the change.
+    assert passes == ([collection_id] if weighted != 80 else [])
     assert applied == tries
     row = await db.get_row(user_id, collection_id, key="Annual")
-    assert row is not None and row.values["weighted"] == (120 if recomputed else 80)
+    assert row is not None and row.values.get("weighted") == weighted
     collection = await Collection.prisma().find_unique_or_raise(
         where={"id": collection_id}
     )
