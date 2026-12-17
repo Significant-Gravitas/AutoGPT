@@ -55,7 +55,8 @@ class FamulorMakeCallBlock(Block):
             description=(
                 "Values the assistant can use in this call, e.g. "
                 '{"customer_name": "Anna", "appointment": "Friday 10:00"}. '
-                "Strings, numbers and booleans only."
+                "Strings, numbers and booleans only. "
+                "Strings can be up to 2,000 characters long."
             ),
             default_factory=dict,
         )
@@ -235,7 +236,7 @@ class FamulorListCallsBlock(Block):
             advanced=True,
         )
         query: str = SchemaField(
-            description="Free-text search, e.g. a phone number.",
+            description="Free-text search over the call transcript and summary.",
             default="",
             advanced=True,
         )

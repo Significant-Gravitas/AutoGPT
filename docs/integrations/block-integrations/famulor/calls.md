@@ -67,7 +67,7 @@ Calls `GET /api/v1/calls`, newest first, with the filters you set: assistant, st
 | direction | Only inbound, outbound or web calls. | "inbound" \| "outbound" \| "web" | No |
 | created_from | Only calls created at or after this ISO 8601 time. | str | No |
 | created_to | Only calls created at or before this ISO 8601 time. | str | No |
-| query | Free-text search, e.g. a phone number. | str | No |
+| query | Free-text search over the call transcript and summary. | str | No |
 | limit | Maximum number of calls to return (1-200). | int | No |
 | offset | Number of calls to skip, for paging. | int | No |
 
@@ -86,7 +86,7 @@ Calls `GET /api/v1/calls`, newest first, with the filters you set: assistant, st
 
 **Failed-call alert**: A scheduled workflow lists calls with status `failed` from the last hour and notifies whoever is on call.
 
-**Caller lookup**: When a customer emails, an agent searches calls by their phone number to see what was discussed on the phone.
+**Topic lookup**: When a customer asks about a topic, an agent searches past calls for a word or name from that topic in the transcript or summary to see what was discussed.
 <!-- END MANUAL -->
 
 ---
@@ -98,7 +98,7 @@ Starts an outbound phone call in which a Famulor AI voice assistant talks to the
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Calls `POST /api/v1/calls` with the assistant ID and the destination number in E.164 format, plus optional per-call variables (strings, numbers or booleans the assistant can use in the conversation) and an optional caller ID from your Famulor numbers. The number and IDs are checked before anything is sent, and within one execution the request is sent once with no automatic retry. If an execution fails without a clear result, for example because the response was lost after Famulor accepted the call, check the call list before rerunning the block, because rerunning sends another request and can place a second call. If `wait_for_capacity` is on and all lines are busy, Famulor queues the call for up to 15 minutes and the block returns `queued: true` with the queued call's ID instead of a call ID. Waiting uses the assistant's assigned number, so the block refuses a Phone number ID together with `wait_for_capacity`. The call is placed and billed in the workspace behind your API key, so the block only accepts your own key.
+Calls `POST /api/v1/calls` with the assistant ID and the destination number in E.164 format, plus optional per-call variables (strings, numbers or booleans the assistant can use in the conversation) and an optional caller ID from your Famulor numbers. The number and IDs are checked before anything is sent, and within one execution the request is sent once with no automatic retry. If an execution fails without a clear result, for example because the response was lost after Famulor accepted the call, check the call list before rerunning the block, because rerunning sends another request and can place a second call. Variable strings can be up to 2,000 characters long; longer values are rejected before anything is sent. If `wait_for_capacity` is on and all lines are busy, Famulor queues the call for up to 15 minutes and the block returns `queued: true` with the queued call's ID instead of a call ID. Waiting uses the assistant's assigned number, so the block refuses a Phone number ID together with `wait_for_capacity`. The call is placed and billed in the workspace behind your API key, so the block only accepts your own key.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -107,7 +107,7 @@ Calls `POST /api/v1/calls` with the assistant ID and the destination number in E
 |-------|-------------|------|----------|
 | assistant_id | ID of the assistant that makes the call. The assistant must be active. Get it from List Assistants. | str | Yes |
 | to_number | Number to call, in E.164 format, e.g. +4930123456. | str | Yes |
-| variables | Values the assistant can use in this call, e.g. {"customer_name": "Anna", "appointment": "Friday 10:00"}. Strings, numbers and booleans only. | Dict[str, Any] | No |
+| variables | Values the assistant can use in this call, e.g. {"customer_name": "Anna", "appointment": "Friday 10:00"}. Strings, numbers and booleans only. Strings can be up to 2,000 characters long. | Dict[str, Any] | No |
 | phone_number_id | ID of one of your Famulor phone numbers to call from. Leave empty to use the assistant's default number. | str | No |
 | wait_for_capacity | Queue the call for up to 15 minutes if all lines are busy, instead of failing. Uses the assistant's assigned number, so leave Phone number ID empty. | bool | No |
 
