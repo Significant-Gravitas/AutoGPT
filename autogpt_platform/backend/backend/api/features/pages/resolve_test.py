@@ -717,6 +717,7 @@ async def test_the_latest_result_reaches_past_a_streak_of_dry_runs() -> None:
         ).sections
 
     assert latest.kind == "latest_result" and latest.run_id == "real"
+    assert execution.get_graph_execution.await_args.kwargs["execution_id"] == "real"
 
 
 @pytest.mark.asyncio

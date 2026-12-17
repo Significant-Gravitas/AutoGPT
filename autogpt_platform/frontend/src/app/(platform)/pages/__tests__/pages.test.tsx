@@ -5,6 +5,7 @@ import {
 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
 import { getGetV2GetLibraryAgentResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
 import { getGetPageQueryKey } from "@/app/api/__generated__/endpoints/pages/pages";
+import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import type { ResolvedPage } from "@/app/api/__generated__/models/resolvedPage";
 import { server } from "@/mocks/mock-server";
 import {
@@ -107,12 +108,13 @@ function page(overrides: Partial<ResolvedPage> = {}): ResolvedPage {
             instructions: "Approve this invoice",
             editable: false,
             status: "WAITING",
+            created_at: new Date("2026-11-21T12:00:00Z"),
           },
         ],
       },
     ],
     ...overrides,
-  } as ResolvedPage;
+  };
 }
 
 test("the list says how to get a first page, and asking opens a chat to fill in", async () => {
@@ -586,7 +588,7 @@ test("a column mixing numbers and text sorts one way, whatever order the runs ca
 
 test("an edit to a waiting approval survives another one arriving", async () => {
   let reads = 0;
-  function approval(id: string, to: string) {
+  function approval(id: string, to: string): PendingHumanReviewModel {
     return {
       node_exec_id: id,
       node_id: "node-1",
@@ -597,6 +599,7 @@ test("an edit to a waiting approval survives another one arriving", async () => 
       payload: { to },
       editable: true,
       status: "WAITING",
+      created_at: new Date("2026-11-21T12:00:00Z"),
     };
   }
   server.use(
@@ -604,9 +607,9 @@ test("an edit to a waiting approval survives another one arriving", async () => 
       reads += 1;
       const reviews = [approval("a", "first@example.com")];
       if (reads > 1) reviews.push(approval("b", "second@example.com"));
-      const sections = [
+      const sections: ResolvedPage["sections"] = [
         { kind: "waiting", index: 0, scope_name: null, reviews },
-      ] as unknown as ResolvedPage["sections"];
+      ];
       return HttpResponse.json(page({ sections }));
     }),
   );
