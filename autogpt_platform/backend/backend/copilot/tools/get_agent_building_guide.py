@@ -61,6 +61,11 @@ class GetAgentBuildingGuideTool(BaseTool):
         )
 
     @property
+    def external_description(self) -> str:
+        # enter_agent_building_mode isn't on the MCP server.
+        return "Returns the agent JSON building guide (incl. dry-run loop) inline."
+
+    @property
     def parameters(self) -> dict[str, Any]:
         return {
             "type": "object",
