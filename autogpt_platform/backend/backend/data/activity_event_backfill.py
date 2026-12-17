@@ -132,12 +132,13 @@ async def _tag_personal_orgs(
     untagged = [row for row in rows if not row.get("organizationId")]
     # One owner at a time, on purpose: a lookup can create the owner's
     # personal org, and a batch can name many owners.
+    owners = {user_id for row in untagged if (user_id := row.get("userId"))}
     personal_orgs = {
-        user_id: (await tenancy_for_new_row(user_id, None))[0]
-        for user_id in {row["userId"] for row in untagged}
+        user_id: (await tenancy_for_new_row(user_id, None))[0] for user_id in owners
     }
     for row in untagged:
-        row["organizationId"] = personal_orgs[row["userId"]]
+        if user_id := row.get("userId"):
+            row["organizationId"] = personal_orgs[user_id]
 
 
 async def _main() -> None:
