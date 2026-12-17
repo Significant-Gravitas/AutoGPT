@@ -370,10 +370,11 @@ def _with_schema_defaults(
 ) -> BlockInput:
     """The input `Block._execute` runs on: `None` values dropped, values coerced
     to the schema's types as `validate_exec` does (an Orchestrator tool call's
-    arguments are priced before it), schema defaults filled in, and each LLM
-    model as the block runs it (`Block.with_retired_models_replaced`). Cost
-    filters are matched against this, with each credentials input marked by
-    whether the platform pays for its key.
+    arguments are priced before it), what the schema fills from the other inputs
+    (`fill_omitted_input`), then its defaults, and each LLM model as the block
+    runs it (`Block.with_retired_models_replaced`). Cost filters are matched
+    against this, with each credentials input marked by whether the platform
+    pays for its key.
 
     ``resolved_model`` is the model a run recorded when it started
     (`NodeExecutionStats.resolved_model`), and a run that has started is
@@ -391,6 +392,7 @@ def _with_schema_defaults(
         coerce_inputs_to_schema(provided, block.input_schema)
     except ConversionError:
         pass  # the others are coerced; the run refuses the one that can't be
+    provided = block.input_schema.fill_omitted_input(provided)
     merged = block.with_retired_models_replaced(
         {**defaults, **provided}, resolved_model
     )

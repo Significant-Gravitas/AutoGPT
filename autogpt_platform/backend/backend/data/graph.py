@@ -260,6 +260,8 @@ class NodeModel(Node):
         # as the model it runs, so the builder shows, and saves, that one.
         if moved := own_model_replacements(node.agentBlockId, input_default):
             input_default = {**input_default, **moved}
+        if block := get_block_definition(node.agentBlockId):
+            input_default = block.input_schema.fill_omitted_input(input_default)
         obj = NodeModel(
             id=node.id,
             block_id=node.agentBlockId,

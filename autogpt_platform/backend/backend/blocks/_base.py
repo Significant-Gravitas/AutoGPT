@@ -510,6 +510,15 @@ class BlockSchema(BaseModel):
         return data  # Return as is, by default.
 
     @classmethod
+    def fill_omitted_input(cls, data: BlockInput) -> BlockInput:
+        """*data* with the inputs this schema fills from the others when a saved
+        node, a link or a call leaves them out, before the schema's defaults: as
+        given, by default. Applied where a saved node is read (``NodeModel.from_db``,
+        after its own-model replacements), priced (``_with_schema_defaults``) and
+        run (``Block._execute``)."""
+        return data
+
+    @classmethod
     def get_missing_links(cls, data: BlockInput, links: list["Link"]) -> set[str]:
         input_fields_from_nodes = {link.sink_name for link in links}
         return input_fields_from_nodes - set(data)
@@ -1184,6 +1193,7 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
             )
             input_data = serving
         self._record_resolved_model(input_data)
+        input_data = self.input_schema.fill_omitted_input(input_data)
 
         # Validate the input data (original or reviewer-modified) once.
         # In dry-run mode, credential fields may contain sentinel None values
