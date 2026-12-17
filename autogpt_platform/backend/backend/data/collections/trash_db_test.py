@@ -159,9 +159,7 @@ async def test_a_key_taken_since_refuses_the_restore_and_keeps_the_row(
 ):
     invoice = await db.get_row(user_id, "Invoices", key="INV-8")
     assert invoice is not None
-    await db.delete_rows(
-        user_id, "Invoices", keys=["INV-8"], writer=SYNC, with_children=True
-    )
+    await db.delete_rows(user_id, "Invoices", keys=["INV-8"], writer=SYNC)
     await db.write_rows(user_id, "Invoices", [{"invoice": "INV-8"}], writer=SYNC)
 
     with pytest.raises(CollectionError, match="INV-8' again"):
@@ -172,17 +170,18 @@ async def test_a_key_taken_since_refuses_the_restore_and_keeps_the_row(
 async def test_kept_rows_count_toward_the_limit_until_deleted_for_good(
     user_id: str, ledger: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ):
-    monkeypatch.setattr(limits, "MAX_ROWS", 2)
+    monkeypatch.setattr(limits, "MAX_ROWS", 3)
     invoice = await db.get_row(user_id, "Invoices", key="INV-8")
     assert invoice is not None
-    await db.delete_rows(
-        user_id, "Invoices", keys=["INV-8"], writer=SYNC, with_children=True
-    )
+    await db.delete_rows(user_id, "Invoices", keys=["INV-8"], writer=SYNC)
+    # INV-7 and the kept INV-8 leave room for one row, so the second is refused.
+    batch = [{"invoice": "INV-9"}, {"invoice": "INV-10"}]
 
     with pytest.raises(CollectionError, match="counting the rows deleted"):
-        await db.write_rows(user_id, "Invoices", [{"invoice": "INV-9"}], writer=SYNC)
+        await db.write_rows(user_id, "Invoices", batch, writer=SYNC)
+    assert await db.get_row(user_id, "Invoices", key="INV-9") is None
     assert await db.forget_deleted(user_id, ledger["invoices"], invoice.id) is True
-    await db.write_rows(user_id, "Invoices", [{"invoice": "INV-9"}], writer=SYNC)
+    await db.write_rows(user_id, "Invoices", batch, writer=SYNC)
 
 
 async def test_a_row_deleted_for_good_takes_its_notes_and_history_with_it(
@@ -238,9 +237,7 @@ async def test_rows_kept_past_30_days_are_purged_with_their_history(
 ):
     invoice = await db.get_row(user_id, "Invoices", key="INV-8")
     assert invoice is not None
-    await db.delete_rows(
-        user_id, "Invoices", keys=["INV-8"], writer=SYNC, with_children=True
-    )
+    await db.delete_rows(user_id, "Invoices", keys=["INV-8"], writer=SYNC)
     await CollectionDeletedRow.prisma().update_many(
         where={"id": invoice.id},
         data={"deletedAt": datetime.now(UTC) - timedelta(days=31)},
@@ -270,9 +267,7 @@ async def test_a_restore_fires_no_row_added_rule(user_id: str, ledger: dict[str,
     )
     invoice = await db.get_row(user_id, "Invoices", key="INV-8")
     assert invoice is not None
-    await db.delete_rows(
-        user_id, "Invoices", keys=["INV-8"], writer=SYNC, with_children=True
-    )
+    await db.delete_rows(user_id, "Invoices", keys=["INV-8"], writer=SYNC)
     await rule_dispatch.claim_rule_starts()
 
     await db.restore_deleted(user_id, ledger["invoices"], invoice.id)
