@@ -51,8 +51,8 @@ _PREVIEW_CHARS = 40_000
 # A collection table's preview: its first rows, cells cut short.
 _PREVIEW_ROWS = 10
 _PREVIEW_CELL_CHARS = 200
-# A link cell's preview: its first links, then one chip counting the rest.
-_PREVIEW_LINKS = 10
+# A previewed list (links, held titles, options): its first items, then a count.
+_PREVIEW_ITEMS = 5
 
 
 class PageResponse(ToolResponseBase):
@@ -551,21 +551,24 @@ def _size(model: BaseModel) -> int:
 def _clip_links(refs: list[LinkRef]) -> list[LinkRef]:
     shown = [
         ref.model_copy(update={"title": _clip_cell(ref.title)})
-        for ref in refs[:_PREVIEW_LINKS]
+        for ref in refs[:_PREVIEW_ITEMS]
     ]
-    if len(refs) <= _PREVIEW_LINKS:
+    if len(refs) <= _PREVIEW_ITEMS:
         return shown
     # Like every chip, the one counting the rest opens the linked collection.
-    return [*shown, LinkRef(id="more", title=f"+{len(refs) - _PREVIEW_LINKS} more")]
+    return [*shown, LinkRef(id="more", title=f"+{len(refs) - _PREVIEW_ITEMS} more")]
 
 
 def _clip_held(held: HeldFrom) -> HeldFrom:
-    if not held.titles:
-        return held
-    return held.model_copy(update={"titles": [_clip_cell(t) for t in held.titles]})
+    return held.model_copy(update={"titles": _clip_cell(held.titles)})
 
 
 def _clip_cell(value: Any) -> Any:
+    if isinstance(value, list):
+        shown = [_clip_cell(item) for item in value[:_PREVIEW_ITEMS]]
+        more = len(value) - len(shown)
+        # The card joins a list with commas: "A, B, and 15 more".
+        return [*shown, f"and {more} more"] if more else shown
     if not isinstance(value, str) or len(value) <= _PREVIEW_CELL_CHARS:
         return value
     return value[: _PREVIEW_CELL_CHARS - 1] + "…"
