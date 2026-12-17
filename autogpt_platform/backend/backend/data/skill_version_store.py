@@ -23,6 +23,7 @@ from typing import Any
 
 import prisma
 import prisma.models
+import prisma.types
 from prisma import Prisma
 from pydantic import BaseModel, TypeAdapter
 
@@ -33,7 +34,11 @@ from backend.data.db import (
     transaction,
 )
 from backend.data.skill_package import file_sha256
-from backend.data.skill_version_files import SkillVersionFile, parse_version_files
+from backend.data.skill_version_files import (
+    SkillVersionFile,
+    parse_version_files,
+    version_files_json,
+)
 from backend.util.json import SafeJson
 
 logger = logging.getLogger(__name__)
@@ -111,8 +116,18 @@ async def store_version_files(
     return StoredPackage(manifest=manifest, stored=len(missing))
 
 
-def manifest_json(package: StoredPackage) -> SafeJson:
-    return SafeJson([ref.model_dump() for ref in package.manifest])
+async def write_package_columns(
+    tx: Prisma,
+    user_id: str,
+    files: list[SkillVersionFile],
+    data: prisma.types.SkillVersionCreateInput,
+) -> None:
+    """Store the files and fill the version row's package columns: the manifest
+    every current reader uses, and the inline copy a pod on the previous release
+    needs until SECRT-4251 stops writing it."""
+    package = await store_version_files(tx, user_id, files)
+    data["packageManifest"] = SafeJson([ref.model_dump() for ref in package.manifest])
+    data["packageFiles"] = version_files_json(files)
 
 
 async def read_version_files(
@@ -172,7 +187,8 @@ async def prune_version_history(user_id: str, head_id: str) -> int:
 
 async def move_inline_package_files() -> int:
     """Move every legacy version's inline package into the store, a version
-    per transaction, and say how many moved.
+    per transaction, and say how many moved. Legacy is a copy with no manifest
+    beside it: this release writes both for a new version.
 
     Wired into start-up one release after this one: a pod on the previous
     release reads ``packageFiles`` only, so it would serve a moved version as
@@ -198,7 +214,8 @@ async def move_inline_package_files() -> int:
     while True:
         page = await query_raw_with_schema(
             'SELECT "id", "userId" FROM {schema_prefix}"SkillVersion" '
-            'WHERE "packageFiles" IS NOT NULL AND "id" > $1 ORDER BY "id" LIMIT $2',
+            'WHERE "packageFiles" IS NOT NULL AND "packageManifest" IS NULL '
+            'AND "id" > $1 ORDER BY "id" LIMIT $2',
             after,
             _MOVE_PAGE,
         )
@@ -230,7 +247,11 @@ WITH ranked AS (
 UPDATE {schema_prefix}"SkillVersion" v
    SET "content" = '', "contentApprovals" = '[]'::jsonb,
        "packageFiles" = NULL, "packageManifest" = NULL,
-       "state" = $5, "stateReason" = $6
+       -- A version already archived, invalidated or blocked keeps why it
+       -- stopped being usable; only a ready one has nothing to say but this.
+       "state" = CASE WHEN v."state" = 'ready' THEN $5 ELSE v."state" END,
+       "stateReason" = CASE WHEN v."state" = 'ready' THEN $6
+                            ELSE v."stateReason" END
   FROM ranked r
  WHERE v."id" = r."id" AND v."userId" = $1 AND v."headId" = $2
    AND r."id" NOT IN (SELECT "id" FROM kept)
@@ -249,7 +270,7 @@ async def _move_one(version_id: str, user_id: str) -> int:
         rows = await query_raw_with_schema(
             'SELECT "packageFiles" FROM {schema_prefix}"SkillVersion" '
             'WHERE "id" = $1 AND "userId" = $2 AND "packageFiles" IS NOT NULL '
-            "FOR UPDATE",
+            'AND "packageManifest" IS NULL FOR UPDATE',
             version_id,
             user_id,
             client=tx,

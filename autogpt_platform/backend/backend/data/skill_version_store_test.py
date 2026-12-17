@@ -149,7 +149,7 @@ async def test_a_version_written_before_the_store_reads_the_same_once_moved(serv
         assert before is not None and before.files == [SCRIPT]
 
         assert await store.move_inline_package_files() >= 2
-        assert await store.move_inline_package_files() == 0
+        assert await _legacy_rows(user) == 0
 
         rows = await query_raw_with_schema(
             'SELECT "id", "packageFiles", "packageManifest" '
@@ -200,7 +200,7 @@ async def test_a_cleanup_waits_for_a_version_being_written_with_a_file_it_frees(
 
         cleanup = asyncio.create_task(_save(user, [], name="old-skill"))
         spawned.append(cleanup)
-        await _until_blocked_or_done(cleanup)
+        await _until_blocked_or_done(cleanup, user)
         resume.set()
         written = await asyncio.wait_for(write, timeout=30)
         await asyncio.wait_for(cleanup, timeout=30)
@@ -213,13 +213,19 @@ async def test_a_cleanup_waits_for_a_version_being_written_with_a_file_it_frees(
         await _cleanup(user)
 
 
-async def _until_blocked_or_done(task: asyncio.Task) -> None:
+async def _until_blocked_or_done(task: asyncio.Task, user: str) -> None:
     for _ in range(300):
         if task.done():
             return
         waiting = await query_raw_with_schema(
-            "SELECT count(*) AS n FROM pg_locks "
-            "WHERE locktype = 'advisory' AND NOT granted"
+            # This user's own file lock: another session's tests share the
+            # database, and any ungranted lock would pass for the cleanup's.
+            "WITH k AS (SELECT hashtextextended('skill-files:' || $1, 0) AS key) "
+            "SELECT count(*) AS n FROM pg_locks l, k "
+            "WHERE l.locktype = 'advisory' AND NOT l.granted AND l.objsubid = 1 "
+            "AND l.classid = ((k.key >> 32) & 4294967295)::oid "
+            "AND l.objid = (k.key & 4294967295)::oid",
+            user,
         )
         if waiting[0]["n"]:
             return
@@ -380,6 +386,151 @@ async def test_a_pod_on_the_previous_release_still_reads_this_release_s_files(se
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_the_move_leaves_a_version_this_release_wrote_alone(server):
+    """A copy with a manifest beside it is this release's, not a legacy row:
+    moving it would strip the copy a previous-release reader needs."""
+    user = str(uuid4())
+    await _create_user(user)
+    try:
+        current = await _save(user, [SCRIPT])
+        legacy = await _save(user, None, name="legacy-skill")
+        await execute_raw_with_schema(
+            'UPDATE {schema_prefix}"SkillVersion" '
+            'SET "packageFiles" = $2::jsonb WHERE "id" = $1',
+            legacy.id,
+            json.dumps([SCRIPT.model_dump()]),
+        )
+
+        assert await _legacy_rows(user) == 1
+        assert await store.move_inline_package_files() >= 1
+
+        assert await _inline(user, current.id) is not None
+        assert await _legacy_rows(user) == 0
+    finally:
+        await _cleanup(user)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("already", ["archived", "invalidated", "stale"])
+async def test_pruning_keeps_why_a_version_had_already_stopped_being_usable(
+    server, mocker, already
+):
+    """Retention records that the content went; it does not restate why the
+    version was unusable, in either order with a source withdrawal."""
+    mocker.patch.object(store, "MAX_VERSIONS_PER_SKILL", 1)
+    user = str(uuid4())
+    await _create_user(user)
+    try:
+        doomed = await _save(user, [SCRIPT])
+        await versions.set_version_state(user, doomed.id, already, "said so first")
+        await _save(user, [_file("next.md", "other")])
+
+        pruned = await versions.get_version(user, doomed.id)
+
+        assert pruned is not None and pruned.content == ""
+        assert pruned.state == already and pruned.state_reason == "said so first"
+    finally:
+        await _cleanup(user)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_withdrawal_after_a_prune_reads_the_same_either_way(server, mocker):
+    """The label a pruned version carries does not depend on whether the
+    withdrawal or the prune ran first."""
+    mocker.patch.object(store, "MAX_VERSIONS_PER_SKILL", 1)
+    user = str(uuid4())
+    await _create_user(user)
+    try:
+        source = await _source(user)
+        head = await versions.ensure_head(user, None, "sourced-skill")
+        cited = await _edit(user, head, sources=[{"source_id": source.id}])
+        await _edit(user, head)
+        await _edit(user, head)
+
+        pruned = await versions.get_version(user, cited.id)
+        assert pruned is not None and pruned.state == store.PRUNED_STATE
+
+        await versions.invalidate_source_versions(user, source.id, "withdrawn")
+
+        after = await versions.get_version(user, cited.id)
+        assert after is not None and after.state == "invalidated"
+        assert after.state_reason == "withdrawn"
+    finally:
+        await _cleanup(user)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_publication_prunes_the_history_its_save_grew(server, mocker):
+    """Retention runs at the end of the publication write too, not only the
+    owner's own save."""
+    mocker.patch.object(store, "MAX_VERSIONS_PER_SKILL", 1)
+    user = str(uuid4())
+    await _create_user(user)
+    try:
+        head = await versions.ensure_head(user, None, "published-skill")
+        first = await publication.commit_version(
+            user,
+            head=head,
+            draft=VersionDraft(
+                content="First procedure",
+                description="Test",
+                origin="saved_overnight",
+                files=[SCRIPT],
+            ),
+            expected_current_version=head.current_version,
+        )
+        assert first.committed and first.version is not None
+        # `pending_write` is an open state, so the publication has to settle
+        # before retention may touch it.
+        await publication.complete_publication(
+            user, version_id=first.version.id, review_id=None
+        )
+        head = await versions.ensure_head(user, None, "published-skill")
+        second = await publication.commit_version(
+            user,
+            head=head,
+            draft=VersionDraft(
+                content="Second procedure",
+                description="Test",
+                origin="saved_overnight",
+                files=[_file("other.md", "other")],
+            ),
+            expected_current_version=head.current_version,
+        )
+
+        assert second.committed
+        pruned = await versions.get_version(user, first.version.id)
+        assert pruned is not None and pruned.content == ""
+        assert pruned.state == store.PRUNED_STATE
+        assert await _inline(user, first.version.id) is None
+    finally:
+        await _cleanup(user)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_prune_that_fails_is_logged_and_the_save_still_returns(
+    server, mocker, caplog
+):
+    """``prune_version_history`` never raises: a save whose prune fails keeps
+    its version, and the failure is reported rather than swallowed."""
+    user = str(uuid4())
+    await _create_user(user)
+    try:
+
+        def refuse():
+            raise RuntimeError("no prune today")
+
+        mocker.patch.object(store, "transaction", refuse)
+        with caplog.at_level(logging.ERROR, logger=store.logger.name):
+            saved = await _save(user, [SCRIPT])
+
+        assert saved.id and saved.files == [SCRIPT]
+        assert any("Could not prune" in record.message for record in caplog.records)
+    finally:
+        await _cleanup(user)
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_pruned_version_cannot_be_restored(server, mocker):
     """A pruned version has no body to restore, so the owner is told it can no
     longer be used rather than handed an empty skill."""
@@ -438,6 +589,17 @@ async def _save(user: str, files=None, *, name: str = "store-check", **kwargs):
         files=files,
         **kwargs,
     )
+
+
+async def _legacy_rows(user: str) -> int:
+    """This user's versions the move would still pick up."""
+    rows = await query_raw_with_schema(
+        'SELECT count(*) AS n FROM {schema_prefix}"SkillVersion" '
+        'WHERE "userId" = $1 AND "packageFiles" IS NOT NULL '
+        'AND "packageManifest" IS NULL',
+        user,
+    )
+    return int(rows[0]["n"])
 
 
 async def _inline(user: str, version_id: str):

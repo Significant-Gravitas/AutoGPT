@@ -32,14 +32,13 @@ from backend.data.skill_revocations import (
 from backend.data.skill_revocations import (
     latest_independent_version_id as latest_independent_version_id,
 )
-from backend.data.skill_version_files import SkillVersionFile, version_files_json
+from backend.data.skill_version_files import SkillVersionFile
 from backend.data.skill_version_queries import list_version_summaries, version_summary
 from backend.data.skill_version_store import (
     SkillVersionFilesMissingError,
-    manifest_json,
     prune_version_history,
     read_version_files,
-    store_version_files,
+    write_package_columns,
 )
 from backend.util.json import SafeJson
 
@@ -361,11 +360,7 @@ async def create_version(
                     "blockedStep": blocked_step,
                 }
                 if files is not None:
-                    package = await store_version_files(tx, user_id, files)
-                    data["packageManifest"] = manifest_json(package)
-                    # Until SECRT-4251 stops writing it, a pod on the previous
-                    # release reads this copy and nothing else.
-                    data["packageFiles"] = version_files_json(files)
+                    await write_package_columns(tx, user_id, files, data)
                 row = await tx.skillversion.create(data=data)
         except prisma.errors.UniqueViolationError:
             continue
@@ -392,8 +387,8 @@ async def get_version(user_id: str, version_id: str) -> SkillVersionRecord | Non
     try:
         files = await read_version_files(row)
     except SkillVersionFilesMissingError:
-        # Only the prune NULLs the manifest, where three writers own the
-        # state; files gone from a version it did not prune is a real loss.
+        # Only the prune clears the manifest, so a manifest still here with
+        # its bytes gone is a loss rather than a version retention took.
         row = await prisma.models.SkillVersion.prisma().find_first(
             where={"id": version_id, "userId": user_id}
         )

@@ -2152,7 +2152,8 @@ model SkillVersion {
   // retention prunes the version, and on a deletion or content-check marker.
   content     String
   contentHash String
-  // Legacy inline package copies; null once moved to packageManifest.
+  // Inline package copy a pre-manifest reader needs; written beside
+  // packageManifest until SECRT-4251, null once moved or pruned.
   packageFiles    Json?
   // [{relative_path, sha256, size_bytes, is_executable}], the bytes in
   // SkillFileContent. Null for Markdown-only versions; [] is an empty package.
