@@ -66,6 +66,10 @@ _AUTOPILOT_TOOL_NAME = AUTOPILOT_BLOCK_TOOL_NAME
 # any future per-turn timer all advance together.
 _AUTOPILOT_BLOCK_MAX_WAIT_SECONDS = MAX_TURN_LIFETIME_SECONDS
 
+# Bounds every await a recovery enqueue makes: the block's own error waits
+# behind them, and the membership read retries for the best part of an hour.
+_RECOVERY_ENQUEUE_TIMEOUT_SECONDS = 10
+
 
 class SubAgentRecursionError(BlockExecutionError):
     """Raised when the AutoPilot sub-agent nesting depth limit is exceeded.
@@ -1021,13 +1025,13 @@ async def _enqueue_for_recovery(
             )
             return
 
-        # The one entry builder that would otherwise pass its pair on
-        # unchecked: a recovery runs and charges where its owner belongs now.
-        organization_id, team_id = await resolve_turn_tenancy(
-            user_id, organization_id, team_id
-        )
-
         try:
+            # The one entry builder that would otherwise pass its pair on
+            # unchecked: a recovery runs and charges where its owner is now.
+            organization_id, team_id = await asyncio.wait_for(
+                resolve_turn_tenancy(user_id, organization_id, team_id),
+                timeout=_RECOVERY_ENQUEUE_TIMEOUT_SECONDS,
+            )
             await asyncio.wait_for(
                 schedule_turn(
                     session_id=session_id,
@@ -1045,7 +1049,7 @@ async def _enqueue_for_recovery(
                     # The same filter ``execute_copilot`` gave the first run.
                     permissions=without_render_ui(permissions),
                 ),
-                timeout=10,
+                timeout=_RECOVERY_ENQUEUE_TIMEOUT_SECONDS,
             )
         except (ConcurrentTurnLimitError, SessionNotIdle, TreeRefusal) as declined:
             logger.warning(

@@ -12,6 +12,7 @@ either. The waiter reports that as ``refused`` with the not-started pause,
 which the block turns into an out-of-budget error that skips recovery.
 """
 
+import asyncio
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -176,6 +177,29 @@ async def test_a_recovery_run_drops_an_organization_its_owner_has_left():
 
     assert (kwargs["organization_id"], kwargs["team_id"]) == ("personal-org", None)
     orgs.is_active_member.assert_awaited_once_with("user-1", "run-org", "run-team")
+    orgs.resolve_default_tenancy.assert_awaited_once_with("user-1")
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_membership_read_does_not_hold_the_blocks_error():
+    """The block yields its own error after this returns, so every await the
+    enqueue makes is bounded, not only the scheduling one."""
+
+    async def never_answers(*_args) -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    orgs = _recovery_orgs(member=True)
+    orgs.is_active_member = never_answers
+    schedule_turn = AsyncMock()
+
+    with patch("backend.blocks.autopilot._RECOVERY_ENQUEUE_TIMEOUT_SECONDS", 0.05):
+        kwargs = await _recovery_entry(
+            orgs, schedule_turn=schedule_turn, scheduled=False
+        )
+
+    assert kwargs is None
+    schedule_turn.assert_not_awaited()
 
 
 def _recovery_orgs(*, member: bool) -> MagicMock:
@@ -185,13 +209,20 @@ def _recovery_orgs(*, member: bool) -> MagicMock:
     return store
 
 
-async def _recovery_entry(orgs: MagicMock) -> dict:
+async def _recovery_entry(
+    orgs: MagicMock,
+    *,
+    schedule_turn: AsyncMock | None = None,
+    scheduled: bool = True,
+) -> dict | None:
+    """The kwargs one recovery enqueue hands ``schedule_turn``, or None when
+    *scheduled* says it should never get that far."""
     session = MagicMock()
     session.metadata.llm_auth_provider = "platform"
     session.metadata.llm_credential_id = None
     session.organization_id = "org-1"
     session.team_id = "team-1"
-    enqueue = AsyncMock()
+    enqueue = schedule_turn or AsyncMock()
 
     with (
         patch(
@@ -210,6 +241,8 @@ async def _recovery_entry(orgs: MagicMock) -> dict:
             team_id="run-team",
         )
 
+    if not scheduled:
+        return None
     enqueue.assert_awaited_once()
     return enqueue.await_args.kwargs
 
