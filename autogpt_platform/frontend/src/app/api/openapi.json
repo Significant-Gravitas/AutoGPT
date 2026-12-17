@@ -40688,6 +40688,12 @@
             "title": "Stopped Count",
             "default": 0
           },
+          "still_stopping": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Still Stopping",
+            "default": []
+          },
           "message": { "type": "string", "title": "Message" }
         },
         "type": "object",

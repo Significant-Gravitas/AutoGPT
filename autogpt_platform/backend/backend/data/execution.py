@@ -793,21 +793,33 @@ async def get_graph_execution_status(
     return ExecutionStatus(rows[0]["status"]) if rows else None
 
 
-async def get_graph_execution_owners(execution_ids: list[str]) -> dict[str, str]:
-    """The user ID of each listed graph execution still in its owner's
-    history, by execution ID, reading those two columns alone.
+async def get_graph_execution_owners(
+    execution_ids: list[str],
+) -> dict[str, "GraphExecutionOwner"]:
+    """The owner and status of each listed graph execution still in its owner's
+    history, by execution ID, reading those columns alone.
 
     ⚠️ No `user_id` check: for admin routes only.
     """
     rows = await query_raw_with_schema(
         """
-        SELECT "id", "userId"
+        SELECT "id", "userId", "executionStatus"
         FROM {schema_prefix}"AgentGraphExecution"
         WHERE "id" = ANY($1::text[]) AND "isDeleted" = false
         """,
         execution_ids,
     )
-    return {row["id"]: row["userId"] for row in rows}
+    return {
+        row["id"]: GraphExecutionOwner(
+            user_id=row["userId"], status=row["executionStatus"]
+        )
+        for row in rows
+    }
+
+
+class GraphExecutionOwner(BaseModel):
+    user_id: str
+    status: ExecutionStatus
 
 
 async def get_graph_executions_count(

@@ -11,6 +11,7 @@ from prisma import Json
 
 from backend.data.execution import (
     ExecutionStatus,
+    GraphExecutionOwner,
     get_graph_execution_meta,
     get_graph_execution_owners,
     get_graph_execution_status,
@@ -37,8 +38,10 @@ async def test_a_runs_status_and_owner_are_read_from_the_visible_runs(
 
     unknown = str(uuid.uuid4())
     assert await get_graph_execution_owners([running, others, hidden, unknown]) == {
-        running: user_id,
-        others: other_user_id,
+        running: GraphExecutionOwner(user_id=user_id, status=ExecutionStatus.RUNNING),
+        others: GraphExecutionOwner(
+            user_id=other_user_id, status=ExecutionStatus.QUEUED
+        ),
     }
     assert await get_graph_execution_owners([]) == {}
 

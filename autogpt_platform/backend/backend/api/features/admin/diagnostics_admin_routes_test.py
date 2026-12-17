@@ -20,13 +20,19 @@ from backend.data.diagnostics import (
     ScheduleDetail,
     ScheduleHealthMetrics,
 )
-from backend.data.execution import GraphExecutionMeta
+from backend.data.execution import (
+    ExecutionStatus,
+    GraphExecutionMeta,
+    GraphExecutionOwner,
+)
 from backend.executor.utils import ExecutionNotRequeuedError
 
 app = fastapi.FastAPI()
 app.include_router(diagnostics_admin_routes.router)
 
 client = fastapi.testclient.TestClient(app)
+# Ends a test that hangs; far longer than any wait a passing test makes.
+_HANG_SECONDS = 10
 
 
 @pytest.fixture(autouse=True)
@@ -881,7 +887,10 @@ def test_list_orphaned_schedules(mocker: pytest_mock.MockFixture):
 def test_stop_multiple_executions(mocker: pytest_mock.MockFixture):
     owners = mocker.patch(
         "backend.api.features.admin.diagnostics_admin_routes.get_graph_execution_owners",
-        return_value={"exec-0": "user-0", "exec-1": "user-1"},
+        return_value={
+            "exec-0": _owner("user-0"),
+            "exec-1": _owner("user-1"),
+        },
     )
     stop = mocker.patch(
         "backend.api.features.admin.diagnostics_admin_routes.stop_graph_execution",
@@ -910,7 +919,7 @@ def test_stop_multiple_executions_stops_a_few_at_a_time(
     ids = [f"exec-{n}" for n in range(3 * diagnostics_admin_routes.STOP_CONCURRENCY)]
     mocker.patch(
         "backend.api.features.admin.diagnostics_admin_routes.get_graph_execution_owners",
-        return_value={exec_id: "user-1" for exec_id in ids},
+        return_value={exec_id: _owner("user-1") for exec_id in ids},
     )
     stopping = 0
     most_at_once = 0
@@ -944,7 +953,7 @@ def test_stop_multiple_executions_sends_every_cancel_before_any_stop_waits(
     ids = [f"exec-{n}" for n in range(3 * diagnostics_admin_routes.STOP_CONCURRENCY)]
     mocker.patch(
         "backend.api.features.admin.diagnostics_admin_routes.get_graph_execution_owners",
-        return_value={exec_id: "user-1" for exec_id in ids},
+        return_value={exec_id: _owner("user-1") for exec_id in ids},
     )
     order: list[str] = []
 
@@ -969,6 +978,45 @@ def test_stop_multiple_executions_sends_every_cancel_before_any_stop_waits(
 
     assert response.json()["stopped_count"] == len(ids)
     assert order[: len(ids)] == [f"cancel {exec_id}" for exec_id in ids]
+
+
+def test_stop_multiple_executions_ends_queued_runs_and_lists_stuck_ones_by_its_deadline(
+    mocker: pytest_mock.MockFixture, send_cancels: AsyncMock
+):
+    """A queued run ignores its cancel, so it's stopped before any running run;
+    past the deadline the response lists the running runs still stopping."""
+    mocker.patch.object(diagnostics_admin_routes, "STOP_DEADLINE_SECONDS", 0.3)
+    running = [
+        f"running-{n}" for n in range(2 * diagnostics_admin_routes.STOP_CONCURRENCY)
+    ]
+    queued = ["queued-0", "queued-1"]
+    mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.get_graph_execution_owners",
+        return_value={
+            **{r: _owner("user-1") for r in running},
+            **{q: _owner("user-1", ExecutionStatus.QUEUED) for q in queued},
+        },
+    )
+
+    async def stop(*, graph_exec_id: str, **_: object) -> None:
+        if graph_exec_id in running:
+            # Fails the test by ending, rather than hanging it, if nothing cuts it short.
+            await asyncio.sleep(_HANG_SECONDS)
+
+    mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.stop_graph_execution",
+        side_effect=stop,
+    )
+
+    response = client.post(
+        "/admin/diagnostics/executions/stop-bulk",
+        json={"execution_ids": [*running, *queued]},
+    )
+
+    data = response.json()
+    assert data["stopped_count"] == len(queued)
+    assert data["still_stopping"] == running
+    send_cancels.assert_awaited_once_with(running)
 
 
 def test_stop_multiple_executions_none_found(mocker: pytest_mock.MockFixture):
@@ -1167,3 +1215,9 @@ def test_stop_single_execution_not_found(mocker: pytest_mock.MockFixture):
 
     assert response.status_code == 404
     assert "not found" in response.json()["detail"]
+
+
+def _owner(
+    user_id: str, status: ExecutionStatus = ExecutionStatus.RUNNING
+) -> GraphExecutionOwner:
+    return GraphExecutionOwner(user_id=user_id, status=status)
