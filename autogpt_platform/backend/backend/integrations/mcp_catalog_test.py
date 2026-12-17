@@ -444,9 +444,15 @@ def test_netlify_previous_server_url_still_finds_the_entry():
 RIZAMO_URL = "https://mcp.rizamo.com/mcp"
 
 # Tools that post, reply, send a private message or delete for good, on the
-# network or in Rizamo, ask before every run.
+# network or in Rizamo, ask before every run. So do the ones that let Rizamo
+# do it later on its own: a post given a time or the queue goes out without a
+# publish_post call, and an active comment automation answers by itself.
 RIZAMO_ASK_EVERY_TIME = sorted(
     [
+        "create_post",
+        "update_post",
+        "create_comment_automation",
+        "update_comment_automation",
         "publish_post",
         "reply_to_thread",
         "send_private_reply",
@@ -479,9 +485,9 @@ def test_rizamo_asks_every_time_before_it_posts_replies_or_deletes():
     assert sorted(effects.irreversible) == RIZAMO_ASK_EVERY_TIME
     for tool in RIZAMO_ASK_EVERY_TIME:
         assert mcp_tool_effect(RIZAMO_URL, tool) == "irreversible"
-    # Drafts, schedules and other changes that can be taken back ask first.
-    assert mcp_tool_effect(RIZAMO_URL, "create_post") == "external"
+    # Changes that can be taken back, such as hiding a comment, are external.
     assert mcp_tool_effect(RIZAMO_URL, "hide_comment") == "external"
+    assert mcp_tool_effect(RIZAMO_URL, "set_queue") == "external"
     # Refreshing X metrics is billed to the team's balance.
     assert mcp_tool_effect(RIZAMO_URL, "refresh_post_metrics") == "external"
     assert mcp_tool_effect(RIZAMO_URL, "validate_post") == "read"

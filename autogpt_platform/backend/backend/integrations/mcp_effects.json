@@ -1876,8 +1876,6 @@
       "set_queue",
       "update_x_account",
       "get_connect_link",
-      "create_post",
-      "update_post",
       "restore_post",
       "share_post",
       "unshare_post",
@@ -1889,11 +1887,13 @@
       "like_comment",
       "create_link",
       "update_link",
-      "refresh_post_metrics",
-      "create_comment_automation",
-      "update_comment_automation"
+      "refresh_post_metrics"
     ],
     "irreversible": [
+      "create_post",
+      "update_post",
+      "create_comment_automation",
+      "update_comment_automation",
       "remove_account",
       "publish_post",
       "delete_post",
