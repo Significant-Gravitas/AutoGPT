@@ -6,10 +6,8 @@ import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import type { User } from "@/lib/auth/types";
-import {
-  usePostV1UpdateUserTimezone,
-  getGetV1GetUserTimezoneQueryKey,
-} from "@/app/api/__generated__/endpoints/auth/auth";
+import { usePostV1UpdateUserTimezone } from "@/app/api/__generated__/endpoints/auth/auth";
+import { invalidateZoneReaders } from "@/lib/react-query/invalidateZoneReaders";
 import { useQueryClient } from "@tanstack/react-query";
 
 const formSchema = z.object({
@@ -44,10 +42,7 @@ export const useTimezoneForm = ({ currentTimezone }: UseTimezoneFormProps) => {
         data: { timezone: data.timezone } as any,
       });
 
-      // Invalidate the timezone query to refetch the updated value
-      await queryClient.invalidateQueries({
-        queryKey: getGetV1GetUserTimezoneQueryKey(),
-      });
+      await invalidateZoneReaders(queryClient);
 
       toast({
         title: "Success",
