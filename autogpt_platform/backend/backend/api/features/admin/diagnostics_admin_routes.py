@@ -42,7 +42,7 @@ from backend.data.execution import get_graph_execution_owners, get_graph_executi
 from backend.executor.utils import (
     ExecutionNotRequeuedError,
     add_graph_execution,
-    send_graph_execution_cancel,
+    send_graph_execution_cancels,
     stop_graph_execution,
 )
 from backend.util.concurrency import gather_bounded
@@ -623,11 +623,7 @@ async def stop_multiple_executions(
             return False
 
     # Every cancel goes out first: the slots below bound only the waits for runs to end.
-    for exec_id in owners:
-        try:
-            await send_graph_execution_cancel(graph_exec_id=exec_id)
-        except Exception as e:
-            logger.warning(f"Failed to send the cancel to execution {exec_id}: {e}")
+    await send_graph_execution_cancels(list(owners))
     results = await gather_bounded(
         (stop_one(exec_id, user_id) for exec_id, user_id in owners.items()),
         STOP_CONCURRENCY,

@@ -28,3 +28,21 @@ async def test_a_coroutine_starts_only_once_it_has_a_slot():
         # A failed assertion above leaves the workers on the session loop.
         gathering.cancel()
         await asyncio.gather(gathering, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_coroutine_cancelled_before_its_slot_is_closed_not_left_unawaited():
+    """Python warns about a coroutine that is never awaited or closed."""
+    started = asyncio.Event()
+
+    async def hang() -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    waiting = hang()
+    gathering = asyncio.create_task(gather_bounded([hang(), waiting], 1))
+    await asyncio.wait_for(started.wait(), timeout=10)
+    gathering.cancel()
+    await asyncio.gather(gathering, return_exceptions=True)
+
+    assert waiting.cr_frame is None, "the coroutine was neither run nor closed"

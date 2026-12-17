@@ -11,6 +11,7 @@ from fastapi import BackgroundTasks
 
 from backend.api.features.orgs import member_runs, routes
 from backend.data.execution import ExecutionStatus
+from backend.executor.utils import CancelExecutionEvent
 
 ORG_ID = "org-1"
 MEMBER_ID = "member-1"
@@ -47,10 +48,8 @@ def steps(mocker):
         or runs[kwargs["deleted"]]
     )
     execution_db.get_unfinished_child_graph_execution_ids = AsyncMock(return_value=[])
-    cancel = mocker.patch(
-        "backend.api.features.orgs.member_runs.send_graph_execution_cancel",
-        new=AsyncMock(),
-    )
+    queue = AsyncMock()
+    mocker.patch("backend.executor.utils.get_async_execution_queue", return_value=queue)
     stop = mocker.patch(
         "backend.api.features.orgs.member_runs.stop_graph_execution",
         new=AsyncMock(),
@@ -60,7 +59,7 @@ def steps(mocker):
         remove=org_db.remove_org_member,
         lookup=execution_db.get_graph_execution_ids,
         children=execution_db.get_unfinished_child_graph_execution_ids,
-        cancel=cancel,
+        queue=queue,
         stop=stop,
     )
 
@@ -231,11 +230,18 @@ async def test_every_run_is_sent_its_cancel_before_any_stop_waits(steps):
     removal = asyncio.create_task(_remove())
     try:
         await asyncio.wait_for(_stops_started(steps.stop), timeout=10)
-        sent = [c.kwargs["graph_exec_id"] for c in steps.cancel.await_args_list]
+        sent = _cancelled(steps.queue)
         assert sorted(sent) == sorted(runs)
     finally:
         waits.set()
         await removal
+
+
+def _cancelled(queue: AsyncMock) -> list[str]:
+    return [
+        CancelExecutionEvent.model_validate_json(c.kwargs["message"]).graph_exec_id
+        for c in queue.publish_message.await_args_list
+    ]
 
 
 async def _stops_started(stop: AsyncMock) -> None:

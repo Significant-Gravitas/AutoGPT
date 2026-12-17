@@ -30,9 +30,9 @@ client = fastapi.testclient.TestClient(app)
 
 
 @pytest.fixture(autouse=True)
-def send_cancel(mocker: pytest_mock.MockFixture) -> AsyncMock:
+def send_cancels(mocker: pytest_mock.MockFixture) -> AsyncMock:
     return mocker.patch(
-        "backend.api.features.admin.diagnostics_admin_routes.send_graph_execution_cancel",
+        "backend.api.features.admin.diagnostics_admin_routes.send_graph_execution_cancels",
         new_callable=AsyncMock,
     )
 
@@ -948,16 +948,14 @@ def test_stop_multiple_executions_sends_every_cancel_before_any_stop_waits(
     )
     order: list[str] = []
 
-    async def cancel(*, graph_exec_id: str) -> None:
-        if graph_exec_id == "exec-0":
-            raise ConnectionError("broker unavailable")
-        order.append(f"cancel {graph_exec_id}")
+    async def cancel(graph_exec_ids: list[str]) -> None:
+        order.extend(f"cancel {exec_id}" for exec_id in graph_exec_ids)
 
     async def stop(*, graph_exec_id: str, **_: object) -> None:
         order.append(f"stop {graph_exec_id}")
 
     mocker.patch(
-        "backend.api.features.admin.diagnostics_admin_routes.send_graph_execution_cancel",
+        "backend.api.features.admin.diagnostics_admin_routes.send_graph_execution_cancels",
         side_effect=cancel,
     )
     mocker.patch(
@@ -970,8 +968,7 @@ def test_stop_multiple_executions_sends_every_cancel_before_any_stop_waits(
     )
 
     assert response.json()["stopped_count"] == len(ids)
-    # A cancel that fails doesn't hold back the others.
-    assert order[: len(ids) - 1] == [f"cancel {exec_id}" for exec_id in ids[1:]]
+    assert order[: len(ids)] == [f"cancel {exec_id}" for exec_id in ids]
 
 
 def test_stop_multiple_executions_none_found(mocker: pytest_mock.MockFixture):
