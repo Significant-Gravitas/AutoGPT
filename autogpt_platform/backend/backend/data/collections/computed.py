@@ -5,6 +5,7 @@ transaction, and a changed formula recomputes its collection in batches."""
 
 import json
 import logging
+import math
 from typing import Any
 
 from prisma.errors import DataError
@@ -591,7 +592,11 @@ async def _rollup_values(
 def _rollup_value(rollup: Rollup, value: Any) -> Any:
     if value is None or rollup.type is FieldType.DATE:
         return value
-    return int(value) if rollup.fn == "count" else float(value)
+    if rollup.fn == "count":
+        return int(value)
+    # A numeric sum can pass a float's range, which no formula can take.
+    number = float(value)
+    return number if math.isfinite(number) else None
 
 
 def _aggregate(rollup: Rollup) -> str:
