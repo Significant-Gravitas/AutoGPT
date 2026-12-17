@@ -152,19 +152,19 @@ async def _preview(page: ResolvedPage) -> PageResponse:
     return PageResponse.model_validate_json(result.output)
 
 
-def _long_result(index: int, unshown: int = 0) -> PageLatestResult:
-    """A table of 20 rows of six 200-character cells, with a row button, and
-    *unshown* 2,000-character values of an output no card shows."""
+def _long_result(index: int, unshown: int = 0, tables: int = 1) -> PageLatestResult:
+    """*tables* tables of 20 rows of six 200-character cells, each with a row button,
+    and *unshown* 2,000-character values of an output no card shows."""
     rows = [[f"{r:02d}" + "x" * 198] * 6 for r in range(20)]
     return PageLatestResult(
         kind="latest_result",
         index=index,
         library_agent_id="lib-1",
         workflow_name="Research",
-        blocks=[TableBlock(type="table", columns=["a"] * 6, rows=rows)],
+        blocks=[TableBlock(type="table", columns=["a"] * 6, rows=rows)] * tables,
         row_runs=[
             RowRun(
-                block_index=0,
+                block_index=t,
                 label="Open",
                 library_agent_id="lib-1",
                 graph_id="g1",
@@ -172,6 +172,7 @@ def _long_result(index: int, unshown: int = 0) -> PageLatestResult:
                 input="id",
                 values=[f"v{r}" for r in range(20)],
             )
+            for t in range(tables)
         ],
         other_outputs={"log": ["y" * 2_000] * unshown},
     )
@@ -274,6 +275,12 @@ async def test_a_preview_counts_column_options_against_its_budget() -> None:
     assert len(tables) == 2 and tables[1].read_only
     assert all(column.options == options for column in tables[0].columns)
     assert sum(len(t.model_dump_json()) for t in tables) < _PREVIEW_CHARS
+    # Its options also give way to the room the sections after it need.
+    after = [_long_result(i, tables=4) for i in range(1, 5)]
+    crowded = await _preview(
+        page.model_copy(update={"sections": [page.sections[0], *after]})
+    )
+    assert crowded.page is not None and len(crowded.page.sections) == 5
 
 
 def test_an_overflowing_row_leaves_its_room_to_the_next_table() -> None:
