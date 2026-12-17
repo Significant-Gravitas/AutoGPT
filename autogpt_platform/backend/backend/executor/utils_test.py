@@ -4941,6 +4941,8 @@ def test_only_reviewed_blocks_override_the_input_check():
         ("AgentExecutorBlock", "get_mismatch_error"),
         # Read a saved MusicGen version as Lyria 3.5, on a copy.
         ("AIMusicGeneratorBlock", "validate_data"),
+        # Read a saved Mochi or Luma Dream Machine as LTX-2.5 Fast, on a copy.
+        ("AIVideoGeneratorBlock", "validate_data"),
         # Read a saved retired Codex model as gpt-6.2-sol, on a copy (#17138).
         ("CodeGenerationBlock", "validate_data"),
         ("MCPToolBlock", "get_mismatch_error"),
