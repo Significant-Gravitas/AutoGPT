@@ -8,6 +8,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Awaitable, Optional
 
+from prisma.bases import BasePendingHumanReview
 from prisma.enums import ReviewStatus
 from prisma.models import (
     AgentGraphExecution,
@@ -388,38 +389,6 @@ def _scope_columns(
         "graphId": graph_id,
         "graphVersion": graph_version,
     }
-
-
-async def get_pending_review_by_node_exec_id(
-    node_exec_id: str, user_id: str
-) -> Optional[PendingHumanReviewModel]:
-    """
-    Get a pending review by its node execution ID.
-
-    Args:
-        node_exec_id: The node execution ID to look up
-        user_id: User ID for authorization (only returns if review belongs to this user)
-
-    Returns:
-        The pending review if found and belongs to user, None otherwise
-    """
-    review = await PendingHumanReview.prisma().find_first(
-        where={
-            "nodeExecId": node_exec_id,
-            "userId": user_id,
-            "status": ReviewStatus.WAITING,
-        }
-    )
-
-    if not review:
-        return None
-
-    # Local import to avoid event loop conflicts in tests
-    from backend.data.execution import get_node_execution
-
-    node_exec = await get_node_execution(review.nodeExecId)
-    node_id = node_exec.node_id if node_exec else review.nodeExecId
-    return PendingHumanReviewModel.from_db(review, node_id=node_id)
 
 
 async def get_reviews_by_node_exec_ids(
@@ -880,12 +849,19 @@ async def process_all_reviews_for_execution(
     # Note: Execution resumption is now handled at the API layer after ALL reviews
     # for an execution are processed (both approved and rejected)
 
-    # Fetch node_id for each review and return as dict for easy access
-    # Local import to avoid event loop conflicts in tests
-    from backend.data.execution import get_node_execution
-
     # Combine updated reviews with already-processed ones (for idempotent response)
     all_result_reviews = list(updated_reviews) + already_processed
+
+    # One read for the node ids the reviews' own ids don't carry.
+    node_execs = await _node_executions_for(
+        user_id,
+        [
+            review.nodeExecId
+            for review in all_result_reviews
+            if review is not None and not _names_its_node(review.nodeExecId)
+        ],
+    )
+    node_id_by_exec = {ne.id: ne.agentNodeId for ne in node_execs}
 
     result: dict[str, PendingHumanReviewModel] = {}
     for review in all_result_reviews:
@@ -896,8 +872,7 @@ async def process_all_reviews_for_execution(
             # These node_exec_ids encode node_id as "{node_id}:{suffix}"
             node_id = parse_node_id_from_exec_id(review.nodeExecId)
         else:
-            node_exec = await get_node_execution(review.nodeExecId)
-            node_id = node_exec.node_id if node_exec else review.nodeExecId
+            node_id = node_id_by_exec.get(review.nodeExecId, review.nodeExecId)
         result[review.nodeExecId] = PendingHumanReviewModel.from_db(
             review, node_id=node_id
         )
@@ -937,13 +912,7 @@ async def cancel_pending_reviews_for_execution(graph_exec_id: str, user_id: str)
             f"Graph execution {graph_exec_id} not found or doesn't belong to user {user_id}"
         )
 
-    waiting = await PendingHumanReview.prisma().find_many(
-        where={
-            "graphExecId": graph_exec_id,
-            "userId": user_id,
-            "status": ReviewStatus.WAITING,
-        }
-    )
+    waiting = await get_waiting_review_ids_for_execution(graph_exec_id, user_id)
     result = await PendingHumanReview.prisma().update_many(
         where={
             "graphExecId": graph_exec_id,
@@ -961,14 +930,60 @@ async def cancel_pending_reviews_for_execution(graph_exec_id: str, user_id: str)
     if waiting:
         await PendingHumanReview.prisma().delete_many(
             where={
-                "nodeExecId": {
-                    "in": [step_card_id(user_id, r.nodeExecId) for r in waiting]
-                },
+                "nodeExecId": {"in": [step_card_id(user_id, s) for s in waiting]},
                 "userId": user_id,
             }
         )
     await sync_awaiting_review(user_id, graph_exec.graph_id)
     return result
+
+
+async def get_waiting_review_ids_for_execution(
+    graph_exec_id: str, user_id: str
+) -> list[str]:
+    """The node execution ids of one graph execution's waiting reviews."""
+    rows = await _WaitingReviewID.prisma().find_many(
+        where={
+            "graphExecId": graph_exec_id,
+            "userId": user_id,
+            "status": ReviewStatus.WAITING,
+        }
+    )
+    return [row.nodeExecId for row in rows]
+
+
+async def get_waiting_card_chat(node_exec_ids: list[str], user_id: str) -> str | None:
+    """The chat one of these reviews waits in, if any of them waits in a chat."""
+    if not node_exec_ids:
+        return None
+    cards = await _CardChat.prisma().find_many(
+        where={
+            "nodeExecId": {"in": node_exec_ids},
+            "userId": user_id,
+            "status": ReviewStatus.WAITING,
+        }
+    )
+    return next(
+        (
+            chat
+            for card in cards
+            if (chat := card.chatSessionId or legacy_chat_session_id(card.graphExecId))
+        ),
+        None,
+    )
+
+
+class _WaitingReviewID(BasePendingHumanReview):
+    """Prisma selects only the declared fields, so `payload` is never read."""
+
+    nodeExecId: str
+
+
+class _CardChat(BasePendingHumanReview):
+    """Prisma selects only the declared fields, so `payload` is never read."""
+
+    chatSessionId: Optional[str]
+    graphExecId: Optional[str]
 
 
 async def reopen_review(node_exec_id: str, user_id: str) -> int:
@@ -1031,4 +1046,30 @@ async def delete_review_by_node_exec_id(node_exec_id: str, user_id: str) -> int:
     """
     return await PendingHumanReview.prisma().delete_many(
         where={"nodeExecId": node_exec_id, "userId": user_id}
+    )
+
+
+async def delete_review_as_read(
+    node_exec_id: str, user_id: str, status: ReviewStatus, created_at: datetime
+) -> int:
+    """Delete a review only as it was read: the same row, still in ``status``.
+
+    CoPilot's gate reuses a card's id once its row is deleted (the same call
+    proposed again opens a fresh card under it), so a caller acting on a row
+    it read must not delete a later one in its place. ``createdAt`` tells the
+    rows apart, and the single DELETE is the mutex: of the callers that read
+    one row, one deletes it. The column keeps milliseconds, which is enough:
+    a later card under the same id is opened only after the user answered
+    and someone spent the one before it.
+
+    Returns:
+        1 for the caller that took the row, else 0
+    """
+    return await PendingHumanReview.prisma().delete_many(
+        where={
+            "nodeExecId": node_exec_id,
+            "userId": user_id,
+            "status": status,
+            "createdAt": created_at,
+        }
     )

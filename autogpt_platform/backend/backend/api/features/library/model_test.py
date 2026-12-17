@@ -7,6 +7,7 @@ import pytest
 
 from backend.api.features.library.triggers import setup_triggered_preset
 from backend.blocks.io import AgentGoogleDriveFileInputBlock
+from backend.data import graph as graph_db
 from backend.util.service import _build_return_adapter
 
 from . import model as library_model
@@ -51,6 +52,24 @@ def _make_library_agent(
             Nodes=nodes,
         ),
     )
+
+
+@pytest.mark.parametrize(
+    "graph_id, version",
+    [("another-graph", 1), ("g1", 2)],
+)
+def test_from_db_refuses_a_graph_that_is_not_the_agents(graph_id: str, version: int):
+    # Every field of the card is read off the graph it is given, so one built
+    # for another workflow, or another version of this one, would describe that
+    # workflow under this agent's name.
+    agent = _make_library_agent()
+    other = graph_db.GraphModel.from_db(
+        _make_library_agent(graph_id=graph_id).AgentGraph
+    )
+    other.version = version
+
+    with pytest.raises(ValueError, match="not this library agent's graph"):
+        library_model.LibraryAgent.from_db(agent, graph=other)
 
 
 def test_from_db_prefers_marketplace_name_and_description():
@@ -200,6 +219,29 @@ def test_from_db_hides_the_publishers_picked_file_from_other_libraries():
 
     assert "default" not in result.input_schema["properties"]["file"]
     assert "file" in result.input_schema["required"]
+
+
+@pytest.mark.parametrize(
+    "schedule_info, scheduled, unavailable",
+    [
+        (None, False, False),
+        (library_model.ScheduleInfo(), False, False),
+        (library_model.ScheduleInfo(next_runs={"g1": "2030-01-01T09:00"}), True, False),
+        (library_model.ScheduleInfo(available=False), False, True),
+    ],
+)
+def test_from_db_says_when_the_schedule_is_unknown(
+    schedule_info: library_model.ScheduleInfo | None,
+    scheduled: bool,
+    unavailable: bool,
+):
+    result = library_model.LibraryAgent.from_db(
+        _make_library_agent(graph_id="g1"), schedule_info=schedule_info
+    )
+
+    assert result.is_scheduled is scheduled
+    assert result.next_scheduled_run == ("2030-01-01T09:00" if scheduled else None)
+    assert result.schedule_info_unavailable is unavailable
 
 
 def test_from_db_execution_count_override_covers_success_rate():

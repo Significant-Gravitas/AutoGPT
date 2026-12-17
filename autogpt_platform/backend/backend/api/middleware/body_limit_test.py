@@ -2,20 +2,26 @@
 mounted apps' routes included."""
 
 import json
+import logging
 import re
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+import pytest_mock
 from fastapi import Request
 from fastapi.routing import APIRoute
+from starlette.formparsers import FormParser
 from starlette.routing import Mount
 
 from backend.api import rest_api
 from backend.api.external.v2 import global_rate_limit
 from backend.api.features.integrations.router import WEBHOOK_PAYLOAD_LIMIT
+from backend.api.features.oauth import TOKEN_REQUEST_BODY_LIMIT
 from backend.api.middleware.body_limit import (
+    MULTIPART_REQUIRED,
+    NOT_MULTIPART,
     MiB,
     route_body_limit,
     settings,
@@ -23,7 +29,10 @@ from backend.api.middleware.body_limit import (
 )
 
 MULTIPART = "multipart/form-data; boundary=x"
+# A media type that only starts like the one an upload takes.
+NEARLY_MULTIPART = "multipart/form-datax; boundary=x"
 JSON = "application/json"
+URLENCODED = "application/x-www-form-urlencoded"
 CHUNKED = {"transfer-encoding": "chunked"}
 VALID_TOKEN = {"authorization": "Bearer good"}
 
@@ -47,6 +56,21 @@ async def test_a_signed_in_body_over_the_limit_is_refused_unparsed():
     assert sent.status == 413
     assert not sent.parsed
     assert sent.received <= limit + 1
+
+
+async def test_the_refusal_names_the_limit_as_a_size_a_person_reads():
+    """The upload toast shows this detail."""
+    sent = await _post(
+        "/external-api/v1/blocks/0/execute",
+        [b"{}"],
+        {"content-type": JSON, "content-length": str(_default_limit() + 1)},
+    )
+
+    assert sent.status == 413
+    assert json.loads(sent.content) == {
+        "detail": "The request is too large. The limit is "
+        f"{settings.config.max_request_body_mb} MB."
+    }
 
 
 async def test_a_declared_length_over_the_limit_is_refused_before_any_byte_is_read():
@@ -89,14 +113,100 @@ async def test_a_file_of_exactly_the_largest_allowed_size_fits_with_its_framing(
     assert sent.received == sum(map(len, body))
 
 
-async def test_an_upload_route_holds_any_other_body_to_the_default_limit():
+@pytest.mark.parametrize("framing", [{}, CHUNKED], ids=["declared", "chunked"])
+async def test_an_upload_route_refuses_a_body_that_is_not_multipart_unparsed(
+    framing: dict[str, str], mocker: pytest_mock.MockFixture
+):
+    parsed_field = mocker.spy(FormParser, "on_field_end")
+    fields = b"a&" * 1024
+    with _signed_in():
+        sent = await _post(
+            "/api/files/upload",
+            [fields, fields],
+            {"content-type": URLENCODED, **framing, **VALID_TOKEN},
+        )
+
+    assert sent.status == 415
+    assert json.loads(sent.content) == {"detail": MULTIPART_REQUIRED}
+    assert parsed_field.call_count == 0
+    # Refused on its declared length, or else on the first chunk read.
+    assert sent.received == (len(fields) if framing else 0)
+
+
+def test_an_upload_route_gives_no_allowance_to_a_type_that_only_starts_as_multipart():
+    """``multipart/form-datax`` is not the type an upload takes, so it gets the
+    allowance of a body that is not multipart, not the file-sized one."""
+    route = _routes()["/api/files/upload"]
+    assert route_body_limit(_matched(route, MULTIPART)) == upload_body_limit()
+    assert route_body_limit(_matched(route, NEARLY_MULTIPART)) == NOT_MULTIPART
+
+
+@pytest.mark.parametrize(
+    "path,content_type,body,limit,cap",
+    [
+        (
+            "/api/oauth/token",
+            URLENCODED,
+            b"a&" * TOKEN_REQUEST_BODY_LIMIT,
+            "body_bytes",
+            TOKEN_REQUEST_BODY_LIMIT,
+        ),
+        (
+            "/api/files/upload",
+            URLENCODED,
+            b"a&" * 1024,
+            "multipart_required",
+            NOT_MULTIPART,
+        ),
+    ],
+    ids=["token-body", "upload-not-multipart"],
+)
+async def test_a_limit_a_caller_hits_is_reported(
+    caplog, path: str, content_type: str, body: bytes, limit: str, cap: int
+):
+    """A caller who hits one of these limits must not go unnoticed, and the
+    report carries the size but never the body."""
+    with caplog.at_level(logging.ERROR, logger="backend.api.middleware.body_limit"):
+        with _signed_in():
+            await _post(path, [body], {"content-type": content_type, **VALID_TOKEN})
+
+    hits = [r for r in caplog.records if r.getMessage() == "Request body limit reached"]
+    assert len(hits) == 1
+    assert (hits[0].path, hits[0].method) == (path, "POST")
+    assert (hits[0].limit, hits[0].cap) == (limit, cap)
+    assert hits[0].measured == len(body)
+    assert "aaaa" not in caplog.text
+
+
+async def test_a_mounted_upload_route_refuses_a_body_that_is_not_multipart_unread(
+    mocker: pytest_mock.MockFixture,
+):
+    parsed_field = mocker.spy(FormParser, "on_field_end")
     sent = await _post(
-        "/api/files/upload",
-        [b"a=" + b"A" * (_default_limit() + MiB)],
-        {"content-type": "application/x-www-form-urlencoded"},
+        "/api/v2/files/upload", [b"a&" * 1024], {"content-type": URLENCODED}
+    )
+
+    assert sent.status == 415
+    assert json.loads(sent.content)["error"]["code"] == "unsupported_media_type"
+    assert sent.received == 0
+    assert parsed_field.call_count == 0
+
+
+async def test_the_token_endpoint_refuses_a_form_larger_than_a_token_request_unparsed(
+    mocker: pytest_mock.MockFixture,
+):
+    parsed_field = mocker.spy(FormParser, "on_field_end")
+    route = _routes()["/api/oauth/token"]
+    assert route_body_limit(_matched(route, URLENCODED)) == TOKEN_REQUEST_BODY_LIMIT
+
+    sent = await _post(
+        "/api/oauth/token",
+        [b"a&" * (TOKEN_REQUEST_BODY_LIMIT // 2 + 1)],
+        {"content-type": URLENCODED, **CHUNKED},
     )
 
     assert sent.status == 413
+    assert parsed_field.call_count == 0
 
 
 async def test_a_mounted_app_that_bounds_its_own_bodies_answers_in_its_own_shape():
@@ -132,7 +242,8 @@ def test_every_upload_route_gets_room_for_its_file(path: str):
     route = _routes()[path]
 
     assert route_body_limit(_matched(route, MULTIPART)) == upload_body_limit()
-    assert route_body_limit(_matched(route, JSON)) == _default_limit()
+    assert route_body_limit(_matched(route, JSON)) == NOT_MULTIPART
+    assert route_body_limit(_matched(route, URLENCODED)) == NOT_MULTIPART
 
 
 def test_webhook_ingress_takes_the_largest_provider_payload():
@@ -217,11 +328,18 @@ def _spy(name: str, parsed: list[str]):
     return parse
 
 
+@contextmanager
 def _signed_in():
-    return patch(
-        "autogpt_libs.auth.jwt_utils.parse_jwt_token_async",
-        AsyncMock(return_value={"sub": "user-1", "role": "authenticated"}),
-    )
+    payload = {"sub": "user-1", "sid": "session-1", "role": "authenticated"}
+    sessions = Mock(is_auth_session_active=AsyncMock(return_value=True))
+    with (
+        patch(
+            "autogpt_libs.auth.jwt_utils.parse_jwt_token_async",
+            AsyncMock(return_value=payload),
+        ),
+        patch("backend.api.session_auth.auth_session_db", return_value=sessions),
+    ):
+        yield
 
 
 def _default_limit() -> int:

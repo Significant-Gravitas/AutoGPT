@@ -20,14 +20,13 @@ from backend.api.features.library.model import (
 from backend.copilot.model import ChatSession
 from backend.data.db_accessors import library_db, triggers_db
 from backend.util.exceptions import (
-    InvalidInputError,
     MissingConfigError,
     NotFoundError,
     WebhookRegistrationError,
 )
 
 from .base import BaseTool
-from .external_scope import external_tenant
+from .external_scope import external_tenant, graph_in_reach, graph_not_found
 from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 logger = logging.getLogger(__name__)
@@ -220,6 +219,10 @@ class ListPresetsTool(BaseTool):
                     session_id=session_id,
                 )
             graph_id = lib_agent.graph_id
+        elif graph_id is not None and not await graph_in_reach(
+            user_id, graph_id, session
+        ):
+            return graph_not_found(graph_id, "preset", session)
 
         page_presets, total_count = await _list_scoped_presets(
             user_id, graph_id, session, page, page_size
@@ -414,7 +417,9 @@ class UpdatePresetTool(BaseTool):
                 inputs=merged_inputs,
                 credentials=credentials,
                 name=kwargs.get("name"),
-                description=kwargs.get("description"),
+                # Models often fill optional fields with "", so an empty
+                # description here means "not given", never "clear it".
+                description=kwargs.get("description") or None,
                 is_active=kwargs.get("is_active"),
             )
         except NotFoundError:
@@ -423,7 +428,7 @@ class UpdatePresetTool(BaseTool):
                 error="preset_not_found",
                 session_id=session_id,
             )
-        except (InvalidInputError, MissingConfigError, WebhookRegistrationError) as e:
+        except (MissingConfigError, ValueError, WebhookRegistrationError) as e:
             return ErrorResponse(
                 message=str(e),
                 error="preset_update_failed",

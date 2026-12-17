@@ -31,6 +31,8 @@ from backend.util.exceptions import ExpertNotFoundError
 if TYPE_CHECKING:
     from backend.data.graph import GraphModel
 
+from backend.util.exceptions import SubGraphsTooLargeError
+
 logger = logging.getLogger(__name__)
 
 _WORKFLOW_INCLUDE = {"Workflows": {"include": {"LibraryAgent": True}}}
@@ -47,7 +49,7 @@ async def _owned_expert(user_id: str, expert_id: str) -> prisma.models.Expert:
         include=_WORKFLOW_INCLUDE,  # type: ignore[arg-type]
     )
     if row is None:
-        raise ExpertNotFoundError(f"Expert #{expert_id} not found")
+        raise ExpertNotFoundError(expert_id)
     return row
 
 
@@ -93,6 +95,10 @@ async def _derive_from_workflows(
             pickers = _picker_credential_ids(graph)
             if pickers and owned_ids is None:
                 owned_ids = {c.id for c in await _user_credentials(user_id)}
+        except SubGraphsTooLargeError:
+            # Past what one read may load, which will not change by itself; a
+            # complete answer, like a workflow whose graph is gone.
+            continue
         except Exception:
             logger.warning(
                 f"Could not derive credentials for workflow #{workflow.id} on "
@@ -308,6 +314,21 @@ async def expert_allowed_credential_ids(user_id: str, expert_id: str) -> list[st
     """
     expert = await _owned_expert(user_id, expert_id)
     await _seed_if_needed(user_id, expert)
+    return [grant.credentialId for grant in await _grants(expert_id)]
+
+
+async def seeded_expert_credential_ids(
+    user_id: str, expert_id: str
+) -> list[str] | None:
+    """``expert_allowed_credential_ids`` without its seed: ``None`` while the
+    allow-list is unseeded, so the read never writes and can run beside other
+    reads. A caller then seeds with ``expert_allowed_credential_ids``.
+
+    Raises ``ExpertNotFoundError`` for an expert the user does not own.
+    """
+    expert = await _owned_expert(user_id, expert_id)
+    if expert.credentialsSeededAt is None:
+        return None
     return [grant.credentialId for grant in await _grants(expert_id)]
 
 

@@ -216,6 +216,22 @@ export function getRemovedCredentialMessage(
   return `${removedCredentialTitle} was removed — now using ${replacement}.`;
 }
 
+export function getRefusedPlatformKeyMessage(
+  selectedCredential:
+    | { id: string; title?: string | null; username?: string }
+    | undefined,
+  providerName: string,
+  hasOwnCredentials: boolean,
+): string {
+  const reason = `This step keeps what it creates in your ${providerName} account, so it can't use the platform's ${providerName} key.`;
+  if (selectedCredential?.id) {
+    return `${reason} Now using ${getCredentialDisplayName(selectedCredential, providerName)}.`;
+  }
+  return hasOwnCredentials
+    ? `${reason} Choose one of your own ${providerName} keys.`
+    : `${reason} Add your own ${providerName} key.`;
+}
+
 export function getMissingScopes(
   requiredScopes: string[],
   grantedScopes: string[] | null | undefined,
@@ -240,7 +256,8 @@ export function isSystemCredential(credential: {
   title?: string | null;
   is_system?: boolean;
 }): boolean {
-  if (credential.is_system === true) return true;
+  // The backend sets the flag from the key's id; the title is only a guess
+  if (typeof credential.is_system === "boolean") return credential.is_system;
   if (!credential.title) return false;
   const titleLower = credential.title.toLowerCase();
   return (
@@ -399,18 +416,38 @@ export function resolveActionTarget(
 
 export type HeaderPair = { key: string; value: string };
 
+// Trims everything the backend's str.strip() trims. trim() keeps U+001C to
+// U+001F and U+0085, so a header of only those would pass here and then be
+// refused by the backend.
+const STRIPPED_BY_BACKEND = /[\s\u001c-\u001f\u0085]/;
+
+function trimLikeBackend(text: string) {
+  let start = 0;
+  let end = text.length;
+  while (start < end && STRIPPED_BY_BACKEND.test(text[start])) start++;
+  while (end > start && STRIPPED_BY_BACKEND.test(text[end - 1])) end--;
+  return text.slice(start, end);
+}
+
 export function headerPairsToRecord(
   pairs: HeaderPair[],
 ): Record<string, string> {
   return pairs.reduce(
     (acc, pair) => {
-      if (pair.key.trim() && pair.value.trim()) {
-        acc[pair.key.trim()] = pair.value.trim();
+      if (trimLikeBackend(pair.key) && trimLikeBackend(pair.value)) {
+        acc[trimLikeBackend(pair.key)] = trimLikeBackend(pair.value);
       }
       return acc;
     },
     {} as Record<string, string>,
   );
+}
+
+export function hasRepeatedHeaderName(pairs: HeaderPair[]) {
+  const names = pairs
+    .filter((pair) => trimLikeBackend(pair.key) && trimLikeBackend(pair.value))
+    .map((pair) => trimLikeBackend(pair.key).toLowerCase());
+  return new Set(names).size !== names.length;
 }
 
 export function addHeaderPairToList(pairs: HeaderPair[]): HeaderPair[] {

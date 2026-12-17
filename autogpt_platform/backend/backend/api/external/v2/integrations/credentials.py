@@ -20,9 +20,14 @@ from backend.data.model import (
     UserPasswordCredentials,
     is_sdk_default,
 )
+from backend.integrations.credential_input import (
+    InvalidCredentialInputError,
+    normalize_user_supplied_credentials,
+)
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import NeedConfirmation
+from backend.util.product_analytics import track_integration_connected
 
 from ..models import CredentialCreateRequest, CredentialInfo
 from ..pagination import Page, PageRequest, page_request
@@ -84,6 +89,9 @@ async def create_credential(
             provider=request.provider,
             title=request.title,
             api_key=SecretStr(request.api_key),
+            expires_at=(
+                int(request.expires_at.timestamp()) if request.expires_at else None
+            ),
         )
     elif request.type == "user_password":
         credentials = UserPasswordCredentials(
@@ -103,7 +111,21 @@ async def create_credential(
             headers={k: SecretStr(v) for k, v in request.headers.items()},
         )
 
+    try:
+        normalize_user_supplied_credentials(credentials)
+    except InvalidCredentialInputError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)
+        )
+
     await creds_manager.create(auth.user_id, credentials)
+    track_integration_connected(
+        user_id=auth.user_id,
+        provider=credentials.provider,
+        credential_type=credentials.type,
+        method="manual",
+        surface="api",
+    )
     return CredentialInfo.from_internal(credentials)
 
 

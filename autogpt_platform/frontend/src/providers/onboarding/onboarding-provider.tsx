@@ -314,6 +314,10 @@ export default function OnboardingProvider({
           return;
         }
 
+        // The wizard reads its own state and leaves once it finds it complete,
+        // so a second read here would only repeat that request.
+        if (!isCompleted && current.isOnOnboardingRoute) return;
+
         onboarding ??= await retryTransient(fetchOnboarding);
         if (isOutdated()) return;
 
@@ -410,6 +414,9 @@ export default function OnboardingProvider({
       }
 
       fetchOnboarding().catch((error) => {
+        // Leaving the page cuts this read off. The next notification or page
+        // load reads onboarding again, so it isn't an error to report.
+        if (isAbortError(error) || isNetworkError(error)) return;
         console.error(
           "Failed to refresh onboarding after notification:",
           error,

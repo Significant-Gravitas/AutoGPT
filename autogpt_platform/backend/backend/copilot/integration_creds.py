@@ -40,7 +40,7 @@ from backend.integrations.creds_manager import (
     register_creds_changed_hook,
 )
 from backend.integrations.oauth.refresh_failure import CredentialsNeedReconnectError
-from backend.integrations.providers import ProviderName
+from backend.integrations.providers import canonical_provider
 from backend.util.request import Requests
 from backend.util.retry import continuous_retry
 
@@ -109,6 +109,10 @@ class _LockedTTLCache(TTLCache):
         with self._lock:
             return super().popitem()
 
+    def clear(self):
+        with self._lock:
+            super().clear()
+
     def pop_prefix(self, prefix: tuple) -> None:
         """Drop every entry whose key starts with *prefix*."""
         with self._lock:
@@ -156,21 +160,6 @@ _gh_identity_null_cache: _LockedTTLCache = _LockedTTLCache(
 _GITHUB_API = Requests(raise_for_status=False, retry_max_attempts=1)
 
 
-def _canonical_provider(provider: str) -> str:
-    """``"ProviderName.GITHUB"`` -> ``"github"``.
-
-    Credentials persisted under Python 3.13's ``str(StrEnum)`` carry the enum's
-    repr as their provider, and change events pass it on as stored, while
-    lookups (and so cache keys) use the canonical value.
-    """
-    if provider.startswith("ProviderName."):
-        try:
-            return ProviderName[provider.removeprefix("ProviderName.")].value
-        except KeyError:
-            pass
-    return provider
-
-
 def invalidate_user_provider_cache(user_id: str, provider: str) -> None:
     """Remove the cached entry for *user_id*/*provider* from both caches.
 
@@ -182,7 +171,8 @@ def invalidate_user_provider_cache(user_id: str, provider: str) -> None:
     ``get_github_user_git_identity()`` re-fetches the user's profile on
     the next call instead of serving stale identity data.
     """
-    provider = _canonical_provider(provider)
+    # Change events pass the provider as stored; cache keys use the canonical one.
+    provider = canonical_provider(provider)
     # Every scope-specific entry for this pair is stale too.
     _token_cache.pop_prefix((user_id, provider))
     _null_cache.pop_prefix((user_id, provider))
@@ -353,10 +343,13 @@ async def get_provider_token(
             _credential_id_cache[cache_key] = creds.id
             return token
 
-    # Pass 2: fall back to API key (no expiry, no refresh needed).
+    # Pass 2: fall back to an API key that hasn't expired (no refresh needed).
     for creds in creds_list:
         if creds.type == "api_key":
-            token = cast(APIKeyCredentials, creds).api_key.get_secret_value()
+            api_key_creds = cast(APIKeyCredentials, creds)
+            if api_key_creds.is_expired():
+                continue
+            token = api_key_creds.api_key.get_secret_value()
             _token_cache[cache_key] = token
             _credential_id_cache[cache_key] = creds.id
             return token
@@ -394,8 +387,24 @@ def _ensure_cache_invalidation_listener() -> None:
 @continuous_retry(retry_delay=5.0)
 async def _consume_creds_changed_events() -> None:
     async for event in listen_creds_changed():
-        invalidate_user_provider_cache(event.user_id, event.provider)
+        if event is None:
+            # Pub/sub keeps no history: a change published while this process
+            # wasn't subscribed is gone, so nothing cached can be trusted.
+            _invalidate_all_provider_caches()
+        else:
+            invalidate_user_provider_cache(event.user_id, event.provider)
     raise RuntimeError("creds-changed subscription ended; resubscribing")
+
+
+def _invalidate_all_provider_caches() -> None:
+    for cache in (
+        _token_cache,
+        _null_cache,
+        _credential_id_cache,
+        _gh_identity_cache,
+        _gh_identity_null_cache,
+    ):
+        cache.clear()
 
 
 _listener_start_lock = threading.Lock()

@@ -63,7 +63,7 @@ class Executor:
         )
         monkeypatch.setattr(processor, "ChatConfig", MagicMock(return_value=config))
         monkeypatch.setattr(
-            processor, "resolve_use_sdk", AsyncMock(return_value=use_sdk)
+            processor, "resolve_use_sdk", MagicMock(return_value=use_sdk)
         )
         monkeypatch.setattr(
             processor, "_building_mode_forces_sdk", AsyncMock(return_value=False)
@@ -161,11 +161,12 @@ class BaselineTurnsViaExecutor(BaselineTurns):
         monkeypatch: pytest.MonkeyPatch,
         config: ChatConfig,
         executor: Executor,
+        provider: FakeProvider,
         *,
-        base_url: str,
+        path: str,
         model: str,
     ) -> None:
-        super().__init__(monkeypatch, config, base_url=base_url, model=model)
+        super().__init__(monkeypatch, config, provider, path=path, model=model)
         self._executor = executor
         self.user_context = AsyncMock(return_value=None)
         # BaselineTurns stubs it; the trial is what sizes this budget.

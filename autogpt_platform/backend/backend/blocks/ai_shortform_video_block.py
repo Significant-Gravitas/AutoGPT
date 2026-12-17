@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import SecretStr
 
 from backend.blocks._base import (
+    DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
     Block,
     BlockCategory,
     BlockEffect,
@@ -133,13 +134,13 @@ class Voice(str, Enum):
     @property
     def voice_id(self):
         voice_id_map = {
-            Voice.LILY: "pFZP5JQG7iQjIQuC4Bku",
-            Voice.DANIEL: "onwK4e9ZLuTAKqWW03F9",
-            Voice.BRIAN: "nPczCjzI2devNBz1zQrb",
-            Voice.JESSICA: "cgSgspJ2msm6clMCkdW9",
+            Voice.LILY: "22N9cF8z0o7y23njdyaY",
+            Voice.DANIEL: "fnYMz3F5gMEDGMWcH1ex",
+            Voice.BRIAN: "8dEUmyPMdDdK91vboYih",
+            Voice.JESSICA: "g7LVvkPWALzPxOQbF6OE",
             Voice.CHARLOTTE: "XB0fDUnXU5powFXDhCwa",
-            Voice.CALLUM: "N2lVS1w4EtoT3dr4eOWO",
-            Voice.EVA: "FGY2WhTYpPnrIDTdsKH5",
+            Voice.CALLUM: "5OSluWlAJntR1KG2pWaB",
+            Voice.EVA: "WQP7cQUF5aAS6Axh5yaa",
         }
         return voice_id_map[self]
 
@@ -218,6 +219,8 @@ class RevidVideoBlockBase(Block):
 
 class AIShortformVideoCreatorBlock(RevidVideoBlockBase):
     """Creates a short‑form text‑to‑video clip using stock or AI imagery."""
+
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput[
@@ -370,6 +373,8 @@ class AIShortformVideoCreatorBlock(RevidVideoBlockBase):
 class AIAdMakerVideoCreatorBlock(RevidVideoBlockBase):
     """Generates a 30‑second vertical AI advert using optional user‑supplied imagery."""
 
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
+
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput[
             Literal[ProviderName.REVID], Literal["api_key"]
@@ -483,7 +488,6 @@ class AIAdMakerVideoCreatorBlock(RevidVideoBlockBase):
                 "addStickers": False,
                 "typeMovingImageAnim": "dynamic",
                 "hasToGenerateSoundEffects": False,
-                "forceModelType": "gpt-image-1",
                 "selectedCharacters": [],
                 "lang": "",
                 "voiceSpeed": 1,
@@ -521,6 +525,8 @@ class AIAdMakerVideoCreatorBlock(RevidVideoBlockBase):
 
 class AIScreenshotToVideoAdBlock(RevidVideoBlockBase):
     """Creates an advert where the supplied screenshot is narrated by an AI avatar."""
+
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput[
@@ -624,7 +630,6 @@ class AIScreenshotToVideoAdBlock(RevidVideoBlockBase):
                 "addStickers": False,
                 "typeMovingImageAnim": "dynamic",
                 "hasToGenerateSoundEffects": False,
-                "forceModelType": "gpt-image-1",
                 "selectedCharacters": [],
                 "lang": "",
                 "voiceSpeed": 1,

@@ -88,13 +88,13 @@ have independent budgets. Excess attempts receive `429` with `Retry-After`.
 v2 has its own [pre-verification limits](api-conventions.md#rate-limits).
 
 For self-hosting, this limit applies automatically when Redis is available and
-the server has a valid client address. Set Uvicorn's `FORWARDED_ALLOW_IPS` to your
-own reverse proxies' addresses, never `*`, and restrict direct backend access.
-Bundled Nginx passes its connection's remote address to Uvicorn over loopback.
-If another proxy sits in front of Nginx, configure trusted client-address
-restoration there; otherwise its callers share a budget for each key prefix.
-Verify separate caller budgets and resistance to forged forwarding headers
-through the complete deployed chain.
+the server has a valid client address. Set `TRUSTED_PROXIES` to your own reverse
+proxies' addresses and restrict direct backend access. In the single-container
+image, set `TRUSTED_PROXIES` on the container to the proxy in front of it;
+otherwise that proxy's callers share a budget for each key prefix.
+[Client IP Addresses](../client-ip.md) describes the setting. Verify separate
+caller budgets and resistance to forged forwarding headers through the complete
+deployed chain.
 
 ## Check what a key can do
 
@@ -164,7 +164,6 @@ The app shows each permission in title case (**Run Agent**); the API and OAuth u
 | `READ_STORE` | Read your marketplace profile and submissions. |
 | `WRITE_STORE` | Edit your marketplace profile; create, edit and delete submissions; upload their media. |
 | `READ_CREDITS` | Read the credit balance, transactions, invoices, subscription and cost summary. |
-| `USE_TOOLS` | MCP tools that act from platform infrastructure: web search (which counts against your AutoPilot usage allowance), web fetch and searching feature requests. |
 
 Three endpoints need two permissions at once: `POST /schedules` needs `WRITE_SCHEDULE` and `RUN_AGENT`, `POST /library/presets/setup-trigger` needs `WRITE_LIBRARY` and `RUN_AGENT`, because a webhook trigger starts runs, and sharing a run needs `READ_RUN` and `SHARE_RUN`. For the same reason, `RUN_AGENT` is needed as well as `WRITE_LIBRARY` by `PATCH /library/presets/{preset_id}` when it sets `is_active: true` or gives an active trigger new `inputs`, `trigger_config` or `credentials_inputs`, and by `POST /library/presets` for an active preset of an agent with a webhook trigger.
 
@@ -174,7 +173,7 @@ Activating a version, with `PUT /graphs/{graph_id}` or by setting the active ver
 
 These need a valid credential but no particular permission: browsing the public marketplace (`GET /marketplace/agents`, `/marketplace/creators` and their detail pages) and `GET /search` over public content (marketplace agents, blocks, integrations and documentation). Searching your own content costs the matching permission: `content_types=LIBRARY_AGENT` needs `READ_LIBRARY`, and `WORKSPACE_FILE` needs `READ_FILES`.
 
-`EXECUTE_GRAPH` and `EXECUTE_BLOCK` belong to the deprecated v1 API. v2 does not use them; `RUN_AGENT` replaces `EXECUTE_GRAPH`.
+`EXECUTE_GRAPH`, `EXECUTE_BLOCK` and `USE_TOOLS` belong to the deprecated v1 API. v2 and its MCP server do not use them; `RUN_AGENT` replaces `EXECUTE_GRAPH`.
 
 ## Organizations and teams
 

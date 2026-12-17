@@ -965,10 +965,11 @@ def held_call_handlers(
 ) -> dict[str, McpHandler]:
     """The MCP tools outside ``TOOL_REGISTRY`` that the gate can hold and this
     turn offers, wrapped as :func:`create_copilot_mcp_server` registers them,
-    so an approved held call replays through the same seam, which spends its
-    approval. A call of a tool the turn doesn't offer (computer use turned off
-    since, a permission taken away) has no handler here, so it doesn't run.
-    Each handler also re-checks its Local PC executor, capability and consent."""
+    so an approved held call replays through the same seam, which spends the
+    card the fold read just before the call runs (``spent_approval.FoldPass``).
+    A call of a tool the turn doesn't offer (computer use turned off since, a
+    permission taken away) has no handler here, so it doesn't run. Each
+    handler also re-checks its Local PC executor, capability and consent."""
     return {
         name: _make_truncating_wrapper(handler, name, gate_subject=subject)
         for name, _desc, _schema, handler, subject in _offered_local_pc_tools(
@@ -1297,6 +1298,14 @@ _SDK_BUILTIN_TOOLS = [*_SDK_BUILTIN_FILE_TOOLS, *_SDK_BUILTIN_ALWAYS]
 # EnterWorktree/ExitWorktree/ReportFindings: Claude Code dev-loop tools.
 # TaskStop: unused here, and permissions cannot name it, so filtered sessions
 #   would drop it anyway.
+# Monitor: runs a shell command or watches a WebSocket in the background, the
+#   way Bash runs one in the foreground. The CLI offers it only beside Bash,
+#   so cli_builtin_tools_test.py never sees it; it is named here so that
+#   staying off does not depend on that.
+# DesignSync/PushNotification: act for the CLI user's own claude.ai account
+#   (design files, phone notifications), which a copilot or graph turn has
+#   not got. The CLI offers them with its nonessential traffic on, as the
+#   orchestrator block's CLI had it.
 # A built-in in neither this list nor _SDK_BUILTIN_* is denied by
 # security_hooks and fails cli_builtin_tools_test.py.
 SDK_DISALLOWED_TOOLS = [
@@ -1321,6 +1330,9 @@ SDK_DISALLOWED_TOOLS = [
     "ExitWorktree",
     "ReportFindings",
     "TaskStop",
+    "Monitor",
+    "DesignSync",
+    "PushNotification",
 ]
 
 # Tools that are blocked entirely in security hooks (defence-in-depth).
