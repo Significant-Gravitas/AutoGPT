@@ -104,7 +104,7 @@ async def test_run_forwards_optional_filters(domains: list[str], recency: str):
         (["-reddit.com", "-"], "cannot be blank"),
         (["perplexity.ai", "-"], "cannot be blank"),
         ([" - "], "cannot be blank"),
-        ([" - - "], "cannot be blank"),
+        ([" - - - "], "cannot be blank"),
         (MIXED_200[:-1] + [" "], "cannot be blank"),
         ([LONGEST_EXCLUDE + "g"], "at most 253 characters"),
         (["nasa.gov", "a" * 250 + ".org"], "at most 253 characters"),
