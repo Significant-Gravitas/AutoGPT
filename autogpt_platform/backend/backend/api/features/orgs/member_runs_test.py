@@ -113,7 +113,7 @@ async def test_a_broker_that_cant_be_reached_still_lets_every_run_be_stopped(
 
     await _remove()
 
-    assert set(_waits(steps.stop)) == {"run-1", "run-2", "deleted-run"}
+    assert set(_waits(steps.stop)) == {"run-1", "run-2"}
 
 
 @pytest.mark.asyncio
@@ -160,10 +160,8 @@ async def test_a_deleted_runs_child_is_stopped_through_it(steps):
         c.kwargs["graph_exec_id"]: (c.kwargs["wait_timeout"], c.kwargs["cascade"])
         for c in steps.stop.await_args_list
     }
-    assert stops == {
-        "deleted-parent": (0, False),
-        "child": (CHILD_STOP_WAIT_SECONDS, True),
-    }
+    assert stops == {"child": (CHILD_STOP_WAIT_SECONDS, True)}
+    assert "deleted-parent" in _cancelled(steps.queue)
 
 
 @pytest.mark.asyncio
@@ -193,16 +191,18 @@ async def test_a_listed_child_whose_stop_failed_is_stopped_again_by_its_parent(s
 
 
 @pytest.mark.asyncio
-async def test_a_run_deleted_from_history_is_stopped_too(steps):
-    """Deleting a run hides it without stopping it. Lookups can't see it, so
-    its stop sends the cancel without waiting to see it end."""
+async def test_a_run_deleted_from_history_is_sent_its_cancel(steps):
+    """Deleting a run hides it without stopping it. A stop can't read it, so
+    the cancel that goes out with the others is all it gets, and all it needs:
+    nothing resumes a deleted run."""
     await _remove()
 
     assert {call.kwargs["deleted"] for call in steps.lookup.await_args_list} == {
         False,
         True,
     }
-    assert _waits(steps.stop)["deleted-run"] == 0
+    assert "deleted-run" in _cancelled(steps.queue)
+    assert "deleted-run" not in _waits(steps.stop)
 
 
 @pytest.mark.asyncio
@@ -289,23 +289,23 @@ async def test_a_run_that_wont_stop_doesnt_fail_the_removal(steps, caplog):
         await _remove()
 
     assert steps.order[-1] == "removed"
-    assert set(_waits(steps.stop)) == {"run-1", "run-2", "deleted-run"}
+    assert set(_waits(steps.stop)) == {"run-1", "run-2"}
     assert [
         record.levelno for record in caplog.records if "run-1" in record.message
     ] == [logging.WARNING]
 
 
 @pytest.mark.parametrize(
-    "failing, still_stopped",
+    "failing, still_cancelled",
     [(False, {"deleted-run"}), (True, {"run-1", "run-2"})],
     ids=["visible-lookup-fails", "deleted-lookup-fails"],
 )
 @pytest.mark.asyncio
 async def test_a_failed_lookup_doesnt_fail_the_removal(
-    steps, caplog, failing: bool, still_stopped: set[str]
+    steps, caplog, failing: bool, still_cancelled: set[str]
 ):
     """The removal goes on, the failure is logged, and the runs the other
-    lookup found are still stopped."""
+    lookup found are still sent their cancels."""
     find = steps.lookup.side_effect
 
     def lookup(**kwargs):
@@ -319,7 +319,7 @@ async def test_a_failed_lookup_doesnt_fail_the_removal(
         await _remove()
 
     assert steps.order[-1] == "removed"
-    assert set(_waits(steps.stop)) == still_stopped
+    assert set(_cancelled(steps.queue)) == still_cancelled
     assert [
         record.levelno for record in caplog.records if MEMBER_ID in record.message
     ] == [logging.WARNING]

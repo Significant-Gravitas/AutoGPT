@@ -23,6 +23,7 @@ from backend.api.features.orgs.routes import router as orgs_router
 from backend.api.rest_api import app as rest_app
 from backend.data.execution import ExecutionStatus
 from backend.data.user import get_or_create_user
+from backend.executor.utils import CancelExecutionEvent
 from backend.util.exceptions import NotFoundError
 from backend.util.test import SpinTestServer
 
@@ -176,6 +177,76 @@ async def test_a_child_run_given_the_members_own_org_is_stopped_with_its_parent(
 
     assert response.status_code == 204, response.text
     assert stopped == [(parent, False), (child, True)]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_removal_whose_runs_never_stop_answers_at_the_deadline(
+    server: SpinTestServer, users: list[str], monkeypatch: pytest.MonkeyPatch
+):
+    """Every run is sent its cancel first, so the removal waits for the runs to
+    end only until `RUN_STOPS_DEADLINE_SECONDS`, then finishes."""
+    owner, member = await _user(users), await _user(users)
+    org = await _create_org(owner)
+    await _create_org(member)
+    await orgs_db.add_org_member(org.id, member)
+    runs = [
+        await _run(member, org.id, ExecutionStatus.RUNNING)
+        for _ in range(2 * member_runs.STOP_CONCURRENCY)
+    ]
+    never = asyncio.Event()
+
+    async def stop(**_) -> None:
+        await never.wait()
+
+    queue = AsyncMock()
+    monkeypatch.setattr(member_runs, "stop_graph_execution", stop)
+    monkeypatch.setattr(member_runs, "RUN_STOPS_DEADLINE_SECONDS", 0.5)
+    monkeypatch.setattr(
+        "backend.executor.utils.get_async_execution_queue",
+        AsyncMock(return_value=queue),
+    )
+
+    async with _as_owner(owner, org.id) as client:
+        response = await asyncio.wait_for(
+            client.delete(f"/orgs/{org.id}/members/{member}"), timeout=30
+        )
+
+    assert response.status_code == 204, response.text
+    assert sorted(_cancelled(queue)) == sorted(runs)
+    assert not await prisma.models.OrgMember.prisma().find_unique(
+        where={"orgId_userId": {"orgId": org.id, "userId": member}}
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_run_the_member_deleted_from_their_history_is_sent_its_cancel(
+    server: SpinTestServer, users: list[str], monkeypatch: pytest.MonkeyPatch
+):
+    """Deleting a run hides it without stopping it. The removal sends it its
+    cancel with the others, and tries no stop, which couldn't read it."""
+    owner, member = await _user(users), await _user(users)
+    org = await _create_org(owner)
+    await _create_org(member)
+    await orgs_db.add_org_member(org.id, member)
+    hidden = await _run(member, org.id, ExecutionStatus.RUNNING, deleted=True)
+    stopped: list[str] = []
+
+    async def stop(*, graph_exec_id: str, **_) -> None:
+        stopped.append(graph_exec_id)
+
+    queue = AsyncMock()
+    monkeypatch.setattr(member_runs, "stop_graph_execution", stop)
+    monkeypatch.setattr(
+        "backend.executor.utils.get_async_execution_queue",
+        AsyncMock(return_value=queue),
+    )
+
+    async with _as_owner(owner, org.id) as client:
+        response = await client.delete(f"/orgs/{org.id}/members/{member}")
+
+    assert response.status_code == 204, response.text
+    assert _cancelled(queue) == [hidden]
+    assert stopped == []
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -356,7 +427,11 @@ async def _owners(org_id: str) -> list[str]:
 
 
 async def _run(
-    user_id: str, org_id: str, status: ExecutionStatus, parent: str | None = None
+    user_id: str,
+    org_id: str,
+    status: ExecutionStatus,
+    parent: str | None = None,
+    deleted: bool = False,
 ) -> str:
     """A run of a new graph of *user_id*'s, stored in *org_id*."""
     graph = await prisma.models.AgentGraph.prisma().create(
@@ -370,9 +445,18 @@ async def _run(
             "organizationId": org_id,
             "executionStatus": status,
             "parentGraphExecutionId": parent,
+            "isDeleted": deleted,
         }
     )
     return run.id
+
+
+def _cancelled(queue: AsyncMock) -> list[str]:
+    """The runs *queue* was sent a cancel for, in order."""
+    return [
+        CancelExecutionEvent.model_validate_json(c.kwargs["message"]).graph_exec_id
+        for c in queue.publish_message.await_args_list
+    ]
 
 
 async def _create_org(user_id: str):
