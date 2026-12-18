@@ -39,7 +39,6 @@ from backend.data.tenancy import (
     lock_live_org_permission_scope,
     lock_live_org_scope,
     lock_live_team_scope,
-    resource_role_refusal,
 )
 from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
 
@@ -118,18 +117,19 @@ async def get_shared_memory_org_access(
     )
     if member is None:
         return None
-    can_access = bool(member.isOwner or member.isAdmin or not member.isBillingManager)
+    # Every active member reads and writes it, whatever their role.
     return SharedMemoryOrgAccess(
         is_admin=bool(member.isAdmin or member.isOwner),
-        can_view=can_access,
-        can_write=can_access,
+        can_view=True,
+        can_write=True,
     )
 
 
 async def list_shared_memory_team_access(
     org_id: str, user_id: str
 ) -> list[SharedMemoryTeamAccess]:
-    """Return the caller's active, non-archived teams for memory routing."""
+    """Return the caller's active, non-archived teams for memory routing. Every
+    active member reads and writes their team's memory, whatever their role."""
     memberships = await prisma.teammember.find_many(
         where={
             "userId": user_id,
@@ -156,8 +156,8 @@ async def list_shared_memory_team_access(
             team_id=membership.teamId,
             name=membership.Team.name,
             is_admin=membership.isAdmin,
-            can_view=bool(membership.isAdmin or not membership.isBillingManager),
-            can_write=bool(membership.isAdmin or not membership.isBillingManager),
+            can_view=True,
+            can_write=True,
         )
         for membership in memberships
         if membership.Team is not None
@@ -429,14 +429,8 @@ async def resolve_member_tenancy(
     user's own default. Unlike a request, a team
     the user isn't on doesn't fall back to the org's home: everyone in the org
     sees that, and what was made for a team mustn't spread to the whole org.
-    A membership whose only role is billing manager doesn't count: that role
-    covers spend, not creating or running workflows.
     Nothing to inherit stays ``(None, None)``.
     """
-    if organization_id and await resource_role_refusal(
-        user_id, organization_id, team_id
-    ):
-        return await resolve_default_tenancy(user_id)
     if not organization_id:
         return None, None
     if await is_active_member(user_id, organization_id, team_id):

@@ -1,8 +1,9 @@
 // Org role ladder. Each selectable role maps to the two backend boolean flags
-// (is_admin, is_billing_manager). Admin and billing are DISJOINT capabilities in
-// the enforced permission matrix (autogpt_libs/auth/permissions.py: MANAGE_BILLING
-// is owner + billing_manager only — admins do NOT get it), so all four
-// flag combinations are meaningful roles.
+// (is_admin, is_billing_manager). Every role starts from a plain member's
+// access, and admin and billing each add to it. They are DISJOINT capabilities
+// in the enforced permission matrix (autogpt_libs/auth/permissions.py:
+// MANAGE_BILLING is owner + billing_manager only — admins do NOT get it), so
+// all four flag combinations are meaningful roles.
 //
 // Capabilities below are derived directly from _ORG_PERMISSIONS in
 // autogpt_libs/auth/permissions.py; keep them in sync if that map changes.
@@ -44,7 +45,7 @@ export const ORG_ROLES: OrgRoleDefinition[] = [
     value: "billing_manager",
     label: "Billing manager",
     flags: { is_admin: false, is_billing_manager: true },
-    capabilities: ["View the organization", "Manage billing", "Create teams"],
+    capabilities: ["Everything a member can do", "Manage billing"],
   },
   {
     value: "admin",

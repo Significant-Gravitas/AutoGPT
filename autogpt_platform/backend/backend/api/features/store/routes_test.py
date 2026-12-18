@@ -1468,8 +1468,8 @@ def _record_cache_info_calls(mocker: pytest_mock.MockFixture) -> list[str]:
     return scans
 
 
-SUBMISSION_ROUTE_CALLS = [
-    ("get", "/submissions", None),
+# The submission routes that do more than list.
+SUBMISSION_WRITE_CALLS = [
     (
         "post",
         "/submissions",
@@ -1492,34 +1492,31 @@ SUBMISSION_ROUTE_CALLS = [
 
 
 @pytest.mark.parametrize(
-    "billing_role",
-    ["org", "team"],
-)
-@pytest.mark.parametrize(
     "method,path,body",
-    SUBMISSION_ROUTE_CALLS,
-    ids=[f"{m} {p}" for m, p, _ in SUBMISSION_ROUTE_CALLS],
+    SUBMISSION_WRITE_CALLS,
+    ids=[f"{m} {p}" for m, p, _ in SUBMISSION_WRITE_CALLS],
 )
-def test_a_billing_manager_role_is_refused_marketplace_submissions(
+def test_someone_who_only_views_the_team_submits_or_changes_no_submission(
     mocker: pytest_mock.MockFixture,
     method: str,
     path: str,
     body: dict | None,
-    billing_role: str,
 ) -> None:
-    """Submitting, editing, withdrawing and listing an org's submissions need
-    a role that covers its workflows; managing billing doesn't."""
+    """Submitting, editing and withdrawing a team's submissions take a role
+    there beyond looking at its workflows. A billing manager is a member like any other there (`resource_roles_db_test.py`).
+    """
     app.dependency_overrides[enforce_payment_paywall] = lambda: None
     app.dependency_overrides[get_request_context] = lambda: RequestContext(
         user_id="test-user-id",
         org_id=TEST_ORG_ID,
-        team_id="team-1" if billing_role == "team" else None,
+        team_id="team-1",
         is_org_owner=False,
-        is_org_admin=False,
-        is_org_billing_manager=billing_role == "org",
+        is_org_admin=True,
+        is_org_billing_manager=True,
         is_team_admin=False,
-        is_team_billing_manager=billing_role == "team",
+        is_team_billing_manager=True,
         seat_status="ACTIVE",
+        team_view_only=True,
     )
     db_calls = [
         mocker.patch(f"backend.api.features.store.db.{name}")

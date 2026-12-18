@@ -62,12 +62,12 @@ stopping one take no joining: the org's owner and admins may do both on any
 workflow, as removing a connection does. Re-sharing counts as sharing. The
 list of a workflow's shares says whether the caller may share it, as creating
 a share decides, and if not, why: they must join the workflow's team (which
-it names), their role there doesn't cover its workflows, or the team was
-deleted. A library entry in another team (a marketplace add) never changes
-which team that is.
-Personal organizations have no such view. Billing-only
-roles get nothing. Archived teams and deleted orgs grant nothing. Someone
-outside the org or team gets "not found", as their reads do.
+it names), or the team was deleted. A library entry in another team (a
+marketplace add) never changes which team that is.
+Personal organizations have no such view. A billing manager is a member like
+any other here: the role adds billing and takes nothing away. Archived teams
+and deleted orgs grant nothing. Someone outside the org or team gets "not
+found", as their reads do.
 
 ## Defaults
 
@@ -119,7 +119,7 @@ written one row at a time (`backend/data/shared_credentials.py`,
   they may not use it: no run reads it for them. Such a removal is
   audit-logged as `SHARED_CREDENTIAL_REMOVED` with `removedFromOutsideTheTeam`
   set. Every member uses the org's own; its owner and admins manage them
-  (`OrgAction.MANAGE_ORG_CREDENTIALS`). Billing-only roles get neither.
+  (`OrgAction.MANAGE_ORG_CREDENTIALS`).
   Someone who may neither use nor remove a connection gets 404 for it, as if
   it didn't exist.
 - **API.** Under `/api/integrations`: `GET /shared-credentials` (the org's,

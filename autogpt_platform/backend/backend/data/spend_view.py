@@ -6,15 +6,15 @@ A charge to an organization's credits is content of its own, read by role:
   its steps and their run, since a run is its starter's
   (``run_visibility.run_access_filters``);
 - a team's admin or billing manager (``TeamAction.VIEW_SPEND``) also sees the
-  charges for work in that team, per person: in full where their roles cover
-  the team's workflows (``OrgAction.VIEW_RESOURCES`` and
-  ``TeamAction.VIEW_EXECUTIONS``), else their money only;
+  charges for work in that team, per person: its admin in full
+  (``TeamAction.VIEW_CHARGE_DETAILS``), its billing manager their money only;
 - the owner and admins (``OrgAction.VIEW_CHARGE_DETAILS``) see every charge
   in full;
 - a billing manager (``OrgAction.VIEW_SPEND``) sees every charge's money: its
   amount, time, person and team, and the totals by team and person, but not
-  what it was for (workflow and step names, run and chat ids), since their
-  role covers none of the organization's workflows.
+  what it was for (workflow and step names, run and chat ids). Their role adds
+  the money to what a member sees; what someone else's charge was for stays
+  with whoever may open its run.
 
 A charge shown for its money only keeps, on purpose, what identifies no run:
 the kind of activity it was (a workflow run, an expert's tools, a block), how
@@ -22,9 +22,8 @@ many steps it had, and the type of each entry (a step, a run's fee, an
 adjustment).
 
 What a charge links to is another matter: only what its reader may open. Runs
-stay private to whoever started them, and a role that covers none of the
-organization's workflows (a billing manager's) opens none of them, nor their
-runs and chats, its own included.
+stay private to whoever started them, so everyone, a billing manager
+included, opens their own charges' runs and chats, and no one else's.
 """
 
 from collections.abc import AsyncIterator
@@ -116,8 +115,7 @@ def spend_view_for(ctx: RequestContext, memberships: list[TeamMember]) -> SpendV
             team.team_id
             for team in managed
             if team.team_id
-            and opens_workflows
-            and check_team_permission(team, TeamAction.VIEW_EXECUTIONS)
+            and check_team_permission(team, TeamAction.VIEW_CHARGE_DETAILS)
         ),
     )
 

@@ -43,7 +43,6 @@ from backend.data.tenancy import (
     has_live_resource_access,
     has_live_resource_permission,
     live_request_transaction,
-    resource_role_refusal,
 )
 from backend.data.user import is_user_banned
 from backend.util.cache import cached
@@ -565,15 +564,9 @@ def permission_dependency(
             else:
                 has_access = True
             if auth.organization_id is None or not has_access:
-                # A billing-only role is the usual reason; say so, as
-                # `require_resource_permission` does.
-                reason = auth.organization_id and await resource_role_refusal(
-                    auth.user_id, auth.organization_id, auth.team_id_restriction
-                )
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail=reason
-                    or "The principal no longer has access to this resource scope",
+                    detail="The principal no longer has access to this resource scope",
                 )
             yield auth
 
@@ -629,26 +622,21 @@ def require_resource_permission(
     """`require_permission`, for routes that create, run or read workflows and
     runs in the credential's organization and team.
 
-    The web app holds these to the caller's role there: a membership whose only
-    role is billing manager covers spend, not workflows and runs. A credential
-    that names no organization acts in its owner's personal organization, which
-    its owner owns, so the route gets it bound to that organization's home.
+    A credential that names no organization acts in its owner's personal
+    organization, which its owner owns, so the route gets it bound to that
+    organization's home.
     """
 
-    async def check_resource_role(
+    async def in_its_organization(
         auth: APIAuthorizationInfo = require_permission(
             *permissions, hold_until_return=hold_until_return
         ),
     ) -> APIAuthorizationInfo:
         if not auth.organization_id:
             return await _in_personal_organization(auth)
-        if reason := await resource_role_refusal(
-            auth.user_id, auth.organization_id, auth.team_id_restriction
-        ):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
         return auth
 
-    return check_resource_role
+    return in_its_organization
 
 
 async def _in_personal_organization(

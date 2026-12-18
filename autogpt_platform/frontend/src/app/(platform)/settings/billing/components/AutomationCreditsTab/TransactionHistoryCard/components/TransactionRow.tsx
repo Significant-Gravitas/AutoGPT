@@ -1,5 +1,4 @@
 import { useId } from "react";
-import type { TransactionHistoryView } from "@/app/api/__generated__/models/transactionHistoryView";
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
@@ -26,7 +25,6 @@ import { TransactionReceipt } from "./TransactionReceipt";
 
 type Props = {
   transaction: Transaction;
-  view: TransactionHistoryView;
   open: boolean;
   onToggle: (id: string) => void;
   loadedTransactions: Transaction[];
@@ -35,7 +33,6 @@ type Props = {
 
 export function TransactionRow({
   transaction,
-  view,
   open,
   onToggle,
   loadedTransactions,
@@ -90,7 +87,6 @@ export function TransactionRow({
           <td colSpan={4} className="p-0">
             <TransactionReceipt
               transaction={transaction}
-              view={view}
               receiptID={receiptID}
               loadedTransactions={loadedTransactions}
               onSelectRelated={onSelectRelated}

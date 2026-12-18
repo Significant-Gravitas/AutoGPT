@@ -406,8 +406,8 @@ async def _heir(
 async def _team_members_who_can_own(
     tx: Prisma, user_id: str, organization_id: str, team_id: str
 ) -> dict[str, bool]:
-    """The team's other active members whose roles cover workflows (not only
-    billing), longest-standing first, each with whether they are its admin."""
+    """The team's other active members, active in the organization too,
+    longest-standing first, each with whether they are its admin."""
     members = await TeamMember.prisma(tx).find_many(
         where={"teamId": team_id, "status": "ACTIVE", "userId": {"not": user_id}},
         order=[{"joinedAt": "asc"}, {"userId": "asc"}],
@@ -421,12 +421,9 @@ async def _team_members_who_can_own(
                 "userId": {"in": [m.userId for m in members]},
             }
         )
-        if member.isOwner or member.isAdmin or not member.isBillingManager
     }
     return {
-        member.userId: member.isAdmin
-        for member in members
-        if member.userId in in_org and (member.isAdmin or not member.isBillingManager)
+        member.userId: member.isAdmin for member in members if member.userId in in_org
     }
 
 

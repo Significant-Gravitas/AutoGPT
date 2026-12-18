@@ -185,26 +185,6 @@ describe("An organization's history, by role", () => {
     ).toContain("Block usage");
   });
 
-  it("says nothing of a billing manager's role on credits added, which were never anything to open", async () => {
-    answer("billing", [{ ...topUp, details_hidden: false }]);
-    render(<TransactionHistoryCard />);
-
-    await openReceipt(/^Open details for Credits added, /);
-    const receipt = screen.getByRole("region", {
-      name: "Credits added credit receipt",
-    });
-    expect(
-      within(receipt).queryByText(
-        "Your billing role doesn't open workflows or runs",
-      ),
-    ).toBeNull();
-    expect(
-      within(receipt).queryByText(
-        "Your billing role doesn't open conversations",
-      ),
-    ).toBeNull();
-  });
-
   it.each(["org", "billing"])(
     "says nothing of a run on credits someone else added, in the %s view",
     async (view) => {
@@ -227,8 +207,6 @@ describe("An organization's history, by role", () => {
       const runNotes = [
         "Only the person who ran it can open the run",
         "Only its owner can open the conversation",
-        "Your billing role doesn't open workflows or runs",
-        "Your billing role doesn't open conversations",
       ];
       expect(
         runNotes.filter((note) => within(receipt).queryByText(note)),
@@ -236,7 +214,29 @@ describe("An organization's history, by role", () => {
     },
   );
 
-  it("shows a billing manager their own charge in full, and why it opens nothing", async () => {
+  it("shows a billing manager their own charge as a member sees it, with its run to open", async () => {
+    answer("billing", [ownRun, withheldRun]);
+    render(<TransactionHistoryCard />);
+
+    expect(await screen.findByText("Workflow run · You · Alpha")).toBeDefined();
+    await openReceipt(/^Open details for Alpha notes, /);
+    const receipt = screen.getByRole("region", {
+      name: "Alpha notes credit receipt",
+    });
+    expect(
+      within(receipt)
+        .getByRole("link", { name: "View task" })
+        .getAttribute("href"),
+    ).toBe("/library/agents/alpha-entry?activeTab=runs&activeItem=own-run");
+    fireEvent.click(
+      within(receipt).getByRole("button", { name: "Show charge entries" }),
+    );
+    expect(
+      within(receipt).getByText("Block usage · AI Text Generator"),
+    ).toBeDefined();
+  });
+
+  it("tells a billing manager their own run is gone as it tells a member", async () => {
     answer("billing", [
       {
         ...ownRun,
@@ -244,34 +244,16 @@ describe("An organization's history, by role", () => {
         execution_available: false,
         execution_status: null,
         execution_started_at: null,
-        team_id: null,
-        team_name: null,
       },
-      withheldRun,
     ]);
     render(<TransactionHistoryCard />);
 
-    expect(
-      await screen.findByText("Workflow run · You · Organization"),
-    ).toBeDefined();
-    expect(screen.queryByRole("link")).toBeNull();
     await openReceipt(/^Open details for Alpha notes, /);
     const receipt = screen.getByRole("region", {
       name: "Alpha notes credit receipt",
     });
     expect(
-      within(receipt).getByText(
-        "Your billing role doesn't open workflows or runs",
-      ),
-    ).toBeDefined();
-    expect(
-      within(receipt).queryByText("Workflow and run unavailable"),
-    ).toBeNull();
-    fireEvent.click(
-      within(receipt).getByRole("button", { name: "Show charge entries" }),
-    );
-    expect(
-      within(receipt).getByText("Block usage · AI Text Generator"),
+      within(receipt).getByText("Workflow and run unavailable"),
     ).toBeDefined();
   });
 

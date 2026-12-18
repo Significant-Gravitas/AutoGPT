@@ -671,12 +671,6 @@ describe("ShareAgentDialog, as the server says whether they may share", () => {
 
   it.each([
     [
-      "their role in the team doesn't cover its workflows",
-      "team_role",
-      [SHARED_WITH_PLATFORM],
-      "Your role in this workflow's team doesn't cover its workflows, so you can't share it. One of the team's admins can change your role.",
-    ],
-    [
       "the team was deleted",
       "team_deleted",
       [SHARED_WITH_PLATFORM],

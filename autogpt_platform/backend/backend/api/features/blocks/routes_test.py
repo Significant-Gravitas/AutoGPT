@@ -298,35 +298,37 @@ def test_direct_block_releases_request_transactions_during_work(
     assert active == 0
 
 
-def test_execute_graph_block_refuses_a_billing_only_role(
+def test_execute_graph_block_refuses_someone_who_only_views_the_team(
     mocker: pytest_mock.MockFixture,
     test_user_id: str,
 ) -> None:
-    """Running one block is running something in the org, so it takes the same
-    role as a workflow run: billing manager alone is refused and the block
-    never runs."""
+    """Running one block is running something in the team, so it takes the
+    same role as a workflow run: someone who only views the team is refused
+    and the block never runs. A billing manager is a member like any other there (`resource_roles_db_test.py`).
+    """
     from autogpt_libs.auth.dependencies import get_request_context
 
-    async def _billing_only() -> RequestContext:
+    async def _viewer() -> RequestContext:
         return RequestContext(
             user_id=test_user_id,
             org_id="test-org",
-            team_id=None,
+            team_id="team-1",
             is_org_owner=False,
-            is_org_admin=False,
+            is_org_admin=True,
             is_org_billing_manager=True,
             is_team_admin=False,
-            is_team_billing_manager=False,
+            is_team_billing_manager=True,
             seat_status="ACTIVE",
+            team_view_only=True,
         )
 
-    app.dependency_overrides[get_request_context] = _billing_only
+    app.dependency_overrides[get_request_context] = _viewer
     get_block = mocker.patch("backend.api.features.blocks.routes.get_block")
 
     response = client.post("/blocks/test-block/execute", json={})
 
     assert response.status_code == 403, f"got {response.status_code}"
-    assert "role in this organization" in response.text, response.text
+    assert "role in this workspace" in response.text, response.text
     get_block.assert_not_called()
 
 
@@ -341,9 +343,9 @@ def test_execute_graph_block_checks_the_role_before_the_run(
     block_runs: bool,
 ) -> None:
     """A run happens in a process of its own, so the role is checked before the
-    route gets there: a billing manager alone never reaches the block, and an
-    owner's run does, which is what makes "never reached" a claim about this
-    route rather than about a stub nothing calls."""
+    route gets there: someone who only views the team never reaches the
+    block, and an owner's run does, which is what makes "never reached" a
+    claim about this route rather than about a stub nothing calls."""
     from autogpt_libs.auth.dependencies import get_request_context
 
     reached: list[str] = []
@@ -365,13 +367,14 @@ def test_execute_graph_block_checks_the_role_before_the_run(
         return RequestContext(
             user_id=test_user_id,
             org_id="test-org",
-            team_id=None,
+            team_id="team-1",
             is_org_owner=False,
-            is_org_admin=False,
+            is_org_admin=True,
             is_org_billing_manager=True,
             is_team_admin=False,
-            is_team_billing_manager=False,
+            is_team_billing_manager=True,
             seat_status="ACTIVE",
+            team_view_only=True,
         )
 
     app.dependency_overrides[get_request_context] = _ctx

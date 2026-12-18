@@ -19,7 +19,7 @@ from ..models import (
     LibraryFolderUpdateRequest,
 )
 from ..pagination import Page, PageRequest, page_request
-from ..tenancy import TenantContext, require_resource_permission
+from ..tenancy import TenantContext, require_permission
 from .helpers import folder_in_tenant, folder_reach, folder_reach_where
 
 logger = logging.getLogger(__name__)
@@ -37,9 +37,7 @@ async def list_folders(
         default=None, description="Filter by parent folder ID. Omit for root folders."
     ),
     page: PageRequest = Depends(page_request),
-    auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.READ_LIBRARY)
-    ),
+    auth: TenantContext = Security(require_permission(APIKeyPermission.READ_LIBRARY)),
 ) -> Page[LibraryFolder]:
     """List folders in the user's library."""
     reached = await folder_reach(auth)
@@ -63,9 +61,7 @@ async def list_folders(
 )
 async def get_folder_tree(
     page: PageRequest = Depends(page_request),
-    auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.READ_LIBRARY)
-    ),
+    auth: TenantContext = Security(require_permission(APIKeyPermission.READ_LIBRARY)),
 ) -> Page[LibraryFolderTree]:
     """Get the full folder tree for the user's library.
 
@@ -88,9 +84,7 @@ async def get_folder_tree(
 )
 async def get_folder(
     folder_id: str,
-    auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.READ_LIBRARY)
-    ),
+    auth: TenantContext = Security(require_permission(APIKeyPermission.READ_LIBRARY)),
 ) -> LibraryFolder:
     """Get details of a specific folder."""
     return LibraryFolder.from_internal(await folder_in_tenant(folder_id, auth))
@@ -104,9 +98,7 @@ async def get_folder(
 )
 async def create_folder(
     request: LibraryFolderCreateRequest,
-    auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.WRITE_LIBRARY)
-    ),
+    auth: TenantContext = Security(require_permission(APIKeyPermission.WRITE_LIBRARY)),
 ) -> LibraryFolder:
     """Create a new folder in the user's library."""
     if request.parent_id:
@@ -132,9 +124,7 @@ async def create_folder(
 async def update_folder(
     request: LibraryFolderUpdateRequest,
     folder_id: str,
-    auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.WRITE_LIBRARY)
-    ),
+    auth: TenantContext = Security(require_permission(APIKeyPermission.WRITE_LIBRARY)),
 ) -> LibraryFolder:
     """Update properties of a folder."""
     current = await folder_in_tenant(folder_id, auth)
@@ -159,9 +149,7 @@ async def update_folder(
 async def move_folder(
     request: LibraryFolderMoveRequest,
     folder_id: str,
-    auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.WRITE_LIBRARY)
-    ),
+    auth: TenantContext = Security(require_permission(APIKeyPermission.WRITE_LIBRARY)),
 ) -> LibraryFolder:
     """Move a folder to a new parent. Set target_parent_id to null to move to root."""
     current = await folder_in_tenant(folder_id, auth)
@@ -186,9 +174,7 @@ async def move_folder(
 )
 async def delete_folder(
     folder_id: str,
-    auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.WRITE_LIBRARY)
-    ),
+    auth: TenantContext = Security(require_permission(APIKeyPermission.WRITE_LIBRARY)),
 ) -> None:
     """
     Delete a folder and its subfolders. Agents in this folder will be moved to root.

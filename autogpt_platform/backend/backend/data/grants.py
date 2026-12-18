@@ -81,9 +81,9 @@ async def _held_by(
 ) -> list[AgentGraphGrant]:
     """The rows among *grant_rows* that open their workflow to *user_id* for
     *capability*: to a team they are active in, of an organization they are
-    active in, neither only as its billing manager. In the order a read tries
-    them: those following the active version first, then pinned versions,
-    newest first."""
+    active in, whatever their roles there. In the order a read tries them:
+    those following the active version first, then pinned versions, newest
+    first."""
     if not grant_rows:
         return []
 
@@ -121,16 +121,11 @@ async def _held_by(
             "Org": {"is": {"deletedAt": None}},
         }
     )
-    active_org_ids = {
-        membership.orgId
-        for membership in org_memberships
-        if membership.isOwner or membership.isAdmin or not membership.isBillingManager
-    }
+    active_org_ids = {membership.orgId for membership in org_memberships}
     active_team_orgs = {
         membership.teamId: membership.Team.orgId
         for membership in memberships
         if membership.Team is not None
-        and (membership.isAdmin or not membership.isBillingManager)
     }
     matched = [
         row

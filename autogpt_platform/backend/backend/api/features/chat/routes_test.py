@@ -2559,55 +2559,31 @@ def test_list_chat_transports_self_hosted_deployment_stays_default_with_codex(
     }
 
 
-@pytest.mark.parametrize(
-    ("context", "detail"),
-    [
-        (
-            RequestContext(
-                user_id=TEST_USER_ID,
-                org_id="test-org",
-                team_id=None,
-                is_org_owner=False,
-                is_org_admin=False,
-                is_org_billing_manager=True,
-                is_team_admin=False,
-                is_team_billing_manager=False,
-                seat_status="ACTIVE",
-            ),
-            "Your role in this organization doesn't allow this.",
-        ),
-        (
-            RequestContext(
-                user_id=TEST_USER_ID,
-                org_id="test-org",
-                team_id="test-team",
-                is_org_owner=False,
-                is_org_admin=False,
-                is_org_billing_manager=False,
-                is_team_admin=False,
-                is_team_billing_manager=True,
-                seat_status="ACTIVE",
-            ),
-            "Your role in this workspace doesn't allow this.",
-        ),
-    ],
-)
-def test_billing_only_roles_cannot_use_copilot_resources(
-    context: RequestContext, detail: str
-) -> None:
-    """Listing, starting and running chats each need the resource permission
-    a billing-only role lacks, in the org home and in a workspace alike."""
-    app.dependency_overrides[get_request_context] = lambda: context
+def test_someone_who_only_views_a_team_cannot_chat_there() -> None:
+    """Starting and running a chat each take a role in the team beyond
+    looking at its workflows. A billing manager is a member like any other there (`resource_roles_db_test.py`).
+    """
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id=TEST_USER_ID,
+        org_id="test-org",
+        team_id="team-1",
+        is_org_owner=False,
+        is_org_admin=True,
+        is_org_billing_manager=True,
+        is_team_admin=False,
+        is_team_billing_manager=True,
+        seat_status="ACTIVE",
+        team_view_only=True,
+    )
 
     responses = [
-        client.get("/sessions"),
         client.post("/sessions"),
         client.post("/sessions/sess-1/stream", json={"message": "create a folder"}),
     ]
 
     assert [(r.status_code, r.json()["detail"]) for r in responses] == [
-        (403, detail)
-    ] * 3
+        (403, "Your role in this workspace doesn't allow this.")
+    ] * 2
 
 
 # ─── the default connection for new chats ──────────────────────────────

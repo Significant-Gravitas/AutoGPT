@@ -218,3 +218,37 @@ async def test_a_team_agent_is_shared_only_with_another_team_member(monkeypatch)
     assert 'g."teamId" IS NULL AND EXISTS' in graphs_sql
     assert '{schema_prefix}"TeamMember" tm' in graphs_sql
     assert 'tm."userId" <> $1' in graphs_sql
+
+
+@pytest.mark.asyncio
+async def test_a_teams_billing_manager_may_take_its_agents_as_any_member(
+    monkeypatch,
+):
+    """Billing managers are members of the org and the team like anyone else,
+    so one can take an agent the team keeps; someone no longer active in the
+    org can't."""
+    team_members = MagicMock()
+    team_members.prisma.return_value.find_many = AsyncMock(
+        return_value=[
+            SimpleNamespace(userId="billing", isAdmin=False, isBillingManager=True),
+            SimpleNamespace(userId="admin", isAdmin=True, isBillingManager=True),
+            SimpleNamespace(userId="gone", isAdmin=False, isBillingManager=False),
+        ]
+    )
+    org_members = MagicMock()
+    org_members.prisma.return_value.find_many = AsyncMock(
+        return_value=[
+            SimpleNamespace(
+                userId=user, isOwner=False, isAdmin=False, isBillingManager=True
+            )
+            for user in ("billing", "admin")
+        ]
+    )
+    monkeypatch.setattr(shared_agents, "TeamMember", team_members)
+    monkeypatch.setattr(shared_agents, "OrgMember", org_members)
+
+    heirs = await shared_agents._team_members_who_can_own(
+        MagicMock(), USER_ID, "org-1", "team-1"
+    )
+
+    assert heirs == {"billing": False, "admin": True}

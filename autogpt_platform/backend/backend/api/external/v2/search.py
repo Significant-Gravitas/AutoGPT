@@ -25,12 +25,7 @@ from backend.data.workspace import get_workspace_file_scopes
 from .models import MarketplaceSearchResult, SearchContentType
 from .pagination import Page, PageRequest, page_request
 from .rate_limit import enforce, search_limiter
-from .tenancy import (
-    TenantContext,
-    assert_resource_role,
-    reaches,
-    require_paid_permission,
-)
+from .tenancy import TenantContext, reaches, require_paid_permission
 
 logger = logging.getLogger(__name__)
 
@@ -73,10 +68,6 @@ async def search(
                 detail=f"Searching {content_type.value} requires the "
                 f"{scope.value} permission",
             )
-    # As /library/agents: the library is the organization's, so the caller's
-    # role there must cover it.
-    if SearchContentType.LIBRARY_AGENT in requested:
-        await assert_resource_role(auth)
 
     # Below the checks above, so a request they refuse logs no cut.
     bounded_query, query_was_cut = bound_search_query(query, user_id=auth.user_id)

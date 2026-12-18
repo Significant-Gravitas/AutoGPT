@@ -40,7 +40,7 @@ async def enrich_credit_history(
     with *names_everywhere* (its owner and admins, who see every charge in
     detail); a link to a run only they may open. A reader whose role opens
     none of the organization's workflows, runs or chats (not
-    *opens_workflows*: a billing manager) gets the names, and no links."""
+    *opens_workflows*) gets the names, and no links."""
     if not any(
         item.usage_execution_id or item.usage_graph_id or item.usage_chat_session_id
         for item in items

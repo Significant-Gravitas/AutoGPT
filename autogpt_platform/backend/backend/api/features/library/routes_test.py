@@ -894,38 +894,31 @@ def test_a_preset_outside_the_requested_scope_is_not_found_and_not_run(
     add.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    "method,path",
-    [("get", "/agents"), ("post", "/presets/p-1/execute")],
-)
-def test_a_billing_manager_role_is_refused_listing_and_running_from_the_library(
-    mocker: pytest_mock.MockFixture, method: str, path: str
+def test_someone_who_only_views_a_team_runs_none_of_its_presets(
+    mocker: pytest_mock.MockFixture,
 ) -> None:
+    """A billing manager is a member like any other there (`resource_roles_db_test.py`)."""
     app.dependency_overrides[enforce_payment_paywall] = lambda: None
     app.dependency_overrides[get_request_context] = lambda: RequestContext(
         user_id="test-user-id",
         org_id="test-org",
-        team_id="test-team",
+        team_id="team-1",
         is_org_owner=False,
-        is_org_admin=False,
-        is_org_billing_manager=False,
+        is_org_admin=True,
+        is_org_billing_manager=True,
         is_team_admin=False,
         is_team_billing_manager=True,
         seat_status="ACTIVE",
-    )
-    listing = mocker.patch(
-        "backend.api.features.library.routes.agents.library_db.list_library_agents",
-        new_callable=AsyncMock,
+        team_view_only=True,
     )
     preset = mocker.patch(
         "backend.api.features.library.routes.presets.db.get_preset",
         new_callable=AsyncMock,
     )
 
-    response = client.request(method, path, json={} if method == "post" else None)
+    response = client.post("/presets/p-1/execute", json={})
 
     assert response.status_code == 403
-    listing.assert_not_awaited()
     preset.assert_not_awaited()
 
 

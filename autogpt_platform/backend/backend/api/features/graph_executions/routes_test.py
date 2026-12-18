@@ -568,25 +568,26 @@ def test_disable_sharing_revokes_the_token_and_the_file_allowlist(
     assert (kwargs["is_shared"], kwargs["share_token"]) == (False, None)
 
 
-def _billing_manager_context(team_id: str | None):
-    return RequestContext(
-        user_id="billing-user",
-        org_id="test-org",
-        team_id=team_id,
-        is_org_owner=False,
-        is_org_admin=False,
-        is_org_billing_manager=team_id is None,
-        is_team_admin=False,
-        is_team_billing_manager=team_id is not None,
-        seat_status="ACTIVE",
-    )
+def _as_team_viewer() -> None:
+    """Act as someone who may only look at team-1, an org admin outside it:
+    their one role there is the viewer's, whatever flags the context
+    carries."""
 
+    async def viewer():
+        return RequestContext(
+            user_id="viewer",
+            org_id="test-org",
+            team_id="team-1",
+            is_org_owner=False,
+            is_org_admin=True,
+            is_org_billing_manager=True,
+            is_team_admin=False,
+            is_team_billing_manager=True,
+            seat_status="ACTIVE",
+            team_view_only=True,
+        )
 
-def _as_billing_manager(team_id: str | None) -> None:
-    async def billing_manager():
-        return _billing_manager_context(team_id)
-
-    app.dependency_overrides[get_request_context] = billing_manager
+    app.dependency_overrides[get_request_context] = viewer
 
 
 RUN_ROUTE_CALLS = [
@@ -598,14 +599,14 @@ RUN_ROUTE_CALLS = [
 ]
 
 
-@pytest.mark.parametrize("team_id", [None, "team-1"], ids=["org-home", "team"])
 @pytest.mark.parametrize(
     "method,path", RUN_ROUTE_CALLS, ids=[f"{m} {p}" for m, p in RUN_ROUTE_CALLS]
 )
-def test_a_billing_manager_role_is_refused_reading_changing_or_sharing_runs(
-    mocker: pytest_mock.MockFixture, method: str, path: str, team_id: str | None
+def test_someone_who_only_views_the_team_reads_changes_or_shares_none_of_its_runs(
+    mocker: pytest_mock.MockFixture, method: str, path: str
 ) -> None:
-    _as_billing_manager(team_id)
+    """A billing manager is a member like any other there (`resource_roles_db_test.py`)."""
+    _as_team_viewer()
     reads = [
         mocker.patch.object(execution_db, name)
         for name in (
@@ -644,8 +645,9 @@ def _refused_where_the_run_lives(mocker: pytest_mock.MockFixture) -> Mock:
 def test_withdrawing_a_share_stays_open_to_the_runs_owner(
     mocker: pytest_mock.MockFixture,
 ) -> None:
-    """It only takes exposure away."""
-    _as_billing_manager("team-1")
+    """It only takes exposure away, so it is open even to a role there that
+    may not read the team's runs."""
+    _as_team_viewer()
     _own_run(mocker).team_id = "team-1"
     replace = mocker.patch.object(execution_db, "replace_execution_share", AsyncMock())
 

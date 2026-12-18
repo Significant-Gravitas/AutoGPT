@@ -108,7 +108,7 @@ _ORG_EXPECTED: dict[OrgAction, dict[str, bool]] = {
     OrgAction.PUBLISH_TO_STORE: {
         "owner": True,
         "admin": True,
-        "billing_manager": False,
+        "billing_manager": True,
         "member": True,
     },
     OrgAction.TRANSFER_RESOURCES: {
@@ -126,31 +126,31 @@ _ORG_EXPECTED: dict[OrgAction, dict[str, bool]] = {
     OrgAction.VIEW_RESOURCES: {
         "owner": True,
         "admin": True,
-        "billing_manager": False,
+        "billing_manager": True,
         "member": True,
     },
     OrgAction.CREATE_RESOURCES: {
         "owner": True,
         "admin": True,
-        "billing_manager": False,
+        "billing_manager": True,
         "member": True,
     },
     OrgAction.EXECUTE_RESOURCES: {
         "owner": True,
         "admin": True,
-        "billing_manager": False,
+        "billing_manager": True,
         "member": True,
     },
     OrgAction.MANAGE_CREDENTIALS: {
         "owner": True,
         "admin": True,
-        "billing_manager": False,
+        "billing_manager": True,
         "member": True,
     },
     OrgAction.SHARE_RESOURCES: {
         "owner": True,
         "admin": True,
-        "billing_manager": False,
+        "billing_manager": True,
         "member": True,
     },
     OrgAction.DELETE_RESOURCES: {
@@ -247,34 +247,39 @@ _TEAM_EXPECTED: dict[TeamAction, dict[str, bool]] = {
         "team_billing_manager": True,
         "team_member": False,
     },
-    TeamAction.CREATE_AGENTS: {
+    TeamAction.VIEW_CHARGE_DETAILS: {
         "team_admin": True,
         "team_billing_manager": False,
+        "team_member": False,
+    },
+    TeamAction.CREATE_AGENTS: {
+        "team_admin": True,
+        "team_billing_manager": True,
         "team_member": True,
     },
     TeamAction.USE_CREDENTIALS: {
         "team_admin": True,
-        "team_billing_manager": False,
+        "team_billing_manager": True,
         "team_member": True,
     },
     TeamAction.VIEW_EXECUTIONS: {
         "team_admin": True,
-        "team_billing_manager": False,
+        "team_billing_manager": True,
         "team_member": True,
     },
     TeamAction.VIEW_AGENTS: {
         "team_admin": True,
-        "team_billing_manager": False,
+        "team_billing_manager": True,
         "team_member": True,
     },
     TeamAction.EXECUTE_AGENTS: {
         "team_admin": True,
-        "team_billing_manager": False,
+        "team_billing_manager": True,
         "team_member": True,
     },
     TeamAction.PUBLISH_AGENTS: {
         "team_admin": True,
-        "team_billing_manager": False,
+        "team_billing_manager": True,
         "team_member": True,
     },
     TeamAction.DELETE_AGENTS: {
@@ -318,11 +323,19 @@ class TestTeamPermissions:
         for action in TeamAction:
             assert check_team_permission(ctx, action) is False
 
-    def test_team_billing_manager_is_not_team_member(self):
-        """A workspace billing manager should NOT get team_member permissions."""
-        ctx = TEAM_BILLING_MGR
-        assert check_team_permission(ctx, TeamAction.CREATE_AGENTS) is False
-        assert check_team_permission(ctx, TeamAction.VIEW_SPEND) is True
+    def test_a_team_billing_manager_does_what_a_member_does_and_sees_spend(self):
+        member_actions = {
+            action
+            for action in TeamAction
+            if check_team_permission(TEAM_MEMBER, action)
+        }
+        billing_actions = {
+            action
+            for action in TeamAction
+            if check_team_permission(TEAM_BILLING_MGR, action)
+        }
+
+        assert billing_actions == member_actions | {TeamAction.VIEW_SPEND}
 
     def test_team_admin_who_is_also_billing_manager_keeps_member_actions(self):
         ctx = _make_ctx(
@@ -334,6 +347,19 @@ class TestTeamPermissions:
 
 def test_a_billing_manager_cannot_create_teams():
     assert "billing_manager" not in _ORG_PERMISSIONS[OrgAction.CREATE_WORKSPACES]
+
+
+def test_an_org_billing_manager_does_what_a_member_does_and_manages_billing():
+    """The role adds billing to a member's access and takes nothing away."""
+    member_actions = {a for a in OrgAction if check_org_permission(ORG_MEMBER, a)}
+    billing_actions = {
+        a for a in OrgAction if check_org_permission(ORG_BILLING_MANAGER, a)
+    }
+
+    assert billing_actions == member_actions | {
+        OrgAction.MANAGE_BILLING,
+        OrgAction.VIEW_SPEND,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -387,14 +413,11 @@ def test_in_a_team_they_belong_to_a_viewer_acts_by_their_team_role():
     assert check_team_permission(member, TeamAction.VIEW_SPEND) is True
 
 
-# All 192 combinations. An owner or admin always has a role that covers
-# workflows, so the 72 that say otherwise can't occur; they're kept, and
-# answered as for an owner or admin.
+# All 96 combinations.
 _TEAM_ACCESS_INPUTS = list(
     itertools.product(
         [False, True],  # is_org_owner
         [False, True],  # is_org_admin
-        [False, True],  # org_role_grants_resources: False for billing alone
         [False, True, None],  # org_is_personal; None: the caller didn't read it
         [False, True],  # team_is_live
         [False, True],  # team_is_open
@@ -404,14 +427,13 @@ _TEAM_ACCESS_INPUTS = list(
 
 
 @pytest.mark.parametrize(
-    "is_org_owner,is_org_admin,org_role_grants_resources,org_is_personal,"
+    "is_org_owner,is_org_admin,org_is_personal,"
     "team_is_live,team_is_open,is_active_team_member",
     _TEAM_ACCESS_INPUTS,
 )
 def test_team_access(
     is_org_owner: bool,
     is_org_admin: bool,
-    org_role_grants_resources: bool,
     org_is_personal: bool | None,
     team_is_live: bool,
     team_is_open: bool,
@@ -420,7 +442,6 @@ def test_team_access(
     access = team_access(
         is_org_owner=is_org_owner,
         is_org_admin=is_org_admin,
-        org_role_grants_resources=org_role_grants_resources,
         org_is_personal=org_is_personal,
         team_is_live=team_is_live,
         team_is_open=team_is_open,
@@ -439,9 +460,10 @@ def test_team_access(
     elif is_org_owner or is_org_admin:
         # Any team, open or private.
         assert access is TeamAccess.VIEW
-    elif team_is_open and org_role_grants_resources:
-        # Anyone whose org role covers workflows, on an open team.
+    elif team_is_open:
+        # Anyone else in the organization, a billing manager included, on an
+        # open team.
         assert access is TeamAccess.VIEW
     else:
-        # A private team, or a billing manager's role on an open one.
+        # A private team.
         assert access is None

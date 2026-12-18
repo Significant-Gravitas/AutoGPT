@@ -108,8 +108,6 @@ export function cannotShareCopy(args: {
   ownerType: string | null | undefined;
   hasShares: boolean;
 }): string {
-  if (args.reason === CannotShareReason.team_role)
-    return "Your role in this workflow's team doesn't cover its workflows, so you can't share it. One of the team's admins can change your role.";
   if (args.reason === CannotShareReason.team_deleted)
     return args.hasShares
       ? "This workflow's team was deleted, so it can't be shared. You can still revoke access for the teams below."

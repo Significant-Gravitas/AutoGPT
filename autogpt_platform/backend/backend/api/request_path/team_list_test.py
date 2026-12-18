@@ -207,17 +207,17 @@ async def test_without_detail_the_list_carries_no_counts_or_admins(
         assert team["admins"] is None
 
 
-async def test_a_billing_only_member_gets_no_workflow_counts(
+async def test_a_billing_manager_gets_the_workflow_counts_a_member_does(
     api: httpx.AsyncClient, company: Company
 ) -> None:
-    """Their role covers the company's billing, not its workflows, so no team's
-    count is theirs to read; a plain member reads one for every team listed,
-    an open team they aren't in included, since they may look at it."""
+    """A billing manager is a member like any other: they read a count for
+    every team listed, an open team they aren't in included, since they may
+    look at it. Only owners and admins see the teams' admins."""
     billing = await _teams(api, company, company.billing, detail=True)
     member = await _teams(api, company, company.member, detail=True)
 
-    assert set(billing) == {company.general, company.design, company.ops}
-    assert all(team["workflow_count"] is None for team in billing.values())
+    assert set(billing) == set(member) == {company.general, company.design, company.ops}
+    assert all(team["workflow_count"] == 0 for team in billing.values())
     assert all(team["admins"] is None for team in billing.values())
     assert all(team["workflow_count"] == 0 for team in member.values())
 

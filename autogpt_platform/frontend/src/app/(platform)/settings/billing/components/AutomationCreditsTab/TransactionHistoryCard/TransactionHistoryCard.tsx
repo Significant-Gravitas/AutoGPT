@@ -67,7 +67,6 @@ export function TransactionHistoryCard({ index = 0 }: Props) {
       ) : (
         <TransactionHistoryTable
           transactions={history.transactions}
-          view={history.view}
           hasMore={history.hasMore}
           isLoadingMore={history.isLoadingMore}
           isLoadMoreError={history.isLoadMoreError}

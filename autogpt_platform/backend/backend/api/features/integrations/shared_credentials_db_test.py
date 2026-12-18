@@ -213,18 +213,17 @@ async def test_the_organizations_own_connections_are_its_admins_to_manage(
 
     added = await _add(admin, org.id, None)
     assert (added.owner_type, added.team_id) == ("ORG", None)
-    listed = await routes.list_shared_credentials(
-        _ctx(member, org.id, None), None, None
-    )
-    assert [credential.id for credential in listed] == [added.id]
-    assert (
-        await routes.list_shared_credentials(_ctx(billing, org.id, None), None, None)
-        == []
-    )
-    with pytest.raises(NotAuthorizedError):
-        await _add(member, org.id, None)
-    with pytest.raises(NotAuthorizedError):
-        await routes.remove_shared_credential(_ctx(member, org.id, None), added.id)
+    # Every member uses them, a billing manager as much as anyone; only the
+    # owner and admins add or remove one.
+    for user_id in (member, billing):
+        listed = await routes.list_shared_credentials(
+            _ctx(user_id, org.id, None), None, None
+        )
+        assert [credential.id for credential in listed] == [added.id]
+        with pytest.raises(NotAuthorizedError):
+            await _add(user_id, org.id, None)
+        with pytest.raises(NotAuthorizedError):
+            await routes.remove_shared_credential(_ctx(user_id, org.id, None), added.id)
     await routes.remove_shared_credential(_ctx(admin, org.id, None), added.id)
     assert (
         await routes.list_shared_credentials(_ctx(member, org.id, None), None, None)

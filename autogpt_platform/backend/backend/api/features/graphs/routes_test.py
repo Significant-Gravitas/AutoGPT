@@ -1527,25 +1527,25 @@ def test_execute_graph_refuses_an_input_nested_too_deep(
     created.assert_not_awaited()
 
 
-def _billing_manager_context(team_id: str | None = None):
+def _team_viewer_context():
+    """Someone who may only look at team-1, an org admin outside it: their one
+    role there is the viewer's, whatever flags the context carries."""
     return RequestContext(
-        user_id="billing-user",
+        user_id="viewer",
         org_id="test-org",
-        team_id=team_id,
+        team_id="team-1",
         is_org_owner=False,
-        is_org_admin=False,
-        is_org_billing_manager=team_id is None,
+        is_org_admin=True,
+        is_org_billing_manager=True,
         is_team_admin=False,
-        is_team_billing_manager=team_id is not None,
+        is_team_billing_manager=True,
         seat_status="ACTIVE",
+        team_view_only=True,
     )
 
 
-GRAPH_ROUTE_CALLS = [
-    ("get", "/graphs", None),
-    ("get", "/graphs/graph-1", None),
-    ("get", "/graphs/graph-1/versions", None),
-    ("get", "/graphs/graph-1/versions/2", None),
+# The workflow routes that do more than look at a workflow.
+GRAPH_WRITE_CALLS = [
     ("post", "/graphs", {"graph": {"name": "W", "description": "", "nodes": []}}),
     ("put", "/graphs/graph-1", {"name": "W", "description": "", "nodes": []}),
     ("delete", "/graphs/graph-1", None),
@@ -1555,26 +1555,23 @@ GRAPH_ROUTE_CALLS = [
 ]
 
 
-@pytest.mark.parametrize("team_id", [None, "team-1"], ids=["org-home", "team"])
 @pytest.mark.parametrize(
     "method,path,body",
-    GRAPH_ROUTE_CALLS,
-    ids=[f"{m} {p}" for m, p, _ in GRAPH_ROUTE_CALLS],
+    GRAPH_WRITE_CALLS,
+    ids=[f"{m} {p}" for m, p, _ in GRAPH_WRITE_CALLS],
 )
-def test_a_billing_manager_role_is_refused_every_workflow_route(
+def test_someone_who_only_views_the_team_changes_or_runs_none_of_its_workflows(
     mocker: pytest_mock.MockFixture,
     method: str,
     path: str,
     body: dict | None,
-    team_id: str | None,
 ) -> None:
-    """The role covers spend, not workflows: the request's org (or team) role
-    is checked before anything is read or written."""
+    """The team role is checked before anything is read or written. A billing manager is a member like any other there (`resource_roles_db_test.py`)."""
 
-    async def billing_manager():
-        return _billing_manager_context(team_id)
+    async def viewer():
+        return _team_viewer_context()
 
-    app.dependency_overrides[get_request_context] = billing_manager
+    app.dependency_overrides[get_request_context] = viewer
     reads = [
         mocker.patch(f"backend.api.features.graphs.routes.graph_db.{name}")
         for name in (

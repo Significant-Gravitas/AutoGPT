@@ -55,49 +55,46 @@ async def test_who_may_act_on_a_teams_and_an_organizations_rows(
     async def refusal(user_id: str, team_id: str | None, action: SharedAction):
         return await ownership.shared_role_refusal(user_id, org.id, team_id, action)
 
-    # The organization's own rows: its role decides.
-    for user_id in (owner, admin, member, teammate):
+    # The organization's own rows: its role decides. A billing manager is a
+    # member like any other, and no more.
+    for user_id in (owner, admin, member, teammate, billing):
         for action in (SharedAction.VIEW, SharedAction.EDIT, SharedAction.RUN):
             assert await refusal(user_id, None, action) is ALLOWED
     assert await refusal(owner, None, SharedAction.DELETE) is ALLOWED
     assert await refusal(admin, None, SharedAction.DELETE) is ALLOWED
-    assert await refusal(member, None, SharedAction.DELETE) == ownership.ROLE_REFUSES
-    assert await refusal(billing, None, SharedAction.VIEW) == ownership.ROLE_REFUSES
+    for user_id in (member, billing):
+        assert await refusal(user_id, None, SharedAction.DELETE) == (
+            ownership.ROLE_REFUSES
+        )
     for user_id in (outsider, former):
         assert await refusal(user_id, None, SharedAction.VIEW) == ownership.NOT_A_MEMBER
     # Every member uses the org's connections; its owner and admins manage them.
-    for user_id in (owner, admin, member):
+    for user_id in (owner, admin, member, billing):
         assert await refusal(user_id, None, SharedAction.USE_CONNECTION) is ALLOWED
     for user_id in (owner, admin):
         for action in (SharedAction.MANAGE_CONNECTIONS, SharedAction.REMOVE_CONNECTION):
             assert await refusal(user_id, None, action) is ALLOWED
-    for action in (SharedAction.MANAGE_CONNECTIONS, SharedAction.REMOVE_CONNECTION):
-        assert await refusal(member, None, action) == ownership.ROLE_REFUSES
-    assert await refusal(billing, None, SharedAction.USE_CONNECTION) == (
-        ownership.ROLE_REFUSES
-    )
+    for user_id in (member, billing):
+        for action in (SharedAction.MANAGE_CONNECTIONS, SharedAction.REMOVE_CONNECTION):
+            assert await refusal(user_id, None, action) == ownership.ROLE_REFUSES
 
-    # A team's rows: its members by their role there.
+    # A team's rows: its members by their role there, its billing manager
+    # among them.
     for action in SharedAction:
         assert await refusal(team_admin, team, action) is ALLOWED
-    for action in (SharedAction.VIEW, SharedAction.EDIT, SharedAction.RUN):
-        assert await refusal(teammate, team, action) is ALLOWED
-    assert await refusal(teammate, team, SharedAction.DELETE) == ownership.ROLE_REFUSES
-    assert await refusal(teammate, team, SharedAction.SHARE) == ownership.ROLE_REFUSES
-    assert await refusal(team_billing, team, SharedAction.VIEW) == (
-        ownership.ROLE_REFUSES
-    )
-    # Its members use the team's connections; its admins manage them.
-    assert await refusal(teammate, team, SharedAction.USE_CONNECTION) is ALLOWED
-    for action in (SharedAction.MANAGE_CONNECTIONS, SharedAction.REMOVE_CONNECTION):
-        assert await refusal(teammate, team, action) == ownership.ROLE_REFUSES
-    assert await refusal(team_billing, team, SharedAction.USE_CONNECTION) == (
-        ownership.ROLE_REFUSES
-    )
+    for user_id in (teammate, team_billing):
+        for action in (SharedAction.VIEW, SharedAction.EDIT, SharedAction.RUN):
+            assert await refusal(user_id, team, action) is ALLOWED
+        for action in (SharedAction.DELETE, SharedAction.SHARE):
+            assert await refusal(user_id, team, action) == ownership.ROLE_REFUSES
+        # Its members use the team's connections; its admins manage them.
+        assert await refusal(user_id, team, SharedAction.USE_CONNECTION) is ALLOWED
+        for action in (SharedAction.MANAGE_CONNECTIONS, SharedAction.REMOVE_CONNECTION):
+            assert await refusal(user_id, team, action) == ownership.ROLE_REFUSES
     # Anyone else in the org sees nothing of a private team's.
-    for action in SharedAction:
-        assert await refusal(member, team, action) == ownership.NOT_IN_THE_TEAM
-    assert await refusal(billing, team, SharedAction.VIEW) == ownership.ROLE_REFUSES
+    for user_id in (member, billing):
+        for action in SharedAction:
+            assert await refusal(user_id, team, action) == ownership.NOT_IN_THE_TEAM
     assert await refusal(outsider, team, SharedAction.VIEW) == ownership.NOT_A_MEMBER
 
     # The org's owner and admins outside the team may look at its rows, and
@@ -108,15 +105,15 @@ async def test_who_may_act_on_a_teams_and_an_organizations_rows(
             assert await refusal(user_id, team, action) is ALLOWED
         for action in _ACTING_IN_THE_TEAM:
             assert await refusal(user_id, team, action) == ownership.NOT_IN_THE_TEAM
-    # On an open team, anyone whose org role covers workflows may look, and
-    # do nothing else; a billing manager's role still covers none of it.
+    # On an open team, anyone in the org may look, a billing manager included,
+    # and do nothing else.
     open_team = await _team(org.id, teammate)
-    assert await refusal(member, open_team, SharedAction.VIEW) is ALLOWED
-    for action in _ACTING:
-        assert await refusal(member, open_team, action) == ownership.NOT_IN_THE_TEAM
-    assert await refusal(billing, open_team, SharedAction.VIEW) == (
-        ownership.ROLE_REFUSES
-    )
+    for user_id in (member, billing):
+        assert await refusal(user_id, open_team, SharedAction.VIEW) is ALLOWED
+        for action in _ACTING:
+            assert await refusal(user_id, open_team, action) == (
+                ownership.NOT_IN_THE_TEAM
+            )
 
     # Once in the team, their role there decides, as it does for anyone in
     # it, and the owner and admins still remove its connections.
@@ -157,8 +154,9 @@ async def test_who_may_act_on_a_teams_and_an_organizations_rows(
 async def test_who_reads_a_teams_rows_as_one_of_its_own(server: SpinTestServer):
     """The team's members, and the org's members on its own rows, read them
     as theirs. The org's owner and admins outside a team only view its rows,
-    and so does anyone whose org role covers workflows on an open team; anyone
-    else sees nothing of them, and a personal organization has no viewers."""
+    and so does anyone else in the org, a billing manager included, on an open
+    team; anyone else sees nothing of them, and a personal organization has no
+    viewers."""
     owner, admin, member, teammate, billing = [await _user() for _ in range(5)]
     org = await orgs_db.create_org("Access org", f"acc-{_hex()}", owner)
     for user_id in (admin, member, teammate, billing):
@@ -180,12 +178,11 @@ async def test_who_reads_a_teams_rows_as_one_of_its_own(server: SpinTestServer):
         assert await access(teammate, team_id) is TeamAccess.MEMBER
         for user_id in (owner, admin):
             assert await access(user_id, team_id) is TeamAccess.VIEW
-        assert await access(billing, team_id) is None
-    assert await access(member, team) is None
-    assert await access(member, open_team) is TeamAccess.VIEW
-    for user_id in (owner, admin, member, teammate):
+    for user_id in (member, billing):
+        assert await access(user_id, team) is None
+        assert await access(user_id, open_team) is TeamAccess.VIEW
+    for user_id in (owner, admin, member, teammate, billing):
         assert await access(user_id, None) is TeamAccess.MEMBER
-    assert await access(billing, None) is None
 
     personal_org, _ = await orgs_db.get_user_default_team(owner)
     assert personal_org

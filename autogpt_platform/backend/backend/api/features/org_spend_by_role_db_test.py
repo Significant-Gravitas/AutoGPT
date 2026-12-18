@@ -12,7 +12,8 @@ credit history and spend routes, with its real organization checks:
 - Beta's billing manager sees Beta's money, but not what any charge was for;
 - the owner and the admin see every charge, by team and person, with totals;
 - the billing manager sees every charge's money and the same totals, but not
-  what any charge was for, except their own;
+  what any charge was for, except their own, which they open as any member
+  does;
 - every page of the history holds charges no other page does;
 - a team role change waits for a request that read the role before it (and
   the check that sees it wait counts no wait for another lock);
@@ -298,11 +299,11 @@ async def test_a_billing_manager_gets_every_charges_money_but_not_what_it_was_fo
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_billing_manager_sees_their_own_charge_in_full_with_nothing_to_open(
+async def test_a_billing_manager_sees_their_own_charge_in_full_and_opens_it(
     client: httpx.AsyncClient, world: World
 ):
-    """From work of theirs before the role, say. Their role opens none of the
-    organization's workflows or runs, so the charge links to neither."""
+    """A billing manager is a member too, so their own charge links to its
+    workflow and their run, as a member's does."""
     home = world.charge_of("admin")
     own = await _charged_run(
         world.org,
@@ -322,8 +323,8 @@ async def test_a_billing_manager_sees_their_own_charge_in_full_with_nothing_to_o
     assert item["usage_execution_id"] == own.run
     assert item["agent_name"] == "Company report"
     assert STEP in [charge["block_name"] for charge in item["charges"]]
-    assert item["library_agent_id"] is None
-    assert item["execution_available"] is False
+    assert item["library_agent_id"]
+    assert item["execution_available"] is True
     # Everyone else's stays money only.
     assert all(
         other["details_hidden"]
