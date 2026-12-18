@@ -638,9 +638,9 @@ def _status_options(args) -> tuple[Any, Path | None]:
     entry in place holds and the run did not give, as `connect` takes it
     (connect.taking_what_it_holds): the entry's addresses, and the config
     file it names, which may be where its address is. So a bare `status`
-    answers for the AutoGPT that the entry starts AutoGPT for. Where there
-    is no entry, or it can't be read or taken over, the run's own options
-    stand."""
+    answers for the AutoGPT the entry connects this computer to. Where
+    there is no entry, or it can't be read or taken over, the run's own
+    options stand."""
     from . import connect, install
     from .config import ConfigFileError, environment_settings
 
@@ -688,8 +688,10 @@ def _cmd_status(config, args, taken_from: Path | None = None) -> None:
             described = _RUNS_AND_HAS_NOT_SAID
         if others and described == local_state.NOT_RUNNING:
             # "Not running" is of the address that was asked about, and
-            # says so: a plain `status` asks about the hosted AutoGPT, on
-            # a computer that may be connected to another.
+            # says so: a plain `status` asks about the hosted AutoGPT
+            # where no start-at-login entry names another
+            # (_status_options), on a computer that may be connected to
+            # another.
             described = f"Not running for {config.platform_url}, the AutoGPT this was asked about."
         print(f"This computer: {described}")
         if others:
