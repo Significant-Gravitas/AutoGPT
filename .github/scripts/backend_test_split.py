@@ -12,10 +12,14 @@ A file's part follows from ``backend-test-durations.json``, the time its tests
 took in CI. The collected files it lists are dealt out longest first, each to
 the part with the least time so far; the files it doesn't list, new ones, follow
 in path order at the median listed time. A new file therefore never moves a
-listed one. Refresh the durations with ``update`` from a green run's reports.
+listed one. Refresh the durations with ``update`` from a green run's reports,
+on a checkout of the commit they came from, and check how many minutes it
+prints for each part: a group whose parts near 5 needs more PARTS
+(``backend_test_shard.py``) and the matching workflow matrix entries.
 
-    python .github/scripts/backend_test_split.py verify --reports-dir DIR
+    gh run download RUN --pattern 'backend-test-reports-*' --dir DIR
     python .github/scripts/backend_test_split.py update DIR [DIR ...]
+    python .github/scripts/backend_test_split.py verify --reports-dir DIR
 """
 
 from __future__ import annotations
@@ -115,8 +119,12 @@ def pytest_collection_modifyitems(
         for item in items
     ]
     owner = assign_parts(files, durations, parts)
-    kept = [item for item, file in zip(items, files) if owner[file] == part]
-    dropped = [item for item, file in zip(items, files) if owner[file] != part]
+    kept = [
+        item for item, file in zip(items, files, strict=True) if owner[file] == part
+    ]
+    dropped = [
+        item for item, file in zip(items, files, strict=True) if owner[file] != part
+    ]
     if report := config.getoption("test_part_report"):
         Path(report).write_text(
             json.dumps(
