@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { router } from "expo-router";
 import type { DrawerContentComponentProps } from "expo-router/drawer";
 
@@ -220,6 +220,27 @@ it("opens a routine in its expert's latest chat, where the panel shows it", asyn
     pinnedFirst: false,
   });
   expect(searchBucket).not.toHaveBeenCalled();
+});
+
+it("stays where the person went if they leave before a routine's chat is found", async () => {
+  await renderDrawer();
+  await fireEvent.press(screen.getByRole("button", { name: "Search routines" }));
+  await type("weekly");
+  let answer: (page: { sessions: SessionSummary[]; total: number }) => void = () => undefined;
+  jest.mocked(listSessionsPage).mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = resolve;
+    }),
+  );
+
+  await fireEvent.press(await screen.findByText("Weekly plan review"));
+  await fireEvent.press(screen.getByText("New chat"));
+  await act(async () => {
+    answer({ sessions: [chat("chat-mina", "Launch plan", "mina")], total: 1 });
+  });
+
+  expect(openHome).toHaveBeenCalledWith(null);
+  expect(router.navigate).not.toHaveBeenCalled();
 });
 
 it("says when nothing in the scope matches", async () => {

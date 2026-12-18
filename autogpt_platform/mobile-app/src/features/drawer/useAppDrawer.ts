@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { router, usePathname } from "expo-router";
 import type { DrawerContentComponentProps } from "expo-router/drawer";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import {
   DRAWER_SESSION_LIMIT,
@@ -36,6 +36,10 @@ export function useAppDrawer(
     isExpertsError: experts.isError && !experts.data,
   });
 
+  // Bumped by every way out of the search or the drawer, so a routine's chat
+  // lookup that answers after the person went somewhere else stays put.
+  const destination = useRef(0);
+
   const activeSessionID = pathname.startsWith(CHAT_PATH_PREFIX)
     ? pathname.slice(CHAT_PATH_PREFIX.length)
     : undefined;
@@ -44,7 +48,13 @@ export function useAppDrawer(
     setIsSearchOpen(true);
   }
 
+  function closeDrawer() {
+    destination.current += 1;
+    navigation.closeDrawer();
+  }
+
   function closeSearch() {
+    destination.current += 1;
     search.reset();
     setIsSearchOpen(false);
   }
@@ -56,13 +66,13 @@ export function useAppDrawer(
       pathname: "/chat/[sessionId]",
       params: { sessionId: sessionID },
     });
-    navigation.closeDrawer();
+    closeDrawer();
   }
 
   function openExpert(expert: Expert) {
     closeSearch();
     openHome(expert.id);
-    navigation.closeDrawer();
+    closeDrawer();
   }
 
   // A routine lives in its expert's chat panel, so it opens their latest chat.
@@ -73,10 +83,13 @@ export function useAppDrawer(
   // The drawer's list puts pinned chats first and stops at one page, so this
   // asks for the expert's newest chat; the list's pick stands in offline.
   async function openRoutineChat({ expert }: RoutineMatch) {
+    destination.current += 1;
+    const ticket = destination.current;
     const listed = groups.find((group) => group.key === expert.id)?.latest;
     const latest = await listSessionsPage({ expertID: expert.id, limit: 1, pinnedFirst: false })
       .then((page) => page.sessions[0])
       .catch(() => listed);
+    if (ticket !== destination.current) return;
     if (latest) {
       openChat(latest.id);
       return;
@@ -86,32 +99,32 @@ export function useAppDrawer(
 
   function newChat() {
     openHome(null);
-    navigation.closeDrawer();
+    closeDrawer();
   }
 
   function openTeam() {
     router.navigate("/team");
-    navigation.closeDrawer();
+    closeDrawer();
   }
 
   function openMarketplace() {
     router.navigate("/marketplace");
-    navigation.closeDrawer();
+    closeDrawer();
   }
 
   function openFiles() {
     router.navigate("/files");
-    navigation.closeDrawer();
+    closeDrawer();
   }
 
   function openAllChats() {
     router.navigate("/chats");
-    navigation.closeDrawer();
+    closeDrawer();
   }
 
   function openSettings() {
     router.navigate("/settings");
-    navigation.closeDrawer();
+    closeDrawer();
   }
 
   // No closeDrawer: signing out takes this drawer off the screen at once.
