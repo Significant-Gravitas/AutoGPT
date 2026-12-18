@@ -23,6 +23,7 @@ from prisma import Json
 from prisma.enums import AgentExecutionStatus, ResourceVisibility, SharedVia
 from prisma.errors import ForeignKeyViolationError, UniqueViolationError
 from prisma.models import (
+    AgentGraph,
     AgentGraphExecution,
     AgentNode,
     AgentNodeExecution,
@@ -63,6 +64,7 @@ from backend.data.tenancy import (
     agent_graph_attachment_barrier,
     agent_graph_attachment_mutation_barrier,
     get_user_team_ids,
+    has_live_resource_access,
     live_resource_access_barrier,
     tenancy_for_new_row,
     visibility_filter,
@@ -1163,13 +1165,14 @@ async def create_graph_execution(
     the graph's checks, any of which could refuse the resend of a run that
     started. Without one, each call starts a run.
 
-    A run naming no org starts in the user's personal org and its default
-    team, where its row goes (`tenancy_for_new_row`), so its access check and
-    the graph's checks are made there too.
+    A run naming no org starts where its workflow lives
+    (`_scope_of_workflow_run`), so its access check and the graph's checks are
+    made where its row goes.
     """
-    organization_id, team_id = await tenancy_for_new_row(
-        user_id, organization_id, team_id
-    )
+    if organization_id is None:
+        organization_id, team_id = await _scope_of_workflow_run(
+            user_id, graph_id, graph_version
+        )
 
     async def started() -> GraphExecutionWithNodes | None:
         # By id, user and graph only, with no scope and deleted runs
@@ -1228,6 +1231,32 @@ async def create_graph_execution(
 
     return await created_once(graph_exec_id, started, start)
 
+
+
+async def _scope_of_workflow_run(
+    user_id: str, graph_id: str, graph_version: int
+) -> tuple[str | None, str | None]:
+    """Where a run naming no org starts: where its workflow version lives,
+    while the user may run it there, and otherwise in their personal org and
+    its default team (`tenancy_for_new_row`), where their library holds what
+    they added and the checks refuse a workflow that lives elsewhere. The
+    user's own workflow from before orgs, with neither, is checked with no
+    org, as before them; its run is still written to the personal org
+    (`_create_graph_execution_locked`)."""
+    graph = await AgentGraph.prisma().find_unique(
+        where={"graphVersionId": {"id": graph_id, "version": graph_version}}
+    )
+    if graph is None:
+        return None, None
+    if graph.organizationId is None:
+        if graph.userId == user_id:
+            return None, None
+        return await tenancy_for_new_row(user_id, None)
+    if await has_live_resource_access(
+        user_id, graph.organizationId, graph.teamId, "execute"
+    ):
+        return graph.organizationId, graph.teamId
+    return await tenancy_for_new_row(user_id, None)
 
 async def _create_graph_execution_locked(
     graph_id: str,

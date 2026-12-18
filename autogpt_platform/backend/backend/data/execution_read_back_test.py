@@ -53,6 +53,10 @@ async def test_create_graph_execution_reads_the_run_back_once(mocker):
     # The run starts in the personal org, where the user may run their own
     # workflow: its access and the workflow's checks pass there.
     mocker.patch(
+        "backend.data.execution._scope_of_workflow_run",
+        AsyncMock(return_value=("org-personal", "team-default")),
+    )
+    mocker.patch(
         "backend.data.execution.live_resource_access_barrier", _lets_it_through
     )
     mocker.patch(

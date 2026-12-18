@@ -36,10 +36,19 @@ PERSONAL_ORG_ID = "org-personal"
 
 @pytest.fixture(autouse=True)
 def _personal_org():
-    """A row written without an org takes the user's personal one."""
-    with patch(
-        "backend.data.tenancy.personal_org_tenancy",
-        new=AsyncMock(return_value=(PERSONAL_ORG_ID, "team-default")),
+    """A row written without an org takes the user's personal one. A run
+    naming none starts where its workflow lives; the mocked workflows here
+    live nowhere, so it is checked with no org, before its row takes the
+    personal one."""
+    with (
+        patch(
+            "backend.data.tenancy.personal_org_tenancy",
+            new=AsyncMock(return_value=(PERSONAL_ORG_ID, "team-default")),
+        ),
+        patch(
+            "backend.data.execution._scope_of_workflow_run",
+            new=AsyncMock(return_value=(None, None)),
+        ),
     ):
         yield
 
