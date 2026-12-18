@@ -137,7 +137,9 @@ async def test_a_google_sign_ups_connection_is_kept_and_the_sign_up_still_counts
         # Still the request that creates the account, which the signup goal
         # and the signup's consent record hang off.
         assert first.headers["X-AutoGPT-User-Created"] == "true"
-        signups.assert_called_once_with(user_id=user_id, signup_method="google")
+        signups.assert_called_once_with(
+            user_id=user_id, signup_method="google", marketing_consent=None
+        )
         saved = [
             credentials
             for credentials in await sign_in_connection.creds_manager.store.get_creds_by_provider(

@@ -2,6 +2,12 @@ import type { ReactElement } from "react";
 import { renderToString } from "react-dom/server";
 import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { PW_COOKIEBOT_COOKIE } from "@/services/consent/pw-cookiebot";
+import {
+  installCookiebot,
+  removeCookiebot,
+  TEST_COOKIEBOT_CBID,
+} from "@/tests/integrations/cookiebot";
 import SignupLayout from "../layout";
 import SignupPage from "../page";
 
@@ -58,6 +64,9 @@ describe("SignupPage first paint", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    removeCookiebot();
+    document.cookie = `${PW_COOKIEBOT_COOKIE}=; Path=/; Max-Age=0`;
     for (const container of serverContainers.splice(0)) container.remove();
   });
 
@@ -113,5 +122,31 @@ describe("SignupPage first paint", () => {
     rerender(await signupPage(SESSION_COOKIE));
 
     expect(await screen.findByLabelText("Email")).toBeDefined();
+  });
+
+  test("a journey's Cookiebot cookie changes no server-rendered HTML, and the page takes it up once hydrated", async () => {
+    // A Playwright build runs with the domain group a journey puts in a
+    // cookie (services/consent/pw-cookiebot.ts), which the server's render
+    // of the page can't read from document.cookie.
+    vi.stubEnv("NEXT_PUBLIC_PW_TEST", "true");
+    vi.stubEnv("NEXT_PUBLIC_COOKIEBOT_CBID", "");
+    const journeyCookie = `${PW_COOKIEBOT_COOKIE}=${TEST_COOKIEBOT_CBID}`;
+    const page = await signupPage(`${OTHER_COOKIES}; ${journeyCookie}`);
+    const serverHTML = renderToString(page);
+    const container = showServerHTML(page);
+    document.cookie = `${journeyCookie}; Path=/`;
+    expect(renderToString(page)).toBe(serverHTML);
+    expect(
+      screen.queryByRole("button", { name: "Cookie settings" }),
+    ).toBeNull();
+    installCookiebot();
+    const consoleError = vi.spyOn(console, "error");
+
+    render(page, { container, hydrate: true });
+
+    expect(
+      await screen.findByRole("button", { name: "Cookie settings" }),
+    ).toBeDefined();
+    expect(consoleError.mock.calls.flat().join(" ")).not.toMatch(/hydrat/i);
   });
 });
