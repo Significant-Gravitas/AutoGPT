@@ -94,8 +94,9 @@ started the backend's server at or near their first test when each ran in one jo
 shard of theirs starts it for its tests too. All shards explicitly load the backend's
 pytest configuration. Backend shards use real PostgreSQL, RabbitMQ, and Redis,
 with an isolated database, virtual host, and Redis cluster for each shard.
-Each shard pays its own service-startup, collection and coverage-report cost, about 8 minutes, so a shard
-holds about 4 minutes of tests.
+Each shard pays its own setup, service-startup and collection cost, about 6 minutes, so a shard
+holds about 4 minutes of tests. The shards keep only their coverage data; one coverage job per
+Python version combines a version's data into the single report it uploads to Codecov.
 The source checks in `backend/util/architecture*_test.py` run in no shard: they
 read the code and start nothing, so one `test (static)` job runs them once, on
 one Python version, with no services and no coverage.
