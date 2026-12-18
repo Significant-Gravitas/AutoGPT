@@ -163,7 +163,10 @@ function renderVideoEmbed(url: string): React.ReactNode {
   );
 }
 
-function canRenderMarkdown(value: unknown, metadata?: OutputMetadata): boolean {
+export function canRenderMarkdown(
+  value: unknown,
+  metadata?: OutputMetadata,
+): boolean {
   if (
     metadata?.type === "markdown" ||
     metadata?.mimeType === "text/markdown" ||
@@ -184,6 +187,9 @@ function canRenderMarkdown(value: unknown, metadata?: OutputMetadata): boolean {
   const requiredMatches = 2;
 
   for (const pattern of markdownPatterns) {
+    // Some patterns are global, which makes `test` resume where the last
+    // call stopped; each text is read from its start.
+    pattern.lastIndex = 0;
     if (pattern.test(value)) {
       matchCount++;
       if (matchCount >= requiredMatches) {

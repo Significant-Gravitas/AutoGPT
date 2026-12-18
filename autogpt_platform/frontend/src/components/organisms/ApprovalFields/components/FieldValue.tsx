@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Button } from "@/components/atoms/Button/Button";
+import { canRenderMarkdown } from "@/components/contextual/OutputRenderers/renderers/MarkdownRenderer";
 import { cn } from "@/lib/utils";
 import {
   CLAMP_LINES,
@@ -13,6 +14,7 @@ import {
   REDACTED,
   scalarText,
 } from "../helpers";
+import { MarkdownText } from "./MarkdownText";
 
 interface Props {
   name: string;
@@ -124,6 +126,8 @@ interface LongTextProps {
 
 function LongText({ text, shortened }: LongTextProps) {
   const [open, setOpen] = useState(false);
+  // Plain text looks as it always did; text that holds markdown shows formatted.
+  const markdown = canRenderMarkdown(text);
   return (
     <div
       data-slot="field-value-long-text"
@@ -138,14 +142,25 @@ function LongText({ text, shortened }: LongTextProps) {
             "max-h-96 overflow-y-auto focus-visible:ring-2 focus-visible:ring-border-strong focus-visible:outline-none",
         )}
       >
-        <p
-          data-slot="field-value-long-text-content"
-          // line-clamp-3 is CLAMP_LINES.
-          className={cn("whitespace-pre-wrap", !open && "line-clamp-3")}
-        >
-          {text}
-          {shortened}
-        </p>
+        {markdown ? (
+          <div
+            data-slot="field-value-long-text-content"
+            // line-clamp-3 is CLAMP_LINES.
+            className={cn(!open && "line-clamp-3")}
+          >
+            <MarkdownText text={text} />
+            {shortened}
+          </div>
+        ) : (
+          <p
+            data-slot="field-value-long-text-content"
+            // line-clamp-3 is CLAMP_LINES.
+            className={cn("whitespace-pre-wrap", !open && "line-clamp-3")}
+          >
+            {text}
+            {shortened}
+          </p>
+        )}
       </div>
       {!open && (
         <Button variant="link" size="inline" onClick={() => setOpen(true)}>
