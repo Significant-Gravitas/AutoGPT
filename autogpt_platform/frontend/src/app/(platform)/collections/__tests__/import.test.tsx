@@ -389,7 +389,10 @@ const SECTION = {
 };
 const LIVE = { pageKey: "p1", onRunStarted: vi.fn(), onReviewed: vi.fn() };
 
-test("a page's result table is kept from the run the page shows", async () => {
+test.each([
+  ["Invoices · 20 of 25 rows", "Invoices"],
+  ["20 of 25 rows", "Month end"],
+])("a page's result table %j is kept as %j", async (title, name) => {
   let sent: { path?: string; body?: unknown } = {};
   server.use(
     http.post(
@@ -403,7 +406,8 @@ test("a page's result table is kept from the run the page shows", async () => {
       },
     ),
   );
-  render(<LatestResultSection section={SECTION} live={LIVE} pageID="p1" />);
+  const section = { ...SECTION, blocks: [{ ...SECTION.blocks[0], title }] };
+  render(<LatestResultSection section={section} live={LIVE} pageID="p1" />);
 
   await userEvent.click(
     await screen.findByRole("button", { name: "Keep as a collection" }),
@@ -414,7 +418,7 @@ test("a page's result table is kept from the run the page shows", async () => {
   await waitFor(() =>
     expect(sent).toEqual({
       path: "/api/proxy/api/pages/p1/sections/2/keep",
-      body: { name: "Invoices", block: 0, run_id: "run-1" },
+      body: { name, block: 0, run_id: "run-1" },
     }),
   );
 });
