@@ -21,7 +21,9 @@ _BACKFILL = sql_statements(
         "20261219150000_data_step_3",
     )
 ) + sql_statements(
-    moved_migration_sql("20261016173500_skill_submission_org", "20261219130000_data_step_1")
+    moved_migration_sql(
+        "20261016173500_skill_submission_org", "20261219130000_data_step_1"
+    )
 )
 
 
