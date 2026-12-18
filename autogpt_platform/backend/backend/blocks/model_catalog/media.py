@@ -22,31 +22,44 @@ def _children(field: Schema, container: dict | list) -> dict[str, Schema]:
     parts: dict[str, list[Schema]] = {}
     kind = "array" if isinstance(container, list) else "object"
 
-    def collect(branch: Schema) -> None:
+    def matching_fields(branch: Schema | bool) -> list[Schema] | None:
+        if isinstance(branch, bool):
+            return [] if branch else None
         types = branch.get("type", kind)
         if kind != types and not (isinstance(types, list) and kind in types):
-            return
+            return None
         if isinstance(container, dict):
             if any(name not in container for name in branch.get("required", [])):
-                return
+                return None
             fields = branch.get("properties", {})
             for name, child in fields.items():
                 if name in container and isinstance(child, dict):
                     if "const" in child and child["const"] != container[name]:
-                        return
+                        return None
                     if "enum" in child and container[name] not in child["enum"]:
-                        return
+                        return None
         else:
             fields = {"items": branch.get("items")}
+        # Only publish a branch's fields after its nested constraints match.
+        matches = [fields]
+        for keyword in ("allOf", "anyOf", "oneOf"):
+            alternatives = branch.get(keyword, [])
+            accepted = False
+            for nested in alternatives:
+                group = matching_fields(nested)
+                if group is not None:
+                    matches.extend(group)
+                    accepted = True
+                elif keyword == "allOf":
+                    return None
+            if alternatives and not accepted:
+                return None
+        return matches
+
+    for fields in matching_fields(field) or []:
         for name, child in fields.items():
             if isinstance(child, dict):
                 parts.setdefault(name, []).append(child)
-        for keyword in ("allOf", "anyOf", "oneOf"):
-            for nested in branch.get(keyword, []):
-                if isinstance(nested, dict):
-                    collect(nested)
-
-    collect(field)
     return {
         name: group[0] if len(group) == 1 else {"allOf": group}
         for name, group in parts.items()
@@ -54,7 +67,11 @@ def _children(field: Schema, container: dict | list) -> dict[str, Schema]:
 
 
 async def resolve_inputs(
-    inputs: Schema, context: ExecutionContext, schema: Schema
+    inputs: Schema,
+    context: ExecutionContext,
+    schema: Schema,
+    *,
+    require_file_ids: bool = False
 ) -> Schema:
     total = 0
 
@@ -78,11 +95,20 @@ async def resolve_inputs(
                 raise ValueError(
                     "Use a workspace file only in a media input declared by the model."
                 )
-            value = await store_media_file(
-                file=MediaFileType(value),
-                execution_context=context,
-                return_format="for_external_api",
-            )
+            if require_file_ids and value.startswith("workspace:///"):
+                raise ValueError(
+                    "Choose a workspace file by ID and prepare a new quote."
+                )
+            try:
+                value = await store_media_file(
+                    file=MediaFileType(value),
+                    execution_context=context,
+                    return_format="for_external_api",
+                )
+            except FileNotFoundError as exc:
+                raise ValueError(
+                    "The workspace file is no longer available. Choose it again and prepare a new quote."
+                ) from exc
         if isinstance(value, str):
             total += len(value.encode())
             check_total_file_size(total)

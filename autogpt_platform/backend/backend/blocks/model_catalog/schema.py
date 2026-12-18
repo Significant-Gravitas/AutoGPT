@@ -55,7 +55,9 @@ class ModelSpec(BaseModel):
     def resolve(self, schema: Schema) -> Schema:
         budget = 1200
 
-        def expand(value: Any, depth: int, *, property_map: bool = False) -> Any:
+        def expand(
+            value: Any, depth: int, *, property_map: bool = False, literal: bool = False
+        ) -> Any:
             nonlocal budget
             budget -= 1
             if depth > 32 or budget < 0:
@@ -63,11 +65,13 @@ class ModelSpec(BaseModel):
                     "This model's schema is too complex to validate safely."
                 )
             if isinstance(value, list):
-                return [expand(v, depth + 1) for v in value]
+                return [expand(v, depth + 1, literal=literal) for v in value]
             if not isinstance(value, dict):
                 return value
-            if property_map:
-                return {k: expand(v, depth + 1) for k, v in value.items()}
+            if property_map or literal:
+                return {
+                    k: expand(v, depth + 1, literal=literal) for k, v in value.items()
+                }
             # Draft 7 also evaluates patternProperties inside additionalProperties
             # with Python re. Reject it and prevent nested dialect switches.
             if "patternProperties" in value:
@@ -82,6 +86,7 @@ class ModelSpec(BaseModel):
                 k: expand(
                     v,
                     depth + 1,
+                    literal=k in ("const", "enum", "default"),
                     property_map=k
                     in ("properties", "definitions", "$defs", "dependencies"),
                 )

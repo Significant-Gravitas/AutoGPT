@@ -2,15 +2,16 @@
 
 import asyncio
 import json
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from backend.blocks.fal._auth import TEST_CREDENTIALS
 from backend.blocks.model_catalog import schema
 
-from ._model_catalog_fixtures import INPUT_SCHEMA, INPUTS, MODEL, PREPARE
+from ._model_catalog_fixtures import INPUT_SCHEMA, INPUTS, MODEL, OUTPUT_SCHEMA, PREPARE
 from ._model_catalog_fixtures import catalog_service as catalog_service
+from .run_capability import RunCapabilityTool
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -122,3 +123,82 @@ async def test_changed_workspace_content_never_reaches_the_second_fal_estimate(
     assert "changed" in result["error"]
     assert estimates == [{**INPUTS, "image_url": original}]
     assert not service.submissions and service.wallet.paid == 0
+
+
+async def test_schema_literals_survive_description_and_submission(service, monkeypatch):
+    service.credential = TEST_CREDENTIALS
+    literal = {
+        "$schema": "v",
+        "patternProperties": [{"$ref": "literal", "examples": 1}],
+    }
+    field = {"type": "object", "const": literal, "enum": [literal], "default": literal}
+    monkeypatch.setitem(INPUT_SCHEMA["properties"], "config", field)
+    description = await service.run(action="describe", model_id=MODEL)
+    assert description["inputs"]["properties"]["config"] == field
+    inputs = {**INPUTS, "config": literal}
+    token = (await service.run(**{**PREPARE, "inputs": inputs}))["request_id"]
+    await service.run(action="run", request_id=token)
+    assert service.submissions == [inputs]
+
+
+@pytest.mark.parametrize("kind", ["text", "file"])
+async def test_nested_discriminator_selects_only_matching_media(
+    service, monkeypatch, kind
+):
+    monkeypatch.setitem(
+        OUTPUT_SCHEMA,
+        "oneOf",
+        [
+            {
+                "properties": {"text": {"type": "string", "format": "uri"}},
+                "allOf": [{"properties": {"kind": {"const": "file"}}}],
+            },
+            {"properties": {"kind": {"const": "text"}, "text": {"type": "string"}}},
+        ],
+    )
+    url = "https://example.org/article"
+    respond = service.respond
+
+    def response(request):
+        if request.url.path.endswith("/requests/abc"):
+            return {"kind": kind, "text": url}
+        return respond(request)
+
+    monkeypatch.setattr(service, "respond", response)
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state = "COMPLETED"
+    result = await service.run(action="status", request_id=token)
+    if kind == "text":
+        assert result["text"] == url and result["files"] == []
+        service.stored.assert_not_awaited()
+    else:
+        assert result["files"] == ["workspace://movie.mp4"]
+        service.stored.assert_awaited_once()
+
+
+async def test_fal_quote_cannot_read_a_replacement_after_review(service, monkeypatch):
+    monkeypatch.setitem(
+        INPUT_SCHEMA["properties"],
+        "images",
+        {"type": "array", "items": {"type": "string", "format": "uri"}},
+    )
+    manager = AsyncMock()
+    manager.get_file_info_by_path.return_value = MagicMock(id="original")
+    monkeypatch.setattr(
+        "backend.copilot.tools.run_capability.get_workspace_manager",
+        AsyncMock(return_value=manager),
+    )
+    inputs = {**INPUTS, "images": ["workspace:///portrait.png"]}
+    args = {"id": service.block().id, "input": {**PREPARE, "inputs": inputs}}
+    tool = RunCapabilityTool()
+    bound = await tool.bind_args("user", service.session, args)
+    manager.get_file_info_by_path.return_value = MagicMock(id="replacement")
+    assert (await tool.bind_args("user", service.session, args)) != bound
+    service.stored.side_effect = FileNotFoundError
+    result = await service.run(**bound["input"])
+    assert "no longer available" in result["error"]
+    assert service.stored.await_args.kwargs["file"] == "workspace://original"
+    assert "by ID" in (await service.run(**args["input"]))["error"]
+    service.stored.assert_awaited_once()
+    assert not service.submissions and not service.wallet.debits

@@ -130,7 +130,12 @@ class Jobs:
         if len(json.dumps(inputs, allow_nan=False)) > 256000:
             raise ValueError("Use workspace files instead of large inline inputs.")
         spec = await self.catalog.describe(model)
-        data = await resolve_inputs(inputs, self.context, spec.resolve(spec.inputs))
+        data = await resolve_inputs(
+            inputs,
+            self.context,
+            spec.resolve(spec.inputs),
+            require_file_ids=self.funded and self.catalog.provider == "fal",
+        )
         await asyncio.to_thread(spec.validate_inputs, data)
         outputs = spec.resolve(spec.outputs)
         fingerprint = digest([spec.model_dump(), spec.definitions, data])

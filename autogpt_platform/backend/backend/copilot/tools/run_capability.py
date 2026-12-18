@@ -15,7 +15,11 @@ from urllib.parse import urlsplit
 
 from backend.blocks import get_block
 from backend.blocks._platform_credentials import is_platform_credential
-from backend.blocks.model_catalog.blocks import FAL_QUOTE_NOTICE, ModelCatalogBase
+from backend.blocks.model_catalog.blocks import (
+    FAL_QUOTE_NOTICE,
+    FalModelCatalogBlock,
+    ModelCatalogBase,
+)
 from backend.blocks.model_catalog.jobs import Jobs
 from backend.copilot.capabilities.block_meta import get_block_provider
 from backend.copilot.capabilities.mcp_review import (
@@ -28,7 +32,7 @@ from backend.copilot.capabilities.registry import configured_tool, get_registry
 from backend.copilot.capabilities.resolve import resolve_entry
 from backend.copilot.capabilities.sources import skill_name
 from backend.copilot.capabilities.sources.mcp_catalog import setup_hint
-from backend.copilot.context import get_current_permissions
+from backend.copilot.context import get_current_permissions, get_workspace_manager
 from backend.copilot.gate import METERED, gate_active
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import NO_OP, Subject, block_subject, mcp_subject
@@ -43,6 +47,7 @@ from backend.copilot.tool_display import emit_tool_display_name
 from backend.copilot.tree import MICRODOLLARS_PER_CREDIT
 from backend.data.activity_event import ActivityEventDraft
 from backend.data.execution import ExecutionContext
+from backend.util.file import parse_workspace_uri
 
 from .ayrshare_managed import connect_for_block as ayrshare_connect_for_block
 from .ayrshare_managed import is_ayrshare
@@ -210,7 +215,9 @@ class RunCapabilityTool(BaseTool):
         payload = args.get("input")
         if not user_id or not isinstance(payload, dict) or not payload:
             return args
-        if FILE_REF_PREFIX not in json.dumps(payload, default=str):
+        raw = json.dumps(payload, default=str)
+        has_paths = payload.get("action") == "prepare" and "workspace:///" in raw
+        if FILE_REF_PREFIX not in raw and not has_paths:
             return args  # nothing to resolve, and no lookup spent finding out
         entry = await resolve_session_entry(user_id, session, str(args.get("id") or ""))
         if entry is None or entry.kind != "block":
@@ -218,7 +225,9 @@ class RunCapabilityTool(BaseTool):
         block = get_block(
             next((i.ref for i in entry.implementations if i.kind == "block"), "")
         )
-        if block is None:
+        if block is None or (
+            FILE_REF_PREFIX not in raw and not isinstance(block, FalModelCatalogBlock)
+        ):
             return args
         try:
             resolved = await expand_file_refs_in_args(
@@ -228,6 +237,34 @@ class RunCapabilityTool(BaseTool):
             # run_block resolves again and tells the model which reference
             # failed; nothing runs either way.
             return args
+        if (
+            isinstance(block, FalModelCatalogBlock)
+            and resolved.get("action") == "prepare"
+            and not args.get("validate_only")
+            and not session.dry_run
+            and "workspace:///" in json.dumps(resolved.get("inputs"), default=str)
+        ):
+            manager = await get_workspace_manager(user_id, session.session_id)
+
+            async def pin(value: Any) -> Any:
+                if isinstance(value, dict):
+                    return {k: await pin(v) for k, v in value.items()}
+                if isinstance(value, list):
+                    return [await pin(v) for v in value]
+                if isinstance(value, str) and value.startswith("workspace:///"):
+                    # Overwrite retires the old ID. A held call can only read
+                    # this version, even if the path has since been reused.
+                    try:
+                        file = await manager.get_file_info_by_path(
+                            parse_workspace_uri(value).file_ref
+                        )
+                    except (PermissionError, ValueError):
+                        return value  # Pricing refuses any path left unbound.
+                    if file:
+                        return f"workspace://{file.id}"
+                return value
+
+            resolved = {**resolved, "inputs": await pin(resolved["inputs"])}
         return {**args, "input": resolved}
 
     def activity_event(

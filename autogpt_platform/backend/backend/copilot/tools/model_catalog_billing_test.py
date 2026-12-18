@@ -107,7 +107,9 @@ async def test_refund_retry_after_receipt_write_failure_adjusts_both_windows_onc
     service.billed = "0.06"
     await service.reconcile()
     assert not await service.store.zcard(jobs.PENDING)
-    assert transactions.await_count == 2
+    first, retry = transactions.await_args_list
+    assert first.kwargs["amount"] == retry.kwargs["amount"] == 6
+    assert first.kwargs["transaction_key"] == retry.kwargs["transaction_key"]
     assert await expert_spend.get_spend("video-expert", "day") == 15
     assert await expert_spend.get_spend("video-expert", "week") == 15
     assert (await service.run(action="status", request_id=token))[
