@@ -13,6 +13,7 @@ without losing data.
 """
 
 import logging
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -110,14 +111,24 @@ async def get_weekly_spend(expert_id: str) -> int:
 
 
 async def get_spend(expert_id: str, window: SpendWindow) -> int:
-    """Current-window spend in credits; 0 on any read failure (errs open —
-    a gate must not block runs because Redis hiccuped). Clamped to
+    """Current-window spend in whole credits; 0 on any read failure (errs
+    open — a gate must not block runs because Redis hiccuped). Clamped to
     non-negative: a refund reconciled in a later window than its charge
-    decrements the new counter and could otherwise go below zero."""
+    decrements the new counter and could otherwise go below zero.
+
+    Chat turns add fractions of a credit, and part of a credit counts as a
+    whole one, as billing charges it (``credit_billing.credits_for``): 3.6
+    credits read as 4, so a few cents of chat never show as nothing. The
+    counter is rounded to a millionth of a credit first, so a float sum of
+    exact amounts (0.2 + 2.2 + 0.6 is 3.0000000000000004) is not pushed up a
+    whole credit by its last bit.
+    """
     try:
         redis = await get_redis_async()
         value = await redis.get(spend_key(expert_id, window))
-        return max(0, int(float(value))) if value is not None else 0
+        if value is None:
+            return 0
+        return max(0, math.ceil(round(float(value), 6)))
     except Exception as e:
         logger.warning(
             f"Failed to read spend for expert #{expert_id}: " f"{type(e).__name__}: {e}"

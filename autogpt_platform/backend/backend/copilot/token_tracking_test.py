@@ -833,9 +833,7 @@ class TestExpertSpendMetering:
         added.assert_awaited_once_with("expert-1", pytest.approx(1.23))
 
     @pytest.mark.asyncio
-    async def test_unlimited_global_limits_still_record_expert_spend(
-        self, monkeypatch
-    ):
+    async def test_unlimited_global_limits_still_record_expert_spend(self, monkeypatch):
         """Global limits of -1 turn enforcement off for the plan windows; the
         expert's counter is a separate ledger and must still move."""
         added = AsyncMock()
