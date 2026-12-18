@@ -14,7 +14,7 @@ from prisma.models import (
     CollectionRowNote,
 )
 
-from backend.data.db import query_raw_with_schema
+from backend.data.db import query_raw_with_schema, transaction
 from backend.util.json import SafeJson
 
 from . import paging, titles
@@ -111,8 +111,17 @@ async def page(
 
 
 async def batch(tx: Any, user_id: str, row_id: str) -> list[CollectionDeletedRow]:
-    """The rows one delete named *row_id* with, top row first; refused when it
-    is not kept, or not the row the delete named."""
+    """The rows one delete named *row_id* with, top row first and held until the
+    transaction ends, so the purge passes them by; refused when it is not kept,
+    or not the row the delete named."""
+    # Held before it is read, so a purge that took it first has deleted it by then.
+    await query_raw_with_schema(
+        'SELECT "id" FROM {schema_prefix}"CollectionDeletedRow" WHERE "topId" = $1 '
+        'AND "userId" = $2 ORDER BY "id" FOR UPDATE',
+        row_id,
+        user_id,
+        client=tx,
+    )
     found = await CollectionDeletedRow.prisma(tx).find_first(
         where={"id": row_id, "userId": user_id}
     )
@@ -153,15 +162,27 @@ async def purge_collection_trash(now: datetime | None = None) -> int:
     history and notes, and the deletion records whose rows are gone; how many."""
     cutoff = (now or datetime.now(UTC)) - timedelta(days=DELETED_RECORD_DAYS)
     purged = 0
-    while expired := await CollectionDeletedRow.prisma().find_many(
-        where={"deletedAt": {"lt": cutoff}}, take=PURGE_BATCH
-    ):
-        ids = [r.id for r in expired]
-        await CollectionRowChange.prisma().delete_many(where={"rowId": {"in": ids}})
-        await CollectionRowNote.prisma().delete_many(where={"rowId": {"in": ids}})
-        purged += await CollectionDeletedRow.prisma().delete_many(
-            where={"id": {"in": ids}}
-        )
+    while True:
+        # A batch goes whole, and passes by a row a restore or a delete for good holds.
+        async with transaction() as tx:
+            expired = await query_raw_with_schema(
+                'SELECT "id" FROM {schema_prefix}"CollectionDeletedRow" WHERE '
+                "\"deletedAt\" < ($1::timestamptz AT TIME ZONE 'UTC') "
+                "LIMIT $2 FOR UPDATE SKIP LOCKED",
+                cutoff,
+                PURGE_BATCH,
+                client=tx,
+            )
+            if not expired:
+                break
+            ids = [str(r["id"]) for r in expired]
+            await CollectionRowChange.prisma(tx).delete_many(
+                where={"rowId": {"in": ids}}
+            )
+            await CollectionRowNote.prisma(tx).delete_many(where={"rowId": {"in": ids}})
+            purged += await CollectionDeletedRow.prisma(tx).delete_many(
+                where={"id": {"in": ids}}
+            )
     # Records of rows deleted for good, or before rows were kept; the (rowId, at)
     # index serves this.
     await CollectionRowChange.prisma().delete_many(
