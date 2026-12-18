@@ -752,6 +752,18 @@ def _e2b_costs() -> list[BlockCost]:
     ]
 
 
+def _model_catalog_costs(credentials: APIKeyCredentials) -> list[BlockCost]:
+    from backend.blocks.model_catalog.costs import CREDITS_PER_USD
+
+    return [
+        BlockCost(
+            cost_amount=CREDITS_PER_USD,
+            cost_type=BlockCostType.COST_USD,
+            cost_filter={"action": "run", "credentials": _cred_filter(credentials)},
+        )
+    ]
+
+
 def _fal_video_costs() -> list[BlockCost]:
     # The block reports fal's price for the clip it asked for (model x length) as
     # provider_cost once fal accepts the job; 150 cr/$ is the usual 1.5x margin.
@@ -938,6 +950,12 @@ _BLOCK_COST_BUILDERS: dict[tuple[str, str], Callable[[], list[BlockCost]]] = {
     ("backend.blocks.code_executor", "ExecuteCodeBlock"): _e2b_costs,
     ("backend.blocks.code_executor", "InstantiateCodeSandboxBlock"): _e2b_costs,
     ("backend.blocks.code_executor", "ExecuteCodeStepBlock"): _e2b_costs,
+    ("backend.blocks.model_catalog.blocks", "FalModelCatalogBlock"): (
+        lambda: _model_catalog_costs(fal_credentials)
+    ),
+    ("backend.blocks.model_catalog.blocks", "ReplicateModelCatalogBlock"): (
+        lambda: _model_catalog_costs(replicate_credentials)
+    ),
     ("backend.blocks.fal.ai_video_generator", "AIVideoGeneratorBlock"): (
         _fal_video_costs
     ),

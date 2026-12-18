@@ -664,6 +664,7 @@ DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS: int = 300
 
 
 class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
+    chat_only: ClassVar[bool] = False
     _optimized_description: ClassVar[str | None] = None
     execution_timeout_seconds: int | None = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
     direct_run_timeout_seconds: ClassVar[int] = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS

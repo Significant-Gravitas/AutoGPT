@@ -86,7 +86,7 @@ def _compute_blocks_sync() -> str:
 
     for block_class in block_classes.values():
         block_instance = block_class()
-        if not block_instance.disabled:
+        if not block_instance.disabled and not block_instance.chat_only:
             costs = get_block_cost(block_instance)
             # Convert BlockCost BaseModel objects to dictionaries for JSON serialization
             costs_dict = [

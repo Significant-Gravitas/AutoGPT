@@ -853,13 +853,29 @@ class UserCredit(UserCreditBase):
         if cost == 0:
             return 0
 
-        balance, _ = await self._add_transaction(
-            user_id=user_id,
-            amount=-cost,
-            transaction_type=CreditTransactionType.USAGE,
-            metadata=SafeJson(metadata.model_dump()),
-            fail_insufficient_credits=fail_insufficient_credits,
-        )
+        # A chat status check and the scheduler can both recover the same
+        # accepted job if a worker stops after a refund commits.
+        refund_key = None
+        if (
+            cost < 0
+            and metadata.reason == "copilot_model_refund"
+            and metadata.node_exec_id
+        ):
+            refund_key = f"model-refund:{user_id}:{metadata.chat_session_id}:{metadata.node_exec_id}"
+        try:
+            balance, _ = await self._add_transaction(
+                user_id=user_id,
+                amount=-cost,
+                transaction_type=CreditTransactionType.USAGE,
+                metadata=SafeJson(metadata.model_dump()),
+                fail_insufficient_credits=fail_insufficient_credits,
+                transaction_key=refund_key,
+            )
+        except UniqueViolationError:
+            if not refund_key:
+                raise
+            balance, _ = await self._get_credits(user_id)
+            return balance
 
         # The debit is committed, so nothing after it may fail the call: the
         # database manager's client retries a failed spend, debiting it again.

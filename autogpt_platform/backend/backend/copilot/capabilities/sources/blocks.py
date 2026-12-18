@@ -86,8 +86,15 @@ def _block_entry(block: AnyBlockSchema) -> CapabilityEntry:
             )
         ),
         tags=tags,
-        context="graph" if graph_only else "both",
-        implementations=[Implementation(kind="block", ref=block.id, name=block.name)],
+        context="direct" if block.chat_only else "graph" if graph_only else "both",
+        implementations=[
+            Implementation(
+                kind="block",
+                ref=block.id,
+                name=block.name,
+                context="direct" if block.chat_only else "both",
+            )
+        ],
         connection=_connection(provider, credential_infos),
         argument_names=[
             field

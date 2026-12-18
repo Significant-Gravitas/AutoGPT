@@ -1,0 +1,105 @@
+"""Read one model's local OpenAPI schemas. Never resolve arbitrary remote refs."""
+
+import json
+from typing import Any
+
+from jsonschema import Draft7Validator
+from pydantic import BaseModel, Field
+
+Schema = dict[str, Any]
+
+
+class ModelSpec(BaseModel):
+    model: str
+    version: str | None = None
+    inputs: Schema
+    outputs: Schema
+    definitions: dict[str, Schema] = Field(exclude=True)
+
+    def describe(self) -> Schema:
+        return {
+            **self.model_dump(exclude={"inputs", "outputs"}),
+            "inputs": self.resolve(self.inputs),
+            "outputs": self.resolve(self.outputs),
+        }
+
+    def resolve(self, schema: Schema) -> Schema:
+        budget = 1200
+
+        def expand(value: Any, depth: int) -> Any:
+            nonlocal budget
+            budget -= 1
+            if depth > 32 or budget < 0:
+                raise ValueError(
+                    "This model's schema is too complex to validate safely."
+                )
+            if isinstance(value, list):
+                return [expand(v, depth + 1) for v in value]
+            if not isinstance(value, dict):
+                return value
+            if "$ref" in value:
+                ref = value["$ref"]
+                name = ref.removeprefix("#/components/schemas/")
+                if name == ref or name not in self.definitions:
+                    raise ValueError("Unsupported model schema reference.")
+                return expand(self.definitions[name], depth + 1)
+            return {
+                k: expand(v, depth + 1)
+                for k, v in value.items()
+                if k not in ("example", "examples", "x-fal-order-properties")
+            }
+
+        result = expand(schema, 0)
+        if len(json.dumps(result)) > 48000:
+            raise ValueError("The model schema is too large to inspect safely.")
+        return result
+
+    def validate_inputs(self, inputs: Schema) -> None:
+        schema = self.resolve(self.inputs)
+        if not schema.get("properties"):
+            raise ValueError("This model does not publish a usable input schema.")
+        schema["additionalProperties"] = False
+        error = next(Draft7Validator(schema).iter_errors(inputs), None)
+        if error:
+            path = ".".join(map(str, error.path)) or "inputs"
+            detail = (
+                error.message[:220]
+                if error.validator in ("required", "additionalProperties")
+                else f"expected {error.validator} {str(error.validator_value)[:160]}"
+            )
+            raise ValueError(
+                f"Invalid {path}: {detail}. Describe the model and correct the inputs."
+            )
+
+
+def fal_spec(model: str, document: Schema) -> ModelSpec:
+    paths = document.get("paths", {})
+    post = paths.get("/" + model, {}).get("post")
+    if not post:
+        operations = [item["post"] for item in paths.values() if "post" in item]
+        if len(operations) != 1:
+            raise ValueError("This endpoint has no unambiguous model operation.")
+        post = operations[0]
+    result = paths.get(f"/{model}/requests/{{request_id}}", {}).get("get", post)
+    return ModelSpec(
+        model=model,
+        inputs=post["requestBody"]["content"]["application/json"]["schema"],
+        outputs=result["responses"]["200"]["content"]["application/json"]["schema"],
+        definitions=document.get("components", {}).get("schemas", {}),
+    )
+
+
+def replicate_spec(model: str, data: Schema) -> ModelSpec:
+    if data.get("visibility") != "public" or f"{data['owner']}/{data['name']}" != model:
+        raise ValueError("Choose a public Replicate model.")
+    version = data.get("latest_version") or {}
+    schemas = version.get("openapi_schema", {}).get("components", {}).get("schemas", {})
+    if "Input" not in schemas or "Output" not in schemas:
+        raise ValueError("Replicate has no published schema for this version.")
+    return ModelSpec(
+        model=model,
+        version=version.get("id"),
+        inputs=schemas["Input"],
+        outputs=schemas["Output"],
+        definitions=schemas,
+    )

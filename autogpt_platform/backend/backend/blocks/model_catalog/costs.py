@@ -1,0 +1,139 @@
+"""Only quote prices we can bound from the submitted request."""
+
+import json
+import re
+from decimal import ROUND_CEILING, Decimal
+from typing import Any
+
+from .schema import ModelSpec, Schema
+
+UNPRICED = (
+    "No reliable price for these settings. Choose another model or use a personal key."
+)
+CREDITS_PER_USD = 150
+COUNT_FIELDS = (
+    "num_outputs",
+    "num_images",
+    "number_of_images",
+    "num_videos",
+    "num_samples",
+    "batch_size",
+)
+
+
+def credits(usd: Decimal) -> int:
+    if not usd.is_finite() or usd < 0:
+        raise ValueError(UNPRICED)
+    return int((usd * CREDITS_PER_USD).to_integral_value(rounding=ROUND_CEILING))
+
+
+def fal_price(response: Schema, model: str) -> Decimal:
+    items = response.get("items") or []
+    if (
+        response.get("currency") != "USD"
+        or response.get("pricing") != "account"
+        or response.get("status") != "complete"
+        or response.get("confidence") != "exact"
+        or len(items) != 1
+        or items[0].get("endpoint_id") != model
+        or items[0].get("status") != "complete"
+        or items[0].get("error")
+        or items[0].get("warnings")
+        or response.get("cost_total") is None
+    ):
+        raise ValueError(UNPRICED)
+    return Decimal(str(response["cost_total"]))
+
+
+def replicate_price(page: str, spec: ModelSpec, inputs: Schema) -> Decimal:
+    # Replicate's prediction API omits prices. Read the same public billing
+    # configuration as the model page, and refuse ambiguous quantities/tiers.
+    tiers = _published_tiers(page, spec.model)
+    fields = spec.resolve(spec.inputs)["properties"]
+    values = {k: inputs.get(k, v.get("default")) for k, v in fields.items()}
+    matching = [tier for tier in tiers if _matches(tier.get("criteria", []), values)]
+    if len(matching) != 1 or not matching[0].get("prices"):
+        raise ValueError(UNPRICED)
+    prices = matching[0]["prices"]
+    if any(
+        line["metric"].endswith("_output_count")
+        or line["metric"].endswith("_output_duration_seconds")
+        for line in prices
+    ):
+        output = spec.resolve(spec.outputs)
+        if output.get("type") == "array" and not any(k in values for k in COUNT_FIELDS):
+            raise ValueError(UNPRICED)
+        if output.get("type") not in ("string", "array"):
+            raise ValueError(UNPRICED)
+    return sum((_line(item, values) for item in prices), Decimal(0))
+
+
+def _published_tiers(page: str, model: str) -> list[Schema]:
+    for script in re.findall(
+        r'<script[^>]*type="application/json"[^>]*>(.*?)</script>', page, re.DOTALL
+    ):
+        if '"billingConfig"' not in script:
+            continue
+        try:
+            props = json.loads(script)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(props, dict) and props.get("modelName") == model:
+            tiers = (props.get("billingConfig") or {}).get("current_tiers")
+            if tiers:
+                return tiers
+    raise ValueError(UNPRICED)
+
+
+def _matches(criteria: list[Schema], values: Schema) -> bool:
+    for criterion in criteria:
+        if criterion.get("type") != "equals":
+            raise ValueError(UNPRICED)
+        field = {
+            "target resolution": "resolution",
+            "with audio": "generate_audio",
+            "second of output video": "duration",
+        }.get(criterion["title"])
+        if not field or values.get(field) is None:
+            raise ValueError(UNPRICED)
+        if str(criterion["value"]).lower() != str(values[field]).lower():
+            return False
+    return True
+
+
+def _line(item: Schema, values: Schema) -> Decimal:
+    match = re.fullmatch(r"\$([0-9]+(?:\.[0-9]+)?)", item["price"].replace(",", ""))
+    title = item["title"]
+    if (
+        not match
+        or item.get("type") != "per-unit"
+        or not title.startswith("per ")
+        or re.match(r"per \d", title)
+    ):
+        raise ValueError(UNPRICED)
+    divisor = (
+        1000
+        if title.startswith("per thousand ")
+        else 1000000 if title.startswith("per million ") else 1
+    )
+    return Decimal(match[1]) * _units(item["metric"], values) / divisor
+
+
+def _units(metric: str, values: dict[str, Any]) -> int:
+    if metric == "run_count":
+        return 1
+    if metric in {"image_output_count", "video_output_count", "audio_output_count"}:
+        keys = [k for k in COUNT_FIELDS if k in values]
+        if not keys:
+            return 1
+        if len(keys) == 1 and type(values[keys[0]]) is int and values[keys[0]] > 0:
+            return values[keys[0]]
+    if metric in {"video_output_duration_seconds", "audio_output_duration_seconds"}:
+        duration = str(
+            values.get("duration", values.get("duration_seconds", ""))
+        ).removesuffix("s")
+        if re.fullmatch(r"[1-9]\d{0,4}", duration):
+            return int(duration) * _units("video_output_count", values)
+    if metric == "character_input_count" and isinstance(values.get("text"), str):
+        return len(values["text"])
+    raise ValueError(UNPRICED)

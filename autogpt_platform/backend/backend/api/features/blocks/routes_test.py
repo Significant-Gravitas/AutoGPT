@@ -136,11 +136,15 @@ def test_get_graph_blocks(
     }
     mock_block.id = "test-block"
     mock_block.disabled = False
+    mock_block.chat_only = False
 
     # Mock get_blocks
     mocker.patch(
         "backend.api.features.blocks.routes.get_blocks",
-        return_value={"test-block": lambda: mock_block},
+        return_value={
+            "test-block": lambda: mock_block,
+            "direct": lambda: Mock(disabled=False, chat_only=True),
+        },
     )
 
     # Mock block costs

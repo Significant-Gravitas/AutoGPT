@@ -14,6 +14,7 @@ from pydantic_core import PydanticUndefined
 from backend.blocks import BlockType, get_block
 from backend.blocks._base import AnyBlockSchema
 from backend.blocks.helpers.review import ReviewReadError
+from backend.blocks.model_catalog.blocks import ModelCatalogBase
 from backend.copilot.capabilities import block_meta
 from backend.copilot.capabilities.block_meta import get_block_provider
 from backend.copilot.constants import (
@@ -27,6 +28,7 @@ from backend.copilot.credential_selection import (
     turn_credential_pins,
 )
 from backend.copilot.model import ChatSession
+from backend.copilot.model_billing import refund_model_run
 from backend.copilot.pending_messages import finish_despite_cancellation
 from backend.copilot.permissions import denied_block_providers
 from backend.copilot.providers import SUPPORTED_PROVIDERS
@@ -598,6 +600,19 @@ async def execute_block(
             # Debited before it runs, as the graph executor charges a node,
             # and settled to what the run cost once it ends (below).
             cost, cost_filter = _pre_run_charge(block, input_data)
+            if (
+                isinstance(block, ModelCatalogBase)
+                and input_data.get("action") == "run"
+            ):
+                quote, quote_lock = await block.verified_quote(
+                    input_data, execution_context, exec_kwargs["credentials"]
+                )
+                auto_locks.append(quote_lock)
+                if bool(cost) != bool(quote):
+                    raise BlockInputError(
+                        "The connection does not match the quote.", block.name, block.id
+                    )
+                cost = quote
             refused = await _debit_block_run(
                 block=block,
                 input_data=input_data,
@@ -610,6 +625,9 @@ async def execute_block(
             )
             if refused is not None:
                 return refused
+
+            if isinstance(block, ModelCatalogBase):
+                exec_kwargs.update(model_debit=cost, model_refund=refund_model_run)
 
             # Execute the block under the shared MCP wait cap. A block is
             # expected to finish in MAX_TOOL_WAIT_SECONDS; if it doesn't, the
