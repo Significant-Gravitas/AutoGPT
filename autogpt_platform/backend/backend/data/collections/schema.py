@@ -165,6 +165,7 @@ async def apply_schema_change(
         if not formula:
             raise CollectionError(f"Formula '{field.name}': A formula can't be empty")
         field.formula = formula
+        field.named_from_outside = field.named_from_outside or outside
         fields.changed = True
     if change.clear_key:
         key_field = None

@@ -778,8 +778,8 @@ def _sent(own: dict[str, Any], name: str, value: Any) -> bool:
 
 def _outside_names(*collections: CollectionInfo | None) -> list[Any]:
     """The names someone other than the owner gave a collection and its fields,
-    and each field's select options, which a workflow's values add to as it
-    writes; nothing for a collection the owner named and shaped."""
+    the formulas they wrote, and each field's select options, which a workflow's
+    values add to as it writes; nothing for a collection the owner named and shaped."""
     parts: list[Any] = []
     for c in (c for c in collections if c):
         named = [
@@ -792,6 +792,7 @@ def _outside_names(*collections: CollectionInfo | None) -> list[Any]:
             named.insert(0, c.name)
         parts += [named] if named else []
         parts += [f.options for f in c.fields if f.options]
+        parts += [f.formula for f in c.fields if f.formula and f.named_from_outside]
     return parts
 
 
