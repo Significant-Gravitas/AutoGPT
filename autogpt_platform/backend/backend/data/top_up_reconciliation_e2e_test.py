@@ -169,7 +169,7 @@ async def test_a_paid_top_up_left_inactive_is_reported_once_and_activated_once(
         [reconciled] = await _top_ups(account.id)
         finished = {
             "top-up": _state(reconciled, payment_id),
-            "payment stored": reconciled.metadata["payment_intent"]["id"],
+            "payment stored": _stored_payment(reconciled),
             "balance": await UserCredit().get_credits(account.id),
             "balance shown": (await _as(client, account, "GET", "/api/credits")).json(),
             "charges": len(fake_stripe.charges(account.customer)),
@@ -616,6 +616,13 @@ def _state(top_up: CreditTransaction, payment_id: str) -> str:
     if not top_up.isActive and top_up.transactionKey != payment_id:
         return "inactive, keyed as the top-up"
     return f"active: {top_up.isActive}, keyed {top_up.transactionKey}"
+
+
+def _stored_payment(top_up: CreditTransaction) -> str | None:
+    """The id of the payment an activation stored with *top_up*, if any."""
+    metadata = top_up.metadata if isinstance(top_up.metadata, dict) else {}
+    payment = metadata.get("payment_intent")
+    return payment.get("id") if isinstance(payment, dict) else None
 
 
 def _reports(
