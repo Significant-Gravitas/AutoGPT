@@ -65,6 +65,33 @@ async def test_a_typed_take_after_a_skip_is_processed(user_id: str):
     assert repeat.tasks == []
 
 
+async def test_a_typed_take_displaces_a_skip_whose_tool_plan_is_still_running(
+    user_id: str,
+):
+    await db.start_dump(user_id, "rec-skip", BrainDumpInputMode.skipped)
+    assert await db.claim_transition(
+        user_id,
+        "rec-skip",
+        expected=BrainDumpStatus.recording_uploaded,
+        new=BrainDumpStatus.extracting,
+    )
+    tasks = BackgroundTasks()
+
+    response = await service.finalize_typed_dump(
+        user_id, "rec-typed", TYPED_TEXT, tasks
+    )
+
+    assert response.status == BrainDumpStatus.transcribed
+    assert len(tasks.tasks) == 1
+    dump = await db.get_dump(user_id)
+    assert dump is not None
+    assert (dump.recordingId, dump.inputMode, dump.transcript) == (
+        "rec-typed",
+        BrainDumpInputMode.typed,
+        TYPED_TEXT,
+    )
+
+
 async def test_a_skip_after_a_completed_take_replaces_it(user_id: str):
     await _completed_typed_take(user_id, "rec-typed")
 

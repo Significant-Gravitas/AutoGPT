@@ -61,6 +61,7 @@ jest.mock("../useMessageList", () => ({
   }),
 }));
 jest.mock("../components/MessageList", () => ({ MessageList: () => null }));
+jest.mock("../components/ApprovalQueue/ApprovalQueue", () => ({ ApprovalQueue: () => null }));
 // Both animate with Reanimated, which has no native side here; neither shows in these tests.
 jest.mock("../components/ScrollToEndButton", () => ({ ScrollToEndButton: () => null }));
 jest.mock("@/components/Toast", () => ({ Toast: () => null }));
@@ -89,6 +90,9 @@ jest.mock("@/lib/api/chat", () => ({
   cancelSession: jest.fn(),
 }));
 jest.mock("@/lib/api/home", () => ({ homeKeys: { dashboard: ["home", "dashboard"] } }));
+jest.mock("@/lib/api/reviews", () => ({
+  reviewKeys: { session: (id: string) => ["reviews", "session", id] },
+}));
 jest.mock("@/lib/haptics", () => ({
   tapSend: jest.fn(),
   tapStop: jest.fn(),

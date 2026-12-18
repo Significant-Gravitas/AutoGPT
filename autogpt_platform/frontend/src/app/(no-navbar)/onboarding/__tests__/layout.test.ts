@@ -364,7 +364,8 @@ describe("onboarding layout", () => {
       role: 4,
       painPoints: 5,
       subscription: 6,
-      preparing: 7,
+      connectTools: 7,
+      preparing: 8,
     });
   });
   it("offers the connection after the paywall when connecting needs a plan", () => {
@@ -459,7 +460,8 @@ describe("onboarding layout", () => {
       access: 4,
       painPoints: 5,
       subscription: 6,
-      preparing: 7,
+      connectTools: 7,
+      preparing: 8,
     });
   });
   it.each([
@@ -487,6 +489,7 @@ describe("onboarding layout", () => {
       expect(result.current.isPaymentEnabled).toBe(paywall);
       expect(result.current.steps.subscription !== undefined).toBe(planStep);
       expect(result.current.steps.connect !== undefined).toBe(local);
+      expect(result.current.steps.connectTools !== undefined).toBe(!paywall);
       expect(result.current.steps.hire).toBeUndefined();
     },
   );

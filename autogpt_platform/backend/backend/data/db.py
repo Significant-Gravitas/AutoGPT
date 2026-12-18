@@ -37,6 +37,10 @@ SESSION_POOLER_PORT_REWRITTEN = (
 )
 POOL_TIMEOUT = os.getenv("DB_POOL_TIMEOUT")
 HTTP_TIMEOUT = int(POOL_TIMEOUT) if POOL_TIMEOUT else None
+# How long the database manager's queries wait for a pooled connection
+# (`bound_pool_wait`): its callers ask again on a busy answer, where a long wait
+# would end in an error they don't.
+DATABASE_MANAGER_POOL_WAIT_SECONDS = 10
 
 
 class _ThreadBoundPrisma(RetryablePrisma):
@@ -65,6 +69,28 @@ prisma = _ThreadBoundPrisma(
     http={"timeout": HTTP_TIMEOUT},
     datasource={"url": DATABASE_URL},
 )
+
+
+def bound_pool_wait(seconds: int) -> None:
+    """This process's queries wait at most *seconds* for a pooled connection,
+    whatever ``DB_POOL_TIMEOUT`` says, then fail, answered busy while the call
+    has started no write (`backend.data.db_errors`). For the database manager,
+    whose callers ask again on a busy answer. The client reads its URL as it
+    connects (`Prisma._prepare_connect_args`), so one already connected keeps
+    its wait until it connects again.
+
+    It sets the client's ``_datasource``, which Prisma keeps private: its
+    ``connect`` takes no URL, and this shared client is built at import,
+    before the process knows it is the database manager, so neither the
+    constructor nor ``connect`` can be given the bounded URL. A Prisma that
+    no longer has it fails here, as the database manager starts, rather
+    than leave its queries' wait unbounded."""
+    if not hasattr(prisma, "_datasource"):
+        raise RuntimeError(
+            "Prisma's client has no _datasource: the database manager's pool "
+            "wait can't be bounded (backend.data.db.bound_pool_wait)"
+        )
+    prisma._datasource = {"url": add_param(DATABASE_URL, "pool_timeout", str(seconds))}
 
 
 logger = logging.getLogger(__name__)

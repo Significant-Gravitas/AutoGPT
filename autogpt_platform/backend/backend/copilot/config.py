@@ -349,6 +349,23 @@ class ChatConfig(BaseSettings):
         default=2.0,
         description="Timeout for one Jev call; expiry falls through to the LLM.",
     )
+    gate_shadow_arms: dict[str, Annotated[float, Field(ge=0.0, le=1.0)]] = Field(
+        default_factory=lambda: {"tuned": 1.0, "sonnet": 1.0},
+        description="Judges that run beside the action gate's own in shadow mode "
+        "(``gate/arms/``), by name, each with the share of the shadow's chats it "
+        "judges, 0 to 1. JSON in ``CHAT_GATE_SHADOW_ARMS``; 0 turns one off and an "
+        "unknown name is ignored.",
+    )
+    gate_tuned_jev_model: str = Field(
+        default="jev-latest",
+        description="Jev model of the tuned shadow judge's first stage; each "
+        "decision records the version that answered.",
+    )
+    gate_tuned_llm_model: str = Field(
+        default="anthropic/claude-sonnet-5-5",
+        description="Model of the tuned shadow judge's second stage and of the "
+        "Sonnet-only shadow judge, on the gate's own model client.",
+    )
     read_screen_shadow_sample_rate: float = Field(
         default=1.0,
         ge=0.0,
@@ -356,6 +373,14 @@ class ChatConfig(BaseSettings):
         description="Share of chats whose reads the read screen's shadow mode "
         "(``copilot-read-screen`` = shadow) judges and records, 0 to 1. Picked "
         "per chat, so a sampled chat is recorded whole.",
+    )
+    gate_shadow_sample_rate: float = Field(
+        default=1.0,
+        ge=0.0,
+        le=1.0,
+        description="Share of chats whose tool calls the action gate's shadow mode "
+        "(``copilot-auto-mode`` = shadow) judges and records, 0 to 1. Picked per "
+        "chat, so a sampled chat is recorded whole.",
     )
     content_judge_timeout_s: float = Field(
         default=15.0,
@@ -427,17 +452,23 @@ class ChatConfig(BaseSettings):
         description="Prefix for turn message stream keys",
     )
 
-    # Langfuse Prompt Management Configuration
-    # Note: Langfuse credentials are in Settings().secrets (settings.py)
-    langfuse_prompt_name: str = Field(
-        default="CoPilot Prompt",
-        description="Name of the prompt in Langfuse to fetch",
+    # System prompt managed in PostHog (backend/util/posthog_prompts.py)
+    system_prompt_name: str = Field(
+        default="copilot-prompt",
+        description="Name of the PostHog prompt the AutoPilot system prompt is "
+        "read from",
     )
-    langfuse_prompt_cache_ttl: int = Field(
+    system_prompt_cache_ttl: int = Field(
         default=300,
         ge=0,
-        description="How long a process may serve a cached Langfuse prompt before "
-        "re-fetching it (0 to disable caching)",
+        validation_alias=AliasChoices(
+            "CHAT_SYSTEM_PROMPT_CACHE_TTL",
+            "CHAT_LANGFUSE_PROMPT_CACHE_TTL",
+        ),
+        description="How long a process may serve a cached system prompt before "
+        "re-fetching it from PostHog (0 to disable caching). Override via "
+        "CHAT_SYSTEM_PROMPT_CACHE_TTL (legacy CHAT_LANGFUSE_PROMPT_CACHE_TTL still "
+        "accepted).",
     )
 
     # PostHog LLM analytics (copilot/ai_spans.py)
