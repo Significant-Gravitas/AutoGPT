@@ -44,11 +44,6 @@ public class TaskActivityModule: Module {
     AsyncFunction("start") { (options: StartOptions) async throws -> String? in
       guard ActivityAuthorizationInfo().areActivitiesEnabled else { return nil }
       let started = options.generation
-      // One activity per chat: a new task there replaces the last one.
-      for activity in Activity<TaskActivityAttributes>.activities
-      where activity.attributes.sessionId == options.sessionId {
-        await activity.end(nil, dismissalPolicy: .immediate)
-      }
       // Requested at once, while the app is still in front, which ActivityKit
       // requires: the picture downloads beside it and shows once it is saved.
       let attributes = TaskActivityAttributes(
@@ -74,6 +69,15 @@ public class TaskActivityModule: Module {
           )
         })
       else { return nil }
+      // One activity per chat: a new task there replaces the ones before it.
+      // Ended after this one exists, and only older ones, so two starts at
+      // once still leave the newest.
+      for other in Activity<TaskActivityAttributes>.activities
+      where other.attributes.sessionId == options.sessionId
+        && other.id != activity.id
+        && other.attributes.startedAt <= attributes.startedAt {
+        await other.end(nil, dismissalPolicy: .immediate)
+      }
       self.watch(activity, resend: false)
       return activity.id
     }
