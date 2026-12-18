@@ -2,7 +2,7 @@
 day, mornings a pass missed are caught up, and a rule that was off replays nothing."""
 
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from prisma.models import CollectionRule, User
@@ -110,10 +110,37 @@ async def test_a_rule_that_was_off_replays_nothing_once_it_is_back(
             user_id, "Invoices", created.id, RuleUpdate(enabled=True)
         )
     else:
-        with patch.object(rule_dispatch, "is_feature_enabled", return_value=False):
+        with patch.object(
+            rule_dispatch,
+            "evaluate_feature_flag",
+            AsyncMock(return_value=(False, True)),
+        ):
             assert await _invoices(on_the_27th, user_id) == []
 
     assert await _invoices(datetime(2026, 11, 28, 8, tzinfo=UTC), user_id) == ["INV-28"]
+
+
+async def test_a_morning_the_flag_gave_no_answer_runs_once_it_answers(
+    user_id: str, invoices: str, workflow: RuleWorkflow
+):
+    await _add(user_id, "INV-28", "2026-11-28")
+    await _rule(user_id, workflow, days=0)
+    assert await _invoices(datetime(2026, 11, 27, 8, tzinfo=UTC), user_id) == []
+    checked = await _checked_at(user_id)
+    on_the_28th = datetime(2026, 11, 28, 8, tzinfo=UTC)
+
+    no_answer = AsyncMock(return_value=(False, False))
+    with patch.object(rule_dispatch, "evaluate_feature_flag", no_answer):
+        assert await _invoices(on_the_28th, user_id) == []
+    assert await _checked_at(user_id) == checked
+
+    assert await _invoices(on_the_28th + timedelta(hours=1), user_id) == ["INV-28"]
+
+
+async def _checked_at(user_id: str) -> datetime | None:
+    rule = await CollectionRule.prisma().find_first(where={"userId": user_id})
+    assert rule is not None
+    return rule.datesCheckedAt
 
 
 async def _zone(user_id: str, zone: str) -> None:

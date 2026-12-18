@@ -28,7 +28,7 @@ from prisma.models import (
 )
 
 from backend.data.db import query_raw_with_schema, transaction
-from backend.util.feature_flag import Flag, evaluate_feature_flag, is_feature_enabled
+from backend.util.feature_flag import Flag, evaluate_feature_flag
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from . import files, history, links, rules
@@ -196,19 +196,17 @@ async def claim_date_rule_starts(now: datetime | None = None) -> list[RuleStart]
         include={"User": True},
         order={"createdAt": "asc"},
     )
-    owners: dict[str, bool] = {}
+    due = [rule for rule in listed if _mornings(rule, now)]
+    allowed = await collections_on(rule.userId for rule in due)
     claimed: list[tuple[RuleStart, CollectionRow, CollectionRule]] = []
-    for rule in listed:
-        if not _mornings(rule, now):
-            continue
-        if rule.userId not in owners:
-            owners[rule.userId] = await is_feature_enabled(
-                Flag.COLLECTIONS, rule.userId, default=False
-            )
+    for rule in due:
+        owner_on = allowed[rule.userId]
+        if owner_on is None:
+            continue  # No answer from the flag: left unchecked for the next pass.
         # Each rule commits its own claims: one that fails rolls back alone, unchecked
         # so the next pass retries it, and the claims before it must still start.
         try:
-            claimed += await _claim_dated(rule.id, now, owners[rule.userId])
+            claimed += await _claim_dated(rule.id, now, owner_on)
         except Exception:
             logger.exception(f"Date rule {rule.id} couldn't claim its runs")
     return [
