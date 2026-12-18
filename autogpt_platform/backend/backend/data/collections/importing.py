@@ -257,8 +257,15 @@ async def _into_existing(
     info = await _existing(user_id, collection_id)
     assert info is not None
     fields = FieldSet(info.fields)
+    claimed: dict[str, str] = {}
     for column in columns:
         if (field := fields.find(column.name)) is not None:
+            if field.name in claimed:
+                raise CollectionError(
+                    f"'{claimed[field.name]}' and '{column.name}' both fill "
+                    f"{field.name}; keep one of them in the file"
+                )
+            claimed[field.name] = column.name
             column.field, column.type = field.name, field.type
     new = [_spec(c) for c in columns if c.field is None]
     if not new:

@@ -12,6 +12,7 @@ from backend.util.test import SpinTestServer
 from . import db, importing
 from .import_model import ImportColumnChoice, ImportSettings
 from .model import OTTO, OWNER, CollectionError, FieldSpec, FieldType, RowQuery
+from .schema import FieldRename, SchemaChange
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -166,6 +167,30 @@ async def test_an_import_updates_matching_rows_adds_the_rest_and_clears_nothing(
     history = await db.collection_history(user_id, created.id, writer="import")
     assert {c.row_title for c in history.changes} == {"INV-1", "INV-2", "INV-9"}
     assert ("import", "Your import") in {(w.writer, w.label) for w in history.writers}
+
+
+async def test_two_columns_that_fill_one_field_are_refused(user_id: str) -> None:
+    created = await db.create_collection(
+        user_id,
+        "Invoices",
+        [FieldSpec(name="invoice", type=FieldType.TEXT)],
+        writer=OWNER,
+    )
+    await db.change_schema(
+        user_id,
+        created.id,
+        SchemaChange(rename_fields=[FieldRename(field="invoice", to="invoice_no")]),
+        writer=OWNER,
+    )
+
+    with pytest.raises(CollectionError, match="both fill invoice_no"):
+        await importing.import_csv(
+            user_id,
+            b"invoice,invoice_no\nA,B\n",
+            ImportSettings(collection_id=created.id),
+        )
+
+    assert (await db.query_rows(user_id, created.id, RowQuery(limit=10))).rows == []
 
 
 async def test_a_full_collection_stops_the_import_and_keeps_the_batches_before_it(
