@@ -175,9 +175,11 @@ describe("anyOf through the real InputRenderer registry", () => {
         },
         value,
       );
-      expect(
-        screen.getByRole("combobox", { name: "Payload — variant" }).textContent,
-      ).toBe(label);
+      const picker = screen.getByRole("combobox", {
+        name: "Payload — variant",
+      });
+      expect(picker.textContent).toBe(label);
+      expect(picker.closest("[title]")?.getAttribute("title")).toBe(label);
     },
   );
 
