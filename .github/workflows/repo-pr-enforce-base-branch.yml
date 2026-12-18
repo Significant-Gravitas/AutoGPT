@@ -4,11 +4,10 @@ name: Repo - Enforce dev as base branch
 # takes only this repository's dev (a release) and hotfix/* branches.
 #
 # Runs on a timer, not on a pull request event. GitHub blocks
-# pull_request_target in public repositories by default, which kept this
-# workflow from starting after 2026-12-02, and a pull_request run for a fork
-# gets a read-only token, which can't change a base. On a timer, nothing a PR
-# author does starts a run, and the code that runs is always the default
-# branch's.
+# pull_request_target in public repositories by default, and a pull_request
+# run for a fork gets a read-only token, which can't change a base. On a
+# timer, nothing a PR author does starts a run, and the code that runs is
+# always the default branch's.
 on:
   schedule:
     - cron: '7,22,37,52 * * * *'
@@ -63,6 +62,9 @@ jobs:
             git push --force-with-lease
             ```
         with:
+          # Retries a call that failed on GitHub's side or the network. A refusal (4xx) isn't
+          # retried.
+          retries: 3
           script: |
             const { owner, repo } = context.repo;
             // A run started by hand only logs, unless dry_run is turned off.
@@ -162,9 +164,17 @@ jobs:
                 core.warning(`GitHub would not move #${pr.number} to dev: ${error.message}`);
                 continue;
               }
-              await github.rest.issues.createComment({
-                owner, repo, issue_number: pr.number, body: messages.get(base),
-              });
+              try {
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: pr.number, body: messages.get(base),
+                });
+              } catch (error) {
+                // Later runs skip a PR once it has moved, so name this one for someone to post the
+                // comment by hand. Stop here, as for a failed move: if the token can't comment,
+                // carrying on would move every other PR without a word.
+                core.error(`Moved #${pr.number} from ${base} to dev, but could not comment on it: ${error.message}`);
+                throw error;
+              }
               moved++;
               core.info(`Moved #${pr.number} from ${base} to dev.`);
             }
