@@ -1,3 +1,4 @@
+import { PixelRatio } from "react-native";
 import {
   FlexWidget,
   SvgWidget,
@@ -20,8 +21,9 @@ export const ANDROID_WIDGETS = ["AskOtto", "NeedsYou"] as const;
 export type AndroidWidgetName = (typeof ANDROID_WIDGETS)[number];
 
 const RADIUS = 22;
-// What needs you, in dp: the padding, header, gaps and "Updated" line, and
-// one row with its gap. A short widget shows only the rows that fit.
+// What needs you, in dp at the default text size: the padding, header, gaps
+// and "Updated" line, and one row with its gap. A short widget shows only the
+// rows that fit, fewer when the phone's text is larger.
 const LIST_CHROME_HEIGHT = 83;
 const ROW_HEIGHT = 30;
 
@@ -34,7 +36,8 @@ interface Props {
 /** How many rows fit a widget this tall; all of them when the height is unknown. */
 export function rowsThatFit(height?: number) {
   if (!height) return WIDGET_ITEM_LIMIT;
-  const rows = Math.floor((height - LIST_CHROME_HEIGHT) / ROW_HEIGHT);
+  const scale = Math.max(1, PixelRatio.getFontScale());
+  const rows = Math.floor((height - LIST_CHROME_HEIGHT * scale) / (ROW_HEIGHT * scale));
   return Math.min(WIDGET_ITEM_LIMIT, Math.max(1, rows));
 }
 

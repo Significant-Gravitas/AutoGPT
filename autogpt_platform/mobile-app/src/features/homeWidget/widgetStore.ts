@@ -27,8 +27,18 @@ export function saveWidgetSnapshot(json: string | null) {
     drawAndroidWidgets(json);
   } else {
     SecureStore.deleteItemAsync(SNAPSHOT_KEY)
-      .catch(() => undefined)
+      .catch(retireAndroidSnapshot)
       .finally(() => drawAndroidWidgets(null));
+  }
+}
+
+// A snapshot that can't be removed is overwritten with one that reads back as
+// nothing, so a later timed redraw can't show the account that signed out.
+function retireAndroidSnapshot() {
+  try {
+    SecureStore.setItem(SNAPSHOT_KEY, "{}");
+  } catch {
+    // The key store refuses writes as well as deletes; reads fail the same way.
   }
 }
 
