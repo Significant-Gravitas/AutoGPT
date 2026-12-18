@@ -932,6 +932,7 @@ async def lock_live_scope_shared(
 
 
 ORG_ROLE_REFUSAL = "Your role in this organization doesn't allow this."
+TEAM_ROLE_REFUSAL = "Your role in this workspace doesn't allow this."
 
 
 async def lock_live_org_permission_scope(
@@ -955,8 +956,8 @@ async def lock_live_org_permission_scope(
         [user_id, *(related_user_ids or [])],
     )
     ctx = await _get_live_context(user_id, organization_id, None, client)
-    if ctx is not None and not check_org_permission(ctx, action):
-        raise NotAuthorizedError(ORG_ROLE_REFUSAL)
+    if ctx is not None:
+        _require_role(ctx, action, None)
     return ctx
 
 
@@ -1257,10 +1258,19 @@ async def live_org_permission_barrier(
     *,
     bounded_wait: bool = False,
 ) -> AsyncIterator[bool]:
+    """Whether *user_id* is still an active member of the live organization,
+    read under its locks, which stay held inside.
+
+    Raises:
+        NotAuthorizedError: they are, but their role there doesn't allow
+            *action* (`ORG_ROLE_REFUSAL`), which is not access they lost.
+    """
     async with _live_context_barrier(
         user_id, organization_id, None, bounded_wait=bounded_wait
     ) as ctx:
-        yield ctx is not None and check_org_permission(ctx, action)
+        if ctx is not None:
+            _require_role(ctx, action, None)
+        yield ctx is not None
 
 
 @asynccontextmanager
@@ -1303,10 +1313,13 @@ async def live_actor_org_permission_barrier(
     *,
     bounded_wait: bool = False,
 ) -> AsyncIterator[bool]:
+    """`live_org_permission_barrier`, for an actor's org-level change."""
     async with live_actor_org_context_barrier(
         user_id, organization_id, bounded_wait=bounded_wait
     ) as ctx:
-        yield ctx is not None and check_org_permission(ctx, action)
+        if ctx is not None:
+            _require_role(ctx, action, None)
+        yield ctx is not None
 
 
 @asynccontextmanager
@@ -1341,8 +1354,16 @@ async def live_resource_permission_barrier(
     *,
     bounded_wait: bool = False,
 ) -> AsyncIterator[bool]:
-    """*bounded_wait*: refuse a request that waits too long for a slot here
-    (`backend.data.request_slots`); only for the check that admits it."""
+    """Whether *user_id* still has a live place in *organization_id*, and in
+    *team_id* when one is given, read under the scope's locks, which stay held
+    inside. *bounded_wait*: refuse a request that waits too long for a slot
+    here (`backend.data.request_slots`); only for the check that admits it.
+
+    Raises:
+        NotAuthorizedError: they have, but their role there doesn't allow the
+            action (`ORG_ROLE_REFUSAL`, `TEAM_ROLE_REFUSAL`), which is not
+            access they lost.
+    """
     if organization_id is None:
         yield True
         return
@@ -1353,11 +1374,20 @@ async def live_resource_permission_barrier(
         bounded_wait=bounded_wait,
         for_view=only_views(org_action, team_action),
     ) as ctx:
-        yield (
-            ctx is not None
-            and check_org_permission(ctx, org_action)
-            and (team_id is None or check_team_permission(ctx, team_action))
-        )
+        if ctx is not None:
+            _require_role(ctx, org_action, team_action if team_id else None)
+        yield ctx is not None
+
+
+def _require_role(
+    ctx: RequestContext, org_action: OrgAction, team_action: TeamAction | None
+) -> None:
+    """Refuse a live member whose role lacks *org_action*, or *team_action*
+    in the team."""
+    if not check_org_permission(ctx, org_action):
+        raise NotAuthorizedError(ORG_ROLE_REFUSAL)
+    if team_action is not None and not check_team_permission(ctx, team_action):
+        raise NotAuthorizedError(TEAM_ROLE_REFUSAL)
 
 
 @asynccontextmanager
@@ -1754,9 +1784,9 @@ async def require_role_where_resource_lives(
         seat_status="ACTIVE",
     )
     if not check_org_permission(ctx, org_action):
-        raise NotAuthorizedError("Your role in this organization doesn't allow this.")
+        raise NotAuthorizedError(ORG_ROLE_REFUSAL)
     if team_member is not None and not check_team_permission(ctx, team_action):
-        raise NotAuthorizedError("Your role in this workspace doesn't allow this.")
+        raise NotAuthorizedError(TEAM_ROLE_REFUSAL)
 
 
 async def _active_team_membership(
