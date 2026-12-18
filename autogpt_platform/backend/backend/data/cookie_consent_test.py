@@ -5,7 +5,8 @@ The rule, as the design states it (backend/data/cookie_consent.py):
 
 - a true replaces a stored false only if the visitor gave it after the false;
 - a false replaces a stored true unless the visitor gave it before the true;
-- a false without a time counts as given now, and a time in the future as now;
+- a time in the future (a browser clock ahead of ours) counts as none;
+- a false without a time counts as given now;
 - Cookiebot's answer for a visitor outside every consent region (-1) is a
   true without a time.
 
@@ -92,14 +93,14 @@ EXPECTED: dict[str, dict[str, bool]] = {
         "false given after T": False,
         "false without a time (re-ask)": False,
     },
-    # Only an accept the visitor gave after the decline replaces it; -1 never
-    # does, and one dated in the future counts as given now.
+    # Only an accept the visitor gave after the decline replaces it. Neither
+    # -1 nor one dated in the future does: neither time can be ordered.
     "stored false given at T": {
         "true given before T": False,
         "true given at T": False,
         "true given after T": True,
         "true without a time (-1)": False,
-        "true dated in the future": True,
+        "true dated in the future": False,
         "false given before T": False,
         "false given at T": False,
         "false given after T": False,
@@ -138,22 +139,33 @@ async def test_a_report_settles_against_the_stored_answer_biased_to_false(
 async def test_a_decline_without_a_time_counts_as_given_now(server: SpinTestServer):
     # Cookiebot asking again sends a false without a time. Given now, it
     # loses to an accept the visitor gives afterwards, and only to that.
+    # The server's clock is pinned: the accept given a second after the
+    # decline must not land in the decline's millisecond.
     user_id = await _account_holding((True, T))
+    asked_again = T + 2 * HOUR
     try:
         await record_cookie_consent(
-            user_id, CookieConsentReport(marketing=False, answered_at=None)
+            user_id,
+            CookieConsentReport(marketing=False, answered_at=None),
+            now=asked_again,
         )
         assert await get_cookie_marketing_consent(user_id) is False
 
-        earlier = datetime.now(timezone.utc) - timedelta(minutes=1)
         await record_cookie_consent(
-            user_id, CookieConsentReport(marketing=True, answered_at=earlier)
+            user_id,
+            CookieConsentReport(
+                marketing=True, answered_at=asked_again - timedelta(minutes=1)
+            ),
+            now=asked_again + timedelta(minutes=5),
         )
         assert await get_cookie_marketing_consent(user_id) is False
 
-        later = datetime.now(timezone.utc) + timedelta(seconds=1)
         await record_cookie_consent(
-            user_id, CookieConsentReport(marketing=True, answered_at=later)
+            user_id,
+            CookieConsentReport(
+                marketing=True, answered_at=asked_again + timedelta(seconds=1)
+            ),
+            now=asked_again + timedelta(minutes=5),
         )
         assert await get_cookie_marketing_consent(user_id) is True
     finally:

@@ -15,11 +15,13 @@ accept can never undo a newer decline:
   gave (it has Cookiebot's time) after that ``false``;
 - a ``false`` replaces a stored ``true`` unless it is an answer given before
   that ``true``;
-- a ``false`` without a time counts as given now, and a time in the future as
-  now.
+- a time in the future, from a browser clock ahead of ours, counts as none:
+  it can't be ordered against another browser's answer, and taking it as now
+  would make the same old accept newer each time it is reported;
+- a ``false`` without a time counts as given now.
 
 Cookiebot's answer for a visitor outside every region that needs consent
-(``-1``) has no time, so it never undoes a decline.
+(``-1``) has no time either, so it never undoes a decline.
 """
 
 import logging
@@ -29,6 +31,7 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema
+from backend.util import posthog_client
 from backend.util.product_analytics import set_marketing_consent
 
 logger = logging.getLogger(__name__)
@@ -41,6 +44,12 @@ BIASED_TO_FALSE = True
 # Two reports for one account at the same moment: the loser of the
 # conditional write reads the winner's answer and settles again.
 _WRITE_ATTEMPTS = 3
+
+
+class CookieConsentConflictError(Exception):
+    """Another report changed the account's answer before each of this
+    report's writes: nothing was recorded, so the browser should send it
+    again."""
 
 
 class CookieConsentReport(BaseModel):
@@ -103,11 +112,15 @@ async def send_cookie_consent_at_sign_in(
 
 
 async def record_cookie_consent(
-    user_id: str, report: CookieConsentReport
+    user_id: str, report: CookieConsentReport, *, now: datetime | None = None
 ) -> RecordedConsent:
     """Settle *report* against the account's answer and store the result in
-    one conditional write. An unknown account records nothing."""
-    incoming = reported_answer(report, now=datetime.now(timezone.utc))
+    one conditional write. An unknown account records nothing. Raises
+    `CookieConsentConflictError` when other reports keep changing the answer
+    first. *now* is the server's time, which a test may pin."""
+    if now is None:
+        now = datetime.now(timezone.utc)
+    incoming = reported_answer(report, now=now)
     for _ in range(_WRITE_ATTEMPTS):
         rows = await query_raw_with_schema(_READ, user_id, model=_StoredRow)
         if not rows:
@@ -126,11 +139,10 @@ async def record_cookie_consent(
         )
         if written:
             return RecordedConsent(value=kept.value, changed=kept.value != stored.value)
-    logger.warning(
-        "Gave up recording the cookie marketing answer of %s: it kept changing",
-        user_id,
+    raise CookieConsentConflictError(
+        f"The cookie marketing answer of {user_id} kept changing while it was "
+        "being recorded"
     )
-    return RecordedConsent(value=None, changed=False)
 
 
 async def get_cookie_marketing_consent(user_id: str) -> bool | None:
@@ -142,14 +154,16 @@ async def get_cookie_marketing_consent(user_id: str) -> bool | None:
 
 def reported_answer(report: CookieConsentReport, now: datetime) -> Answer:
     """The answer a report stands for, to the millisecond the column keeps: a
-    time in the future is now, and so is a decline's missing one."""
+    time in the future counts as none, and a decline without one as now."""
     now = _to_millisecond(now)
     answered_at = report.answered_at
     if answered_at is not None:
         if answered_at.tzinfo is None:
             answered_at = answered_at.replace(tzinfo=timezone.utc)
-        answered_at = min(_to_millisecond(answered_at), now)
-    elif not report.marketing:
+        answered_at = _to_millisecond(answered_at)
+        if answered_at > now:
+            answered_at = None
+    if answered_at is None and not report.marketing:
         answered_at = now
     return Answer(value=report.marketing, answered_at=answered_at)
 
@@ -192,7 +206,11 @@ def _to_millisecond(moment: datetime) -> datetime:
 
 
 def _send_marketing_consent(user_id: str, value: bool) -> None:
-    if not set_marketing_consent(user_id=user_id, value=value):
+    if set_marketing_consent(user_id=user_id, value=value):
+        return
+    # Without PostHog (no key, as on most self-hosted installs) nothing could
+    # have taken it.
+    if posthog_client.get_posthog_client() is not None:
         logger.warning(
             "PostHog didn't take the marketing_consent of %s; the next sign-in "
             "sends it again",

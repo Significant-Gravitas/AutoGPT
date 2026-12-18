@@ -901,7 +901,7 @@ platform.agpt.co. The marketing site's answer stays on agpt.co.
 - **The forwarded events carry it themselves.** `signup_completed` has
   `$set: {marketing_consent}` from the signing-up browser. `trial_started` and
   `trial_converted` re-assert the stored value, read as each is sent, and
-  `false` when it can't be read. PostHog
+  `false` when it can't be read within 5 seconds. PostHog
   takes an event's person properties from its own `$set`, so these events are
   right whatever order PostHog processes events in.
 - **What each answer records:**
@@ -916,8 +916,10 @@ platform.agpt.co. The marketing site's answer stays on agpt.co.
 - **Answers from several browsers settle biased to false.** A `true` replaces
   a stored `false` only when the visitor gave it after that `false` (Cookiebot's
   `utc`). A `false` replaces a stored `true` unless the visitor gave it before.
-  A `false` without a time counts as given now. An old accept on a laptop
-  can't undo a newer decline on a phone.
+  A `false` without a time counts as given now. A time in the future, from a
+  browser clock ahead of the server's, counts as none, so such an accept never
+  undoes a decline. An old accept on a laptop can't undo a newer decline on a
+  phone.
 - **Existing accounts** get it on their next signed-in page load on the
   platform. Nothing can backfill it, since the answer lives in the browser.
   Accounts that never sign in again, and the mobile app's users, never get it,

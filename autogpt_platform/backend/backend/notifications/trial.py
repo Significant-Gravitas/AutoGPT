@@ -1,5 +1,6 @@
 """Trial notices use accepted terms and current subscription state."""
 
+import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -52,6 +53,9 @@ LAST_CALL_WINDOW = timedelta(hours=25)
 EXPIRING_MIN_LEAD = timedelta(days=2, hours=12)
 EXPIRING_MAX_LEAD = timedelta(days=3, hours=12)
 LAST_CALL_MIN_LEAD = timedelta(hours=18)
+# The trial events Meta is sent read the marketing answer inline in Stripe's
+# webhook: a read slower than this sends false rather than hold the webhook.
+MARKETING_CONSENT_READ_TIMEOUT_S = 5.0
 # Someone who canceled this recently has just had the cancellation notice,
 # which gives the same end date and the same way back.
 RECENT_CANCEL = timedelta(days=1)
@@ -162,12 +166,16 @@ async def _marketing_consent_properties(
     kind: TrialNoticeKind, user_id: str
 ) -> dict[str, Any]:
     """The ``$set`` re-asserting the account's marketing answer on an event
-    Meta is sent. An answer that can't be read goes as false, the side the
-    conflict rule leans to; the next sign-in sends the stored one again."""
+    Meta is sent. An answer that can't be read, or not in time, goes as false,
+    the side the conflict rule leans to; the next sign-in sends the stored one
+    again."""
     if kind not in SENT_TO_META:
         return {}
     try:
-        stored = await cookie_consent_db().get_cookie_marketing_consent(user_id)
+        stored = await asyncio.wait_for(
+            cookie_consent_db().get_cookie_marketing_consent(user_id),
+            timeout=MARKETING_CONSENT_READ_TIMEOUT_S,
+        )
     except Exception:
         logger.warning(
             f"Could not read the marketing answer of {user_id} for its trial "

@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import get_args
@@ -217,13 +218,24 @@ async def test_notice_uses_shared_notification_queue(trial, outcome):
         assert track.call_args.args[0] == "trial_started"
 
 
+async def _never_answers(user_id: str) -> bool | None:
+    await asyncio.Event().wait()
+    return True
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["fails", "hangs"])
 async def test_a_trial_event_sent_to_meta_carries_false_when_the_answer_cant_be_read(
-    trial, stored_marketing_consent
+    trial, stored_marketing_consent, monkeypatch, read
 ):
     # The event PostHog forwards to Meta Ads re-asserts the account's
-    # marketing answer; one that can't be read goes as false, never as none.
-    stored_marketing_consent.side_effect = RuntimeError("database manager down")
+    # marketing answer; one that can't be read, or not before Stripe's webhook
+    # would wait too long, goes as false, never as none.
+    if read == "fails":
+        stored_marketing_consent.side_effect = RuntimeError("database manager down")
+    else:
+        monkeypatch.setattr(notices, "MARKETING_CONSENT_READ_TIMEOUT_S", 0.05)
+        stored_marketing_consent.side_effect = _never_answers
     raw = {
         "id": trial.subscription_id,
         "customer": trial.customer_id,

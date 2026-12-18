@@ -19,8 +19,8 @@ let lastReported: string | null = null;
  * signed-in user (marketing-consent.ts): once the user is known, and whenever
  * the answer changes. It goes to our backend, not PostHog, so it is sent
  * whatever the visitor said about analytics. Nothing while an admin acts as
- * someone else. A report that fails, as against a backend older than this
- * page, is sent again with the next answer or page.
+ * someone else. A report that fails is sent again with the next answer or
+ * page.
  */
 export function useReportMarketingConsent() {
   const { user } = useAuth();

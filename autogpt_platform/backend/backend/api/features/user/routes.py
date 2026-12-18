@@ -18,6 +18,7 @@ from backend.api.model import (
     UserConsentResponse,
 )
 from backend.data.cookie_consent import (
+    CookieConsentConflictError,
     CookieConsentReport,
     apply_cookie_consent_report,
     send_cookie_consent_at_sign_in,
@@ -121,8 +122,20 @@ async def record_cookie_consent_route(
     """Record the signed-in browser's Cookiebot marketing answer, which the
     PostHog person carries as `marketing_consent`."""
     own_report = _own_browser_report(report)
-    if own_report is not None:
+    if own_report is None:
+        return
+    try:
         await apply_cookie_consent_report(user_id, own_report)
+    except CookieConsentConflictError:
+        # Not recorded: an error, so the browser sends it again with its next
+        # answer or page instead of taking it as kept.
+        logger.warning(
+            "The cookie answer of %s kept changing; asked for it again", user_id
+        )
+        raise HTTPException(
+            status_code=409,
+            detail="The cookie answer changed at the same time. Send it again.",
+        )
 
 
 def _own_browser_report(

@@ -6,9 +6,11 @@ scripted_model, run as its container runs it).
 The spec: after an entry, the last `marketing_consent` PostHog received for
 the user is the answer's (none without one), `signup_completed` carries it
 itself, a signed-in browser's report sends a `$set` only when the answer
-changes, every sign-in sends the stored answer again (even when the new one
-can't be stored), an entry goes on when the answer can't be stored, and an
-admin acting as the user records nothing.
+changes, an accept dated ahead of the server's clock never undoes a decline,
+a report that can't be settled is refused so the browser sends it again,
+every sign-in sends the stored answer again (even when the new one can't be
+stored), an entry goes on when the answer can't be stored, and an admin
+acting as the user records nothing.
 The browser's half (Cookiebot, the hook, the Next server contexts) is
 frontend/src/playwright/journeys/marketing-consent-journey.spec.ts.
 """
@@ -131,6 +133,53 @@ async def test_a_signed_in_browser_reports_each_change_once(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_an_accept_dated_ahead_of_the_server_never_undoes_a_decline(
+    server: SpinTestServer, client: httpx.AsyncClient, fake_posthog: str
+):
+    # A browser whose clock runs ahead dates its accept in the future. That
+    # time can't be ordered against another browser's decline, so the same
+    # accept reported again later must not replace it.
+    account = _Account()
+    await get_or_create_user(account.payload())
+    ahead = datetime.now(timezone.utc) + timedelta(hours=1)
+    accepted_ahead = {"marketing": True, "answered_at": ahead.isoformat()}
+    declined = {"marketing": False, "answered_at": None}
+
+    for report in (accepted_ahead, declined, accepted_ahead):
+        reported = await _as(client, account, "/api/auth/user/cookie-consent", report)
+        assert reported.status_code == 204, reported.text
+
+    sent = _marketing_consents(_received(fake_posthog, account.user_id))
+    assert sent == [True, False]
+    assert await get_cookie_marketing_consent(account.user_id) is False
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_report_that_cant_be_settled_is_refused_to_be_sent_again(
+    server: SpinTestServer,
+    client: httpx.AsyncClient,
+    fake_posthog: str,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Another report changes the answer before each of this one's writes, so
+    # nothing is recorded. The browser is told so, and sends it again with
+    # its next answer or page, rather than taking it as kept.
+    account = _Account()
+    await get_or_create_user(account.payload())
+    await record_cookie_consent(
+        account.user_id, CookieConsentReport(marketing=True, answered_at=T)
+    )
+    monkeypatch.setattr(cookie_consent, "execute_raw_with_schema", _lost_write)
+    declined = {"marketing": False, "answered_at": None}
+
+    reported = await _as(client, account, "/api/auth/user/cookie-consent", declined)
+
+    assert reported.status_code == 409, reported.text
+    assert _marketing_consents(_received(fake_posthog, account.user_id)) == []
+    assert await get_cookie_marketing_consent(account.user_id) is True
+
+
+@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("existing", [False, True], ids=["sign-up", "sign-in"])
 async def test_an_entry_goes_on_when_the_answer_cant_be_stored(
     server: SpinTestServer,
@@ -161,18 +210,24 @@ async def test_an_entry_goes_on_when_the_answer_cant_be_stored(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("failed_write", ["refused", "kept losing"])
 async def test_a_sign_in_whose_answer_cant_be_stored_sends_the_stored_one(
     server: SpinTestServer,
     client: httpx.AsyncClient,
     fake_posthog: str,
     monkeypatch: pytest.MonkeyPatch,
+    failed_write: str,
 ):
     account = _Account()
     await get_or_create_user(account.payload())
     await record_cookie_consent(
         account.user_id, CookieConsentReport(marketing=False, answered_at=T)
     )
-    monkeypatch.setattr(cookie_consent, "execute_raw_with_schema", _refused_write)
+    monkeypatch.setattr(
+        cookie_consent,
+        "execute_raw_with_schema",
+        _refused_write if failed_write == "refused" else _lost_write,
+    )
     # Given after the stored decline, so it would replace it if it were stored.
     accepted = {"marketing": True, "answered_at": (T + timedelta(hours=1)).isoformat()}
 
@@ -276,6 +331,12 @@ def _received(fake: str, distinct_id: str) -> list[dict]:
 
 async def _refused_write(*args, **kwargs) -> int:
     raise RuntimeError("the database refused the write")
+
+
+async def _lost_write(*args, **kwargs) -> int:
+    """The conditional write matches no row, as when another report changed
+    the answer between the read and the write."""
+    return 0
 
 
 def _person_properties_set(events: list[dict]) -> set[str]:
