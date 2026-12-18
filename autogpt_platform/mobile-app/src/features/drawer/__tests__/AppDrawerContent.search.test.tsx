@@ -172,7 +172,9 @@ it("searches chats, experts, files and routines at once, asking the server for f
   }
   expect(screen.queryByText("Sam")).toBeNull();
   // A slow runner can let a partial word settle too; the search that counts is the last.
-  expect(searchBucket).toHaveBeenLastCalledWith("files", "plan", expect.anything());
+  await waitFor(() =>
+    expect(searchBucket).toHaveBeenLastCalledWith("files", "plan", expect.anything()),
+  );
 });
 
 it("narrows to experts without asking the server, and opens a chat with the one tapped", async () => {
@@ -212,6 +214,11 @@ it("opens a routine in its expert's latest chat, where the panel shows it", asyn
       params: { sessionId: "chat-mina" },
     }),
   );
+  expect(listSessionsPage).toHaveBeenCalledWith({
+    expertID: "mina",
+    limit: 1,
+    pinnedFirst: false,
+  });
   expect(searchBucket).not.toHaveBeenCalled();
 });
 

@@ -66,8 +66,17 @@ export function useAppDrawer(
   }
 
   // A routine lives in its expert's chat panel, so it opens their latest chat.
-  function openRoutine({ expert }: RoutineMatch) {
-    const latest = groups.find((group) => group.key === expert.id)?.latest;
+  function openRoutine(match: RoutineMatch) {
+    void openRoutineChat(match);
+  }
+
+  // The drawer's list puts pinned chats first and stops at one page, so this
+  // asks for the expert's newest chat; the list's pick stands in offline.
+  async function openRoutineChat({ expert }: RoutineMatch) {
+    const listed = groups.find((group) => group.key === expert.id)?.latest;
+    const latest = await listSessionsPage({ expertID: expert.id, limit: 1, pinnedFirst: false })
+      .then((page) => page.sessions[0])
+      .catch(() => listed);
     if (latest) {
       openChat(latest.id);
       return;
