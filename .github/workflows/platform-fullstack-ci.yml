@@ -859,6 +859,14 @@ jobs:
           EOF
           du -sh /tmp/next-build-cache
 
+      - name: Summarize failed Playwright tests
+        if: ${{ !cancelled() && steps.e2e-playwright.outcome == 'failure' && hashFiles('autogpt_platform/frontend/test-results/results.json') != '' }}
+        continue-on-error: true
+        uses: Mattbusel/throng/actions/test-summary@5fc62f88f474d9072680c1f35a4ecf9566f3611a
+        with:
+          report: autogpt_platform/frontend/test-results/results.json
+          token: ""
+
       - name: Validate Playwright JSON report
         id: e2e-playwright-report
         if: ${{ always() }}
