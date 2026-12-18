@@ -202,6 +202,12 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
     # high, medium and low; at ``low`` a 16-token call still reasons its whole
     # cap away, hence the floor.
     "mistralai/mistral-large-4-0": "low",
+    # Reasoning is mandatory and on by default (``high``); OpenRouter lists
+    # [max, high, low] as the efforts, so ``low`` is the least either takes
+    # (listing read 2026-12-17). The floor keeps a 16-token call from
+    # reasoning its whole cap away.
+    "mistralai/mistral-5-flash": "low",
+    "mistralai/mistral-5-nano": "low",
     # Reasoning is mandatory; ``minimal`` is the lowest effort each takes.
     "google/gemini-3.5-flash": "minimal",
     "google/gemini-3.5-flash-lite": "minimal",
