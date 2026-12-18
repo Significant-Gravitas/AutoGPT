@@ -5,14 +5,20 @@ or the gate's own shadow anything."""
 import asyncio
 import json
 from datetime import UTC, datetime
-from typing import Any
+from types import UnionType
+from typing import Any, Literal, Union, get_args, get_origin
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from prometheus_client import REGISTRY
 
 from backend.blocks._base import BlockEffect
-from backend.copilot.gate import _shadow_inputs, action_shadow, shadow_arms
+from backend.copilot.gate import (
+    _shadow_inputs,
+    action_shadow,
+    check_action,
+    shadow_arms,
+)
 from backend.copilot.gate.action_shadow import Inputs
 from backend.copilot.gate.arms.prompt import ArmCall, BlockFacts
 from backend.copilot.gate.arms.verdict import ArmVerdict
@@ -23,6 +29,7 @@ from backend.copilot.model import ChatMessage, ChatSession, ChatSessionMetadata
 from backend.util.posthog_events import PostHogEvent
 
 _ARMS = "backend.copilot.gate.shadow_arms"
+_GATE = "backend.copilot.gate"
 _EVENT: dict[str, Any] = {
     "tool_name": "bash_exec",
     "tool_call_id": "call-1",
@@ -69,7 +76,10 @@ def judges(mocker):
         },
     )
     mocker.patch.dict(shadow_arms._in_flight, {"tuned": set(), "sonnet": set()})
-    return tuned, sonnet
+    # Versions are cached by name, and these judges are not the configured ones.
+    shadow_arms.arm_version.cache_clear()
+    yield tuned, sonnet
+    shadow_arms.arm_version.cache_clear()
 
 
 async def _settled() -> None:
@@ -298,7 +308,7 @@ def test_the_copy_stops_before_the_message_making_the_call(judges):
         ChatMessage(role="user", content="written after the call"),
     ]
 
-    copy = shadow_arms.snapshot(_session(messages), "call-1")
+    copy = shadow_arms.snapshot(_session(messages), "rm", "call-1")
 
     assert copy is not None and copy.rows is not None
     assert [(row.role, row.text) for row in copy.rows] == [
@@ -312,19 +322,19 @@ def test_the_copy_stops_before_the_message_making_the_call(judges):
 def test_a_chat_no_judge_samples_is_not_copied(mocker):
     mocker.patch(f"{_ARMS}.rates", return_value={})
 
-    assert shadow_arms.snapshot(_session([]), "call-1") is None
+    assert shadow_arms.snapshot(_session([]), "bash_exec", "call-1") is None
 
 
 def test_a_copy_that_fails_is_a_failure_of_the_judges_only(judges, mocker):
-    mocker.patch(f"{_ARMS}._rows_before", side_effect=RuntimeError("bad row"))
+    mocker.patch(f"{_ARMS}.rows_before", side_effect=RuntimeError("bad row"))
 
-    copy = shadow_arms.snapshot(_session([]), "call-1")
+    copy = shadow_arms.snapshot(_session([]), "bash_exec", "call-1")
 
     assert copy == Snapshot(rows=None)
     assert shadow_arms.arm_call(
         copy,
         tool_name="bash_exec",
-        args={},
+        args_of=dict,
         user_messages=[],
         subject=None,
         effect=Effect.SHELL,
@@ -363,7 +373,7 @@ async def test_the_shadow_reads_the_chat_for_the_judges_before_any_wait(judges, 
 
 
 async def test_a_failed_copy_leaves_the_shadows_own_inputs_whole(judges, mocker):
-    mocker.patch(f"{_ARMS}._rows_before", side_effect=RuntimeError("bad row"))
+    mocker.patch(f"{_ARMS}.rows_before", side_effect=RuntimeError("bad row"))
     mocker.patch("backend.copilot.gate.approved_on_card", AsyncMock(return_value=False))
     session = _session([ChatMessage(role="user", content="run the tests")])
 
@@ -387,7 +397,7 @@ async def test_an_approved_or_ungated_call_goes_to_no_judge(judges, mocker):
     assert shadow_arms.arm_call(
         Snapshot(rows=()),
         tool_name="t",
-        args={},
+        args_of=dict,
         user_messages=[],
         subject=None,
         effect=Effect.UNGATED,
@@ -399,13 +409,13 @@ def test_a_block_call_carries_what_the_block_declares(mocker):
     class SendEmailBlock:
         effect = BlockEffect.EXTERNAL
 
-    mocker.patch(f"{_ARMS}.get_block", return_value=SendEmailBlock())
+    mocker.patch(f"{_ARMS}.get_block_definition", return_value=SendEmailBlock())
     subject = Subject(key="block:abc", name="Send email", effect=Effect.EXTERNAL)
 
     call, failed = shadow_arms.arm_call(
         Snapshot(rows=()),
         tool_name="run_block",
-        args={},
+        args_of=dict,
         user_messages=[],
         subject=subject,
         effect=Effect.EXTERNAL,
@@ -442,3 +452,162 @@ async def test_the_judges_event_carries_no_argument_message_or_file(capture, jud
     assert [
         s for s in ("payroll-9c2e", "ledger-4b1d", "quarterly-secret-7f3a") if s in sent
     ] == []
+
+
+async def test_the_shadow_hands_its_inputs_and_event_to_the_judges(mocker):
+    mocker.patch.object(action_shadow.posthog_client, "capture")
+    also = MagicMock()
+
+    await action_shadow.judge_later(
+        "user-1",
+        _session([]),
+        mode="auto",
+        tool_name="bash_exec",
+        tool_call_id="call-1",
+        inputs=AsyncMock(return_value=_READ),
+        judge=AsyncMock(return_value=action_shadow.unjudged(Effect.SHELL, None)),
+        also=also,
+    )
+    await asyncio.gather(*action_shadow._in_flight)
+
+    also.assert_called_once()
+    read, event = also.call_args.args
+    assert read is _READ
+    assert (event["tool_name"], event["tool_call_id"], event["chat_session_id"]) == (
+        "bash_exec",
+        "call-1",
+        "chat-1",
+    )
+
+
+@pytest.fixture
+def shadowing(mocker):
+    """``check_action`` in shadow mode, with the shadow's own judgement stubbed."""
+    mocker.patch(f"{_GATE}.gate_mode", AsyncMock(return_value="shadow"))
+    mocker.patch(f"{_GATE}.approved_on_card", AsyncMock(return_value=False))
+    return mocker.patch(f"{_GATE}.action_shadow.judge_later", AsyncMock())
+
+
+async def test_the_gate_hands_the_judges_the_call_and_its_id(shadowing, judges, mocker):
+    snapshot = mocker.spy(shadow_arms, "snapshot")
+    session = _session([ChatMessage(role="user", content="run the tests")])
+
+    decision = await check_action(
+        "bash_exec", {"command": "ls"}, "user-1", session, "call-7"
+    )
+
+    assert decision.allowed
+    handed = shadowing.await_args.kwargs
+    assert handed["tool_call_id"] == "call-7"
+    assert (handed["also"].func, handed["also"].args) == (
+        shadow_arms.launch,
+        ("user-1",),
+    )
+    read = await handed["inputs"]()
+    snapshot.assert_called_once_with(session, "bash_exec", "call-7")
+    assert read.arm_call is not None
+
+
+async def test_a_call_without_an_id_gets_its_own_stand_in(shadowing, judges, mocker):
+    snapshot = mocker.spy(shadow_arms, "snapshot")
+    session = _session([ChatMessage(role="user", content="run the tests")])
+
+    for _ in range(2):
+        await check_action("bash_exec", {"command": "ls"}, "user-1", session)
+    first, second = (call.kwargs for call in shadowing.await_args_list)
+    await first["inputs"]()
+
+    assert first["tool_call_id"].startswith("sdk-")
+    assert first["tool_call_id"] != second["tool_call_id"]
+    snapshot.assert_called_once_with(session, "bash_exec", first["tool_call_id"])
+
+
+async def test_a_judge_that_cannot_record_costs_the_other_judge_nothing(
+    capture, judges
+):
+    capture.side_effect = [RuntimeError("posthog down"), None]
+
+    shadow_arms.launch("user-1", None, dict(_EVENT))
+
+    assert [call.args[2]["arm"] for call in capture.call_args_list] == [
+        "tuned",
+        "sonnet",
+    ]
+
+
+def _raise(*args: Any) -> Any:
+    raise RuntimeError("unreadable")
+
+
+@pytest.mark.parametrize(
+    "lookup, args_of",
+    [(_raise, dict), (lambda key: None, _raise)],
+    ids=["block", "args"],
+)
+def test_a_call_the_judges_cannot_read_is_their_failure_alone(mocker, lookup, args_of):
+    mocker.patch(f"{_ARMS}.get_block_definition", side_effect=lookup)
+    subject = Subject(key="block:abc", name="Send email", effect=Effect.EXTERNAL)
+
+    assert shadow_arms.arm_call(
+        Snapshot(rows=()),
+        tool_name="run_block",
+        args_of=args_of,
+        user_messages=[],
+        subject=subject,
+        effect=Effect.EXTERNAL,
+        files=None,
+    ) == (None, True)
+
+
+async def test_a_block_lookup_that_fails_leaves_the_shadows_own_inputs_whole(
+    judges, mocker
+):
+    mocker.patch(f"{_ARMS}.get_block_definition", side_effect=RuntimeError("down"))
+    mocker.patch(f"{_GATE}.approved_on_card", AsyncMock(return_value=False))
+    subject = Subject(key="block:abc", name="Send email", effect=Effect.EXTERNAL)
+    session = _session([ChatMessage(role="user", content="send it")])
+
+    read = await _shadow_inputs(
+        "run_block",
+        {"block_id": "abc"},
+        "user-1",
+        session,
+        AsyncMock(return_value=subject),
+        None,
+        "call-1",
+    )
+
+    assert (read.user_messages, read.subject) == (["send it"], subject)
+    assert (read.arm_call, read.arms_failed) == (None, True)
+
+
+def test_each_judge_has_its_own_version_and_a_new_model_moves_it(judges, mocker):
+    before = {name: shadow_arms.arm_version(name) for name in ("tuned", "sonnet")}
+    mocker.patch.object(
+        shadow_arms.config, "gate_tuned_llm_model", "anthropic/claude-sonnet-6"
+    )
+    shadow_arms.arm_version.cache_clear()
+    after = {name: shadow_arms.arm_version(name) for name in ("tuned", "sonnet")}
+
+    assert before["tuned"] != before["sonnet"]
+    assert all(after[name] != before[name] for name in before)
+
+
+def test_the_event_takes_only_codes_and_numbers_from_a_verdict():
+    """A free-text field added to ``ArmVerdict`` would reach PostHog unnoticed:
+    its fields go to the event whole."""
+    # Words of the policy table and model names, never the user's.
+    words = {"tier", "auth", "stage1_tier", "stage1_auth", "jev_model", "llm_model"}
+    for name, field in ArmVerdict.model_fields.items():
+        for kind in _kinds(field.annotation):
+            assert (
+                get_origin(kind) is Literal
+                or kind in (int, float, bool)
+                or (kind is str and name in words)
+            ), name
+
+
+def _kinds(annotation: Any) -> list[Any]:
+    if get_origin(annotation) in (Union, UnionType):
+        return [kind for kind in get_args(annotation) if kind is not type(None)]
+    return [annotation]

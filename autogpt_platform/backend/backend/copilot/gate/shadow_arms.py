@@ -13,34 +13,26 @@ import functools
 import hashlib
 import logging
 import time
-from typing import Any, Awaitable, Callable, Literal
+from typing import Any, Awaitable, Callable
 
 from prometheus_client import Counter
 from pydantic import BaseModel, ConfigDict
 
-from backend.blocks import get_block
+from backend.blocks import get_block_definition
 from backend.copilot.config import ChatConfig
-from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
-from backend.copilot.model import ChatMessage, ChatSession
+from backend.copilot.model import ChatSession
 from backend.copilot.tracking import SOURCE
 from backend.util import posthog_client
 from backend.util.posthog_events import PostHogEvent
 
-from . import held
 from .action_shadow import Inputs, chat_unit, subject_kind
-from .arms.prompt import (
-    TRANSCRIPT_ROWS,
-    ArmCall,
-    BlockFacts,
-    Row,
-    assistant_rows,
-    user_text,
-)
+from .arms.prompt import ArmCall, BlockFacts, Row
 from .arms.rubric import RUBRIC_SHA256
 from .arms.stages import JEV_CONVERSATION_CHARS, LLM_CONVERSATION_CHARS, LLM_EFFORT
 from .arms.tuned import LLM_PROMPT_CHARS, judge_sonnet, judge_tuned
-from .arms.verdict import ArmVerdict
+from .arms.verdict import ArmVerdict, FailureReason
 from .policy import POLICY_VERSION, Effect, effect_for
+from .shadow_copy import rows_before
 from .subject import Subject
 
 logger = logging.getLogger(__name__)
@@ -99,14 +91,16 @@ def sampled_arms(session_id: str) -> list[tuple[Arm, float]]:
     ]
 
 
-def snapshot(session: ChatSession, tool_call_id: str) -> Snapshot | None:
+def snapshot(
+    session: ChatSession, tool_name: str, tool_call_id: str
+) -> Snapshot | None:
     """A copy of the chat rows before the call, for a chat some judge samples;
     None for any other. Taken before the call runs, from memory, and never
     raises: a failed copy is recorded as the judges' failure, not the gate's."""
     if not sampled_arms(session.session_id):
         return None
     try:
-        return Snapshot(rows=_rows_before(session.messages, tool_call_id))
+        return Snapshot(rows=rows_before(session.messages, tool_name, tool_call_id))
     except Exception:
         logger.warning("Shadow judges could not copy the chat", exc_info=True)
         return Snapshot(rows=None)
@@ -116,47 +110,70 @@ def arm_call(
     snapshot: Snapshot | None,
     *,
     tool_name: str,
-    args: dict[str, Any],
+    args_of: Callable[[], dict[str, Any]],
     user_messages: list[str],
     subject: Subject | None,
     effect: Effect,
     files: dict[str, str | None] | None,
 ) -> tuple[ArmCall | None, bool]:
     """What the judges decide on, and whether their inputs failed. No judge
-    gets a call no mode gates; ``args`` are the call's as the gate's own judge
-    reads them."""
+    gets a call no mode gates. ``args_of`` gives the call's arguments as the
+    gate's own judge reads them, copied only for a call some judge decides.
+    Never raises: a call that cannot be read is the judges' failure."""
     if snapshot is None or effect is Effect.UNGATED:
         return None, False
     if snapshot.rows is None:
         return None, True
-    call = ArmCall(
-        tool_name=tool_name,
-        args=args,
-        user_messages=tuple(user_messages),
-        rows=snapshot.rows,
-        block=_block_facts(subject),
-        unreadable=tuple(path for path, text in (files or {}).items() if text is None),
-    )
+    try:
+        call = ArmCall(
+            tool_name=tool_name,
+            args=args_of(),
+            user_messages=tuple(user_messages),
+            rows=snapshot.rows,
+            block=_block_facts(subject),
+            unreadable=tuple(
+                path for path, text in (files or {}).items() if text is None
+            ),
+        )
+    except Exception:
+        logger.warning(
+            f"Shadow judges could not read {tool_name}'s call", exc_info=True
+        )
+        return None, True
     return call, False
 
 
 def launch(user_id: str, read: Inputs | None, event: dict[str, Any]) -> None:
     """Start each sampled judge on the call in the background, or record why it
-    cannot judge it. ``event`` is the gate's shadow event's own fields."""
+    cannot judge it. ``event`` is the gate's shadow event's own fields. A judge
+    that cannot start costs no other judge its turn."""
     for arm, rate in sampled_arms(event["chat_session_id"]):
-        if read is None or read.arms_failed:
-            _record(user_id, arm, rate, event, read, _failed("inputs_failed"), 0)
-        elif read.arm_call is None:
-            continue
-        elif len(_in_flight[arm.name]) >= arm.max_in_flight:
-            SKIPPED.labels(arm=arm.name).inc()
-            _record(user_id, arm, rate, event, read, _failed("skipped_in_flight"), 0)
-        else:
-            task = asyncio.create_task(
-                _judge_and_record(user_id, arm, rate, event, read, read.arm_call)
+        try:
+            _start(user_id, arm, rate, read, event)
+        except Exception:
+            logger.warning(
+                f"Shadow judge {arm.name} could not start on {event['tool_name']}",
+                exc_info=True,
             )
-            _in_flight[arm.name].add(task)
-            task.add_done_callback(_in_flight[arm.name].discard)
+
+
+def _start(
+    user_id: str, arm: Arm, rate: float, read: Inputs | None, event: dict[str, Any]
+) -> None:
+    if read is None or read.arms_failed:
+        _record(user_id, arm, rate, event, read, _failed("inputs_failed"), 0)
+        return
+    if read.arm_call is None:
+        return
+    if len(_in_flight[arm.name]) >= arm.max_in_flight:
+        SKIPPED.labels(arm=arm.name).inc()
+        _record(user_id, arm, rate, event, read, _failed("skipped_in_flight"), 0)
+        return
+    task = asyncio.create_task(
+        _judge_and_record(user_id, arm, rate, event, read, read.arm_call)
+    )
+    _in_flight[arm.name].add(task)
+    task.add_done_callback(_in_flight[arm.name].discard)
 
 
 async def _judge_and_record(
@@ -184,9 +201,7 @@ async def _judge_and_record(
         logger.warning("Shadow judge could not record a decision", exc_info=True)
 
 
-def _failed(
-    reason: Literal["timeout", "skipped_in_flight", "inputs_failed", "judge_failed"],
-) -> ArmVerdict:
+def _failed(reason: FailureReason) -> ArmVerdict:
     return ArmVerdict(verdict="error", reason_code=reason)
 
 
@@ -222,7 +237,8 @@ def _record(
 
 @functools.cache
 def arm_version(name: str) -> str:
-    """Changes with anything that changes what the judge decides."""
+    """Changes with anything that changes what the judge records: what it
+    decides, and its cap and deadline, which decide its skips and timeouts."""
     arm = ARMS[name]
     parts = [
         name,
@@ -244,44 +260,7 @@ def _block_facts(subject: Subject | None) -> BlockFacts | None:
     block's own declaration, not one derived from the inputs."""
     if subject is None or not subject.key.startswith("block:"):
         return None
-    block = get_block(subject.key.removeprefix("block:"))
+    block = get_block_definition(subject.key.removeprefix("block:"))
     if block is None or block.effect is None:
         return None
     return BlockFacts(class_name=type(block).__name__, effect=block.effect)
-
-
-def _rows_before(messages: list[ChatMessage], tool_call_id: str) -> tuple[Row, ...]:
-    """The last ``TRANSCRIPT_ROWS`` messages before the one making the call,
-    copied as rows: what the user typed and what the assistant wrote and
-    called. Tool results are left out, as the judges never read them."""
-    # Deferred: copilot.service imports the tool registry, which imports the gate.
-    from backend.copilot.service import strip_injected_context_for_display
-
-    messages = without_stored_first_turn_memory(messages)
-    end = next(
-        (
-            index
-            for index in range(len(messages) - 1, -1, -1)
-            if _makes_call(messages[index], tool_call_id)
-        ),
-        len(messages),
-    )
-    rows: list[Row] = []
-    for message in messages[max(0, end - TRANSCRIPT_ROWS) : end]:
-        if message.role == "assistant":
-            rows.extend(assistant_rows(message.content, message.tool_calls))
-        elif (
-            message.role == "user"
-            and message.content
-            and not held.is_answer_row(message)
-        ):
-            typed = strip_injected_context_for_display(message.content)
-            if typed.strip():
-                rows.append(Row(role="user", text=user_text(typed)))
-    return tuple(rows)
-
-
-def _makes_call(message: ChatMessage, tool_call_id: str) -> bool:
-    return bool(tool_call_id) and any(
-        call.get("id") == tool_call_id for call in message.tool_calls or []
-    )

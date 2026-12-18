@@ -17,6 +17,7 @@ a run into a question, never the reverse.
 """
 
 import logging
+import uuid
 from functools import partial
 from typing import Any, Awaitable, Callable, Literal
 
@@ -221,6 +222,9 @@ async def check_action(
         return ALLOW
     assert user_id is not None
     if gating == "shadow":
+        # The MCP seam passes no id. A stand-in, like the one the SDK engine
+        # gives its tools, joins each judge's event to this call's alone.
+        tool_call_id = tool_call_id or f"sdk-{uuid.uuid4().hex[:12]}"
         await action_shadow.judge_later(
             user_id,
             session,
@@ -472,7 +476,7 @@ async def _shadow_inputs(
     # Taken before any await, so neither a later message nor a rolled-back
     # turn can change what the judge reads.
     user_messages = _typed_messages(session)
-    chat = shadow_arms.snapshot(session, tool_call_id)
+    chat = shadow_arms.snapshot(session, tool_name, tool_call_id)
     if await approved_on_card(
         tool_name, args, user_id, session.session_id, spend=False
     ):
@@ -486,7 +490,7 @@ async def _shadow_inputs(
     arm_call, arms_failed = shadow_arms.arm_call(
         chat,
         tool_name=tool_name,
-        args=_judged_args(args, files, None),
+        args_of=partial(_judged_args, args, files, None),
         user_messages=user_messages,
         subject=subject,
         effect=effect,

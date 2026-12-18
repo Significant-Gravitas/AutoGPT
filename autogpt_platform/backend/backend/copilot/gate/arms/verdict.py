@@ -11,6 +11,9 @@ Escalation = Literal[
     "jev_stop", "jev_error", "jev_off", "jev_overflow", "files_unreadable"
 ]
 Failed = Literal["jev", "llm", "jev+llm"]
+# Why a judge recorded no answer: its models failed, or the shadow ran out of
+# time, room or inputs for it.
+FailureReason = Literal["judge_failed", "timeout", "skipped_in_flight", "inputs_failed"]
 
 
 class ArmVerdict(BaseModel):
@@ -19,17 +22,9 @@ class ArmVerdict(BaseModel):
     tier: str | None = None
     auth: str | None = None
     decided_by: Literal["jev", "llm", "policy"] | None = None
-    # ``table``: the judge answered. The rest are why it could not: the call
-    # was too long, the models failed, or the shadow ran out of time, room or
-    # inputs for it.
-    reason_code: Literal[
-        "table",
-        "too_long",
-        "judge_failed",
-        "timeout",
-        "skipped_in_flight",
-        "inputs_failed",
-    ] = "table"
+    # ``table``: the judge answered; ``too_long``: the call was too long to
+    # send, an ask.
+    reason_code: Literal["table", "too_long"] | FailureReason = "table"
     # Why Sonnet was asked, in the tuned judge.
     escalated_for: Escalation | None = None
     stage1_outcome: Outcome | None = None
