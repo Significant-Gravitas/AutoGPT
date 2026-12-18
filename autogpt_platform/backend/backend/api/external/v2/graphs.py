@@ -297,8 +297,14 @@ async def list_graph_versions(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Graph #{graph_id} not found.",
         )
+    stripped_sub_graphs: dict[int, graph_db.BaseGraph] = {}
     return page.paged(
-        [Graph.from_internal(_shared_if_not_owner(g, auth.user_id)) for g in graphs],
+        [
+            Graph.from_internal(
+                _shared_if_not_owner(g, auth.user_id, stripped_sub_graphs)
+            )
+            for g in graphs
+        ],
         total_count,
     )
 
@@ -339,8 +345,8 @@ async def set_active_version(
     owned_by_caller(new_active_graph, auth, f"Graph #{graph_id}")
     organization_ids = await _writable_organizations(graph_id, auth)
 
-    # Not `get_graph(version=None)`, which returns the newest version, a draft
-    # included.
+    # Not `get_graph(version=None)`, which falls back to the newest version, a
+    # draft, when none is active.
     versions = await graph_db.get_graph_all_versions(
         graph_id, user_id=auth.user_id, organization_id=auth.organization_id
     )
@@ -488,10 +494,9 @@ async def list_graph_credential_requirements(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Graph #{graph_id} not found"
         )
 
-    requirements = await get_credential_requirements(
-        graph.credentials_input_schema, auth.user_id
+    return await get_credential_requirements(
+        graph.credentials_input_schema, auth.user_id, page
     )
-    return page.slice(requirements)
 
 
 @graphs_router.get(
@@ -575,8 +580,12 @@ async def _get_graph_version(
 
 
 def _shared_if_not_owner(
-    graph: graph_db.GraphModel, user_id: str
+    graph: graph_db.GraphModel,
+    user_id: str,
+    stripped_sub_graphs: dict[int, graph_db.BaseGraph] | None = None,
 ) -> graph_db.GraphModel:
     """As the internal graph routes answer: anyone but the owner, a colleague
     included, gets the copy without the owner's ids, credentials and secrets."""
-    return graph if graph.user_id == user_id else graph.shared_copy()
+    if graph.user_id == user_id:
+        return graph
+    return graph.shared_copy(stripped_sub_graphs)

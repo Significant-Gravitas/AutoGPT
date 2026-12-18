@@ -26,6 +26,7 @@ from backend.copilot.tools import (
     origin_disabled_tools,
     tool_names_in_groups,
 )
+from backend.util.testing import Rendezvous
 
 from ._test_data import make_session
 from .base import BaseTool
@@ -90,7 +91,7 @@ def team():
     _hireable_roster.cache_clear()
     with (
         patch(f"{_SR}.experts_db", MagicMock(return_value=db)),
-        patch(f"{_SR}.is_skills_feature_enabled", AsyncMock(return_value=False)),
+        patch(f"{_SR}.list_all_skills", AsyncMock(return_value=[])),
         patch(
             "backend.copilot.tools.find_capability.load_connection_state",
             AsyncMock(return_value=ConnectionState()),
@@ -204,7 +205,7 @@ async def test_an_expert_ids_validate_only_answer_is_not_held_by_the_judge(team)
     session.metadata.autopilot_mode = "auto"
     judge = AsyncMock(return_value=ContentVerdict(held=False))
     with (
-        patch("backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)),
+        patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True)),
         patch(
             "backend.copilot.gate.reads.get_flag_variant", AsyncMock(return_value=True)
         ),
@@ -239,6 +240,16 @@ def test_the_roster_shows_exactly_where_the_engines_let_hire_expert_run(
     assert may_hire(session) == ("hire_expert" not in hidden)
     # Teammates show whenever the flag is on, as delegate_to_expert does.
     assert "delegate_to_expert" not in hidden
+
+
+async def test_the_team_and_the_roster_are_read_side_by_side(team):
+    meet = Rendezvous(2)
+    team.list_experts.side_effect = meet.returning([HIRED_VERA])
+    team.list_templates.side_effect = meet.returning([JULES, VERA])
+
+    entries = await session_expert_entries(USER, make_session(USER))
+
+    assert {e.id for e in entries} == {"expert:tpl-jules", "teammate:exp-vera"}
 
 
 async def test_an_expert_session_sees_its_teammates_and_no_roster(team):

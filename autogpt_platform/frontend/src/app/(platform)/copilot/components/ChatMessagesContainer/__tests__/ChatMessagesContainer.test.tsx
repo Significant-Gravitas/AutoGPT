@@ -4,9 +4,18 @@ import { PendingQuestionsContext } from "../../QuestionDock/PendingQuestionsCont
 import { PendingOnboardingContext } from "../../ExpertOnboardingCard/PendingOnboardingContext";
 import { act } from "@testing-library/react";
 import type { UIDataTypes, UIMessage, UITools } from "ai";
-import { render, screen, cleanup } from "@/tests/integrations/test-utils";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@/tests/integrations/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatMessagesContainer } from "../ChatMessagesContainer";
+import {
+  DroppedSendError,
+  UnconfirmedSendError,
+} from "../../../stream/turnRuntime";
 import { buildKickoffMessage } from "../../../expertKickoff";
 import type { TurnStatsMap } from "../../../helpers/convertChatSessionToUiMessages";
 
@@ -686,6 +695,27 @@ describe("ChatMessagesContainer — error banner dedup", () => {
     expect(screen.getByTestId("chat-error-banner")).toBeDefined();
   });
 
+  it("hands a send no check could confirm to the page to send again", () => {
+    const onResend = vi.fn();
+    render(
+      <ChatMessagesContainer
+        {...baseProps}
+        error={new UnconfirmedSendError("u-1")}
+        status="error"
+        onResend={onResend}
+        messages={[
+          {
+            id: "u-1",
+            role: "user",
+            parts: [{ type: "text", text: "go" }],
+          },
+        ]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    expect(onResend).toHaveBeenCalledTimes(1);
+  });
+
   it("suppresses the trailing banner when the last assistant message carries an error marker", () => {
     render(
       <ChatMessagesContainer
@@ -713,6 +743,52 @@ describe("ChatMessagesContainer — error banner dedup", () => {
     );
     expect(screen.queryByTestId("chat-error-banner")).toBeNull();
   });
+
+  it.each([
+    ["an unconfirmed prompt", new UnconfirmedSendError("u-2")],
+    [
+      "a prompt the network dropped",
+      new DroppedSendError("u-2", new TypeError("Failed to fetch")),
+    ],
+  ])(
+    "keeps Send again for %s sent after an earlier turn's error marker",
+    (_case, error) => {
+      const onResend = vi.fn();
+      render(
+        <ChatMessagesContainer
+          {...baseProps}
+          error={error}
+          status="error"
+          onResend={onResend}
+          messages={[
+            {
+              id: "u-1",
+              role: "user",
+              parts: [{ type: "text", text: "go" }],
+            },
+            {
+              id: "a-1",
+              role: "assistant",
+              parts: [
+                {
+                  type: "text",
+                  text: "[__COPILOT_ERROR_f7a1__] SDK stream error: Prompt is too long",
+                },
+              ],
+            },
+            {
+              id: "u-2",
+              role: "user",
+              parts: [{ type: "text", text: "try once more" }],
+            },
+          ]}
+        />,
+      );
+      expect(screen.getByTestId("chat-error-banner")).toBeDefined();
+      fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+      expect(onResend).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("suppresses the trailing banner when the marker is retryable", () => {
     render(

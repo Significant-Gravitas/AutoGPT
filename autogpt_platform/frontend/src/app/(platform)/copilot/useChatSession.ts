@@ -52,6 +52,11 @@ import {
   setStreamShadowRate,
 } from "./stream/turnShadow";
 import { ReportedSendError } from "./helpers/reportedSendError";
+import {
+  isOnboardingInterviewSession,
+  isRememberedInterviewSession,
+  rememberInterviewSession,
+} from "./components/ChatMessagesContainer/InterviewSurfaceContext";
 import { getRemovedChat } from "./helpers/removedChat";
 import { backgroundRefreshInterval } from "./helpers/backgroundSubtasks";
 
@@ -575,6 +580,21 @@ export function useChatSession({
       ? (sessionQuery.data.data.metadata?.autopilot_mode ?? null)
       : null;
 
+  const isInterviewRead =
+    sessionQuery.data?.status === 200 &&
+    isOnboardingInterviewSession(sessionQuery.data.data.metadata);
+  const interviewReadId =
+    isInterviewRead && sessionQuery.data?.status === 200
+      ? sessionQuery.data.data.id
+      : null;
+  // A read that says the session is an interview is remembered, so the tab
+  // still knows after the read itself is dropped from the cache.
+  useEffect(() => {
+    if (interviewReadId) rememberInterviewSession(interviewReadId);
+  }, [interviewReadId]);
+  const isInterviewSession =
+    isRememberedInterviewSession(sessionId) || isInterviewRead;
+
   const sessionSentFrom =
     sessionQuery.data?.status === 200
       ? getSessionSentFrom(sessionQuery.data.data.metadata)
@@ -615,6 +635,7 @@ export function useChatSession({
     sessionChatStatus,
     sessionSentFrom,
     sessionAutopilotMode,
+    isInterviewSession,
   };
 }
 

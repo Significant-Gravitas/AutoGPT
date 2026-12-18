@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates from 6 to 11 November 2026: Otto's plan shown before your trial, Wix for your team and a Create and start button for new Experts."
+layout:
+  description:
+    visible: false
+---
+
 # Your plan before your trial, Wix for your team, and Otto replies on a short brain dump
 
 *November 6 – November 11, 2026*

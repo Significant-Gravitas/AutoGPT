@@ -257,7 +257,6 @@ class RemoveRedditPostBlock(Block):
                 ("success", True),
             ],
             test_mock={"remove_post": lambda creds, post_id, spam, mod_note: True},
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -319,7 +318,6 @@ class ApproveRedditPostBlock(Block):
                 ("success", True),
             ],
             test_mock={"approve_post": lambda creds, post_id: True},
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -373,7 +371,6 @@ class LockRedditPostBlock(Block):
                 ("locked", True),
             ],
             test_mock={"set_lock": lambda creds, post_id, lock: lock},
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -466,7 +463,6 @@ class BanSubredditUserBlock(Block):
             test_mock={
                 "ban_user": lambda creds, subreddit, username, duration, reason, mod_note, ban_message: True
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -547,7 +543,6 @@ class UnbanSubredditUserBlock(Block):
                 ("success", True),
             ],
             test_mock={"unban_user": lambda creds, subreddit, username: True},
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -620,7 +615,6 @@ class SendModMailBlock(Block):
             test_mock={
                 "send_modmail": lambda creds, subreddit, to_username, subject, body: "mock_conv_id"
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 

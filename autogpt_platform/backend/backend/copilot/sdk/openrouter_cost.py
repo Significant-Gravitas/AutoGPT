@@ -141,7 +141,17 @@ async def _fetch_generation_cost(
                     sorted(payload.keys())[:10],
                 )
                 return None
-            return float(cost)
+            cost_usd = float(cost)
+            logger.info(
+                f"{log_prefix} OpenRouter generation {gen_id}: "
+                f"model={payload.get('model')} provider={payload.get('provider_name')} "
+                f"latency_ms={payload.get('latency')} "
+                f"generation_ms={payload.get('generation_time')} "
+                f"prompt_tokens={payload.get('native_tokens_prompt')} "
+                f"cached_tokens={payload.get('native_tokens_cached')} "
+                f"completion_tokens={payload.get('native_tokens_completion')}"
+            )
+            return cost_usd
         except Exception as exc:  # noqa: BLE001
             # Network / transport errors are retryable.
             last_error = exc

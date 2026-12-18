@@ -1,7 +1,16 @@
+---
+description: Rename Exa Websets imports and replace their metadata.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Websets Import Update
 <!-- MANUAL: file_description -->
 Blocks for renaming Exa Websets imports and replacing their metadata.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Update Import
 

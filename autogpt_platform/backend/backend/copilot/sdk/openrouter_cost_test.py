@@ -2,14 +2,29 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 
 from backend.copilot.model import ChatSession
-from backend.copilot.sdk.openrouter_cost import record_turn_cost_from_openrouter
+from backend.copilot.sdk import openrouter_cost
+from backend.copilot.sdk.openrouter_cost import (
+    _fetch_generation_cost,
+    record_turn_cost_from_openrouter,
+)
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_backoff(monkeypatch):
+    """Keep every retry attempt but skip the real 30.5 s of backoff."""
+    monkeypatch.setattr(
+        openrouter_cost,
+        "_BACKOFF_SECONDS",
+        (0.0,) * len(openrouter_cost._BACKOFF_SECONDS),
+    )
 
 
 def _session() -> ChatSession:
@@ -181,18 +196,14 @@ class TestRecordTurnCostFromOpenRouter:
         Fall back to the caller's estimate and log — the rate-limit
         counter stays populated with the best available number."""
         fallback = 0.05
-        seq = iter(
-            [
-                httpx.Response(200, json=_mock_generation_response(0.03)),
-                httpx.Response(404, text="not found"),
-                httpx.Response(404, text="not found"),
-                httpx.Response(404, text="not found"),
-                httpx.Response(404, text="not found"),
-            ]
-        )
+        calls: dict[str, int] = {}
 
-        async def _get(self, *args, **kwargs):  # noqa: ARG001
-            return next(seq)
+        async def _get(self, *args, params, **kwargs):  # noqa: ARG001
+            gen_id = params["id"]
+            calls[gen_id] = calls.get(gen_id, 0) + 1
+            if gen_id == "gen-a":
+                return httpx.Response(200, json=_mock_generation_response(0.03))
+            return httpx.Response(404, text="not found")
 
         with (
             patch(
@@ -217,6 +228,8 @@ class TestRecordTurnCostFromOpenRouter:
                 api_key="sk-or-test",
                 log_prefix="[test]",
             )
+        # gen-b used every attempt before the lookup gave up.
+        assert calls == {"gen-a": 1, "gen-b": openrouter_cost._MAX_RETRIES}
         mock_persist.assert_called_once()
         assert mock_persist.call_args.kwargs["cost_usd"] == fallback
 
@@ -307,8 +320,10 @@ class TestRecordTurnCostFromOpenRouter:
         counter isn't left empty.  At-worst parity with the pre-task
         behaviour."""
         fallback = 0.02
+        call_count = {"n": 0}
 
         async def _get(self, *args, **kwargs):  # noqa: ARG001
+            call_count["n"] += 1
             raise httpx.ConnectError("no network")
 
         with (
@@ -334,6 +349,7 @@ class TestRecordTurnCostFromOpenRouter:
                 api_key="sk-or-test",
                 log_prefix="[test]",
             )
+        assert call_count["n"] == openrouter_cost._MAX_RETRIES
         mock_persist.assert_called_once()
         assert mock_persist.call_args.kwargs["cost_usd"] == fallback
 
@@ -518,3 +534,46 @@ class TestRecordTurnCostFromOpenRouter:
         assert mock_persist.call_args.kwargs["cost_usd"] == pytest.approx(
             sum(costs_by_id.values()), rel=1e-9
         )
+
+
+@pytest.mark.asyncio
+async def test_logs_where_openrouter_routed_the_generation(caplog):
+    payload = _mock_generation_response(0.02)
+    payload["data"].update(
+        model="anthropic/claude-sonnet-5.5",
+        provider_name="Anthropic",
+        latency=812,
+        generation_time=2400,
+        native_tokens_cached=900,
+    )
+    client = MagicMock()
+    client.get = AsyncMock(return_value=httpx.Response(200, json=payload))
+
+    with caplog.at_level(logging.INFO, logger="backend.copilot.sdk.openrouter_cost"):
+        cost = await _fetch_generation_cost(client, "gen-1", "sk-or-test", "[test]")
+
+    assert cost == 0.02
+    assert (
+        "[test] OpenRouter generation gen-1: model=anthropic/claude-sonnet-5.5 "
+        "provider=Anthropic latency_ms=812 generation_ms=2400 prompt_tokens=1000 "
+        "cached_tokens=900 completion_tokens=50"
+    ) in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_sparse_generation_record_is_still_charged_and_logged(caplog):
+    client = MagicMock()
+    client.get = AsyncMock(
+        return_value=httpx.Response(200, json={"data": {"total_cost": 0.02}})
+    )
+
+    with caplog.at_level(logging.INFO, logger="backend.copilot.sdk.openrouter_cost"):
+        cost = await _fetch_generation_cost(client, "gen-1", "sk-or-test", "[test]")
+
+    assert cost == 0.02
+    assert client.get.await_count == 1
+    assert (
+        "[test] OpenRouter generation gen-1: model=None provider=None "
+        "latency_ms=None generation_ms=None prompt_tokens=None cached_tokens=None "
+        "completion_tokens=None"
+    ) in caplog.text

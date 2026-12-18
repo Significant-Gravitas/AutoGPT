@@ -1,9 +1,13 @@
+import { throwNotFoundErrorsLikeBrowsers } from "@/tests/integrations/translation";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ErrorEvent } from "@sentry/nextjs";
 
 const mirrorEvent = vi.hoisted(() => vi.fn((event: ErrorEvent) => event));
 vi.mock("@/services/analytics/sentry-posthog", () => ({
   createPostHogSentryProcessor: () => mirrorEvent,
+}));
+vi.mock("@/services/analytics/posthog-capture", () => ({
+  capturePostHogEvent: vi.fn(),
 }));
 
 const { initMock, reportingObserverIntegrationMock } = vi.hoisted(() => ({
@@ -21,6 +25,7 @@ vi.mock("@sentry/nextjs", () => {
 
   return {
     init: initMock,
+    getClient: () => undefined,
     reportingObserverIntegration: reportingObserverIntegrationMock,
     captureConsoleIntegration: stubIntegration("CaptureConsole"),
     extraErrorDataIntegration: stubIntegration("ExtraErrorData"),
@@ -35,8 +40,13 @@ vi.mock("@sentry/nextjs", () => {
   };
 });
 
+const nativeRemoveChild = Node.prototype.removeChild;
+const nativeInsertBefore = Node.prototype.insertBefore;
+
 afterEach(() => {
   vi.unstubAllEnvs();
+  Node.prototype.removeChild = nativeRemoveChild;
+  Node.prototype.insertBefore = nativeInsertBefore;
 });
 
 describe("Sentry client instrumentation", () => {
@@ -247,5 +257,23 @@ describe("Sentry client instrumentation", () => {
     expect(initMock.mock.calls[0][0].environment).toBe(
       "app:local-behave:local",
     );
+  });
+
+  it("keeps text a page translator replaced from throwing when React next updates it", async () => {
+    throwNotFoundErrorsLikeBrowsers();
+    vi.resetModules();
+    await import("../../instrumentation-client");
+
+    const parent = document.createElement("p");
+    parent.append("Due Friday");
+    const replacedByTranslator = document.createTextNode(
+      "Draft the weekly report",
+    );
+
+    expect(() => parent.removeChild(replacedByTranslator)).not.toThrow();
+    expect(() =>
+      parent.insertBefore(document.createElement("span"), replacedByTranslator),
+    ).not.toThrow();
+    expect(parent.innerHTML).toBe("Due Friday");
   });
 });

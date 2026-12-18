@@ -1,3 +1,10 @@
+---
+description: The Agent Library holds the agents you build or add from the Marketplace, where you run tasks, check their results and cost, and import or delete agents.
+layout:
+  description:
+    visible: false
+---
+
 # Agent Library
 
 ## Overview

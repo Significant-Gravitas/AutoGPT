@@ -70,9 +70,15 @@ export function useWorkspaceFileCards(sessionId: string | null) {
     if (files.length === 0) return;
     setIsZipping(true);
     try {
-      await downloadFilesAsZip(
+      const failed = await downloadFilesAsZip(
         files.map((f) => ({ id: f.item.id, name: f.item.name })),
       );
+      if (failed.length > 0) {
+        toast({
+          title: `Downloaded ${files.length - failed.length} of ${files.length} files`,
+          description: `Couldn't download: ${failed.join(", ")}`,
+        });
+      }
     } catch {
       toast({ title: "Download all failed", variant: "destructive" });
     }

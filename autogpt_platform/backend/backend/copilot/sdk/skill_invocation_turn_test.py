@@ -151,10 +151,6 @@ async def test_fresh_first_turn_command_reaches_the_sdk_query():
 
 def _skill_patches(resolve: AsyncMock) -> list[tuple[str, dict]]:
     return [
-        (
-            "backend.copilot.skill_invocation.is_skills_feature_enabled",
-            dict(new=AsyncMock(return_value=True)),
-        ),
         ("backend.copilot.skill_invocation.resolve_invocable_skill", dict(new=resolve)),
     ]
 

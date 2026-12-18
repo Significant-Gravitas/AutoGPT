@@ -53,7 +53,11 @@ from backend.data.sharing.execution_shares import (
     live_execution_share,
     soft_delete_and_unshare_execution,
 )
-from backend.data.tenancy import get_user_team_ids, visibility_filter
+from backend.data.tenancy import (
+    get_user_team_ids,
+    tenancy_for_new_row,
+    visibility_filter,
+)
 from backend.notifications.scoring import score_completed_run
 from backend.util import type as type_utils
 from backend.util.exceptions import (
@@ -63,7 +67,7 @@ from backend.util.exceptions import (
     NotFoundError,
     get_execution_failure_reason,
 )
-from backend.util.json import SafeJson
+from backend.util.json import SafeJson, sanitize_json
 from backend.util.models import Pagination
 from backend.util.retry import func_retry
 from backend.util.settings import Config
@@ -112,7 +116,6 @@ class ExecutionContext(BaseModel):
 
     # Safety settings
     human_in_the_loop_safe_mode: bool = True
-    sensitive_action_safe_mode: bool = False
     dry_run: bool = False  # When True, blocks are LLM-simulated, no real execution
 
     # User settings
@@ -139,13 +142,6 @@ class ExecutionContext(BaseModel):
     # Expert attribution: carried at runtime so billing can meter per-expert
     # spend and the executor can post run results into the expert's thread.
     expert_id: Optional[str] = None
-
-    # The chat that started this run, whose approval gate answers its review
-    # pauses; None for any run no chat started.
-    approval_chat_id: Optional[str] = None
-    # The workflow's own sensitive_action_safe_mode, before a chat forced the
-    # pause on; None on a context that predates it.
-    graph_sensitive_action_safe_mode: Optional[bool] = None
 
 
 # -------------------------- Models -------------------------- #
@@ -473,7 +469,7 @@ class GraphExecution(GraphExecutionMeta):
         }
 
         outputs: CompletedBlockOutput = reconstruct_run_outputs(
-            (exec.queue_time, exec.add_time, exec.input_data)
+            (exec.queue_time, exec.add_time, exec.input_data, exec.output_data)
             for exec in complete_node_executions
             if (block := get_block(exec.block_id))
             and block.block_type == BlockType.OUTPUT
@@ -738,6 +734,90 @@ async def get_graph_executions(
     return [GraphExecutionMeta.from_db(execution) for execution in executions]
 
 
+async def get_graph_execution_ids(
+    user_id: str,
+    statuses: list[ExecutionStatus],
+    organization_id: Optional[str] = None,
+    deleted: bool = False,
+) -> list[str]:
+    """
+    The IDs of a user's graph executions, newest first.
+
+    Reads the `id` column alone, for a caller that needs nothing else from
+    what may be many rows.
+
+    Args:
+        statuses: Only executions in one of these statuses
+        organization_id: Only executions stored in this org (an exact match);
+            every org's when not given
+        deleted: List the executions deleted from history instead of the
+            visible ones
+    """
+    org_filter = 'AND "organizationId" = $4' if organization_id is not None else ""
+    rows = await query_raw_with_schema(
+        f"""
+        SELECT "id"
+        FROM {{schema_prefix}}"AgentGraphExecution"
+        WHERE "userId" = $1
+          AND "isDeleted" = $2
+          AND "executionStatus"::text = ANY($3::text[])
+          {org_filter}
+        ORDER BY "createdAt" DESC
+        """,
+        user_id,
+        deleted,
+        [status.value for status in statuses],
+        *([organization_id] if organization_id is not None else []),
+    )
+    return [row["id"] for row in rows]
+
+
+async def get_graph_execution_status(
+    user_id: str, execution_id: str
+) -> ExecutionStatus | None:
+    """A user's graph execution's status, reading that column alone; None
+    when the user has no such execution in their history."""
+    rows = await query_raw_with_schema(
+        """
+        SELECT "executionStatus"::text AS "status"
+        FROM {schema_prefix}"AgentGraphExecution"
+        WHERE "id" = $1 AND "userId" = $2 AND "isDeleted" = false
+        """,
+        execution_id,
+        user_id,
+    )
+    return ExecutionStatus(rows[0]["status"]) if rows else None
+
+
+async def get_graph_execution_owners(
+    execution_ids: list[str],
+) -> dict[str, "GraphExecutionOwner"]:
+    """The owner and status of each listed graph execution still in its owner's
+    history, by execution ID, reading those columns alone.
+
+    ⚠️ No `user_id` check: for admin routes only.
+    """
+    rows = await query_raw_with_schema(
+        """
+        SELECT "id", "userId", "executionStatus"
+        FROM {schema_prefix}"AgentGraphExecution"
+        WHERE "id" = ANY($1::text[]) AND "isDeleted" = false
+        """,
+        execution_ids,
+    )
+    return {
+        row["id"]: GraphExecutionOwner(
+            user_id=row["userId"], status=row["executionStatus"]
+        )
+        for row in rows
+    }
+
+
+class GraphExecutionOwner(BaseModel):
+    user_id: str
+    status: ExecutionStatus
+
+
 async def get_graph_executions_count(
     user_id: Optional[str] = None,
     graph_id: Optional[str] = None,
@@ -748,6 +828,7 @@ async def get_graph_executions_count(
     started_time_lte: Optional[datetime] = None,
     updated_time_gte: Optional[datetime] = None,
     updated_time_lte: Optional[datetime] = None,
+    ended_time_gte: Optional[datetime] = None,
 ) -> int:
     """
     Get count of graph executions with optional filters.
@@ -762,6 +843,7 @@ async def get_graph_executions_count(
         started_time_lte: Optional maximum start time (when execution started running)
         updated_time_gte: Optional minimum update time
         updated_time_lte: Optional maximum update time
+        ended_time_gte: Optional minimum end time (terminal status reached)
 
     Returns:
         Count of matching graph executions
@@ -794,11 +876,58 @@ async def get_graph_executions_count(
             "lte": updated_time_lte or datetime.max.replace(tzinfo=timezone.utc),
         }
 
+    if ended_time_gte:
+        where_filter["endedAt"] = {"gte": ended_time_gte}
+
     if statuses:
         where_filter["OR"] = [{"executionStatus": status} for status in statuses]
 
     count = await AgentGraphExecution.prisma().count(where=where_filter)
     return count
+
+
+async def get_schedules_run_since(
+    user_id: str, since: list[tuple[str, datetime]]
+) -> list[bool]:
+    """For each (schedule, time) in *since*, whether a run of *user_id*'s
+    started from that schedule after that time: a schedule working again
+    since its skipped-runs alert was raised
+    (``Scheduler.skipped_runs_alerts_current``). A run that fails the
+    workflow's checks is skipped before its execution is created, so each one
+    found passed them.
+
+    One read for all of them: each schedule's latest run since the earliest
+    time asked, grouped in the database, so only the schedule ids and their
+    times come back. ``scheduleId`` has no index of its own; the read is
+    bounded by ``(userId, isDeleted, createdAt)``, the owner's runs since that
+    earliest time."""
+    if not since:
+        return []
+    rows = await AgentGraphExecution.prisma().group_by(
+        by=["scheduleId"],
+        where={
+            "userId": user_id,
+            "isDeleted": False,
+            "createdAt": {"gt": min(after for _, after in since)},
+            "scheduleId": {"in": sorted({schedule_id for schedule_id, _ in since})},
+        },
+        max={"createdAt": True},
+    )
+    latest: dict[str, datetime] = {}
+    for row in rows:
+        schedule_id = row.get("scheduleId")
+        created = (row.get("_max") or {}).get("createdAt")
+        if schedule_id is not None and created is not None:
+            # Grouped results come back as the engine sends them: times as
+            # text. The column is UTC, so a time without an offset is too.
+            parsed = datetime.fromisoformat(str(created))
+            latest[schedule_id] = (
+                parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            )
+    return [
+        schedule_id in latest and latest[schedule_id] > after
+        for schedule_id, after in since
+    ]
 
 
 class GraphExecutionsPaginated(BaseModel):
@@ -892,8 +1021,11 @@ async def get_graph_execution_meta(
     user_id: str,
     execution_id: str,
     organization_id: str | None = None,
+    include_deleted: bool = False,
 ) -> GraphExecutionMeta | None:
-    where: AgentGraphExecutionWhereInput = {"id": execution_id, "isDeleted": False}
+    where: AgentGraphExecutionWhereInput = {"id": execution_id}
+    if not include_deleted:
+        where["isDeleted"] = False
     if organization_id is not None:
         team_ids = await get_user_team_ids(user_id, organization_id)
         where["AND"] = _execution_visibility_filters(user_id, organization_id, team_ids)
@@ -962,6 +1094,34 @@ async def get_graph_execution(
     )
 
 
+async def get_unfinished_child_graph_execution_ids(
+    parent_exec_id: str, user_id: str | None = None
+) -> list[str]:
+    """The IDs of a run's child runs that have not finished, running ones
+    first, reading the `id` column alone; only `user_id`'s when given."""
+    user_filter = 'AND "userId" = $3' if user_id is not None else ""
+    rows = await query_raw_with_schema(
+        f"""
+        SELECT "id"
+        FROM {{schema_prefix}}"AgentGraphExecution"
+        WHERE "parentGraphExecutionId" = $1
+          AND "isDeleted" = false
+          AND "executionStatus"::text = ANY($2::text[])
+          {user_filter}
+        ORDER BY "executionStatus"::text = 'RUNNING' DESC
+        """,
+        parent_exec_id,
+        [
+            ExecutionStatus.QUEUED.value,
+            ExecutionStatus.INCOMPLETE.value,
+            ExecutionStatus.RUNNING.value,
+            ExecutionStatus.REVIEW.value,
+        ],
+        *([user_id] if user_id is not None else []),
+    )
+    return [row["id"] for row in rows]
+
+
 async def get_child_graph_executions(
     parent_exec_id: str,
 ) -> list[GraphExecutionMeta]:
@@ -1023,6 +1183,9 @@ async def create_graph_execution(
         if expert is None:
             raise ValueError(f"Expert #{expert_id} is unavailable")
 
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     result = await AgentGraphExecution.prisma().create(
         data={
             "agentGraphId": graph_id,
@@ -1060,8 +1223,7 @@ async def create_graph_execution(
             **({"scheduleId": schedule_id} if schedule_id else {}),
             **({"webhookId": webhook_id} if webhook_id else {}),
             **({"stats": Json({"is_dry_run": True})} if is_dry_run else {}),
-            # Tenancy dual-write fields
-            **({"organizationId": organization_id} if organization_id else {}),
+            "organizationId": organization_id,
             **({"teamId": team_id} if team_id else {}),
         },
         include=GRAPH_EXECUTION_INCLUDE_WITH_NODES,
@@ -1157,7 +1319,7 @@ async def upsert_execution_input(
     existing_execution = (
         await AgentNodeExecution.prisma().find_unique(
             where={"id": waiting[0]["id"]},
-            include={"Input": True, "GraphExecution": True},
+            include={"Input": {"order_by": {"time": "asc"}}, "GraphExecution": True},
         )
         if waiting
         else None
@@ -1239,15 +1401,39 @@ async def get_execution_outputs_by_node_exec_id(
     return dict(result)
 
 
+STARTABLE_GRAPH_EXECUTION_STATUSES = (
+    ExecutionStatus.QUEUED,
+    ExecutionStatus.INCOMPLETE,
+)
+
+
 async def update_graph_execution_start_time(
     graph_exec_id: str,
 ) -> GraphExecution | None:
-    res = await AgentGraphExecution.prisma().update(
-        where={"id": graph_exec_id},
+    """Move a run that has not started to RUNNING and stamp its start time.
+
+    The status check is part of the write, so a run that a stop already
+    terminated (or that has otherwise left QUEUED/INCOMPLETE) is not put back
+    to RUNNING. Returns None when nothing moved. That does not prove a stop:
+    the client retries a failed call, so a start that committed and lost its
+    answer is answered None by its retry, with the run RUNNING.
+    """
+    moved = await AgentGraphExecution.prisma().update_many(
+        where={
+            "id": graph_exec_id,
+            "executionStatus": {
+                "in": [s.value for s in STARTABLE_GRAPH_EXECUTION_STATUSES]
+            },
+        },
         data={
             "executionStatus": ExecutionStatus.RUNNING,
             "startedAt": datetime.now(tz=timezone.utc),
         },
+    )
+    if not moved:
+        return None
+    res = await AgentGraphExecution.prisma().find_unique(
+        where={"id": graph_exec_id},
         include=graph_execution_include(
             [*get_io_block_ids(), *get_webhook_block_ids()]
         ),
@@ -1290,6 +1476,43 @@ async def update_graph_execution_stats(
     reason to leave child rows untouched (e.g. resume flows or
     speculative writes that will be reconciled separately).
     """
+    if not await _write_graph_execution_stats(
+        graph_exec_id,
+        status,
+        stats,
+        cascade_running_children,
+        update_tenancy,
+        organization_id,
+        team_id,
+    ):
+        return None
+    graph_exec = await AgentGraphExecution.prisma().find_unique_or_raise(
+        where={"id": graph_exec_id},
+        include=graph_execution_include(
+            [*get_io_block_ids(), *get_webhook_block_ids()]
+        ),
+    )
+    return GraphExecution.from_db(graph_exec)
+
+
+async def update_graph_execution_status(
+    graph_exec_id: str, status: ExecutionStatus
+) -> bool:
+    """`update_graph_execution_stats` for a caller that needs nothing back:
+    whether the status was written, which it is only from a status it may
+    follow. The same ⚠️ applies."""
+    return await _write_graph_execution_stats(graph_exec_id, status)
+
+
+async def _write_graph_execution_stats(
+    graph_exec_id: str,
+    status: ExecutionStatus | None = None,
+    stats: GraphExecutionStats | None = None,
+    cascade_running_children: bool = True,
+    update_tenancy: bool = False,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+) -> bool:
     if not status and not stats and not update_tenancy:
         raise ValueError(
             f"Must provide either status or stats to update for execution {graph_exec_id}"
@@ -1339,7 +1562,7 @@ async def update_graph_execution_stats(
         # from (VALID_STATUS_TRANSITIONS), e.g. a second terminal write after
         # the run already finished. Nothing changed, so do not score it,
         # cascade its children, or hand back a row that suggests it did.
-        return None
+        return False
 
     if status in TERMINAL_GRAPH_EXECUTION_STATUSES:
         # Score the finished run for the Briefing while its stats are fresh.
@@ -1362,15 +1585,7 @@ async def update_graph_execution_stats(
                 {"error": f"graph_execution_{status.value.lower()}"},
             ),
         )
-
-    graph_exec = await AgentGraphExecution.prisma().find_unique_or_raise(
-        where={"id": graph_exec_id},
-        include=graph_execution_include(
-            [*get_io_block_ids(), *get_webhook_block_ids()]
-        ),
-    )
-
-    return GraphExecution.from_db(graph_exec)
+    return True
 
 
 async def update_node_execution_status_batch(
@@ -1442,6 +1657,102 @@ async def update_node_execution_status(
         return NodeExecutionResult.from_db(res)
 
     raise ValueError(f"Execution {node_exec_id} not found.")
+
+
+# How many moderation writes run at once: enough to mask a big run quickly,
+# few enough to leave the database manager's connection pool to other callers.
+MODERATION_WRITES_IN_FLIGHT = 10
+
+
+async def mark_node_executions_moderated(
+    graph_exec_id: str,
+    stats_patches: dict[str, dict[str, Any]],
+    from_statuses: list[ExecutionStatus],
+) -> list[NodeExecutionResult]:
+    """Moderation only: set node executions to FAILED and merge each entry of
+    `stats_patches` (node_exec_id -> error / cleared_inputs / cleared_outputs)
+    into that row's existing stats.
+
+    ⚠️ No `user_id` check: DO NOT USE without check in user-facing endpoints.
+
+    Output moderation fails nodes that already COMPLETED, which
+    VALID_STATUS_TRANSITIONS rejects on purpose, so this skips that map and
+    only writes rows of this run still in `from_statuses`. Don't use it for
+    anything else.
+
+    Returns this run's FAILED rows that carry their patch, re-read so they show
+    the masked data. That includes rows an earlier delivery of the same call
+    wrote, since the RPC client retries. Rows that don't carry their patch are
+    logged at error level: their content stays visible.
+    """
+    statuses = [s.value for s in from_statuses]
+    rows = await AgentNodeExecution.prisma().find_many(
+        where={
+            "id": {"in": list(stats_patches)},
+            "agentGraphExecutionId": graph_exec_id,
+            "executionStatus": {"in": statuses},
+        }
+    )
+    now = datetime.now(tz=timezone.utc)
+    for start in range(0, len(rows), MODERATION_WRITES_IN_FLIGHT):
+        await asyncio.gather(
+            *(
+                AgentNodeExecution.prisma().update_many(
+                    where={"id": row.id, "executionStatus": {"in": statuses}},
+                    data={
+                        "executionStatus": ExecutionStatus.FAILED,
+                        "endedTime": now,
+                        "stats": SafeJson(
+                            _moderated_stats(row.id, row.stats, stats_patches[row.id])
+                        ),
+                    },
+                )
+                for row in rows[start : start + MODERATION_WRITES_IN_FLIGHT]
+            )
+        )
+
+    failed = await AgentNodeExecution.prisma().find_many(
+        where={
+            "id": {"in": list(stats_patches)},
+            "agentGraphExecutionId": graph_exec_id,
+            "executionStatus": ExecutionStatus.FAILED,
+        },
+        include=EXECUTION_RESULT_INCLUDE,
+        order=EXECUTION_RESULT_ORDER,
+    )
+    masked = [row for row in failed if _has_patch(row.stats, stats_patches[row.id])]
+    if missed := set(stats_patches) - {row.id for row in masked}:
+        logger.error(
+            f"Graph execution #{graph_exec_id}: moderation could not clear "
+            f"{len(missed)} of {len(stats_patches)} node executions "
+            f"(not in {statuses}, or not in this run): {sorted(missed)}"
+        )
+    return [NodeExecutionResult.from_db(row) for row in masked]
+
+
+def _moderated_stats(
+    node_exec_id: str, existing: Any, patch: dict[str, Any]
+) -> dict[str, Any]:
+    """`patch` merged into a row's existing stats, or `patch` alone when the
+    merge doesn't validate: `NodeExecutionResult.from_db` drops stats it can't
+    validate, the moderation fields with them, which would unmask the row."""
+    merged = {**(existing if isinstance(existing, dict) else {}), **patch}
+    try:
+        NodeExecutionStats.model_validate(merged)
+    except (ValueError, ValidationError) as e:
+        logger.warning(
+            f"Node execution #{node_exec_id}: its stats don't validate, so "
+            f"moderation replaces them with its own fields and the rest is lost: {e}"
+        )
+        return patch
+    return merged
+
+
+def _has_patch(stats: Any, patch: dict[str, Any]) -> bool:
+    """Whether stored `stats` hold every field of `patch`, as stored: `SafeJson`
+    strips control characters."""
+    stored = stats if isinstance(stats, dict) else {}
+    return all(stored.get(key) == value for key, value in sanitize_json(patch).items())
 
 
 def _get_update_status_data(
@@ -1558,6 +1869,22 @@ async def get_node_executions(
     )
     res = [NodeExecutionResult.from_db(execution) for execution in executions]
     return res
+
+
+async def get_node_ids_by_node_exec_id(
+    graph_exec_id: str, node_exec_ids: list[str]
+) -> dict[str, str]:
+    """⚠️ No `user_id` check: DO NOT USE without check in user-facing endpoints.
+
+    Maps each of `node_exec_ids` that belongs to the run to its node id,
+    reading only those rows and nothing joined to them.
+    """
+    if not node_exec_ids:
+        return {}
+    executions = await AgentNodeExecution.prisma().find_many(
+        where={"id": {"in": node_exec_ids}, "agentGraphExecutionId": graph_exec_id},
+    )
+    return {execution.id: execution.agentNodeId for execution in executions}
 
 
 async def get_latest_node_execution(
@@ -1751,17 +2078,21 @@ class RedisExecutionEventBus(RedisEventBus[ExecutionEvent]):
         graph_exec_id: str,
     ):
         """Truncate oversized payloads, then publish to per-exec + per-graph channels."""
-        limit = config.max_message_size_limit // 2
-        if isinstance(event, GraphExecutionEvent):
-            event.inputs = truncate(event.inputs, limit)
-            event.outputs = truncate(event.outputs, limit)
-        elif isinstance(event, NodeExecutionEvent):
-            event.input_data = truncate(event.input_data, limit)
-            event.output_data = truncate(event.output_data, limit)
+        _truncate_payloads(event)
 
         # Publisher fans out: per-exec and per-graph watchers.
         super().publish_event(event, exec_channel(user_id, graph_id, graph_exec_id))
         super().publish_event(event, graph_all_channel(user_id, graph_id))
+
+
+def _truncate_payloads(event: ExecutionEvent) -> None:
+    limit = config.max_message_size_limit // 2
+    if isinstance(event, GraphExecutionEvent):
+        event.inputs = truncate(event.inputs, limit)
+        event.outputs = truncate(event.outputs, limit)
+    elif isinstance(event, NodeExecutionEvent):
+        event.input_data = truncate(event.input_data, limit)
+        event.output_data = truncate(event.output_data, limit)
 
 
 class AsyncRedisExecutionEventBus(AsyncRedisEventBus[ExecutionEvent]):
@@ -1799,13 +2130,8 @@ class AsyncRedisExecutionEventBus(AsyncRedisEventBus[ExecutionEvent]):
         graph_exec_id: str,
     ):
         """Truncate oversized payloads, then publish to per-exec + per-graph channels."""
-        limit = config.max_message_size_limit // 2
-        if isinstance(event, GraphExecutionEvent):
-            event.inputs = truncate(event.inputs, limit)
-            event.outputs = truncate(event.outputs, limit)
-        elif isinstance(event, NodeExecutionEvent):
-            event.input_data = truncate(event.input_data, limit)
-            event.output_data = truncate(event.output_data, limit)
+        # Cutting a large payload is CPU-bound, so it runs off the event loop.
+        await asyncio.to_thread(_truncate_payloads, event)
 
         await super().publish_event(
             event, exec_channel(user_id, graph_id, graph_exec_id)

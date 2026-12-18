@@ -30,9 +30,8 @@ ExpertRunStatus = Literal[
 ]
 
 AI_DISCLOSURE_RULE = "The expert discloses that it is AI when acting externally."
-# Only some outward calls are actually gated for approval — is_irreversible_action
-# (backend/blocks/_base.py) marks only the irreversible blocks — so this is
-# phrased as expert behaviour, not a platform guarantee.
+# The platform gates outward calls only through the chat's approval gate, when
+# it is on, so this is phrased as expert behaviour, not a platform guarantee.
 EXTERNAL_ACTION_APPROVAL_RULE = "The expert asks for approval before acting externally."
 # Dual-audience: this tuple is both Soul-drawer UI copy and injected LLM
 # instruction text. Reword for one audience without silently breaking the other.
@@ -309,6 +308,10 @@ class Expert(BaseModel):
     boundaries: str
     protected_soul_rules: list[str]
     is_template: bool
+    # Roster templates only (``experts.visibility``): a draft is shown only to
+    # staff, and an access flag only to the users that PostHog flag is on for.
+    is_draft: bool = False
+    access_flag: str | None = None
     source_template_id: str | None
     is_archived: bool
     workflows: list[ExpertWorkflowRef]
