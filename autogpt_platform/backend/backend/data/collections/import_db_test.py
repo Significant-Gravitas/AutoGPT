@@ -89,7 +89,7 @@ async def test_a_file_becomes_a_new_collection_with_the_chosen_types_and_key(
     "file, key, message",
     [
         (INVOICES, "supplier", "empty or repeated"),
-        (b"id,name\n01,Oko\n1,Lumen\n", "id", "empty or repeated"),
+        (b"id,name\n1.0,Oko\n1,Lumen\n", "id", "empty or repeated"),
         (b"due,name\n2026-11-30,Oko\n2026-11-30,Lumen\n", "due", "can't be the key"),
     ],
     ids=["same text", "same number", "a date"],

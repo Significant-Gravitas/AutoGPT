@@ -70,6 +70,8 @@ def test_a_file_past_a_limit_is_refused_by_name(raw: bytes, message: str) -> Non
         (["$1,200", "$340.50", ""], FieldType.NUMBER, "$"),
         (["12%", "7.5%"], FieldType.NUMBER, "%"),
         (["3", "-4", ".5"], FieldType.NUMBER, None),
+        (["02134", "10001"], FieldType.TEXT, None),
+        (["0.5", "0", "10"], FieldType.NUMBER, None),
         (["$3", "€4"], FieldType.NUMBER, None),
         (["yes", "No", "TRUE"], FieldType.CHECKBOX, None),
         (["2026-11-30", "2026-01-02"], FieldType.DATE, None),

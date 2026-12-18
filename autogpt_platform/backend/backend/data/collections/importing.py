@@ -55,6 +55,8 @@ _GUARDED = ("=", "+", "-", "@", "\t", "\r")
 _NUMBER = re.compile(
     r"(?P<unit>[$€£])?\s*(?P<n>-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|-?\.\d+)\s*(?P<pct>%)?"
 )
+# A zip code or an id keeps its leading zero only as text.
+_LEADING_ZERO = re.compile(r"[$€£]?\s*-?0\d")
 _TRUE, _FALSE = {"true", "yes"}, {"false", "no"}
 _MAX_OPTION_CHARS = 60
 _MAX_CHOICE_CHARS = 100
@@ -164,7 +166,7 @@ def guess(name: str, values: list[str]) -> ImportColumn:
     if not filled:
         return ImportColumn(name=name, type=FieldType.TEXT)
     numbers = [_NUMBER.fullmatch(v) for v in filled]
-    if all(numbers):
+    if all(numbers) and not any(_LEADING_ZERO.match(v) for v in filled):
         units = {m["unit"] or ("%" if m["pct"] else None) for m in numbers if m}
         unit = units.pop() if len(units) == 1 else None
         return ImportColumn(name=name, type=FieldType.NUMBER, unit=unit)
