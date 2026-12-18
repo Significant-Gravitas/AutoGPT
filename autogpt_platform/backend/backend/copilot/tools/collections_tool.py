@@ -361,7 +361,8 @@ def catalogue() -> dict[str, Any]:
             "{field, direction}, limit}",
             "delete_rows": "collection, row_ids; asks the user first",
             "change_schema": "collection, change {rename?, add_fields?, "
-            "remove_fields?, key_field?, clear_key?}; asks the user first",
+            "remove_fields?, rename_fields [{field, to}]?, change_types "
+            "[{field, type}]?, key_field?, clear_key?}; asks the user first",
             "delete_collection": "collection; asks the user first",
         },
         "field_types": [t.value for t in FieldType],
@@ -376,6 +377,11 @@ def catalogue() -> dict[str, Any]:
             "lte",
             "empty",
             "not_empty",
+            "today",
+            "before_today",
+            "last_days",
+            "next_days",
+            "this_month",
         ],
         "limits": {
             "collections": MAX_COLLECTIONS_PER_USER,
@@ -385,7 +391,8 @@ def catalogue() -> dict[str, Any]:
             "rows_per_call": MAX_ROWS_PER_CALL,
         },
         "notes": [
-            "Dates are 2026-11-22 or 2026-11-22T14:00:00Z.",
+            "Dates are 2026-11-22 or 2026-11-22T14:00:00Z; last_days and "
+            "next_days take a number of days as value.",
             "A person's edit to a cell stands over a different value you write; "
             "the page offers them yours.",
         ],
@@ -455,7 +462,12 @@ def _outside_names(*collections: CollectionInfo | None) -> list[Any]:
     writes; nothing for a collection the owner named and shaped."""
     parts: list[Any] = []
     for c in (c for c in collections if c):
-        named = [f.name for f in c.fields if f.named_from_outside]
+        named = [
+            name
+            for f in c.fields
+            if f.named_from_outside
+            for name in (f.name, *f.aliases)
+        ]
         if c.named_from_outside:
             named.insert(0, c.name)
         parts += [named] if named else []

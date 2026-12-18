@@ -1,7 +1,8 @@
 import pytest
+from pydantic import TypeAdapter
 
 from backend.api.features.pages.collection_design import (
-    CollectionTableSection,
+    CollectionSection,
     collection_problems,
 )
 from backend.api.features.pages.collection_resolve import _with_unit
@@ -23,6 +24,24 @@ def test_a_unit_sits_where_it_is_read(unit: str | None, shown: str) -> None:
     assert _with_unit("1,200", unit) == shown
 
 
+_FILTERED_SECTIONS = {
+    "table": lambda f: {"kind": "collection_table", "columns": ["amount"], "filter": f},
+    "numbers": lambda f: {
+        "kind": "collection_numbers",
+        "numbers": [{"label": "Open", "op": "count", "filter": f}],
+    },
+    "board": lambda f: {
+        "kind": "collection_board",
+        "group_by": "stage",
+        "card_title": "title",
+        "filter": f,
+    },
+    "cards": lambda f: {"kind": "collection_cards", "card_title": "title", "filter": f},
+    "chart": lambda f: {"kind": "collection_chart", "group_by": "stage", "filter": f},
+}
+
+
+@pytest.mark.parametrize("kind", list(_FILTERED_SECTIONS))
 @pytest.mark.parametrize(
     "condition, problem",
     [
@@ -33,27 +52,29 @@ def test_a_unit_sits_where_it_is_read(unit: str | None, shown: str) -> None:
     ],
 )
 def test_a_filter_the_query_would_refuse_is_a_design_problem(
-    condition: dict, problem: str | None
+    kind: str, condition: dict, problem: str | None
 ) -> None:
     ledger = CollectionInfo.model_validate(
         {
             "id": "c1",
             "name": "Invoices",
-            "fields": [{"name": "amount", "type": "number"}],
+            "fields": [
+                {"name": "amount", "type": "number"},
+                {"name": "title", "type": "text"},
+                {"name": "stage", "type": "select", "options": ["Open", "Won"]},
+            ],
             "revision": 1,
             "updated_at": "2026-11-22T09:00:00Z",
         }
     )
-    table = CollectionTableSection.model_validate(
+    section = TypeAdapter(CollectionSection).validate_python(
         {
-            "kind": "collection_table",
             "source": {"type": "collection", "id": "c1"},
-            "columns": ["amount"],
-            "filter": [condition],
+            **_FILTERED_SECTIONS[kind]([condition]),
         }
     )
 
-    problems = collection_problems(table, ledger)
+    problems = collection_problems(section, ledger)
 
     if problem is None:
         assert problems == []

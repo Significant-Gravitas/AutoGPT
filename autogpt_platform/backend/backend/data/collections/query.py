@@ -5,7 +5,9 @@ bound parameter; the SQL text holds nothing a design, a block input or a
 person typed.
 """
 
+from datetime import date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from .fields import FieldSet, coerce
 from .model import (
@@ -19,16 +21,20 @@ from .model import (
 )
 
 _ORDERED = {FieldType.NUMBER, FieldType.DATE}
+RELATIVE_OPS = frozenset(
+    {"today", "before_today", "last_days", "next_days", "this_month"}
+)
 # A time as fields.py stores it; anything else in a date cell is a calendar date.
 _STORED_TIME = "____-__-__T__:__:__Z"
 _WALL_TIME = 'YYYY-MM-DD"T"HH24:MI:SS'
 
 
 class Params:
-    def __init__(self, *initial: Any, zone: str = "UTC"):
+    def __init__(self, *initial: Any, today: date | None = None, zone: str = "UTC"):
         self.values: list[Any] = list(initial)
-        # The owner's time zone, which a stored time's day is read in.
+        # The owner's time zone, which a stored time's day and today are read in.
         self.zone = zone
+        self.today = today or datetime.now(ZoneInfo(zone)).date()
 
     def add(self, value: Any) -> str:
         self.values.append(value)
@@ -70,6 +76,7 @@ def where_clause(fields: FieldSet, query: RowQuery | None, params: Params) -> st
 def where_conditions(
     fields: FieldSet, conditions: list[Condition], params: Params
 ) -> str:
+    """*conditions* alone, for an aggregate, which takes no search or chips."""
     return where_clause(fields, RowQuery(conditions=conditions), params)
 
 
@@ -98,12 +105,33 @@ def aggregate_expr(fields: FieldSet, aggregate: Aggregate, params: Params) -> st
     return f"{function}({_number(params.add(field.name))})::float8"
 
 
+def group_expr(field: CollectionField, bucket: str | None, params: Params) -> str:
+    """The label rows are grouped under: a select's option, or a date's day,
+    week (its Monday) or month."""
+    name = params.add(field.name)
+    if field.type is FieldType.SELECT:
+        return _text(name)
+    if field.type is not FieldType.DATE:
+        raise CollectionError(
+            f"A chart groups by a select or a date field; '{field.name}' is "
+            f"{field.type.value}"
+        )
+    day = _day(name, params)
+    if bucket == "month":
+        return f"left({day}, 7)"
+    if bucket == "week":
+        return f"to_char(date_trunc('week', ({day})::date), 'YYYY-MM-DD')"
+    return day
+
+
 def _condition(fields: FieldSet, condition: Condition, params: Params) -> str:
     field = fields.require(condition.field)
     op = condition.op
     if op in ("empty", "not_empty"):
         empty = _is_empty(field, params.add(field.name))
         return empty if op == "empty" else f"NOT {empty}"
+    if op in RELATIVE_OPS:
+        return _relative(field, op, condition.value, params)
     if condition.value is None:
         raise CollectionError(f"'{op}' on '{field.name}' needs a value")
     if op == "is":
@@ -161,6 +189,36 @@ def _compare(field: CollectionField, op: str, value: Any, params: Params) -> str
     bound, zone = params.add(converted), params.add(params.zone)
     wall = f"to_char(({bound})::timestamptz AT TIME ZONE {zone}::text, '{_WALL_TIME}')"
     return f"{_wall(name, params)} {sign} {wall}"
+
+
+def _relative(field: CollectionField, op: str, value: Any, params: Params) -> str:
+    if field.type is not FieldType.DATE:
+        raise CollectionError(
+            f"'{op}' applies to date fields; '{field.name}' is {field.type.value}"
+        )
+    day = _day(params.add(field.name), params)
+    today = params.today
+    if op == "today":
+        return f"{day} = {params.add(today.isoformat())}"
+    if op == "before_today":
+        return f"{day} < {params.add(today.isoformat())}"
+    if op == "this_month":
+        return f"left({day}, 7) = {params.add(today.isoformat()[:7])}"
+    days = timedelta(days=_day_count(op, value))
+    start, end = (today - days, today) if op == "last_days" else (today, today + days)
+    return f"{day} BETWEEN {params.add(start.isoformat())} AND {params.add(end.isoformat())}"
+
+
+def _day_count(op: str, value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise CollectionError(f"'{op}' takes a number of days")
+    try:
+        days = int(float(value))
+    except (ValueError, OverflowError):
+        raise CollectionError(f"'{op}' takes a number of days") from None
+    if not 1 <= days <= 366:
+        raise CollectionError(f"'{op}' takes 1 to 366 days")
+    return days
 
 
 def _is_empty(field: CollectionField, name: str) -> str:

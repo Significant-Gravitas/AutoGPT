@@ -4,6 +4,10 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from backend.api.features.pages.resolved import (
+    BoardColumn,
+    PageCollectionBoard,
+    PageCollectionCards,
+    PageCollectionChart,
     PageCollectionNumbers,
     PageCollectionTable,
     PageLatestResult,
@@ -25,6 +29,7 @@ from backend.data.collections.model import (
 
 from . import flag_disabled_tools, get_available_tools
 from .design_page import (
+    _PREVIEW_CELL_CHARS,
     _PREVIEW_CHARS,
     DESIGN_PAGE_TOOL,
     DesignPageTool,
@@ -192,6 +197,48 @@ async def test_long_collection_tables_are_cut_so_the_card_still_gets_its_page(
     assert len(first.rows[0].values["note_0"]) == 200
 
 
+@pytest.mark.asyncio
+async def test_long_cards_and_boards_are_cut_so_the_card_still_gets_its_page() -> None:
+    rows = _long_table(0).rows[:24]
+    note = PageTableColumn(field="note_0", type=FieldType.TEXT)
+    source = {"collection_id": "c0", "collection_name": "Research notes"}
+    cards = PageCollectionCards(
+        kind="collection_cards",
+        index=0,
+        card_title=note,
+        card_fields=[note],
+        rows=rows,
+        total=24,
+        **source,
+    )
+    board = PageCollectionBoard(
+        kind="collection_board",
+        index=1,
+        group_by="stage",
+        card_title=note,
+        card_fields=[note],
+        read_only=False,
+        **source,
+        columns=[BoardColumn(option=o, rows=rows, total=24) for o in ("New", "Done")],
+    )
+
+    response = await _preview(ResolvedPage(title="Research", sections=[cards, board]))
+    alone = await _preview(ResolvedPage(title="Research", sections=[board]))
+
+    assert response.clipped is True and response.page is not None
+    shown_cards, shown_board = response.page.sections
+    assert isinstance(shown_cards, PageCollectionCards)
+    assert isinstance(shown_board, PageCollectionBoard) and shown_board.read_only
+    assert alone.page is not None
+    (only_board,) = alone.page.sections
+    assert isinstance(only_board, PageCollectionBoard)
+    # Cut like a table's cells, a dozen cards fit: in the cards, or on a board alone.
+    on_board = [row for column in only_board.columns for row in column.rows]
+    assert 12 <= len(shown_cards.rows) < 24 and len(on_board) >= 12
+    cut = {len(row.values["note_0"]) for row in [*shown_cards.rows, *on_board]}
+    assert cut == {_PREVIEW_CELL_CHARS}
+
+
 def _long_table(index: int) -> PageCollectionTable:
     """50 rows of 8 notes, each note 2,000 characters."""
     notes = [f"note_{n}" for n in range(8)]
@@ -270,25 +317,11 @@ def test_a_page_declares_the_names_someone_else_gave_its_collection(
     # Neither is a column, yet the key field and a hand-edited field show by name.
     table.key_field = "lead_id"
     table.rows[0].manual_fields = ["budget", 'say "hi"']
-    pipeline = CollectionInfo(
-        id="c0",
-        name="Pipeline",
-        fields=[
-            CollectionField(name=n, type=FieldType.TEXT, named_from_outside=outside)
-            for n, outside in [
-                ("stage", from_outside),
-                ("note", False),
-                ("lead_id", from_outside),
-                ("budget", from_outside),
-                ('say "hi"', from_outside),
-                # Named by a workflow, but not on this page: nothing to locate.
-                ("deal_size", from_outside),
-            ]
-        ],
-        key_field="lead_id",
-        revision=1,
-        updated_at=datetime.now(UTC),
-        named_from_outside=from_outside,
+    fields = {"stage": from_outside, "note": False, "lead_id": from_outside}
+    named = {"budget": from_outside, 'say "hi"': from_outside}
+    # Named by a workflow, but not on this page: nothing to locate.
+    pipeline = _pipeline(
+        "c0", fields | named | {"deal_size": from_outside}, from_outside
     )
     numbers = PageCollectionNumbers(
         kind="collection_numbers",
@@ -309,6 +342,115 @@ def test_a_page_declares_the_names_someone_else_gave_its_collection(
         [["Pipeline", "stage", "lead_id", "budget", 'say "hi"'], ["Pipeline"]]
         if from_outside
         else []
+    )
+
+
+@pytest.mark.parametrize("from_outside", [True, False], ids=["a workflow's", "owner's"])
+def test_cards_a_board_and_a_chart_declare_the_names_someone_else_gave(
+    from_outside: bool,
+) -> None:
+    deal = PageTableColumn(
+        field="deal", type=FieldType.TEXT, named_from_outside=from_outside
+    )
+    note = PageTableColumn(field="note", type=FieldType.TEXT)
+    source = {
+        "collection_id": "c1",
+        "collection_name": "Pipeline",
+        "collection_named_from_outside": from_outside,
+    }
+    cards = PageCollectionCards.model_validate(
+        {
+            **source,
+            "kind": "collection_cards",
+            "index": 0,
+            "card_title": deal,
+            "card_fields": [note],
+            "rows": [],
+            "total": 0,
+        }
+    )
+    board = PageCollectionBoard.model_validate(
+        {
+            **source,
+            "kind": "collection_board",
+            "index": 1,
+            "group_by": "stage",
+            "card_title": note,
+            "card_fields": [deal],
+            "columns": [],
+            "read_only": True,
+        }
+    )
+    chart = PageCollectionChart.model_validate(
+        {**source, "kind": "collection_chart", "index": 2}
+    )
+
+    # "stage" groups the board and is on no card, so only the board shows it.
+    fields = {"deal": from_outside, "note": False, "stage": from_outside}
+    pipeline = _pipeline("c1", fields, from_outside)
+
+    parts = _outside_parts(
+        ResolvedPage(title="Leads", sections=[cards, board, chart]),
+        PageSources(collections={"c1": pipeline}),
+    )
+
+    names = [p for p in parts if isinstance(p, list) and "Pipeline" in p]
+    on_board = ["Pipeline", "deal", "stage"]
+    expected = [["Pipeline", "deal"], on_board, ["Pipeline"]]
+    assert names == (expected if from_outside else [])
+
+
+def test_learned_card_options_are_judged_even_when_no_row_matches() -> None:
+    learned = PageTableColumn(
+        field="stage", type=FieldType.SELECT, options=["Learned stage"]
+    )
+    title = PageTableColumn(field="deal", type=FieldType.TEXT)
+    source = {"collection_id": "c1", "collection_name": "Pipeline"}
+    cards = PageCollectionCards.model_validate(
+        {
+            **source,
+            "kind": "collection_cards",
+            "index": 0,
+            "card_title": title,
+            "card_fields": [learned],
+            "rows": [],
+            "total": 0,
+        }
+    )
+    board = PageCollectionBoard.model_validate(
+        {
+            **source,
+            "kind": "collection_board",
+            "index": 1,
+            "group_by": "deal",
+            "card_title": learned,
+            "card_fields": [],
+            "columns": [],
+            "read_only": True,
+        }
+    )
+
+    for section in (cards, board):
+        parts = _outside_parts(
+            ResolvedPage(title="Leads", sections=[section]), PageSources()
+        )
+        assert ["Learned stage"] in parts, section.kind
+
+
+def _pipeline(
+    collection_id: str, fields: dict[str, bool], named_from_outside: bool
+) -> CollectionInfo:
+    """Pipeline, each field named by a workflow (True) or by the owner."""
+    return CollectionInfo(
+        id=collection_id,
+        name="Pipeline",
+        fields=[
+            CollectionField(name=n, type=FieldType.TEXT, named_from_outside=outside)
+            for n, outside in fields.items()
+        ],
+        revision=1,
+        updated_at=datetime.now(UTC),
+        named_from_outside=named_from_outside,
     )
 
 

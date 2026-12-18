@@ -2,44 +2,119 @@
 
 import asyncio
 import unicodedata
+from datetime import date
 from typing import Any
 
-from backend.copilot.tools.render_ui_models import StatItem, StatsBlock
+from backend.copilot.tools.render_ui_models import (
+    ChartBlock,
+    ChartSeries,
+    StatItem,
+    StatsBlock,
+)
 from backend.data.collections.model import (
     Aggregate,
     CollectionField,
     CollectionRowRecord,
+    Condition,
     FieldType,
     RowQuery,
 )
 
-from .collection_design import CollectionNumbersSection, CollectionTableSection
-from .resolved import PageCollectionNumbers, PageCollectionTable, PageTableColumn
+from .collection_design import (
+    CollectionBoardSection,
+    CollectionCardsSection,
+    CollectionChartSection,
+    CollectionNumbersSection,
+    CollectionTableSection,
+    RowButton,
+    section_buttons,
+)
+from .resolved import (
+    BoardColumn,
+    PageButton,
+    PageCollectionBoard,
+    PageCollectionCards,
+    PageCollectionChart,
+    PageCollectionNumbers,
+    PageCollectionTable,
+    PageSection,
+    PageTableColumn,
+)
 from .row_sources import RowSource
+from .sources import PageSources
 
 TABLE_PAGE_ROWS = 50
+BOARD_COLUMN_ROWS = 25
+# ChartBlock's own limits: 50 points, 60-character labels.
+CHART_POINTS = 50
+CHART_LABEL_CHARS = 60
+NO_VALUE = "No value"
 
 
-async def resolve_table(
+async def resolve_collection(
     index: int,
+    section: Any,
+    source: RowSource,
+    sources: PageSources,
+    user_id: str,
+    today: date,
+    zone: str,
+) -> PageSection:
+    by_name = _by_name(source.fields)
+    buttons = _buttons(section_buttons(section), sources, by_name)
+    button_fields = {f for b in section_buttons(section) for f in b.inputs.values()}
+    keep = {
+        by_name[n.casefold()].name for n in button_fields if n.casefold() in by_name
+    }
+    base = {
+        "index": index,
+        "collection_id": source.id,
+        "collection_name": source.name,
+        "collection_named_from_outside": source.named_from_outside,
+    }
+    if isinstance(section, CollectionTableSection):
+        return await _table(
+            section, source, user_id, today, zone, by_name, keep, buttons, base
+        )
+    if isinstance(section, CollectionNumbersSection):
+        return await _numbers(section, source, user_id, today, by_name, base)
+    if isinstance(section, CollectionBoardSection):
+        return await _board(
+            section, source, user_id, today, zone, by_name, keep, buttons, base
+        )
+    if isinstance(section, CollectionCardsSection):
+        return await _cards(
+            section, source, user_id, today, zone, by_name, keep, buttons, base
+        )
+    assert isinstance(section, CollectionChartSection)
+    return await _chart(section, source, user_id, today, by_name, base)
+
+
+async def _table(
     section: CollectionTableSection,
     source: RowSource,
     user_id: str,
+    today: date,
     zone: str,
+    by_name: dict[str, CollectionField],
+    keep: set[str],
+    buttons: list[PageButton],
+    base: dict[str, Any],
 ) -> PageCollectionTable:
-    by_name = _by_name(source.fields)
     shown = [by_name[c.casefold()] for c in section.columns if c.casefold() in by_name]
     page = await source.query(
         user_id,
-        RowQuery(conditions=section.filter, sort=section.sort, limit=TABLE_PAGE_ROWS),
+        RowQuery(
+            conditions=section.filter,
+            sort=section.sort,
+            limit=TABLE_PAGE_ROWS,
+            today=today,
+        ),
     )
-    names = {field.name for field in shown}
+    names = {field.name for field in shown} | keep
     return PageCollectionTable(
         kind="collection_table",
-        index=index,
-        collection_id=source.id,
-        collection_name=source.name,
-        collection_named_from_outside=source.named_from_outside,
+        **base,
         title=section.title,
         columns=[_column(f, zone) for f in shown],
         dropped_columns=[c for c in section.columns if c.casefold() not in by_name],
@@ -50,16 +125,23 @@ async def resolve_table(
         sort=section.sort,
         read_only=not (section.editable and source.writable),
         key_field=source.key_field,
+        buttons=buttons,
     )
 
 
-async def resolve_numbers(
-    index: int, section: CollectionNumbersSection, source: RowSource, user_id: str
+async def _numbers(
+    section: CollectionNumbersSection,
+    source: RowSource,
+    user_id: str,
+    today: date,
+    by_name: dict[str, CollectionField],
+    base: dict[str, Any],
 ) -> PageCollectionNumbers:
-    by_name = _by_name(source.fields)
     values = await asyncio.gather(
         *(
-            source.aggregate(user_id, [Aggregate(op=n.op, field=n.field)], n.filter)
+            source.aggregate(
+                user_id, [Aggregate(op=n.op, field=n.field)], n.filter, today
+            )
             for n in section.numbers
         )
     )
@@ -74,20 +156,192 @@ async def resolve_numbers(
     ]
     return PageCollectionNumbers(
         kind="collection_numbers",
-        index=index,
-        collection_id=source.id,
-        collection_name=source.name,
-        collection_named_from_outside=source.named_from_outside,
+        **base,
         block=StatsBlock(type="stats", items=items),
     )
 
 
-def _by_name(fields: list[CollectionField]) -> dict[str, CollectionField]:
-    found: dict[str, CollectionField] = {}
-    for field in fields:
-        for name in (field.name, *field.aliases):
-            found[name.casefold()] = field
-    return found
+async def _board(
+    section: CollectionBoardSection,
+    source: RowSource,
+    user_id: str,
+    today: date,
+    zone: str,
+    by_name: dict[str, CollectionField],
+    keep: set[str],
+    buttons: list[PageButton],
+    base: dict[str, Any],
+) -> PageCollectionBoard:
+    group = by_name[section.group_by.casefold()]
+    title = by_name[section.card_title.casefold()]
+    fields = [by_name[f.casefold()] for f in section.card_fields]
+    options: list[str | None] = [*group.options, None]
+    pages = await asyncio.gather(
+        *(
+            source.query(
+                user_id,
+                RowQuery(
+                    conditions=[*section.filter, _in_column(group, option)],
+                    limit=BOARD_COLUMN_ROWS,
+                    today=today,
+                ),
+            )
+            for option in options
+        )
+    )
+    names = {group.name, title.name, *(f.name for f in fields)} | keep
+    columns = [
+        BoardColumn(
+            option=option,
+            rows=[_only(row, names) for row in page.rows],
+            total=page.total,
+        )
+        for option, page in zip(options, pages)
+        if option is not None or page.total
+    ]
+    return PageCollectionBoard(
+        kind="collection_board",
+        **base,
+        title=section.title,
+        group_by=group.name,
+        card_title=_column(title, zone),
+        card_fields=[_column(f, zone) for f in fields],
+        columns=columns,
+        read_only=not (section.editable and source.writable),
+        buttons=buttons,
+    )
+
+
+async def _cards(
+    section: CollectionCardsSection,
+    source: RowSource,
+    user_id: str,
+    today: date,
+    zone: str,
+    by_name: dict[str, CollectionField],
+    keep: set[str],
+    buttons: list[PageButton],
+    base: dict[str, Any],
+) -> PageCollectionCards:
+    title = by_name[section.card_title.casefold()]
+    fields = [by_name[f.casefold()] for f in section.card_fields]
+    page = await source.query(
+        user_id,
+        RowQuery(
+            conditions=section.filter,
+            sort=section.sort,
+            limit=section.limit,
+            today=today,
+        ),
+    )
+    names = {title.name, *(f.name for f in fields)} | keep
+    return PageCollectionCards(
+        kind="collection_cards",
+        **base,
+        title=section.title,
+        card_title=_column(title, zone),
+        card_fields=[_column(f, zone) for f in fields],
+        rows=[_only(row, names) for row in page.rows],
+        total=page.total,
+        buttons=buttons,
+    )
+
+
+async def _chart(
+    section: CollectionChartSection,
+    source: RowSource,
+    user_id: str,
+    today: date,
+    by_name: dict[str, CollectionField],
+    base: dict[str, Any],
+) -> PageCollectionChart:
+    group = by_name[section.group_by.casefold()]
+    measured = by_name.get((section.value_field or "").casefold())
+    groups = await source.group(
+        user_id,
+        group.name,
+        Aggregate(op=section.value, field=measured.name if measured else None),
+        bucket=section.bucket if group.type is FieldType.DATE else None,
+        conditions=section.filter,
+        today=today,
+    )
+    # An average, min or max of no values has no point to plot; a sum of none is 0.
+    points = [g for g in groups if g.value is not None or section.value == "sum"]
+    block = None
+    if points:
+        shown = points[-CHART_POINTS:]
+        name = "Rows" if section.value == "count" or measured is None else measured.name
+        block = ChartBlock(
+            type="chart",
+            title=_with_count(section.title, len(shown), len(points)),
+            kind=section.chart,
+            x_labels=[
+                _clip(_group_label(g.label, section.bucket, group)) for g in shown
+            ],
+            series=[ChartSeries(name=name, values=[g.value or 0.0 for g in shown])],
+            unit=measured.unit if measured and section.value != "count" else None,
+        )
+    return PageCollectionChart(
+        kind="collection_chart", **base, title=section.title, block=block
+    )
+
+
+def _buttons(
+    buttons: list[RowButton],
+    sources: PageSources,
+    by_name: dict[str, CollectionField],
+) -> list[PageButton]:
+    resolved = []
+    for button in buttons:
+        target = sources.workflows.get(button.workflow)
+        if target is None:
+            continue
+        # Rows carry each field's current name, not a design's alias or casing.
+        inputs: dict[str, str] = {}
+        for name, field in button.inputs.items():
+            found = by_name.get(field.casefold())
+            inputs[name] = found.name if found else field
+        resolved.append(
+            PageButton(
+                label=button.label,
+                library_agent_id=target.id,
+                graph_id=target.graph_id,
+                graph_version=target.graph_version,
+                inputs=inputs,
+            )
+        )
+    return resolved
+
+
+def _in_column(group: CollectionField, option: str | None) -> Condition:
+    if option is None:
+        return Condition(field=group.name, op="empty")
+    return Condition(field=group.name, op="is", value=option)
+
+
+def _group_label(label: str | None, bucket: str, field: CollectionField) -> str:
+    if label is None:
+        return NO_VALUE
+    if field.type is FieldType.DATE and bucket == "week":
+        return f"Week of {label}"
+    return label
+
+
+def _clip(text: str) -> str:
+    if len(text) <= CHART_LABEL_CHARS:
+        return text
+    return text[: CHART_LABEL_CHARS - 1] + "…"
+
+
+def _with_count(title: str | None, shown: int, total: int) -> str | None:
+    if shown == total:
+        return title
+    note = f"{shown} of {total} points"
+    if not title:
+        return note
+    # Only the title is shortened: the note is all that says points were left out.
+    room = 120 - len(note) - 3
+    return f"{title if len(title) <= room else title[: room - 1] + '…'} · {note}"
 
 
 def _column(field: CollectionField, zone: str) -> PageTableColumn:
@@ -99,6 +353,14 @@ def _column(field: CollectionField, zone: str) -> PageTableColumn:
         unit=field.unit,
         named_from_outside=field.named_from_outside,
     )
+
+
+def _by_name(fields: list[CollectionField]) -> dict[str, CollectionField]:
+    found: dict[str, CollectionField] = {}
+    for field in fields:
+        for name in (field.name, *field.aliases):
+            found[name.casefold()] = field
+    return found
 
 
 def _only(row: CollectionRowRecord, names: set[str]) -> CollectionRowRecord:

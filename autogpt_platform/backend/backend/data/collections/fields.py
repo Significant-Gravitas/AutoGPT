@@ -142,6 +142,17 @@ def coerce(field: CollectionField, value: Any, *, zone: str = "UTC") -> Any:
     return _COERCERS[field.type](value)
 
 
+def as_stored(field: CollectionField, value: Any, *, zone: str = "UTC") -> Any:
+    """*value* in the form a write to *field* stores it, options matched without
+    case but never added; a time without a zone read in *zone*."""
+    converted = coerce(field, value, zone=zone)
+    if field.type not in (FieldType.SELECT, FieldType.MULTI_SELECT):
+        return converted
+    if not isinstance(converted, list):
+        return _known_option(field, converted) or converted
+    return list(dict.fromkeys(_known_option(field, o) or o for o in converted))
+
+
 def infer_type(value: Any) -> FieldType:
     if isinstance(value, bool):
         return FieldType.CHECKBOX
