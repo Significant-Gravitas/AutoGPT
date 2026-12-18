@@ -82,12 +82,22 @@ async def send_cookie_consent_at_sign_in(
     user_id: str, report: CookieConsentReport | None
 ) -> None:
     """Record a signing-in browser's answer, if it has one, then send the
-    account's stored answer whether or not that changed it: one `$set` a
-    sign-in puts right one PostHog dropped earlier."""
-    if report is None:
+    account's stored answer whether or not that changed it, and even when
+    recording failed: one `$set` a sign-in puts right one PostHog dropped
+    earlier."""
+    stored = None
+    if report is not None:
+        try:
+            stored = (await record_cookie_consent(user_id, report)).value
+        except Exception:
+            logger.warning(
+                "Failed to record the cookie answer of %s at sign-in; sending "
+                "the stored one",
+                user_id,
+                exc_info=True,
+            )
+    if stored is None:
         stored = await get_cookie_marketing_consent(user_id)
-    else:
-        stored = (await record_cookie_consent(user_id, report)).value
     if stored is not None:
         _send_marketing_consent(user_id, stored)
 

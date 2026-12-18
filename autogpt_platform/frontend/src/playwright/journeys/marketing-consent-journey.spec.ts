@@ -274,6 +274,10 @@ test.describe("marketing consent on the PostHog person", () => {
         const next = state(name);
         await openCookieSettings(page);
         const answeredAt = await answerBanner(page, next.answer!);
+        // A page load under the new answer, for the browser to send PostHog
+        // or hold back: a change that keeps statistics allowed sends nothing
+        // new by itself.
+        await page.goto("/settings/account");
         await expectTheSpec(page, userID, next, () =>
           analytics
             .events()

@@ -515,7 +515,9 @@ def cookie_consent_db():
         return cookie_consent
     from backend.util.clients import get_database_manager_async_client
 
-    return get_database_manager_async_client()
+    # Fail fast: the trial events read this inline in Stripe's webhook, and a
+    # read that fails sends false (notifications/trial.py).
+    return get_database_manager_async_client(should_retry=False)
 
 
 def posthog_lifecycle_db():

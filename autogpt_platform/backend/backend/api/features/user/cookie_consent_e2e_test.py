@@ -6,8 +6,9 @@ scripted_model, run as its container runs it).
 The spec: after an entry, the last `marketing_consent` PostHog received for
 the user is the answer's (none without one), `signup_completed` carries it
 itself, a signed-in browser's report sends a `$set` only when the answer
-changes, every sign-in sends the stored answer again, an entry goes on when
-the answer can't be stored, and an admin acting as the user records nothing.
+changes, every sign-in sends the stored answer again (even when the new one
+can't be stored), an entry goes on when the answer can't be stored, and an
+admin acting as the user records nothing.
 The browser's half (Cookiebot, the hook, the Next server contexts) is
 frontend/src/playwright/journeys/marketing-consent-journey.spec.ts.
 """
@@ -33,7 +34,11 @@ from posthog import Posthog
 
 from backend.api.rest_api import app
 from backend.data import cookie_consent
-from backend.data.cookie_consent import get_cookie_marketing_consent
+from backend.data.cookie_consent import (
+    CookieConsentReport,
+    get_cookie_marketing_consent,
+    record_cookie_consent,
+)
 from backend.data.user import get_or_create_user
 from backend.util import posthog_client
 from backend.util.test import SpinTestServer
@@ -137,11 +142,7 @@ async def test_an_entry_goes_on_when_the_answer_cant_be_stored(
     account = _Account()
     if existing:
         await get_or_create_user(account.payload())
-
-    async def refused(*args, **kwargs) -> int:
-        raise RuntimeError("the database refused the write")
-
-    monkeypatch.setattr(cookie_consent, "execute_raw_with_schema", refused)
+    monkeypatch.setattr(cookie_consent, "execute_raw_with_schema", _refused_write)
     accepted = {"marketing": True, "answered_at": T.isoformat()}
 
     entered = await _as(client, account, "/api/auth/user", accepted)
@@ -157,6 +158,30 @@ async def test_an_entry_goes_on_when_the_answer_cant_be_stored(
         assert "subscription_tier" in _person_properties_set(events)
     else:
         assert [e["event"] for e in events].count("signup_completed") == 1
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_sign_in_whose_answer_cant_be_stored_sends_the_stored_one(
+    server: SpinTestServer,
+    client: httpx.AsyncClient,
+    fake_posthog: str,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    account = _Account()
+    await get_or_create_user(account.payload())
+    await record_cookie_consent(
+        account.user_id, CookieConsentReport(marketing=False, answered_at=T)
+    )
+    monkeypatch.setattr(cookie_consent, "execute_raw_with_schema", _refused_write)
+    # Given after the stored decline, so it would replace it if it were stored.
+    accepted = {"marketing": True, "answered_at": (T + timedelta(hours=1)).isoformat()}
+
+    signed_in = await _as(client, account, "/api/auth/user", accepted)
+
+    assert signed_in.status_code == 200, signed_in.text
+    assert signed_in.json()["id"] == account.user_id
+    assert _marketing_consents(_received(fake_posthog, account.user_id)) == [False]
+    assert await get_cookie_marketing_consent(account.user_id) is False
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -247,6 +272,10 @@ def _received(fake: str, distinct_id: str) -> list[dict]:
     query = urllib.parse.urlencode({"distinct_id": distinct_id})
     with urllib.request.urlopen(f"{fake}/__posthog__/events?{query}") as response:
         return json.load(response)["events"]
+
+
+async def _refused_write(*args, **kwargs) -> int:
+    raise RuntimeError("the database refused the write")
 
 
 def _person_properties_set(events: list[dict]) -> set[str]:

@@ -59,11 +59,15 @@ function renderPage() {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
   });
-  render(
-    <QueryClientProvider client={client}>
-      <MarketingConsentReporter />
-    </QueryClientProvider>,
-  );
+  function page() {
+    return (
+      <QueryClientProvider client={client}>
+        <MarketingConsentReporter />
+      </QueryClientProvider>
+    );
+  }
+  const { rerender } = render(page());
+  return { rerender: () => rerender(page()) };
 }
 
 function setCookies(value: string) {
@@ -163,6 +167,32 @@ describe("MarketingConsentReporter", () => {
       answered_at: new Date(SEEN_ASKING_AT).toISOString(),
     };
     expect(bodies).toEqual([asOfFirstSeen, asOfFirstSeen]);
+  });
+
+  it("dates that decline from when the page first saw Cookiebot ask, even before the user loaded", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(SEEN_ASKING_AT);
+    const bodies = captureReports();
+    auth.user = null;
+    document.cookie = `CookieConsent=${STORED_ACCEPT}; path=/`;
+
+    const page = renderPage();
+    installCookiebot();
+    act(() => {
+      window.dispatchEvent(new Event("CookiebotOnDialogDisplay"));
+    });
+    vi.setSystemTime(SEEN_ASKING_AT + 60_000);
+    auth.user = { id: "user-1" };
+    page.rerender();
+
+    await waitFor(() =>
+      expect(bodies).toEqual([
+        {
+          marketing: false,
+          answered_at: new Date(SEEN_ASKING_AT).toISOString(),
+        },
+      ]),
+    );
   });
 
   it("reports nothing while the visitor hasn't answered", async () => {

@@ -32,11 +32,11 @@ export function useReportMarketingConsent() {
   });
 
   useEffect(() => {
-    if (!userID) return;
     function reportAnswer() {
-      if (ImpersonationState.get()) return;
+      // Read before the user is known too: the first read that finds
+      // Cookiebot asking again sets the time its decline is reported with.
       const reading = readMarketingConsent();
-      if (!reading) return;
+      if (!userID || !reading || ImpersonationState.get()) return;
       const key = JSON.stringify([userID, reading.identity, reading.report]);
       if (lastReported === key) return;
       lastReported = key;
