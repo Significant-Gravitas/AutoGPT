@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from backend.api.features.workspace.preview import build_preview_response
 from backend.api.features.workspace.service import store_workspace_upload
-from backend.copilot.db import get_chat_session_expert_ids
+from backend.copilot.db import ChatSessionSource, get_chat_session_sources
 from backend.copilot.rate_limit import (
     enforce_payment_paywall,
     get_workspace_storage_limit_bytes,
@@ -220,6 +220,11 @@ class WorkspaceFileItem(BaseModel):
     # Hired expert whose conversation the file lives in; None for personal
     # Otto chats, Builder output and uploads outside a chat.
     expert_id: str | None = None
+    # The chat the file was made in, with its title, so identical-looking rows
+    # can be told apart and linked back to their conversation. None for files
+    # outside a chat (uploads, Builder output).
+    session_id: str | None = None
+    session_title: str | None = None
     # A skill package file or one of Otto's working files; only listed when
     # the caller asks for them with ``include_internal``.
     is_internal: bool = False
@@ -375,8 +380,8 @@ async def rename_workspace_file_route(
         await invalidate_skills_index_for_path(user_id, file.path)
     if renamed is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
-    expert_by_session = await _expert_ids_by_session(user_id, [renamed])
-    return _to_file_item(renamed, expert_by_session)
+    source_by_session = await _sources_by_session(user_id, [renamed])
+    return _to_file_item(renamed, source_by_session)
 
 
 @router.post(
@@ -450,20 +455,23 @@ def _session_id_of(path: str) -> str | None:
     return match.group(1) if match else None
 
 
-async def _expert_ids_by_session(
+async def _sources_by_session(
     user_id: str, files: list[WorkspaceFile]
-) -> dict[str, str | None]:
-    """Attribute listed files to the expert whose conversation they live in."""
+) -> dict[str, ChatSessionSource]:
+    """Attribute listed files to the chat (and expert) they live in."""
     session_ids = sorted({sid for f in files if (sid := _session_id_of(f.path))})
     if not session_ids:
         return {}
-    return await get_chat_session_expert_ids(user_id, session_ids)
+    return await get_chat_session_sources(user_id, session_ids)
 
 
 def _to_file_item(
-    f: WorkspaceFile, expert_by_session: dict[str, str | None]
+    f: WorkspaceFile, source_by_session: dict[str, ChatSessionSource]
 ) -> WorkspaceFileItem:
     session_id_of_file = _session_id_of(f.path)
+    # A session that is gone (or not the caller's) is left out of the lookup;
+    # the file then carries no chat link rather than a dead one.
+    source = source_by_session.get(session_id_of_file) if session_id_of_file else None
     return WorkspaceFileItem(
         id=f.id,
         name=f.name,
@@ -474,9 +482,9 @@ def _to_file_item(
         metadata=f.metadata or {},
         origin=_derive_origin(f.metadata),
         created_at=f.created_at.isoformat(),
-        expert_id=(
-            expert_by_session.get(session_id_of_file) if session_id_of_file else None
-        ),
+        expert_id=source.expert_id if source else None,
+        session_id=session_id_of_file if source else None,
+        session_title=source.title if source else None,
         is_internal=f.is_internal,
     )
 
@@ -660,10 +668,10 @@ async def list_workspace_files(
     files = await manager.list_files(**list_kwargs)
     has_more = len(files) > limit
     page = files[:limit]
-    expert_by_session = await _expert_ids_by_session(user_id, page)
+    source_by_session = await _sources_by_session(user_id, page)
 
     return ListFilesResponse(
-        files=[_to_file_item(f, expert_by_session) for f in page],
+        files=[_to_file_item(f, source_by_session) for f in page],
         offset=offset,
         has_more=has_more,
     )

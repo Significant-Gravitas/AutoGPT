@@ -8,10 +8,12 @@ import type { Variants } from "framer-motion";
 import { useFileDrag } from "../../WorkspaceFolders/useFileDrag";
 import { ExpertBadge } from "../ExpertBadge";
 import { FileActionsMenu } from "../FileActionsMenu";
+import { FileSource } from "../FileSource";
 import {
   formatFileSize,
   formatRelativeDate,
   getFileTypeIcon,
+  formatFullDate,
   getFileTypeLabel,
 } from "../helpers";
 import { STAGGER_CAP, STAGGER_STEP_S } from "../ArtifactsTable/row-layout";
@@ -20,6 +22,8 @@ import { duration, ease } from "@/components/styles/motion";
 
 interface Props {
   file: WorkspaceFileItem;
+  /** The folder the listing is scoped to; `null` outside any folder. */
+  currentFolderId: string | null;
   onOpen: (file: WorkspaceFileItem) => void;
   /** Position in the grid; drives the small entrance stagger. */
   index?: number;
@@ -47,7 +51,12 @@ const REDUCED_CARD_VARIANTS: Variants = {
   show: { opacity: 1, transition: { duration: duration.base } },
 };
 
-export function ArtifactCard({ file, onOpen, index = 0 }: Props) {
+export function ArtifactCard({
+  file,
+  currentFolderId,
+  onOpen,
+  index = 0,
+}: Props) {
   const typeIcon = getFileTypeIcon(file.mime_type, file.name);
   const reduceMotion = useReducedMotion();
   const { handleDragStart, handleDragEnd } = useFileDrag([file.id], file.name);
@@ -94,10 +103,21 @@ export function ArtifactCard({ file, onOpen, index = 0 }: Props) {
               <Text variant="small" tone="muted" className="truncate">
                 {getFileTypeLabel(file.mime_type, file.name)} ·{" "}
                 {formatFileSize(file.size_bytes)} ·{" "}
-                {formatRelativeDate(file.created_at)}
+                <span
+                  className="pointer-events-auto"
+                  title={formatFullDate(file.created_at)}
+                  data-testid="artifacts-card-date"
+                >
+                  {formatRelativeDate(file.created_at)}
+                </span>
               </Text>
               <ExpertBadge expertId={file.expert_id} className="shrink-0" />
             </div>
+            <FileSource
+              file={file}
+              currentFolderId={currentFolderId}
+              className="pointer-events-auto"
+            />
           </div>
           <div className="pointer-events-auto">
             <FileActionsMenu file={file} />

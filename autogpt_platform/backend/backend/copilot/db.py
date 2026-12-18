@@ -96,6 +96,29 @@ async def get_chat_session_expert_ids(
     return {row.id: row.expertId for row in rows}
 
 
+class ChatSessionSource(BaseModel):
+    """Where a chat session came from: its expert (if any) and its title."""
+
+    expert_id: str | None = None
+    title: str | None = None
+
+
+async def get_chat_session_sources(
+    user_id: str, session_ids: list[str]
+) -> dict[str, ChatSessionSource]:
+    """Map each of *user_id*'s sessions in *session_ids* to its expert and
+    title. Sessions that do not belong to the user are left out."""
+    if not session_ids:
+        return {}
+    rows = await PrismaChatSession.prisma().find_many(
+        where={"id": {"in": session_ids}, "userId": user_id}
+    )
+    return {
+        row.id: ChatSessionSource(expert_id=row.expertId, title=row.title)
+        for row in rows
+    }
+
+
 async def get_chat_session_metadata(session_id: str) -> ChatSessionInfo | None:
     """Get chat session metadata (without messages) for ownership validation."""
     session = await PrismaChatSession.prisma().find_unique(
