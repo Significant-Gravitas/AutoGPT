@@ -3,12 +3,11 @@
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
-import { creditsToUsdLabel } from "@/lib/credits";
 import { cn } from "@/lib/utils";
 import { PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 import { SpendMeter } from "../../components/ExpertTeamCard/components/SpendMeter";
-import { getWeeklySpend } from "../../helpers";
+import { getWeeklySpend, getWeeklySpendLabel } from "../../helpers";
 import { EditBudgetDialog } from "./EditBudgetDialog/EditBudgetDialog";
 import { ShortWindowMeter } from "./ShortWindowMeter";
 
@@ -63,9 +62,7 @@ export function ExpertBudgetSection({ expert, color, className }: Props) {
           weight="medium"
           tone={color ? "inherit" : "secondary"}
         >
-          {weeklySpend
-            ? `${creditsToUsdLabel(weeklySpend.spent)} / ${creditsToUsdLabel(weeklySpend.budget)}`
-            : "No budget"}
+          {getWeeklySpendLabel(expert)}
         </Text>
       </div>
       <SpendMeter

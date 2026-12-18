@@ -14,6 +14,7 @@ daily and 5-hour limits and the spend-approval window read from these.
 """
 
 import logging
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -78,17 +79,21 @@ def window_end(window: SpendWindow, now: datetime | None = None) -> datetime:
     return start + timedelta(days=7)
 
 
-async def add_weekly_spend(expert_id: str, amount: int) -> None:
-    """Add *amount* credits (may be negative for refund reconciliation) to
-    the expert's current week and day counters. Never raises — a metering
-    failure must not fail the charge that triggered it."""
+async def add_weekly_spend(expert_id: str, amount: float) -> None:
+    """Add *amount* credits (may be negative for refund reconciliation, and
+    fractional for chat turns that cost under a credit) to the expert's
+    current week, day and 5-hour counters. Never raises — a metering failure
+    must not fail the charge that triggered it."""
     if amount == 0:
         return
     try:
         redis = await get_redis_async()
         for window in ALL_WINDOWS:
             key = spend_key(expert_id, window)
-            total = await redis.incrby(key, amount)
+            # Always the float increment: Redis refuses INCRBY on a key that
+            # already holds a fraction, which would drop a block charge that
+            # lands after a sub-credit chat turn. INCRBYFLOAT accepts both.
+            total = await redis.incrbyfloat(key, amount)
             if amount < 0 and total < 0:
                 # A refund for a charge made before this window began (or
                 # before an owner reset it) must not bank credit against
@@ -102,7 +107,7 @@ async def add_weekly_spend(expert_id: str, amount: int) -> None:
         )
 
 
-def add_weekly_spend_sync(expert_id: str, amount: int) -> None:
+def add_weekly_spend_sync(expert_id: str, amount: float) -> None:
     """Sync variant for the pre-flight charge path (``charge_usage`` runs
     on a worker thread with the sync clients). Same never-raises contract."""
     if amount == 0:
@@ -111,7 +116,7 @@ def add_weekly_spend_sync(expert_id: str, amount: int) -> None:
         redis = get_redis()
         for window in ALL_WINDOWS:
             key = spend_key(expert_id, window)
-            total = redis.incrby(key, amount)
+            total = redis.incrbyfloat(key, amount)
             if amount < 0 and total < 0:
                 redis.set(key, 0)
             redis.expire(key, _KEY_TTL_SECONDS[window])
@@ -161,14 +166,26 @@ async def get_weekly_spend(expert_id: str) -> int:
 async def get_spend(
     expert_id: str, window: SpendWindow, now: datetime | None = None
 ) -> int:
-    """Current-window spend in credits; 0 on any read failure (errs open —
-    a gate must not block runs because Redis hiccuped). Clamped to
+    """Current-window spend in whole credits; 0 on any read failure (errs
+    open — a gate must not block runs because Redis hiccuped). Clamped to
     non-negative: a refund reconciled in a later window than its charge
-    decrements the new counter and could otherwise go below zero."""
+    decrements the new counter and could otherwise go below zero.
+
+    Chat turns add fractions of a credit, and part of a credit counts as a
+    whole one, as billing charges it (``credit_billing.credits_for``): 3.6
+    credits read as 4, so a few cents of chat never show as nothing, and the
+    budget gate can pause an expert up to a credit before its exact spend
+    reaches the budget. The counter is rounded to a millionth of a credit
+    first, so a float sum of
+    exact amounts (0.2 + 2.2 + 0.6 is 3.0000000000000004) is not pushed up a
+    whole credit by its last bit.
+    """
     try:
         redis = await get_redis_async()
         value = await redis.get(spend_key(expert_id, window, now))
-        return max(0, int(value)) if value is not None else 0
+        if value is None:
+            return 0
+        return max(0, math.ceil(round(float(value), 6)))
     except Exception as e:
         logger.warning(
             f"Failed to read spend for expert #{expert_id}: " f"{type(e).__name__}: {e}"
