@@ -62,8 +62,8 @@ jobs:
             git push --force-with-lease
             ```
         with:
-          # Retries a call that failed on GitHub's side or the network. A refusal (4xx) isn't
-          # retried.
+          # Retries a call that failed on GitHub's side, the network or a rate limit. github-script
+          # never retries 400, 401, 403, 404 or 422, so a refused move still reaches the 422 check.
           retries: 3
           script: |
             const { owner, repo } = context.repo;
