@@ -1631,9 +1631,9 @@ async def stop_graph_execution(
 
 async def send_graph_execution_cancels(graph_exec_ids: list[str]) -> None:
     """Tell the executors running these runs to stop them, all at once and without
-    waiting for them to end; a cancel that fails or is still unsent after
-    `CANCELS_TIMEOUT_SECONDS` is logged. The caller passes only runs it has checked
-    belong to the user it acts for."""
+    waiting for them to end. Never raises: a cancel that fails, or is still unsent
+    after `CANCELS_TIMEOUT_SECONDS`, is logged. The caller passes only runs it has
+    checked belong to the user it acts for."""
     if not graph_exec_ids:
         return
     try:
@@ -1642,10 +1642,11 @@ async def send_graph_execution_cancels(graph_exec_ids: list[str]) -> None:
             await asyncio.gather(
                 *(_send_cancel(queue_client, run_id) for run_id in graph_exec_ids)
             )
-    except TimeoutError:
+    except Exception:
         logger.warning(
-            f"Gave up sending {len(graph_exec_ids)} cancels after "
-            f"{CANCELS_TIMEOUT_SECONDS:.0f}s; each run's stop sends it again"
+            f"Could not send all {len(graph_exec_ids)} cancels; "
+            "each run's stop sends its own again",
+            exc_info=True,
         )
 
 

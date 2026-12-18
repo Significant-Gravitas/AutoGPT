@@ -170,40 +170,44 @@ async def _detach_triggered_nodes(user_id: str) -> None:
 
 
 async def _stop_unfinished_runs(user_id: str) -> None:
+    listed: set[str] = set()
+    ended: set[str] = set()
     try:
         async with asyncio.timeout(RUN_STOPS_DEADLINE_SECONDS):
             # Idle runs first, listed before the running ones so none slips between.
             idle = await _list_runs(user_id, _IDLE_STATUSES)
-            listed = set(idle)
+            listed.update(idle)
             running = [
                 r
                 for r in await _list_runs(user_id, [ExecutionStatus.RUNNING])
                 if r not in listed
             ]
+            listed.update(running)
             await send_graph_execution_cancels(running)
             # An idle run can start before its stop, so its stop can be slow too.
-            slow = await _stop_runs(user_id, idle)
-            slow += await _stop_runs(user_id, running)
-            if not idle and not running:
+            slow = await _stop_runs(user_id, idle, ended)
+            slow += await _stop_runs(user_id, running, ended)
+            if not listed:
                 return
             await attempt_step(
                 "wait for slow runs to end", user_id, _await_end(user_id, slow)
             )
             # A run stopped while it started a child run left the child out of the
             # list; the wait above gives the run time to end, so this lookup can find it.
-            # Unlike member removal, a listed run whose stop failed isn't retried.
-            listed.update(running)
+            # A listed run whose stop failed isn't retried; only unlisted runs are.
             late = [
                 r
                 for r in await _list_runs(user_id, _UNFINISHED_STATUSES)
                 if r not in listed
             ]
+            listed.update(late)
             await send_graph_execution_cancels(late)
-            await _stop_runs(user_id, late, cascade=True)
+            await _stop_runs(user_id, late, ended, cascade=True)
     except TimeoutError:
         logger.warning(
             f"Account deletion stopped waiting on the runs of user {user_id} after "
-            f"{RUN_STOPS_DEADLINE_SECONDS:.0f}s"
+            f"{RUN_STOPS_DEADLINE_SECONDS:.0f}s, with the stops of "
+            f"{len(listed - ended)} of its {len(listed)} runs unfinished"
         )
 
 
@@ -217,19 +221,22 @@ async def _list_runs(user_id: str, statuses: list[ExecutionStatus]) -> list[str]
 
 
 async def _stop_runs(
-    user_id: str, run_ids: list[str], cascade: bool = False
+    user_id: str, run_ids: list[str], ended: set[str], cascade: bool = False
 ) -> list[str]:
     """Stop the runs, and return those still running when their stop gave up."""
-    ended = await gather_bounded(
-        (
-            attempt_step(
-                f"stop run #{run_id}", user_id, _stop_run(user_id, run_id, cascade)
-            )
-            for run_id in run_ids
-        ),
-        STOP_CONCURRENCY,
+
+    # Built once it has a slot, so a deadline before that leaves no stop unawaited.
+    async def stop(run_id: str) -> bool | None:
+        done = await attempt_step(
+            f"stop run #{run_id}", user_id, _stop_run(user_id, run_id, cascade)
+        )
+        ended.add(run_id)
+        return done
+
+    results = await gather_bounded(
+        (stop(run_id) for run_id in run_ids), STOP_CONCURRENCY
     )
-    return [run_id for run_id, done in zip(run_ids, ended) if done is False]
+    return [run_id for run_id, done in zip(run_ids, results) if done is False]
 
 
 async def _await_end(user_id: str, run_ids: list[str]) -> None:

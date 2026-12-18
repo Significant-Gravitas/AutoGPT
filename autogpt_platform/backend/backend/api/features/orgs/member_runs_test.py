@@ -11,7 +11,7 @@ from fastapi import BackgroundTasks
 
 from backend.api.features.orgs import member_runs, routes
 from backend.data.execution import ExecutionStatus
-from backend.executor.utils import CancelExecutionEvent
+from backend.executor.utils import CHILD_STOP_WAIT_SECONDS, CancelExecutionEvent
 
 ORG_ID = "org-1"
 MEMBER_ID = "member-1"
@@ -92,6 +92,20 @@ async def test_removing_a_member_stops_their_unfinished_runs_in_the_org(steps):
 
 
 @pytest.mark.asyncio
+async def test_a_broker_that_cant_be_reached_still_lets_every_run_be_stopped(
+    steps, mocker
+):
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_queue",
+        side_effect=ConnectionError("broker down"),
+    )
+
+    await _remove()
+
+    assert set(_waits(steps.stop)) == {"run-1", "run-2", "deleted-run"}
+
+
+@pytest.mark.asyncio
 async def test_a_child_run_started_while_its_parent_stops_is_stopped_once(steps):
     """A child run started while its parent was being stopped is in no lookup;
     it's found by its parent once the stops have ended. A listed child that its
@@ -116,6 +130,8 @@ async def test_a_child_run_started_while_its_parent_stops_is_stopped_once(steps)
         for c in steps.stop.await_args_list
     }
     assert cascades == {"parent": False, "listed-child": False, "late-child": True}
+    # Its cancel has gone out, so its stop only confirms it ended, as a child's does.
+    assert _waits(steps.stop)["late-child"] == CHILD_STOP_WAIT_SECONDS
 
 
 @pytest.mark.asyncio
@@ -133,7 +149,10 @@ async def test_a_deleted_runs_child_is_stopped_through_it(steps):
         c.kwargs["graph_exec_id"]: (c.kwargs["wait_timeout"], c.kwargs["cascade"])
         for c in steps.stop.await_args_list
     }
-    assert stops == {"deleted-parent": (0, False), "child": (15.0, True)}
+    assert stops == {
+        "deleted-parent": (0, False),
+        "child": (CHILD_STOP_WAIT_SECONDS, True),
+    }
 
 
 @pytest.mark.asyncio
