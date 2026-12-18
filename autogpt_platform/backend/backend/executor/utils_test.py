@@ -1404,7 +1404,8 @@ async def test_a_queued_child_stopped_by_its_parent_is_cancelled_again_once_writ
     mocker: MockerFixture,
 ):
     """A child the cascade stops gets the same stop as a run stopped directly:
-    written TERMINATED, then cancelled again, before the parent's cancel."""
+    written TERMINATED, then cancelled again, after the parent's own cancel,
+    which nothing about its children holds up."""
     from backend.data.execution import ExecutionStatus, GraphExecutionMeta
     from backend.executor import utils
 
@@ -1443,10 +1444,10 @@ async def test_a_queued_child_stopped_by_its_parent_is_cancelled_again_once_writ
     await utils.stop_graph_execution(user_id="u", graph_exec_id="parent")
 
     assert events == [
+        ("cancel", "parent"),
         ("cancel", "child"),
         ("TERMINATED", "child"),
         ("cancel", "child"),
-        ("cancel", "parent"),
     ]
 
 

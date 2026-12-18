@@ -466,7 +466,10 @@ services:
 
   database_manager:
     image: ${COMPOSE_PROJECT_NAME:-autogpt_platform}-backend:latest
-    stop_grace_period: *rpc-stop-grace-period
+    # Two RPC services stop in this container, one after the other: the
+    # database manager, then the credential swap service beside it
+    # (backend/db.py), each with its 45 s drain.
+    stop_grace_period: 120s
     build:
       context: ../
       dockerfile: autogpt_platform/backend/Dockerfile

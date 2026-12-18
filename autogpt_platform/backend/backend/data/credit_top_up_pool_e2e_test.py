@@ -6,9 +6,9 @@ transaction active (`credit_top_up_e2e_test_support`).
 
 Activation is safe to repeat, so it is tried again while the database is out
 of reach, a pool timeout after the spend's writes included, within a bound
-`backend.data.credit` states. Past it the credits stay inactive, with an error
-that names the payment and the transaction, and the card is charged once all
-the same.
+`backend.data.credit` states. Past it an error says the activation could not be
+confirmed, naming the payment and the transaction, and the card is charged once
+all the same.
 
 The order is forced: the fake holds its answer to the charge while the test
 takes the pool's three connections with reads of a table it holds locked, seen
@@ -128,8 +128,10 @@ async def test_an_activation_that_never_gets_a_connection_stops_within_its_bound
 ):
     """Every try of activation waits out the pool. It stops within the bound
     it states, the spend is still answered from its one send, and the card
-    was charged once: the credits stay inactive, and the error logged names
-    the payment and the transaction, for whoever settles them."""
+    was charged once. The error logged says the activation could not be
+    confirmed, as a try whose connection was lost may have made it all the
+    same, and names the payment and the transaction, for whoever settles
+    them; read once the pool is free, the top-up is indeed inactive."""
     fake, steps = top_ups
     user_id = await _a_user()
     try:
@@ -141,12 +143,12 @@ async def test_an_activation_that_never_gets_a_connection_stops_within_its_bound
     finally:
         await _delete_user(user_id)
 
-    not_activated = (
-        f"Payment {payment[0] if payment else None} went through, but credit "
-        f"transaction {_auto_top_up_key(user_id)} of user {user_id} is still "
-        "inactive"
+    unconfirmed = (
+        f"Payment {payment[0] if payment else None} went through, but the "
+        f"activation of credit transaction {_auto_top_up_key(user_id)} of user "
+        f"{user_id} could not be confirmed"
     )
-    assert {**outcome, **left, "errors": [not_activated in e for e in errors]} == {
+    assert {**outcome, **left, "errors": [unconfirmed in e for e in errors]} == {
         "came to": balance - _COST,
         "sent": {"first answered": 1},
         "pool waits it ran out": ENABLE_TRANSACTION_ATTEMPTS,

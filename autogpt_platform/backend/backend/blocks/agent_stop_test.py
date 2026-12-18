@@ -5,50 +5,45 @@ executor runs a block: the test's own database connection belongs to the
 test's thread (`backend.data.db._ThreadBoundPrisma`), so there every read
 goes to the database manager.
 
-A stop is tried again only when the broker refused its cancel, which is safe
-to publish again. The database manager's client sends each of its calls again
-as far as that is any use (`backend.util.service`); a retry around the stop
-for any error would send every one of them, and the run's cancel, that many
-times more. A stop that fails raises its failure to the block's caller."""
+A stop sends the run's own cancel first: nothing about the run's children, not
+even a failure to look them up, holds it up. It is tried again only when the
+broker refused that cancel, which is safe to publish again. The database
+manager's client sends each of its calls again as far as that is any use
+(`backend.util.service`); a retry around the stop for any error would send
+every one of them, and the run's cancel, that many times more. A stop that
+fails raises its failure to the block's caller."""
 
 import asyncio
-import contextlib
 import logging
 import re
-import threading
-from collections.abc import Callable, Coroutine
-from typing import Any, cast
+from datetime import timedelta
+from typing import Any
 from uuid import uuid4
 
 import pytest
-from prometheus_client import REGISTRY
 
-from backend.api.model import CreateGraph
-from backend.blocks.agent import AgentExecutorBlock
-from backend.blocks.basic import StoreValueBlock
-from backend.data import graph, redis_client
-from backend.data.execution import (
-    ExecutionStatus,
-    create_graph_execution,
-    get_graph_execution_meta,
+from backend.blocks.agent_stop_e2e_test_support import (
+    a_run_no_executor_started,
+    cancels_for,
+    database_manager_attempts,
+    on_a_worker_thread,
+    stopped,
 )
+from backend.data import db
+from backend.data.execution import ExecutionStatus, get_graph_execution_meta
 from backend.data.rabbitmq import SyncRabbitMQ, declare_broadcast_queue
 from backend.executor.utils import (
     GRAPH_EXECUTION_CANCEL_EXCHANGE,
-    CancelExecutionEvent,
-    LogMetadata,
     create_execution_queue_config,
 )
-from backend.usecases.sample import create_test_user
 from backend.util import retry as retry_module
-from backend.util.clients import (
-    get_async_execution_queue,
-    get_database_manager_async_client,
-)
 from backend.util.service_e2e_test_support import HANG_SECONDS, until
 from backend.util.test import SpinTestServer
 
-_USER_ID = "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
+_EXECUTION_UTILS_LOGGER = "backend.executor.utils"
+# The text of the query that looks up a run's unfinished child runs
+# (`backend.data.execution.get_unfinished_child_graph_execution_ids`).
+_CHILD_LOOKUP = '%"parentGraphExecutionId" = $1%'
 
 
 async def test_a_stop_that_fails_is_tried_once_and_raises_its_failure(server):
@@ -65,16 +60,16 @@ async def test_a_stop_that_fails_is_tried_once_and_raises_its_failure(server):
         cancels = declare_broadcast_queue(
             listener.get_channel(), GRAPH_EXECUTION_CANCEL_EXCHANGE, "stop-test"
         )
-        before = _database_manager_attempts()
+        before = database_manager_attempts()
 
-        failure = await _on_a_worker_thread(lambda: _stopped(run_id))
+        failure = await on_a_worker_thread(lambda: stopped(run_id))
 
         sent = {
             call: n - before.get(call, 0)
-            for call, n in _database_manager_attempts().items()
+            for call, n in database_manager_attempts().items()
             if n != before.get(call, 0)
         }
-        cancelled = await _cancels_for(listener, cancels, run_id)
+        cancelled = await cancels_for(listener, cancels, run_id)
     finally:
         listener.disconnect()
 
@@ -104,7 +99,7 @@ async def test_a_stop_whose_cancel_the_broker_refuses_is_tried_again_once_it_tak
     cancel, and the run is stopped. Only a broker error is tried again: a stop
     that fails on a database read raises from its one try
     (`test_a_stop_that_fails_is_tried_once_and_raises_its_failure`)."""
-    user_id, run_id = await _a_run_no_executor_started(server)
+    user_id, run_id = await a_run_no_executor_started(server)
     listener = SyncRabbitMQ(create_execution_queue_config())
     listener.connect()
     refusing = f"stop-test-refusing-{uuid4()}"
@@ -119,15 +114,21 @@ async def test_a_stop_whose_cancel_the_broker_refuses_is_tried_again_once_it_tak
         )
         with caplog.at_level(logging.WARNING, logger=retry_module.logger.name):
             stop = asyncio.create_task(
-                _on_a_worker_thread(lambda: _stopped(run_id, user_id))
+                on_a_worker_thread(lambda: stopped(run_id, user_id))
             )
+            try:
 
-            async def tried_again() -> bool:
-                return bool(_stop_retries(caplog.records))
+                async def tried_again() -> bool:
+                    return bool(_stop_retries(caplog.records))
 
-            await until(tried_again, "the stop raising the broker's refusal")
-            channel.queue_delete(queue=refusing)
-            failure = await stop
+                await until(tried_again, "the stop raising the broker's refusal")
+                channel.queue_delete(queue=refusing)
+                failure = await stop
+            finally:
+                # A wait that failed leaves the stop running: cancelled, it
+                # ends its worker's run and joins it (`on_a_worker_thread`).
+                stop.cancel()
+                await asyncio.gather(stop, return_exceptions=True)
         run = await get_graph_execution_meta(user_id, run_id)
     finally:
         listener.get_channel().queue_delete(queue=refusing)
@@ -144,33 +145,77 @@ async def test_a_stop_whose_cancel_the_broker_refuses_is_tried_again_once_it_tak
     }
 
 
-async def _a_run_no_executor_started(server: SpinTestServer) -> tuple[str, str]:
-    """A run of one node, as no executor has started it yet: its user's id
-    and its own."""
-    user = await create_test_user()
-    workflow = await server.agent_server.test_create_graph(
-        CreateGraph(
-            graph=graph.Graph(
-                name="Stopped while the broker is out",
-                description="One node, stopped before any executor starts it",
-                nodes=[
-                    graph.Node(
-                        block_id=StoreValueBlock().id, input_default={"input": "x"}
-                    )
-                ],
-                links=[],
-            )
+async def test_a_stop_cancels_its_run_before_it_looks_up_the_runs_children(
+    server: SpinTestServer, caplog: pytest.LogCaptureFixture
+):
+    """The stop of a run no executor has started, whose child runs can't be
+    looked up: the lookup waits on a lock of the runs' table the test holds,
+    and the test then cancels it in the database, which fails it as a
+    statement timeout does (SQLSTATE 57014). The run's own cancel went out
+    while the lookup still waited, the lookup's failure is reported, not
+    raised, and the run is stopped."""
+    user_id, run_id = await a_run_no_executor_started(server)
+    listener = SyncRabbitMQ(create_execution_queue_config())
+    listener.connect()
+    stop: asyncio.Task[Any] | None = None
+    try:
+        cancels = declare_broadcast_queue(
+            listener.get_channel(), GRAPH_EXECUTION_CANCEL_EXCHANGE, "stop-test-lookup"
+        )
+        with caplog.at_level(logging.WARNING, logger=_EXECUTION_UTILS_LOGGER):
+            async with db.transaction(timeout=timedelta(seconds=HANG_SECONDS)) as tx:
+                await db.execute_raw_with_schema(
+                    'LOCK TABLE {schema_prefix}"AgentGraphExecution" '
+                    "IN ACCESS EXCLUSIVE MODE",
+                    client=tx,
+                )
+                stop = asyncio.create_task(
+                    on_a_worker_thread(lambda: stopped(run_id, user_id))
+                )
+                await until(_child_lookup_waiting, "the child lookup on the lock")
+                cancelled_while_looking = await cancels_for(listener, cancels, run_id)
+                await db.query_raw_with_schema(
+                    "SELECT pg_cancel_backend(pid) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND query LIKE $1",
+                    _CHILD_LOOKUP,
+                )
+            # The lock let go: the stop reads the run and writes it stopped.
+            failure = await stop
+        run = await get_graph_execution_meta(user_id, run_id)
+    finally:
+        if stop is not None:
+            stop.cancel()
+            await asyncio.gather(stop, return_exceptions=True)
+        listener.disconnect()
+
+    assert {
+        "its cancel had gone out while its children were looked up": (
+            cancelled_while_looking
         ),
-        user.id,
+        "the stop raised": failure,
+        "the failed lookup reported": any(
+            f"Could not look up the unfinished child runs of run #{run_id}"
+            in record.getMessage()
+            for record in caplog.records
+        ),
+        "the run": run.status if run else None,
+    } == {
+        "its cancel had gone out while its children were looked up": 1,
+        "the stop raised": None,
+        "the failed lookup reported": True,
+        "the run": ExecutionStatus.TERMINATED,
+    }
+
+
+async def _child_lookup_waiting() -> bool:
+    """Whether a query for a run's unfinished child runs waits on a lock."""
+    rows = await db.query_raw_with_schema(
+        "SELECT count(*)::int AS waiting FROM pg_stat_activity "
+        "WHERE datname = current_database() AND wait_event_type = 'Lock' "
+        "AND query LIKE $1",
+        _CHILD_LOOKUP,
     )
-    run = await create_graph_execution(
-        graph_id=workflow.id,
-        graph_version=workflow.version,
-        starting_nodes_input=[(node.id, node.input_default) for node in workflow.nodes],
-        inputs={},
-        user_id=user.id,
-    )
-    return user.id, run.id
+    return rows[0]["waiting"] == 1
 
 
 def _stop_retries(records: list[logging.LogRecord]) -> list[str]:
@@ -201,102 +246,3 @@ def _each_call(
         elif outcome != "lost":
             call["ended otherwise"] += n
     return calls
-
-
-async def _stopped(run_id: str, user_id: str = _USER_ID) -> BaseException | None:
-    """Stop *run_id* as the block does when its sub-run fails; what the stop
-    raised. The clients this thread opened are closed after."""
-    log = LogMetadata(
-        logging.getLogger(__name__),
-        user_id=user_id,
-        graph_eid=run_id,
-        graph_id="graph-1",
-        node_eid="node-exec-1",
-        node_id="node-1",
-        block_name=AgentExecutorBlock().name,
-    )
-    try:
-        await AgentExecutorBlock()._stop(
-            graph_exec_id=run_id, user_id=user_id, logger=log
-        )
-    except Exception as error:
-        return error
-    finally:
-        await cast(Any, get_database_manager_async_client()).aclose()
-        await (await get_async_execution_queue()).disconnect()
-        # The event a stop publishes once the run is stopped goes out on Redis.
-        await redis_client.disconnect_async()
-    return None
-
-
-async def _on_a_worker_thread(make: Callable[[], Coroutine[Any, Any, Any]]) -> Any:
-    """What the coroutine *make* returns comes to, run on a thread and event
-    loop of its own; the thread's cached clients go with it. One that hasn't
-    ended in time, or whose test is cancelled, is cancelled on its own loop,
-    its cleanup runs, and its thread is joined, before the test goes on."""
-    outcome: list[Any] = []
-    loop = asyncio.new_event_loop()
-    # Made before its thread starts the loop, so a cancel always finds it.
-    task = loop.create_task(make())
-
-    def work() -> None:
-        try:
-            outcome.append(loop.run_until_complete(task))
-        except asyncio.CancelledError:
-            pass
-        finally:
-            loop.close()
-
-    worker = threading.Thread(target=work, name="block-worker", daemon=True)
-    worker.start()
-    try:
-        await asyncio.to_thread(worker.join, HANG_SECONDS)
-    finally:
-        if worker.is_alive():
-            with contextlib.suppress(RuntimeError):  # its loop closed meanwhile
-                loop.call_soon_threadsafe(task.cancel)
-            await asyncio.to_thread(worker.join, HANG_SECONDS)
-        assert not worker.is_alive(), "the stop's thread never ended"
-    assert outcome, "the stop never ended"
-    return outcome[0]
-
-
-def _database_manager_attempts() -> dict[tuple[str, str, str], float]:
-    """This process's client attempts on the database manager so far, by
-    method, first or retry, and how each ended."""
-    counted: dict[tuple[str, str, str], float] = {}
-    for family in REGISTRY.collect():
-        for sample in family.samples:
-            labels = sample.labels
-            if (
-                sample.name == "autogpt_rpc_client_attempts_total"
-                and labels.get("service") == "DatabaseManager"
-            ):
-                counted[labels["method"], labels["attempt"], labels["outcome"]] = (
-                    sample.value
-                )
-    return counted
-
-
-async def _cancels_for(listener: SyncRabbitMQ, queue: str, run_id: str) -> int:
-    """How many cancels of *run_id* reached *queue*. A marker cancel is
-    published after them, so once it has come every earlier one has."""
-    marker = f"marker-{uuid4()}"
-    listener.publish_message(
-        routing_key="",
-        message=CancelExecutionEvent(graph_exec_id=marker).model_dump_json(),
-        exchange=GRAPH_EXECUTION_CANCEL_EXCHANGE,
-    )
-    seen: list[str] = []
-    channel = listener.get_channel()
-
-    async def marker_came() -> bool:
-        while True:
-            method, _properties, body = channel.basic_get(queue=queue, auto_ack=True)
-            if method is None:
-                return marker in seen
-            event = CancelExecutionEvent.model_validate_json(body.decode())
-            seen.append(event.graph_exec_id)
-
-    await until(marker_came, "the marker cancel")
-    return seen.count(run_id)

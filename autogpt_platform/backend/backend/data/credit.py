@@ -78,7 +78,7 @@ from backend.util.cache import cached
 from backend.util.exceptions import (
     InsufficientBalanceError,
     NotFoundError,
-    TopUpNotActivatedError,
+    TopUpActivationUnconfirmedError,
 )
 from backend.util.feature_flag import Flag, get_feature_flag_value
 from backend.util.json import SafeJson, dumps
@@ -110,7 +110,9 @@ logger = logging.getLogger(__name__)
 # `ENABLE_TRANSACTION_MAX_WAIT_SECONDS` between them: in the database manager,
 # whose pool wait is 10 s, 66 s besides the queries' own time, well inside its
 # clients' 300 s call timeout, so none of them sends the call again on top.
-# Out of tries, it raises `TopUpNotActivatedError`, which no client sends again.
+# Out of tries, it raises `TopUpActivationUnconfirmedError`, which no client
+# sends again: a try whose connection was lost may have made the transaction
+# active all the same, so whether it is active is left to whoever settles it.
 ENABLE_TRANSACTION_ATTEMPTS = 5
 ENABLE_TRANSACTION_MAX_WAIT_SECONDS = 4.0
 _tried_while_the_database_is_out_of_reach = create_retry_decorator(
@@ -506,7 +508,8 @@ class UserCreditBase(ABC):
         """Make an inactive transaction active, its amount added to the
         balance; None when it is missing or already active. Tried again while
         the database is out of reach (`_tried_while_the_database_is_out_of_reach`),
-        then `TopUpNotActivatedError`, naming the payment and the transaction."""
+        then `TopUpActivationUnconfirmedError`, naming the payment and the
+        transaction."""
         try:
             return await self._enable_inactive_transaction(
                 transaction_key, user_id, metadata, new_transaction_key
@@ -519,11 +522,11 @@ class UserCreditBase(ABC):
                 if new_transaction_key
                 else "The payment"
             )
-            raise TopUpNotActivatedError(
-                f"{payment} went through, but credit transaction "
-                f"{transaction_key} of user {user_id} is still inactive: the "
-                f"database stayed out of reach for {ENABLE_TRANSACTION_ATTEMPTS} "
-                f"tries ({error})"
+            raise TopUpActivationUnconfirmedError(
+                f"{payment} went through, but the activation of credit "
+                f"transaction {transaction_key} of user {user_id} could not be "
+                f"confirmed: the database stayed out of reach for "
+                f"{ENABLE_TRANSACTION_ATTEMPTS} tries ({error})"
             ) from error
 
     @_tried_while_the_database_is_out_of_reach

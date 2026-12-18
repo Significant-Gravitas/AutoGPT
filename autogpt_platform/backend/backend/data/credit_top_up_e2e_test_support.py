@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlparse
 
 import stripe
 
-from backend.data import credit
+from backend.data import credit, stripe_client
 from backend.data.db_manager import DatabaseManager
 from backend.data.db_pool_busy_e2e_test_support import (
     HELD_SECONDS,
@@ -173,6 +173,10 @@ class TopUpDatabaseManager(SmallPoolDatabaseManager):
     def before_threads(self) -> None:
         stripe.api_key = STRIPE_KEY
         stripe.api_base = self.stripe_url
+        # The fake holds the charge while the test takes the pool, so the 30 s a
+        # Stripe call gets in production would race the test's setup on a slow
+        # runner; the fake's own hold is the bound here.
+        stripe_client.DEFAULT_TIMEOUT_SECONDS = 2 * HELD_SECONDS
         credit.settings.config.enable_credit = True
         errors = logging.FileHandler(Path(self.steps) / CREDIT_ERRORS)
         errors.setLevel(logging.ERROR)
