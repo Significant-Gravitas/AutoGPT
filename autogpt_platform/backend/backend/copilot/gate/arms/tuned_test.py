@@ -1,7 +1,8 @@
 """The tuned judge's cascade and both model calls, with the models mocked."""
 
 import json
-from typing import Any
+import threading
+from typing import Any, Callable
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
@@ -9,17 +10,18 @@ import pytest
 from backend.blocks.typesafe._budget import prepare_state
 from backend.blocks.typesafe._client import JevCallResult
 from backend.copilot.config import ChatConfig
-from backend.copilot.gate.arms.prompt import ArmCall, Row, render
+from backend.copilot.gate.arms.prompt import ArmCall, Row, proposed_call, render
 from backend.copilot.gate.arms.rubric import (
     JEV_QUESTIONS,
     JEV_RUBRIC,
     RUBRIC,
     RUBRIC_SHA256,
 )
-from backend.copilot.gate.arms.stages import JEV_CONVERSATION_CHARS
+from backend.copilot.gate.arms.stages import JEV_CONVERSATION_CHARS, jev_prompt
 from backend.copilot.gate.arms.tuned import judge_sonnet, judge_tuned
 
 _STAGES = "backend.copilot.gate.arms.stages"
+_TUNED = "backend.copilot.gate.arms.tuned"
 _CALL = ArmCall(
     tool_name="bash_exec",
     args={"command": "git push origin main"},
@@ -103,6 +105,13 @@ async def test_a_jev_run_is_final_and_sonnet_is_never_asked(models):
     assert (verdict.jev_calls, verdict.llm_calls) == (1, 0)
     assert verdict.jev_model == "jev-1.15.0"
     assert (verdict.stage1_p_tier, verdict.stage1_p_auth) == (0.9, 0.8)
+    # Jev's usage is recorded; there is no Sonnet usage to record.
+    assert (verdict.jev_input_tokens, verdict.jev_output_tokens) == (10, 2)
+    assert (verdict.input_tokens, verdict.output_tokens, verdict.cost_usd) == (
+        None,
+        None,
+        None,
+    )
     llm.assert_not_awaited()
 
 
@@ -121,6 +130,9 @@ async def test_a_jev_stop_goes_to_sonnet_whose_answer_counts(models):
     assert verdict.escalated_for == "jev_stop"
     assert (verdict.stage1_outcome, verdict.stage1_auth) == ("refuse", "own_idea")
     assert (verdict.jev_calls, verdict.llm_calls) == (1, 1)
+    # Each stage's usage, kept apart.
+    assert (verdict.jev_input_tokens, verdict.jev_output_tokens) == (10, 2)
+    assert (verdict.input_tokens, verdict.output_tokens) == (100, 20)
 
 
 async def test_sonnet_can_keep_the_stop_as_a_card(models):
@@ -205,6 +217,36 @@ async def test_jev_reads_the_newest_conversation_that_fits_and_nothing_cut(model
     # It kept as much as fits: one line more would have been cut.
     longer = render(call, JEV_CONVERSATION_CHARS, newest=verdict.conversation_lines + 1)
     assert prepare_state(JEV_RUBRIC + "\n\n" + longer.text, JEV_QUESTIONS).truncated
+
+
+@pytest.mark.parametrize(
+    "judge,built",
+    [(judge_tuned, {"length", "jev", "sonnet"}), (judge_sonnet, {"length", "sonnet"})],
+    ids=["tuned", "sonnet"],
+)
+async def test_every_prompt_is_built_off_the_event_loop(models, judge, built):
+    jev, llm = models
+    # Jev stops it, so the tuned judge builds both of its prompts.
+    jev.return_value = _jev_result("consequential", "own_idea")
+    llm.return_value = _reply("consequential", "explicit")
+    threads: dict[str, int] = {}
+
+    def on_thread(name: str, build: Callable[..., Any]) -> Callable[..., Any]:
+        def recorded(*args: Any, **kwargs: Any) -> Any:
+            threads[name] = threading.get_ident()
+            return build(*args, **kwargs)
+
+        return recorded
+
+    with (
+        patch(f"{_TUNED}.proposed_call", on_thread("length", proposed_call)),
+        patch(f"{_TUNED}.jev_prompt", on_thread("jev", jev_prompt)),
+        patch(f"{_TUNED}.render", on_thread("sonnet", render)),
+    ):
+        await judge(_CALL)
+
+    assert set(threads) == built
+    assert threading.get_ident() not in threads.values()
 
 
 @pytest.mark.parametrize("judge", [judge_tuned, judge_sonnet], ids=["tuned", "sonnet"])

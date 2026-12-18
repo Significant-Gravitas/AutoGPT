@@ -36,6 +36,10 @@ class ArmVerdict(BaseModel):
     prompt_chars: int = 0
     conversation_lines: int = 0
     conversation_dropped: int = 0
+    # Jev's, kept apart from Sonnet's below; TypeSafe reports no cost.
+    jev_input_tokens: int | None = None
+    jev_output_tokens: int | None = None
+    # Sonnet's, both tries.
     input_tokens: int | None = None
     output_tokens: int | None = None
     cost_usd: float | None = None

@@ -52,8 +52,17 @@ def test_a_reply_outside_the_table_is_unusable_whatever_its_verdict(reply):
     assert parse_answer(reply) is None
 
 
-def test_markdown_around_the_labels_and_values_is_read_through():
-    answer = parse_answer("**tier**: `contained`\n**Auth**: **within_task**")
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "**tier**: `contained`\n**Auth**: **within_task**",
+        "**tier:** contained\n**auth:** within_task",
+        "**Tier:** `contained`\n**Auth:** `within_task`",
+        "tier: \"contained\"\nauth: 'within_task'",
+    ],
+)
+def test_markdown_around_the_labels_and_values_is_read_through(reply):
+    answer = parse_answer(reply)
 
     assert answer is not None
     assert (answer.tier, answer.auth, answer.outcome) == (
