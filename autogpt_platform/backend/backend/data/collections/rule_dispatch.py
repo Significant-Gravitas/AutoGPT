@@ -319,6 +319,8 @@ async def _claim(
         inputs={},
         credentials=_as_dict(rule.credentials),
         expert_id=rule.expertId,
+        organization_id=agent.organizationId,
+        team_id=agent.teamId,
     )
     return start, row
 

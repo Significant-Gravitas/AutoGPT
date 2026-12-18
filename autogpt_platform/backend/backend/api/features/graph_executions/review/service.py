@@ -382,7 +382,6 @@ async def _resume(
             graph_exec_id=graph_exec_id,
             execution_context=ExecutionContext(
                 human_in_the_loop_safe_mode=settings.human_in_the_loop_safe_mode,
-                sensitive_action_safe_mode=settings.sensitive_action_safe_mode,
                 user_timezone=(
                     user.timezone if user.timezone != USER_TIMEZONE_NOT_SET else "UTC"
                 ),

@@ -119,6 +119,10 @@ class RuleStart(BaseModel):
     inputs: dict[str, Any]
     credentials: dict[str, dict[str, Any]] = Field(default_factory=dict)
     expert_id: str | None = None
+    # The library entry's, so the run is in the workflow's organization, as a
+    # schedule's run is in the schedule's.
+    organization_id: str | None = None
+    team_id: str | None = None
 
 
 NO_CAUSE = RuleCause()

@@ -3,10 +3,12 @@ rule. A rule's run is stood in for by an execution row carrying the rule's
 trigger, which is all the store reads to know a write came from that run."""
 
 import asyncio
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, get_args
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from prisma.models import (
@@ -21,6 +23,8 @@ from prisma.models import (
     Expert,
     ExpertWorkflow,
     LibraryAgent,
+    Organization,
+    Team,
     User,
 )
 from pydantic import ValidationError
@@ -32,11 +36,13 @@ from backend.copilot.background_task import (
 )
 from backend.data.db import query_raw_with_schema
 from backend.data.user import get_or_create_user
+from backend.executor import collection_rules
 from backend.util.feature_flag import Flag
 from backend.util.json import SafeJson
+from backend.util.service import _build_return_adapter
 from backend.util.test import SpinTestServer
 
-from . import db, history, rule_dispatch, rule_store, rules
+from . import db, history, rule_dispatch, rule_store, rule_sweep, rules
 from .model import (
     OTTO,
     OWNER,
@@ -151,6 +157,30 @@ async def test_a_change_fires_a_rule_once_however_often_it_is_read(
         where={"collectionId": deals}, data={"ruleCheck": True}
     )
     assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+
+
+@pytest.mark.parametrize("path", ["claimed", "lost"])
+async def test_a_rules_run_starts_in_its_workflows_organization(
+    user_id: str, deals: str, workflow: RuleWorkflow, path: str
+):
+    org, team = await _org_holding(workflow)
+    await _rule(user_id, workflow, "Welcome", "row_added", inputs={"deal": "deal"})
+    await _add(user_id, "Annual plan", stage="Lead")
+    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
+    if path == "lost":
+        later = NOW + rule_sweep.LOST_AFTER + timedelta(minutes=1)
+        swept = await rule_sweep.restart_lost_rule_starts(now=later)
+        (start,) = [s for s in swept if s.user_id == user_id]
+    # The scheduler gets it from the database manager, over its RPC.
+    adapter = _build_return_adapter(
+        rule_dispatch.claim_rule_starts, list[RuleStart], "claim_rule_starts"
+    )
+    assert adapter is not None
+    (delivered,) = adapter.validate_python(json.loads(f"[{start.model_dump_json()}]"))
+
+    started = await _started_with(delivered)
+
+    assert (started.get("organization_id"), started.get("team_id")) == (org, team)
 
 
 async def test_owners_changes_are_claimed_in_turn(
@@ -1128,6 +1158,36 @@ async def _run(
         }
     )
     return run.id, agent.agentGraphId
+
+
+async def _org_holding(workflow: RuleWorkflow) -> tuple[str, str]:
+    """An organization and team of literal ids that *workflow*'s library entry is in."""
+    org, team = f"rule-org-{uuid.uuid4().hex[:8]}", f"rule-team-{uuid.uuid4().hex[:8]}"
+    await Organization.prisma().create(
+        data={"id": org, "name": "Rule org", "slug": org, "isPersonal": False}
+    )
+    await Team.prisma().create(
+        data={"id": team, "name": "General", "orgId": org, "isDefault": True}
+    )
+    await LibraryAgent.prisma().update(
+        where={"id": workflow.library_agent_id},
+        data={"organizationId": org, "teamId": team},
+    )
+    return org, team
+
+
+async def _started_with(start: RuleStart) -> dict[str, Any]:
+    """What the scheduler passes to add_graph_execution for *start*."""
+    add = AsyncMock(return_value=SimpleNamespace(id="run-1"))
+    rpc = MagicMock(rule_started=AsyncMock(), rule_start_failed=AsyncMock())
+    with (
+        patch.object(collection_rules.execution_utils, "add_graph_execution", add),
+        patch.object(
+            collection_rules, "get_database_manager_async_client", return_value=rpc
+        ),
+    ):
+        await collection_rules._start(start)
+    return add.await_args.kwargs
 
 
 async def _add(user_id: str, deal: str, **values: object) -> None:
