@@ -102,7 +102,7 @@ async def test_expert_identity_failure_precedes_baseline_turn_mutation(
     with (
         # The real gate reads as on, so only a patch the engine honours ungates the turn.
         patch(
-            "backend.copilot.gate.is_feature_enabled",
+            "backend.copilot.gate.get_flag_variant",
             new=AsyncMock(return_value=True),
         ),
         patch(
@@ -174,14 +174,12 @@ async def test_enqueue_graphiti_turn_uses_expert_session_scope() -> None:
             session,
             "session-1",
             "private prompt",
-            "private response",
         )
 
     enqueue_mock.assert_awaited_once_with(
         "user-1",
         "session-1",
         "private prompt",
-        assistant_msg="private response",
         expert_id="expert-1",
         bridge_origin=False,
     )

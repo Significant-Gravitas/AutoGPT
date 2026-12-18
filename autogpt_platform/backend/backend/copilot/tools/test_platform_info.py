@@ -22,6 +22,8 @@ def tool():
 def mock_session():
     session = MagicMock()
     session.session_id = "test-session-123"
+    # Otto's own chat; a bare MagicMock attribute would read as an MCP call.
+    session.external_caller = False
     return session
 
 
@@ -177,6 +179,28 @@ class TestPlatformInfoTool:
             )
         assert "AutoGPT" in result.message
         assert "You are running on the AutoGPT platform." in result.message
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "billing", [False, True], ids=["billing off", "billing on"]
+    )
+    async def test_an_mcp_caller_gets_the_facts_without_ottos_guidance(
+        self, tool, mock_session, billing
+    ):
+        """An MCP client's model follows its own instructions, and would read
+        Otto's script about model providers as one more."""
+        mock_session.external_caller = True
+        with (
+            _billing_enabled() if billing else _billing_disabled(),
+            patch(_TIER_PATH, return_value=SubscriptionTier.PRO),
+        ):
+            result = await tool._execute(
+                user_id="u1", session=mock_session, topic="subscription"
+            )
+
+        assert ("Pro plan" if billing else "open access") in result.message
+        for phrase in ("OpenRouter", "Claude SDK", "only mention", "Never direct"):
+            assert phrase not in result.message
 
     # -- Payment off (self-hosted) --
 

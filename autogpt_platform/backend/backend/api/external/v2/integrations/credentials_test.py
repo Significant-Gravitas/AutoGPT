@@ -8,7 +8,7 @@ import pytest
 import pytest_mock
 from prisma.enums import APIKeyPermission
 
-from backend.util import posthog_client
+from backend.util.posthog_test_helpers import sent_properties
 
 from ..errors import add_v2_exception_handlers
 from ..tenancy import TenantContext, require_auth
@@ -45,13 +45,6 @@ def create(mocker: pytest_mock.MockFixture) -> AsyncMock:
     return mocker.patch.object(
         credentials_mod.creds_manager, "create", new_callable=AsyncMock
     )
-
-
-@pytest.fixture
-def capture(mocker: pytest_mock.MockFixture) -> Mock:
-    posthog = Mock()
-    mocker.patch.object(posthog_client, "get_posthog_client", return_value=posthog)
-    return posthog.capture
 
 
 def _login(provider: str, scope: str | None) -> dict:
@@ -110,6 +103,20 @@ def _api_key(api_key: str, title: str = "t") -> dict:
     return {"type": "api_key", "provider": "openai", "title": title, "api_key": api_key}
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        {**_api_key("sk-x"), "provider": "ProviderName.OPENAI"},
+        {**_login("smtp", None), "provider": "ProviderName.SMTP"},
+    ],
+)
+def test_provider_in_the_python_3_13_form_is_rejected(create: AsyncMock, body: dict):
+    response = client.post("/integrations/credentials", json=body)
+
+    assert response.status_code == 422
+    create.assert_not_awaited()
+
+
 def test_blank_secret_is_rejected_and_nothing_stored(create: AsyncMock):
     response = client.post("/integrations/credentials", json=_api_key("   "))
 
@@ -130,15 +137,11 @@ def test_padded_secret_is_stored_stripped(create: AsyncMock):
     assert "sk-padded" not in response.text
 
 
-def test_created_credential_is_reported(create: AsyncMock, capture: Mock):
+def test_created_credential_is_reported(create: AsyncMock, posthog_capture: Mock):
     response = client.post("/integrations/credentials", json=_api_key("sk-x"))
 
     assert response.status_code == 201
-    (connected,) = [
-        c.kwargs["properties"]
-        for c in capture.call_args_list
-        if c.kwargs["event"] == "integration_connected"
-    ]
+    (connected,) = sent_properties(posthog_capture, "integration_connected")
     assert connected["provider"] == "openai"
     assert connected["credential_type"] == "api_key"
     assert connected["method"] == "manual"
