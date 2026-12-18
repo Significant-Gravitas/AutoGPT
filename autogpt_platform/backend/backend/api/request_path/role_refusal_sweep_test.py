@@ -30,6 +30,7 @@ from backend.api.request_path.conftest import Accounts
 from backend.api.request_path.member_world import (
     World,
     build_world,
+    deployed_frontend,
     remove_what_sweeps_made,
     token_read_everywhere,
 )
@@ -75,10 +76,12 @@ OWN = {"me", "my personal org", "my personal team", "text"}
 
 @pytest.fixture(autouse=True)
 def deployed_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Organizations on, and the scheduler and every other service the
-    ``server`` fixture runs answering for real, rather than this folder's
-    stand-in for the scheduler."""
+    """Organizations on, the frontend's address a deployment sets (a chat's
+    share link is built from it), and the scheduler and every other service
+    the ``server`` fixture runs answering for real, rather than this
+    folder's stand-in for the scheduler."""
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    deployed_frontend(monkeypatch)
 
 
 @pytest_asyncio.fixture(loop_scope="session")

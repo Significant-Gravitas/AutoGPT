@@ -18,11 +18,13 @@ from contextlib import contextmanager
 from typing import Any
 
 import fastapi
+import pytest
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from prisma.enums import CreditTransactionType, OwnerType
 from pydantic import BaseModel
 
 from backend.api.features.blocks.routes import _get_cached_blocks
+from backend.api.features.chat import share as chat_share
 from backend.api.features.experts import experts_db
 from backend.api.features.library._add_to_library import library_scope_key
 from backend.api.features.store.cache import clear_all_caches as clear_store_caches
@@ -33,6 +35,7 @@ from backend.blocks.io import AgentInputBlock, AgentOutputBlock
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data.db import prisma
+from backend.data.profile import ensure_profile
 from backend.util.clients import get_scheduler_client
 from backend.util.json import SafeJson
 
@@ -137,8 +140,12 @@ class World(BaseModel):
 
 
 async def build_world(accounts: Accounts) -> World:
-    """A world where the person has done what a member does."""
+    """A world where the person has done what a member does. Each of its
+    people has the marketplace profile account setup gives everyone, which
+    a listing handed over to them needs."""
     owner, me, peer = [await accounts.personal() for _ in range(3)]
+    for person in (owner, me, peer):
+        await ensure_profile(person.user_id, f"{person.user_id}@example.com")
     org_id, general = await accounts.team_org(owner)
     for person in (me, peer):
         await accounts.join(person, org_id, general)
@@ -218,6 +225,14 @@ async def remove_what_sweeps_made(worlds: list[World]) -> None:
     await prisma.organization.delete_many(where={"id": {"in": created}})
     clear_store_caches()
     _get_cached_blocks.cache_clear()
+
+
+def deployed_frontend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The frontend's address, as a deployment sets it: a chat's share link
+    is built from it, and sharing is refused without one."""
+    monkeypatch.setattr(
+        chat_share.settings.config, "frontend_base_url", "https://platform.example"
+    )
 
 
 @contextmanager

@@ -46,13 +46,34 @@ NOT_CALLED: dict[str, str] = {
         "starts a turn in the copilot executor, which no test here runs; the "
         "chat's deletion then waits for that turn to stop"
     ),
+    "GET /api/chat/schema/tool-responses": (
+        "exists only to put the tool responses' types in the OpenAPI schema, "
+        "and answers 501 to every call"
+    ),
+    "POST /api/experts/avatars/generations": (
+        "generates an image with the deployment's paid model key, which CI "
+        "sets, and the request waits for it to finish"
+    ),
 }
 
 # Routes whose answer needs a service the test stack doesn't run, each with
 # which. They are called like every other route, and checked as every other
 # is, but the error their call ends in for whoever gets that far, an
 # exception or a 5xx, is that service missing rather than a crash.
-NEEDS_A_SERVICE: dict[str, str] = {}
+NEEDS_A_SERVICE: dict[str, str] = {
+    "POST /api/chat/sessions": (
+        "a chat model provider: an Anthropic, OpenRouter or local model's key"
+    ),
+    "PUT /api/chat/sessions/{session_id}/connection": (
+        "a chat model provider: an Anthropic, OpenRouter or local model's key"
+    ),
+    "POST /api/chat/sessions/{session_id}/desktop": "E2B, which runs the desktop",
+    "POST /api/experts/{expert_id}/computer/desktop": "E2B, which runs the desktop",
+    "POST /api/otto/ask": "the Otto service it forwards to (OTTO_API_URL)",
+    "GET /api/integrations/ayrshare/sso_url": "Ayrshare, with the platform's key",
+    "POST /api/credits/stripe_webhook": "Stripe, which signs the webhook",
+    "POST /api/email/mailerlite/webhook": "MailerLite, which signs the webhook",
+}
 
 # Routes every member gets an answer from, about their own rows: the
 # workflows and the library they see, their chat and their run.
