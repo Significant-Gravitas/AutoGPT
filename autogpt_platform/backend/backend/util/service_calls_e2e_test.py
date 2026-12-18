@@ -449,6 +449,29 @@ async def test_a_methods_error_is_its_answer_and_a_passing_condition_is_asked_ag
     }
 
 
+@pytest.mark.parametrize("case", sorted(_ASKED_AGAIN))
+async def test_once_the_rollout_is_over_the_ask_again_header_alone_sends_a_call_again(
+    calls_service: None,
+    fake_clock: _FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+):
+    """Once every server sends "ask again", the rollout's fallback comes out
+    (`RESEND_UNMARKED_ASK_AGAIN_ERRORS`) and the header alone sends a call
+    again: a condition that passes is still answered on its third send."""
+    monkeypatch.setattr(
+        service_module, "RESEND_UNMARKED_ASK_AGAIN_ERRORS", False, raising=False
+    )
+    token = uuid4().hex
+    async with _client(_CallsServiceClient, request_retry=True) as client:
+        result = await _sent(client.answer_after(token, 2, case))
+
+    assert {"came to": _came_to(result), "sends": await _sends(token)} == {
+        "came to": "answered",
+        "sends": 3,
+    }
+
+
 # How a call can get no answer, and how many of its sends reach the service:
 # refused, or cut on the way, it never arrived, and only its resend does; its
 # answer dropped, or not in time, the service ran it, and runs its resend.

@@ -56,6 +56,9 @@ class _PoolBusyDatabaseManager(DatabaseManager):
     deploys it: its metrics served, and its pool told to wait as long as
     ``DB_POOL_TIMEOUT=300`` says, which it has to bound for itself."""
 
+    # A service serves the methods its own class names, so name the real one.
+    get_execution_kv_data = DatabaseManager.get_execution_kv_data
+
     @classmethod
     def get_port(cls) -> int:
         return PORT
