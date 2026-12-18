@@ -5,15 +5,18 @@ import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
 import { Text } from "@/components/atoms/Text/Text";
 import type { TableColumn } from "../../CollectionTable/helpers";
 import { changeLines, changeSource } from "../helpers";
+import { LookedUpNote } from "./LookedUpNote";
 
 interface Props {
   changes: RowChange[];
   columns: TableColumn[];
   /** Absent where the row is only shown, not edited. */
   onPutBack?(changeID: string): void;
+  /** A put back is on its way, so another click would only be refused. */
+  busy?: boolean;
 }
 
-export function RowHistory({ changes, columns, onPutBack }: Props) {
+export function RowHistory({ changes, columns, onPutBack, busy }: Props) {
   return (
     <section aria-label="History" className="flex flex-col gap-2">
       <Text variant="body" weight="medium">
@@ -28,6 +31,7 @@ export function RowHistory({ changes, columns, onPutBack }: Props) {
                   {line}
                 </Text>
               ))}
+              {change.looked_up ? <LookedUpNote /> : null}
               <Text variant="small" tone="secondary">
                 <RelativeTime date={change.at} />
               </Text>
@@ -37,6 +41,7 @@ export function RowHistory({ changes, columns, onPutBack }: Props) {
                   <Button
                     size="inline"
                     variant="link"
+                    disabled={busy}
                     onClick={() => onPutBack(change.id)}
                   >
                     Put it back

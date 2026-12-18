@@ -14,10 +14,18 @@ from prisma.models import (
 )
 from pydantic import BaseModel, Field
 
+from backend.data.db import query_raw_with_schema
+
 from . import history, titles
-from .fields import FieldSet, stored_fields
+from .fields import FieldSet, coerce, stored_fields
 from .merge import RowState
-from .model import CollectionError, FieldType, RowChange, RowNotFoundError
+from .model import (
+    MAX_CHANGES_PER_ROW,
+    CollectionError,
+    FieldType,
+    RowChange,
+    RowNotFoundError,
+)
 from .undo_model import RunWrite, RunWrites
 
 # Kinds whose values can be put back: a deleted row is restored instead, and
@@ -52,17 +60,26 @@ async def values_to_put_back(
         raise CollectionError(
             "Every value that change wrote has changed since, so nothing was put back"
         )
-    values = await _without_gone_links(
-        tx,
-        user_id,
-        fields,
-        {name: change.changes[name].stored_or_shown().old for name in held},
-    )
+    # The change names fields as they were called then; *held* as they are now.
+    was = {
+        f.name: v.stored_or_shown().old
+        for n, v in change.changes.items()
+        if (f := fields.find(n))
+    }
+    fitted = fitting(fields, {name: was[name] for name in held})
+    if not fitted:
+        raise CollectionError(
+            "What that change replaced no longer fits its fields, so nothing was "
+            "put back"
+        )
+    values = await without_gone_links(tx, user_id, fields, fitted)
     if not values:
         raise CollectionError(
             "The rows that change linked to were deleted, so nothing was put back"
         )
-    written = [n for n in change.changes if (f := fields.find(n)) and not f.formula]
+    written = [
+        f.name for n in change.changes if (f := fields.find(n)) and not f.formula
+    ]
     return row, values, sorted(set(written) - set(values))
 
 
@@ -78,6 +95,21 @@ def still_held(fields: FieldSet, data: dict[str, Any], change: RowChange) -> lis
         if data.get(field.name) == values.stored_or_shown().new:
             held.append(field.name)
     return held
+
+
+def fitting(fields: FieldSet, values: dict[str, Any]) -> dict[str, Any]:
+    """*values* under their fields' names now, each as its field takes it; a
+    field since removed, or a value its field no longer takes, is left out."""
+    fitted: dict[str, Any] = {}
+    for name, value in values.items():
+        field = fields.find(name)
+        if field is None:
+            continue
+        try:
+            fitted[field.name] = coerce(field, value)
+        except (TypeError, ValueError):
+            continue
+    return fitted
 
 
 def undo_write(state: RowState, values: dict[str, Any]) -> RowState:
@@ -106,6 +138,8 @@ class RowPlan(BaseModel):
     last_at: datetime | None = None
     change_ids: set[str] = Field(default_factory=set)
     changed_since: bool = False
+    # The row's history may have lost the run's first changes to its limit.
+    cut: bool = False
     alive: bool = False
     kept: bool = False
 
@@ -117,11 +151,24 @@ class RowPlan(BaseModel):
 
     @property
     def undoable(self) -> bool:
-        if self.changed_since:
+        if self.changed_since or self.cut:
             return False
         if self.deleted:
             return self.kept
         return self.alive
+
+
+async def run_collections(tx: Any, user_id: str, run_id: str) -> set[str]:
+    """The collections the run wrote rows in."""
+    found = await query_raw_with_schema(
+        'SELECT DISTINCT "collectionId" FROM {schema_prefix}"CollectionRowChange" '
+        'WHERE "userId" = $1 AND "runId" = $2 AND "kind" <> $3',
+        user_id,
+        run_id,
+        "rule_ran",
+        client=tx,
+    )
+    return {str(r["collectionId"]) for r in found}
 
 
 async def run_plan(tx: Any, user_id: str, run_id: str) -> list[RowPlan]:
@@ -129,7 +176,7 @@ async def run_plan(tx: Any, user_id: str, run_id: str) -> list[RowPlan]:
     outside the run changed the row after."""
     records = await CollectionRowChange.prisma(tx).find_many(
         where={"userId": user_id, "runId": run_id, "kind": {"not": "rule_ran"}},
-        order=[{"at": "asc"}, {"id": "asc"}],
+        order=[{"at": "asc"}, {"seq": "asc"}],
     )
     plans: dict[str, RowPlan] = {}
     for record in records:
@@ -211,6 +258,22 @@ async def _mark_state(tx: Any, user_id: str, plans: dict[str, RowPlan]) -> None:
             "kind": {"not": "rule_ran"},
         }
     )
+    # A row at its record limit whose oldest record is the run's may have lost
+    # the run's first records, and with them the value from before the run.
+    oldest = await query_raw_with_schema(
+        'SELECT DISTINCT ON ("rowId") "rowId", "id", '
+        'count(*) OVER (PARTITION BY "rowId")::int AS n '
+        'FROM {schema_prefix}"CollectionRowChange" '
+        'WHERE "userId" = $1 AND "rowId" = ANY($2::text[]) '
+        'ORDER BY "rowId", "at", "seq"',
+        user_id,
+        ids,
+        client=tx,
+    )
+    for found in oldest:
+        plan = plans[found["rowId"]]
+        if int(found["n"]) >= MAX_CHANGES_PER_ROW and found["id"] in plan.change_ids:
+            plan.cut = not plan.added
     for row in alive:
         plans[row.id].alive = True
     for row in kept:
@@ -224,7 +287,7 @@ async def _mark_state(tx: Any, user_id: str, plans: dict[str, RowPlan]) -> None:
             plan.changed_since = True
 
 
-async def _without_gone_links(
+async def without_gone_links(
     tx: Any, user_id: str, fields: FieldSet, values: dict[str, Any]
 ) -> dict[str, Any]:
     """*values* with each link to a row that is gone left out."""

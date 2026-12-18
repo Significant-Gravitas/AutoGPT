@@ -1,11 +1,13 @@
 import json
 import logging
 import uuid
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
+import prisma.actions
 import prisma.enums
 import prisma.fields
 import prisma.models
@@ -234,7 +236,7 @@ async def test_list_library_agents_search_matches_snapshot_and_graph(mocker):
 @pytest.mark.asyncio(loop_scope="session")
 async def test_add_agent_to_library(mocker):
     mocker.patch(
-        "backend.api.features.orgs.db.get_user_default_team",
+        "backend.data.tenancy.personal_org_tenancy",
         AsyncMock(return_value=("org-fallback", "team-fallback")),
     )
     await connect()
@@ -527,7 +529,7 @@ async def test_restore_existing_library_agent_handles_deleted_update(mocker):
 @pytest.mark.asyncio(loop_scope="session")
 async def test_add_agent_to_library_not_found(mocker):
     mocker.patch(
-        "backend.api.features.orgs.db.get_user_default_team",
+        "backend.data.tenancy.personal_org_tenancy",
         AsyncMock(return_value=("org-fallback", "team-fallback")),
     )
     await connect()
@@ -592,15 +594,18 @@ async def test_get_library_agent_by_graph_id_can_include_archived(mocker):
 @pytest.mark.asyncio
 async def test_update_graph_in_library_allows_archived_library_agent(mocker):
     mocker.patch(
-        "backend.api.features.orgs.db.get_user_default_team",
+        "backend.data.tenancy.personal_org_tenancy",
         AsyncMock(return_value=("org-fallback", "team-fallback")),
     )
     graph = mocker.Mock(id="graph-id")
-    existing_version = mocker.Mock(version=1, is_active=True)
+    existing_version = mocker.Mock(
+        version=1, is_active=True, organization_id=None, team_id=None
+    )
     graph_model = mocker.Mock(is_active=False)
-    created_graph = mocker.Mock(id="graph-id", version=2, is_active=False)
+    tenancy = {"organization_id": "org-fallback", "team_id": "team-fallback"}
+    created_graph = mocker.Mock(id="graph-id", version=2, is_active=False, **tenancy)
     current_library_agent = mocker.Mock()
-    updated_library_agent = mocker.Mock()
+    updated_library_agent = mocker.Mock(**tenancy)
 
     mocker.patch(
         "backend.api.features.library.db.graph_db.graph_owner_id",
@@ -661,7 +666,7 @@ async def test_update_graph_in_library_moves_webhook_presets_only_when_asked(
     mocker, move: bool
 ):
     mocker.patch(
-        "backend.api.features.orgs.db.get_user_default_team",
+        "backend.data.tenancy.personal_org_tenancy",
         AsyncMock(return_value=("org-fallback", "team-fallback")),
     )
     graph_model = mocker.Mock(is_active=True)
@@ -671,7 +676,13 @@ async def test_update_graph_in_library_moves_webhook_presets_only_when_asked(
     )
     mocker.patch(
         "backend.api.features.library.db.graph_db.get_graph_all_versions",
-        new=mocker.AsyncMock(return_value=[mocker.Mock(version=1, is_active=True)]),
+        new=mocker.AsyncMock(
+            return_value=[
+                mocker.Mock(
+                    version=1, is_active=True, organization_id=None, team_id=None
+                )
+            ]
+        ),
     )
     mocker.patch(
         "backend.api.features.library.db.graph_db.make_graph_model",
@@ -681,11 +692,16 @@ async def test_update_graph_in_library_moves_webhook_presets_only_when_asked(
         "backend.api.features.library.db.before_graph_activate",
         new=mocker.AsyncMock(return_value=graph_model),
     )
+    tenancy = {"organization_id": "org-fallback", "team_id": "team-fallback"}
     mocker.patch(
         "backend.api.features.library.db.graph_db.create_graph",
         new=mocker.AsyncMock(
             return_value=mocker.Mock(
-                id="graph-id", version=2, is_active=True, webhook_input_node=object()
+                id="graph-id",
+                version=2,
+                is_active=True,
+                webhook_input_node=object(),
+                **tenancy,
             )
         ),
     )
@@ -695,7 +711,7 @@ async def test_update_graph_in_library_moves_webhook_presets_only_when_asked(
     )
     mocker.patch(
         "backend.api.features.library.db.update_agent_version_in_library",
-        new=mocker.AsyncMock(),
+        new=mocker.AsyncMock(return_value=mocker.Mock(**tenancy)),
     )
     mocker.patch(
         "backend.api.features.library.db.graph_db.set_graph_active_version",
@@ -784,7 +800,7 @@ async def test_create_library_agent_uses_upsert():
             return_value=MagicMock(),
         ),
         patch(
-            "backend.api.features.orgs.db.get_user_default_team",
+            "backend.data.tenancy.personal_org_tenancy",
             new=AsyncMock(return_value=("org-personal", "team-default")),
         ),
     ):
@@ -837,7 +853,7 @@ async def test_create_library_agent_preserves_is_hidden_in_upsert(is_hidden):
             return_value=MagicMock(),
         ),
         patch(
-            "backend.api.features.orgs.db.get_user_default_team",
+            "backend.data.tenancy.personal_org_tenancy",
             new=AsyncMock(return_value=("org-personal", "team-default")),
         ),
     ):
@@ -1070,7 +1086,6 @@ async def test_list_trigger_agents_filters_by_parent_graph_id(mocker):
         credentials_input_schema={"type": "object", "properties": {}},
         has_external_trigger=False,
         has_human_in_the_loop=False,
-        has_sensitive_action=False,
         status=library_model.LibraryAgentStatus.COMPLETED,
         new_output=False,
         can_access_graph=True,
@@ -1192,7 +1207,6 @@ async def test_list_trigger_agents_propagates_schedule_info(mocker):
         credentials_input_schema={"type": "object", "properties": {}},
         has_external_trigger=False,
         has_human_in_the_loop=False,
-        has_sensitive_action=False,
         status=library_model.LibraryAgentStatus.COMPLETED,
         new_output=False,
         can_access_graph=True,
@@ -1272,7 +1286,6 @@ async def test_list_trigger_agents_returns_empty_when_no_triggers(mocker):
         credentials_input_schema={"type": "object", "properties": {}},
         has_external_trigger=False,
         has_human_in_the_loop=False,
-        has_sensitive_action=False,
         status=library_model.LibraryAgentStatus.COMPLETED,
         new_output=False,
         can_access_graph=True,
@@ -1446,9 +1459,9 @@ async def test_a_preset_on_someone_elses_workflow_stays_in_the_users_org(mocker)
 
 
 @pytest.mark.asyncio
-async def test_create_preset_tenantless_graph_creates_untagged(mocker):
-    """Graphs predating org tagging have no org — the preset create must
-    not write organizationId/teamId keys at all (backfill sweep owns them)."""
+async def test_create_preset_from_a_tenantless_graph_goes_to_the_personal_org(mocker):
+    """A graph with no org gives its preset none to inherit: the preset goes to
+    the user's personal org and its default team."""
     created_row = prisma.models.AgentPreset(
         deactivatedByExpertArchive=False,
         id="preset-2",
@@ -1470,6 +1483,10 @@ async def test_create_preset_tenantless_graph_creates_untagged(mocker):
         "get_graph",
         new=AsyncMock(return_value=MagicMock(organization_id=None, team_id=None)),
     )
+    mocker.patch(
+        "backend.data.tenancy.personal_org_tenancy",
+        AsyncMock(return_value=("org-personal", "team-default")),
+    )
     mock_preset_client = AsyncMock()
     mock_preset_client.create.return_value = created_row
     mocker.patch.object(
@@ -1490,8 +1507,8 @@ async def test_create_preset_tenantless_graph_creates_untagged(mocker):
     )
 
     create_data = mock_preset_client.create.call_args.kwargs["data"]
-    assert "organizationId" not in create_data
-    assert "teamId" not in create_data
+    assert create_data["organizationId"] == "org-personal"
+    assert create_data["teamId"] == "team-default"
 
 
 @pytest.mark.asyncio
@@ -1578,6 +1595,10 @@ async def test_create_preset_accepts_own_webhook(mocker):
         db.graph_db,
         "get_graph",
         new=AsyncMock(return_value=MagicMock(organization_id=None, team_id=None)),
+    )
+    mocker.patch(
+        "backend.data.tenancy.personal_org_tenancy",
+        AsyncMock(return_value=("org-personal", "team-default")),
     )
     mocker.patch.object(
         db.integrations_db,
@@ -2258,7 +2279,7 @@ async def test_create_library_agent_tags_adders_org():
             return_value=MagicMock(),
         ),
         patch(
-            "backend.api.features.orgs.db.get_user_default_team",
+            "backend.data.tenancy.personal_org_tenancy",
             new=default_team,
         ),
     ):
@@ -2584,14 +2605,7 @@ async def test_migrate_webhook_presets_rekeys_input_mask(mocker):
     preset_prisma.update_many = AsyncMock(return_value=1)
     mocker.patch("prisma.models.AgentPreset.prisma", return_value=preset_prisma)
 
-    mask_row = MagicMock(
-        id="row-1",
-        agentPresetId="preset-1",
-        data={"repo": "a/b"},
-    )
-    mask_row.name = library_model.node_input_mask_key(old_trigger.id)
     io_prisma = MagicMock()
-    io_prisma.find_many = AsyncMock(return_value=[mask_row])
     io_prisma.update_many = AsyncMock(return_value=1)
     mocker.patch(
         "prisma.models.AgentNodeExecutionInputOutput.prisma",
@@ -2601,25 +2615,189 @@ async def test_migrate_webhook_presets_rekeys_input_mask(mocker):
 
     await db.migrate_webhook_presets_to_new_version("user-1", new_graph)
 
-    where = io_prisma.find_many.await_args.kwargs["where"]
-    assert where["agentPresetId"] == {"in": ["preset-1"]}
-    assert where["AgentPreset"] == {"is": {"agentGraphVersion": new_graph.version}}
     io_prisma.update_many.assert_awaited_once_with(
-        where={"id": {"in": ["row-1"]}},
+        where={
+            "agentPresetId": {"in": ["preset-1"]},
+            "name": library_model.node_input_mask_key(old_trigger.id),
+            "AgentPreset": {"is": {"agentGraphVersion": new_graph.version}},
+        },
         data={"name": library_model.node_input_mask_key(new_trigger.id)},
     )
 
 
 @pytest.mark.asyncio
 async def test_a_version_move_rekeys_only_the_trigger_config_row(
-    server: SpinTestServer,
+    triggered_preset_setup: tuple[str, str, str],
 ):
-    """On Postgres: a graph input named with the mask prefix is not trigger
-    config, so it keeps its name while the config row moves to the new node."""
+    """On Postgres: a graph input named with the mask prefix is not the trigger
+    config, so it keeps its name while the config row moves to the new node, and
+    a preset another activation moved past this version keeps its key."""
+    user_id, graph_id, webhook_id = triggered_preset_setup
+    preset, bumped = [
+        await prisma.models.AgentPreset.prisma().create(
+            data={
+                "name": name,
+                "description": "",
+                "userId": user_id,
+                "agentGraphId": graph_id,
+                "agentGraphVersion": 1,
+                "webhookId": webhook_id,
+            }
+        )
+        for name in ("p", "bumped")
+    ]
+    old_key = library_model.node_input_mask_key("oldnode1-x")
+    # A mask-prefixed graph input that the old trigger node does not name: only
+    # the exact key tells it from the config row.
+    for preset_id, name, value, minute in (
+        (preset.id, "_node_input_mask_note", "hello", 0),
+        (preset.id, old_key, {"repo": "a/b"}, 1),
+        (bumped.id, old_key, {"repo": "c/d"}, 1),
+    ):
+        await prisma.models.AgentNodeExecutionInputOutput.prisma().create(
+            data={
+                "name": name,
+                "data": SafeJson(value),
+                "agentPresetId": preset_id,
+                "time": datetime(2026, 1, 1, 0, minute, tzinfo=timezone.utc),
+            }
+        )
+    new_graph = MagicMock(
+        id=graph_id,
+        version=2,
+        webhook_input_node=MagicMock(id="newnode2-x", block_id="block-github"),
+    )
+    old_graph = MagicMock(
+        webhook_input_node=MagicMock(id="oldnode1-x", block_id="block-github")
+    )
+
+    # A preset may hold up to MAX_PRESET_INPUT_BYTES per config, so the move must
+    # never load the stored inputs to find the row it renames.
+    refuse_load = AsyncMock(side_effect=AssertionError("stored inputs were loaded"))
+    move_presets = prisma.actions.AgentPresetActions.update_many
+
+    async def move_after_a_concurrent_activation(self, *args, **kwargs):
+        await prisma.models.AgentPreset.prisma().update(
+            where={"id": bumped.id}, data={"agentGraphVersion": 3}
+        )
+        return await move_presets(self, *args, **kwargs)
+
+    with (
+        patch.object(db.graph_db, "get_graph", AsyncMock(return_value=old_graph)),
+        patch.object(
+            prisma.actions.AgentNodeExecutionInputOutputActions,
+            "find_many",
+            refuse_load,
+        ),
+        patch.object(
+            prisma.actions.AgentPresetActions,
+            "update_many",
+            move_after_a_concurrent_activation,
+        ),
+    ):
+        result = await db.migrate_webhook_presets_to_new_version(user_id, new_graph)
+    rows = await prisma.models.AgentNodeExecutionInputOutput.prisma().find_many(
+        where={"agentPresetId": preset.id}
+    )
+    bumped_rows = await prisma.models.AgentNodeExecutionInputOutput.prisma().find_many(
+        where={"agentPresetId": bumped.id}
+    )
+
+    new_key = library_model.node_input_mask_key("newnode2-x")
+    assert result.migrated_count == 1
+    assert sorted(row.name for row in rows) == sorted(
+        [new_key, "_node_input_mask_note"]
+    )
+    assert {row.name: row.data for row in rows} == {
+        new_key: {"repo": "a/b"},
+        "_node_input_mask_note": "hello",
+    }
+    assert [row.name for row in bumped_rows] == [old_key]
+
+
+@pytest.mark.asyncio
+async def test_a_move_past_an_intermediate_one_leaves_the_key_on_its_own_version(
+    triggered_preset_setup: tuple[str, str, str],
+):
+    """On Postgres: when another activation moves a preset to a version in
+    between mid-move, the preset's stored key still names the trigger node of
+    the version it ends up pinned to, so webhook delivery unwraps its config."""
+    user_id, graph_id, webhook_id = triggered_preset_setup
+    preset = await prisma.models.AgentPreset.prisma().create(
+        data={
+            "name": "p",
+            "description": "",
+            "userId": user_id,
+            "agentGraphId": graph_id,
+            "agentGraphVersion": 1,
+            "webhookId": webhook_id,
+        }
+    )
+    # reassign_ids() gives each version its own trigger node, so each version
+    # keys the config differently.
+    node_by_version = {1: "oldnode1-x", 2: "midnode2-x", 3: "newnode3-x"}
+    await prisma.models.AgentNodeExecutionInputOutput.prisma().create(
+        data={
+            "name": library_model.node_input_mask_key(node_by_version[1]),
+            "data": SafeJson({"repo": "a/b"}),
+            "agentPresetId": preset.id,
+            "time": datetime(2026, 1, 1, tzinfo=timezone.utc),
+        }
+    )
+
+    def version_of(version: int):
+        return MagicMock(
+            id=graph_id,
+            version=version,
+            webhook_input_node=MagicMock(
+                id=node_by_version[version], block_id="block-github"
+            ),
+        )
+
+    moved_midway = False
+
+    async def resolve_after_an_intermediate_move(*args, **kwargs):
+        # The v2 move commits between the v3 move's candidate read and its
+        # transaction, which is what leaves the captured v1 key stale.
+        nonlocal moved_midway
+        if not moved_midway:
+            moved_midway = True
+            await db.migrate_webhook_presets_to_new_version(user_id, version_of(2))
+        return version_of(1)
+
+    with patch.object(
+        db.graph_db,
+        "get_graph",
+        AsyncMock(side_effect=resolve_after_an_intermediate_move),
+    ):
+        await db.migrate_webhook_presets_to_new_version(user_id, version_of(3))
+    moved = await prisma.models.AgentPreset.prisma().find_unique(
+        where={"id": preset.id}
+    )
+    rows = await prisma.models.AgentNodeExecutionInputOutput.prisma().find_many(
+        where={"agentPresetId": preset.id}
+    )
+
+    assert moved_midway and moved
+    # What delivery does: read the config under the key of the trigger node of
+    # the version the preset is pinned to (integrations/router.py).
+    _, trigger_config = library_model.split_trigger_inputs(
+        {row.name: row.data for row in rows},
+        node_by_version[moved.agentGraphVersion],
+    )
+    assert trigger_config == {"repo": "a/b"}
+
+
+@pytest.fixture
+async def triggered_preset_setup(
+    server: SpinTestServer,
+) -> AsyncIterator[tuple[str, str, str]]:
+    """On Postgres: a user, three versions of one graph and a webhook for the
+    preset-move tests, with everything a move touches deleted afterwards."""
     user_id = str(uuid.uuid4())
-    await get_or_create_user({"sub": user_id, "email": f"rekey-{user_id}@example.com"})
+    await get_or_create_user({"sub": user_id, "email": f"move-{user_id}@example.com"})
     graph_id = str(uuid.uuid4())
-    for version in (1, 2):
+    for version in (1, 2, 3):
         await prisma.models.AgentGraph.prisma().create(
             data={"id": graph_id, "version": version, "userId": user_id}
         )
@@ -2636,53 +2814,17 @@ async def test_a_version_move_rekeys_only_the_trigger_config_row(
             "providerWebhookId": "",
         }
     )
-    preset = await prisma.models.AgentPreset.prisma().create(
-        data={
-            "name": "p",
-            "description": "",
-            "userId": user_id,
-            "agentGraphId": graph_id,
-            "agentGraphVersion": 1,
-            "webhookId": webhook.id,
-        }
-    )
-    for name, value in (
-        (library_model.node_input_mask_key("oldnode1-x"), {"repo": "a/b"}),
-        ("_node_input_mask_note", "hello"),
-    ):
-        await prisma.models.AgentNodeExecutionInputOutput.prisma().create(
-            data={"name": name, "data": SafeJson(value), "agentPresetId": preset.id}
-        )
-    new_graph = MagicMock(
-        id=graph_id,
-        version=2,
-        webhook_input_node=MagicMock(id="newnode2-x", block_id="block-github"),
-    )
-    old_graph = MagicMock(webhook_input_node=MagicMock(block_id="block-github"))
-
     try:
-        with patch.object(db.graph_db, "get_graph", AsyncMock(return_value=old_graph)):
-            result = await db.migrate_webhook_presets_to_new_version(user_id, new_graph)
-        rows = await prisma.models.AgentNodeExecutionInputOutput.prisma().find_many(
-            where={"agentPresetId": preset.id}
-        )
+        yield user_id, graph_id, webhook.id
     finally:
         await prisma.models.AgentNodeExecutionInputOutput.prisma().delete_many(
-            where={"agentPresetId": preset.id}
+            where={"AgentPreset": {"is": {"agentGraphId": graph_id}}}
         )
-        await prisma.models.AgentPreset.prisma().delete(where={"id": preset.id})
+        await prisma.models.AgentPreset.prisma().delete_many(
+            where={"agentGraphId": graph_id}
+        )
         await prisma.models.IntegrationWebhook.prisma().delete(where={"id": webhook.id})
         await prisma.models.AgentGraph.prisma().delete_many(where={"id": graph_id})
-
-    new_key = library_model.node_input_mask_key("newnode2-x")
-    assert result.migrated_count == 1
-    assert sorted(row.name for row in rows) == sorted(
-        [new_key, "_node_input_mask_note"]
-    )
-    assert {row.name: row.data for row in rows} == {
-        new_key: {"repo": "a/b"},
-        "_node_input_mask_note": "hello",
-    }
 
 
 @pytest.mark.asyncio
@@ -2902,7 +3044,9 @@ async def test_presets_move_and_rekey_in_one_transaction_within_the_organization
     mask re-key rides the same transaction, so neither lands without the other."""
     new_trigger = MagicMock(id="newnode1-aaaa", block_id="block-github")
     new_graph = MagicMock(id="graph-1", version=2, webhook_input_node=new_trigger)
-    old_graph = MagicMock(webhook_input_node=MagicMock(block_id="block-github"))
+    old_graph = MagicMock(
+        webhook_input_node=MagicMock(id="oldnode1-bbbb", block_id="block-github")
+    )
     mocker.patch.object(db.graph_db, "get_graph", AsyncMock(return_value=old_graph))
 
     tx = object()
@@ -2919,9 +3063,7 @@ async def test_presets_move_and_rekey_in_one_transaction_within_the_organization
     preset_prisma = mocker.patch(
         "prisma.models.AgentPreset.prisma", return_value=presets
     )
-    rows = MagicMock(
-        find_many=AsyncMock(return_value=[]), update_many=AsyncMock(return_value=0)
-    )
+    rows = MagicMock(update_many=AsyncMock(return_value=0))
     rows_prisma = mocker.patch(
         "prisma.models.AgentNodeExecutionInputOutput.prisma", return_value=rows
     )
@@ -2937,7 +3079,7 @@ async def test_presets_move_and_rekey_in_one_transaction_within_the_organization
         "name": library_model.node_input_mask_key(new_trigger.id)
     }
     assert preset_prisma.call_args_list[-1] == call(tx)
-    assert rows_prisma.call_args_list == [call(tx), call(tx)]
+    assert rows_prisma.call_args_list == [call(tx)]
 
 
 @pytest.mark.asyncio
@@ -3116,3 +3258,59 @@ async def test_list_library_agents_search_rejects_nul(mocker):
     with pytest.raises(ValueError, match="NUL"):
         await db.list_library_agents("test-user", search_term="a\x00b")
     mock_library_agent.return_value.find_many.assert_not_called()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_agent_organizations_are_read_by_either_id(server: SpinTestServer):
+    """An id names the user's live entries as their own id and as their graph's;
+    deleted entries and another user's are left out."""
+    user_id, stranger_id = str(uuid.uuid4()), str(uuid.uuid4())
+    graph_id = str(uuid.uuid4())
+    try:
+        for owner in (user_id, stranger_id):
+            # Not get_or_create_user: that provisions a personal organization
+            # and team per user, which no delete here reaches.
+            await prisma.models.User.prisma().create(
+                data={"id": owner, "email": f"orgs-{owner}@example.com"}
+            )
+        for version in (1, 2, 3):
+            await prisma.models.AgentGraph.prisma().create(
+                data={"id": graph_id, "version": version, "userId": user_id}
+            )
+        older, archived, deleted, theirs = [
+            (
+                await prisma.models.LibraryAgent.prisma().create(
+                    data={
+                        "userId": owner,
+                        "agentGraphId": graph_id,
+                        "agentGraphVersion": version,
+                        "organizationId": organization_id,
+                        **state,
+                    }
+                )
+            ).id
+            for version, owner, organization_id, state in (
+                (1, user_id, "org-a", {}),
+                (2, user_id, "org-b", {"isArchived": True}),
+                (3, user_id, "org-c", {"isDeleted": True}),
+                (1, stranger_id, "org-d", {}),
+            )
+        ]
+
+        organizations = await db.get_library_agent_organizations_by_any_id(
+            user_id, [older, archived, graph_id, deleted, theirs, "no-such-id"]
+        )
+
+        assert {agent_id: sorted(orgs) for agent_id, orgs in organizations.items()} == {
+            older: ["org-a"],
+            archived: ["org-b"],
+            graph_id: ["org-a", "org-b"],
+        }
+    finally:
+        # Both users are this test's own, so their rows go with the graph.
+        owners = {"userId": {"in": [user_id, stranger_id]}}
+        await prisma.models.LibraryAgent.prisma().delete_many(where=owners)
+        await prisma.models.AgentGraph.prisma().delete_many(where={"id": graph_id})
+        await prisma.models.User.prisma().delete_many(
+            where={"id": {"in": [user_id, stranger_id]}}
+        )

@@ -14,7 +14,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.executor.scheduler import GraphExecutionJobArgs, execute_graph, run_async
+from backend.executor.scheduler import (
+    SCHEDULER_OPERATION_TIMEOUT_SECONDS,
+    GraphExecutionJobArgs,
+    execute_graph,
+    run_async,
+    run_collection_rules,
+)
 
 _SCHEDULER_PATH = "backend.executor.scheduler"
 _JOB = GraphExecutionJobArgs(
@@ -101,6 +107,29 @@ def test_a_timed_out_graph_dispatch_still_publishes_its_execution(scheduler_loop
         dispatch.wait_until_published()
 
     assert dispatch.events == ["created", "published"]
+
+
+def test_the_rule_pass_holds_its_job_until_every_start_has_finished(scheduler_loop):
+    """max_instances keeps one rule pass at a time only while the job waits for
+    it, and the lost-start sweep counts on that however long a batch takes."""
+    finished = threading.Event()
+
+    async def slow_pass() -> int:
+        await asyncio.sleep(0.2)
+        finished.set()
+        return 0
+
+    def scaled(coro, timeout=SCHEDULER_OPERATION_TIMEOUT_SECONDS, **kwargs):
+        # The default wait, scaled down to below the pass.
+        return run_async(coro, timeout=None if timeout is None else 0.05, **kwargs)
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.run_async", new=scaled),
+        patch(f"{_SCHEDULER_PATH}.start_rule_runs", new=slow_pass),
+    ):
+        run_collection_rules()
+
+    assert finished.is_set()
 
 
 class _SlowDispatch:

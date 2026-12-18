@@ -1,10 +1,16 @@
 import type { ResolvedPage } from "@/app/api/__generated__/models/resolvedPage";
 import { server } from "@/mocks/mock-server";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { beforeEach, expect, test, vi } from "vitest";
 import PageViewPage from "../[id]/page";
+import { Page } from "../components/Page/Page";
 import PagesListPage from "../page";
 
 const params = vi.hoisted(() => ({ search: "" }));
@@ -144,8 +150,9 @@ test("searching and flipping a chip ask the rows route for exactly that", async 
     "nordkai",
   );
 
-  await waitFor(() => expect(screen.queryByText("INV-2003")).toBeNull());
-  expect(screen.getByText("INV-2002")).toBeDefined();
+  // Each keystroke's partial search answers with no rows, so wait for the last.
+  expect(await screen.findByText("INV-2002")).toBeDefined();
+  expect(screen.queryByText("INV-2003")).toBeNull();
   await userEvent.click(
     screen.getAllByRole("button", { name: "Needs review" })[0],
   );
@@ -160,6 +167,68 @@ test("searching and flipping a chip ask the rows route for exactly that", async 
           }),
       ),
     ).toBe(true),
+  );
+});
+
+test("a row button on a searched table still reads its field one link away", async () => {
+  const started: unknown[] = [];
+  const withButton = page();
+  Object.assign(withButton.sections[1], {
+    buttons: [
+      {
+        label: "Check",
+        library_agent_id: "lib-check",
+        graph_id: "graph-check",
+        graph_version: 1,
+        inputs: { invoice: "invoice_no", site: "supplier.domain" },
+      },
+    ],
+  });
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json(withButton),
+    ),
+    http.get("/api/proxy/api/collections/col-1/rows", ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      // Only the whole search finds the row, so its button is the searched one.
+      if (query.get("search") !== "nordkai") {
+        return HttpResponse.json({ rows: [], total: 0 });
+      }
+      const found = row("r2", "INV-2002", 1180.5, "Booked");
+      return HttpResponse.json({
+        rows: [
+          query.getAll("hops").includes("supplier.domain")
+            ? { ...found, hops: { "supplier.domain": "nordkai.no" } }
+            : found,
+        ],
+        total: 1,
+      });
+    }),
+    http.post(
+      "/api/proxy/api/graphs/graph-check/execute/1",
+      async ({ request }) => {
+        started.push(await request.json());
+        return HttpResponse.json({ id: "run-1", graph_id: "graph-check" });
+      },
+    ),
+    http.get("/api/proxy/api/graphs/graph-check/executions/run-1", () =>
+      HttpResponse.json({ id: "run-1", status: "COMPLETED" }),
+    ),
+  );
+  render(<PageViewPage />);
+
+  await userEvent.type(
+    (await screen.findAllByLabelText("Search rows"))[0],
+    "nordkai",
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Check: INV-2002" }),
+  );
+
+  await waitFor(() =>
+    expect(started).toEqual([
+      { inputs: { invoice: "INV-2002", site: "nordkai.no" } },
+    ]),
   );
 });
 
@@ -209,4 +278,49 @@ test("with no collections the tab says how one is made", async () => {
   render(<PagesListPage />);
 
   expect(await screen.findByText("No collections yet")).toBeDefined();
+});
+
+test("moving a collection table closes its open new row rather than carrying it to the other", async () => {
+  function table(index: number, collectionID: string, name: string) {
+    return {
+      kind: "collection_table",
+      index,
+      collection_id: collectionID,
+      collection_name: name,
+      columns: [{ field: "name", type: "text" }],
+      rows: [],
+      total: 0,
+      filter: [],
+      read_only: false,
+    };
+  }
+  function twoTables(first: string, second: string) {
+    const names: Record<string, string> = { leads: "Leads", orders: "Orders" };
+    return {
+      id: "page-1",
+      title: "Sales",
+      revision: 1,
+      has_previous: false,
+      sections: [
+        table(0, first, names[first]),
+        table(1, second, names[second]),
+      ],
+    } as unknown as ResolvedPage;
+  }
+  const live = {
+    pageKey: "page-1",
+    onRunStarted: vi.fn(),
+    onReviewed: vi.fn(),
+  };
+  const { rerender } = render(
+    <Page page={twoTables("leads", "orders")} live={live} />,
+  );
+
+  await userEvent.click(screen.getAllByRole("button", { name: "Add row" })[0]);
+  const form = screen.getByRole("form", { name: "New row" });
+  await userEvent.type(within(form).getByLabelText("name"), "Acme");
+  rerender(<Page page={twoTables("orders", "leads")} live={live} />);
+
+  expect(screen.queryByRole("form", { name: "New row" })).toBeNull();
+  expect(screen.getAllByRole("button", { name: "Add row" })).toHaveLength(2);
 });

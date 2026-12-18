@@ -1,3 +1,4 @@
+import { FieldType } from "@/app/api/__generated__/models/fieldType";
 import { server } from "@/mocks/mock-server";
 import {
   render,
@@ -10,6 +11,7 @@ import { http, HttpResponse } from "msw";
 import { beforeEach, expect, test, vi } from "vitest";
 import { LatestResultSection } from "../../pages/components/Page/components/LatestResultSection";
 import { ImportCSV } from "../components/ImportCSV/ImportCSV";
+import { changedTypes } from "../components/ImportCSV/helpers";
 import { KeepTable } from "../components/KeepTable/KeepTable";
 
 const toast = vi.hoisted(() => vi.fn());
@@ -136,7 +138,7 @@ test("a file becomes a new collection with the types and key the person picked",
   });
 });
 
-test("into an existing collection, its own fields keep their types and no key is asked", async () => {
+test("into an existing collection, its own fields keep their types, a new one takes the type picked, and no key is asked", async () => {
   const sent: { previewFor?: string | null; settings?: unknown } = {};
   serveImport(sent);
   render(<ImportCSV collectionID="invoices" collectionName="Invoices" />);
@@ -147,14 +149,71 @@ test("into an existing collection, its own fields keep their types and no key is
   expect(within(dialog).getByText("New fields: supplier, amount")).toBeTruthy();
   expect(within(dialog).queryByLabelText("Type of invoice")).toBeNull();
   expect(within(dialog).queryByLabelText("Each row is named by")).toBeNull();
+  await userEvent.click(within(dialog).getByLabelText("Type of amount"));
+  await userEvent.click(await screen.findByRole("option", { name: "Text" }));
   await userEvent.click(
     within(dialog).getByRole("button", { name: "Import 2 rows" }),
   );
 
   await waitFor(() =>
-    expect(sent.settings).toEqual({ collection_id: "invoices" }),
+    expect(sent.settings).toEqual({
+      collection_id: "invoices",
+      columns: [{ name: "amount", type: "text" }],
+    }),
   );
   expect(push).not.toHaveBeenCalled();
+});
+
+test("a preview that answers after its dialog closed never shows for the next file", async () => {
+  serveImport({});
+  const answer: Record<string, () => void> = {};
+  server.use(
+    http.post(`${API}/collections/import/preview`, async ({ request }) => {
+      const file = (await request.formData()).get("file") as File;
+      await new Promise<void>((resolve) => {
+        answer[file.name] = resolve;
+      });
+      const total = file.name === "old.csv" ? 99 : 2;
+      return HttpResponse.json({ ...previewOf(null), total });
+    }),
+  );
+  render(<ImportCSV />);
+
+  await userEvent.upload(
+    screen.getByLabelText("Choose a CSV file"),
+    new File(["a,b\n1,2\n"], "old.csv", { type: "text/csv" }),
+  );
+  await screen.findByRole("dialog");
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(answer["old.csv"]).toBeDefined());
+  answer["old.csv"]();
+  // The picker's button stops loading once the closed file's preview is back.
+  await waitFor(() =>
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Import CSV" })
+        .disabled,
+    ).toBe(false),
+  );
+  const dialog = await chooseFile();
+
+  expect(within(dialog).queryByText(/99 rows/)).toBeNull();
+  expect(
+    within(dialog).queryByRole("button", { name: /^Import \d/ }),
+  ).toBeNull();
+  await waitFor(() => expect(answer["invoices.csv"]).toBeDefined());
+  answer["invoices.csv"]();
+  expect(await within(dialog).findByText("invoices.csv: 2 rows.")).toBeTruthy();
+});
+
+test("a column named like an object's built-in key is no type pick until made", () => {
+  const columns = [
+    { name: "constructor", type: "text" as const, options: [], field: null },
+  ];
+
+  expect(changedTypes(columns, {})).toEqual([]);
+  expect(changedTypes(columns, { constructor: FieldType.number })).toEqual([
+    { name: "constructor", type: "number" },
+  ]);
 });
 
 test("a table Otto showed is kept under the name the person gives it", async () => {
@@ -206,6 +265,44 @@ test("a table Otto showed is kept under the name the person gives it", async () 
     expect(toast).toHaveBeenCalledWith({
       title: "Kept as Suppliers",
       description: "2 rows. Find it under Pages, in Collections.",
+    }),
+  );
+});
+
+test("a table kept part way says the rows stopped and why", async () => {
+  const stopped =
+    "Your collections hold the most rows they take together (200,000); delete some to add more";
+  server.use(
+    http.post(`${API}/collections/keep`, () =>
+      HttpResponse.json({
+        collection: { ...CREATED, name: "Suppliers" },
+        added: 0,
+        stopped,
+      }),
+    ),
+  );
+  render(
+    <KeepTable
+      source={{
+        kind: "shown",
+        title: "Suppliers",
+        columns: ["a"],
+        rows: [["1"]],
+      }}
+    />,
+  );
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Keep as a collection" }),
+  );
+  const dialog = await screen.findByRole("dialog");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Keep" }));
+
+  await waitFor(() =>
+    expect(toast).toHaveBeenCalledWith({
+      title: "Keeping Suppliers stopped part way",
+      description: `${stopped}. 0 rows. Find it under Pages, in Collections.`,
+      variant: "destructive",
     }),
   );
 });

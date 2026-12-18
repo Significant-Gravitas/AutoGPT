@@ -3,7 +3,9 @@
 import type { PageButton } from "@/app/api/__generated__/models/pageButton";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { RowButtons } from "../RowButtons/RowButtons";
+import { hopPaths } from "../RowButtons/helpers";
 import type { useRowButtons } from "../RowButtons/useRowButtons";
 import { RelatedList } from "./components/RelatedList";
 import { RowFields } from "./components/RowFields";
@@ -28,7 +30,12 @@ export function RowView({
   runs,
   onOpenRow,
 }: Props) {
-  const view = useRowView({ collectionID, rowID, onOpenRow });
+  const view = useRowView({
+    collectionID,
+    rowID,
+    hops: hopPaths(buttons),
+    onOpenRow,
+  });
   const { collection, detail } = view;
 
   if (view.isMissing) {
@@ -37,6 +44,9 @@ export function RowView({
         This row is no longer in the collection.
       </Text>
     );
+  }
+  if (view.isError) {
+    return <ErrorCard context="this row" onRetry={view.retry} />;
   }
   if (view.isLoading || !collection || !detail) {
     return <Skeleton className="h-64 w-full rounded-xl" />;
@@ -96,6 +106,7 @@ export function RowView({
         changes={detail.history ?? []}
         columns={view.columns}
         onPutBack={view.takeBack.putBackChange}
+        busy={view.takeBack.isBusy}
       />
     </article>
   );

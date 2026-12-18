@@ -12,6 +12,7 @@ from backend.copilot.model import ChatMessage
 from backend.copilot.tools import collections_tool
 from backend.copilot.tools._test_data import make_session
 from backend.copilot.tools.base import GATE_APPROVED
+from backend.copilot.tools.collection_rule_prep import AccountsMissing
 from backend.data.collections.model import CollectionError
 from backend.data.collections.rule_cost import RuleEstimate
 from backend.data.collections.rule_model import CollectionRuleInfo, RuleWorkflow
@@ -74,7 +75,9 @@ def collections_on(monkeypatch: pytest.MonkeyPatch) -> None:
     async def enabled(*_args: object, **_kwargs: object) -> bool:
         return True
 
-    async def workflow(_user_id: str, library_agent_id: str) -> RuleWorkflow:
+    async def workflow(
+        _user_id: str, library_agent_id: str, *_chat: str | None
+    ) -> RuleWorkflow:
         return RuleWorkflow(
             library_agent_id=library_agent_id,
             name="Send welcome pack",
@@ -114,6 +117,33 @@ async def test_a_rule_whose_cost_cant_be_worked_out_carries_none_the_model_made_
     )
 
     assert "cost" not in bound
+
+
+async def test_a_rules_cost_is_worked_out_for_the_workflow_set_rule_would_take(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    asked: list[tuple[str | None, ...]] = []
+
+    async def workflow(_user_id: str, agent_id: str, *chat: str | None):
+        asked.append(chat)
+        raise AccountsMissing("Gmail isn't connected", "Send welcome pack", None, {})  # type: ignore[arg-type]
+
+    async def card(_user_id: str, *_args: object) -> str:
+        return "the accounts card"
+
+    monkeypatch.setattr(
+        collections_tool, "collection_rules_db", lambda: _Rules(ESTIMATE)
+    )
+    monkeypatch.setattr(collections_tool, "rule_workflow", workflow)
+    monkeypatch.setattr(collections_tool, "accounts_card", card)
+    session = make_session("user-1", expert_id="expert-1")
+
+    shown = await collections_tool.CollectionTool()._execute(
+        "user-1", session, **{**SET_RULE, "action": "estimate_rule"}
+    )
+
+    assert shown == "the accounts card"
+    assert asked == [("expert-1", session.session_id)]
 
 
 async def test_otto_is_told_to_ask_how_often_when_the_rate_is_unknown(

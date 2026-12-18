@@ -8,8 +8,14 @@ import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
-import { NO_KEY, changedTypes, importToast, nameFromFile } from "./helpers";
+import { useRef, useState } from "react";
+import {
+  NO_KEY,
+  changedTypes,
+  importToast,
+  nameFromFile,
+  pickedType,
+} from "./helpers";
 
 interface Args {
   collectionID?: string;
@@ -22,6 +28,8 @@ export function useImportCSV({ collectionID, collectionName }: Args) {
   const [name, setName] = useState("");
   const [key, setKey] = useState(NO_KEY);
   const [types, setTypes] = useState<Record<string, FieldType>>({});
+  // A preview answers for the file still open, never one closed or replaced since.
+  const showing = useRef<File | null>(null);
   const previewing = usePreviewCollectionImport();
   const importing = useImportCollectionCsv();
   const queryClient = useQueryClient();
@@ -38,7 +46,9 @@ export function useImportCSV({ collectionID, collectionName }: Args) {
 
   async function choose(chosen: File | undefined) {
     if (!chosen) return;
+    showing.current = chosen;
     setFile(chosen);
+    setPreview(null);
     setName(nameFromFile(chosen.name));
     setKey(NO_KEY);
     setTypes({});
@@ -46,27 +56,26 @@ export function useImportCSV({ collectionID, collectionName }: Args) {
       const response = await previewing.mutateAsync({
         data: { file: chosen, collection_id: collectionID },
       });
-      setPreview(okData(response) ?? null);
+      if (showing.current === chosen) setPreview(okData(response) ?? null);
     } catch (error) {
+      if (showing.current !== chosen) return;
       setFile(null);
       failed("Couldn't read that file", error);
     }
   }
 
   function close() {
+    showing.current = null;
     setFile(null);
     setPreview(null);
   }
 
   async function run() {
     if (!file || !preview) return;
+    const columns = changedTypes(preview.columns, types);
     const settings = collectionID
-      ? { collection_id: collectionID }
-      : {
-          name: name.trim(),
-          key: key === NO_KEY ? null : key,
-          columns: changedTypes(preview.columns, types),
-        };
+      ? { collection_id: collectionID, columns }
+      : { name: name.trim(), key: key === NO_KEY ? null : key, columns };
     try {
       const response = await importing.mutateAsync({
         data: { file, settings: JSON.stringify(settings) },
@@ -95,7 +104,8 @@ export function useImportCSV({ collectionID, collectionName }: Args) {
     setName,
     key,
     setKey,
-    typeOf: (column: string, guessed: FieldType) => types[column] ?? guessed,
+    typeOf: (column: string, guessed: FieldType) =>
+      pickedType(types, column) ?? guessed,
     setType: (column: string, type: FieldType) =>
       setTypes((current) => ({ ...current, [column]: type })),
     choose,

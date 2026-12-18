@@ -9,6 +9,7 @@ from backend.util.test import SpinTestServer
 
 from . import db
 from .model import (
+    OWNER,
     CollectionError,
     CollectionNotFoundError,
     Condition,
@@ -46,6 +47,7 @@ async def deals(server: SpinTestServer) -> tuple[str, str]:
             FieldSpec(name="owner", type=FieldType.TEXT),
         ],
         key_field="deal",
+        writer=OWNER,
     )
     return user_id, created.id
 
@@ -90,6 +92,7 @@ async def test_renaming_a_field_renames_it_in_every_view(
                 FieldRename(field="amount", to="value"),
             ]
         ),
+        writer=OWNER,
     )
 
     big, board = await db.list_views(user_id, collection_id)
@@ -106,7 +109,10 @@ async def test_removing_a_field_takes_it_out_of_views_and_drops_a_board_on_it(
     await db.save_view(user_id, collection_id, BY_STAGE)
 
     await db.change_schema(
-        user_id, collection_id, SchemaChange(remove_fields=["stage", "owner"])
+        user_id,
+        collection_id,
+        SchemaChange(remove_fields=["stage", "owner"]),
+        writer=OWNER,
     )
 
     [big] = await db.list_views(user_id, collection_id)

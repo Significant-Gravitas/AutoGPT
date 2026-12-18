@@ -5,6 +5,8 @@ order a row works them out.
 A formula may read another row only for a value that row works out from
 itself, so a write updates the rows that read it and stops there."""
 
+import json
+
 from pydantic import BaseModel
 
 from .fields import FieldSet
@@ -16,8 +18,6 @@ MAX_FORMULA_DEPTH = 3
 _VALUE_TYPES = {
     FieldType.NUMBER: FieldType.NUMBER,
     FieldType.TEXT: FieldType.TEXT,
-    FieldType.URL: FieldType.TEXT,
-    FieldType.EMAIL: FieldType.TEXT,
     FieldType.SELECT: FieldType.TEXT,
     FieldType.DATE: FieldType.DATE,
     FieldType.CHECKBOX: FieldType.CHECKBOX,
@@ -47,7 +47,7 @@ class Rollup(BaseModel):
 
     @property
     def key(self) -> str:
-        return f"{self.fn}:{self.source}:{self.link}:{self.field or ''}"
+        return json.dumps([self.fn, self.source, self.link, self.field or ""])
 
 
 class Checked(BaseModel):
@@ -362,7 +362,8 @@ def _value_type(field: CollectionField) -> FieldType:
         )
     if field.type is FieldType.FILE:
         raise CollectionError(f"'{field.name}' holds files, which a formula can't read")
-    return _VALUE_TYPES[field.type]
+    # A URL, an email or a phone number is read as the text it holds.
+    return FieldType.TEXT if field.type.is_text else _VALUE_TYPES[field.type]
 
 
 def _rollup_type(fn: str, field: CollectionField | None) -> FieldType:

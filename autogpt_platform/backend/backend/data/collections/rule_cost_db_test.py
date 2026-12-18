@@ -3,6 +3,7 @@ setting one, what the runs a rule started cost, and the rules that paused."""
 
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from prisma.models import (
@@ -20,10 +21,20 @@ from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 
 from . import db, rule_dispatch, rule_store
-from .model import IMPORTED, FieldSpec, FieldType, workflow_writer
+from .model import IMPORTED, OWNER, FieldSpec, FieldType, workflow_writer
 from .rule_model import MAX_RULE_DEPTH, RuleSpec, RuleUpdate, RuleWorkflow
+from .schema import FieldRename, SchemaChange
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+@pytest.fixture(autouse=True)
+def collections_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The owners here have Collections; a rule starts nothing for one who doesn't."""
+    monkeypatch.setattr(
+        rule_dispatch, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
+    )
+
 
 SYNC = workflow_writer("graph-crm-sync")
 STAGE_WON = {"stage": {"old": "Lead", "new": "Closed won"}}
@@ -47,6 +58,7 @@ async def deals(user_id: str) -> str:
             FieldSpec(name="score", type=FieldType.NUMBER),
         ],
         key_field="deal",
+        writer=OWNER,
     )
     return created.id
 
@@ -118,6 +130,22 @@ async def test_without_a_stated_rate_the_last_30_days_of_changes_set_it(
     assert estimate.runs_per_day == pytest.approx(matching / 30, rel=0.001)
 
 
+async def test_changes_made_before_a_rename_count_toward_the_renamed_fields_rate(
+    user_id: str, deals: str
+):
+    await _aged(deals, days=40)
+    for days_ago in (1, 5, 20):
+        await _change(user_id, deals, days_ago=days_ago, changes=STAGE_WON)
+    renamed = SchemaChange(rename_fields=[FieldRename(field="stage", to="phase")])
+    await db.change_schema(user_id, "Deals", renamed, writer=OWNER)
+    workflow = await _workflow(user_id, preflight_cents=10)
+    spec = _spec(workflow, "field_changed", field="phase")
+
+    estimate = await rule_store.estimate_rule(user_id, "Deals", spec, workflow)
+
+    assert estimate.runs_per_day == pytest.approx(3 / 30, rel=0.001)
+
+
 async def test_a_new_collection_has_no_pace_of_its_own_so_the_rate_is_unknown(
     user_id: str, deals: str
 ):
@@ -144,6 +172,7 @@ async def test_a_date_rule_is_rated_by_the_rows_it_would_run_for_in_the_next_30_
             FieldSpec(name="due", type=FieldType.DATE),
         ],
         key_field="invoice",
+        writer=OWNER,
     )
     today = datetime.now(UTC).date()
     # Three days before it is due: 1 has passed, 40 is too far off.
@@ -191,7 +220,10 @@ async def test_home_hears_of_a_rule_that_paused_itself_until_it_is_switched_off(
     rule = await rule_store.set_rule(user_id, "Deals", spec, workflow)
     someone_else = await _user()
     await db.create_collection(
-        someone_else, "Deals", [FieldSpec(name="deal", type=FieldType.TEXT)]
+        someone_else,
+        "Deals",
+        [FieldSpec(name="deal", type=FieldType.TEXT)],
+        writer=OWNER,
     )
     their = await _workflow(someone_else, preflight_cents=10)
     theirs = await rule_store.set_rule(

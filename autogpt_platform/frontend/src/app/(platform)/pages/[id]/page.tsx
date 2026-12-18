@@ -2,6 +2,7 @@
 
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { Flag } from "@/services/feature-flags/use-get-flag";
 import { withFeatureFlag } from "@/services/feature-flags/with-feature-flag";
 import NextLink from "next/link";
@@ -37,6 +38,16 @@ function PageViewPage() {
               onDelete={view.actions.remove}
             />
           }
+        />
+      ) : view.loadError ? (
+        <ErrorCard
+          context="this page"
+          responseError={
+            view.loadError instanceof Error
+              ? { message: view.loadError.message }
+              : undefined
+          }
+          onRetry={view.retry}
         />
       ) : (
         <Text variant="body" tone="secondary">

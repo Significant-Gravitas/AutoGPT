@@ -41,6 +41,7 @@ describe("mocking the flag source controls every flag hook", () => {
       enabled: false,
       ready: false,
       answered: false,
+      leftOut: false,
     });
   });
 });

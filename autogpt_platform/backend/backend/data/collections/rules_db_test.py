@@ -2,8 +2,13 @@
 rule. A rule's run is stood in for by an execution row carrying the rule's
 trigger, which is all the store reads to know a write came from that run."""
 
+import asyncio
+import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any, get_args
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from prisma.models import (
@@ -13,30 +18,63 @@ from prisma.models import (
     ChatSession,
     Collection,
     CollectionRowChange,
+    CollectionRule,
+    CollectionRuleFire,
+    Expert,
+    ExpertWorkflow,
     LibraryAgent,
+    Organization,
+    Team,
+    User,
 )
+from pydantic import ValidationError
 
+from backend.copilot.background_task import (
+    BACKGROUND_STAGE_KEY,
+    BACKGROUND_TASK_KEY,
+    BackgroundStage,
+)
+from backend.data.db import query_raw_with_schema
 from backend.data.user import get_or_create_user
+from backend.executor import collection_rules
+from backend.util.feature_flag import Flag
 from backend.util.json import SafeJson
+from backend.util.service import _build_return_adapter
 from backend.util.test import SpinTestServer
 
-from . import db, rule_dispatch, rule_store
+from . import db, history, rule_dispatch, rule_store, rule_sweep, rules
 from .model import (
     OTTO,
+    OWNER,
     CollectionError,
     CollectionNotFoundError,
     FieldSpec,
     FieldType,
     workflow_writer,
 )
-from .rule_model import RuleSpec, RuleStart, RuleUpdate, RuleWorkflow
-from .rules import RULE_TRIGGER, TURN_RUN_KEY
+from .rule_model import (
+    GIVE_UP_AFTER,
+    RuleSpec,
+    RuleStart,
+    RuleUpdate,
+    RuleWorkflow,
+)
+from .rules import COPILOT_TRIGGER, RULE_TRIGGER, SENT_FROM_KEY, TURN_RUN_KEY
+from .schema import FieldRename, SchemaChange
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 SYNC = workflow_writer("graph-crm-sync")
 NOW = datetime(2026, 11, 28, 12, 30, tzinfo=UTC)
 TEXT, NUMBER, SELECT = FieldType.TEXT, FieldType.NUMBER, FieldType.SELECT
+
+
+@pytest.fixture(autouse=True)
+def collections_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The owners here have Collections; a rule starts nothing for one who doesn't."""
+    monkeypatch.setattr(
+        rule_dispatch, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
+    )
 
 
 @pytest.fixture
@@ -56,6 +94,7 @@ async def deals(user_id: str) -> str:
             FieldSpec(name="memo", type=TEXT),
         ],
         key_field="deal",
+        writer=OWNER,
     )
     return created.id
 
@@ -63,6 +102,44 @@ async def deals(user_id: str) -> str:
 @pytest.fixture
 async def workflow(user_id: str) -> RuleWorkflow:
     return await _workflow(user_id, "Send welcome pack")
+
+
+@pytest.fixture
+async def sized(user_id: str, deals: str, workflow: RuleWorkflow) -> str:
+    """Companies, each on a deal; each deal's size the sum of its companies'
+    employees, a rule on that size, and tidewell.com on Annual plan. A value a
+    deal looked up from its company would start no rule. Returns the Companies
+    collection's id."""
+    companies = await db.create_collection(
+        user_id,
+        "Companies",
+        [
+            FieldSpec(name="domain", type=TEXT),
+            FieldSpec(name="employees", type=NUMBER),
+            FieldSpec(name="deal", type=FieldType.LINK, target="Deals"),
+        ],
+        key_field="domain",
+        writer=OWNER,
+    )
+    await db.change_schema(
+        user_id,
+        deals,
+        SchemaChange(
+            add_fields=[
+                FieldSpec(name="size", type=NUMBER, formula="sum(Companies.employees)")
+            ]
+        ),
+        writer=OWNER,
+    )
+    await _add(user_id, "Annual plan")
+    await db.write_rows(
+        user_id,
+        "Companies",
+        [{"domain": "tidewell.com", "employees": 40, "deal": "Annual plan"}],
+        writer=SYNC,
+    )
+    await _rule(user_id, workflow, "Resize", "field_changed", field="size", inputs={})
+    return companies.id
 
 
 async def test_a_change_fires_a_rule_once_however_often_it_is_read(
@@ -82,6 +159,77 @@ async def test_a_change_fires_a_rule_once_however_often_it_is_read(
     assert await rule_dispatch.claim_rule_starts(now=NOW) == []
 
 
+@pytest.mark.parametrize("path", ["claimed", "lost"])
+async def test_a_rules_run_starts_in_its_workflows_organization(
+    user_id: str, deals: str, workflow: RuleWorkflow, path: str
+):
+    org, team = await _org_holding(workflow)
+    await _rule(user_id, workflow, "Welcome", "row_added", inputs={"deal": "deal"})
+    await _add(user_id, "Annual plan", stage="Lead")
+    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
+    if path == "lost":
+        later = NOW + rule_sweep.LOST_AFTER + timedelta(minutes=1)
+        swept = await rule_sweep.restart_lost_rule_starts(now=later)
+        (start,) = [s for s in swept if s.user_id == user_id]
+    # The scheduler gets it from the database manager, over its RPC.
+    adapter = _build_return_adapter(
+        rule_dispatch.claim_rule_starts, list[RuleStart], "claim_rule_starts"
+    )
+    assert adapter is not None
+    (delivered,) = adapter.validate_python(json.loads(f"[{start.model_dump_json()}]"))
+
+    started = await _started_with(delivered)
+
+    assert (started.get("organization_id"), started.get("team_id")) == (org, team)
+
+
+async def test_owners_changes_are_claimed_in_turn(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    await _rule(user_id, workflow, "Welcome", "row_added", inputs={"deal": "deal"})
+    for n in range(4):
+        await _add(user_id, f"Plan {n}")
+    other = await _user()
+    await db.create_collection(
+        other,
+        "Deals",
+        [FieldSpec(name="deal", type=TEXT)],
+        key_field="deal",
+        writer=OWNER,
+    )
+    await _rule(
+        other,
+        await _workflow(other, "Send welcome pack"),
+        "Welcome",
+        "row_added",
+        inputs={"deal": "deal"},
+    )
+    await _add(other, "Renewal")
+
+    first = await rule_dispatch.claim_rule_starts(limit=2, now=NOW)
+    rest = await rule_dispatch.claim_rule_starts(now=NOW)
+
+    assert sorted((s.user_id == other, s.inputs["deal"]) for s in first) == [
+        (False, "Plan 0"),
+        (True, "Renewal"),
+    ]
+    assert [s.inputs["deal"] for s in rest] == ["Plan 1", "Plan 2", "Plan 3"]
+
+
+async def test_a_field_whose_name_has_a_dot_reaches_the_workflow_as_that_field(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    """A CSV header such as "Company.Name" is a field, not a link and its field."""
+    await _add(user_id, "Annual plan", **{"Company.Name": "Acme"})
+    await _rule(
+        user_id, workflow, "Welcome", "row_added", inputs={"deal": "Company.Name"}
+    )
+    await _add(user_id, "Renewal", **{"Company.Name": "Brightline"})
+
+    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
+    assert start.inputs == {"deal": "Brightline"}
+
+
 async def test_a_rules_own_run_never_fires_it_again(
     user_id: str, deals: str, workflow: RuleWorkflow
 ):
@@ -96,6 +244,27 @@ async def test_a_rules_own_run_never_fires_it_again(
     await _update(user_id, "Annual plan", run=run, stage="Lead", score=80)
 
     assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+
+
+async def test_a_resumed_sub_workflow_of_a_rules_run_never_fires_it_again(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    """A sub-workflow resumed after a review writes with its own run as the root."""
+    await _add(user_id, "Annual plan", stage="Lead")
+    rule = await _rule(
+        user_id, workflow, "Score it", "field_changed", field="stage", inputs={}
+    )
+    await _update(user_id, "Annual plan", stage="Closed won")
+
+    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
+    run = await _start(start)
+    await _update(user_id, "Annual plan", run=await _child(run), stage="Lead")
+
+    assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+    (traced,) = await CollectionRowChange.prisma().find_many(
+        where={"collectionId": deals, "kind": "changed", "causeRuleId": rule.id}
+    )
+    assert traced.runId == run
 
 
 async def test_an_autopilot_step_in_a_rules_run_never_fires_it_again(
@@ -132,16 +301,52 @@ async def test_an_autopilot_step_in_a_rules_run_never_fires_it_again(
     assert fired == 1
 
 
+@pytest.mark.parametrize("via", ["foreground", "background", "follow-up"])
+async def test_a_sub_session_otto_opens_in_a_rules_run_never_fires_it_again(
+    user_id: str, deals: str, workflow: RuleWorkflow, via: str
+):
+    """A foreground sub's turn names the chat that sent it, a background subtask's
+    chat names the chat that started it, and the follow-up its result wakes goes on
+    with the turn that started it; that turn names the run."""
+    await _add(user_id, "Annual plan", stage="Lead")
+    rule = await _rule(
+        user_id, workflow, "Score it", "field_changed", field="stage", inputs={}
+    )
+    await _update(user_id, "Annual plan", stage="Closed won")
+
+    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
+    run = await _start(start)
+    step = await _chat(user_id, run=run)
+    if via == "foreground":
+        sub = await _chat(user_id, run=None, sent_from=step)
+    elif via == "background":
+        sub = await _chat(user_id, run=None, delegated_by=step)
+    else:
+        sub = await _followed_up(step)
+    await db.update_row(
+        user_id, "Deals", {"stage": "Lead"}, writer=OTTO, key="Annual plan", session=sub
+    )
+
+    assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+    (traced,) = await CollectionRowChange.prisma().find_many(
+        where={"collectionId": deals, "kind": "changed", "causeRuleId": rule.id}
+    )
+    assert (traced.runId, traced.sessionId) == (run, sub)
+
+
+@pytest.mark.parametrize("handed_off", [False, True], ids=["own", "handed off"])
 async def test_a_chats_write_with_no_run_behind_it_fires_rules_as_before(
-    user_id: str, deals: str, workflow: RuleWorkflow
+    user_id: str, deals: str, workflow: RuleWorkflow, handed_off: bool
 ):
     await _add(user_id, "Annual plan", stage="Lead")
     await _rule(
         user_id, workflow, "Score it", "field_changed", field="stage", inputs={}
     )
-    plain = await _chat(user_id, run=None)
-    # Another chat's newer turn runs inside a run; it is not this chat's.
-    await _chat(user_id, run=(await _run(user_id, workflow))[0], sequence=1)
+    # Another chat's newer turn runs inside a run; it is not this chat's, even when
+    # that chat handed this thread off and a person writes in it.
+    other = await _chat(user_id, run=(await _run(user_id, workflow))[0], sequence=1)
+    by = other if handed_off else None
+    plain = await _chat(user_id, run=None, delegated_by=by, stage=None)
 
     await db.update_row(
         user_id,
@@ -275,11 +480,29 @@ async def test_a_write_that_changes_nothing_fires_nothing(
     assert await rule_dispatch.claim_rule_starts(now=NOW) == []
 
 
+async def test_a_change_waiting_for_its_rule_outlasts_the_rows_history_cap(
+    user_id: str,
+    deals: str,
+    workflow: RuleWorkflow,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(history, "MAX_CHANGES_PER_ROW", 3)
+    await _add(user_id, "Annual plan", stage="Lead")
+    await _rule(
+        user_id, workflow, "Score it", "field_changed", field="stage", inputs={}
+    )
+    await _update(user_id, "Annual plan", stage="Closed won")
+    for n in range(4):
+        await _update(user_id, "Annual plan", memo=f"note {n}")
+
+    assert len(await rule_dispatch.claim_rule_starts(now=NOW)) == 1
+
+
 async def test_the_hourly_cap_pauses_the_rule_and_its_skipped_changes_never_run(
     user_id: str, deals: str, workflow: RuleWorkflow
 ):
     rule = await _rule(
-        user_id, workflow, "Welcome", "row_added", inputs={}, hourly_cap=2
+        user_id, workflow, "Welcome", "row_added", inputs={"deal": "deal"}, hourly_cap=2
     )
     for n in range(3):
         await _add(user_id, f"Deal {n}")
@@ -292,23 +515,159 @@ async def test_the_hourly_cap_pauses_the_rule_and_its_skipped_changes_never_run(
     await _add(user_id, "Deal 3")
     await rule_store.update_rule(user_id, deals, rule.id, RuleUpdate(enabled=True))
     assert (await _collection(deals)).activeRules == 1
-    assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+    await _add(user_id, "Deal 4")
+    # Two hours on the cap has room, so only the skip keeps Deal 2 and 3 out.
+    (start,) = await rule_dispatch.claim_rule_starts(now=NOW + timedelta(hours=2))
+    assert start.inputs == {"deal": "Deal 4"}
+
+
+async def test_two_dispatchers_at_once_keep_a_rule_within_its_cap(
+    user_id: str,
+    deals: str,
+    workflow: RuleWorkflow,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Changes other tests left flagged would take this test's batch slots.
+    while await rule_dispatch.claim_rule_starts(now=NOW):
+        pass
+    await _rule(user_id, workflow, "Welcome", "row_added", inputs={}, hourly_cap=2)
+    for n in range(4):
+        await _add(user_id, f"Deal {n}")
+    real = rule_dispatch._claim
+    second: list[asyncio.Task[list[RuleStart]]] = []
+
+    async def claim_then_start_another_dispatcher(tx: Any, *args: Any):
+        found = await real(tx, *args)
+        if not second:
+            # This dispatcher has claimed a fire and not committed it.
+            (me,) = await query_raw_with_schema(
+                "SELECT pg_backend_pid() AS pid", client=tx
+            )
+            # Room for all four: past the two this one holds, it claims the other
+            # two and so reaches the owner's lock.
+            second.append(
+                asyncio.create_task(rule_dispatch.claim_rule_starts(limit=4, now=NOW))
+            )
+            await asyncio.wait_for(_blocked_by(me["pid"], second[0]), timeout=10)
+        return found
+
+    monkeypatch.setattr(rule_dispatch, "_claim", claim_then_start_another_dispatcher)
+    try:
+        first = await rule_dispatch.claim_rule_starts(limit=2, now=NOW)
+        later = await asyncio.wait_for(second[0], timeout=10)
+    finally:
+        await _ended(second)
+
+    assert len(first) + len(later) == 2
+
+
+async def test_a_change_another_dispatcher_claimed_meanwhile_is_not_handled_again(
+    user_id: str,
+    deals: str,
+    workflow: RuleWorkflow,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The second dispatcher reads the change as still flagged, then reaches its
+    row once the first has committed; handling it again would count the first's
+    run against a rule exactly at its cap and pause it."""
+    while await rule_dispatch.claim_rule_starts(now=NOW):
+        pass
+    await _rule(user_id, workflow, "Welcome", "row_added", inputs={}, hourly_cap=1)
+    await _add(user_id, "Deal 0")
+    real_claim, real_query = rule_dispatch._claim, rule_dispatch.query_raw_with_schema
+    flagged = 'WHERE "ruleCheck") flagged'
+    second: list[asyncio.Task[list[RuleStart]]] = []
+
+    async def waiting_for_the_first(sql: str, *args: Any, **kwargs: Any) -> Any:
+        # Past its snapshot, it waits on a lock the first holds until it commits.
+        if flagged in sql:
+            wait = "pg_advisory_xact_lock_shared(4242)::text = ''"
+            sql = sql.replace(flagged, f'WHERE "ruleCheck" AND {wait}) flagged')
+        return await real_query(sql, *args, **kwargs)
+
+    async def claim_then_start_another_dispatcher(tx: Any, *args: Any):
+        found = await real_claim(tx, *args)
+        if not second:
+            await tx.execute_raw("SELECT pg_advisory_xact_lock(4242)")
+            (me,) = await real_query("SELECT pg_backend_pid() AS pid", client=tx)
+            monkeypatch.setattr(
+                rule_dispatch, "query_raw_with_schema", waiting_for_the_first
+            )
+            second.append(asyncio.create_task(rule_dispatch.claim_rule_starts(now=NOW)))
+            await asyncio.wait_for(_blocked_by(me["pid"], second[0]), timeout=10)
+        return found
+
+    monkeypatch.setattr(rule_dispatch, "_claim", claim_then_start_another_dispatcher)
+    try:
+        first = await rule_dispatch.claim_rule_starts(now=NOW)
+        later = await asyncio.wait_for(second[0], timeout=10)
+    finally:
+        await _ended(second)
+
+    assert (len(first), later) == (1, [])
+    (rule,) = await rule_store.list_rules(user_id, deals)
+    assert rule.paused_reason is None
+
+
+async def test_a_rule_pausing_while_another_is_switched_on_leaves_that_one_listening(
+    user_id: str,
+    deals: str,
+    workflow: RuleWorkflow,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    while await rule_dispatch.claim_rule_starts(now=NOW):
+        pass
+    off = await _rule(
+        user_id, workflow, "Score it", "field_changed", field="stage", inputs={}
+    )
+    await rule_store.update_rule(user_id, deals, off.id, RuleUpdate(enabled=False))
+    await _rule(user_id, workflow, "Welcome", "row_added", inputs={}, hourly_cap=1)
+    await _add(user_id, "Deal 0")
+    assert len(await rule_dispatch.claim_rule_starts(now=NOW)) == 1
+    await _add(user_id, "Deal 1")
+    real = rules.refresh_active
+    pausing: list[asyncio.Task[list[RuleStart]]] = []
+
+    async def recount_then_let_welcome_pause(tx: Any, collection_id: str) -> None:
+        await real(tx, collection_id)
+        if pausing:
+            return
+        # Score it is switched on, not yet committed, when Welcome hits its cap.
+        (me,) = await query_raw_with_schema("SELECT pg_backend_pid() AS pid", client=tx)
+        pausing.append(asyncio.create_task(rule_dispatch.claim_rule_starts(now=NOW)))
+        await asyncio.wait_for(_blocked_by(me["pid"], pausing[0]), timeout=10)
+
+    monkeypatch.setattr(rules, "refresh_active", recount_then_let_welcome_pause)
+    try:
+        await rule_store.update_rule(user_id, deals, off.id, RuleUpdate(enabled=True))
+        paused = await asyncio.wait_for(pausing[0], timeout=10)
+    finally:
+        await _ended(pausing)
+
+    assert paused == []
+    assert (await _collection(deals)).activeRules == 1
 
 
 async def test_five_failed_starts_in_a_row_pause_the_rule(
     user_id: str, deals: str, workflow: RuleWorkflow
 ):
     await _rule(user_id, workflow, "Welcome", "row_added", inputs={})
-    for n in range(5):
+    for n in range(6):
         await _add(user_id, f"Deal {n}")
 
     starts = await rule_dispatch.claim_rule_starts(now=NOW)
-    assert len(starts) == 5
+    assert len(starts) == 6
     for start in starts[:4]:
         await rule_dispatch.rule_start_failed(start.fire_id, "No credits left")
+    # The client retries a call whose answer was lost after it committed.
+    await rule_dispatch.rule_start_failed(starts[3].fire_id, "No credits left")
     (rule,) = await rule_store.list_rules(user_id, deals)
     assert rule.paused_reason is None
-    await rule_dispatch.rule_start_failed(starts[4].fire_id, "No credits left")
+    # A start skipped while the rule's expert is paused is no failure of its own.
+    await rule_dispatch.rule_start_failed(starts[4].fire_id, "Paused", counted=False)
+    (rule,) = await rule_store.list_rules(user_id, deals)
+    assert rule.paused_reason is None
+    await rule_dispatch.rule_start_failed(starts[5].fire_id, "No credits left")
 
     (rule,) = await rule_store.list_rules(user_id, deals)
     assert rule.paused_reason == "Couldn't start 5 times in a row: No credits left"
@@ -352,6 +711,8 @@ async def test_a_started_run_shows_on_the_rows_history(
     await _add(user_id, "Annual plan")
     (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
     run = await _start(start)
+    # The client retries a call whose answer was lost after it committed.
+    await rule_dispatch.rule_started(start.fire_id, run)
 
     row = await db.get_row(user_id, deals, key="Annual plan")
     assert row is not None
@@ -373,6 +734,10 @@ async def test_a_rule_is_checked_against_the_collection_and_the_workflow(
         ({"event": "row_added", "inputs": {"region": "deal"}}, "no input named"),
         ({"event": "row_added", "inputs": {"stage": "stage"}}, "needs deal"),
         ({"event": "field_set_to", "field": "stage"}, "Say which value"),
+        (
+            {"event": "field_set_to", "field": "score", "value": "oops"},
+            "'oops' is not a number",
+        ),
     ]
     for args, match in refusals:
         spec = RuleSpec.model_validate(
@@ -380,11 +745,48 @@ async def test_a_rule_is_checked_against_the_collection_and_the_workflow(
         )
         with pytest.raises(CollectionError, match=match):
             await rule_store.set_rule(user_id, deals, spec, _requiring(workflow))
+    with pytest.raises(ValidationError, match="A rule needs a name"):
+        RuleSpec(name="   ", event="row_added", workflow=workflow.library_agent_id)
     for n in range(5):
         await _rule(user_id, workflow, f"Rule {n}", "row_added", inputs={})
     with pytest.raises(CollectionError, match="5 rules"):
         await _rule(user_id, workflow, "Sixth", "row_added", inputs={})
     await _rule(user_id, workflow, "Rule 0", "row_added", inputs={"deal": "deal"})
+
+
+async def test_a_rule_reads_a_time_in_the_owners_zone_as_a_row_write_does(
+    server: SpinTestServer,
+):
+    user_id = await _user()
+    # Before any read: the user lookup is cached for five minutes.
+    await User.prisma().update(
+        where={"id": user_id}, data={"timezone": "Europe/Amsterdam"}
+    )
+    await db.create_collection(
+        user_id,
+        "Deals",
+        [
+            FieldSpec(name="deal", type=TEXT),
+            FieldSpec(name="call", type=FieldType.DATE),
+        ],
+        key_field="deal",
+        writer=OWNER,
+    )
+    workflow = await _workflow(user_id, "Call back")
+    await _rule(
+        user_id,
+        workflow,
+        "Call booked",
+        "field_set_to",
+        field="call",
+        value="2026-12-14T09:00",
+        inputs={"deal": "deal"},
+    )
+    await _add(user_id, "Annual plan")
+    await _update(user_id, "Annual plan", call="2026-12-14T09:00")
+
+    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
+    assert await _rule_name(start) == "Call booked"
 
 
 async def test_another_users_collection_takes_no_rule_from_them(
@@ -402,8 +804,314 @@ async def test_another_users_collection_takes_no_rule_from_them(
     with pytest.raises(CollectionNotFoundError):
         await rule_store.list_rules(stranger, deals)
     with pytest.raises(CollectionNotFoundError):
-        await rule_store.delete_rule(stranger, deals, "Welcome")
+        await rule_store.delete_rule(stranger, deals, name="Welcome")
     assert [r.name for r in await rule_store.list_rules(user_id, deals)] == ["Welcome"]
+
+
+async def test_an_edit_to_a_row_a_formula_reads_fires_the_formulas_rule(
+    user_id: str, sized: str
+):
+    tidewell = await _company(user_id)
+    await db.edit_row(
+        user_id, sized, tidewell.id, {"employees": 45}, based_on=tidewell.revision
+    )
+
+    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
+    assert await _rule_name(start) == "Resize"
+
+
+async def test_a_put_back_fires_no_rule_on_a_formula_that_reads_its_row(
+    user_id: str, sized: str
+):
+    await db.update_row(
+        user_id, "Companies", {"employees": 60}, writer=SYNC, key="tidewell.com"
+    )
+    assert len(await rule_dispatch.claim_rule_starts(now=NOW)) == 1
+    tidewell = await _company(user_id)
+    (change, *_) = await db.row_history(user_id, sized, tidewell.id)
+
+    await db.put_back_change(user_id, sized, change.id)
+
+    assert await _size(user_id, "Annual plan") == 40
+    assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+
+
+async def test_a_restore_fires_no_rule_on_a_formula_that_reads_its_row(
+    user_id: str, sized: str
+):
+    tidewell = await _company(user_id)
+    await db.delete_rows(user_id, "Companies", keys=["tidewell.com"], writer=SYNC)
+    assert len(await rule_dispatch.claim_rule_starts(now=NOW)) == 1
+
+    await db.restore_deleted(user_id, sized, tidewell.id)
+
+    assert await _size(user_id, "Annual plan") == 40
+    assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+
+
+async def test_an_undo_fires_no_rule_on_a_formula_that_reads_its_rows(
+    user_id: str, sized: str, workflow: RuleWorkflow
+):
+    await _add(user_id, "Pilot")
+    run, _ = await _run(user_id, workflow)
+    await db.update_row(
+        user_id,
+        "Companies",
+        {"employees": 60},
+        writer=SYNC,
+        key="tidewell.com",
+        run=run,
+    )
+    await db.write_rows(
+        user_id,
+        "Companies",
+        [{"domain": "oko.studio", "employees": 5, "deal": "Pilot"}],
+        writer=SYNC,
+        run=run,
+    )
+    assert len(await rule_dispatch.claim_rule_starts(now=NOW)) == 2
+
+    undone = await db.undo_run(user_id, run)
+
+    assert undone.deleted == 1
+    assert await _size(user_id, "Annual plan") == 40
+    assert await _size(user_id, "Pilot") == 0
+    assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+
+
+@pytest.mark.parametrize(
+    "read, waited, started_later",
+    [
+        # A real "off" checks off what it skips, so nothing replays.
+        ((False, True), None, ["Renewal"]),
+        # A read PostHog didn't answer is no "off": the change waits for its answer,
+        # but no longer than a lost start is retried.
+        ((False, False), None, ["Annual plan", "Renewal"]),
+        (TimeoutError(), None, ["Annual plan", "Renewal"]),
+        ((False, False), GIVE_UP_AFTER + timedelta(minutes=1), ["Renewal"]),
+    ],
+    ids=["off", "unanswered", "timed out", "unanswered past the window"],
+)
+async def test_a_rule_starts_nothing_while_its_owner_has_collections_off(
+    user_id: str,
+    deals: str,
+    workflow: RuleWorkflow,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    read: tuple[bool, bool] | TimeoutError,
+    waited: timedelta | None,
+    started_later: list[str],
+):
+    await _rule(user_id, workflow, "Welcome", "row_added", inputs={"deal": "deal"})
+    await _add(user_id, "Annual plan")
+
+    async def collections_for(flag: Flag, owner: str) -> tuple[bool, bool]:
+        if owner != user_id:
+            return True, True
+        if isinstance(read, TimeoutError):
+            raise read
+        return read
+
+    off = AsyncMock(side_effect=collections_for)
+    monkeypatch.setattr(rule_dispatch, "evaluate_feature_flag", off)
+    now = datetime.now(UTC) + waited if waited else NOW
+    skipped = await rule_dispatch.claim_rule_starts(now=now)
+    monkeypatch.setattr(
+        rule_dispatch, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
+    )
+    await _add(user_id, "Renewal")
+    later = await rule_dispatch.claim_rule_starts(now=NOW)
+
+    assert [s for s in skipped if s.user_id == user_id] == []
+    off.assert_any_await(Flag.COLLECTIONS, user_id)
+    mine = [s.inputs["deal"] for s in later if s.user_id == user_id]
+    assert mine == started_later
+    dropped = [
+        r
+        for r in caplog.records
+        if r.levelname == "ERROR" and r.__dict__.get("user_id") == user_id
+    ]
+    assert [r.__dict__["dropped_changes"] for r in dropped] == ([1] if waited else [])
+
+
+async def test_a_row_whose_values_cant_be_read_fails_only_its_own_start(
+    user_id: str, deals: str, workflow: RuleWorkflow, monkeypatch: pytest.MonkeyPatch
+):
+    while await rule_dispatch.claim_rule_starts(now=NOW):
+        pass
+    rule = await _rule(
+        user_id, workflow, "Welcome", "row_added", inputs={"deal": "deal"}
+    )
+    await _add(user_id, "Annual plan")
+    await _add(user_id, "Renewal")
+    real = rule_dispatch._inputs
+
+    async def unreadable(read: CollectionRule, row: Any) -> dict[str, Any]:
+        if row.data.get("deal") == "Annual plan":
+            raise ConnectionError("lost")
+        return await real(read, row)
+
+    monkeypatch.setattr(rule_dispatch, "_inputs", unreadable)
+    starts = await rule_dispatch.claim_rule_starts(now=NOW)
+
+    assert [s.inputs for s in starts] == [{"deal": "Renewal"}]
+    failed = await CollectionRuleFire.prisma().find_many(
+        where={"ruleId": rule.id, "status": "failed"}
+    )
+    assert [f.error for f in failed] == [rule_dispatch.UNREADABLE_ROW]
+
+
+async def test_a_change_queued_before_its_field_is_renamed_still_runs_the_rule(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    await _add(user_id, "Annual plan", stage="Lead")
+    await _rule(
+        user_id, workflow, "Score it", "field_changed", field="stage", inputs={}
+    )
+    await _update(user_id, "Annual plan", stage="Closed won")
+    rename = SchemaChange(rename_fields=[FieldRename(field="stage", to="status")])
+    await db.change_schema(user_id, "Deals", rename, writer=OWNER)
+
+    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
+    assert await _rule_name(start) == "Score it"
+
+
+async def test_removing_the_field_a_rule_watches_pauses_it_and_says_why(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    score = await _rule(
+        user_id, workflow, "Score it", "field_changed", field="stage", inputs={}
+    )
+    await _rule(user_id, workflow, "Welcome", "row_added", inputs={"stage": "stage"})
+    await _rule(
+        user_id,
+        workflow,
+        "Memo",
+        "field_changed",
+        field="memo",
+        inputs={"deal": "deal"},
+    )
+    note = FieldSpec(name="note", type=TEXT)
+    link = FieldSpec(name="deal", type=FieldType.LINK, target="Deals")
+    await db.create_collection(user_id, "Notes", [note, link], writer=OWNER)
+    reads = RuleSpec(
+        name="Follow up",
+        event="row_added",
+        workflow=workflow.library_agent_id,
+        inputs={"stage": "deal.stage"},
+    )
+    follow_up = await rule_store.set_rule(user_id, "Notes", reads, workflow)
+
+    await db.change_schema(
+        user_id, "Deals", SchemaChange(remove_fields=["Stage"]), writer=OWNER
+    )
+
+    paused = {
+        r.name: r.paused_reason
+        for collection in (deals, "Notes")
+        for r in await rule_store.list_rules(user_id, collection)
+    }
+    assert paused == {
+        "Score it": "Its field 'stage' was removed",
+        "Welcome": "Its field 'stage' was removed",
+        "Memo": None,
+        "Follow up": "Its field 'deal.stage' was removed",
+    }
+    assert (await _collection(deals)).activeRules == 1
+    on = RuleUpdate(enabled=True)
+    still = await rule_store.update_rule(user_id, deals, score.id, on)
+    assert still.paused_reason == "Its field 'stage' was removed"
+    linked = await rule_store.update_rule(user_id, "Notes", follow_up.id, on)
+    assert linked.paused_reason == "Its field 'deal.stage' was removed"
+    back = SchemaChange(add_fields=[FieldSpec(name="stage", type=SELECT)])
+    await db.change_schema(user_id, "Deals", back, writer=OWNER)
+    resumed = await rule_store.update_rule(user_id, deals, score.id, on)
+    assert resumed.paused_reason is None
+    relinked = await rule_store.update_rule(user_id, "Notes", follow_up.id, on)
+    assert relinked.paused_reason is None
+
+
+async def test_a_workflow_otto_starts_in_a_rules_run_keeps_the_rules_depth(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    """Rule A runs W; W's AutoPilot step has Otto run W2, which writes A's field."""
+    await _add(user_id, "Annual plan", stage="Lead")
+    rule = await _rule(
+        user_id, workflow, "Score it", "field_changed", field="stage", inputs={}
+    )
+    await _update(user_id, "Annual plan", stage="Closed won")
+    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
+    step = await _chat(user_id, run=await _start(start))
+    from_step, _ = await _run(user_id, workflow, otto_chat=step)
+    await _update(user_id, "Annual plan", run=from_step, stage="Lead")
+
+    assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+    (traced,) = await CollectionRowChange.prisma().find_many(
+        where={"collectionId": deals, "kind": "changed", "causeRuleId": rule.id}
+    )
+    assert (traced.depth, traced.runId) == (1, from_step)
+
+    # A workflow Otto starts from a chat nobody's rule runs fires A as before.
+    from_chat, _ = await _run(
+        user_id, workflow, otto_chat=await _chat(user_id, run=None)
+    )
+    await _update(user_id, "Annual plan", run=from_chat, stage="Closed won")
+    assert len(await rule_dispatch.claim_rule_starts(now=NOW)) == 1
+
+
+async def test_deleting_a_rule_by_id_leaves_a_rule_named_with_that_id(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    doomed = await _rule(user_id, workflow, "Welcome", "row_added", inputs={})
+    await _rule(user_id, workflow, doomed.id, "row_added", inputs={})
+
+    assert await rule_store.delete_rule(user_id, deals, rule_id=doomed.id)
+    assert [r.name for r in await rule_store.list_rules(user_id, deals)] == [doomed.id]
+
+
+async def test_a_collection_named_like_another_ones_id_does_not_answer_for_it(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    await _rule(user_id, workflow, "Welcome", "row_added", inputs={})
+    await db.create_collection(
+        user_id, deals, [FieldSpec(name="deal", type=TEXT)], writer=OWNER
+    )
+    # Rewritten, so Deals' row now sits after its namesake's in the table.
+    await Collection.prisma().update(where={"id": deals}, data={"revision": 1})
+
+    assert [r.name for r in await rule_store.list_rules(user_id, deals)] == ["Welcome"]
+
+
+@pytest.mark.parametrize("kept", [True, False], ids=["kept", "removed from it"])
+async def test_an_experts_rule_runs_as_the_expert_while_it_has_the_workflow(
+    user_id: str, deals: str, workflow: RuleWorkflow, kept: bool
+):
+    expert = await Expert.prisma().create(
+        data={
+            "ownerUserId": user_id,
+            "name": "Scout",
+            "role": "Sales",
+            "identity": "Chases deals.",
+        }
+    )
+    spec = RuleSpec(
+        name="Welcome", event="row_added", workflow=workflow.library_agent_id
+    )
+    installed = await ExpertWorkflow.prisma().create(
+        data={"expertId": expert.id, "libraryAgentId": workflow.library_agent_id}
+    )
+    await rule_store.set_rule(
+        user_id, "Deals", spec, workflow.model_copy(update={"expert_id": expert.id})
+    )
+    if not kept:
+        # As experts_db.remove_workflow takes it away.
+        await ExpertWorkflow.prisma().delete(where={"id": installed.id})
+    await _add(user_id, "Annual plan")
+
+    starts = await rule_dispatch.claim_rule_starts(now=NOW)
+    (rule,) = await rule_store.list_rules(user_id, deals)
+    assert [s.expert_id for s in starts] == ([expert.id] if kept else [])
+    assert rule.paused_reason == (None if kept else rule_dispatch.UNINSTALLED)
 
 
 async def _rule(
@@ -431,20 +1139,55 @@ async def _rule(
     return await rule_store.set_rule(user_id, "Deals", spec, workflow)
 
 
-async def _run(user_id: str, workflow: RuleWorkflow) -> tuple[str, str]:
-    """A run of *workflow* nobody's rule started, and the workflow's graph."""
+async def _run(
+    user_id: str, workflow: RuleWorkflow, otto_chat: str | None = None
+) -> tuple[str, str]:
+    """A run of *workflow* nobody's rule started, or that Otto started from
+    *otto_chat* as run_agent stores one, and the workflow's graph."""
     agent = await LibraryAgent.prisma().find_unique(
         where={"id": workflow.library_agent_id}
     )
     assert agent is not None
+    started = {"triggerSource": COPILOT_TRIGGER, "triggerRef": otto_chat}
     run = await AgentGraphExecution.prisma().create(
         data={
             "agentGraphId": agent.agentGraphId,
             "agentGraphVersion": 1,
             "userId": user_id,
+            **(started if otto_chat else {}),
         }
     )
     return run.id, agent.agentGraphId
+
+
+async def _org_holding(workflow: RuleWorkflow) -> tuple[str, str]:
+    """An organization and team of literal ids that *workflow*'s library entry is in."""
+    org, team = f"rule-org-{uuid.uuid4().hex[:8]}", f"rule-team-{uuid.uuid4().hex[:8]}"
+    await Organization.prisma().create(
+        data={"id": org, "name": "Rule org", "slug": org, "isPersonal": False}
+    )
+    await Team.prisma().create(
+        data={"id": team, "name": "General", "orgId": org, "isDefault": True}
+    )
+    await LibraryAgent.prisma().update(
+        where={"id": workflow.library_agent_id},
+        data={"organizationId": org, "teamId": team},
+    )
+    return org, team
+
+
+async def _started_with(start: RuleStart) -> dict[str, Any]:
+    """What the scheduler passes to add_graph_execution for *start*."""
+    add = AsyncMock(return_value=SimpleNamespace(id="run-1"))
+    rpc = MagicMock(rule_started=AsyncMock(), rule_start_failed=AsyncMock())
+    with (
+        patch.object(collection_rules.execution_utils, "add_graph_execution", add),
+        patch.object(
+            collection_rules, "get_database_manager_async_client", return_value=rpc
+        ),
+    ):
+        await collection_rules._start(start)
+    return add.await_args.kwargs
 
 
 async def _add(user_id: str, deal: str, **values: object) -> None:
@@ -473,19 +1216,84 @@ async def _start(start: RuleStart) -> str:
     return run.id
 
 
-async def _chat(user_id: str, *, run: str | None, sequence: int = 0) -> str:
-    """A chat whose latest turn runs inside *run*, as an AutoPilot step's does."""
-    chat = await ChatSession.prisma().create(data={"userId": user_id})
+async def _child(run: str) -> str:
+    """A sub-workflow's run of *run*, stored as AgentExecutorBlock stores one."""
+    parent = await AgentGraphExecution.prisma().find_unique(where={"id": run})
+    assert parent is not None
+    child = await AgentGraphExecution.prisma().create(
+        data={
+            "agentGraphId": parent.agentGraphId,
+            "agentGraphVersion": parent.agentGraphVersion,
+            "userId": parent.userId,
+            "triggerSource": "subgraph",
+            "triggerRef": run,
+        }
+    )
+    return child.id
+
+
+async def _chat(
+    user_id: str,
+    *,
+    run: str | None,
+    sequence: int = 0,
+    sent_from: str | None = None,
+    delegated_by: str | None = None,
+    stage: str | None = "child",
+) -> str:
+    """A chat whose latest turn runs inside *run*, as an AutoPilot step's does,
+    that another chat *sent_from* sent, as run_sub_session's does, or that
+    *delegated_by* started, as start_background_subtask makes one, its turn
+    stamped *stage*."""
+    delegated = {"delegated_by_session_id": delegated_by} if delegated_by else {}
+    chat = await ChatSession.prisma().create(
+        data={"userId": user_id, "metadata": SafeJson(delegated)}
+    )
+    metadata = {TURN_RUN_KEY: run} if run else {}
+    if sent_from:
+        metadata[SENT_FROM_KEY] = sent_from
+    if delegated_by and stage:
+        metadata[BACKGROUND_STAGE_KEY] = stage
     await ChatMessage.prisma().create(
         data={
             "sessionId": chat.id,
             "role": "user",
             "sequence": sequence,
             "content": "Keep the deals moving.",
-            **({"metadata": SafeJson({TURN_RUN_KEY: run})} if run else {}),
+            **({"metadata": SafeJson(metadata)} if metadata else {}),
         }
     )
     return chat.id
+
+
+async def _company(user_id: str):
+    row = await db.get_row(user_id, "Companies", key="tidewell.com")
+    assert row is not None
+    return row
+
+
+async def _size(user_id: str, deal: str) -> object:
+    row = await db.get_row(user_id, "Deals", key=deal)
+    assert row is not None
+    return row.values.get("size")
+
+
+async def _followed_up(chat: str) -> str:
+    """*chat* with a finished background subtask's report as its latest turn, as
+    background_task_db appends one."""
+    # rules.py reads copilot's stage by value; a rename there must fail here.
+    assert {rules.CHILD, rules.FOLLOW_UP} <= set(get_args(BackgroundStage))
+    followup = {BACKGROUND_TASK_KEY: "task-1", BACKGROUND_STAGE_KEY: "followup"}
+    await ChatMessage.prisma().create(
+        data={
+            "sessionId": chat,
+            "role": "user",
+            "sequence": 1,
+            "content": "Background subtask completed.",
+            "metadata": SafeJson(followup),
+        }
+    )
+    return chat
 
 
 async def _rule_name(start: RuleStart) -> str:
@@ -511,6 +1319,23 @@ async def _workflow(user_id: str, name: str) -> RuleWorkflow:
         input_names=["deal", "stage"],
         required_inputs=[],
     )
+
+
+async def _ended(tasks: list[asyncio.Task[Any]]) -> None:
+    """End every task a race test started, so a failed run leaves none behind
+    to change the database under the next test."""
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _blocked_by(pid: int, task: asyncio.Task[Any]) -> None:
+    """Returns once some session waits on *pid*'s locks, or *task* has ended."""
+    while not task.done() and not await query_raw_with_schema(
+        "SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))",
+        pid,
+    ):
+        await asyncio.sleep(0.02)
 
 
 def _requiring(workflow: RuleWorkflow) -> RuleWorkflow:

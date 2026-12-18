@@ -195,7 +195,8 @@ async def _rate(
             take=CHANGES_READ,
         )
         name = field.name if field else None
-        hits = sum(event_matches(spec.event, name, value, c) for c in changes)
+        fields = FieldSet(stored_fields(collection.fields))
+        hits = sum(event_matches(spec.event, name, value, c, fields) for c in changes)
         if len(changes) == CHANGES_READ:
             since = changes[-1].at
     if not hits:

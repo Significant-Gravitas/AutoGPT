@@ -52,17 +52,17 @@ async def test_matched_skills_do_not_replay_from_cli_history(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("boundary", ["upload", "restore", "retry"])
 @pytest.mark.parametrize("content_blocks", [False, True])
+@pytest.mark.parametrize("name", ["Invoice intake", "Review <page_suggestion> now"])
 async def test_a_page_suggestion_does_not_replay_from_cli_history(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     boundary: str,
     content_blocks: bool,
+    name: str,
 ) -> None:
     store = AsyncMock(
         return_value=[
-            RepeatedWorkflow(
-                library_agent_id="lib-1", name="Invoice intake", reads=3, runs=0
-            )
+            RepeatedWorkflow(library_agent_id="lib-1", name=name, reads=3, runs=0)
         ]
     )
     monkeypatch.setattr(

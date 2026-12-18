@@ -8,13 +8,16 @@ from backend.api.features.pages.collection_design import (
     CollectionSource,
     CollectionTableSection,
 )
-from backend.data.collections.model import CollectionInfo, FieldType
+from backend.data.collections.model import CollectionError, CollectionInfo, FieldType
 from backend.data.collections.views import ViewSpec
 
 TABLE_COLUMNS = 8
 
 
 def view_section(view: ViewSpec, info: CollectionInfo) -> CollectionSection:
+    if not info.fields:
+        # Removing every field is allowed; the title and table fallbacks need one.
+        raise CollectionError(f"{info.name} has no fields to show yet")
     source = CollectionSource(type="collection", id=info.id)
     hidden = {h.casefold() for h in view.hidden}
     shown = [f for f in info.fields if f.name.casefold() not in hidden]

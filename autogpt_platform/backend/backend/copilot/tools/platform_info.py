@@ -24,6 +24,21 @@ _TIER_DISPLAY_NAMES: dict[str, str] = {
     "ENTERPRISE": "Enterprise",
 }
 
+# Otto's own instructions for talking about the platform it runs on. An MCP
+# client's model answers to its own instructions, so it gets the facts alone.
+_OTTO_PLATFORM_GUIDANCE = (
+    "You are running on the AutoGPT platform. "
+    "Under the hood you may use models via OpenRouter or Claude SDK, "
+    "but only mention the AutoGPT platform to the user — "
+    "that is the only thing they can manage or change. "
+    "Never direct users to external AI provider billing pages."
+)
+
+
+def _for_caller(facts: str, external_caller: bool) -> str:
+    """*facts*, followed by Otto's guidance unless an MCP client is asking."""
+    return facts if external_caller else f"{facts} {_OTTO_PLATFORM_GUIDANCE}"
+
 
 class PlatformInfoTool(BaseTool):
     """Provides the user's subscription tier and billing link on demand."""
@@ -68,7 +83,9 @@ class PlatformInfoTool(BaseTool):
         session_id = session.session_id
 
         if topic == "subscription":
-            return await self._handle_subscription(user_id, session_id)
+            return await self._handle_subscription(
+                user_id, session_id, session.external_caller
+            )
 
         return ErrorResponse(
             message=f"Unknown topic '{topic}'. Available topics: subscription",
@@ -80,6 +97,7 @@ class PlatformInfoTool(BaseTool):
         self,
         user_id: str | None,
         session_id: str | None,
+        external_caller: bool,
     ) -> ToolResponseBase:
         if not user_id:
             return ErrorResponse(
@@ -92,14 +110,10 @@ class PlatformInfoTool(BaseTool):
         # the tier lookup and report open access.
         if not is_platform_payment_enabled():
             return PlatformInfoResponse(
-                message=(
+                message=_for_caller(
                     "Billing is not enabled on this deployment. "
-                    "You have open access to the platform. "
-                    "You are running on the AutoGPT platform. "
-                    "Under the hood you may use models via OpenRouter or Claude SDK, "
-                    "but only mention the AutoGPT platform to the user — "
-                    "that is the only thing they can manage or change. "
-                    "Never direct users to external AI provider billing pages."
+                    "You have open access to the platform.",
+                    external_caller,
                 ),
                 topic="subscription",
                 tier="OPEN_ACCESS",
@@ -120,14 +134,10 @@ class PlatformInfoTool(BaseTool):
         display_name = _TIER_DISPLAY_NAMES.get(tier.value, tier.value)
 
         return PlatformInfoResponse(
-            message=(
+            message=_for_caller(
                 f"You are on the {display_name} plan. "
-                "You can manage your billing and subscription at Settings → Billing. "
-                "You are running on the AutoGPT platform. "
-                "Under the hood you may use models via OpenRouter or Claude SDK, "
-                "but only mention the AutoGPT platform to the user — "
-                "that is the only thing they can manage or change. "
-                "Never direct users to external AI provider billing pages."
+                "You can manage your billing and subscription at Settings → Billing.",
+                external_caller,
             ),
             topic="subscription",
             tier=tier.value,
