@@ -1395,7 +1395,9 @@ def _marked_if_asked_again(response: httpx.Response) -> Iterator[None]:
 # What a call can end in when the service didn't answer it as asked: its answer
 # lost, a route the service lacks, a failure on the server, a passing condition
 # there. A caller with another way to its answer, such as the executor's expert
-# check, takes it on these.
+# check, takes it on these. Wider than what a client sends again (`_sent_again`),
+# where a failure the server answered is the call's answer: another way to the
+# answer doesn't run the call a second time, so a failed answer is reason enough.
 UNANSWERED_CALL_ERRORS: tuple[type[BaseException], ...] = (
     ConnectionError,
     TimeoutError,

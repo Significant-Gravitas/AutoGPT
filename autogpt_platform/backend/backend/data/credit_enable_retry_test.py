@@ -9,10 +9,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from prisma.errors import DataError
 
-from backend.data import credit
+from backend.data import credit, db
 from backend.data.credit import UserCredit
 from backend.data.db_errors import DatabaseConnectionError, DatabasePoolBusyError
 from backend.util.json import SafeJson
+from backend.util.settings import Config
 
 _LOST = {
     "user_facing_error": {
@@ -70,3 +71,19 @@ async def test_activation_is_tried_again_only_while_the_database_is_out_of_reach
         assert await call is None
 
     assert looks.await_count == tries
+
+
+def test_activation_gives_up_before_its_callers_stop_waiting_for_the_spend():
+    """In the database manager, activation's tries, each waiting out its pool,
+    and the waits between them end within its clients' call timeout. A call
+    that outlasts it ends for its client in `httpx.ReadTimeout`, which the
+    client sends again while the call's deadline lasts
+    (`backend.util.service._sent_again`): the spend that started the top-up
+    would be sent again."""
+    bound = (
+        credit.ENABLE_TRANSACTION_ATTEMPTS * db.DATABASE_MANAGER_POOL_WAIT_SECONDS
+        + (credit.ENABLE_TRANSACTION_ATTEMPTS - 1)
+        * credit.ENABLE_TRANSACTION_MAX_WAIT_SECONDS
+    )
+
+    assert bound < Config().rpc_client_call_timeout

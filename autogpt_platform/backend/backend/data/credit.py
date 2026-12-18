@@ -109,7 +109,8 @@ logger = logging.getLogger(__name__)
 # its process's pool wait for a connection, with at most
 # `ENABLE_TRANSACTION_MAX_WAIT_SECONDS` between them: in the database manager,
 # whose pool wait is 10 s, 66 s besides the queries' own time, well inside its
-# clients' 300 s call timeout, so none of them sends the call again on top.
+# clients' 300 s call timeout, so none of them sends the call again on top
+# (`credit_enable_retry_test` keeps it inside).
 # Out of tries, it raises `TopUpActivationUnconfirmedError`, which no client
 # sends again: a try whose connection was lost may have made the transaction
 # active all the same, so whether it is active is left to whoever settles it.

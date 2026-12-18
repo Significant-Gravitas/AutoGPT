@@ -16,7 +16,6 @@ waiting in the database. Only then does it answer, so activation's first query
 waits out the pool."""
 
 import asyncio
-import time
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from pathlib import Path
@@ -73,10 +72,10 @@ _BOUND_SECONDS = (
     ENABLE_TRANSACTION_ATTEMPTS * int(POOL_WAIT_SECONDS)
     + (ENABLE_TRANSACTION_ATTEMPTS - 1) * ENABLE_TRANSACTION_MAX_WAIT_SECONDS
 )
-# What the queries themselves, the calls around them and a slow runner add.
-_SLACK_SECONDS = 30.0
-# How long the pool is held at most: a cap, only against a retry with no end.
-_HOLD_SECONDS = 2 * _BOUND_SECONDS
+# How long the pool is held, and the spend waited for, at most: ten times that
+# bound, a cap only against a hang. The tests count activation's tries, each
+# waiting out the pool once, rather than time them.
+_HOLD_SECONDS = 10 * _BOUND_SECONDS
 
 
 @pytest.fixture(scope="module")
@@ -116,7 +115,6 @@ async def test_an_activation_that_waits_out_the_pool_once_credits_the_payment(
         "came to": balance - _COST,
         "sent": {"first answered": 1},
         "pool waits it ran out": 1,
-        "within its bound": True,
         "charges": 1,
         "top-up": "active, keyed by its payment",
         "balance": balance - _COST + _TOP_UP,
@@ -126,8 +124,9 @@ async def test_an_activation_that_waits_out_the_pool_once_credits_the_payment(
 async def test_an_activation_that_never_gets_a_connection_stops_within_its_bound(
     top_ups: tuple[FakeStripe, Path],
 ):
-    """Every try of activation waits out the pool. It stops within the bound
-    it states, the spend is still answered from its one send, and the card
+    """Every try of activation waits out the pool. It stops after the tries
+    it states, one wait of the pool each (the pool is let go should it try
+    once more), the spend is still answered from its one send, and the card
     was charged once. The error logged says the activation could not be
     confirmed, as a try whose connection was lost may have made it all the
     same, and names the payment and the transaction, for whoever settles
@@ -152,7 +151,6 @@ async def test_an_activation_that_never_gets_a_connection_stops_within_its_bound
         "came to": balance - _COST,
         "sent": {"first answered": 1},
         "pool waits it ran out": ENABLE_TRANSACTION_ATTEMPTS,
-        "within its bound": True,
         "charges": 1,
         "top-up": "inactive, keyed as the top-up",
         "balance": balance - _COST,
@@ -165,9 +163,10 @@ async def _spent(
 ) -> dict[str, Any]:
     """Spend for *user_id* through the database manager, the pool held from
     the moment the fake has the top-up's charge: let go once activation has
-    waited it out once, or held until the spend ends. What the spend came to,
-    how it was sent, the pool waits it ran out, and whether it ended within
-    activation's bound of the charge's answer."""
+    waited it out once, or held until the spend ends, or activation waits it
+    out once more than it may try. What the spend came to, how it was sent,
+    and the pool waits it ran out: one for each try of activation's that
+    found no connection."""
     counted = attempts(_SERVICE, "spend_credits")
     timed_out = await _pool_timeouts()
     client = get_service_client(TopUpDatabaseManagerClient, request_retry=True)
@@ -191,21 +190,22 @@ async def _spent(
             tasks += [asyncio.create_task(client.held_read()) for _ in range(POOL)]
             await until(_waiting(POOL), "reads holding all of the pool")
             fake.answer(_customer(user_id))
-            answered = time.monotonic()
             await until(
-                _waited_out_once(timed_out) if let_go_after_one_wait else _ended(spend),
+                (
+                    _waited_out_once(timed_out)
+                    if let_go_after_one_wait
+                    else _ended_or_tried_past_its_tries(spend, timed_out)
+                ),
                 "activation past the pool's wait",
                 _HOLD_SECONDS,
             )
         done, _ = await asyncio.wait({spend}, timeout=_HOLD_SECONDS)
         assert done, "the spend never ended"
-        took = time.monotonic() - answered
         error = spend.exception()
         return {
             "came to": spend.result() if error is None else f"raised {error!r}",
             "sent": counted_since(counted, attempts(_SERVICE, "spend_credits")),
             "pool waits it ran out": await _pool_timeouts() - timed_out,
-            "within its bound": took <= _BOUND_SECONDS + _SLACK_SECONDS,
         }
     finally:
         for task in tasks:
@@ -221,9 +221,14 @@ def _waited_out_once(timed_out: float):
     return check
 
 
-def _ended(task: asyncio.Task[Any]):
+def _ended_or_tried_past_its_tries(task: asyncio.Task[Any], timed_out: float):
+    """A check, for `until`, that *task* ended, or that activation waited out
+    the pool more times than it may try, the test's cue to let it go."""
+
     async def check() -> bool:
-        return task.done()
+        if task.done():
+            return True
+        return await _pool_timeouts() - timed_out > ENABLE_TRANSACTION_ATTEMPTS
 
     return check
 

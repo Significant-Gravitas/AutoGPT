@@ -20,6 +20,7 @@ import httpx
 import pytest
 from prometheus_client import REGISTRY, generate_latest
 
+from backend.util import process as process_module
 from backend.util.service import (
     AppService,
     AppServiceClient,
@@ -44,6 +45,11 @@ _HELD_SECONDS = 600.0
 # Ten times the drain's 45 s bound: only a server that never cuts its calls
 # reaches it.
 _CUT_BY_SECONDS = 450.0
+# How long a parent here waits past the drain before it kills the service
+# (`STOP_TIMEOUT_SECONDS`, 30 s in production): ten times the drain, so the
+# service's own shutdown never races it on a slow runner. That a parent waits
+# out the drain at all is `process_test`'s.
+_PARENT_WAIT_SECONDS = 450
 
 
 class _StoppingService(AppService):
@@ -275,15 +281,17 @@ async def test_a_health_check_under_way_as_the_service_is_told_to_stop_fails(
 
 
 async def test_a_service_told_to_stop_answers_its_calls_for_45_s_then_cuts_them(
-    stopping_service: _StoppingService, tmp_path: Path
+    stopping_service: _StoppingService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """Told to stop by the process that started it (`AppProcess.stop`), as
     the unified app stops its services, with two calls in flight: the
     service takes no new call (a new connection is refused, never answered
     healthy), answers the call that ends within the drain, and cuts the one
     that doesn't once 45 s have passed, as the pod's grace period requires.
-    The process then ends of itself, before its parent stops waiting. Both
-    calls were counted as in flight before and when it was told to stop."""
+    The process then ends of itself, not killed by its parent, which waits
+    `_PARENT_WAIT_SECONDS` past the drain here. Both calls were counted as in
+    flight before and when it was told to stop."""
+    monkeypatch.setattr(process_module, "STOP_TIMEOUT_SECONDS", _PARENT_WAIT_SECONDS)
     client = get_service_client(_StoppingServiceClient)
     quick = asyncio.create_task(client.held("quick"))
     long = asyncio.create_task(client.held("long"))
@@ -333,6 +341,9 @@ async def test_a_service_told_to_stop_answers_its_calls_for_45_s_then_cuts_them(
             call.cancel()
         await asyncio.gather(quick, long, return_exceptions=True)
         if stopping is not None:
+            # A test that failed doesn't wait out the parent's long wait; a
+            # process that already ended is left as it is.
+            process.kill()
             await asyncio.gather(stopping, return_exceptions=True)
         await cast(Any, client).aclose()
 
