@@ -10,6 +10,8 @@ layout:
 Ask Otto or an expert to find and run a model in chat. Both catalogs support platform credits when the price can be calculated in advance. You can also connect your own provider key, in which case the provider bills your account directly.
 
 If `status` reports an unconfirmed submission, contact support with the request ID before trying again. The provider may already have started the job, so any quoted credits stay reserved.
+
+If an output cannot be saved, check the available space in your workspace and use `status` again. For runs paid with platform credits, the catalog retries delivery for up to 24 hours after detecting completion. Billing can finish while delivery is still pending.
 <!-- END MANUAL -->
 
 ## Fal Model Catalog
@@ -21,9 +23,9 @@ Discover and run Fal models in chat for images, video, audio, speech, music, tra
 <!-- MANUAL: how_it_works -->
 Use `search` with a task such as `image to video`, then `describe` with the returned `model_id` to see the supported inputs and outputs. Pass the model ID and your chosen settings to `prepare`. For a credit quote, Fal must return a complete, exact account estimate for those inputs. Changing settings such as duration or resolution requires a new quote.
 
-The quote lasts 10 minutes. Use `run` once with its `request_id`, then use `status` with that same ID in the same chat. The quoted credits are reserved when the run starts. A lower confirmed charge returns the difference. If the final bill is unavailable, a successful run keeps the quoted charge.
+The quote lasts 10 minutes. Use `run` once with its `request_id`, then use `status` with that same ID in the same chat. The quoted credits are reserved when the run starts. A lower confirmed charge returns the difference.
 
-Fal can charge for a failed run. The catalog checks for a delayed charge for 15 minutes after it detects the failure. If no charge arrives within that window, the reserved credits are returned.
+Fal can charge for a failed run. The catalog allows 15 minutes for delayed charges after it detects a success or failure. If Fal then confirms there are no billing events, a failed run gets a full refund and a successful run keeps the quoted charge. If the billing service is unavailable or its response is incomplete, the catalog keeps checking and the credits stay reserved.
 <!-- END MANUAL -->
 
 ### Inputs

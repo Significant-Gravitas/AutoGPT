@@ -1,0 +1,211 @@
+"""Exercise discovery through settlement via the same block runner as an expert."""
+
+import httpx
+import pytest
+
+from backend.blocks.fal._auth import TEST_CREDENTIALS
+from backend.blocks.model_catalog import jobs, settlement
+from backend.blocks.model_catalog.blocks import (
+    ReplicateModelCatalogBlock,
+)
+from backend.integrations.credentials_store import (
+    replicate_credentials,
+)
+
+from ._model_catalog_fixtures import INPUT_SCHEMA, OUTPUT_SCHEMA, PREPARE
+from ._model_catalog_fixtures import catalog_service as catalog_service
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+async def test_lost_claim_ack_does_not_fake_a_charge_or_block_retry(
+    service, monkeypatch
+):
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+
+    token = (await service.run(**PREPARE))["request_id"]
+    write = service.store.set
+
+    async def lose_claim(key, *args, **kwargs):
+        result = await write(key, *args, **kwargs)
+        if key.endswith(":submitted"):
+            raise RedisTimeoutError("claim ack lost")
+        return result
+
+    with monkeypatch.context() as failure:
+        failure.setattr(service.store, "set", lose_claim)
+        assert "error" in await service.run(action="run", request_id=token)
+    assert not service.submissions and service.wallet.paid == 0
+    assert "credits_reserved" not in await service.run(
+        action="status", request_id=token
+    )
+    assert (await service.run(action="run", request_id=token))["status"] == "pending"
+    assert service.wallet.paid == 21 and len(service.submissions) == 1
+
+
+async def test_status_rechecks_a_concurrently_published_receipt(service, monkeypatch):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state = "COMPLETED"
+    exists = service.store.exists
+    stale = True
+
+    async def race(key, *args):
+        nonlocal stale
+        if key.endswith(":job") and stale:
+            stale = False
+            return 0
+        return await exists(key, *args)
+
+    monkeypatch.setattr(service.store, "exists", race)
+    assert (await service.run(action="status", request_id=token))[
+        "status"
+    ] == "succeeded"
+    assert not stale
+
+
+@pytest.mark.parametrize("failure", [503, {"billing_events": [], "has_more": True}, {}])
+async def test_incomplete_billing_stays_pending_after_grace(
+    service, monkeypatch, failure
+):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    (key,) = await service.store.zrange(jobs.PENDING, 0, -1)
+    assert await service.store.ttl(key) == -1
+    service.state = "FAILED"
+    respond = service.respond
+    monkeypatch.setattr(settlement, "BILLING_WINDOW_SECONDS", 0)
+
+    def unavailable(request):
+        if request.url.path.endswith("billing-events"):
+            return httpx.Response(failure) if isinstance(failure, int) else failure
+        return respond(request)
+
+    with monkeypatch.context() as lookup:
+        lookup.setattr(service, "respond", unavailable)
+        await service.reconcile()
+    assert service.wallet.debits == [21]
+    assert await service.store.ttl(key) == -1
+    service.billed = "0.06"
+    await service.reconcile()
+    assert service.wallet.debits == [21, -12]
+    assert 0 < await service.store.ttl(key) <= jobs.JOB_TTL
+    assert not await service.store.zcard(jobs.PENDING)
+
+
+async def test_billing_settles_while_workspace_is_full(service):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state = "COMPLETED"
+    service.stored.side_effect = ValueError("quota")
+    result = await service.run(action="status", request_id=token)
+    assert result["credits_charged"] == 15 and result["delivery_error"]
+    assert service.wallet.debits == [21, -6]
+    assert await service.store.zcard(jobs.PENDING) == 1
+    service.stored.side_effect = None
+    await service.reconcile()
+    result = await service.run(action="status", request_id=token)
+    assert (
+        result["files"] == ["workspace://movie.mp4"] and "delivery_error" not in result
+    )
+    assert service.wallet.debits == [21, -6]
+    assert not await service.store.zcard(jobs.PENDING)
+
+
+async def test_partial_multi_file_retry_reuses_saved_files(service):
+    service.block = ReplicateModelCatalogBlock
+    service.credential = replicate_credentials
+    token = (
+        await service.run(
+            action="prepare", model_id="test/images", inputs={"num_outputs": 3}
+        )
+    )["request_id"]
+    await service.run(action="run", request_id=token)
+    files = [f"workspace://image{i}" for i in range(3)]
+    service.stored.side_effect = [files[0], ValueError("quota"), files[1], files[2]]
+    await service.reconcile()
+    await service.reconcile()
+    assert (await service.run(action="status", request_id=token))["files"] == files
+    assert service.stored.await_count == 4
+    assert not await service.store.zcard(jobs.PENDING)
+
+
+async def test_saved_file_survives_failed_final_receipt_write(service, monkeypatch):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state = "COMPLETED"
+    save = settlement.save_record
+
+    async def fail_last(key, value, ttl):
+        if value.result and "files" in value.result:
+            raise ConnectionError("receipt unavailable")
+        await save(key, value, ttl)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(settlement, "save_record", fail_last)
+        await service.reconcile()
+    await service.reconcile()
+    assert (await service.run(action="status", request_id=token))["files"] == [
+        "workspace://movie.mp4"
+    ]
+    service.stored.assert_awaited_once()
+    assert service.wallet.debits == [21, -6]
+
+
+async def test_required_nullable_and_composed_media(service, monkeypatch):
+    service.credential = TEST_CREDENTIALS
+    props = INPUT_SCHEMA["properties"]
+    monkeypatch.setitem(props, "prompt", {"type": "string", "nullable": True})
+    monkeypatch.setitem(
+        props,
+        "reference",
+        {"anyOf": [{"type": "string", "format": "uri"}, {"type": "null"}]},
+    )
+    monkeypatch.setitem(
+        OUTPUT_SCHEMA["properties"]["video"]["properties"],
+        "url",
+        {"allOf": [{"format": "uri"}]},
+    )
+    assert "error" in await service.run(**{**PREPARE, "inputs": {"duration": 4}})
+    data = {"duration": 4, "prompt": None, "reference": "workspace://input"}
+    service.stored.side_effect = [
+        "https://example.org/img",
+        "https://example.org/img",
+        "workspace://clip",
+    ]
+    token = (await service.run(**{**PREPARE, "inputs": data}))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state = "COMPLETED"
+    respond = service.respond
+
+    def external(request):
+        if request.url.path.endswith("/requests/abc"):
+            return {"video": {"url": "https://example.org/clip"}}
+        return respond(request)
+
+    monkeypatch.setattr(service, "respond", external)
+    assert (await service.run(action="status", request_id=token))["files"] == [
+        "workspace://clip"
+    ]
+
+
+async def test_status_recovers_after_interrupted_acceptance(service, monkeypatch):
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+
+    token = (await service.run(**PREPARE))["request_id"]
+
+    async def fail(*args, **kwargs):
+        raise RedisTimeoutError("temporary registration failure")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(service.store, "hset", fail)
+        failure.setattr(jobs, "register_pending_item", fail)
+        result = await service.run(action="run", request_id=token)
+    assert result["status"] == "pending"
+    assert await service.store.hlen(jobs.ACCEPTED) == 1
+    service.state = "COMPLETED"
+    assert (await service.run(action="status", request_id=token))[
+        "credits_charged"
+    ] == 15
+    assert not await service.store.hlen(jobs.ACCEPTED)
+    assert len(service.submissions) == 1

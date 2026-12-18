@@ -1,0 +1,231 @@
+"""Durable model receipts, settlement, and retryable workspace delivery."""
+
+import asyncio
+import hashlib
+import json
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from decimal import Decimal
+
+import httpx
+from pydantic import BaseModel
+
+from backend.data.execution import ExecutionContext
+from backend.data.redis_client import get_redis_async
+from backend.data.redis_helpers import (
+    as_str,
+    register_pending_item,
+)
+from backend.util.encryption import JSONCryptor
+from backend.util.file import separate_exec_files
+
+from .costs import credits
+from .media import normalize_output, save_output
+from .providers import Catalog, Prediction, Provider
+from .schema import Schema
+
+JOB_TTL = 86400
+BILLING_WINDOW_SECONDS = 900
+PENDING = "model-run:unsettled"
+ACCEPTED = f"{{{PENDING}}}:accepted"
+logger = logging.getLogger(__name__)
+
+
+class Receipt(BaseModel):
+    provider: Provider
+    user_id: str
+    session_id: str
+    expert_id: str | None
+    workspace_id: str
+    graph_exec_id: str
+    organization_id: str | None
+    team_id: str | None
+    spend_buckets: list[str] = []
+    submitted_at: float
+    completed_at: float | None = None
+    settlement: int | None = None
+    charged: int | None = None
+    delivery_pending: bool = False
+    model: str
+    request_id: str
+    node_exec_id: str
+    usd: Decimal
+    outputs: Schema
+    result: Schema | None = None
+
+
+Refund = Callable[[Receipt, int], Awaitable[None]]
+
+
+def digest(data: object) -> str:
+    return hashlib.sha256(
+        json.dumps(data, sort_keys=True, allow_nan=False).encode()
+    ).hexdigest()
+
+
+async def save_record(key: str, value: BaseModel, ttl: int | None) -> None:
+    redis = await get_redis_async()
+    await redis.set(key, JSONCryptor().encrypt(value.model_dump(mode="json")), ex=ttl)
+
+
+async def read_record(key: str) -> Schema:
+    raw = await (await get_redis_async()).get(key)
+    if not raw:
+        raise ValueError(
+            "Unknown or expired request in this chat. Check the request ID and connection."
+        )
+    data = JSONCryptor().decrypt(raw.decode() if isinstance(raw, bytes) else raw)
+    if not data:
+        raise ValueError("This request could not be verified.")
+    return data
+
+
+async def _settle(key: str, receipt: Receipt, catalog: Catalog, refund: Refund) -> None:
+    assert receipt.result is not None
+    held = credits(receipt.usd)
+    if receipt.charged is not None:
+        return
+    if receipt.settlement is None:
+        actual = Decimal(0) if receipt.result["status"] == "failed" else receipt.usd
+        if held and catalog.provider == "fal":
+            try:
+                billed = await catalog.billed(receipt.model, receipt.request_id)
+            except (httpx.HTTPError, ValueError, ArithmeticError, TypeError, KeyError):
+                logger.warning("Fal billing lookup unavailable for %s", key)
+                return
+            if billed is not None:
+                actual = billed
+            elif (
+                time.time() - (receipt.completed_at or receipt.submitted_at)
+                < BILLING_WINDOW_SECONDS
+            ):
+                return
+        receipt.settlement = min(held, credits(actual))
+        if receipt.settlement < held:
+            # The wallet transaction is idempotent by execution, not amount.
+            await save_record(key, receipt, None)
+    if receipt.settlement < held:
+        await refund(receipt, held - receipt.settlement)
+    receipt.charged = receipt.settlement
+    receipt.result.pop("credits_reserved", None)
+    receipt.result.pop("billing", None)
+    receipt.result["credits_charged"] = receipt.charged
+
+
+async def _deliver(
+    key: str, receipt: Receipt, catalog: Catalog, prediction: Prediction | None
+) -> None:
+    assert receipt.result is not None
+    context = ExecutionContext(
+        user_id=receipt.user_id,
+        session_id=receipt.session_id,
+        expert_id=receipt.expert_id,
+        workspace_id=receipt.workspace_id,
+        graph_exec_id=receipt.graph_exec_id,
+        node_exec_id=receipt.node_exec_id,
+        organization_id=receipt.organization_id,
+        team_id=receipt.team_id,
+    )
+    redis = await get_redis_async()
+
+    async def save(url: str) -> str:
+        checkpoint = key + ":file:" + digest(url)
+        if await redis.exists(checkpoint):
+            return (await read_record(checkpoint))["file"]
+        saved = await save_output(url, context)
+        await redis.set(checkpoint, JSONCryptor().encrypt({"file": saved}), ex=JOB_TTL)
+        return saved
+
+    try:
+        async with asyncio.timeout(45):
+            output = await catalog.output(receipt.model, receipt.request_id, prediction)
+            with separate_exec_files(receipt.graph_exec_id):
+                receipt.result.update(
+                    await normalize_output(output, receipt.outputs, save)
+                )
+    except Exception:
+        logger.exception("Could not deliver model output for %s", key)
+        receipt.delivery_pending = (
+            time.time() - (receipt.completed_at or receipt.submitted_at) < JOB_TTL
+        )
+        receipt.result["delivery_error"] = (
+            "The output could not be saved. Check workspace storage and use status again."
+            if receipt.delivery_pending
+            else "The output could not be saved before the retrieval window closed."
+        )
+    else:
+        receipt.delivery_pending = False
+        receipt.result.pop("delivery_error", None)
+
+
+async def advance_job(
+    key: str, receipt: Receipt, catalog: Catalog, refund: Refund
+) -> None:
+    """Checkpoint terminal state, billing and delivery independently under the job lock."""
+    held = credits(receipt.usd)
+    if receipt.charged is not None and not receipt.delivery_pending:
+        if held:
+            await (await get_redis_async()).zrem(PENDING, key)
+        return
+    prediction = None
+    if receipt.result is None:
+        prediction = await catalog.poll(receipt.model, receipt.request_id)
+        if prediction.status == "pending":
+            return
+        receipt.completed_at = time.time()
+        receipt.result = {"model": receipt.model, "status": prediction.status}
+        receipt.delivery_pending = prediction.status == "succeeded"
+        if held:
+            receipt.result.update(
+                credits_reserved=held, billing="Awaiting the final provider charge."
+            )
+        await save_record(key, receipt, None if held else JOB_TTL)
+    if receipt.charged is None:
+        await _settle(key, receipt, catalog, refund)
+        if receipt.charged is not None and receipt.delivery_pending:
+            await save_record(key, receipt, None if held else JOB_TTL)
+    if receipt.delivery_pending:
+        await _deliver(key, receipt, catalog, prediction)
+    complete = receipt.charged is not None and not receipt.delivery_pending
+    await save_record(key, receipt, JOB_TTL if complete or not held else None)
+    if held and complete:
+        await (await get_redis_async()).zrem(PENDING, key)
+
+
+async def reconcile_jobs(catalogs: dict[Provider, Catalog], refund: Refund) -> None:
+    """Finish billing even if the chat stopped before polling the provider."""
+    redis = await get_redis_async()
+    async for accepted, _ in redis.hscan_iter(ACCEPTED):
+        await register_pending_item(
+            redis, PENDING, as_str(accepted) or "", ACCEPTED, due=time.time()
+        )
+    keys = await redis.zrangebyscore(PENDING, 0, time.time(), start=0, num=100)
+    limit = asyncio.Semaphore(8)
+
+    async def check(key: str) -> None:
+        async with limit:
+            lock = redis.lock(key + ":saving", timeout=300, blocking=False)
+            if not await lock.acquire():
+                return
+            try:
+                if not await redis.exists(key):
+                    logger.error("Missing model receipt before settlement: %s", key)
+                    await redis.zrem(PENDING, key)
+                    return
+                receipt = Receipt.model_validate(await read_record(key))
+                await redis.zadd(PENDING, {key: time.time() + 60})
+                async with asyncio.timeout(90):
+                    await advance_job(key, receipt, catalogs[receipt.provider], refund)
+            except Exception:
+                logger.exception("Could not settle model receipt %s", key)
+            finally:
+                await lock.release()
+
+    await asyncio.gather(
+        *(
+            check(key.decode() if isinstance(key, bytes) else key)
+            for key in keys
+            if isinstance(key, (bytes, str))
+        )
+    )

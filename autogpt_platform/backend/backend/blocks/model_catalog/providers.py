@@ -161,24 +161,41 @@ class Catalog:
         ):
             result.status = "failed"
         elif state["status"] == "COMPLETED":
-            result.output = await self.request("GET", url)
             result.status = "succeeded"
         return result
+
+    async def output(
+        self, model: str, request_id: str, prediction: Prediction | None
+    ) -> object:
+        if self.provider == "fal":
+            app = "/".join(model.split("/")[:2])
+            return await self.request("GET", f"{QUEUE}/{app}/requests/{request_id}")
+        prediction = prediction or await self.poll(model, request_id)
+        if prediction.status != "succeeded" or prediction.output is None:
+            raise ValueError("Prediction output unavailable.")
+        return prediction.output
 
     async def billed(self, model: str, request_id: str) -> Decimal | None:
         billing_key = Settings().secrets.fal_billing_api_key
         billing = Catalog("fal", SecretStr(billing_key)) if billing_key else self
-        try:
-            data = await billing.request(
-                "GET", FAL + "/billing-events", params={"request_id": request_id}
+        data = await billing.request(
+            "GET", FAL + "/billing-events", params={"request_id": request_id}
+        )
+        events = data.get("billing_events")
+        if (
+            not isinstance(events, list)
+            or data.get("has_more")
+            or any(
+                not isinstance(event, dict)
+                or event.get("request_id") != request_id
+                or event.get("endpoint_id") != model
+                for event in events
             )
-        except (httpx.HTTPError, ValueError):
+        ):
+            raise ValueError("Incomplete Fal billing response.")
+        if not events:
             return None
-        events = [
-            e
-            for e in data.get("billing_events", [])
-            if e["request_id"] == request_id and e["endpoint_id"] == model
-        ]
-        if not events or data.get("has_more"):
-            return None
-        return sum((Decimal(str(e["cost_total"])) for e in events), Decimal(0))
+        charges = [Decimal(str(e["cost_total"])) for e in events]
+        if any(not charge.is_finite() or charge < 0 for charge in charges):
+            raise ValueError("Invalid Fal billing amount.")
+        return sum(charges, Decimal(0))

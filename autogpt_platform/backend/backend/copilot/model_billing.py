@@ -4,8 +4,8 @@ from backend.blocks.model_catalog.blocks import (
     FalModelCatalogBlock,
     ReplicateModelCatalogBlock,
 )
-from backend.blocks.model_catalog.jobs import Receipt, reconcile_jobs
 from backend.blocks.model_catalog.providers import Catalog
+from backend.blocks.model_catalog.settlement import Receipt, reconcile_jobs
 from backend.data.credit import UsageTransactionMetadata, model_refund_key
 from backend.data.db_accessors import credit_db
 from backend.data.expert_spend import refund_expert_spend

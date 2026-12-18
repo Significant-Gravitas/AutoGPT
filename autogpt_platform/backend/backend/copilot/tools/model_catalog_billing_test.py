@@ -1,0 +1,282 @@
+"""Exercise discovery through settlement via the same block runner as an expert."""
+
+import asyncio
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+
+from backend.blocks.model_catalog import jobs, settlement
+from backend.blocks.model_catalog.blocks import (
+    ReplicateModelCatalogBlock,
+)
+from backend.copilot import model_billing
+from backend.data import expert_spend
+from backend.integrations.credentials_store import (
+    replicate_credentials,
+)
+
+from ._model_catalog_fixtures import MODEL, PREPARE
+from ._model_catalog_fixtures import catalog_service as catalog_service
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+async def test_pending_index_failure_never_leaves_an_untracked_receipt(service):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.store.set(jobs.PENDING, "wrong type")
+    assert (await service.run(action="run", request_id=token))["status"] == "pending"
+    assert not await service.store.keys("*:job")
+    assert await service.store.hlen(jobs.ACCEPTED) == 1
+    assert service.wallet.paid == 21
+    await service.store.delete(jobs.PENDING)
+    service.state = "COMPLETED"
+    await service.reconcile()
+    assert not await service.store.hlen(jobs.ACCEPTED)
+    assert (await service.run(action="status", request_id=token))[
+        "credits_charged"
+    ] == 15
+    assert len(service.submissions) == 1
+
+
+async def test_cancel_during_registration_still_allows_background_refund(
+    service, monkeypatch
+):
+    token = (await service.run(**PREPARE))["request_id"]
+    registered = asyncio.Event()
+    resume = asyncio.Event()
+    register = jobs.register_pending_item
+
+    async def pause_before_commit(*args, **kwargs):
+        registered.set()
+        await resume.wait()
+        await register(*args, **kwargs)
+
+    monkeypatch.setattr(jobs, "register_pending_item", pause_before_commit)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+        task = group.create_task(service.run(action="run", request_id=token))
+        try:
+            await registered.wait()
+            task.cancel()
+        finally:
+            resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert await service.store.zcard(jobs.PENDING) == 1
+    assert service.wallet.debits == [21]
+    service.state = "FAILED"
+    service.billed = "0"
+    await service.reconcile()
+    assert service.wallet.debits == [21, -21]
+    assert not await service.store.zcard(jobs.PENDING)
+
+
+async def test_refund_retry_after_receipt_write_failure_adjusts_both_windows_once(
+    service, monkeypatch
+):
+    from prisma.errors import UniqueViolationError
+
+    from backend.data.credit import UserCredit
+
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state = "COMPLETED"
+    wallet = UserCredit()
+    transactions = AsyncMock(
+        side_effect=[
+            (985, "tx"),
+            UniqueViolationError({"error": "duplicate", "user_facing_error": {}}),
+        ]
+    )
+    monkeypatch.setattr(wallet, "_add_transaction", transactions)
+    monkeypatch.setattr(wallet, "_auto_top_up_after_spend", AsyncMock())
+    monkeypatch.setattr(wallet, "_get_credits", AsyncMock(return_value=(985, None)))
+    monkeypatch.setattr(model_billing, "credit_db", lambda: wallet)
+    save = settlement.save_record
+
+    async def fail_after_refund(key, value, ttl):
+        if value.charged is not None:
+            raise ConnectionError("lost receipt write")
+        await save(key, value, ttl)
+
+    with monkeypatch.context() as failed:
+        failed.setattr(settlement, "save_record", fail_after_refund)
+        await service.reconcile()
+    assert transactions.await_count == 1
+    assert await service.store.zcard(jobs.PENDING) == 1
+    service.billed = "0.06"
+    await service.reconcile()
+    assert not await service.store.zcard(jobs.PENDING)
+    assert transactions.await_count == 2
+    assert await expert_spend.get_spend("video-expert", "day") == 15
+    assert await expert_spend.get_spend("video-expert", "week") == 15
+    assert (await service.run(action="status", request_id=token))[
+        "credits_charged"
+    ] == 15
+
+
+async def test_lost_redis_reply_after_registration_does_not_refund_twice(
+    service, monkeypatch
+):
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+
+    token = (await service.run(**PREPARE))["request_id"]
+    evaluate = service.store.eval
+
+    async def lose_reply(script, count, *args, **kwargs):
+        result = await evaluate(script, count, *args, **kwargs)
+        if args[0] == jobs.PENDING:
+            raise RedisTimeoutError("response lost after write")
+        return result
+
+    with monkeypatch.context() as fault:
+        fault.setattr(service.store, "eval", lose_reply)
+        result = await service.run(action="run", request_id=token)
+    assert result["status"] == "pending"
+    assert service.wallet.debits == [21]
+    service.state = "FAILED"
+    service.billed = "0"
+    await service.reconcile()
+    assert service.wallet.debits == [21, -21]
+
+
+@pytest.mark.parametrize(
+    ("status", "held"), [(400, 0), (429, 0), (503, 21), (408, 21), (200, 21)]
+)
+async def test_only_definitive_submission_rejections_release_credits(
+    service, monkeypatch, status, held
+):
+    token = (await service.run(**PREPARE))["request_id"]
+    respond = service.respond
+
+    def submit(request):
+        if request.url.path == "/" + MODEL:
+            return httpx.Response(status, json={"request_id": "invalid/id"})
+        return respond(request)
+
+    monkeypatch.setattr(service, "respond", submit)
+    assert "error" in await service.run(action="run", request_id=token)
+    assert service.wallet.paid == held
+
+
+async def test_cancellation_after_dispatch_keeps_quote(service, monkeypatch):
+    token = (await service.run(**PREPARE))["request_id"]
+    sent = asyncio.Event()
+
+    async def submit(*args, **kwargs):
+        sent.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(jobs.Catalog, "submit", submit)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+        task = group.create_task(service.run(action="run", request_id=token))
+        await sent.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert service.wallet.debits == [21]
+    assert (await service.run(action="status", request_id=token))[
+        "status"
+    ] == "unconfirmed"
+
+
+@pytest.mark.parametrize(("event", "final"), [("0.06", 9), (None, 0)])
+async def test_failed_fal_job_waits_for_a_late_bill(service, monkeypatch, event, final):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state = "FAILED"
+    service.billed = None
+    first = await service.run(action="status", request_id=token)
+    assert first["status"] == "failed" and first["credits_reserved"] == 21
+    await service.reconcile()
+    assert service.wallet.debits == [21]
+    service.billed = event
+    if event is None:
+        monkeypatch.setattr(settlement, "BILLING_WINDOW_SECONDS", 0)
+    await service.reconcile()
+    last = await service.run(action="status", request_id=token)
+    assert last["credits_charged"] == final and service.wallet.paid == final
+    assert not await service.store.zcard(jobs.PENDING)
+
+
+async def test_replicate_duration_quotes_reject_media_edits(service):
+    service.block = ReplicateModelCatalogBlock
+    service.credential = replicate_credentials
+    service.metric = "video_output_duration_seconds"
+    args = {"action": "prepare", "model_id": "test/images"}
+    inputs = {"num_outputs": 1, "duration": 1}
+    assert (await service.run(**args, inputs=inputs))["credits"] == 8
+    for field, value in [
+        ("video", "https://cdn.example/video"),
+        ("audio_url", "https://cdn.example/file"),
+        ("reference_files", ["https://cdn.example/clip.mp4?ref=1"]),
+    ]:
+        assert "error" in await service.run(**args, inputs={**inputs, field: value})
+    assert not service.wallet.debits
+
+
+async def test_replicate_output_saved_before_provider_expiry(service, monkeypatch):
+    service.block = ReplicateModelCatalogBlock
+    service.credential = replicate_credentials
+    quote = await service.run(
+        action="prepare", model_id="test/images", inputs={"num_outputs": 3}
+    )
+    token = quote["request_id"]
+    await service.run(action="run", request_id=token)
+    await service.reconcile()
+    assert service.stored.await_count == 3
+    for call in service.stored.await_args_list:
+        context = call.kwargs["execution_context"]
+        assert context.expert_id == "video-expert" and context.workspace_id == "ws"
+        assert (
+            context.session_id == service.session.session_id
+            and context.user_id == "user"
+        )
+    monkeypatch.setattr(
+        jobs.Catalog, "poll", AsyncMock(side_effect=AssertionError("expired"))
+    )
+    result = await service.run(action="status", request_id=token)
+    assert result["request_id"] == token and len(result["files"]) == 3
+    assert service.stored.await_count == 3 and service.wallet.paid == 2
+
+
+async def test_preserves_integer_quote_at_float_boundary(service):
+    service.price = service.billed = "0.020000000000000001"
+    quote = await service.run(**PREPARE)
+    assert quote["credits"] == 4
+    await service.run(action="run", request_id=quote["request_id"])
+    assert service.wallet.debits == [4]
+    service.state = "COMPLETED"
+    await service.reconcile()
+    assert service.wallet.debits == [4]
+
+
+async def test_resume_excludes_old_refunds_from_new_spend(service):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    await expert_spend.reset_weekly_spend("video-expert")
+    await expert_spend.add_weekly_spend("video-expert", 5)
+    service.state = "COMPLETED"
+    await service.reconcile()
+    assert service.wallet.paid == 15
+    for window in ("week", "day"):
+        assert await expert_spend.get_spend("video-expert", window) == 5
+
+
+async def test_refund_uses_original_buckets_across_iso_week(service, monkeypatch):
+    from datetime import datetime, timezone
+
+    sunday = datetime(2026, 1, 4, 23, 59, tzinfo=timezone.utc)
+    token = (await service.run(**PREPARE))["request_id"]
+    clock = MagicMock()
+    monkeypatch.setattr(expert_spend, "datetime", clock)
+    clock.now.return_value = sunday
+    await service.run(action="run", request_id=token)
+    clock.now.return_value = datetime(2026, 1, 5, 0, 1, tzinfo=timezone.utc)
+    await expert_spend.add_weekly_spend("video-expert", 5)
+    service.state = "COMPLETED"
+    await service.reconcile()
+    for window in ("day", "week"):
+        key = expert_spend.spend_key("video-expert", window, sunday)
+        assert float(await service.store.get(key)) == 15
+        assert await expert_spend.get_spend("video-expert", window) == 5

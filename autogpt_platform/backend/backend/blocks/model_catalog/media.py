@@ -1,3 +1,4 @@
+from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -5,6 +6,15 @@ from backend.data.execution import ExecutionContext
 from backend.util.file import MediaFileType, check_total_file_size, store_media_file
 
 from .schema import Schema
+
+
+def _media_format(field: Schema, formats: tuple[str, ...]) -> bool:
+    return field.get("format") in formats or any(
+        _media_format(branch, formats)
+        for keyword in ("allOf", "anyOf", "oneOf")
+        for branch in field.get(keyword, [])
+        if isinstance(branch, dict)
+    )
 
 
 async def resolve_inputs(
@@ -23,7 +33,7 @@ async def resolve_inputs(
             return [await resolve(v, field.get("items", {}), name) for v in value]
         if isinstance(value, str) and value.startswith("workspace://"):
             if (
-                field.get("format") not in ("uri", "url", "binary", "data-uri")
+                not _media_format(field, ("uri", "url", "binary", "data-uri"))
                 and not name.endswith(("_url", "_urls"))
                 and name
                 not in {"image", "images", "audio", "video", "file", "files", "mask"}
@@ -44,8 +54,18 @@ async def resolve_inputs(
     return await resolve(inputs, schema, "")
 
 
+async def save_output(url: str, context: ExecutionContext) -> str:
+    return str(
+        await store_media_file(
+            file=MediaFileType(url),
+            execution_context=context,
+            return_format="for_block_output",
+        )
+    )
+
+
 async def normalize_output(
-    output: Any, schema: Schema, context: ExecutionContext
+    output: Any, schema: Schema, save: Callable[[str], Awaitable[str]]
 ) -> Schema:
     saved: dict[str, str] = {}
 
@@ -76,7 +96,7 @@ async def normalize_output(
         host = "" if inline else urlsplit(value).hostname or ""
         if (
             not inline
-            and field.get("format") not in ("uri", "url")
+            and not _media_format(field, ("uri", "url"))
             and not any(
                 host == domain or host.endswith("." + domain)
                 for domain in ("replicate.delivery", "fal.media")
@@ -84,13 +104,7 @@ async def normalize_output(
         ):
             return value
         if value not in saved:
-            saved[value] = str(
-                await store_media_file(
-                    file=MediaFileType(value),
-                    execution_context=context,
-                    return_format="for_block_output",
-                )
-            )
+            saved[value] = await save(value)
         return saved[value]
 
     data = await visit(output, schema)

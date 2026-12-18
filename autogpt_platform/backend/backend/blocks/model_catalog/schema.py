@@ -43,11 +43,16 @@ class ModelSpec(BaseModel):
                 if name == ref or name not in self.definitions:
                     raise ValueError("Unsupported model schema reference.")
                 return expand(self.definitions[name], depth + 1)
-            return {
+            expanded = {
                 k: expand(v, depth + 1)
                 for k, v in value.items()
                 if k not in ("example", "examples", "x-fal-order-properties")
             }
+            if expanded.get("nullable") is True and isinstance(
+                expanded.get("type"), str
+            ):
+                expanded["type"] = [expanded["type"], "null"]
+            return expanded
 
         result = expand(schema, 0)
         if len(json.dumps(result)) > 48000:

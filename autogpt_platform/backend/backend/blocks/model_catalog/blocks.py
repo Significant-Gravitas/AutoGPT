@@ -25,9 +25,10 @@ from backend.data.model import (
 )
 from backend.util.exceptions import BlockInputError
 
-from .jobs import Jobs, Refund
+from .jobs import Jobs
 from .providers import Catalog, Provider
 from .schema import Schema
+from .settlement import Refund
 
 
 class CatalogInput(BlockSchemaInput):

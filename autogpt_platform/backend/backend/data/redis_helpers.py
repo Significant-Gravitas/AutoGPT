@@ -309,9 +309,13 @@ return 1
 
 
 _REGISTER_PENDING_ITEM_LUA = """
-if redis.call('EXISTS', KEYS[2]) == 0 then
-    redis.call('ZADD', KEYS[1], ARGV[1], KEYS[2])
-    redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[3])
+local record = redis.call('HGET', KEYS[3], KEYS[2])
+if record then
+    if redis.call('EXISTS', KEYS[2]) == 0 then
+        redis.call('ZADD', KEYS[1], ARGV[1], KEYS[2])
+        redis.call('SET', KEYS[2], record)
+    end
+    redis.call('HDEL', KEYS[3], KEYS[2])
 end
 return 1
 """
@@ -804,26 +808,17 @@ async def string_compare_and_set(
 
 
 async def register_pending_item(
-    redis: AsyncRedisClient, index: str, key: str, value: str, *, due: float, ttl: int
+    redis: AsyncRedisClient, index: str, key: str, staging: str, *, due: float
 ) -> None:
-    """Publish one expiring record together with its sorted-set entry.
-
-    ZADD must succeed before the record is visible. A MULTI/EXEC pipeline
-    would still run SET after a wrong-type error on the index. On a lost
-    reply a retry must leave any subsequent changes to the record intact.
-    """
-    if key_slot(index.encode()) != key_slot(key.encode()) or ttl <= 0:
-        raise ValueError("Pending item needs a positive TTL and the index's Redis slot")
+    """Move an encrypted acceptance into the scheduler without expiring outstanding work."""
+    if len({key_slot(k.encode()) for k in (key, index, staging)}) != 1:
+        raise ValueError("Pending keys must share a Redis slot")
     try:
         await cast(
             Any,
-            redis.eval(
-                _REGISTER_PENDING_ITEM_LUA, 2, index, key, str(due), value, str(ttl)
-            ),
+            redis.eval(_REGISTER_PENDING_ITEM_LUA, 3, index, key, staging, str(due)),
         )
     except (RedisTimeoutError, RedisConnectionError):
-        # An acknowledgement can be lost after the script committed. Do
-        # not let the caller refund a job the scheduler is already tracking.
         if not await redis.exists(key):
             raise
 
