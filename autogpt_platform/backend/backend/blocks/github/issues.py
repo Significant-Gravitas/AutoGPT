@@ -91,10 +91,15 @@ class GithubCommentBlock(Block):
         parsed = urlparse(issue_url.strip())
         parts = [p for p in parsed.path.strip("/").split("/") if p]
         if len(parts) < 4 or parts[2] not in ("issues", "pull"):
-            raise ValueError(
-                f"Invalid GitHub issue or pull request URL: {issue_url!r}"
-            )
-        return parsed.scheme or "https", parsed.netloc or "github.com", parts[0], parts[1], parts[2], parts[3]
+            raise ValueError(f"Invalid GitHub issue or pull request URL: {issue_url!r}")
+        return (
+            parsed.scheme or "https",
+            parsed.netloc or "github.com",
+            parts[0],
+            parts[1],
+            parts[2],
+            parts[3],
+        )
 
     @staticmethod
     async def post_comment(

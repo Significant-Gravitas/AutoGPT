@@ -429,6 +429,10 @@ class _FakeApi:
         self.calls.append(("get", url, kwargs))
         return mock.Mock(json=lambda: self.responses.get(url, {}))
 
+    async def post(self, url, **kwargs):
+        self.calls.append(("post", url, kwargs))
+        return mock.Mock(json=lambda: self.responses.get(url, {}))
+
     async def put(self, url, **kwargs):
         self.calls.append(("put", url, kwargs))
         return mock.Mock(json=dict)
@@ -1665,10 +1669,14 @@ class TestGetUser:
 
 class TestGithubReplyToComment:
     def test_post_comment_preserves_pull_in_repo_name(self):
+        post_url = "https://api.github.com/repos/pull-org/pull-repo/issues/5/comments"
         api = _FakeApi(
-            responses=[
-                {"id": 10, "html_url": "https://github.com/pull-org/pull-repo/issues/5#issuecomment-10"}
-            ]
+            responses={
+                post_url: {
+                    "id": 10,
+                    "html_url": "https://github.com/pull-org/pull-repo/issues/5#issuecomment-10",
+                }
+            }
         )
         with mock.patch.object(issues, "get_api", lambda *a, **kw: api):
             cid, url = asyncio.run(
@@ -1679,13 +1687,20 @@ class TestGithubReplyToComment:
                 )
             )
         assert cid == 10
-        assert api.calls[0][1] == "https://github.com/pull-org/pull-repo/issues/5/comments"
+        assert url == "https://github.com/pull-org/pull-repo/issues/5#issuecomment-10"
+        assert api.calls[0][1] == post_url
 
     def test_review_comment_reply(self):
+        reply_url = (
+            "https://api.github.com/repos/owner/repo/pulls/7/comments/123/replies"
+        )
         api = _FakeApi(
-            responses=[
-                {"id": 200, "html_url": "https://github.com/owner/repo/pull/7#discussion_r200"}
-            ]
+            responses={
+                reply_url: {
+                    "id": 200,
+                    "html_url": "https://github.com/owner/repo/pull/7#discussion_r200",
+                }
+            }
         )
         with mock.patch.object(issues, "get_api", lambda *a, **kw: api):
             cid, url = asyncio.run(
@@ -1699,18 +1714,20 @@ class TestGithubReplyToComment:
             )
         assert cid == 200
         assert url == "https://github.com/owner/repo/pull/7#discussion_r200"
-        assert api.calls[0][0] == "POST"
-        assert (
-            api.calls[0][1]
-            == "https://api.github.com/repos/owner/repo/pulls/7/comments/123/replies"
-        )
+        assert api.calls[0][0] == "post"
+        assert api.calls[0][1] == reply_url
 
     def test_issue_comment_reply_quotes_and_mentions(self):
+        orig_url = "https://api.github.com/repos/owner/repo/issues/comments/99"
+        post_url = "https://api.github.com/repos/owner/repo/issues/7/comments"
         api = _FakeApi(
-            responses=[
-                {"body": "Line 1\nLine 2", "user": {"login": "alice"}},
-                {"id": 300, "html_url": "https://github.com/owner/repo/issues/7#issuecomment-300"},
-            ]
+            responses={
+                orig_url: {"body": "Line 1\nLine 2", "user": {"login": "alice"}},
+                post_url: {
+                    "id": 300,
+                    "html_url": "https://github.com/owner/repo/issues/7#issuecomment-300",
+                },
+            }
         )
         with mock.patch.object(issues, "get_api", lambda *a, **kw: api):
             cid, url = asyncio.run(
@@ -1723,12 +1740,7 @@ class TestGithubReplyToComment:
                 )
             )
         assert cid == 300
-        assert (
-            api.calls[0][1]
-            == "https://api.github.com/repos/owner/repo/issues/comments/99"
-        )
-        assert (
-            api.calls[1][1]
-            == "https://api.github.com/repos/owner/repo/issues/7/comments"
-        )
+        assert url == "https://github.com/owner/repo/issues/7#issuecomment-300"
+        assert api.calls[0][1] == orig_url
+        assert api.calls[1][1] == post_url
         assert api.calls[1][2]["json"]["body"] == "> Line 1\n> Line 2\n\n@alice On it!"
