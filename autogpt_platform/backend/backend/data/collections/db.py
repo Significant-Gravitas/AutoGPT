@@ -559,7 +559,8 @@ async def put_back_change(
         )
         fields = FieldSet(_fields(locked))
         merged = person_edit(_state(row), values)
-        saved = await _put_back(tx, locked, row, merged.state, fields)
+        key = await _put_back_key(tx, locked, row, merged.state, fields)
+        saved = await _put_back(tx, locked, row, merged.state, fields, key)
     (record,) = await _with_links(user_id, [saved], fields.fields)
     return PutBackResult(row=record, put_back=sorted(values), skipped=skipped)
 
@@ -583,14 +584,25 @@ async def undo_run(user_id: str, run_id: str) -> UndoResult:
             for p in await undo.run_plan(tx, user_id, run_id)
             if p.collection_id in locked
         ]
-        result = UndoResult(skipped=sum(not p.undoable for p in plans))
-        # A row that went with a deleted one comes back with it.
-        plans = [p for p in plans if not (p.deleted and not p.top)]
-        ours = {p.row_id for p in plans if p.added and p.undoable}
-        for plan in [p for p in plans if p.undoable]:
+        # A row that went with a deleted one comes back with it, and counts with it.
+        went_with = {p.row_id for p in plans if p.deleted and p.kept and not p.top}
+        tops = [p for p in plans if p.row_id not in went_with]
+        result = UndoResult(skipped=sum(not p.undoable for p in tops))
+        ours = {p.row_id for p in tops if p.added and p.undoable}
+        # Rows come back first, so a link put back to one of them holds.
+        for plan in sorted(
+            (p for p in tops if p.undoable),
+            key=lambda p: ("deleted", "changed", "added").index(p.did),
+        ):
             result = await _undo_row(
                 tx, user_id, locked[plan.collection_id], plan, result, ours
             )
+        # What the run changed in those before the delete goes back once they are.
+        for plan in [p for p in plans if p.row_id in went_with and p.undoable]:
+            if not (plan.fields or plan.held):
+                continue
+            if await CollectionRow.prisma(tx).find_unique(where={"id": plan.row_id}):
+                await _undo_values(tx, locked[plan.collection_id], plan)
     return result
 
 
@@ -1256,11 +1268,13 @@ async def _save(
 
 
 async def _put_back(
-    tx: Any, locked: Collection, row: CollectionRow, state: RowState, fields: FieldSet
+    tx: Any,
+    locked: Collection,
+    row: CollectionRow,
+    state: RowState,
+    fields: FieldSet,
+    key: str | None,
 ) -> CollectionRow:
-    key_field = _key_field(fields, locked.keyField)
-    key = key_text(state.data.get(key_field)) if key_field else None
-    await _refuse_duplicate_key(tx, locked, key, row.id)
     formulas = await computed.formulas(tx, locked.userId, locked, fields)
     saved = await _save(
         tx,
@@ -1276,6 +1290,18 @@ async def _put_back(
     )
     await formulas.finish(OWNER, TAKE_BACK)
     return saved
+
+
+async def _put_back_key(
+    tx: Any, locked: Collection, row: CollectionRow, state: RowState, fields: FieldSet
+) -> str | None:
+    """The row's key with *state* back; refused when another row has it now, or
+    when a parent link would make the row belong to itself, as an edit is."""
+    key_field = _key_field(fields, locked.keyField)
+    key = key_text(state.data.get(key_field)) if key_field else None
+    await _refuse_duplicate_key(tx, locked, key, row.id)
+    await links.refuse_ownership_cycles(tx, fields, row.id, state.data)
+    return key
 
 
 async def _undo_row(
@@ -1309,28 +1335,42 @@ async def _undo_row(
         if plan.fields or plan.held:
             await _undo_values(tx, locked, plan)
         return result.model_copy(update={"restored": result.restored + back.restored})
-    await _undo_values(tx, locked, plan)
-    return result.model_copy(update={"put_back": result.put_back + 1})
+    if await _undo_values(tx, locked, plan):
+        return result.model_copy(update={"put_back": result.put_back + 1})
+    return result.model_copy(update={"skipped": result.skipped + 1})
 
 
-async def _undo_values(tx: Any, locked: Collection, plan: undo.RowPlan) -> None:
+async def _undo_values(tx: Any, locked: Collection, plan: undo.RowPlan) -> bool:
+    """The run's changes to the row put back; whether there was any to put back."""
     row = await _one(tx, locked, row_id=plan.row_id)
     fields = FieldSet(_fields(locked))
     data = _state(row).data
-    # The run's records name fields as they were called then.
-    before = {
-        name: was
-        for name, (was, now) in plan.fields.items()
-        if (field := fields.find(name)) and data.get(field.name) == now
-    }
+    # The run's records name fields as they were called then, so a field renamed
+    # while it ran has an entry per name, the first written first.
+    changed: dict[str, tuple[Any, Any]] = {}
+    for name, (was, now) in plan.fields.items():
+        if field := fields.find(name):
+            changed[field.name] = (changed.get(field.name, (was, now))[0], now)
+    before = {n: was for n, (was, now) in changed.items() if data.get(n) == now}
     values = await undo.without_gone_links(
         tx, locked.userId, fields, undo.fitting(fields, before)
     )
     state = undo.undo_write(_state(row), values)
-    for name, value in plan.held.items():
-        if state.pending.get(name) == value:
-            state.drop_held(name)
-    await _put_back(tx, locked, row, state, fields)
+    held = [
+        f.name
+        for n, v in plan.held.items()
+        if (f := fields.find(n)) and state.pending.get(f.name) == v
+    ]
+    for name in held:
+        state.drop_held(name)
+    if not values and not held:
+        return False
+    try:
+        key = await _put_back_key(tx, locked, row, state, fields)
+    except CollectionError:
+        return False
+    await _put_back(tx, locked, row, state, fields, key)
+    return True
 
 
 def _current(locked: Collection, fields: FieldSet) -> Collection:

@@ -396,12 +396,32 @@ test("a row's own history sends one put back at a time", async () => {
   );
   const panel = within(await screen.findByRole("dialog"));
   const putBack = await panel.findByRole("button", { name: "Put it back" });
+  // The row's refresh after the put back is held too, and the button waits for it.
+  const refreshes: Array<() => void> = [];
+  server.use(
+    http.get(`${API}/invoices/rows/r1`, async () => {
+      await new Promise<void>((resolve) => refreshes.push(resolve));
+      return HttpResponse.json({
+        row: INV7,
+        related: [],
+        notes: [],
+        history: [CHANGED],
+      });
+    }),
+  );
 
-  await userEvent.click(putBack);
-  await waitFor(() => expect(writes).toHaveLength(1));
-  await waitFor(() => expect(putBack.hasAttribute("disabled")).toBe(true));
-  await userEvent.click(putBack);
-  answer();
+  try {
+    await userEvent.click(putBack);
+    await waitFor(() => expect(writes).toHaveLength(1));
+    await waitFor(() => expect(putBack.hasAttribute("disabled")).toBe(true));
+    await userEvent.click(putBack);
+    answer();
+    await waitFor(() => expect(refreshes.length).toBeGreaterThan(0));
+    expect(putBack.hasAttribute("disabled")).toBe(true);
+  } finally {
+    answer();
+    refreshes.forEach((release) => release());
+  }
 
   await waitFor(() => expect(putBack.hasAttribute("disabled")).toBe(false));
   expect(writes).toHaveLength(1);

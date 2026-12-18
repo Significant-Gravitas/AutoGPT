@@ -391,6 +391,18 @@ async def test_a_row_can_belong_to_neither_itself_nor_a_row_below_it(user_id: st
         user_id, "Tasks", {"related": ["Launch"]}, writer=SYNC, key="Launch"
     )
     assert related.values["related"] == [launch.id]
+    # Copy moves under Launch and Brief under Copy, so Copy can't go back under Brief.
+    copy = await db.update_row(
+        user_id, "Tasks", {"parent": "Launch"}, writer=SYNC, key="Copy"
+    )
+    (moved, *_) = await db.row_history(user_id, tasks.id, copy.id)
+    brief = await db.get_row(user_id, tasks.id, key="Brief")
+    assert brief is not None
+    await db.edit_row(
+        user_id, tasks.id, brief.id, {"parent": copy.id}, based_on=brief.revision
+    )
+    with pytest.raises(CollectionError, match="can't belong to itself"):
+        await db.put_back_change(user_id, tasks.id, moved.id)
 
     assert (
         await db.delete_rows(

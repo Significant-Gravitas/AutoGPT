@@ -2,6 +2,7 @@
 their links, notes and history; restored under their own ids; counted toward
 the limit while kept; deleted for good on request or after 30 days."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -9,15 +10,20 @@ import pytest
 from prisma.models import (
     AgentGraph,
     CollectionDeletedRow,
+    CollectionRow,
     CollectionRowChange,
+    CollectionRowLink,
     CollectionRowNote,
     LibraryAgent,
 )
 
+from backend.data.db import query_raw_with_schema, transaction
 from backend.data.user import get_or_create_user
+from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 
 from . import db, limits, rule_dispatch, rule_store, trash
+from .links_db_test import _blocked_by
 from .model import OWNER, CollectionError, FieldSpec, FieldType, workflow_writer
 from .rule_model import RuleSpec, RuleWorkflow
 from .schema import FieldRename, SchemaChange
@@ -134,6 +140,38 @@ async def test_a_deleted_row_comes_back_with_its_children_links_notes_and_histor
     assert info is not None and (info.row_count, info.deleted_rows) == (2, 0)
 
 
+async def test_an_edit_to_a_row_that_linked_in_lands_during_a_restore_and_stays(
+    user_id: str, ledger: dict[str, str]
+):
+    invoice = await db.get_row(user_id, "Invoices", key="INV-7")
+    assert invoice is not None
+    payment = await _payment(user_id)
+    await db.delete_rows(
+        user_id, "Invoices", keys=["INV-7"], writer=SYNC, with_children=True
+    )
+    stored = await CollectionRow.prisma().find_unique(where={"id": payment.id})
+    assert stored is not None
+    async with transaction() as tx:
+        (me,) = await query_raw_with_schema("SELECT pg_backend_pid() AS pid", client=tx)
+        await CollectionRow.prisma(tx).update(
+            where={"id": payment.id},
+            data={
+                "key": "P-2",
+                "data": SafeJson({**dict(stored.data), "payment": "P-2"}),
+                "revision": {"increment": 1},
+            },
+        )
+        restoring = asyncio.create_task(
+            db.restore_deleted(user_id, ledger["invoices"], invoice.id)
+        )
+        await asyncio.wait_for(_blocked_by(me["pid"], restoring), timeout=10)
+    await asyncio.wait_for(restoring, timeout=10)
+
+    back = await db.get_row(user_id, "Payments", key="P-2")
+    assert back is not None and back.values["payment"] == "P-2"
+    assert back.values["invoices"] == [invoice.id, await _id(user_id, "INV-8")]
+
+
 async def test_a_restored_row_still_holds_its_newer_value_and_who_wrote_it(
     user_id: str, ledger: dict[str, str]
 ):
@@ -248,6 +286,19 @@ async def test_rows_kept_past_30_days_are_purged_with_their_history(
     )
     # Still counted toward the limit, so still listed to delete for good.
     assert (await db.deleted_rows(user_id, ledger["invoices"])).total == 1
+    # A restore under way holds the row, so the purge passes it by.
+    async with transaction() as tx:
+        (me,) = await query_raw_with_schema("SELECT pg_backend_pid() AS pid", client=tx)
+        await query_raw_with_schema(
+            'SELECT "id" FROM {schema_prefix}"CollectionDeletedRow" WHERE "id" = $1 '
+            "FOR UPDATE",
+            invoice.id,
+            client=tx,
+        )
+        purging = asyncio.create_task(trash.purge_collection_trash())
+        await asyncio.wait_for(_blocked_by(me["pid"], purging), timeout=10)
+    await asyncio.wait_for(purging, timeout=10)
+    assert await CollectionRowChange.prisma().count(where={"rowId": invoice.id}) > 0
 
     assert await trash.purge_collection_trash() >= 1
 
@@ -340,6 +391,29 @@ async def test_a_restored_row_keeps_its_links_under_a_field_renamed_since(
         await _id(user_id, "INV-7"),
         await _id(user_id, "INV-8"),
     ]
+
+
+async def test_a_restored_link_names_only_rows_its_field_links_to_now(
+    user_id: str, ledger: dict[str, str]
+):
+    payment = await _payment(user_id)
+    invoice = await db.get_row(user_id, "Invoices", key="INV-8")
+    assert invoice is not None
+    await db.delete_rows(user_id, "Invoices", keys=["INV-8"], writer=SYNC)
+    await db.delete_rows(user_id, "Payments", keys=["P-1"], writer=SYNC)
+    relinked = FieldSpec(name="invoices", type=LINK, target=ledger["lines"], many=True)
+    await db.change_schema(
+        user_id,
+        "Payments",
+        SchemaChange(remove_fields=["invoices"], add_fields=[relinked]),
+        writer=OWNER,
+    )
+
+    await db.restore_deleted(user_id, ledger["payments"], payment.id)
+    await db.restore_deleted(user_id, ledger["invoices"], invoice.id)
+
+    assert (await _payment(user_id)).values.get("invoices") is None
+    assert await CollectionRowLink.prisma().count(where={"fromRowId": payment.id}) == 0
 
 
 async def test_a_restored_row_takes_its_key_from_the_key_field_now(

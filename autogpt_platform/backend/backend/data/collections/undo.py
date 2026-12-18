@@ -136,6 +136,7 @@ class RowPlan(BaseModel):
     fields: dict[str, tuple[Any, Any]] = Field(default_factory=dict)
     held: dict[str, Any] = Field(default_factory=dict)
     last_at: datetime | None = None
+    last_seq: int = 0
     change_ids: set[str] = Field(default_factory=set)
     changed_since: bool = False
     # The row's history may have lost the run's first changes to its limit.
@@ -191,7 +192,7 @@ async def run_plan(tx: Any, user_id: str, run_id: str) -> list[RowPlan]:
             ),
         )
         _add(plan, history.as_change(record))
-        plan.last_at = record.at
+        plan.last_at, plan.last_seq = record.at, record.seq
         plan.change_ids.add(record.id)
     if not plans:
         return []
@@ -283,7 +284,8 @@ async def _mark_state(tx: Any, user_id: str, plans: dict[str, RowPlan]) -> None:
         plan = plans.get(change.rowId or "")
         if plan is None or change.id in plan.change_ids or plan.last_at is None:
             continue
-        if change.at >= plan.last_at:
+        # Within one moment, only a change written after the run's last is later.
+        if (change.at, change.seq) > (plan.last_at, plan.last_seq):
             plan.changed_since = True
 
 

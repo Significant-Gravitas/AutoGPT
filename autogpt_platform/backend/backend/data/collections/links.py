@@ -91,6 +91,15 @@ async def resolve(
     return resolved
 
 
+async def refuse_ownership_cycles(
+    tx: Any, fields: FieldSet, row_id: str, data: dict[str, Any]
+) -> None:
+    """Refused when a parent link in *data* would make the row belong to itself."""
+    for field in fields.links():
+        if field.owns and (ids := _as_list(data.get(field.name))):
+            await _refuse_ownership_cycle(tx, field, row_id, ids)
+
+
 async def sync(tx: Any, row: CollectionRow, fields: list[CollectionField]) -> None:
     """The link table for *row* brought in line with its cells. Only a new link is
     written: its insert share-locks the target, which two rows linking to each
@@ -492,9 +501,10 @@ async def _descendants(tx: Any, user_id: str, ids: set[str]) -> set[str]:
 
 async def _readers_of_doomed(
     tx: Any, user_id: str, doomed: set[str]
-) -> dict[str, tuple[set[str], set[str]]]:
+) -> dict[str, tuple[set[tuple[str, tuple[str, str]]], set[str]]]:
     """Per collection, the rows that stay and may read a doomed row: those it
-    links to, through a roll-up, and those linking to it, through a lookup."""
+    links to, with the collection and field linking, which a roll-up may read
+    through, and those linking to it, through a lookup."""
     either = await CollectionRowLink.prisma(tx).find_many(
         where={
             "userId": user_id,
@@ -504,31 +514,37 @@ async def _readers_of_doomed(
             ],
         }
     )
-    readers: dict[str, tuple[set[str], set[str]]] = {}
+    readers: dict[str, tuple[set[tuple[str, tuple[str, str]]], set[str]]] = {}
     for link in either:
         if link.fromRowId not in doomed:
             _, looking_up = readers.setdefault(link.fromCollectionId, (set(), set()))
             looking_up.add(link.fromRowId)
         if link.toRowId not in doomed:
-            rolling_up, _ = readers.setdefault(link.toCollectionId, (set(), set()))
-            rolling_up.add(link.toRowId)
+            linked, _ = readers.setdefault(link.toCollectionId, (set(), set()))
+            linked.add((link.toRowId, (link.fromCollectionId, link.field)))
     return readers
 
 
 async def _refresh(
     tx: Any,
     user_id: str,
-    readers: dict[str, tuple[set[str], set[str]]],
+    readers: dict[str, tuple[set[tuple[str, tuple[str, str]]], set[str]]],
     writer: Writer,
     cause: RuleCause,
 ) -> None:
     reading = await collections_by_id(user_id, set(readers), tx)
-    for collection_id, (rolling_up, looking_up) in readers.items():
+    for collection_id, (linked, looking_up) in readers.items():
         if collection_id in reading:
+            reader = reading[collection_id]
+            fields = FieldSet(stored_fields(reader.fields))
+            plan = await computed.plan_for(tx, user_id, reader, fields)
+            rolled = {(r.source, r.link) for c in plan for r in c.rollups}
+            # Only a link one of its roll-ups reads puts a row on that side.
+            rolling_up = {row for row, via in linked if via in rolled}
             await computed.refresh_reading(
                 tx,
                 user_id,
-                reading[collection_id],
+                reader,
                 rolling_up,
                 looking_up,
                 writer=writer,
@@ -553,8 +569,8 @@ async def _tops(
     tops: dict[str, str] = {}
     for child in children:
         at, seen = child, {child}
-        while at not in ids and parent.get(at) not in (None, *seen):
-            at = parent[at]
+        while at not in ids and (up := parent.get(at)) is not None and up not in seen:
+            at = up
             seen.add(at)
         tops[child] = at if at in ids else min(ids)
     return tops

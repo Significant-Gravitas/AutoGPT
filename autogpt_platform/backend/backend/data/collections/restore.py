@@ -6,6 +6,7 @@ from typing import Any
 
 from prisma.models import Collection, CollectionDeletedRow, CollectionRow
 
+from backend.data.db import query_raw_with_schema
 from backend.util.json import SafeJson
 
 from . import computed, history, links, titles, trash
@@ -30,7 +31,11 @@ async def restore(
     }
     await _refuse_taken_keys(tx, kept, owners, keys)
     ids = {k.id for k in kept}
-    alive = ids | await _live(tx, user_id, _linked_ids(kept, owners))
+    # Each row a link may name, by its collection, so a field linking elsewhere now
+    # takes none of them.
+    alive = {k.id: k.collectionId for k in kept} | await _live(
+        tx, user_id, _linked_ids(kept, owners)
+    )
     restored = [
         await _insert(
             tx,
@@ -76,7 +81,7 @@ def _key(kept: CollectionDeletedRow, owner: Collection) -> str | None:
     if not owner.keyField:
         return None
     fields = FieldSet(stored_fields(owner.fields))
-    return key_text(_fit(fields, _dict(kept.data), set()).get(owner.keyField))
+    return key_text(_fit(fields, _dict(kept.data), {}).get(owner.keyField))
 
 
 async def _refuse_taken_keys(
@@ -104,7 +109,7 @@ async def _insert(
     tx: Any,
     kept: CollectionDeletedRow,
     fields: FieldSet,
-    alive: set[str],
+    alive: dict[str, str],
     key: str | None,
 ) -> CollectionRow:
     data = _fit(fields, _dict(kept.data), alive)
@@ -144,7 +149,9 @@ async def _insert(
     )
 
 
-def _fit(fields: FieldSet, values: dict[str, Any], alive: set[str]) -> dict[str, Any]:
+def _fit(
+    fields: FieldSet, values: dict[str, Any], alive: dict[str, str]
+) -> dict[str, Any]:
     """*values* the fields as they are now still take."""
     fitted: dict[str, Any] = {}
     for name, value in values.items():
@@ -160,7 +167,7 @@ def _fit(fields: FieldSet, values: dict[str, Any], alive: set[str]) -> dict[str,
         except (TypeError, ValueError):
             continue
         if field.type is FieldType.LINK:
-            typed = _alive(typed, alive)
+            typed = _alive(typed, alive, field.target)
         if field.type in (FieldType.SELECT, FieldType.MULTI_SELECT):
             typed = _offered(field.options, typed)
         if typed is not None:
@@ -173,7 +180,7 @@ def _known(fields: FieldSet, values: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _relink(
-    tx: Any, user_id: str, kept: list[CollectionDeletedRow], alive: set[str]
+    tx: Any, user_id: str, kept: list[CollectionDeletedRow], alive: dict[str, str]
 ) -> int:
     """The link cells rows that stayed lost to the delete, put back where the
     cell has only lost links since."""
@@ -184,6 +191,14 @@ async def _relink(
                 cells.setdefault((cell["row_id"], cell["field"]), cell.get("before"))
     relinked = 0
     for (row_id, name), before in cells.items():
+        # Held as the write below holds it, so an edit committed meanwhile is read.
+        await query_raw_with_schema(
+            'SELECT "id" FROM {schema_prefix}"CollectionRow" WHERE "id" = $1 '
+            'AND "userId" = $2 FOR NO KEY UPDATE',
+            row_id,
+            user_id,
+            client=tx,
+        )
         row = await CollectionRow.prisma(tx).find_first(
             where={"id": row_id, "userId": user_id}
         )
@@ -203,7 +218,7 @@ async def _relink(
         now, was = _ids(data.get(field.name)), _ids(before)
         if not set(now) <= set(was):
             continue
-        back = [i for i in was if i in alive or i in now]
+        back = [i for i in was if alive.get(i) == field.target or i in now]
         if back == now:
             continue
         data[field.name] = back if field.many else (back[0] if back else None)
@@ -218,13 +233,13 @@ async def _relink(
     return relinked
 
 
-async def _live(tx: Any, user_id: str, ids: set[str]) -> set[str]:
+async def _live(tx: Any, user_id: str, ids: set[str]) -> dict[str, str]:
     if not ids:
-        return set()
+        return {}
     found = await CollectionRow.prisma(tx).find_many(
         where={"id": {"in": sorted(ids)}, "userId": user_id}
     )
-    return {r.id for r in found}
+    return {r.id: r.collectionId for r in found}
 
 
 def _linked_ids(
@@ -244,11 +259,11 @@ def _linked_ids(
     return linked
 
 
-def _alive(value: Any, alive: set[str]) -> Any:
+def _alive(value: Any, alive: dict[str, str], target: str | None) -> Any:
     if isinstance(value, list):
-        kept = [v for v in value if v in alive]
+        kept = [v for v in value if alive.get(v) == target]
         return kept or None
-    return value if value in alive else None
+    return value if alive.get(value) == target else None
 
 
 def _offered(options: list[str], value: Any) -> Any:

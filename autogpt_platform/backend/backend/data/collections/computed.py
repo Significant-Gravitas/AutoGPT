@@ -17,7 +17,7 @@ from backend.data.redis_client import get_redis_async
 from backend.util.json import SafeJson
 
 from . import history
-from .fields import FieldSet, stored_fields
+from .fields import FieldSet, name_key, stored_fields
 from .formula_check import Checked, Rollup, Scope, check_formulas
 from .formula_eval import work_out
 from .model import CollectionError, FieldType, Writer
@@ -113,7 +113,7 @@ async def lock_for_change(tx: Any, user_id: str, ref: str) -> None:
         'ORDER BY ("id" = $2) DESC LIMIT 1',
         user_id,
         ref,
-        ref.strip().casefold(),
+        name_key(ref),
         client=tx,
     )
     if not found:
@@ -326,7 +326,9 @@ async def _changed_rows(
         where={"id": {"in": ids}, "collectionId": collection_id}
     )
     worked = await work_out_rows(tx, user_id, plan, [(r.id, _data(r)) for r in rows])
-    return [(row, data) for row, data in zip(rows, worked) if data != _data(row)]
+    return [
+        (row, data) for row, data in zip(rows, worked) if _differs(data, _data(row))
+    ]
 
 
 async def _write_formulas(
@@ -451,7 +453,7 @@ async def _recompute_batch(user_id: str, collection_id: str, after: str) -> str 
         changed = [
             {"id": row.id, "data": data}
             for row, data in zip(rows, worked)
-            if data != _data(row)
+            if _differs(data, _data(row))
         ]
         if changed:
             await execute_raw_with_schema(
@@ -463,6 +465,14 @@ async def _recompute_batch(user_id: str, collection_id: str, after: str) -> str 
                 client=tx,
             )
         return rows[-1].id if len(rows) == RECOMPUTE_BATCH else None
+
+
+def _differs(worked: dict[str, Any], stored: dict[str, Any]) -> bool:
+    # 1 == True in Python, but a checkbox stores true and a number 1.
+    return worked != stored or any(
+        isinstance(value, bool) != isinstance(stored[name], bool)
+        for name, value in worked.items()
+    )
 
 
 async def _lock(tx: Any, user_id: str, collection_id: str) -> Collection | None:
