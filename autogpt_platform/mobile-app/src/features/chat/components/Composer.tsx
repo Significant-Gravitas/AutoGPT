@@ -5,11 +5,12 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { IconButton } from "@/components/IconButton";
 import { tapSend } from "@/lib/haptics";
+import { useMountEffect } from "@/lib/useMountEffect";
 import { createStyles, spacing, type, useScheme } from "@/lib/theme";
 
 import { isUploading, type Attachment } from "../attachmentHelpers";
 import { appendDictation } from "../dictationHelpers";
-import { useDictation } from "../useDictation";
+import { useDictation, type DictationShortcut } from "../useDictation";
 import { AttachmentChips } from "./AttachmentChips";
 import { ComposerField } from "./ComposerField";
 import { DictationField } from "./DictationField";
@@ -19,6 +20,7 @@ interface Props {
   onStop?: () => void;
   isBusy?: boolean;
   isDisabled?: boolean;
+  isSendDisabled?: boolean;
   placeholder?: string;
   onAttach?: () => void;
   attachments?: Attachment[];
@@ -26,6 +28,7 @@ interface Props {
   onRetryAttachment?: (id: string) => void;
   /** Starts the field with this text, focused, ready to finish and send. */
   initialText?: string;
+  takeDictationShortcut?: () => DictationShortcut | undefined;
 }
 
 export function Composer({
@@ -33,12 +36,14 @@ export function Composer({
   onStop,
   isBusy,
   isDisabled,
+  isSendDisabled,
   placeholder = "Ask anything",
   onAttach,
   attachments = [],
   onRemoveAttachment,
   onRetryAttachment,
   initialText,
+  takeDictationShortcut,
 }: Props) {
   const styles = useStyles();
   const scheme = useScheme();
@@ -51,6 +56,10 @@ export function Composer({
     getDraft: () => text,
     onText: (dictated) => setText((prev) => appendDictation(prev, dictated)),
   });
+  useMountEffect(() => {
+    const shortcut = takeDictationShortcut?.();
+    if (shortcut) void dictation.start(shortcut);
+  });
   const hasReadyFile = attachments.some((item) => item.status === "ready");
   // The main button dictates until there is something to send.
   const dictatesFirst = !isBusy && text.trim().length === 0 && attachments.length === 0;
@@ -59,6 +68,7 @@ export function Composer({
     !isUploading(attachments) &&
     !isBusy &&
     !isDisabled &&
+    !isSendDisabled &&
     !isSending;
 
   // The text stays until the send is accepted, so a failure keeps it.
