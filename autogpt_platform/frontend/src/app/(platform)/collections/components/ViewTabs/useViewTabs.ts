@@ -23,9 +23,10 @@ export function useViewTabs({ collectionID, spec, view, open }: Args) {
   const update = useUpdateCollectionView();
   const remove = useDeleteCollectionView();
 
+  // undefined when the write failed; null when it succeeded with nothing to read, as a delete does.
   async function settle(
     write: () => Promise<{ status: number; data: unknown }>,
-  ): Promise<CollectionView | null> {
+  ): Promise<CollectionView | null | undefined> {
     try {
       const response = await write();
       if (response.status >= 300) throw new Error(detailOf(response.data));
@@ -39,7 +40,7 @@ export function useViewTabs({ collectionID, spec, view, open }: Args) {
         description: error instanceof Error ? error.message : undefined,
         variant: "destructive",
       });
-      return null;
+      return undefined;
     }
   }
 
@@ -69,10 +70,10 @@ export function useViewTabs({ collectionID, spec, view, open }: Args) {
     },
     async deleteView() {
       if (!view) return;
-      await settle(() =>
+      const deleted = await settle(() =>
         remove.mutateAsync({ collectionId: collectionID, viewId: view.id }),
       );
-      open(null);
+      if (deleted !== undefined) open(null);
     },
   };
 }

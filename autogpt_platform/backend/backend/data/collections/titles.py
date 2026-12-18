@@ -57,10 +57,15 @@ def title_field(collection: Collection) -> str | None:
 
 def _title(row: CollectionRow, field: str | None) -> str:
     value = _data(row).get(field) if field else None
+    return title_text(value) or (row.key or UNTITLED)[:MAX_TITLE_CHARS]
+
+
+def title_text(value: Any) -> str | None:
+    """A title field's value as a row's title shows it; None when empty."""
     if isinstance(value, list):
         value = ", ".join(str(v) for v in value)
-    text = key_text(value) or row.key or UNTITLED
-    return text[:MAX_TITLE_CHARS]
+    text = key_text(value)
+    return text[:MAX_TITLE_CHARS] if text else None
 
 
 def _data(row: CollectionRow) -> dict[str, Any]:

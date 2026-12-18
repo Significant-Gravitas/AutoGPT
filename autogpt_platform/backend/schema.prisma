@@ -284,6 +284,8 @@ model User {
 
   ExperimentAssignments ExperimentAssignment[]
   Attribution           UserAttribution?
+
+  OrgAccessGrant OrgAccessGrant?
 }
 
 // One row per (user, experiment): the arm a user was bucketed into the first
@@ -957,6 +959,8 @@ model UserWorkspaceFolder {
   isDeleted Boolean @default(false)
 
   Files UserWorkspaceFile[]
+  // The collection whose uploads this folder was made for.
+  Collection Collection?
 
   // Names are unique among LIVE siblings, which Prisma cannot express: both
   // rules are partial unique indexes created in migrations
@@ -1642,26 +1646,34 @@ model Collection {
   userId String
   User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  name     String
+  name             String
   // The name lowercased: names are unique per user, compared without case.
-  nameKey  String
-  // Ordered list of {name, type, options, unit, aliases}.
-  fields   Json    @default("[]")
-  keyField String?
+  nameKey          String
+  // Named by a workflow, Otto, an expert or an import, not the owner: Otto's
+  // read screen judges the name as outside content.
+  namedFromOutside Boolean @default(false)
+  // Ordered list of {name, type, options, unit, aliases, named_from_outside,
+  // target, many, owns}.
+  fields           Json    @default("[]")
+  keyField         String?
   // The field a row is shown by wherever it is linked; unset means the key field.
-  titleField String?
+  titleField       String?
+  // The folder in the owner's files that uploads go in, found by this link and not
+  // by name, so a renamed collection keeps it; deleting the folder for good clears it.
+  filesFolderId    String?              @unique
+  FilesFolder      UserWorkspaceFolder? @relation(fields: [filesFolderId], references: [id], onDelete: SetNull)
   // Bumped on every schema change.
-  revision Int     @default(1)
+  revision         Int     @default(1)
   // Rules switched on and not paused; a write flags its changes for them only when above 0.
-  activeRules Int  @default(0)
+  activeRules      Int     @default(0)
   // A changed formula is being worked out again for every row.
-  recomputing Boolean @default(false)
+  recomputing      Boolean @default(false)
   // Kept by triggers on CollectionRow, so every insert and delete counts.
-  rowCount    Int     @default(0)
+  rowCount         Int     @default(0)
   // Deleted rows still kept, kept by triggers likewise; they count toward the limit.
-  trashCount  Int     @default(0)
+  trashCount       Int     @default(0)
   // Saved views, each {id, name, kind, conditions, sort, hidden, ...}.
-  views       Json    @default("[]")
+  views            Json    @default("[]")
 
   Rows        CollectionRow[]
   Changes     CollectionRowChange[]
@@ -1730,6 +1742,7 @@ model CollectionRowLink {
   @@unique([fromRowId, field, toRowId])
   @@index([toRowId])
   @@index([fromCollectionId, field])
+  @@index([userId])
 }
 
 // A note on a row by the owner, Otto, an expert or a workflow. Never edited.
@@ -1755,6 +1768,9 @@ model CollectionRowChange {
   id String   @id @default(uuid())
   at DateTime @default(now())
 
+  // Write order: records of one moment share "at", and undo needs their order.
+  seq BigInt @default(autoincrement())
+
   // Not a relation to the row: a deleted row's history is kept with it, and its
   // "deleted" record outlives it. Null on a deletion recorded before that.
   rowId        String?
@@ -1772,6 +1788,8 @@ model CollectionRowChange {
   depth        Int            @default(0)
   // Waiting for the rule dispatcher to match it against the collection's rules.
   ruleCheck    Boolean        @default(false)
+  // A formula's value looked up from another row, which starts no rule.
+  lookedUp     Boolean        @default(false)
   // The run that made the change; on a rule_ran record, the run the rule started.
   runId        String?
   // The chat that made the change, for Otto and experts.
@@ -1853,11 +1871,15 @@ model CollectionRule {
   // What its runs may cost over the last 30 days, in cents; none when unset.
   monthlyCapCents Int?
   failedStarts   Int      @default(0)
+  // An expert's rule starts the expert's runs; a deleted expert leaves it the owner's.
+  expertId       String?
+  Expert         Expert?  @relation(fields: [expertId], references: [id], onDelete: SetNull)
 
   Fires CollectionRuleFire[]
 
   @@unique([collectionId, name])
   @@index([userId])
+  @@index([expertId])
 }
 
 // One change matched to one rule, at most once; the run it started, or why not.
@@ -2009,6 +2031,7 @@ model Expert {
   Routines        ExpertRoutine[]
   DreamPasses     DreamPass[]
   MemorySchedule  MemoryScopeSchedule?
+  CollectionRules CollectionRule[]
 
   // Owner-scoped grouping into named "pods" (distinct from org-tenancy Team).
   podId String?
@@ -3677,14 +3700,14 @@ enum APIKeyPermission {
   EXECUTE_BLOCK // Can execute individual blocks (v1 only)
   READ_BLOCK // Can get block information
   WRITE_LIBRARY // Can add agents to library
-  USE_TOOLS // Can use v1 chat tools, and v2 MCP tools that spend platform resources
+  USE_TOOLS // Can use the v1 chat tools; no v2 MCP tool needs it
   MANAGE_INTEGRATIONS // Can initiate OAuth flows and create credentials
   READ_INTEGRATIONS // Can list credentials and providers
   DELETE_INTEGRATIONS // Can delete credentials
 
   // V2 permissions
   READ_SCHEDULE // Can list schedules
-  WRITE_SCHEDULE // Can create and delete schedules
+  WRITE_SCHEDULE // Can create, pause, resume and delete schedules
   READ_STORE // Can read marketplace submissions (listings are public and accessible without this permission)
   WRITE_STORE // Can create, update, delete marketplace submissions
   READ_LIBRARY // Can list library agents and runs
@@ -3926,6 +3949,7 @@ model Organization {
   Credentials        IntegrationCredential[]
   Profile            OrganizationProfile?
   Subscription       OrganizationSubscription?
+  Access             OrganizationAccess?
   SeatAssignments    OrganizationSeatAssignment[]
   TransfersFrom      TransferRequest[]            @relation("TransferSource")
   TransfersTo        TransferRequest[]            @relation("TransferTarget")
@@ -4010,6 +4034,10 @@ model OrgInvitation {
   @@index([email])
   @@index([token])
   @@index([orgId])
+  // The organization access check (backend/data/org_access.py) finds an
+  // account's invitations by this id, or by lower("email"), whose index the
+  // migration creates (an expression, which this file can't declare).
+  @@index([targetUserId])
 }
 
 model Team {
@@ -4390,4 +4418,32 @@ model LlmModelMigration {
   // migrations per source: UNIQUE (sourceModelSlug) WHERE isReverted = false
   @@index([targetModelSlug])
   @@index([sourceModelSlug, isReverted])
+}
+
+// An admin's grant of organizations to one account: the account may use them
+// and create team organizations. Each team organization it creates is switched
+// on (OrganizationAccess) and stays on whoever owns it later; see
+// backend/data/org_access.py.
+model OrgAccessGrant {
+  userId          String   @id
+  User            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // The admin who granted it; kept when that account goes away.
+  grantedByUserId String
+  note            String?
+  createdAt       DateTime @default(now())
+}
+
+// A team organization an admin has switched on: its active members and
+// invitees may use organizations. Written when a granted account creates the
+// organization, and by the admin switches; see
+// backend/data/organization_access.py.
+model OrganizationAccess {
+  organizationId  String       @id
+  Organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // The admin whose grant switched it on; kept when that account goes away.
+  grantedByUserId String
+  // The account whose grant it came through, if any. A record only.
+  viaUserId       String?
+  note            String?
+  createdAt       DateTime     @default(now())
 }

@@ -3,6 +3,7 @@ import type { Condition } from "@/app/api/__generated__/models/condition";
 import type { FilterFromText } from "@/app/api/__generated__/models/filterFromText";
 import type { ViewSpec } from "@/app/api/__generated__/models/viewSpec";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useState } from "react";
 
 export const MAX_FILTERS = 3;
@@ -35,10 +36,15 @@ export function useFilterBar({ collectionID, spec, onChange }: Args) {
         sort: answer.sort ?? spec.sort ?? null,
       });
       setLeftOut(answer.left_out ?? []);
-    } catch {
+    } catch (error) {
+      const limited = error instanceof ApiError && error.status === 429;
       toast({
-        title: "Otto couldn't fill the filters just now",
-        description: "Try again, or set them with + Filter.",
+        title: limited
+          ? "You've reached this hour's limit on filling filters"
+          : "Otto couldn't fill the filters just now",
+        description: limited
+          ? "Ask Otto again next hour, or set them with + Filter."
+          : "Try again, or set them with + Filter.",
         variant: "destructive",
       });
     }

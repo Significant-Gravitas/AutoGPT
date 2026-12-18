@@ -6,9 +6,12 @@ import { Text } from "@/components/atoms/Text/Text";
 import { isKey } from "@/lib/keyboard";
 import { cn } from "@/lib/utils";
 import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
+  cellLink,
   cellText,
   editText,
+  fieldValue,
   inputType,
   parseInput,
   type TableColumn,
@@ -31,7 +34,8 @@ interface Props {
   collectionID?: string;
   /** The row view puts the marker on the field's label line itself. */
   hideHeld?: boolean;
-  onSave(value: unknown): Promise<boolean>;
+  /** *basedOn* is the row version an edit began on. */
+  onSave(value: unknown, basedOn?: number): Promise<boolean>;
   onAccept(): Promise<boolean>;
   onKeep(): Promise<boolean>;
 }
@@ -49,7 +53,7 @@ export function EditableCell({
   onKeep,
 }: Props) {
   const cell = useRef<HTMLDivElement>(null);
-  const value = row.values[column.field];
+  const value = fieldValue(row, column.field);
   const label = `${column.field} of ${rowLabel}`;
   const formula = column.formula;
   // A formula refuses every write, so nothing is ever held on it.
@@ -103,6 +107,7 @@ export function EditableCell({
           <CellValue
             column={column}
             value={value}
+            revision={row.revision}
             label={label}
             readOnly={readOnly || Boolean(formula)}
             multiline={multiline && column.type === "text"}
@@ -115,9 +120,13 @@ export function EditableCell({
   );
 }
 
+// The select's "No value" choice; a select item cannot carry an empty value.
+const CLEAR = "__clear__";
+
 function CellValue({
   column,
   value,
+  revision,
   label,
   readOnly,
   multiline,
@@ -125,12 +134,18 @@ function CellValue({
 }: {
   column: TableColumn;
   value: unknown;
+  revision: number;
   label: string;
   readOnly: boolean;
   multiline: boolean;
-  onSave(value: unknown): Promise<boolean>;
+  onSave(value: unknown, basedOn?: number): Promise<boolean>;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
+  // The version the person began on: a newer row refetched meanwhile must
+  // turn their save into a 409, not quietly overwrite it.
+  const [basedOn, setBasedOn] = useState<number | undefined>(revision);
+  const editButton = useRef<HTMLButtonElement>(null);
+  const saving = useRef(false);
 
   if (column.type === "checkbox") {
     return (
@@ -143,6 +158,8 @@ function CellValue({
     );
   }
   if (column.type === "select" && !readOnly) {
+    const chosen = typeof value === "string" ? value : "";
+    const options = (column.options ?? []).map((o) => ({ value: o, label: o }));
     return (
       <Select
         id={`cell-${label}`}
@@ -150,20 +167,21 @@ function CellValue({
         hideLabel
         size="small"
         wrapperClassName="!mb-0"
-        value={typeof value === "string" ? value : ""}
+        value={chosen}
         placeholder="–"
-        options={(column.options ?? []).map((o) => ({ value: o, label: o }))}
-        onValueChange={(next) => onSave(next)}
+        options={
+          chosen ? [...options, { value: CLEAR, label: "No value" }] : options
+        }
+        onValueChange={(next) => onSave(next === CLEAR ? null : next)}
       />
     );
   }
   if (draft === null) {
     const text = cellText(column, value);
-    const link =
-      column.type === "url" && typeof value === "string" ? value : null;
+    const link = cellLink(column, value);
     if (readOnly) {
       return link ? (
-        <Link href={link} isExternal>
+        <Link href={link.href} isExternal={link.external}>
           {text}
         </Link>
       ) : (
@@ -173,27 +191,51 @@ function CellValue({
     return (
       <div className="flex items-center gap-1.5">
         <button
+          ref={editButton}
           type="button"
           aria-label={`Edit ${label}`}
           className={cn(
             "min-h-6 w-full cursor-text rounded-md hover:bg-surface-muted",
             column.type === "number" ? "text-right" : "text-left",
           )}
-          onClick={() => setDraft(editText(value))}
+          onClick={() => {
+            setBasedOn(revision);
+            setDraft(editText(value, column));
+          }}
         >
           <Display column={column} text={text} multiline={multiline} />
         </button>
         {link ? (
-          <Link href={link} isExternal>
-            Open
+          <Link href={link.href} isExternal={link.external}>
+            {link.action}
           </Link>
         ) : null}
       </div>
     );
   }
 
-  async function commit(text: string) {
-    if (await onSave(parseInput(column.type, text))) setDraft(null);
+  // Enter and Escape hand focus back to the cell; Tab has already moved it on.
+  function close(refocus: boolean) {
+    flushSync(() => setDraft(null));
+    if (refocus) editButton.current?.focus();
+  }
+
+  async function commit(text: string, refocus = false) {
+    // Enter then Tab would send the edit twice, and the second reads as a conflict.
+    if (saving.current) return;
+    // Saving marks the field as the owner's, so an untouched cell saves nothing.
+    if (text.trim() === editText(value, column).trim()) {
+      close(refocus);
+      return;
+    }
+    saving.current = true;
+    try {
+      if (await onSave(parseInput(column.type, text), basedOn)) close(refocus);
+      // Refused: the text stays, and saving it again replaces the newer row.
+      else setBasedOn(undefined);
+    } finally {
+      saving.current = false;
+    }
   }
 
   return (
@@ -204,14 +246,18 @@ function CellValue({
       size="small"
       wrapperClassName="!mb-0"
       autoFocus
-      type={multiline ? "textarea" : inputType(column.type)}
+      type={multiline ? "textarea" : inputType(column.type, value)}
       rows={multiline ? 4 : undefined}
       value={draft}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={() => commit(draft)}
       onKeyDown={(e) => {
-        if (!multiline && isKey(e, "Enter")) commit(draft);
-        if (isKey(e, "Escape")) setDraft(null);
+        // Without this the same Enter, landing on the refocused cell, opens it again.
+        if (!multiline && isKey(e, "Enter")) {
+          e.preventDefault();
+          commit(draft, true);
+        }
+        if (isKey(e, "Escape")) close(true);
       }}
     />
   );

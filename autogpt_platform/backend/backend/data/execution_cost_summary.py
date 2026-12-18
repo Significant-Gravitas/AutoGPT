@@ -143,6 +143,20 @@ async def get_user_cost_summary(
     )
 
 
+async def get_expert_spend_cents(user_id: str, expert_id: str, since: datetime) -> int:
+    """What *expert_id*'s runs since *since* cost, dry runs excluded: the same
+    figure as its row in `get_user_cost_summary(include_by_expert=True)`."""
+    params: _Params = (user_id, since, datetime.now(timezone.utc), None)
+    rows = await query_raw_with_schema(
+        "SELECT COALESCE(SUM((stats->>'cost')::numeric), 0)::bigint AS cost_cents"
+        ' FROM {schema_prefix}"AgentGraphExecution"'
+        f' WHERE {_BASE_WHERE} AND "expertId" = $5',
+        *params,
+        expert_id,
+    )
+    return int(rows[0].get("cost_cents") or 0) if rows else 0
+
+
 async def _fetch_totals(params: _Params) -> dict:
     rows = await query_raw_with_schema(
         "SELECT"

@@ -4,12 +4,14 @@ import { Link } from "@/components/atoms/Link/Link";
 import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
 import { Select } from "@/components/atoms/Select/Select";
 import { Text } from "@/components/atoms/Text/Text";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import type { TableColumn } from "../../../components/CollectionTable/helpers";
 import {
   changeLines,
   changeSource,
   rowHref,
 } from "../../../components/RowView/helpers";
+import { LookedUpNote } from "../../../components/RowView/components/LookedUpNote";
 import { EVERYONE, useHistoryPanel } from "./useHistoryPanel";
 
 interface Props {
@@ -47,7 +49,16 @@ export function HistoryPanel({ collectionID, columns }: Props) {
           ]}
         />
       </div>
-      {!panel.isLoading && panel.changes.length === 0 ? (
+      {panel.loadError !== null ? (
+        <ErrorCard
+          context="this collection's history"
+          httpError={{ message: panel.loadError }}
+          onRetry={panel.retry}
+        />
+      ) : null}
+      {!panel.isLoading &&
+      panel.loadError === null &&
+      panel.changes.length === 0 ? (
         <Text variant="small" tone="secondary">
           {shownFor
             ? `Nothing from ${shownFor} yet.`
@@ -126,6 +137,7 @@ function HistoryItem({
           {line}
         </Text>
       ))}
+      {change.looked_up ? <LookedUpNote /> : null}
       <div className="flex flex-wrap items-center gap-3">
         <Text variant="small" tone="secondary">
           <RelativeTime date={change.at} />

@@ -14,8 +14,9 @@ export const TYPE_LABELS: Record<FieldType, string> = {
   select: "Select",
   multi_select: "Multi-select",
   checkbox: "Checkbox",
-  url: "Web address",
-  email: "Email",
+  "text.url": "Web address",
+  "text.email": "Email",
+  "text.phone": "Phone",
   link: "Link to rows",
   file: "Files",
 };

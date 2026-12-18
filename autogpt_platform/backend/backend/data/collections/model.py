@@ -15,11 +15,19 @@ MAX_ROWS_PER_USER = 200_000
 MAX_FIELDS = 30
 MAX_ROW_BYTES = 8_192
 MAX_TEXT_CHARS = 2_000
+# Text sorts by its first this many characters, so a page's cursor stays small.
+SORT_PREFIX_CHARS = 200
+# A cursor holding the longest sort value, every character escaped, fits well inside.
+MAX_CURSOR_CHARS = 4_096
 MAX_OPTIONS = 20
 MAX_NAME_CHARS = 80
 MAX_FIELD_NAME_CHARS = 60
 MAX_CONDITIONS = 3
 MAX_QUERY_LIMIT = 200
+# Groups a chart or a summary reads: the first in label order, or a date's newest.
+MAX_GROUPS = 100
+# Fields one link away a query fills in: two row buttons of six inputs each.
+MAX_HOPS = 12
 MAX_LINK_FIELDS = 5
 MAX_FORMULA_CHARS = 300
 MAX_FILES_PER_CELL = 5
@@ -47,11 +55,29 @@ class FieldType(str, Enum):
     SELECT = "select"
     MULTI_SELECT = "multi_select"
     CHECKBOX = "checkbox"
-    URL = "url"
-    EMAIL = "email"
+    URL = "text.url"
+    EMAIL = "text.email"
+    PHONE = "text.phone"
     LINK = "link"
     # Files in the owner's workspace, held by reference.
     FILE = "file"
+
+    @property
+    def is_text(self) -> bool:
+        """Text, plain or with a format: searched, matched and sorted as text."""
+        return self is FieldType.TEXT or self.value.startswith("text.")
+
+
+# The types a key can have; a type added later is refused until it is listed here.
+KEY_TYPES = frozenset(
+    {
+        FieldType.TEXT,
+        FieldType.NUMBER,
+        FieldType.URL,
+        FieldType.EMAIL,
+        FieldType.PHONE,
+    }
+)
 
 
 class CollectionField(BaseModel):
@@ -61,6 +87,9 @@ class CollectionField(BaseModel):
     unit: str | None = None
     # Earlier names of a renamed field, so a writer using one still lands here.
     aliases: list[str] = Field(default_factory=list)
+    # Named by a workflow, Otto, an expert or an import rather than the owner:
+    # outside text, which Otto's read screen judges.
+    named_from_outside: bool = False
     # A link field's target collection id; with owns, its rows are children of
     # the row each links to.
     target: str | None = None
@@ -121,13 +150,13 @@ def workflow_writer(graph_id: str) -> Writer:
     return f"workflow:{graph_id}"
 
 
-def graph_of(writer: Writer) -> str | None:
-    """The workflow a workflow writer names."""
-    return writer.removeprefix("workflow:") if writer.startswith("workflow:") else None
-
-
 def expert_writer(expert_id: str) -> Writer:
     return f"expert:{expert_id}"
+
+
+def expert_of(writer: Writer) -> str | None:
+    """The expert an expert writer names."""
+    return writer.removeprefix("expert:") if writer.startswith("expert:") else None
 
 
 def rule_writer(rule_id: str) -> Writer:
@@ -149,6 +178,8 @@ class CollectionInfo(BaseModel):
     updated_at: datetime
     # A changed formula is being worked out again for every row.
     recomputing: bool = False
+    # As on a field: the name came from someone other than the owner.
+    named_from_outside: bool = False
 
 
 class LinkRef(BaseModel):
@@ -179,6 +210,9 @@ class CollectionRowRecord(BaseModel):
     # Where each held value came from; absent for one held before it was recorded.
     pending_from: dict[str, HeldFrom] = Field(default_factory=dict)
     manual_fields: list[str] = Field(default_factory=list)
+    # Of those, the fields no workflow, expert, Otto or import has ever written:
+    # what the owner typed in the app, which the read screen leaves unjudged.
+    typed_fields: list[str] = Field(default_factory=list)
     written_by: Writer
     revision: int
     created_at: datetime
@@ -187,6 +221,17 @@ class CollectionRowRecord(BaseModel):
     links: dict[str, list[LinkRef]] = Field(default_factory=dict)
     # Values one link away ("company.domain") that a page asked for.
     hops: dict[str, Any] = Field(default_factory=dict)
+
+    def outside_values(self) -> dict[str, Any]:
+        """Every value but those only the owner ever typed."""
+        return {k: v for k, v in self.values.items() if k not in self.typed_fields}
+
+    def linked_values(self) -> list[Any]:
+        """What this row shows of other rows: the titles of the rows it links to
+        and of those a held value would link, and its values one link away."""
+        titles = [ref.title for refs in self.links.values() for ref in refs]
+        held = [t for held in self.pending_from.values() for t in held.titles or []]
+        return [part for part in (titles, held, list(self.hops.values())) if part]
 
 
 ChangeKind = Literal[
@@ -248,6 +293,8 @@ class RowChange(BaseModel):
     restorable: bool = False
     # The row is no longer in the collection: deleted, kept or not.
     row_gone: bool = False
+    # A formula's value looked up from another row changed, which runs no rule.
+    looked_up: bool = False
 
 
 class RowNote(BaseModel):
@@ -293,7 +340,8 @@ ConditionOp = Literal[
     "next_days",
     "this_month",
 ]
-Scalar = Annotated[str, Field(max_length=500)] | float | bool | None
+# int before float: pydantic would read 1042 as 1042.0, and a long id would lose digits.
+Scalar = Annotated[str, Field(max_length=500)] | int | float | bool | None
 
 
 # A condition on who last wrote the row; field names can't start with "_".
@@ -314,7 +362,10 @@ class Sort(BaseModel):
 
 
 class RowQuery(BaseModel):
-    conditions: list[Condition] = Field(default_factory=list, max_length=MAX_CONDITIONS)
+    # One past what a person sets: a board column adds its own condition.
+    conditions: list[Condition] = Field(
+        default_factory=list, max_length=MAX_CONDITIONS + 1
+    )
     sort: Sort | None = None
     search: str | None = Field(default=None, max_length=200)
     # Field -> options, from the chips a person flips; ORed within a field.
@@ -325,7 +376,7 @@ class RowQuery(BaseModel):
     offset: int = Field(default=0, ge=0, le=MAX_ROWS)
     cursor: str | None = Field(
         default=None,
-        max_length=1024,
+        max_length=MAX_CURSOR_CHARS,
         description="Where the previous page ended, from its next_cursor.",
     )
     today: date | None = Field(
@@ -336,7 +387,7 @@ class RowQuery(BaseModel):
     )
     hops: list[str] = Field(
         default_factory=list,
-        max_length=6,
+        max_length=MAX_HOPS,
         description="Values one link away to fill in, as link_field.field.",
     )
 
@@ -380,6 +431,10 @@ class CollectionError(ValueError):
     """A write or a query the collection refuses; the message says why."""
 
 
+class CollectionFullError(CollectionError):
+    """A collection, or the account's collections together, has no room for a row."""
+
+
 class CollectionNotFoundError(NotFoundError):
     pass
 
@@ -392,8 +447,12 @@ class OwnedRowsError(CollectionError):
     """A delete would take rows that belong to the deleted ones with it."""
 
     def __init__(self, message: str, children: int):
-        super().__init__(message)
+        # Both in args, so the error crosses the DatabaseManager RPC as itself.
+        super().__init__(message, children)
         self.children = children
+
+    def __str__(self) -> str:
+        return str(self.args[0])
 
 
 class StaleRowError(CollectionError):

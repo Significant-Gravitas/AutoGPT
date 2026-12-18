@@ -1,5 +1,6 @@
 import { CHAT_IMAGE_TOKEN_PREFIXES } from "../../helpers/chatImageTokens";
 import type { ArtifactRef } from "../../store";
+import type { CopilotChatSurface } from "../CopilotChatActionsProvider/useCopilotChatActions";
 
 const PAGE_PATH =
   /^\/pages\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\/?(?:[?#].*)?$/;
@@ -18,6 +19,20 @@ export function pageArtifactRef(pageID: string, title: string): ArtifactRef {
     origin: "agent",
     page: true,
   };
+}
+
+/** Whether the chat's reader can open its pages: a shared chat's can't open the owner's. */
+export function pagesOpenIn(
+  chatSurface: CopilotChatSurface | undefined,
+): boolean {
+  return chatSurface !== "share";
+}
+
+/** Page links as their text, for a reader who can't open them. */
+export function unlinkPages(text: string, origin = appOrigin()): string {
+  return text.replace(MARKDOWN_LINK, (link, label: string, url: string) =>
+    pageLinkTarget(url, origin) ? label || "Page" : link,
+  );
 }
 
 /** A link to a page, which the chat draws as the page's title. */

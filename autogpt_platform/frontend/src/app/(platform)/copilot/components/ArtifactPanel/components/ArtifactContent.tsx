@@ -10,6 +10,7 @@ import type { ArtifactRef } from "../../../store";
 import type { ArtifactClassification } from "../helpers";
 import { ArtifactErrorBoundary } from "./ArtifactErrorBoundary";
 import { ArtifactLoadError } from "./ArtifactLoadError";
+import { ArtifactNoPreview } from "./ArtifactNoPreview";
 import { ArtifactReactPreview } from "./ArtifactReactPreview";
 import { ArtifactSkeleton } from "./ArtifactSkeleton";
 import { ExpertArtifactContent } from "./ExpertArtifactContent";
@@ -347,6 +348,10 @@ export function ArtifactContent(props: Props) {
   }
   if (props.artifact.page) {
     return <PageArtifactContent pageID={props.artifact.id} />;
+  }
+  // Whatever opened it, a file with no preview never has its bytes shown as text.
+  if (!props.classification.openable) {
+    return <ArtifactNoPreview artifact={props.artifact} />;
   }
   return (
     <Suspense fallback={<ArtifactSkeleton />}>

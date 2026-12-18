@@ -5,14 +5,19 @@ from typing import Any
 
 from prisma.models import CollectionRowChange
 
+from .fields import FieldSet
 from .model import IMPORTED
 
 
 def event_matches(
-    event: str, field: str | None, value: Any, change: CollectionRowChange
+    event: str,
+    field: str | None,
+    value: Any,
+    change: CollectionRowChange,
+    fields: FieldSet,
 ) -> bool:
-    """*field* is the rule's field as the collection now names it. An import's
-    change runs nothing."""
+    """*field* is the rule's field as *fields*, the collection now, names it. An
+    import's change runs nothing."""
     if change.writer == IMPORTED:
         return False
     if event == "row_added":
@@ -20,7 +25,15 @@ def event_matches(
     if change.kind not in ("changed", "accepted") or field is None:
         return False
     changes = change.changes if isinstance(change.changes, dict) else {}
-    changed = changes.get(field)
+    # A change queued before its field was renamed names the field as it was.
+    changed = next(
+        (
+            v
+            for name, v in changes.items()
+            if (named := fields.find(name)) is not None and named.name == field
+        ),
+        None,
+    )
     if not isinstance(changed, dict):
         return False
     return event == "field_changed" or _now_has(changed, value)

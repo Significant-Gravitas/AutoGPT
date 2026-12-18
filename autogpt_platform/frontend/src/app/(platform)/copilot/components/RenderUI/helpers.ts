@@ -112,18 +112,20 @@ const COMPACT = new Intl.NumberFormat("en-US", {
 /** A y-axis tick short enough for the axis's width: "$10K", "7.5K", "40%". */
 export function axisText(value: number, unit: string | null | undefined) {
   const text =
-    Math.abs(value) >= 1000
-      ? COMPACT.format(value)
-      : value.toLocaleString("en-US", { maximumFractionDigits: 2 });
+    Math.abs(value) >= 1000 ? COMPACT.format(value) : plainNumber(value);
   return withUnit(text, unit);
 }
 
 /** A value in full where there is room for it, as in a tooltip: "$10,000", "12.5 h". */
 export function valueText(value: number, unit: string | null | undefined) {
-  return withUnit(
-    value.toLocaleString("en-US", { maximumFractionDigits: 2 }),
-    unit,
-  );
+  return withUnit(plainNumber(value), unit);
+}
+
+// Below 1, two decimals would print 0.004 as "0"; three significant digits keep it.
+function plainNumber(value: number) {
+  return value !== 0 && Math.abs(value) < 1
+    ? value.toLocaleString("en-US", { maximumSignificantDigits: 3 })
+    : value.toLocaleString("en-US", { maximumFractionDigits: 2 });
 }
 
 // A number, money or a percentage, optionally signed: "1,240", "$3.5k", "-12%".

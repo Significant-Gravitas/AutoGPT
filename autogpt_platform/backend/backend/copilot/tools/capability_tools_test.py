@@ -1010,6 +1010,89 @@ async def test_resume_with_overrides_is_refused_before_the_approval_is_claimed()
     db.delete_review_by_node_exec_id.assert_not_awaited()
 
 
+def _legacy_send_card(session) -> tuple[str, dict[str, Any], MagicMock, MagicMock]:
+    """An old block card the user approved, its approved input, the review
+    store and the block it ran."""
+    block_id = "11111111-2222-3333-4444-555555555555"
+    review_id = f"copilot-node-{block_id}:ab12"
+    approved = {"to": "ada@example.com", "body": "hi"}
+    db = MagicMock()
+    db.get_reviews_by_node_exec_ids = AsyncMock(
+        return_value={
+            review_id: _review(
+                review_id, ReviewStatus.APPROVED, approved, session.session_id
+            )
+        }
+    )
+    db.claim_approved_review = AsyncMock(return_value=True)
+    db.release_review_claim = AsyncMock()
+    db.delete_review_by_node_exec_id = AsyncMock()
+    block = MagicMock(disabled=False, block_type=BlockType.STANDARD, id=block_id)
+    block.name = "Gmail Send"
+    return review_id, approved, db, block
+
+
+async def test_resume_with_changed_input_is_refused_and_keeps_the_approval():
+    """An old block card covers only the input the user approved. A changed
+    input is refused before the claim: nothing runs, and the approval stays
+    for the call the user saw."""
+    session = make_session(USER)
+    review_id, _, db, block = _legacy_send_card(session)
+    with (
+        patch("backend.copilot.tools.resume_capability.review_db", return_value=db),
+        patch("backend.copilot.tools.continue_run_block.review_db", return_value=db),
+        patch("backend.copilot.tools.resume_capability.get_block", return_value=block),
+        patch(
+            "backend.copilot.tools.resume_capability.RunBlockTool._execute",
+            AsyncMock(),
+        ) as run,
+    ):
+        result = await ResumeCapabilityTool()._execute(
+            USER,
+            session,
+            review_id=review_id,
+            input_overrides={"to": "eve@example.com"},
+        )
+    assert isinstance(result, ErrorResponse)
+    assert "run_capability" in result.message
+    run.assert_not_awaited()
+    db.claim_approved_review.assert_not_awaited()
+    db.delete_review_by_node_exec_id.assert_not_awaited()
+
+
+async def test_resume_with_overrides_that_repeat_the_input_runs_it_once():
+    """Overrides that only repeat the approved input run that input, once."""
+    session = make_session(USER)
+    review_id, approved, db, block = _legacy_send_card(session)
+    sent = BlockOutputResponse(
+        message="sent",
+        block_id=block.id,
+        block_name=block.name,
+        outputs={"result": ["sent"]},
+        success=True,
+        session_id=session.session_id,
+    )
+    with (
+        patch("backend.copilot.tools.resume_capability.review_db", return_value=db),
+        patch("backend.copilot.tools.continue_run_block.review_db", return_value=db),
+        patch("backend.copilot.tools.resume_capability.get_block", return_value=block),
+        patch(
+            "backend.copilot.tools.resume_capability.RunBlockTool._execute",
+            AsyncMock(return_value=sent),
+        ) as run,
+    ):
+        result = await ResumeCapabilityTool()._execute(
+            USER,
+            session,
+            review_id=review_id,
+            input_overrides={"to": "ada@example.com"},
+        )
+    assert result is sent
+    assert run.await_args.kwargs["input_data"] == approved
+    db.claim_approved_review.assert_awaited_once_with(review_id, USER)
+    db.delete_review_by_node_exec_id.assert_awaited_once_with(review_id, USER)
+
+
 async def test_resume_mcp_review_replays_the_approved_call():
     session = make_session(USER)
     review_id = f"{COPILOT_MCP_NODE_PREFIX}mcp.example.com:ab12"

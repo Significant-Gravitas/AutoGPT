@@ -765,9 +765,11 @@ async def test_each_open_offers_a_fresh_random_id(
 
 
 @pytest.mark.asyncio
-async def test_the_interview_is_created_outside_any_organization_or_team(
+async def test_the_interview_names_no_organization_or_team_when_created(
     mocker: MockerFixture, onboarding_rows: _OnboardingRows
 ) -> None:
+    """The interview asks for no tenancy; the writer puts the row in the
+    owner's personal organization (``tenancy_for_new_row``)."""
     _, chat_db = _session_store(mocker)
 
     await get_or_create_onboarding_interview_session("user-1")

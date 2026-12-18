@@ -10,13 +10,14 @@ import json
 import uuid
 from typing import Any
 
+from prisma.errors import ForeignKeyViolationError
 from prisma.models import Collection, CollectionRow, CollectionRowLink
 
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.util.json import SafeJson
 
 from . import computed, history, limits, trash
-from .fields import FieldSet, coerce, key_text, stored_fields
+from .fields import FieldSet, coerce, key_text, name_key, stored_fields
 from .model import (
     CollectionError,
     CollectionField,
@@ -28,10 +29,6 @@ from .model import (
 )
 from .rule_model import NO_CAUSE, RuleCause
 from .titles import collections_by_id, title_field, titles_by_id
-
-# Rows below a deleted one, and ancestors above a new owner, are walked at most
-# this deep; an ownership cycle is refused before it can form.
-MAX_DEPTH = 50
 
 
 async def link_field(
@@ -53,7 +50,7 @@ async def link_field(
             f"Link field '{spec.name}' names the collection it links to"
         )
     wanted = spec.target.strip()
-    if wanted == self_id or wanted.casefold() == self_name.strip().casefold():
+    if wanted == self_id or name_key(wanted) == name_key(self_name):
         target_id = self_id
     else:
         target = await _collection(tx, user_id, wanted)
@@ -76,6 +73,7 @@ async def resolve(
     writer: Writer,
     row_id: str | None,
     create_missing: bool = False,
+    cause: RuleCause = NO_CAUSE,
 ) -> dict[str, Any]:
     """*values* with each link cell's keys and ids turned into row ids, refused
     when a row it names is not the owner's."""
@@ -85,7 +83,7 @@ async def resolve(
         if refs is None or field.target is None:
             continue
         ids = await _row_ids(
-            tx, locked.userId, field, _as_list(refs), writer, create_missing
+            tx, locked.userId, field, _as_list(refs), writer, create_missing, cause
         )
         if field.owns and row_id is not None:
             await _refuse_ownership_cycle(tx, field, row_id, ids)
@@ -94,29 +92,52 @@ async def resolve(
 
 
 async def sync(tx: Any, row: CollectionRow, fields: list[CollectionField]) -> None:
-    """The link table for *row* rebuilt from its cells."""
+    """The link table for *row* brought in line with its cells. Only a new link is
+    written: its insert share-locks the target, which two rows linking to each
+    other would wait on from both sides."""
     links = [f for f in fields if f.type is FieldType.LINK and f.target]
     if not links:
         return
-    await CollectionRowLink.prisma(tx).delete_many(where={"fromRowId": row.id})
     data = row.data if isinstance(row.data, dict) else {}
+    wanted = {
+        (field.name, to_id): field
+        for field in links
+        for to_id in _as_list(data.get(field.name))
+    }
+    current = await CollectionRowLink.prisma(tx).find_many(where={"fromRowId": row.id})
+    kept = {
+        (link.field, link.toRowId)
+        for link in current
+        if (field := wanted.get((link.field, link.toRowId)))
+        and (link.owns, link.toCollectionId) == (field.owns, field.target)
+    }
+    stale = [link.id for link in current if (link.field, link.toRowId) not in kept]
+    if stale:
+        await CollectionRowLink.prisma(tx).delete_many(where={"id": {"in": stale}})
     entries = [
         {
             "userId": row.userId,
             "fromRowId": row.id,
             "fromCollectionId": row.collectionId,
-            "field": field.name,
+            "field": name,
             "toRowId": to_id,
             "toCollectionId": field.target,
             "owns": field.owns,
         }
-        for field in links
-        for to_id in _as_list(data.get(field.name))
+        for (name, to_id), field in wanted.items()
+        if (name, to_id) not in kept
     ]
-    if entries:
+    if not entries:
+        return
+    try:
         await CollectionRowLink.prisma(tx).create_many(
             data=entries, skip_duplicates=True
         )
+    except ForeignKeyViolationError:
+        # Its target was resolved, then a delete holding it went first.
+        raise CollectionError(
+            "A row this links to was deleted while it was being saved; try again"
+        ) from None
 
 
 async def delete_rows(
@@ -139,16 +160,34 @@ async def delete_rows(
     if not ids:
         return 0
     children = await _descendants(tx, user_id, ids) - ids
+    # The rows linking in before the rows going, and an owned row before its parent.
+    pointing = await _links_into(tx, user_id, ids | children)
+    # History's foreign key waits on a collection an edit holds; sharing them first
+    # makes the delete wait before it holds any row the edit needs.
+    await _share_collections(tx, {link.fromRowId for link in pointing} | ids | children)
+    await _lock_rows(tx, {link.fromRowId for link in pointing})
+    await _lock_rows(tx, ids | children)
+    # Under the locks, a child that moved to another parent meanwhile is not ours;
+    # read again after every wait, since a row we waited for may have moved.
+    locked = ids | children
+    while (children := await _descendants(tx, user_id, ids) - ids) - locked:
+        await _lock_rows(tx, children - locked)
+        locked |= children
     if children and not with_children:
         raise OwnedRowsError(
             f"Deleting {_rows(len(ids))} would also delete the "
-            f"{_count(len(children))} that belong to {'it' if len(ids) == 1 else 'them'}",
+            f"{_count(len(children))} that {'belongs' if len(children) == 1 else 'belong'} "
+            f"to {'it' if len(ids) == 1 else 'them'}",
             len(children),
         )
     doomed = ids | children
     readers = await _readers_of_doomed(tx, user_id, doomed)
     tops = await _tops(tx, user_id, ids, doomed)
-    incoming = await _clear_links_to(tx, user_id, doomed, writer, cause)
+    # Read again under the locks: a link written since is here, and a field
+    # renamed since goes by its new name.
+    incoming = await _clear_links_to(
+        tx, user_id, await _links_into(tx, user_id, doomed), doomed, writer, cause
+    )
     going = found + (
         await CollectionRow.prisma(tx).find_many(
             where={"id": {"in": list(children)}, "userId": user_id}
@@ -170,23 +209,22 @@ async def delete_rows(
     deleted = await CollectionRow.prisma(tx).delete_many(
         where={"id": {"in": list(doomed)}, "userId": user_id}
     )
-    await _refresh(
-        tx,
-        user_id,
-        readers,
-        writer,
-        RuleCause(run_id=cause.run_id, session_id=cause.session_id),
-    )
+    await _refresh(tx, user_id, readers, writer, cause)
     return deleted
 
 
 async def refresh_readers_of(
-    tx: Any, user_id: str, ids: set[str], *, writer: Writer
+    tx: Any, user_id: str, ids: set[str], *, writer: Writer, cause: RuleCause
 ) -> None:
     """The formulas of the rows linked to or from *ids*, worked out again."""
     await _refresh(
-        tx, user_id, await _readers_of_doomed(tx, user_id, ids), writer, RuleCause()
+        tx, user_id, await _readers_of_doomed(tx, user_id, ids), writer, cause
     )
+
+
+async def owned_by(tx: Any, user_id: str, row_id: str) -> set[str]:
+    """The rows that belong to *row_id*, however deep, which its delete takes."""
+    return await _descendants(tx, user_id, {row_id}) - {row_id}
 
 
 async def linked_from(tx: Any, user_id: str, collection_id: str) -> list[str]:
@@ -252,8 +290,13 @@ async def held_titles(
 async def hop_values(
     user_id: str, rows: list[CollectionRow], fields: FieldSet, paths: list[str]
 ) -> dict[str, dict[str, Any]]:
-    """Per row, each ``link.field`` value read from the first row the link names."""
-    hops = [(path, *path.split(".", 1)) for path in paths if "." in path]
+    """Per row, each ``link.field`` value read from the first row the link names.
+    A path that is the whole name of one of the row's own fields is that field."""
+    hops = [
+        (path, *path.split(".", 1))
+        for path in paths
+        if "." in path and fields.find(path) is None
+    ]
     targets = {
         i
         for row in rows
@@ -278,7 +321,11 @@ async def hop_values(
             target = by_id.get(first[0]) if first else None
             if target is None:
                 continue
-            held = FieldSet(stored_fields(collections[target.collectionId].fields))
+            # A collection deleted between the two reads leaves its rows' fields unread.
+            schema = collections.get(target.collectionId)
+            if schema is None:
+                continue
+            held = FieldSet(stored_fields(schema.fields))
             found = held.find(name)
             if found is not None:
                 out.setdefault(row.id, {})[path] = _data(target).get(found.name)
@@ -314,6 +361,7 @@ async def _row_ids(
     refs: list[str],
     writer: Writer,
     create_missing: bool,
+    cause: RuleCause,
 ) -> list[str]:
     assert field.target is not None
     target = await _collection(tx, user_id, field.target)
@@ -338,7 +386,10 @@ async def _row_ids(
     for ref in refs:
         row_id = by_id.get(ref) or by_key.get(keys[ref] or "")
         if row_id is None and create_missing:
-            row_id = await _add_by_key(tx, target, keys[ref], writer)
+            row_id = await _add_by_key(tx, target, ref, writer, cause)
+            if (key := keys[ref]) is not None:
+                # Another spelling of this key later in the cell is this row.
+                by_key[key] = row_id
         if row_id is None:
             raise CollectionError(
                 f"Field '{field.name}': '{target.name}' has no row with the key or id '{ref}'"
@@ -348,24 +399,29 @@ async def _row_ids(
 
 
 async def _add_by_key(
-    tx: Any, target: Collection, key: str | None, writer: Writer
+    tx: Any, target: Collection, ref: str, writer: Writer, cause: RuleCause
 ) -> str:
-    """A row holding only *key* in *target*; one row however many writers add it."""
+    """A row holding only the key *ref* names in *target*, built by the target's
+    own field rules; one row however many writers add it."""
     fields = FieldSet(stored_fields(target.fields))
     key_field = fields.find(target.keyField) if target.keyField else None
-    if key_field is None or key is None:
+    if key_field is None:
         raise CollectionError(
             f"'{target.name}' has no key field, so a missing row can't be added to it"
         )
+    values = fields.coerce_row({key_field.name: ref}, grow=False)
+    key = key_text(values[key_field.name])
+    if key is None:
+        raise CollectionError(f"A link to '{target.name}' names no row")
     current = await Collection.prisma(tx).find_unique(where={"id": target.id})
     limits.refuse_when_full(
         target.name,
         limits.held(current) if current else 0,
         await limits.user_rows(tx, target.userId),
     )
-    data = json.dumps({key_field.name: coerce(key_field, key)})
+    data = json.dumps(values)
     # ON CONFLICT, not a create: a unique violation would abort the transaction.
-    await execute_raw_with_schema(
+    inserted = await execute_raw_with_schema(
         'INSERT INTO {schema_prefix}"CollectionRow" '
         '("id", "collectionId", "userId", "key", "data", "sourceData", "writtenBy") '
         "VALUES ($1, $2, $3, $4, $5::jsonb, $5::jsonb, $6) "
@@ -382,9 +438,18 @@ async def _add_by_key(
         where={"collectionId": target.id, "key": key}
     )
     assert row is not None
+    # Read again: the row's foreign key now holds the collection, so no schema
+    # change of it commits between this read and the commit.
+    target = await Collection.prisma(tx).find_unique(where={"id": target.id}) or target
     await computed.refresh_rows(
         tx, target.userId, target, [row.id], writer=writer, record=False
     )
+    if inserted:
+        # Read again, so the creation holds the formulas just worked out.
+        row = await CollectionRow.prisma(tx).find_unique(where={"id": row.id})
+        assert row is not None
+        # The write's own cause, so a rule's run creating a row keeps its loop guard.
+        await history.created(tx, row, target, cause)
     return row.id
 
 
@@ -392,11 +457,13 @@ async def _refuse_ownership_cycle(
     tx: Any, field: CollectionField, row_id: str, ids: list[str]
 ) -> None:
     """A row cannot belong to itself, or to a row that belongs to it."""
+    # UNION over the id alone stops at a row already reached, so the walk ends
+    # however deep the tree; a depth cap would miss an owner above it.
     found = await query_raw_with_schema(
-        "WITH RECURSIVE up(id, depth) AS ("
-        "SELECT unnest($1::text[]), 0 UNION "
-        'SELECT l."toRowId", up.depth + 1 FROM {schema_prefix}"CollectionRowLink" l '
-        f'JOIN up ON l."fromRowId" = up.id WHERE l."owns" AND up.depth < {MAX_DEPTH}'
+        "WITH RECURSIVE up(id) AS ("
+        "SELECT unnest($1::text[]) UNION "
+        'SELECT l."toRowId" FROM {schema_prefix}"CollectionRowLink" l '
+        'JOIN up ON l."fromRowId" = up.id WHERE l."owns"'
         ") SELECT 1 AS hit FROM up WHERE id = $2 LIMIT 1",
         ids,
         row_id,
@@ -411,12 +478,11 @@ async def _refuse_ownership_cycle(
 
 async def _descendants(tx: Any, user_id: str, ids: set[str]) -> set[str]:
     rows = await query_raw_with_schema(
-        "WITH RECURSIVE down(id, depth) AS ("
-        "SELECT unnest($1::text[]), 0 UNION "
-        'SELECT l."fromRowId", down.depth + 1 FROM {schema_prefix}"CollectionRowLink" l '
-        'JOIN down ON l."toRowId" = down.id '
-        f'WHERE l."owns" AND l."userId" = $2 AND down.depth < {MAX_DEPTH}'
-        ") SELECT DISTINCT id FROM down",
+        "WITH RECURSIVE down(id) AS ("
+        "SELECT unnest($1::text[]) UNION "
+        'SELECT l."fromRowId" FROM {schema_prefix}"CollectionRowLink" l '
+        'JOIN down ON l."toRowId" = down.id WHERE l."owns" AND l."userId" = $2'
+        ") SELECT id FROM down",
         list(ids),
         user_id,
         client=tx,
@@ -426,9 +492,9 @@ async def _descendants(tx: Any, user_id: str, ids: set[str]) -> set[str]:
 
 async def _readers_of_doomed(
     tx: Any, user_id: str, doomed: set[str]
-) -> dict[str, set[str]]:
-    """Per collection, the rows that stay and either link to a doomed row or
-    are linked from one: the rows whose formulas may read it."""
+) -> dict[str, tuple[set[str], set[str]]]:
+    """Per collection, the rows that stay and may read a doomed row: those it
+    links to, through a roll-up, and those linking to it, through a lookup."""
     either = await CollectionRowLink.prisma(tx).find_many(
         where={
             "userId": user_id,
@@ -438,30 +504,33 @@ async def _readers_of_doomed(
             ],
         }
     )
-    readers: dict[str, set[str]] = {}
+    readers: dict[str, tuple[set[str], set[str]]] = {}
     for link in either:
         if link.fromRowId not in doomed:
-            readers.setdefault(link.fromCollectionId, set()).add(link.fromRowId)
+            _, looking_up = readers.setdefault(link.fromCollectionId, (set(), set()))
+            looking_up.add(link.fromRowId)
         if link.toRowId not in doomed:
-            readers.setdefault(link.toCollectionId, set()).add(link.toRowId)
+            rolling_up, _ = readers.setdefault(link.toCollectionId, (set(), set()))
+            rolling_up.add(link.toRowId)
     return readers
 
 
 async def _refresh(
     tx: Any,
     user_id: str,
-    readers: dict[str, set[str]],
+    readers: dict[str, tuple[set[str], set[str]]],
     writer: Writer,
     cause: RuleCause,
 ) -> None:
     reading = await collections_by_id(user_id, set(readers), tx)
-    for collection_id, stale in readers.items():
+    for collection_id, (rolling_up, looking_up) in readers.items():
         if collection_id in reading:
-            await computed.refresh_rows(
+            await computed.refresh_reading(
                 tx,
                 user_id,
                 reading[collection_id],
-                sorted(stale),
+                rolling_up,
+                looking_up,
                 writer=writer,
                 cause=cause,
             )
@@ -492,17 +561,19 @@ async def _tops(
 
 
 async def _clear_links_to(
-    tx: Any, user_id: str, doomed: set[str], writer: Writer, cause: RuleCause
+    tx: Any,
+    user_id: str,
+    pointing: list[CollectionRowLink],
+    doomed: set[str],
+    writer: Writer,
+    cause: RuleCause,
 ) -> dict[str, list[dict[str, Any]]]:
     """Each row that stays drops the deleted rows from its link cells; per
     deleted row, the cells that linked to it and what each held before."""
-    pointing = await CollectionRowLink.prisma(tx).find_many(
-        where={"userId": user_id, "toRowId": {"in": list(doomed)}}
-    )
     gone: dict[str, set[str]] = {}
     for link in pointing:
-        if link.fromRowId not in doomed:
-            gone.setdefault(link.fromRowId, set()).add(link.field)
+        gone.setdefault(link.fromRowId, set()).add(link.field)
+    await _lock_rows(tx, set(gone))
     owners = await collections_by_id(
         user_id, {link.fromCollectionId for link in pointing}, tx
     )
@@ -543,12 +614,64 @@ async def _clear_links_to(
     return incoming
 
 
+async def _links_into(
+    tx: Any, user_id: str, doomed: set[str]
+) -> list[CollectionRowLink]:
+    """The links from rows that stay to the rows *doomed*."""
+    links = await CollectionRowLink.prisma(tx).find_many(
+        where={"userId": user_id, "toRowId": {"in": list(doomed)}}
+    )
+    return [link for link in links if link.fromRowId not in doomed]
+
+
+async def _share_collections(tx: Any, row_ids: set[str]) -> None:
+    if row_ids:
+        await query_raw_with_schema(
+            'SELECT "id" FROM {schema_prefix}"Collection" WHERE "id" IN ('
+            'SELECT "collectionId" FROM {schema_prefix}"CollectionRow" '
+            'WHERE "id" = ANY($1::text[])) ORDER BY "id" FOR KEY SHARE',
+            sorted(row_ids),
+            client=tx,
+        )
+
+
+async def _lock_rows(tx: Any, ids: set[str]) -> None:
+    """Locks *ids*, each row before the rows it links to: an edit holds its row,
+    then share-locks the target of a link it adds, so the other order deadlocks."""
+    if not ids:
+        return
+    among = await CollectionRowLink.prisma(tx).find_many(
+        where={"fromRowId": {"in": list(ids)}, "toRowId": {"in": list(ids)}}
+    )
+    linked_from: dict[str, set[str]] = {row_id: set() for row_id in ids}
+    for link in among:
+        if link.fromRowId != link.toRowId:
+            linked_from[link.toRowId].add(link.fromRowId)
+    order: list[str] = []
+    while linked_from:
+        # A loop, which no order covers, starts at its smallest id.
+        ready = sorted(i for i, by in linked_from.items() if not by) or [
+            _on_a_loop(linked_from)
+        ]
+        order += ready
+        for row_id in ready:
+            del linked_from[row_id]
+        for by in linked_from.values():
+            by.difference_update(ready)
+    await query_raw_with_schema(
+        'SELECT "id" FROM {schema_prefix}"CollectionRow" WHERE "id" = ANY($1::text[]) '
+        'ORDER BY array_position($1::text[], "id") FOR UPDATE',
+        order,
+        client=tx,
+    )
+
+
 async def _collection(tx: Any, user_id: str, ref: str) -> Collection | None:
     by_id = await Collection.prisma(tx).find_first(where={"id": ref, "userId": user_id})
     if by_id is not None:
         return by_id
     return await Collection.prisma(tx).find_first(
-        where={"userId": user_id, "nameKey": ref.strip().casefold()}
+        where={"userId": user_id, "nameKey": name_key(ref)}
     )
 
 
@@ -558,6 +681,7 @@ def _as_key(target: Collection, ref: str) -> str | None:
     if key_field is None:
         return None
     try:
+        # Read as db._lookup_key reads a key, so an email key matches in any case.
         return key_text(coerce(key_field, ref))
     except (TypeError, ValueError):
         return ref
@@ -589,3 +713,14 @@ def _count(n: int) -> str:
 
 def _escape_like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _on_a_loop(linked_from: dict[str, set[str]]) -> str:
+    """With no row free, walking back from any row along the rows linking to it
+    comes round to a loop; the rows the loop links to keep waiting for it."""
+    walk: dict[str, int] = {}
+    row_id = min(linked_from)
+    while row_id not in walk:
+        walk[row_id] = len(walk)
+        row_id = min(linked_from[row_id])
+    return min(r for r, i in walk.items() if i >= walk[row_id])
