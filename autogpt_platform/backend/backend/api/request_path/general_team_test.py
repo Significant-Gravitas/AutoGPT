@@ -9,7 +9,6 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import TypeVar
 from unittest.mock import AsyncMock, MagicMock
 
@@ -39,15 +38,14 @@ from backend.api.request_path.conftest import (
 from backend.data import tenancy
 from backend.data.db import prisma
 from backend.util.exceptions import ConflictError
-from backend.util.testing import cancel_left_running
+from backend.util.testing import cancel_left_running, moved_migration_sql
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-MIGRATION = (
-    Path(__file__).parents[3]
-    / "migrations"
-    / "20261214130000_general_team_name"
-    / "migration.sql"
+# The migration that brings existing companies' teams in line, which now
+# ends data step 4.
+MIGRATION = moved_migration_sql(
+    "20261214130000_general_team_name", "20261219160000_data_step_4"
 )
 
 # Names that are General's, compared as `general_team.is_reserved_name` does:
@@ -90,7 +88,7 @@ async def _after_the_migration(
     database, which the run's other tests share, one at a time. With
     *wait_for_locks* it waits for a lock as long as the transaction lasts, not
     its own 10 s, which a slow runner could use up in a test holding one."""
-    sql = MIGRATION.read_text(encoding="utf-8")
+    sql = MIGRATION
     if wait_for_locks:
         assert sql.count(MIGRATION_LOCK_WAIT) == 1
         longer = MIGRATION_LOCK_WAIT.replace(
@@ -329,7 +327,7 @@ async def test_the_migration_leaves_a_deleted_company_alone(
 async def test_the_migration_compares_names_with_general_teams_values() -> None:
     """The migration spells out the pattern and the spaces `general_team`
     compares names with, so the two compare alike."""
-    sql = MIGRATION.read_text(encoding="utf-8")
+    sql = MIGRATION
     pattern = re.search(r"name_invisible_characters CONSTANT text :=(.*?);", sql, re.S)
     spaces = re.search(r"name_spaces CONSTANT text :=(.*?);", sql, re.S)
     assert pattern is not None and spaces is not None

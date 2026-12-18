@@ -1,6 +1,5 @@
 import re
 from datetime import datetime, timezone
-from pathlib import Path
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -26,6 +25,7 @@ from backend.util.exceptions import (
     ExpertNotFoundError,
     ExpertPrivateTenancyNotFoundError,
 )
+from backend.util.testing import moved_migration_sql, sql_statements
 from backend.util.workspace import WorkspaceManager
 from backend.util.workspace_storage import LocalWorkspaceStorage
 
@@ -284,9 +284,19 @@ async def test_legacy_packages_and_history_stay_in_original_personal_org(organiz
         await prisma.organization.delete_many(where={"slug": bystander_org_slug})
 
 
-_BACKFILL = (
-    Path(__file__).parents[4]
-    / "migrations/20261016173000_private_experts_skills_org/migration.sql"
+# The backfill of the retired 20261016173000, which the later steps now hold:
+# the fills in data step 1, the skill files' move in data step 2 and the owner
+# keys in data step 3.
+_BACKFILL = sql_statements(
+    moved_migration_sql(
+        "20261016173000_private_experts_skills_org",
+        "20261219130000_data_step_1",
+        "20261219140000_data_step_2",
+        "20261219150000_data_step_3",
+    )
+)
+_WORKSPACE_FILE_GUARD = (
+    'ALTER TABLE "UserWorkspaceFile" {} TRIGGER enforce_workspace_artifact_scope'
 )
 # Whose a row is, where that isn't its own "userId": an expert's owner, and the
 # user of a file's workspace.
@@ -294,28 +304,25 @@ _OWNER_COLUMN = {"Expert": 'e."ownerUserId"', "UserWorkspaceFile": 'w."userId"'}
 
 
 async def _replay_backfill_for(user_id: str) -> None:
-    """Replay the backfill's UPDATEs, and its trigger switch around them, on
-    *user_id*'s rows only. The shard's database is shared, so every other row
-    stays as it was. Each UPDATE ends in a WHERE without a top-level OR,
-    checked here, so one more condition narrows the whole statement."""
+    """Replay the backfill's UPDATEs on *user_id*'s rows only, the skill files'
+    move with its guard off, as it runs before data step 4 adds the guard. The
+    shard's database is shared, so every other row stays as it was. Each
+    UPDATE ends in a WHERE without a top-level OR, checked here, so one more
+    condition narrows the whole statement."""
     async with prisma.tx() as tx:
-        for statement in _BACKFILL.read_text().split(";"):
-            sql = "\n".join(
-                line
-                for line in statement.splitlines()
-                if not line.lstrip().startswith("--")
-            ).strip()
-            if sql.startswith('ALTER TABLE "UserWorkspaceFile"') and "TRIGGER" in sql:
-                await tx.execute_raw(sql)
-            elif sql.startswith("UPDATE"):
-                target = re.match(r'UPDATE "(\w+)"(?:\s+(\w+))?\s+SET\b', sql)
-                assert target is not None, sql
-                table, alias = target.groups()
-                qualifier = alias or f'"{table}"'
-                owner = _OWNER_COLUMN.get(table, f'{qualifier}."userId"')
-                top_level_or = re.search(r"\bOR\b", _top_level(sql), re.IGNORECASE)
-                assert top_level_or is None, sql
-                await tx.execute_raw(f"{sql} AND {owner} = $1", user_id)
+        for sql in _BACKFILL:
+            target = re.match(r'UPDATE "(\w+)"(?:\s+(\w+))?\s+SET\b', sql)
+            assert target is not None, sql
+            table, alias = target.groups()
+            qualifier = alias or f'"{table}"'
+            owner = _OWNER_COLUMN.get(table, f'{qualifier}."userId"')
+            top_level_or = re.search(r"\bOR\b", _top_level(sql), re.IGNORECASE)
+            assert top_level_or is None, sql
+            if table == "UserWorkspaceFile":
+                await tx.execute_raw(_WORKSPACE_FILE_GUARD.format("DISABLE"))
+            await tx.execute_raw(f"{sql} AND {owner} = $1", user_id)
+            if table == "UserWorkspaceFile":
+                await tx.execute_raw(_WORKSPACE_FILE_GUARD.format("ENABLE"))
 
 
 def _top_level(sql: str) -> str:

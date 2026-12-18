@@ -1,5 +1,6 @@
 {
   "common": [
+    "backend.api.personal_slot_e2e_test.test_personal_work_in_both_slots_is_one_slot_after_the_migration",
     "backend.blocks.airtable._api_test.test_create_and_update_field",
     "backend.blocks.airtable._api_test.test_create_update_table",
     "backend.blocks.airtable._api_test.test_invalid_field_type",

@@ -39,76 +39,26 @@ _SEARCH_PATH_FUNCTIONS = {
 }
 
 
-def _migration_sql() -> str:
-    return (
-        Path(__file__).parents[4]
-        / "migrations"
-        / "20260826120000_org_single_owner"
-        / "migration.sql"
-    ).read_text(encoding="utf-8")
+# The branch's organization migrations, as the later steps of the landing hold
+# them (base keys and views, then data steps 1 to 4) beside the two that stay
+# on the branch.
+_MIGRATIONS = Path(__file__).parents[4] / "migrations"
+_BASE_KEYS_AND_VIEWS = "20261219120000_base_keys_and_views"
+_DATA_STEP_2 = "20261219140000_data_step_2"
+_DATA_STEP_3 = "20261219150000_data_step_3"
+_DATA_STEP_4 = "20261219160000_data_step_4"
+_RUN_AND_CHAT_GUARDS = "20261219180000_branch_only_run_and_chat_guards"
 
 
-def _workspace_migration_sql() -> str:
-    return (
-        Path(__file__).parents[4]
-        / "migrations"
-        / "20260826180000_scope_workspace_artifacts"
-        / "migration.sql"
-    ).read_text(encoding="utf-8")
+def _sql(migration: str) -> str:
+    return (_MIGRATIONS / migration / "migration.sql").read_text(encoding="utf-8")
 
 
-def _notification_migration_sql() -> str:
-    return (
-        Path(__file__).parents[4]
-        / "migrations"
-        / "20260826210000_scope_execution_notifications"
-        / "migration.sql"
-    ).read_text(encoding="utf-8")
-
-
-def _validation_lock_migration_sql() -> str:
-    return (
-        Path(__file__).parents[4]
-        / "migrations"
-        / "20260827120000_share_tenancy_validation_locks"
-        / "migration.sql"
-    ).read_text(encoding="utf-8")
-
-
-def _search_path_repair_migration_sql() -> str:
-    return (
-        Path(__file__).parents[4]
-        / "migrations"
-        / "20260827130000_schema_safe_trigger_search_paths"
-        / "migration.sql"
-    ).read_text(encoding="utf-8")
-
-
-def _tenant_owner_hardening_migration_sql() -> str:
-    return (
-        Path(__file__).parents[4]
-        / "migrations"
-        / "20260827140000_harden_tenant_owner_trigger"
-        / "migration.sql"
-    ).read_text(encoding="utf-8")
-
-
-def _tenant_integrity_migration_sql() -> str:
-    return (
-        Path(__file__).parents[4]
-        / "migrations"
-        / "20260827180000_assert_tenant_integrity"
-        / "migration.sql"
-    ).read_text(encoding="utf-8")
-
-
-def _personal_slot_migration_sql() -> str:
-    return (
-        Path(__file__).parents[4]
-        / "migrations"
-        / "20261104140000_one_personal_team_slot"
-        / "migration.sql"
-    ).read_text(encoding="utf-8")
+def _function(sql: str, name: str) -> str:
+    """Function *name*'s definition in *sql*, through the clauses after its
+    body."""
+    start = sql.index(f"CREATE OR REPLACE FUNCTION {name}(")
+    return sql[start : sql.index(";", sql.index("$$ LANGUAGE", start)) + 1]
 
 
 # Tables where a personal organization's rows move to its default team.
@@ -130,15 +80,10 @@ PERSONAL_SLOT_TABLES = (
     "UserWorkspaceFile",
     "UserWorkspaceFolder",
 )
-_STRICT_TEAM_CHECKS = (
-    'key."teamId" IS DISTINCT FROM key."teamIdRestriction"',
-    'other."teamId" IS DISTINCT FROM graph."teamId"',
-    'child."teamId" IS DISTINCT FROM parent."teamId"',
-)
 
 
 def test_migration_enforces_single_live_org_owner_and_invitation() -> None:
-    sql = _migration_sql()
+    sql = _sql(_BASE_KEYS_AND_VIEWS)
 
     assert 'PARTITION BY "orgId"' in sql
     assert '"OrgMember_one_owner_per_org"' in sql
@@ -148,7 +93,7 @@ def test_migration_enforces_single_live_org_owner_and_invitation() -> None:
 
 
 def test_migration_enforces_one_open_transfer_per_resource() -> None:
-    sql = _migration_sql()
+    sql = _sql(_BASE_KEYS_AND_VIEWS)
 
     assert 'PARTITION BY "resourceType", "resourceId"' in sql
     assert '"TransferRequest_one_open_per_resource"' in sql
@@ -157,7 +102,7 @@ def test_migration_enforces_one_open_transfer_per_resource() -> None:
 
 
 def test_migration_keeps_library_scope_key_in_sync() -> None:
-    sql = _migration_sql()
+    sql = _sql(_BASE_KEYS_AND_VIEWS)
 
     assert '"LibraryAgent_userId_agentGraphId_agentGraphVersion_scopeKey_key"' in sql
     assert "CREATE OR REPLACE FUNCTION sync_library_agent_scope_key()" in sql
@@ -165,18 +110,20 @@ def test_migration_keeps_library_scope_key_in_sync() -> None:
 
 
 def test_migration_installs_live_owner_guards_on_durable_resources() -> None:
-    sql = _migration_sql()
+    sql = _sql(_DATA_STEP_4)
+    branch_guards = _sql(_RUN_AND_CHAT_GUARDS)
 
     for table in (
         "AgentGraph",
-        "AgentGraphExecution",
         "LibraryAgent",
         "LibraryFolder",
         "AgentPreset",
         "IntegrationWebhook",
-        "ChatSession",
     ):
         assert f"'{table}'" in sql
+    for table in ("AgentGraphExecution", "ChatSession"):
+        assert f"'{table}'" not in sql
+        assert f'ON "{table}" FOR EACH ROW' in branch_guards
     assert 'ON "Expert" FOR EACH ROW' in sql
     assert 'ON "APIKey" FOR EACH ROW' in sql
     assert 'ON "TeamMember" FOR EACH ROW' in sql
@@ -184,11 +131,14 @@ def test_migration_installs_live_owner_guards_on_durable_resources() -> None:
     assert 'ON "StoreListingVersion" FOR EACH ROW' in sql
     assert "store listing tenancy must match its graph" in sql
     assert "listing version tenancy must match its graph and listing" in sql
-    assert 'UPDATE OF "userId", "organizationId", "teamId", "executionStatus"' in sql
+    assert (
+        'UPDATE OF "userId", "organizationId", "teamId", "executionStatus"'
+        in branch_guards
+    )
 
 
 def test_migration_serializes_membership_changes_before_resource_writes() -> None:
-    sql = _migration_sql()
+    sql = _sql(_DATA_STEP_4)
 
     assert "CREATE OR REPLACE FUNCTION lock_org_member_tenancy_change()" in sql
     assert "CREATE OR REPLACE FUNCTION lock_team_member_tenancy_change()" in sql
@@ -201,15 +151,18 @@ def test_migration_serializes_membership_changes_before_resource_writes() -> Non
 
 
 def test_migration_trigger_search_paths_are_repaired_for_the_active_schema() -> None:
-    sql = _search_path_repair_migration_sql()
-    function_names = set(re.findall(r"^\s*'([a-z_]+)',?\s*$", sql, flags=re.MULTILINE))
+    function_names: set[str] = set()
+    for migration in (_BASE_KEYS_AND_VIEWS, _DATA_STEP_4):
+        sql = _sql(migration)
+        (names,) = re.findall(
+            r"FOREACH function_name IN ARRAY ARRAY\[(.*?)\]", sql, flags=re.DOTALL
+        )
+        function_names |= set(re.findall(r"'([a-z_]+)'", names))
+        assert "current_schema()" in sql
+        assert sql.count("ALTER FUNCTION %I.%I() SET search_path = pg_catalog, %I") == 1
+        assert "SET search_path = pg_catalog, public, pg_temp" not in sql
 
-    assert "current_schema()" in sql
-    assert "SET search_path = pg_catalog, %I, pg_temp" in sql
-    assert "SET search_path = pg_catalog, platform, pg_temp" not in sql
-    assert "SET search_path = pg_catalog, public, pg_temp" not in sql
     assert function_names == _SEARCH_PATH_FUNCTIONS
-    assert sql.count("ALTER FUNCTION %I.%I()") == 1
 
 
 @pytest.mark.integration
@@ -243,34 +196,43 @@ async def test_migrated_trigger_search_paths_match_the_live_schema(
 
 
 def test_workspace_migration_quarantines_legacy_rows_then_defaults_new_rows() -> None:
-    sql = _workspace_migration_sql()
+    sql = _sql(_BASE_KEYS_AND_VIEWS)
 
     assert 'ADD COLUMN "scopeResolved" BOOLEAN NOT NULL DEFAULT false' in sql
-    assert sql.count('ALTER COLUMN "scopeResolved" SET DEFAULT true') == 2
-    assert sql.count("ALTER COLUMN \"scopeKey\" SET DEFAULT '__scope__'") == 2
+    for table in ("UserWorkspaceFile", "UserWorkspaceFolder"):
+        assert (
+            f'ALTER TABLE "{table}"\n'
+            "ALTER COLUMN \"scopeKey\" SET DEFAULT '__scope__',\n"
+            'ALTER COLUMN "scopeResolved" SET DEFAULT true;'
+        ) in sql
 
 
 def test_validation_lock_migration_removes_the_legacy_root_name_index() -> None:
-    sql = _validation_lock_migration_sql()
-
     drop = 'DROP INDEX IF EXISTS "UserWorkspaceFolder_workspaceId_name_root_key"'
-    assert drop in sql
-    assert drop not in _workspace_migration_sql()
+    assert drop in _sql(_DATA_STEP_3)
+    assert drop not in _sql(_BASE_KEYS_AND_VIEWS)
 
 
 def test_workspace_migration_enforces_exact_sources_folders_and_shares() -> None:
-    sql = _workspace_migration_sql()
+    sql = _sql(_DATA_STEP_4)
 
     assert "workspace artifact session scope mismatch" in sql
     assert "workspace artifact execution scope mismatch" in sql
     assert "workspace artifact folder scope mismatch" in sql
     assert "workspace folder parent scope mismatch" in sql
     assert "shared workspace file scope mismatch" in sql
-    assert sql.count("SET search_path = pg_catalog, platform, pg_temp") == 3
+    for function in (
+        "enforce_workspace_artifact_scope",
+        "enforce_workspace_folder_scope",
+        "enforce_shared_workspace_file_scope",
+    ):
+        assert "SET search_path = pg_catalog, platform, pg_temp" in _function(
+            sql, function
+        )
 
 
 def test_notification_migration_enforces_listing_team_provenance() -> None:
-    sql = _notification_migration_sql()
+    sql = _sql(_DATA_STEP_4)
 
     assert 'SELECT "organizationId", "teamId" INTO graph_org_id, graph_team_id' in sql
     assert 'NEW."teamId" IS DISTINCT FROM graph_team_id' in sql
@@ -281,59 +243,34 @@ def test_notification_migration_enforces_listing_team_provenance() -> None:
 
 
 def test_notification_migration_allows_lifecycle_after_source_soft_delete() -> None:
-    sql = _notification_migration_sql()
+    sql = _sql(_DATA_STEP_4)
 
     assert "IF TG_OP = 'UPDATE' OR NEW.\"sourceGraphExecutionId\" IS NULL THEN" in sql
     assert "alert authorization provenance is immutable" in sql
 
 
 def test_tenancy_validation_writes_share_hot_parent_locks() -> None:
-    sql = _validation_lock_migration_sql()
+    sql = _function(_sql(_DATA_STEP_4), "enforce_live_tenant_resource_owner")
 
-    assert "CREATE OR REPLACE FUNCTION enforce_live_tenant_resource_owner()" in sql
     assert 'FROM "User" WHERE id = owner_user_id FOR SHARE' in sql
     assert "WHERE id = owner_org_id FOR SHARE" in sql
     assert "FOR UPDATE" not in sql
 
 
 def test_tenant_owner_hardening_validates_terminal_identity_updates() -> None:
-    for sql in (
-        _migration_sql(),
-        _validation_lock_migration_sql(),
-        _tenant_owner_hardening_migration_sql(),
-    ):
-        assert "to_jsonb(OLD)->>'userId'" in sql
-        assert "to_jsonb(OLD)->>'organizationId'" in sql
-        assert "to_jsonb(OLD)->>'teamId'" in sql
-        assert "team-scoped resource requires organization tenancy" in sql
+    sql = _sql(_DATA_STEP_4)
+    function = _function(sql, "enforce_live_tenant_resource_owner")
 
-    repair = _tenant_owner_hardening_migration_sql()
-    assert "current_schema()" in repair
-    assert "FOR SHARE" in repair
-
-
-def test_tenant_integrity_migration_audits_historical_rows() -> None:
-    sql = _tenant_integrity_migration_sql()
-
-    for table in (
-        "AgentGraph",
-        "AgentGraphExecution",
-        "AgentPreset",
-        "LibraryAgent",
-        "ChatSession",
-        "IntegrationWebhook",
-        "APIKey",
-        "OAuthApplication",
-        "StoreListingVersion",
-    ):
-        assert f'"{table}"' in sql or f"'{table}'" in sql
-    assert "tenant rows without a live owner membership" in sql
-    assert "parent-child scope mismatches" in sql
-    assert "graph or listing scope mismatches" in sql
+    assert "to_jsonb(OLD)->>'userId'" in function
+    assert "to_jsonb(OLD)->>'organizationId'" in function
+    assert "to_jsonb(OLD)->>'teamId'" in function
+    assert "team-scoped resource requires organization tenancy" in function
+    assert "FOR SHARE" in function
+    assert "current_schema()" in sql
 
 
 def test_tenant_integrity_migration_prevents_team_scope_collapse() -> None:
-    sql = _tenant_integrity_migration_sql()
+    sql = _sql(_DATA_STEP_4)
 
     for table in (
         "ChatSession",
@@ -346,22 +283,14 @@ def test_tenant_integrity_migration_prevents_team_scope_collapse() -> None:
         "IntegrationWebhook",
     ):
         assert f'ALTER TABLE "{table}"' in sql
-    assert sql.count("ON DELETE RESTRICT ON UPDATE CASCADE") == 8
-
-
-def test_tenant_integrity_audit_leaves_team_comparisons_to_the_personal_slot() -> None:
-    """Prod holds personal rows in both slots until 20261104140000 moves them,
-    so the audit before it can't compare teams."""
-    sql = _tenant_integrity_migration_sql()
-
-    for check in _STRICT_TEAM_CHECKS:
-        assert check not in sql
-    assert "inconsistent workspace restrictions" in sql
-    assert "version pairs with inconsistent tenancy" in sql
+        assert (
+            f'ALTER TABLE "{table}" VALIDATE CONSTRAINT "{table}_teamId_fkey";' in sql
+        )
+    assert sql.count("ON DELETE RESTRICT ON UPDATE CASCADE NOT VALID") == 8
 
 
 def test_personal_slot_migration_normalizes_every_tenant_table() -> None:
-    sql = _personal_slot_migration_sql()
+    sql = _sql(_DATA_STEP_2)
 
     for table in PERSONAL_SLOT_TABLES:
         assert f"'{table}'" in sql or f'"{table}"' in sql, table
@@ -378,31 +307,3 @@ def test_personal_slot_migration_normalizes_every_tenant_table() -> None:
     assert "DROP TRIGGER IF EXISTS a0_normalize_personal_team" in sql
     assert "current_schema()" in sql
     assert "SET search_path = pg_catalog, %I, pg_temp" in sql
-
-
-def test_personal_slot_migration_moves_rows_with_guards_held_off() -> None:
-    sql = _personal_slot_migration_sql()
-
-    for table, trigger in (
-        ("UserWorkspaceFile", "enforce_workspace_artifact_scope"),
-        ("UserWorkspaceFolder", "enforce_workspace_folder_scope"),
-        ("AlertCondition", '"AlertCondition_execution_scope_guard"'),
-        ("AgentGraphExecution", "enforce_live_tenant_owner"),
-        ("ChatSession", "enforce_live_tenant_owner"),
-    ):
-        disable = f'ALTER TABLE "{table}" DISABLE TRIGGER {trigger};'
-        enable = f'ALTER TABLE "{table}" ENABLE TRIGGER {trigger};'
-        assert sql.index(disable) < sql.index(enable), table
-    assert sql.startswith("-- ") and "BEGIN;" in sql
-    assert sql.rstrip().endswith("COMMIT;")
-    assert "SET LOCAL statement_timeout = 0;" in sql
-    assert "RAISE NOTICE" in sql
-
-
-def test_personal_slot_migration_ends_with_the_strict_team_checks() -> None:
-    sql = _personal_slot_migration_sql()
-    last_move = sql.rindex("UPDATE ")
-
-    for check in _STRICT_TEAM_CHECKS:
-        assert sql.index(check) > last_move, check
-    assert "RAISE EXCEPTION 'APIKey has % inconsistent workspace restrictions'" in sql

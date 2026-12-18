@@ -12,6 +12,7 @@ from backend.copilot.dream.fetch import DreamInput
 from backend.copilot.model import ChatSession
 from backend.copilot.tools import graphiti_forget, graphiti_store
 from backend.data import db, memory_scope
+from backend.util.testing import MIGRATIONS, moved_migration_sql, sql_statements
 
 from . import ingest
 from .falkordb_driver import open_driver
@@ -181,12 +182,24 @@ async def test_persisted_dream_scope_and_original_org_survive_restart(
 
 async def test_migration_retains_legacy_personal_and_expert_namespaces(private_orgs):
     from datetime import timedelta
-    from pathlib import Path
 
     schema = "memory_migration_" + uuid4().hex
-    migration = Path(
-        "migrations/20261016180000_org_private_memory/migration.sql"
-    ).read_text()
+    # The tables came with the additive schema; their fills are in data step 1.
+    migration = [
+        statement
+        for sql in (
+            (MIGRATIONS / folder / "migration.sql").read_text(encoding="utf-8")
+            for folder in (
+                "20261218120003_add_personal_memory_organization",
+                "20261218120004_add_memory_scope_registry",
+            )
+        )
+        for statement in sql_statements(sql)
+    ] + sql_statements(
+        moved_migration_sql(
+            "20261016180000_org_private_memory", "20261219130000_data_step_1"
+        )
+    )
     async with db.prisma.tx(timeout=timedelta(seconds=30)) as tx:
         await tx.execute_raw(f'CREATE SCHEMA "{schema}"')
         await tx.execute_raw(f'SET LOCAL search_path TO "{schema}"')
@@ -207,9 +220,8 @@ async def test_migration_retains_legacy_personal_and_expert_namespaces(private_o
         await tx.execute_raw(
             "INSERT INTO \"Expert\" VALUES ('expert', 'owner', false), ('template', 'owner', true)"
         )
-        for statement in migration.split(";"):
-            if statement.strip():
-                await tx.execute_raw(statement)
+        for statement in migration:
+            await tx.execute_raw(statement)
         anchors = await tx.query_raw('SELECT * FROM "PersonalMemoryOrganization"')
         rows = await tx.query_raw('SELECT * FROM "MemoryScopeRegistry"')
         assert anchors == [{"userId": "owner", "organizationId": "personal"}]

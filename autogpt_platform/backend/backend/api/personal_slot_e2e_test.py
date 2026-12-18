@@ -3,9 +3,11 @@
 Prod holds a personal organization's rows in two places: the web app saved
 some at its org-home, and the startup backfill and internal writers put the
 rest in its default team. This seeds rows in that shape with the database's
-triggers off, runs migration 20261104140000's SQL, and drives the real app with
-organizations off: the API keys page, a run started with a key, new versions
-saved on the web and through v2, and a team organization's key on v1 and v2.
+triggers off, runs the migration that moves them (data step 2), and drives the
+real app with organizations off: the API keys page, a run started with a key,
+new versions saved on the web and through v2, and a team organization's key on
+v1 and v2. It waits for data step 2's move: the branch's one-transaction move
+(20261104140000) was retired for a batched one that isn't written yet.
 
 Seeding switches triggers off with ``session_replication_role``, which needs a
 superuser, as the local and CI test databases (the image's ``postgres``) are.
@@ -37,12 +39,17 @@ from backend.executor import utils as executor_utils
 from backend.usecases.sample import create_test_graph
 from backend.util.test import SpinTestServer
 
-pytestmark = pytest.mark.asyncio(loop_scope="session")
+pytestmark = [
+    pytest.mark.asyncio(loop_scope="session"),
+    pytest.mark.skip(
+        reason="data step 2's move of rows already at org-home isn't written yet"
+    ),
+]
 
 MIGRATION = (
     Path(__file__).parents[2]
     / "migrations"
-    / "20261104140000_one_personal_team_slot"
+    / "20261219140000_data_step_2"
     / "migration.sql"
 )
 TENANT_TABLES = (

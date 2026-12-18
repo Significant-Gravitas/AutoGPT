@@ -1,5 +1,4 @@
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -7,10 +6,23 @@ import pytest_asyncio
 from prisma import Prisma
 
 from backend.data.db import prisma
+from backend.util.testing import moved_migration_sql, sql_statements
 
 pytestmark = pytest.mark.asyncio
 
-_MIGRATIONS = Path(__file__).parents[4] / "migrations"
+# The backfill of the two retired migrations, which the later steps now hold:
+# the fills in data step 1, the skill files' move in data step 2 and the owner
+# keys in data step 3.
+_BACKFILL = sql_statements(
+    moved_migration_sql(
+        "20261016173000_private_experts_skills_org",
+        "20261219130000_data_step_1",
+        "20261219140000_data_step_2",
+        "20261219150000_data_step_3",
+    )
+) + sql_statements(
+    moved_migration_sql("20261016173500_skill_submission_org", "20261219130000_data_step_1")
+)
 
 
 class _Rollback(Exception):
@@ -50,11 +62,7 @@ async def test_backfills_choose_original_owned_personal_org(
     )
     file_id = await _legacy_resources(db, user)
 
-    for name in (
-        "20261016173000_private_experts_skills_org",
-        "20261016173500_skill_submission_org",
-    ):
-        await _apply_backfill(db, name)
+    await _apply_backfill(db)
 
     for table in (
         "Expert",
@@ -228,14 +236,19 @@ async def _legacy_resources(db: Prisma, user: str) -> str:
     return file.id
 
 
-async def _apply_backfill(db: Prisma, migration: str) -> None:
-    for statement in (_MIGRATIONS / migration / "migration.sql").read_text().split(";"):
-        sql = "\n".join(
-            line
-            for line in statement.splitlines()
-            if not line.lstrip().startswith("--")
-        ).strip()
-        if sql.startswith("UPDATE") or (
-            sql.startswith('ALTER TABLE "UserWorkspaceFile"') and "TRIGGER" in sql
-        ):
-            await db.execute_raw(sql)
+async def _apply_backfill(db: Prisma) -> None:
+    """Run the backfill's updates. The skill files' move runs before data step
+    4 adds their guard, so the guard is off around it here."""
+    for sql in _BACKFILL:
+        assert sql.startswith("UPDATE"), sql
+        unguarded = sql.startswith('UPDATE "UserWorkspaceFile"')
+        if unguarded:
+            await db.execute_raw(_WORKSPACE_FILE_GUARD.format("DISABLE"))
+        await db.execute_raw(sql)
+        if unguarded:
+            await db.execute_raw(_WORKSPACE_FILE_GUARD.format("ENABLE"))
+
+
+_WORKSPACE_FILE_GUARD = (
+    'ALTER TABLE "UserWorkspaceFile" {} TRIGGER enforce_workspace_artifact_scope'
+)

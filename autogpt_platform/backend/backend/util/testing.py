@@ -1,14 +1,16 @@
 """Lightweight helpers for tests that must inspect local infrastructure, break
-it on purpose, prove that reads run side by side, or run on a clock they
-control."""
+it on purpose, prove that reads run side by side, run on a clock they
+control, or read the SQL of a migration."""
 
 import asyncio
+import re
 import selectors
 import socket
 from asyncio import open_connection
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, contextmanager
 from functools import cache
+from pathlib import Path
 from typing import Any, NoReturn, Self, TypeVar
 from unittest.mock import patch
 
@@ -350,3 +352,31 @@ async def redis_shard_proxies() -> AsyncIterator[Callable[[str], Awaitable[TcpPr
 
         with patch.object(redis_client, "resolve_shard_for_channel", resolve):
             yield route
+
+
+MIGRATIONS = Path(__file__).parents[2] / "migrations"
+
+
+def moved_migration_sql(source: str, *steps: str) -> str:
+    """What the migrations *steps* (folders under ``migrations/``) hold of the
+    retired branch migration *source*: each part from its ``-- From <source>,``
+    comment to the next ``-- From`` comment, in the order *steps* are given."""
+    parts: list[str] = []
+    for step in steps:
+        text = (MIGRATIONS / step / "migration.sql").read_text(encoding="utf-8")
+        parts += [
+            part
+            for part in re.split(r"(?m)^(?=-- From )", text)[1:]
+            if part.startswith(f"-- From {source},")
+        ]
+    assert parts, f"no part of {steps} came from {source}"
+    return "".join(parts)
+
+
+def sql_statements(sql: str) -> list[str]:
+    """The statements of plain *sql*, without its full-line comments. Not for
+    a function body or a DO block, which hold semicolons of their own."""
+    code = "\n".join(
+        line for line in sql.splitlines() if not line.lstrip().startswith("--")
+    )
+    return [statement.strip() for statement in code.split(";") if statement.strip()]

@@ -1717,7 +1717,7 @@ model LibraryFolder {
   // rules are partial unique indexes, created in migrations
   // 20261008180000_library_folder_name_unique_partial
   // ("LibraryFolder_userId_parentId_name_live_key") and
-  // 20261101130000_library_folder_root_name_per_scope
+  // 20261219120000_base_keys_and_views
   // ("LibraryFolder_userId_scope_name_root_live_key", roots per organization
   // and team).
   @@index([organizationId])
