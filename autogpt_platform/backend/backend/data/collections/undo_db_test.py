@@ -380,6 +380,12 @@ async def test_a_put_back_refuses_a_value_its_field_no_longer_takes(
 async def test_undo_puts_back_a_runs_first_value_when_two_writes_share_a_moment(
     user_id: str, deals: str, graph: str
 ):
+    annual = await db.get_row(user_id, "Deals", key="Annual")
+    assert annual is not None
+    await db.edit_row(
+        user_id, deals, annual.id, {"memo": "Mine"}, based_on=annual.revision
+    )
+    (mine, *_) = await db.row_history(user_id, deals, annual.id)
     run = await _run(user_id, graph)
     for amount in (1, 2):
         await db.update_row(
@@ -400,6 +406,10 @@ async def test_undo_puts_back_a_runs_first_value_when_two_writes_share_a_moment(
     )
     await CollectionRowChange.prisma().update(
         where={"id": first.id}, data={"id": "f" + str(uuid.uuid4())[1:]}
+    )
+    # An edit written before the run, of that same moment, is no change since it.
+    await CollectionRowChange.prisma().update(
+        where={"id": mine.id}, data={"at": first.at}
     )
 
     await db.undo_run(user_id, run)
