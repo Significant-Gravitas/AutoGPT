@@ -122,6 +122,12 @@ async def test_a_personal_accounts_folders_answer_as_on_dev(
 
     root = await sweep.make("made at the top", {"name": "Clients"})
     child = await sweep.make("made inside it", {"name": "Acme", "parent_id": root})
+    # Inside its parent's workspace, whatever the call named.
+    outer, inner = [
+        await prisma.libraryfolder.find_unique_or_raise(where={"id": folder_id})
+        for folder_id in (root, child)
+    ]
+    assert (inner.organizationId, inner.teamId) == (outer.organizationId, outer.teamId)
     await sweep.ask("top level listed", "GET", "")
     await sweep.ask("inside it listed", "GET", f"?parent_id={root}")
     await sweep.ask("tree", "GET", "/tree")

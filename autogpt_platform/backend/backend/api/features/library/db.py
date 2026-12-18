@@ -1967,8 +1967,9 @@ async def _update_graph_in_library_locked(
             else None
         ),
     )
-    # Here, not in update_agent_version_in_library: that also moves an entry
-    # onto someone else's marketplace version, whose org it must never take.
+    # The entry took the version's org and team with it above
+    # (`version_tenancy`), so this moves nothing now; it stays only while a
+    # stale save's guard lives here (`_move_entry_to_version_tenancy`).
     library_agent = await _move_entry_to_version_tenancy(library_agent, created_graph)
 
     if created_graph.is_active:
