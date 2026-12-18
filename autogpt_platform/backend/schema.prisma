@@ -1884,6 +1884,10 @@ model ExpertRoutine {
   // several for one provider, chosen in the chat that set the routine up. A
   // pinned account that is gone fails the step instead of switching accounts.
   credentialPins        Json?
+  // The tool filter (CopilotPermissions) its jobs fire under, written each
+  // time it is switched on. Switching off deletes the jobs, so this is what a
+  // routine switched back on takes its filter from. Null: no filter.
+  permissions           Json?
   // Mirrors AgentPreset.deactivatedByExpertArchive: re-hire resumes exactly
   // what archiving paused, never one the owner had switched off themselves.
   pausedByExpertArchive Boolean   @default(false)

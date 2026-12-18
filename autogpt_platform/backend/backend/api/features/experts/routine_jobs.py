@@ -13,9 +13,12 @@ from datetime import datetime, timezone
 
 import prisma.models
 import prisma.types
+from pydantic import ValidationError
 
+from backend.api.utils.validation_errors import loggable_validation_errors
 from backend.copilot.permissions import CopilotPermissions
 from backend.util.clients import get_scheduler_client
+from backend.util.exceptions import RoutineUnreadableLimitsError
 
 logger = logging.getLogger(__name__)
 
@@ -190,10 +193,16 @@ async def create_routine_schedules(
     user_timezone: str,
     replaces: list[str],
     permissions: CopilotPermissions | None,
-) -> list[str]:
+) -> tuple[list[str], CopilotPermissions | None]:
+    """Create the routine's jobs. Returns their ids and the filter they carry,
+    which the caller stores on the row."""
     scheduler = get_scheduler_client()
     if permissions is None and replaces:
-        permissions = await _replaced_jobs_permissions(user_id, replaces)
+        permissions = await jobs_permissions(user_id, replaces)
+    if permissions is None:
+        # Switching off deletes the jobs, so a routine switched back on has
+        # none to inherit from. The row keeps the filter they carried.
+        permissions = stored_permissions(row)
     created: list[str] = []
     # A one-shot is one job with no cron; a cadence is one job per cron. Both
     # carry ``routine_id``, which is what tells the fire path there is a row
@@ -231,13 +240,31 @@ async def create_routine_schedules(
                     f"#{row.id} after a failed enable: {type(e).__name__}: {e}"
                 )
         raise
-    return created
+    return created, permissions
 
 
-async def _replaced_jobs_permissions(
-    user_id: str, replaces: list[str]
+def stored_permissions(row: prisma.models.ExpertRoutine) -> CopilotPermissions | None:
+    """The filter stored on the row. One that no longer parses refuses the
+    switch rather than letting the routine run with no filter at all."""
+    if row.permissions is None:
+        return None
+    try:
+        return CopilotPermissions.model_validate(row.permissions)
+    except ValidationError as e:
+        logger.error(
+            f"Unreadable tool filter on routine #{row.id}: "
+            f"{loggable_validation_errors(e)}"
+        )
+        raise RoutineUnreadableLimitsError(
+            "This routine's saved tool limits could not be read. Delete it "
+            "and set it up again in chat."
+        ) from e
+
+
+async def jobs_permissions(
+    user_id: str, schedule_ids: list[str]
 ) -> CopilotPermissions | None:
-    """The filter the jobs being replaced fire under, if they have one."""
+    """The filter the routine's jobs *schedule_ids* fire under, if they have one."""
     jobs = await get_scheduler_client().get_execution_schedules(
         user_id=user_id, kind="copilot_turn", include_paused=True
     )
@@ -246,7 +273,7 @@ async def _replaced_jobs_permissions(
             job.permissions
             for job in jobs
             if job.kind == "copilot_turn"
-            and job.id in replaces
+            and job.id in schedule_ids
             and job.permissions is not None
         ),
         None,

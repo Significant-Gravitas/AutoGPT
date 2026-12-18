@@ -7,8 +7,10 @@ ship unattended standing work fails in a fast test rather than on someone's
 account.
 """
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import prisma
 import prisma.enums
 import prisma.models
 import pytest
@@ -25,6 +27,7 @@ from backend.api.features.experts.routines import (
     _session_mode,
     create_routine,
     delete_routine,
+    disable_routine,
     enable_routine,
 )
 from backend.copilot.credential_selection import CredentialPin
@@ -505,6 +508,7 @@ def _row() -> MagicMock:
         title="Pulse",
         sessionMode=prisma.enums.ExpertRoutineSession.FRESH,
         sessionId=None,
+        permissions=None,
     )
 
 
@@ -555,3 +559,181 @@ async def test_delete_routine_gives_up_on_a_routine_that_keeps_changing():
 
     assert table.delete_many.await_count == 3
     forget.assert_not_awaited()
+
+
+class _FakeScheduler:
+    """Jobs held in memory, each with the filter it was created under."""
+
+    def __init__(self) -> None:
+        self.jobs: dict[str, CopilotTurnJobInfo] = {}
+
+    async def add_copilot_turn_schedule(self, **kwargs) -> CopilotTurnJobInfo:
+        job = CopilotTurnJobInfo(
+            user_id=kwargs["user_id"],
+            message=kwargs["message"],
+            routine_id=kwargs["routine_id"],
+            permissions=kwargs["permissions"],
+            id=f"job-{len(self.jobs) + 1}",
+            name=kwargs["name"],
+            next_run_time="",
+        )
+        self.jobs[job.id] = job
+        return job
+
+    async def get_execution_schedules(self, **_) -> list[CopilotTurnJobInfo]:
+        return list(self.jobs.values())
+
+    async def delete_schedule(self, schedule_id: str, **_) -> None:
+        self.jobs.pop(schedule_id, None)
+
+
+async def _switch(
+    action,
+    stored: dict,
+    scheduler: _FakeScheduler,
+    *,
+    fail_on: str | None = None,
+    **kwargs,
+) -> SimpleNamespace:
+    """Run *action* against one routine row held in *stored*; a row update
+    that writes *fail_on* raises instead."""
+
+    async def update(*, where, data):
+        if fail_on in data:
+            raise RuntimeError("database unavailable")
+        stored.update(
+            {k: v.data if isinstance(v, prisma.Json) else v for k, v in data.items()}
+        )
+        return SimpleNamespace(**stored)
+
+    async def update_many(*, where, data):
+        if stored["scheduleIds"] != where["scheduleIds"]["equals"]:
+            return 0
+        await update(where=where, data=data)
+        return 1
+
+    table = MagicMock(
+        update=AsyncMock(side_effect=update),
+        update_many=AsyncMock(side_effect=update_many),
+    )
+    with (
+        patch(
+            f"{_ROUTINES}._owned_routine",
+            AsyncMock(side_effect=lambda *_: SimpleNamespace(**stored)),
+        ),
+        patch(f"{_ROUTINES}.get_user_by_id", AsyncMock(return_value=None)),
+        patch(f"{_ROUTINES}.get_scheduler_client", return_value=scheduler),
+        patch(f"{_ROUTINES}.forget_routine", AsyncMock()),
+        patch(f"{_ROUTINES}.to_model", side_effect=lambda row: row),
+        patch(
+            "backend.api.features.experts.routine_jobs.get_scheduler_client",
+            return_value=scheduler,
+        ),
+        patch.object(prisma.models.ExpertRoutine, "prisma", return_value=table),
+    ):
+        return await action("user-1", None, "routine-1", **kwargs)
+
+
+def _stored_row(**overrides) -> dict:
+    return {
+        "id": "routine-1",
+        "key": None,
+        "title": "Pulse",
+        "prompt": "Check in",
+        "asks": [],
+        "customizedAt": None,
+        "crons": ["0 9 * * *"],
+        "runAt": None,
+        "sessionMode": prisma.enums.ExpertRoutineSession.FRESH,
+        "sessionId": None,
+        "scheduleIds": [],
+        "permissions": None,
+        **overrides,
+    }
+
+
+async def test_a_routine_switched_off_and_on_keeps_its_tool_filter():
+    """Switching off deletes the jobs, so the switch back on from the app, which
+    passes no filter, has no job to inherit one from. Without the row's copy the
+    routine came back with no filter at all."""
+    stored = _stored_row()
+    scheduler = _FakeScheduler()
+
+    await _switch(enable_routine, stored, scheduler, permissions=_LIMITS)
+    await _switch(disable_routine, stored, scheduler)
+    assert scheduler.jobs == {}
+
+    await _switch(enable_routine, stored, scheduler)
+
+    (job,) = scheduler.jobs.values()
+    assert job.permissions == _LIMITS
+    assert CopilotPermissions.model_validate(stored["permissions"]) == _LIMITS
+
+
+async def test_a_routine_whose_stored_filter_is_unreadable_does_not_switch_on():
+    # Running it with no filter is the one outcome the stored filter exists to
+    # prevent, so a value that no longer parses refuses the switch instead.
+    stored = _stored_row(permissions={"tools": "not a list"})
+    scheduler = _FakeScheduler()
+
+    with pytest.raises(ValueError, match="tool limits"):
+        await _switch(enable_routine, stored, scheduler)
+    assert scheduler.jobs == {}
+
+
+async def test_a_routine_switched_on_before_its_row_kept_a_filter_keeps_it():
+    """A routine switched on before the row stored a filter has it only on its
+    jobs. Switching it off saves that copy, so the switch back on from the app
+    still runs under it."""
+    stored = _stored_row()
+    scheduler = _FakeScheduler()
+    await _switch(enable_routine, stored, scheduler, permissions=_LIMITS)
+    stored["permissions"] = None
+
+    await _switch(disable_routine, stored, scheduler)
+    assert CopilotPermissions.model_validate(stored["permissions"]) == _LIMITS
+
+    await _switch(enable_routine, stored, scheduler)
+
+    (job,) = scheduler.jobs.values()
+    assert job.permissions == _LIMITS
+
+
+async def test_a_switch_off_that_fails_after_deleting_the_jobs_keeps_the_filter():
+    """The jobs hold the only copy of an older routine's filter, so it reaches
+    the row before they go. A switch-off that fails after deleting them, then
+    is tried again, still leaves a switch back on from the app under it."""
+    stored = _stored_row()
+    scheduler = _FakeScheduler()
+    await _switch(enable_routine, stored, scheduler, permissions=_LIMITS)
+    stored["permissions"] = None
+
+    with pytest.raises(RuntimeError):
+        await _switch(disable_routine, stored, scheduler, fail_on="scheduleIds")
+    assert scheduler.jobs == {}
+
+    await _switch(disable_routine, stored, scheduler)
+    await _switch(enable_routine, stored, scheduler)
+
+    (job,) = scheduler.jobs.values()
+    assert job.permissions == _LIMITS
+
+
+async def test_a_switch_off_does_not_save_an_old_filter_over_a_newer_switch_on():
+    """A switch-on that lands while a switch-off reads the old jobs' filter
+    stores its own on the row, and the switch-off must not write the old one
+    over it."""
+    stored = _stored_row()
+    scheduler = _FakeScheduler()
+    await _switch(enable_routine, stored, scheduler, permissions=_LIMITS)
+    stored["permissions"] = None
+
+    async def switched_on_meanwhile(*_):
+        stored["scheduleIds"] = ["job-newer"]
+        stored["permissions"] = _OWN.model_dump(mode="json")
+        return _LIMITS
+
+    with patch(f"{_ROUTINES}.jobs_permissions", side_effect=switched_on_meanwhile):
+        await _switch(disable_routine, stored, scheduler)
+
+    assert CopilotPermissions.model_validate(stored["permissions"]) == _OWN
