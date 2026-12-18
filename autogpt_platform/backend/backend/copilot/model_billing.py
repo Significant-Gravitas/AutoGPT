@@ -1,14 +1,16 @@
 """Recover platform-funded generations without replaying chat or sending a new request."""
 
+from datetime import datetime, timezone
+
 from backend.blocks.model_catalog.blocks import (
     FalModelCatalogBlock,
     ReplicateModelCatalogBlock,
 )
 from backend.blocks.model_catalog.jobs import Receipt, reconcile_jobs
 from backend.blocks.model_catalog.providers import Catalog
-from backend.data.credit import UsageTransactionMetadata
+from backend.data.credit import UsageTransactionMetadata, model_refund_key
 from backend.data.db_accessors import credit_db
-from backend.data.expert_spend import add_weekly_spend
+from backend.data.expert_spend import refund_expert_spend
 from backend.integrations.credentials_store import (
     fal_credentials,
     replicate_credentials,
@@ -34,7 +36,14 @@ async def refund_model_run(receipt: Receipt, amount: int) -> None:
         ),
     )
     if receipt.expert_id and Settings().config.enable_credit:
-        await add_weekly_spend(receipt.expert_id, -amount)
+        await refund_expert_spend(
+            receipt.expert_id,
+            amount,
+            refund_key=model_refund_key(
+                receipt.user_id, receipt.session_id, receipt.node_exec_id
+            ),
+            charged_at=datetime.fromtimestamp(receipt.submitted_at, tz=timezone.utc),
+        )
 
 
 async def settle_pending_runs() -> None:

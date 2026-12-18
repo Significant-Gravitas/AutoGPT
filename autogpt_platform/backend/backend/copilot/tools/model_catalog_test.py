@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 from cryptography.fernet import Fernet
+from fakeredis.aioredis import FakeRedis
 
 from backend.blocks import get_block
 from backend.blocks.fal._auth import TEST_CREDENTIALS
@@ -20,6 +21,7 @@ from backend.copilot.capabilities.index import CapabilityIndex
 from backend.copilot.capabilities.registry import build_entries
 from backend.copilot.capabilities.sources.blocks import _block_entry
 from backend.copilot.tools import TOOL_GROUPS, TOOL_REGISTRY
+from backend.data import expert_spend
 from backend.integrations.credentials_store import (
     fal_credentials,
     replicate_credentials,
@@ -56,37 +58,6 @@ OUTPUT_SCHEMA = {
 PREPARE = {"action": "prepare", "model_id": MODEL, "inputs": INPUTS}
 
 
-class Store(dict):
-    def lock(self, key, **kwargs):
-        async def acquire():
-            return await self.set(key, 1, ex=300, nx=True)
-
-        return AsyncMock(
-            acquire=acquire, release=AsyncMock(side_effect=lambda: self.pop(key, None))
-        )
-
-    async def zadd(self, name, mapping):
-        self.setdefault(name, {}).update(mapping)
-
-    async def zrem(self, name, key):
-        self[name].pop(key, None)
-
-    async def zrangebyscore(self, name, low, high, **kwargs):
-        return list(self.setdefault(name, {}))
-
-    async def get(self, key):
-        return super().get(key)
-
-    async def set(self, key, value, ex, nx=False):
-        if nx and key in self:
-            return False
-        self[key] = value
-        return True
-
-    async def delete(self, key):
-        self.pop(key, None)
-
-
 def _content(name):
     return {
         "content": {
@@ -105,10 +76,15 @@ class Service:
         self.confidence = "exact"
         self.state = "IN_QUEUE"
         self.stored = AsyncMock(return_value="workspace://movie.mp4")
-        self.store = Store()
+        self.store = FakeRedis(decode_responses=True)
         self.credential = fal_credentials
         self.block = FalModelCatalogBlock
         self.metric = "image_output_count"
+
+    async def reconcile(self):
+        for key in await self.store.zrange(jobs.PENDING, 0, -1):
+            await self.store.zadd(jobs.PENDING, {key: 0})
+        await model_billing.settle_pending_runs()
 
     async def run(self, **data):
         response = await RunBlockTool()._execute(
@@ -289,8 +265,17 @@ def service(monkeypatch):
         lambda: MagicMock(spend_approval_required=service.approval),
     )
     monkeypatch.setattr(helpers, "charge_credits", AsyncMock())
-    monkeypatch.setattr(helpers, "add_weekly_spend", AsyncMock())
-    monkeypatch.setattr(model_billing, "add_weekly_spend", AsyncMock())
+    monkeypatch.setattr(
+        helpers, "metered_expert_id", AsyncMock(return_value="video-expert")
+    )
+    monkeypatch.setattr(
+        expert_spend, "get_redis_async", AsyncMock(return_value=service.store)
+    )
+    monkeypatch.setattr(
+        model_billing,
+        "Settings",
+        lambda: MagicMock(config=MagicMock(enable_credit=True)),
+    )
     monkeypatch.setattr(model_billing, "credit_db", lambda: service.wallet)
     monkeypatch.setattr(jobs, "get_redis_async", AsyncMock(return_value=service.store))
     monkeypatch.setattr(encryption, "ENCRYPTION_KEY", Fernet.generate_key().decode())
@@ -396,11 +381,11 @@ async def test_replicate_prices_output_count_and_rejects_unknown_units(service):
 async def test_background_refund_survives_interrupted_chat(service):
     token = (await service.run(**PREPARE))["request_id"]
     await service.run(action="run", request_id=token)
-    await model_billing.settle_pending_runs()
+    await service.reconcile()
     assert service.wallet.paid == 21
     service.state = "FAILED"
-    await model_billing.settle_pending_runs()
-    await model_billing.settle_pending_runs()
+    await service.reconcile()
+    await service.reconcile()
     assert service.wallet.debits == [21, -21]
     assert (await service.run(action="status", request_id=token))[
         "credits_charged"
@@ -412,7 +397,7 @@ async def test_background_charge_does_not_consume_the_result(service):
     token = (await service.run(**PREPARE))["request_id"]
     await service.run(action="run", request_id=token)
     service.state = "COMPLETED"
-    await model_billing.settle_pending_runs()
+    await service.reconcile()
     assert service.wallet.debits == [21, -6]
     service.stored.assert_not_awaited()
     result = await service.run(action="status", request_id=token)
@@ -472,7 +457,7 @@ async def test_late_fal_bill_only_returns_the_difference(service):
     first = await service.run(action="status", request_id=token)
     assert first["credits_reserved"] == 21 and service.wallet.paid == 21
     service.billed = "0.06"
-    await model_billing.settle_pending_runs()
+    await service.reconcile()
     last = await service.run(action="status", request_id=token)
     assert last["credits_charged"] == 9 and service.wallet.debits == [21, -12]
     service.stored.assert_awaited_once()
@@ -546,3 +531,102 @@ async def test_model_refund_retries_use_the_same_wallet_transaction(monkeypatch)
     first, second = transactions.await_args_list
     assert first.kwargs["transaction_key"]
     assert first.kwargs["transaction_key"] == second.kwargs["transaction_key"]
+
+
+async def test_pending_index_failure_never_leaves_an_untracked_receipt(service):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.store.set(jobs.PENDING, "wrong type")
+    assert "error" in await service.run(action="run", request_id=token)
+    assert not await service.store.keys("*:job")
+    assert service.wallet.paid == 0
+
+
+async def test_cancel_during_registration_still_allows_background_refund(
+    service, monkeypatch
+):
+    token = (await service.run(**PREPARE))["request_id"]
+    registered = asyncio.Event()
+    resume = asyncio.Event()
+    register = jobs.register_pending_item
+
+    async def pause_after_commit(*args, **kwargs):
+        await register(*args, **kwargs)
+        registered.set()
+        await resume.wait()
+
+    monkeypatch.setattr(jobs, "register_pending_item", pause_after_commit)
+    async with asyncio.timeout(10):
+        task = asyncio.create_task(service.run(action="run", request_id=token))
+        try:
+            await registered.wait()
+            task.cancel()
+        finally:
+            resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert service.wallet.debits == [21]
+    service.state = "FAILED"
+    await service.reconcile()
+    assert service.wallet.debits == [21, -21]
+    assert not await service.store.zcard(jobs.PENDING)
+
+
+async def test_refund_retry_after_receipt_write_failure_adjusts_both_windows_once(
+    service, monkeypatch
+):
+    from prisma.errors import UniqueViolationError
+
+    from backend.data.credit import UserCredit
+
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state = "COMPLETED"
+    wallet = UserCredit()
+    transactions = AsyncMock(
+        side_effect=[
+            (985, "tx"),
+            UniqueViolationError({"error": "duplicate", "user_facing_error": {}}),
+        ]
+    )
+    monkeypatch.setattr(wallet, "_add_transaction", transactions)
+    monkeypatch.setattr(wallet, "_auto_top_up_after_spend", AsyncMock())
+    monkeypatch.setattr(wallet, "_get_credits", AsyncMock(return_value=(985, None)))
+    monkeypatch.setattr(model_billing, "credit_db", lambda: wallet)
+    with monkeypatch.context() as failed:
+        failed.setattr(
+            jobs, "_save", AsyncMock(side_effect=ConnectionError("lost receipt write"))
+        )
+        await service.reconcile()
+    assert await service.store.zcard(jobs.PENDING) == 1
+    await service.reconcile()
+    assert not await service.store.zcard(jobs.PENDING)
+    assert transactions.await_count == 2
+    assert await expert_spend.get_spend("video-expert", "day") == 15
+    assert await expert_spend.get_spend("video-expert", "week") == 15
+    assert (await service.run(action="status", request_id=token))[
+        "credits_charged"
+    ] == 15
+
+
+async def test_lost_redis_reply_after_registration_does_not_refund_twice(
+    service, monkeypatch
+):
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+
+    token = (await service.run(**PREPARE))["request_id"]
+    evaluate = service.store.eval
+
+    async def lose_reply(script, count, *args, **kwargs):
+        result = await evaluate(script, count, *args, **kwargs)
+        if args[0] == jobs.PENDING:
+            raise RedisTimeoutError("response lost after write")
+        return result
+
+    with monkeypatch.context() as fault:
+        fault.setattr(service.store, "eval", lose_reply)
+        result = await service.run(action="run", request_id=token)
+    assert result["status"] == "pending"
+    assert service.wallet.debits == [21]
+    service.state = "FAILED"
+    await service.reconcile()
+    assert service.wallet.debits == [21, -21]

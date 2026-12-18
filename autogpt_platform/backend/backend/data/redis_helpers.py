@@ -27,6 +27,8 @@ from enum import IntEnum
 from typing import Any, cast
 
 from redis.crc import key_slot
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from backend.data.redis_client import AsyncRedisClient, RedisClient
 
@@ -302,6 +304,26 @@ if count >= tonumber(ARGV[4]) then
 end
 redis.call('ZADD', KEYS[1], ARGV[2], ARGV[1])
 redis.call('EXPIRE', KEYS[1], ARGV[5])
+return 1
+"""
+
+
+_REGISTER_PENDING_ITEM_LUA = """
+if redis.call('EXISTS', KEYS[2]) == 0 then
+    redis.call('ZADD', KEYS[1], ARGV[1], KEYS[2])
+    redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[3])
+end
+return 1
+"""
+
+
+_ADJUST_COUNTER_ONCE_LUA = """
+if redis.call('EXISTS', KEYS[2]) == 0 then
+    if redis.call('EXISTS', KEYS[1]) == 1 then
+        redis.call('INCRBYFLOAT', KEYS[1], ARGV[1])
+    end
+    redis.call('SET', KEYS[2], '1', 'EX', ARGV[2])
+end
 return 1
 """
 
@@ -773,3 +795,48 @@ async def string_compare_and_set(
         ),
     )
     return int(result) == 1
+
+
+async def register_pending_item(
+    redis: AsyncRedisClient, index: str, key: str, value: str, *, due: float, ttl: int
+) -> None:
+    """Publish one expiring record together with its sorted-set entry.
+
+    ZADD must succeed before the record is visible. A MULTI/EXEC pipeline
+    would still run SET after a wrong-type error on the index. On a lost
+    reply a retry must leave any subsequent changes to the record intact.
+    """
+    if key_slot(index.encode()) != key_slot(key.encode()) or ttl <= 0:
+        raise ValueError("Pending item needs a positive TTL and the index's Redis slot")
+    try:
+        await cast(
+            Any,
+            redis.eval(
+                _REGISTER_PENDING_ITEM_LUA, 2, index, key, str(due), value, str(ttl)
+            ),
+        )
+    except (RedisTimeoutError, RedisConnectionError):
+        # An acknowledgement can be lost after the script committed. Do
+        # not let the caller refund a job the scheduler is already tracking.
+        if not await redis.exists(key):
+            raise
+
+
+async def adjust_counter_once(
+    redis: AsyncRedisClient, key: str, amount: float, *, operation_id: str, ttl: int
+) -> None:
+    """Apply an adjustment once to an existing counter, preserving its expiry."""
+    marker = f"{{{key}}}:applied:{operation_id}"
+    if ttl <= 0 or key_slot(key.encode()) != key_slot(marker.encode()):
+        raise ValueError("Adjustment needs a positive TTL and the counter’s Redis slot")
+    await cast(
+        Any,
+        redis.eval(
+            _ADJUST_COUNTER_ONCE_LUA,
+            2,
+            key,
+            marker,
+            str(amount),
+            str(ttl),
+        ),
+    )

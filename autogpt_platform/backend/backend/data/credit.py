@@ -103,6 +103,12 @@ POSTGRES_INT_MIN = -2147483648
 BillingCycle = Literal["monthly", "yearly"]
 
 
+def model_refund_key(
+    user_id: str, chat_session_id: str | None, node_exec_id: str
+) -> str:
+    return f"model-refund:{user_id}:{chat_session_id}:{node_exec_id}"
+
+
 class UsageTransactionMetadata(BaseModel):
     graph_exec_id: str | None = None
     graph_id: str | None = None
@@ -861,7 +867,9 @@ class UserCredit(UserCreditBase):
             and metadata.reason == "copilot_model_refund"
             and metadata.node_exec_id
         ):
-            refund_key = f"model-refund:{user_id}:{metadata.chat_session_id}:{metadata.node_exec_id}"
+            refund_key = model_refund_key(
+                user_id, metadata.chat_session_id, metadata.node_exec_id
+            )
         try:
             balance, _ = await self._add_transaction(
                 user_id=user_id,

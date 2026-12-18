@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from backend.data.redis_client import get_redis, get_redis_async
+from backend.data.redis_helpers import adjust_counter_once
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,21 @@ async def add_weekly_spend(expert_id: str, amount: float) -> None:
         logger.warning(
             f"Failed to record spend for expert #{expert_id}: "
             f"{type(e).__name__}: {e}"
+        )
+
+
+async def refund_expert_spend(
+    expert_id: str, amount: int, *, refund_key: str, charged_at: datetime
+) -> None:
+    """Retry each original bucket independently if reconciliation is interrupted."""
+    redis = await get_redis_async()
+    for window in ("week", "day"):
+        await adjust_counter_once(
+            redis,
+            spend_key(expert_id, window, charged_at),
+            -amount,
+            operation_id=refund_key,
+            ttl=_KEY_TTL_SECONDS[window],
         )
 
 

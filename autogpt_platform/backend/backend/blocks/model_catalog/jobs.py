@@ -14,6 +14,7 @@ from redis.asyncio.lock import Lock as AsyncRedisLock
 
 from backend.data.execution import ExecutionContext
 from backend.data.redis_client import get_redis_async
+from backend.data.redis_helpers import register_pending_item
 from backend.util.encryption import JSONCryptor
 
 from .costs import credits
@@ -75,6 +76,11 @@ def _key(
         ]
     )
     return f"model-run:{scope}"
+
+
+def _job_key(key: str) -> str:
+    # Redis Cluster hashes the text inside braces to the same slot as PENDING.
+    return f"{{{PENDING}}}:{key}:job"
 
 
 async def _save(key: str, value: BaseModel, ttl: int) -> None:
@@ -202,11 +208,31 @@ class Jobs:
             usd=quote.usd,
             outputs=quote.outputs,
         )
-        job_key = key + ":job"
-        await _save(job_key, receipt, JOB_TTL)
-        record(quote.usd)
+        job_key = _job_key(key)
         if debited:
-            await redis.zadd(PENDING, {job_key: time.time() + 60})
+            from backend.copilot.pending_messages import finish_despite_cancellation
+
+            async def register() -> None:
+                await register_pending_item(
+                    redis,
+                    PENDING,
+                    job_key,
+                    JSONCryptor().encrypt(receipt.model_dump(mode="json")),
+                    due=receipt.submitted_at + 60,
+                    ttl=JOB_TTL,
+                )
+                record(quote.usd)
+
+            # Once accepted, finish registration and metering together before
+            # the chat runner settles a cancelled tool call.
+            registration = asyncio.create_task(register())
+            try:
+                await asyncio.shield(registration)
+            except asyncio.CancelledError:
+                await finish_despite_cancellation(registration)
+                raise
+        else:
+            await _save(job_key, receipt, JOB_TTL)
         return {
             "request_id": token,
             "status": "pending",
@@ -215,7 +241,7 @@ class Jobs:
         }
 
     async def status(self, token: str, refund: Refund) -> Schema:
-        key = self.key(token) + ":job"
+        key = _job_key(self.key(token))
         redis = await get_redis_async()
         if not await redis.get(key) and await redis.get(self.key(token) + ":submitted"):
             return {
