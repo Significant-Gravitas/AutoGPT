@@ -69,17 +69,24 @@ def _reply(tier: str, auth: str, cost: float = 0.002) -> MagicMock:
 
 @pytest.fixture
 def models():
+    """Jev and Sonnet mocked, with the aux client on OpenRouter and the gate's
+    first stage on Jev, whatever the local settings say."""
     jev, llm = AsyncMock(), AsyncMock()
     with (
         patch(f"{_STAGES}.call_jev", jev),
         patch(f"{_STAGES}._jev_key", "test-key"),
+        patch(f"{_STAGES}.config.gate_first_stage", "jev"),
         patch(f"{_STAGES}.call_provider_openai_compat_sync", llm),
         patch("backend.copilot.service._get_aux_client", MagicMock()),
         patch.object(
             ChatConfig, "aux_uses_openrouter", new_callable=PropertyMock
         ) as on_openrouter,
+        patch.object(
+            ChatConfig, "aux_provider_label", new_callable=PropertyMock
+        ) as transport,
     ):
         on_openrouter.return_value = True
+        transport.return_value = "open_router"
         yield jev, llm
 
 
@@ -271,11 +278,19 @@ async def test_a_call_past_sonnets_cap_is_an_ask_before_any_model_or_prompt(
     assert verdict.prompt_chars > 160_000
 
 
-async def test_without_a_jev_key_sonnet_decides_and_no_jev_failure_is_counted(models):
+@pytest.mark.parametrize(
+    "setting, value",
+    [("_jev_key", ""), ("config.gate_first_stage", "none")],
+    ids=["no_key", "gate_first_stage_off"],
+)
+async def test_where_jev_is_off_sonnet_decides_and_no_jev_failure_is_counted(
+    models, setting, value
+):
     jev, llm = models
     llm.return_value = _reply("contained", "explicit")
 
-    with patch(f"{_STAGES}._jev_key", ""):
+    # The gate's own first stage off keeps the judges from TypeSafe too.
+    with patch(f"{_STAGES}.{setting}", value):
         verdict = await judge_tuned(_CALL)
 
     jev.assert_not_awaited()
@@ -285,6 +300,31 @@ async def test_without_a_jev_key_sonnet_decides_and_no_jev_failure_is_counted(mo
         0,
         None,
     )
+
+
+@pytest.mark.parametrize(
+    "transport, sent",
+    [
+        ("open_router", "anthropic/claude-sonnet-5.5"),
+        ("anthropic", "claude-sonnet-5-5"),
+    ],
+)
+async def test_sonnet_is_named_as_the_aux_transport_expects(models, transport, sent):
+    _, llm = models
+    llm.return_value = _reply("contained", "explicit")
+
+    with (
+        patch(f"{_STAGES}.config.gate_tuned_llm_model", "anthropic/claude-sonnet-5.5"),
+        patch.object(
+            ChatConfig,
+            "aux_provider_label",
+            new_callable=PropertyMock,
+            return_value=transport,
+        ),
+    ):
+        await judge_sonnet(_CALL)
+
+    assert llm.await_args.kwargs["model"] == sent
 
 
 async def test_sonnet_is_asked_again_once_and_then_recorded_as_failed(models):

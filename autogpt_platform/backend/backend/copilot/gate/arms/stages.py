@@ -51,9 +51,10 @@ class Usage(BaseModel):
 
 
 def jev_configured() -> bool:
-    """Whether this deployment has a TypeSafe key; without one Jev is never
-    asked, which is not a Jev failure."""
-    return bool(_jev_key)
+    """Whether this deployment sends the gate's calls to TypeSafe: it has a key
+    and the gate's own first stage is Jev. Otherwise Jev is never asked, which
+    is not a Jev failure."""
+    return bool(_jev_key) and config.gate_first_stage == "jev"
 
 
 def jev_prompt(call: ArmCall) -> Prompt | None:
@@ -154,7 +155,7 @@ async def llm(prompt: str) -> tuple[Answer | None, Usage]:
     try:
         response = await call_provider_openai_compat_sync(
             client=_get_aux_client(),
-            model=config.gate_tuned_llm_model,
+            model=_aux_model(),
             messages=[
                 {"role": "system", "content": RUBRIC},
                 {"role": "user", "content": prompt},
@@ -169,6 +170,16 @@ async def llm(prompt: str) -> tuple[Answer | None, Usage]:
         logger.warning("Tuned shadow judge: the LLM failed", exc_info=True)
         return None, Usage()
     return parse_answer(text), usage
+
+
+def _aux_model() -> str:
+    """Sonnet as the aux client's transport names it: OpenRouter routes by the
+    ``vendor/model`` slug, and Anthropic's own endpoint rejects the vendor
+    prefix and dotted versions, as the chat title's call handles them."""
+    model = config.gate_tuned_llm_model
+    if config.aux_provider_label != "anthropic":
+        return model
+    return model.split("/", 1)[-1].replace(".", "-")
 
 
 def _extra_body() -> dict[str, Any] | None:

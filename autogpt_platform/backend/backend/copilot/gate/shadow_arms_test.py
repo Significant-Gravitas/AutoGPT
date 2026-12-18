@@ -131,7 +131,7 @@ async def test_a_raising_launch_costs_neither_the_call_nor_the_shadows_judgement
         judge=AsyncMock(return_value=finding),
         also=raising,
     )
-    await asyncio.gather(*action_shadow._in_flight)
+    await asyncio.wait_for(asyncio.gather(*action_shadow._in_flight), timeout=10)
 
     (sent,) = shadow_capture.call_args_list
     assert sent.args[1] == PostHogEvent.CHAT_GATE_SHADOW_DECISION
@@ -468,7 +468,7 @@ async def test_the_shadow_hands_its_inputs_and_event_to_the_judges(mocker):
         judge=AsyncMock(return_value=action_shadow.unjudged(Effect.SHELL, None)),
         also=also,
     )
-    await asyncio.gather(*action_shadow._in_flight)
+    await asyncio.wait_for(asyncio.gather(*action_shadow._in_flight), timeout=10)
 
     also.assert_called_once()
     read, event = also.call_args.args
@@ -581,16 +581,45 @@ async def test_a_block_lookup_that_fails_leaves_the_shadows_own_inputs_whole(
     assert (read.arm_call, read.arms_failed) == (None, True)
 
 
-def test_each_judge_has_its_own_version_and_a_new_model_moves_it(judges, mocker):
+@pytest.mark.parametrize(
+    "owner, setting, value",
+    [
+        (shadow_arms.config, "gate_tuned_llm_model", "anthropic/claude-sonnet-6"),
+        (shadow_arms.config, "gate_jev_timeout_s", 9.0),
+        (shadow_arms, "LLM_TIMEOUT_S", 99.0),
+    ],
+    ids=["sonnet", "jev_timeout", "llm_timeout"],
+)
+def test_each_judge_has_its_own_version_and_its_settings_move_it(
+    judges, mocker, owner, setting, value
+):
     before = {name: shadow_arms.arm_version(name) for name in ("tuned", "sonnet")}
-    mocker.patch.object(
-        shadow_arms.config, "gate_tuned_llm_model", "anthropic/claude-sonnet-6"
-    )
+    mocker.patch.object(owner, setting, value)
     shadow_arms.arm_version.cache_clear()
     after = {name: shadow_arms.arm_version(name) for name in ("tuned", "sonnet")}
 
     assert before["tuned"] != before["sonnet"]
     assert all(after[name] != before[name] for name in before)
+
+
+def test_the_judges_read_the_arguments_as_proposed():
+    proposed = {"graph": {"nodes": [{"id": "a"}]}}
+
+    call, failed = shadow_arms.arm_call(
+        Snapshot(rows=()),
+        tool_name="create_agent",
+        args_of=lambda: proposed,
+        user_messages=[],
+        subject=None,
+        effect=Effect.PLATFORM,
+        files=None,
+    )
+    # The tool rewrites its own arguments as it runs, before the judges read.
+    proposed["graph"]["nodes"].append({"id": "b"})
+    proposed["graph"]["version"] = 2
+
+    assert not failed and call is not None
+    assert call.args == {"graph": {"nodes": [{"id": "a"}]}}
 
 
 def test_the_event_takes_only_codes_and_numbers_from_a_verdict():

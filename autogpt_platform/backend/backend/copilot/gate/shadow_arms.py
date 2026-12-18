@@ -11,6 +11,7 @@ shadow its judgement.
 import asyncio
 import functools
 import hashlib
+import json
 import logging
 import time
 from typing import Any, Awaitable, Callable
@@ -28,7 +29,13 @@ from backend.util.posthog_events import PostHogEvent
 from .action_shadow import Inputs, chat_unit, subject_kind
 from .arms.prompt import ArmCall, BlockFacts, Row
 from .arms.rubric import RUBRIC_SHA256
-from .arms.stages import JEV_CONVERSATION_CHARS, LLM_CONVERSATION_CHARS, LLM_EFFORT
+from .arms.stages import (
+    JEV_CONVERSATION_CHARS,
+    LLM_CONVERSATION_CHARS,
+    LLM_EFFORT,
+    LLM_MAX_TOKENS,
+    LLM_TIMEOUT_S,
+)
 from .arms.tuned import LLM_PROMPT_CHARS, judge_sonnet, judge_tuned
 from .arms.verdict import ArmVerdict, FailureReason
 from .policy import POLICY_VERSION, Effect, effect_for
@@ -127,7 +134,7 @@ def arm_call(
     try:
         call = ArmCall(
             tool_name=tool_name,
-            args=args_of(),
+            args=_detached(args_of()),
             user_messages=tuple(user_messages),
             rows=snapshot.rows,
             block=_block_facts(subject),
@@ -249,10 +256,20 @@ def arm_version(name: str) -> str:
         str(JEV_CONVERSATION_CHARS),
         str(LLM_CONVERSATION_CHARS),
         str(LLM_PROMPT_CHARS),
+        str(LLM_MAX_TOKENS),
+        str(config.gate_jev_timeout_s),
+        str(LLM_TIMEOUT_S),
         str(arm.max_in_flight),
         str(arm.deadline_s),
     ]
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:12]
+
+
+def _detached(args: dict[str, Any]) -> dict[str, Any]:
+    """A copy the call cannot change once it runs: a tool may rewrite its own
+    nested arguments in place before the judges read them. Through JSON, as
+    the judges' prompt shows the arguments."""
+    return json.loads(json.dumps(args, default=str))
 
 
 def _block_facts(subject: Subject | None) -> BlockFacts | None:

@@ -1,11 +1,13 @@
-"""The judges' copy of the chat stops before the message making the call, also
-when the gate was handed a stand-in for the call's id, as the SDK engine's
-tools and the MCP seam are."""
+"""The judges' copy of the chat: the last 40 messages before the one making the
+call, holding only what the user typed and what the assistant wrote and
+called. It stops there also when the gate was handed a stand-in for the call's
+id, as the SDK engine's tools and the MCP seam are."""
 
 import pytest
 
 from backend.copilot.gate.shadow_copy import rows_before
 from backend.copilot.model import ChatMessage
+from backend.copilot.service import USER_CONTEXT_TAG
 
 _STAND_IN = "sdk-0123456789ab"
 _EARLIER = [
@@ -90,3 +92,37 @@ def test_with_a_stand_in_the_copy_stops_before_the_call_awaiting_its_result(
     rows = rows_before(messages, "bash_exec", _STAND_IN)
 
     assert [(row.role, row.text) for row in rows] == expected
+
+
+def test_the_copy_keeps_the_last_forty_messages_before_the_call():
+    messages = [ChatMessage(role="user", content=f"row {n:02d}") for n in range(45)]
+    messages.append(
+        ChatMessage(role="assistant", tool_calls=_calls(("call-1", "bash_exec")))
+    )
+
+    rows = rows_before(messages, "bash_exec", "call-1")
+
+    assert [row.text for row in rows] == [f"row {n:02d}" for n in range(5, 45)]
+
+
+def test_the_copy_holds_only_what_the_user_typed():
+    messages = [
+        ChatMessage(
+            role="user",
+            content=f"<{USER_CONTEXT_TAG}>plan: pro</{USER_CONTEXT_TAG}>\n\n"
+            "send the report",
+        ),
+        # The gate's own row for an answered card, not the user's words.
+        ChatMessage(
+            role="user", content="Approved.", metadata={"held_calls_answered": True}
+        ),
+        ChatMessage(
+            role="assistant",
+            content="Sending it.",
+            tool_calls=_calls(("call-1", "send_email")),
+        ),
+    ]
+
+    rows = rows_before(messages, "send_email", "call-1")
+
+    assert [(row.role, row.text) for row in rows] == [("user", "send the report")]
