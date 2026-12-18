@@ -26,6 +26,9 @@ function formatResetTime(resetsAt: Date | string | null) {
   if (!resetsAt) return null;
   const date = new Date(resetsAt);
   if (Number.isNaN(date.getTime())) return null;
+  // A reset time already in the past means the page is showing a window that
+  // has rolled over since it loaded; say nothing rather than something stale.
+  if (date.getTime() <= Date.now()) return null;
   return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
@@ -55,7 +58,9 @@ export function ShortWindowMeter({ expert, window, color }: Props) {
           tone={color ? "inherit" : "secondary"}
         >
           {copy.title}
-          {isFull && resetTime ? ` · paused until ${resetTime}` : null}
+          {resetTime
+            ? ` · ${isFull ? "paused until" : "resets at"} ${resetTime}`
+            : null}
         </Text>
         <div className="flex items-center gap-1">
           <Text variant="small" tone={color ? "inherit" : "secondary"}>

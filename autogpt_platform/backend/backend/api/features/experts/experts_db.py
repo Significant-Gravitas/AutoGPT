@@ -294,6 +294,7 @@ def _to_model(
     weekly_spend: int = 0,
     daily_spend: int = 0,
     five_hour_spend: int = 0,
+    spend_read_at: datetime | None = None,
 ) -> Expert:
     """Translate the overloaded ``voicePreferences`` column safely.
 
@@ -309,7 +310,10 @@ def _to_model(
     else:
         voice_preferences, voice_samples = row.voicePreferences, []
     presentation = template_presentation(row)
-    now = datetime.now(UTC)
+    # Reset times come from the clock the spend was read with, so a read just
+    # before a day or 5-hour boundary never pairs the old bucket's spend with
+    # the next bucket's reset time.
+    now = spend_read_at or datetime.now(UTC)
     return Expert(
         id=row.id,
         name=row.name,
@@ -569,7 +573,7 @@ async def _weekly_spends(expert_ids: list[str]) -> dict[str, int]:
 
 
 async def _short_window_spends(
-    rows: list[prisma.models.Expert],
+    rows: list[prisma.models.Expert], now: datetime
 ) -> dict[str, tuple[int, int]]:
     """(daily, 5-hour) spend for the experts that set either cap. Experts
     with neither cost no Redis read, so the roster stays as cheap as before
@@ -580,8 +584,8 @@ async def _short_window_spends(
         async with semaphore:
             try:
                 return row.id, (
-                    await get_spend(row.id, "day"),
-                    await get_spend(row.id, "fivehour"),
+                    await get_spend(row.id, "day", now),
+                    await get_spend(row.id, "fivehour", now),
                 )
             except Exception:
                 logger.warning(
@@ -622,7 +626,8 @@ async def list_experts(user_id: str, *, with_metrics: bool = True) -> list[Exper
         return [_to_model(row) for row in rows]
     latest_runs = await _latest_runs([row.id for row in rows])
     weekly_spends = await _weekly_spends([row.id for row in rows])
-    short_spends = await _short_window_spends(rows)
+    spend_read_at = datetime.now(UTC)
+    short_spends = await _short_window_spends(rows, spend_read_at)
     credential_providers = await _credential_providers(user_id, rows)
     return [
         _to_model(
@@ -630,6 +635,7 @@ async def list_experts(user_id: str, *, with_metrics: bool = True) -> list[Exper
             latest_runs.get(row.id),
             weekly_spends.get(row.id, 0),
             *short_spends.get(row.id, (0, 0)),
+            spend_read_at=spend_read_at,
         ).model_copy(update=_credential_fields(credential_providers.get(row.id, [])))
         for row in rows
     ]
@@ -780,12 +786,14 @@ async def get_expert(
     if row is None:
         return None
     latest_runs = await _latest_runs([row.id])
-    short_spends = await _short_window_spends([row])
+    spend_read_at = datetime.now(UTC)
+    short_spends = await _short_window_spends([row], spend_read_at)
     expert = _to_model(
         row,
         latest_runs.get(row.id),
         await get_weekly_spend(row.id),
         *short_spends.get(row.id, (0, 0)),
+        spend_read_at=spend_read_at,
     )
     if not include_credentials:
         return expert
@@ -2188,7 +2196,10 @@ async def reset_budget_window(
 ) -> Expert:
     """Restart one window's spend counter (the Reset buttons). Only the
     guardrail restarts; the billing ledger is untouched. Resetting the weekly
-    window does not resume paused schedules: that is the Resume button."""
+    window also lifts a pause the weekly budget itself caused (otherwise the
+    next fire would find the counter at zero while the schedules stayed
+    paused); a manual pause stays until Resume, and the daily and 5-hour
+    counters are left alone."""
     owned = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
@@ -2202,6 +2213,14 @@ async def reset_budget_window(
         raise ExpertNotFoundError(expert_id)
     if not await reset_window_spend(expert_id, window):
         raise BudgetResetFailedError(expert_id)
+    if (
+        window == "week"
+        and owned.schedulesPausedAt is not None
+        and await scheduling.has_open_weekly_budget_pause(expert_id)
+    ):
+        await scheduling.resume_expert_schedules(
+            user_id, expert_id, reset_counters=False
+        )
     expert = await get_expert(user_id, expert_id)
     if expert is None:
         raise ExpertNotFoundError(expert_id)

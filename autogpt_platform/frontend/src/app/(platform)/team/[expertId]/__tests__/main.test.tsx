@@ -1405,6 +1405,55 @@ describe("ExpertDetailPage", () => {
     await waitFor(() => expect(bodies).toEqual([{ five_hour_budget: 500 }]));
   });
 
+  test("pins the weekly limit once edited, even to the value already shown", async () => {
+    // The roster reports the budget in effect, which can be a default rather
+    // than a stored value, so an edit must not be judged against it.
+    const bodies: unknown[] = [];
+    server.use(
+      getGetExpertMockHandler(() => ({ ...maria, weekly_budget: 2500 })),
+      getUpdateExpertBudgetMockHandler(async ({ request }) => {
+        bodies.push(await request.clone().json());
+        return maria;
+      }),
+    );
+    const user = userEvent.setup();
+    render(<ExpertDetailPage />);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Edit budget" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Budget limits" });
+    const weekly = within(dialog).getByRole("textbox", {
+      name: "Weekly budget",
+    });
+    await user.clear(weekly);
+    await user.type(weekly, "25");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Save budget" }),
+    );
+
+    await waitFor(() => expect(bodies).toEqual([{ weekly_budget: 2500 }]));
+  });
+
+  test("hides a paused label once the reset time has passed", async () => {
+    server.use(
+      getGetExpertMockHandler(() => ({
+        ...maria,
+        daily_budget: 1000,
+        daily_spend: 1000,
+        daily_resets_at: new Date(
+          Date.now() - 60 * 1000,
+        ).toISOString() as unknown as Date,
+      })),
+    );
+    render(<ExpertDetailPage />);
+
+    expect(
+      await screen.findByRole("progressbar", { name: "Daily spend" }),
+    ).toBeDefined();
+    expect(screen.queryByText(/paused until/)).toBeNull();
+  });
+
   test("clearing the daily limit sends null for it alone", async () => {
     const bodies: unknown[] = [];
     server.use(
@@ -1440,7 +1489,14 @@ describe("ExpertDetailPage", () => {
         daily_spend: 400,
         five_hour_budget: 500,
         five_hour_spend: 500,
-        five_hour_resets_at: "2026-12-18T15:00:00Z" as unknown as Date,
+        // Always an hour ahead: a fixed date would read as already rolled
+        // over once the clock passes it.
+        five_hour_resets_at: new Date(
+          Date.now() + 60 * 60 * 1000,
+        ).toISOString() as unknown as Date,
+        daily_resets_at: new Date(
+          Date.now() + 3 * 60 * 60 * 1000,
+        ).toISOString() as unknown as Date,
       })),
       getResetExpertBudgetWindowMockHandler(async ({ request }) => {
         bodies.push(await request.clone().json());
@@ -1456,7 +1512,10 @@ describe("ExpertDetailPage", () => {
     expect(
       screen.getByRole("progressbar", { name: "Daily spend" }),
     ).toBeDefined();
-    expect(screen.getByText(/paused until/)).toBeDefined();
+    // The full 5-hour cap is paused; the daily cap still has room, so it
+    // only says when it resets.
+    expect(screen.getByText(/5-hour · paused until/)).toBeDefined();
+    expect(screen.getByText(/Daily · resets at/)).toBeDefined();
 
     await user.click(
       screen.getByRole("button", { name: "Reset 5-hour spend" }),

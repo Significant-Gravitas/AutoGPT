@@ -175,6 +175,52 @@ async def test_resuming_an_expert_resumes_its_memory_crons(mocker) -> None:
 
 
 @pytest.mark.asyncio
+async def test_resume_can_keep_the_counters_the_caller_already_handled(
+    mocker,
+) -> None:
+    expert_client = mocker.MagicMock()
+    expert_client.update_many = AsyncMock(return_value=1)
+    pause_event_client = mocker.MagicMock()
+    pause_event_client.update_many = AsyncMock()
+    mocker.patch.object(prisma.models.Expert, "prisma", return_value=expert_client)
+    mocker.patch.object(
+        prisma.models.ExpertPauseEvent, "prisma", return_value=pause_event_client
+    )
+    reset = mocker.patch.object(scheduling, "reset_weekly_spend", new=AsyncMock())
+    mocker.patch.object(scheduling, "sync_expert_scope", new=AsyncMock())
+
+    assert await scheduling.resume_expert_schedules(
+        "owner", "expert-1", reset_counters=False
+    )
+
+    reset.assert_not_awaited()
+    pause_event_client.update_many.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("Weekly credit budget reached (500/400)", True),
+        ("Paused by owner", False),
+        (None, False),
+    ],
+)
+async def test_only_a_weekly_budget_pause_counts_as_one(
+    mocker, reason, expected
+) -> None:
+    event_client = mocker.MagicMock()
+    event_client.find_first = AsyncMock(
+        return_value=None if reason is None else mocker.MagicMock(reason=reason)
+    )
+    mocker.patch.object(
+        prisma.models.ExpertPauseEvent, "prisma", return_value=event_client
+    )
+
+    assert await scheduling.has_open_weekly_budget_pause("expert-1") is expected
+
+
+@pytest.mark.asyncio
 async def test_budget_gate_fails_closed_for_non_private_expert(mocker) -> None:
     expert_client = mocker.MagicMock()
     expert_client.find_first = AsyncMock(return_value=None)

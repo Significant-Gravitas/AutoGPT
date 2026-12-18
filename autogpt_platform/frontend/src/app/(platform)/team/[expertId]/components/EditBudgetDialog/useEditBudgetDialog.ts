@@ -7,7 +7,7 @@ import { Expert } from "@/app/api/__generated__/models/expert";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { CREDITS_PER_USD, parseUsdToCredits } from "@/lib/credits";
 import { useQueryClient } from "@tanstack/react-query";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 
 export const WEEKLY_BUDGET_MAX_CREDITS = 1_000_000;
 
@@ -34,7 +34,17 @@ function parseField(value: string) {
 
 export function useEditBudgetDialog({ expert, open, onClose }: Args) {
   const queryClient = useQueryClient();
-  const [value, setValue] = useState(() => toUsdInput(expert.weekly_budget));
+  const [value, setValueState] = useState(() =>
+    toUsdInput(expert.weekly_budget),
+  );
+  // `expert.weekly_budget` is the budget in effect (it falls back to a
+  // default when none is stored), so "unchanged" cannot be judged by
+  // comparing against it: track whether the owner actually edited the box.
+  const [weeklyTouched, setWeeklyTouched] = useState(false);
+  function setValue(next: string) {
+    setWeeklyTouched(true);
+    setValueState(next);
+  }
   const [dailyValue, setDailyValue] = useState(() =>
     toUsdInput(expert.daily_budget),
   );
@@ -42,17 +52,19 @@ export function useEditBudgetDialog({ expert, open, onClose }: Args) {
     toUsdInput(expert.five_hour_budget),
   );
 
+  // Copy the saved caps into the drafts only when the dialog opens. A
+  // background refetch (a reset, a run finishing) must not wipe what the
+  // owner is typing.
+  const expertRef = useRef(expert);
+  expertRef.current = expert;
   useEffect(() => {
     if (!open) return;
-    setValue(toUsdInput(expert.weekly_budget));
-    setDailyValue(toUsdInput(expert.daily_budget));
-    setFiveHourValue(toUsdInput(expert.five_hour_budget));
-  }, [
-    open,
-    expert.weekly_budget,
-    expert.daily_budget,
-    expert.five_hour_budget,
-  ]);
+    const current = expertRef.current;
+    setValueState(toUsdInput(current.weekly_budget));
+    setWeeklyTouched(false);
+    setDailyValue(toUsdInput(current.daily_budget));
+    setFiveHourValue(toUsdInput(current.five_hour_budget));
+  }, [open]);
 
   const weekly = parseField(value);
   const daily = parseField(dailyValue);
@@ -89,7 +101,7 @@ export function useEditBudgetDialog({ expert, open, onClose }: Args) {
       daily_budget?: number | null;
       five_hour_budget?: number | null;
     } = {};
-    if (weekly.credits !== (expert.weekly_budget ?? null)) {
+    if (weeklyTouched) {
       data.weekly_budget = weekly.credits;
     }
     if (daily.credits !== (expert.daily_budget ?? null)) {

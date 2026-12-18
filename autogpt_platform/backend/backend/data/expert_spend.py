@@ -88,7 +88,12 @@ async def add_weekly_spend(expert_id: str, amount: int) -> None:
         redis = await get_redis_async()
         for window in ALL_WINDOWS:
             key = spend_key(expert_id, window)
-            await redis.incrby(key, amount)
+            total = await redis.incrby(key, amount)
+            if amount < 0 and total < 0:
+                # A refund for a charge made before this window began (or
+                # before an owner reset it) must not bank credit against
+                # new work: floor the counter at zero.
+                await redis.set(key, 0)
             await redis.expire(key, _KEY_TTL_SECONDS[window])
     except Exception as e:
         logger.warning(
@@ -106,7 +111,9 @@ def add_weekly_spend_sync(expert_id: str, amount: int) -> None:
         redis = get_redis()
         for window in ALL_WINDOWS:
             key = spend_key(expert_id, window)
-            redis.incrby(key, amount)
+            total = redis.incrby(key, amount)
+            if amount < 0 and total < 0:
+                redis.set(key, 0)
             redis.expire(key, _KEY_TTL_SECONDS[window])
     except Exception as e:
         logger.warning(
@@ -151,14 +158,16 @@ async def get_weekly_spend(expert_id: str) -> int:
     return await get_spend(expert_id, "week")
 
 
-async def get_spend(expert_id: str, window: SpendWindow) -> int:
+async def get_spend(
+    expert_id: str, window: SpendWindow, now: datetime | None = None
+) -> int:
     """Current-window spend in credits; 0 on any read failure (errs open —
     a gate must not block runs because Redis hiccuped). Clamped to
     non-negative: a refund reconciled in a later window than its charge
     decrements the new counter and could otherwise go below zero."""
     try:
         redis = await get_redis_async()
-        value = await redis.get(spend_key(expert_id, window))
+        value = await redis.get(spend_key(expert_id, window, now))
         return max(0, int(value)) if value is not None else 0
     except Exception as e:
         logger.warning(

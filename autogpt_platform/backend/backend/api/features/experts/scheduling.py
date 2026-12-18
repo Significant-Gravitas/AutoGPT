@@ -491,15 +491,33 @@ async def pause_expert_schedules(user_id: str, expert_id: str, reason: str) -> b
     return True
 
 
-async def resume_expert_schedules(user_id: str, expert_id: str) -> bool:
+WEEKLY_PAUSE_REASON_PREFIX = "Weekly credit budget reached"
+
+
+async def has_open_weekly_budget_pause(expert_id: str) -> bool:
+    """True when the expert's open pause was caused by the weekly budget (as
+    opposed to a manual pause), the only pause a weekly-counter reset can
+    safely lift."""
+    event = await prisma.models.ExpertPauseEvent.prisma().find_first(
+        where={"expertId": expert_id, "clearedAt": None},
+        order={"createdAt": "desc"},
+    )
+    return event is not None and event.reason.startswith(WEEKLY_PAUSE_REASON_PREFIX)
+
+
+async def resume_expert_schedules(
+    user_id: str, expert_id: str, reset_counters: bool = True
+) -> bool:
     """One-click reversal of a pause; stamps the open pause event.
 
-    Also forgives the week's tracked spend: after a budget pause the
-    counter still reads >= budget, so without the reset the very next fire
-    would re-pause her and Resume would be a no-op until the ISO week rolls
-    over. Resuming is the user explicitly accepting more spend this week —
-    the durable billing ledger is untouched, only the guardrail's counter
-    restarts.
+    Also forgives the tracked spend (every window) unless ``reset_counters``
+    is False: after a budget pause the counter still reads >= budget, so
+    without the reset the very next fire would re-pause her and Resume would
+    be a no-op until the ISO week rolls over. Resuming is the user explicitly
+    accepting more spend this week — the durable billing ledger is untouched,
+    only the guardrail's counter restarts. The weekly Reset button passes
+    ``reset_counters=False`` because it has already restarted the weekly
+    counter and must leave the daily and 5-hour counters alone.
 
     Refuses archived experts: resuming one would un-pause schedules for an
     expert every other surface 404s on (the route would then report 404
@@ -521,7 +539,8 @@ async def resume_expert_schedules(user_id: str, expert_id: str) -> bool:
     )
     if updated == 0:
         return False
-    await reset_weekly_spend(expert_id)
+    if reset_counters:
+        await reset_weekly_spend(expert_id)
     await prisma.models.ExpertPauseEvent.prisma().update_many(
         where={"expertId": expert_id, "clearedAt": None},
         data={"clearedAt": datetime.now(timezone.utc)},
@@ -571,7 +590,7 @@ async def enforce_expert_run_budget(user_id: str, expert_id: str) -> None:
         await pause_expert_schedules(
             user_id,
             expert_id,
-            reason=f"Weekly credit budget reached ({spent}/{budget})",
+            reason=f"{WEEKLY_PAUSE_REASON_PREFIX} ({spent}/{budget})",
         )
         await _post_budget_message(user_id, expert, spent, budget, breached=True)
         raise ExpertRunPausedError(

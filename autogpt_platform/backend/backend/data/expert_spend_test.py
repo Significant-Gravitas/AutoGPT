@@ -9,6 +9,19 @@ from backend.data import expert_spend
 WEDNESDAY = datetime(2026, 9, 9, 15, 30, tzinfo=timezone.utc)
 
 
+@pytest.fixture
+def frozen_now(mocker):
+    """Pin the module's clock so live-key tests cannot straddle a boundary."""
+
+    class _Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return WEDNESDAY
+
+    mocker.patch.object(expert_spend, "datetime", _Frozen)
+    return WEDNESDAY
+
+
 def test_keys_bucket_by_window() -> None:
     assert expert_spend.spend_key("e", "week", WEDNESDAY) == "expert-spend:e:2026-W37"
     assert expert_spend.spend_key("e", "day", WEDNESDAY) == "expert-spend:e:2026-09-09"
@@ -71,8 +84,8 @@ def test_window_start_is_monday_or_midnight() -> None:
 
 
 @pytest.mark.asyncio
-async def test_add_spend_feeds_every_window(mocker) -> None:
-    redis = MagicMock(incrby=AsyncMock(), expire=AsyncMock())
+async def test_add_spend_feeds_every_window(mocker, frozen_now) -> None:
+    redis = MagicMock(incrby=AsyncMock(return_value=7), expire=AsyncMock())
     mocker.patch.object(expert_spend, "get_redis_async", AsyncMock(return_value=redis))
 
     await expert_spend.add_weekly_spend("e", 7)
@@ -85,7 +98,7 @@ async def test_add_spend_feeds_every_window(mocker) -> None:
 
 
 @pytest.mark.asyncio
-async def test_reset_clears_every_window(mocker) -> None:
+async def test_reset_clears_every_window(mocker, frozen_now) -> None:
     redis = MagicMock(delete=AsyncMock())
     mocker.patch.object(expert_spend, "get_redis_async", AsyncMock(return_value=redis))
 
@@ -99,7 +112,7 @@ async def test_reset_clears_every_window(mocker) -> None:
 
 
 @pytest.mark.asyncio
-async def test_reset_window_clears_only_that_window(mocker) -> None:
+async def test_reset_window_clears_only_that_window(mocker, frozen_now) -> None:
     redis = MagicMock(delete=AsyncMock())
     mocker.patch.object(expert_spend, "get_redis_async", AsyncMock(return_value=redis))
 
@@ -117,10 +130,70 @@ async def test_reset_window_reports_a_redis_failure(mocker) -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_spend_reads_the_requested_window_and_clamps(mocker) -> None:
+async def test_get_spend_reads_the_requested_window_and_clamps(
+    mocker, frozen_now
+) -> None:
     redis = MagicMock(get=AsyncMock(return_value=b"-3"))
     mocker.patch.object(expert_spend, "get_redis_async", AsyncMock(return_value=redis))
 
     assert await expert_spend.get_spend("e", "day") == 0
 
     redis.get.assert_awaited_once_with(expert_spend.spend_key("e", "day"))
+
+
+@pytest.mark.asyncio
+async def test_get_spend_reads_the_bucket_of_the_clock_it_is_given(mocker) -> None:
+    redis = MagicMock(get=AsyncMock(return_value=b"5"))
+    mocker.patch.object(expert_spend, "get_redis_async", AsyncMock(return_value=redis))
+    just_before_midnight = datetime(2026, 9, 9, 23, 59, 59, tzinfo=timezone.utc)
+
+    assert await expert_spend.get_spend("e", "day", just_before_midnight) == 5
+
+    redis.get.assert_awaited_once_with(
+        expert_spend.spend_key("e", "day", just_before_midnight)
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_refund_never_drives_a_window_below_zero(mocker, frozen_now) -> None:
+    """A refund reconciled after an owner reset (or in a later window than its
+    charge) must not bank credit against new work."""
+    redis = MagicMock(
+        incrby=AsyncMock(side_effect=[-3, 2, -1]),
+        set=AsyncMock(),
+        expire=AsyncMock(),
+    )
+    mocker.patch.object(expert_spend, "get_redis_async", AsyncMock(return_value=redis))
+
+    await expert_spend.add_weekly_spend("e", -4)
+
+    # Only the windows that went negative are floored.
+    assert [c.args for c in redis.set.await_args_list] == [
+        (expert_spend.spend_key("e", "week"), 0),
+        (expert_spend.spend_key("e", "fivehour"), 0),
+    ]
+
+
+def test_a_refund_never_drives_a_window_below_zero_sync(mocker, frozen_now) -> None:
+    redis = MagicMock()
+    redis.incrby.side_effect = [-3, 2, -1]
+    mocker.patch.object(expert_spend, "get_redis", return_value=redis)
+
+    expert_spend.add_weekly_spend_sync("e", -4)
+
+    assert [c.args for c in redis.set.call_args_list] == [
+        (expert_spend.spend_key("e", "week"), 0),
+        (expert_spend.spend_key("e", "fivehour"), 0),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_charge_is_never_floored(mocker, frozen_now) -> None:
+    redis = MagicMock(
+        incrby=AsyncMock(return_value=9), set=AsyncMock(), expire=AsyncMock()
+    )
+    mocker.patch.object(expert_spend, "get_redis_async", AsyncMock(return_value=redis))
+
+    await expert_spend.add_weekly_spend("e", 9)
+
+    redis.set.assert_not_awaited()
