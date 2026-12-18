@@ -396,21 +396,6 @@ def test_dynamic_field_schema_returns_a_copy():
     )
 
 
-class _Name(BaseModel):
-    name: str
-
-
-class _Person(BaseModel):
-    name: _Name
-
-
-class _AttributeInput(BlockSchemaInput):
-    person: _Person
-    people: list[_Name]
-    mapping: dict[str, Any]
-    anything: Any
-
-
 @pytest.mark.parametrize(
     "pin, expected",
     [
@@ -424,3 +409,38 @@ class _AttributeInput(BlockSchemaInput):
 def test_an_attribute_step_into_an_object_becomes_a_key(pin: str, expected: str):
     schema = _AttributeInput.jsonschema()
     assert object_attributes_as_keys({pin: 1}, schema) == {expected: 1}
+
+
+@pytest.mark.parametrize(
+    "pin, expected",
+    [
+        ("tree_@_child_@_child_@_name", "tree_#_child_#_child_#_name"),
+        ("maybe_@_child", "maybe_#_child"),
+    ],
+)
+def test_an_attribute_step_follows_local_refs(pin: str, expected: str):
+    """A recursive model is followed as deep as the pin goes, and an optional one too."""
+    node = {"type": "object", "properties": {"child": {"$ref": "#/$defs/Node"}}}
+    schema = {
+        "properties": {
+            "tree": {"$ref": "#/$defs/Node"},
+            "maybe": {"anyOf": [{"$ref": "#/$defs/Node"}, {"type": "null"}]},
+        },
+        "$defs": {"Node": node},
+    }
+    assert object_attributes_as_keys({pin: 1}, schema) == {expected: 1}
+
+
+class _Name(BaseModel):
+    name: str
+
+
+class _Person(BaseModel):
+    name: _Name
+
+
+class _AttributeInput(BlockSchemaInput):
+    person: _Person
+    people: list[_Name]
+    mapping: dict[str, Any]
+    anything: Any

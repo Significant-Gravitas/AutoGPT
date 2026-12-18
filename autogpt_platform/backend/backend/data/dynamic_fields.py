@@ -510,13 +510,22 @@ def object_attributes_as_keys(
     """
     Rewrite each `_@_` step into an object-typed value as `_#_`, since the run
     passes an object as a dict and `_@_` would replace it with a bare object.
-    `input_schema` is the block's input schema with its `$ref`s resolved.
+    `input_schema` is the node's input schema; its local `$defs` refs are followed.
     """
+    if not any(OBJC_SPLIT in key for key in data):
+        return data
     properties = input_schema.get("properties") or {}
-    return {_as_dict_key(key, properties): value for key, value in data.items()}
+    targets = {
+        f"#/{section}/{name}": schema
+        for section in ("$defs", "definitions")
+        for name, schema in (input_schema.get(section) or {}).items()
+    }
+    return {
+        _as_dict_key(key, properties, targets): value for key, value in data.items()
+    }
 
 
-def _as_dict_key(pin: str, properties: dict[str, Any]) -> str:
+def _as_dict_key(pin: str, properties: dict[str, Any], targets: dict[str, Any]) -> str:
     if OBJC_SPLIT not in pin:
         return pin
     try:
@@ -530,11 +539,45 @@ def _as_dict_key(pin: str, properties: dict[str, Any]) -> str:
     schema = properties.get(base)
     path = base
     for delim, ident in tokens:
+        if schema is not None:
+            schema = _with_refs_followed(schema, targets)
         if delim == OBJC_SPLIT and schema is not None and _is_object_valued(schema):
             delim = DICT_SPLIT
         path += delim + ident
         schema = _leaf_schema(schema, delim, ident) if schema is not None else None
     return path
+
+
+# Refs are followed one level below the step the walk is on, so nested and recursive
+# models are followed as deep as the pin goes; a remote ref is never fetched.
+def _with_refs_followed(
+    schema: dict[str, Any], targets: dict[str, Any]
+) -> dict[str, Any]:
+    schema = _children_followed(schema, targets)
+    for key in ("anyOf", "oneOf", "allOf"):
+        if isinstance(members := schema.get(key), list):
+            schema[key] = [_children_followed(m, targets) for m in members]
+    return schema
+
+
+def _children_followed(schema: Any, targets: dict[str, Any]) -> Any:
+    schema = _followed(schema, targets)
+    if not isinstance(schema, dict):
+        return schema
+    schema = dict(schema)
+    if isinstance(properties := schema.get("properties"), dict):
+        schema["properties"] = {k: _followed(v, targets) for k, v in properties.items()}
+    for key in ("items", "additionalProperties"):
+        if key in schema:
+            schema[key] = _followed(schema[key], targets)
+    if isinstance(prefix_items := schema.get("prefixItems"), list):
+        schema["prefixItems"] = [_followed(item, targets) for item in prefix_items]
+    return schema
+
+
+def _followed(schema: Any, targets: dict[str, Any]) -> Any:
+    ref = schema.get("$ref") if isinstance(schema, dict) else None
+    return targets.get(ref, schema) if isinstance(ref, str) else schema
 
 
 def _is_object_valued(schema: dict[str, Any]) -> bool:

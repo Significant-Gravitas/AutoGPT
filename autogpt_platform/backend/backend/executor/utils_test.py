@@ -428,6 +428,61 @@ def test_validate_exec_sets_a_linked_field_of_an_object_input(pin: str):
     assert data["timing"] == {**timing, "duration_minutes": 45}
 
 
+_PAYLOAD = {
+    "type": "object",
+    "properties": {"title": {"type": "string"}, "body": {"type": "string"}},
+}
+_NODE_SCHEMA = {"type": "object", "properties": {"payload": _PAYLOAD}}
+_NODE_SCHEMA_WITH_DEFS = {
+    "type": "object",
+    "properties": {"payload": {"$ref": "#/$defs/Payload"}},
+    "$defs": {"Payload": _PAYLOAD},
+}
+
+
+@pytest.mark.parametrize("pin", ["payload_@_title", "payload_#_title"])
+@pytest.mark.parametrize(
+    "block_id, input_default",
+    [
+        (
+            AgentExecutorBlock().id,
+            {"input_schema": _NODE_SCHEMA, "inputs": {"payload": {"body": "typed"}}},
+        ),
+        (
+            MCPToolBlock().id,
+            {
+                "tool_input_schema": _NODE_SCHEMA,
+                "tool_arguments": {"payload": {"body": "typed"}},
+            },
+        ),
+        (
+            MCPToolBlock().id,
+            {
+                "tool_input_schema": _NODE_SCHEMA_WITH_DEFS,
+                "tool_arguments": {"payload": {"body": "typed"}},
+            },
+        ),
+    ],
+    ids=["sub-agent", "mcp-tool", "mcp-tool-with-defs"],
+)
+def test_validate_exec_sets_a_linked_field_of_a_node_defined_object_input(
+    block_id: str, input_default: dict, pin: str
+):
+    """A sub-agent's and an MCP tool's inputs are defined by the node, not the block."""
+    link = Link(source_id="source", source_name="output", sink_id="sink", sink_name=pin)
+    node = Node(
+        id=link.sink_id,
+        block_id=block_id,
+        input_default=input_default,
+        input_links=[link],
+    )
+
+    data, message = validate_exec(node, {pin: "linked"})
+
+    assert data is not None, message
+    assert data["payload"] == {"title": "linked", "body": "typed"}
+
+
 def test_validate_exec_keeps_an_attribute_link_into_an_untyped_input():
     link = Link(
         source_id="source",

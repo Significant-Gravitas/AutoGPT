@@ -520,7 +520,7 @@ def validate_exec(
     data = apply_input_defaults(data, input_default)
     if resolve_input:
         data = merge_execution_input(
-            object_attributes_as_keys(data, schema.jsonschema())
+            object_attributes_as_keys(data, schema.get_input_schema(node.input_default))
         )
 
     # An optional credentials field holding an id-less object (e.g. `{}`) means
