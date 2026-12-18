@@ -82,12 +82,20 @@ credentials in traced requests or application output.
 The [backend workflow](https://github.com/Significant-Gravitas/AutoGPT/blob/dev/.github/workflows/platform-backend-ci.yml)
 and [frontend workflow](https://github.com/Significant-Gravitas/AutoGPT/blob/dev/.github/workflows/platform-frontend-ci.yml)
 define the shard matrix. CI divides the backend and frontend integration suites into disjoint parallel
-shards. Backend shards select the data, copilot, copilot-sdk, util, executor
-and api paths (`.github/scripts/backend_test_shard.py`); the remainder uses normal workspace discovery excluding those paths, including new
-top-level test files and directories. All shards explicitly load the backend's
+shards. The backend's tests fall into groups: the data, copilot, copilot-sdk, util, executor
+and api paths (`.github/scripts/backend_test_shard.py`), and a remainder that uses normal workspace discovery excluding those paths, including new
+top-level test files and directories. Each group runs as several shards: every shard collects the
+whole group and keeps the test files assigned to it by the time they took in CI
+(`.github/scripts/backend-test-durations.json`), so every test runs in exactly one shard and the shards
+of a group take about as long as each other. A new test file runs in the shard with the least
+time so far; refresh the durations from a green run's reports with
+`.github/scripts/backend_test_split.py update`. The data, copilot, executor and api groups
+started the backend's server at or near their first test when each ran in one job, so every
+shard of theirs starts it for its tests too. All shards explicitly load the backend's
 pytest configuration. Backend shards use real PostgreSQL, RabbitMQ, and Redis,
 with an isolated database, virtual host, and Redis cluster for each shard.
-Each shard pays its own service-startup cost, so adding shards also multiplies setup work.
+Each shard pays its own service-startup, collection and coverage-report cost, about 8 minutes, so a shard
+holds about 4 minutes of tests.
 The source checks in `backend/util/architecture*_test.py` run in no shard: they
 read the code and start nothing, so one `test (static)` job runs them once, on
 one Python version, with no services and no coverage.
