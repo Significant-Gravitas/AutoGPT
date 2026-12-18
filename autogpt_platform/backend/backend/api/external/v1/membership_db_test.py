@@ -68,7 +68,9 @@ class Key(BaseModel):
 
 
 @pytest_asyncio.fixture(loop_scope="session")
-async def tenants() -> AsyncIterator[Tenants]:
+async def tenants(server) -> AsyncIterator[Tenants]:
+    """Removing a member asks the scheduler for their schedules, so the
+    server's services must run."""
     owned_connection = not db.is_connected()
     if owned_connection:
         await db.connect()

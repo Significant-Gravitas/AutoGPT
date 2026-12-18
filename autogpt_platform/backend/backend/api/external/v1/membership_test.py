@@ -150,7 +150,9 @@ async def test_a_former_members_key_is_counted_and_refused_before_the_route_runs
     ],
     ids=["team-key", "org-key", "key-without-org"],
 )
-@pytest.mark.usefixtures("tool_access_granted")
+# Creating a workflow takes its attachment lock in Postgres
+# (agent_graph_attachment_barrier), so the server's database is needed.
+@pytest.mark.usefixtures("tool_access_granted", "server")
 async def test_a_members_key_creates_where_it_was_issued(
     mocker,
     v1_client,

@@ -918,8 +918,10 @@ async def test_new_credentials_alone_move_a_trigger_keeping_its_secret_settings(
 
 
 @pytest.fixture
-def stored(mocker: pytest_mock.MockFixture) -> AsyncMock:
-    """`db.update_preset` runs for real; only its Prisma calls are stubbed."""
+def stored(mocker: pytest_mock.MockFixture, server) -> AsyncMock:
+    """`db.update_preset` runs for real; only its Prisma calls are stubbed.
+    A trigger's update takes its attachment lock in Postgres first
+    (agent_graph_attachment_barrier), hence the server's database."""
 
     @asynccontextmanager
     async def no_transaction():
