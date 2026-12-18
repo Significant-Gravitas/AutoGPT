@@ -192,7 +192,7 @@ class ConnectionManager:
         shard. A stop cancelled while it closes the connection waits for the
         close to end first (``ShardedSubscription.aclose``)."""
         cancelled: asyncio.CancelledError | None = None
-        for shard, stream in streams.items():
+        for shard, stream in list(streams.items()):
             try:
                 await stream.stop()
             except asyncio.CancelledError as e:
@@ -203,7 +203,7 @@ class ConnectionManager:
             finally:
                 # Freed even if its close outlasted a cancel's wait: the
                 # stream is out of the bookkeeping, and the close goes on.
-                self._release_stream(user_id, shard)
+                self._release_stream(user_id, streams, shard, stream)
         if cancelled is not None:
             raise cancelled
 
@@ -318,8 +318,8 @@ class ConnectionManager:
         except BaseException:
             # Freed even if a cancel left its close running, which goes on in
             # its own task: kept, the next subscribe here would reuse it.
-            if not stream.handlers and streams.pop(shard, None) is not None:
-                self._release_stream(user_id, shard)
+            if not stream.handlers:
+                self._release_stream(user_id, streams, shard, stream)
             raise
 
     async def _unsubscribe(
@@ -338,8 +338,7 @@ class ConnectionManager:
                 # leftover is only for disconnect_socket: only the socket's
                 # teardown cancels an unsubscribe, so no subscribe follows.
                 if not stream.handlers and stream.holds_no_connection:
-                    streams.pop(shard, None)
-                    self._release_stream(user_id, shard)
+                    self._release_stream(user_id, streams, shard, stream)
             return
 
     def _outbox_for(self, user_id: str, websocket: WebSocket) -> WSOutbox:
@@ -374,7 +373,8 @@ class ConnectionManager:
             # Nothing they read would reach the client now, and the close may
             # never get through a transport the client has stopped reading. A
             # copy: the socket's own messages can still drop streams meanwhile.
-            for stream in list(self._ws_streams.get(websocket, {}).values()):
+            streams = self._ws_streams.get(websocket, {})
+            for shard, stream in list(streams.items()):
                 try:
                     await stream.stop()
                 # Not BaseException: only disconnect_socket cancels this, and
@@ -383,6 +383,10 @@ class ConnectionManager:
                     logger.warning(
                         "Failed to stop a slow client's stream", exc_info=True
                     )
+                else:
+                    # A close still in progress keeps its slot for disconnect.
+                    if stream.holds_no_connection:
+                        self._release_stream(user_id, streams, shard, stream)
         finally:
             await self._close_to_resync(websocket, "Client fell behind")
 
@@ -414,7 +418,18 @@ class ConnectionManager:
             return held < MAX_STREAMS_PER_SHARD
         return held < MAX_STREAMS_PER_SHARD - MAX_STREAMS_PER_SHARD // 4
 
-    def _release_stream(self, user_id: str, shard: Shard) -> None:
+    def _release_stream(
+        self,
+        user_id: str,
+        streams: dict[Shard, "_ShardStream"],
+        shard: Shard,
+        stream: "_ShardStream",
+    ) -> None:
+        # Overflow, unsubscribe and disconnect can await the same stop.
+        # Only the caller removing this exact stream returns its slot.
+        if streams.get(shard) is not stream:
+            return
+        del streams[shard]
         self._streams_per_shard[shard] -= 1
         if self._streams_per_shard[shard] <= 0:
             del self._streams_per_shard[shard]
