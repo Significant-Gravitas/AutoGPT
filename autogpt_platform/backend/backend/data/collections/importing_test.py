@@ -64,6 +64,11 @@ def test_a_file_past_a_limit_is_refused_by_name(raw: bytes, message: str) -> Non
         importing.parse_csv(raw)
 
 
+def test_reading_stops_once_a_file_passes_the_row_limit() -> None:
+    text = "a\n" + "1\n" * (MAX_IMPORT_ROWS * 3)
+    assert len(importing._rows(text, ",")) == MAX_IMPORT_ROWS + 2
+
+
 @pytest.mark.parametrize(
     "values, kind, unit",
     [

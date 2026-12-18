@@ -2,8 +2,10 @@
 showed. Each column's type is guessed from its values, and for a file the owner
 can change it before anything is written."""
 
+import asyncio
 import csv
 import io
+import itertools
 import json
 import re
 from typing import Any
@@ -72,7 +74,7 @@ class ParsedCsv(BaseModel):
 
 
 async def preview(user_id: str, raw: bytes, collection_id: str | None) -> ImportPreview:
-    parsed = parse_csv(raw)
+    parsed = await asyncio.to_thread(parse_csv, raw)
     existing = await _existing(user_id, collection_id)
     fields = FieldSet(existing.fields) if existing else None
     columns = [
@@ -99,7 +101,7 @@ async def import_csv(
     chosen types and key, or into an existing one, updating the rows whose key
     matches. An empty cell never clears a value, and a row that doesn't fit is
     skipped and counted."""
-    parsed = parse_csv(raw)
+    parsed = await asyncio.to_thread(parse_csv, raw)
     chosen = {c.name: c.type for c in settings.columns}
     columns = [
         _column(name, [row[i] for row in parsed.rows], None, chosen.get(name))
@@ -153,7 +155,7 @@ def parse_csv(raw: bytes) -> ParsedCsv:
         )
     if len(body) > MAX_IMPORT_ROWS:
         raise CollectionError(
-            f"That file has {len(body):,} rows; an import takes {MAX_IMPORT_ROWS:,} at a time"
+            f"That file has more than {MAX_IMPORT_ROWS:,} rows; an import takes {MAX_IMPORT_ROWS:,} at a time"
         )
     columns = _names([_unguarded(name) for name in header])
     rows = [_padded([_unguarded(c) for c in row], len(columns)) for _, row in body]
@@ -419,12 +421,14 @@ def _decode(raw: bytes) -> str:
 def _rows(text: str, delimiter: str) -> list[tuple[int, list[str]]]:
     """The file's rows that hold anything, each with its number in the file."""
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+    kept = (
+        (number, row)
+        for number, row in enumerate(reader, start=1)
+        if any(cell.strip() for cell in row)
+    )
     try:
-        return [
-            (number, row)
-            for number, row in enumerate(reader, start=1)
-            if any(cell.strip() for cell in row)
-        ]
+        # The header, the most rows an import takes, and one more to refuse the file by.
+        return list(itertools.islice(kept, MAX_IMPORT_ROWS + 2))
     except csv.Error as error:
         raise CollectionError(f"That file isn't a CSV this can read: {error}") from None
 
