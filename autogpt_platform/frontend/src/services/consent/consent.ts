@@ -47,7 +47,9 @@ export function isConsentManagerConfigured(): boolean {
 /**
  * The Cookiebot domain group the app runs with: the build's, or in a
  * Playwright build the one a journey names (pw-cookiebot.ts). On the server,
- * pass the request's Cookie header.
+ * pass the request's Cookie header. Rendering reads
+ * useConsentManagerConfigured instead, so the journey's cookie never changes
+ * server-rendered HTML.
  */
 export function getCookiebotCBID(
   cookieHeader: string | null | undefined = typeof document === "undefined"

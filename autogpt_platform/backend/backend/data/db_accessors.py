@@ -515,8 +515,7 @@ def cookie_consent_db():
         return cookie_consent
     from backend.util.clients import get_database_manager_async_client
 
-    # Read for analytics beside other work: fail fast.
-    return get_database_manager_async_client(should_retry=False)
+    return get_database_manager_async_client()
 
 
 def posthog_lifecycle_db():

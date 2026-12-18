@@ -17,7 +17,11 @@ from backend.api.model import (
     UpdateTimezoneRequest,
     UserConsentResponse,
 )
-from backend.data.cookie_consent import CookieConsentReport, apply_cookie_consent_report
+from backend.data.cookie_consent import (
+    CookieConsentReport,
+    apply_cookie_consent_report,
+    send_cookie_consent_at_sign_in,
+)
 from backend.data.notifications import NotificationPreference, NotificationPreferenceDTO
 from backend.data.posthog_lifecycle_sync import set_tier_on_sign_in
 from backend.data.user import (
@@ -37,10 +41,10 @@ from backend.util.settings import Settings
 settings = Settings()
 logger = logging.getLogger(__name__)
 
-# Nothing is hoisted onto this router, tags included. Seven of the eight routes
-# take Security(requires_user); POST /auth/user/preferences/from-email takes
-# none — it is reached from an email link and verifies its own signed token —
-# so a router-level dependency would silently authenticate it.
+# Nothing is hoisted onto this router, tags included. Every route but
+# POST /auth/user/preferences/from-email takes Security(requires_user); that
+# one takes none — it is reached from an email link and verifies its own
+# signed token — so a router-level dependency would silently authenticate it.
 router = APIRouter()
 
 
@@ -81,8 +85,7 @@ async def get_or_create_user_route(
     # request sets up (integrations/sign_in_connection.py).
     await keep_held_sign_in_connection(user.id)
     if not result.was_created:
-        if report is not None:
-            await apply_cookie_consent_report(user.id, report)
+        await _keep_cookie_consent_at_sign_in(user.id, report)
         # A new account was just sent its properties, `is_internal` and the
         # tier included.
         mark_internal_on_sign_in(user.id, user.email, user_data.get("role"))
@@ -128,6 +131,23 @@ def _own_browser_report(
     """The browser's answer, unless an admin acting as the user sent it: the
     admin's browser speaks for nobody's account."""
     return None if posthog_client.is_impersonated() else report
+
+
+async def _keep_cookie_consent_at_sign_in(
+    user_id: str, report: CookieConsentReport | None
+) -> None:
+    """Record the signing-in browser's answer and send the account's stored
+    one to PostHog again. Nothing while an admin acts as the user. A failure
+    is logged and the sign-in goes on: the login action and /auth/callback
+    revoke the session when this route fails."""
+    if posthog_client.is_impersonated():
+        return
+    try:
+        await send_cookie_consent_at_sign_in(user_id, report)
+    except Exception:
+        logger.warning(
+            "Failed to keep the cookie consent of %s at sign-in", user_id, exc_info=True
+        )
 
 
 @router.get(

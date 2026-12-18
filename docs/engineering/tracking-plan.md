@@ -896,16 +896,19 @@ platform.agpt.co. The marketing site's answer stays on agpt.co.
   whenever the answer changes (`src/services/consent/useReportMarketingConsent.ts`).
   The backend keeps it on `User.cookieMarketingConsent`, with the answer's
   time on `cookieMarketingConsentAt`, and sends a `$set` when the value
-  changes (`backend/data/cookie_consent.py`).
+  changes and again at every sign-in, so a sign-in puts right a `$set`
+  PostHog dropped (`backend/data/cookie_consent.py`).
 - **The forwarded events carry it themselves.** `signup_completed` has
   `$set: {marketing_consent}` from the signing-up browser. `trial_started` and
-  `trial_converted` re-assert the stored value, read as each is sent. PostHog
+  `trial_converted` re-assert the stored value, read as each is sent, and
+  `false` when it can't be read. PostHog
   takes an event's person properties from its own `$set`, so these events are
   right whatever order PostHog processes events in.
 - **What each answer records:**
   - marketing allowed: `true`;
   - declined, or statistics only: `false`;
-  - Cookiebot asking again over an answer it no longer accepts: `false`;
+  - Cookiebot asking again over an answer it no longer accepts: `false`, given
+    when the page first saw it ask;
   - Cookiebot's `-1`, for a visitor outside every region it asks in, who never
     sees a banner: `true`, without a time, so it never undoes a decline;
   - nothing while the answer is pending, without a Cookiebot domain group

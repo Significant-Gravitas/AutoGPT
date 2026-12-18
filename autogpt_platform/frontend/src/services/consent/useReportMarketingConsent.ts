@@ -5,7 +5,10 @@ import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { ImpersonationState } from "@/lib/impersonation";
 import { useEffect } from "react";
 import { subscribeToConsentAnswerPending } from "./consent";
-import { readMarketingConsent } from "./marketing-consent";
+import {
+  forgetAskingAgainForTests,
+  readMarketingConsent,
+} from "./marketing-consent";
 
 // What this page last reported, per user and answer. The backend keeps the
 // account's answer, so a page reports each answer once.
@@ -54,4 +57,5 @@ export function useReportMarketingConsent() {
 
 export function resetMarketingConsentReportForTests(): void {
   lastReported = null;
+  forgetAskingAgainForTests();
 }

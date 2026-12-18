@@ -162,14 +162,20 @@ export function readCookieConsentIdentity(
 }
 
 /**
- * When the visitor gave the stored answer: its top-level `utc` (epoch
- * milliseconds), the latest of every copy. Null when no copy has one, as for
- * "-1" and the legacy "0", answers Cookiebot gave for the visitor.
+ * When the visitor gave the stored answer whose marketing choice is
+ * `marketing`: the top-level `utc` (epoch milliseconds) of the latest copy
+ * that makes that choice, so a stale copy lends the answer no time of its
+ * own. Null when none has one, as for "-1" and the legacy "0", answers
+ * Cookiebot gave for the visitor.
  */
 export function readCookieConsentAnsweredAt(
   cookieHeader: string | null | undefined,
+  marketing: boolean,
 ): Date | null {
   const times = readCookieConsentValues(cookieHeader)
+    .filter(
+      (raw) => (parseCookieConsent(raw)?.marketing ?? false) === marketing,
+    )
     .map(readAnsweredAt)
     .filter((time): time is number => time !== null);
   return times.length > 0 ? new Date(Math.max(...times)) : null;
@@ -189,12 +195,15 @@ export function isOutOfRegionAnswer(
   );
 }
 
+// The latest time both a Date and the backend's datetime can hold.
+const LATEST_ANSWER_TIME = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
+
 function readAnsweredAt(raw: string): number | null {
   const value = decodeCookieValue(raw).trim();
   if (!value.startsWith("{") || !value.endsWith("}")) return null;
   const utc = readTopLevelEntries(value.slice(1, -1))?.get("utc")?.[0];
   const time = utc === undefined ? Number.NaN : Number(utc);
-  return Number.isFinite(time) && time > 0 ? time : null;
+  return time > 0 && time <= LATEST_ANSWER_TIME ? time : null;
 }
 
 function readCookieConsentValues(

@@ -105,9 +105,10 @@ export async function waitForEvents(
 /**
  * Waits until everything the backend sent for the person before now has
  * arrived. Asking for the account again (`POST /api/auth/user`, as a sign-in
- * does) sends the person's tier after anything the backend queued earlier, on
- * the same client and in order, so once that `$set` is in, so is the rest.
- * Not while `page` acts as someone else: the tier isn't sent then.
+ * does) sends the person's tier, after their stored marketing_consent if they
+ * have one, behind anything the backend queued earlier, on the same client
+ * and in order, so once that `$set` is in, so is the rest. Not while `page`
+ * acts as someone else: neither is sent then.
  */
 export async function untilReceived(page: Page, userID: string) {
   const tiersBefore = propertySet(
@@ -131,29 +132,38 @@ export async function untilReceived(page: Page, userID: string) {
     .toBeGreaterThan(tiersBefore);
 }
 
+// How long an absence has to hold, read again and again, before it counts.
+const ABSENCE_HOLDS_MS = 2_000;
+const ABSENCE_READ_EVERY_MS = 250;
+
 /**
  * Waits until the last `marketing_consent` PostHog received for the person is
  * `expected`, `undefined` meaning none. Checked once everything sent so far
- * has arrived, so an absence is not just an answer still on its way.
+ * has arrived, so an absence is not just an answer still on its way, and an
+ * absence again on every read for ABSENCE_HOLDS_MS after that.
  */
 export async function expectLastMarketingConsent(
   page: Page,
   userID: string,
   expected: boolean | undefined,
 ) {
+  const message = `the last marketing_consent PostHog received for ${userID}`;
   if (expected !== undefined) {
     await expect
       .poll(() => lastMarketingConsent(userID), {
-        message: `the last marketing_consent PostHog received for ${userID}`,
+        message,
         timeout: RECEIVED_TIMEOUT_MS,
       })
       .toBe(expected);
   }
   await untilReceived(page, userID);
-  expect(
-    await lastMarketingConsent(userID),
-    `the last marketing_consent PostHog received for ${userID}`,
-  ).toBe(expected);
+  const holdsUntil =
+    Date.now() + (expected === undefined ? ABSENCE_HOLDS_MS : 0);
+  for (;;) {
+    expect(await lastMarketingConsent(userID), message).toBe(expected);
+    if (Date.now() >= holdsUntil) return;
+    await new Promise((resolve) => setTimeout(resolve, ABSENCE_READ_EVERY_MS));
+  }
 }
 
 function inboxURL(distinctID: string) {

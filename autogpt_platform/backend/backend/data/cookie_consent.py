@@ -3,9 +3,9 @@
 The browser reports its answer to Cookiebot's marketing category when it signs
 up or in (``POST /auth/user``) and whenever the answer changes while signed in
 (``POST /auth/user/cookie-consent``). The account keeps one answer, and the
-PostHog person carries it as ``marketing_consent``
-(``docs/engineering/tracking-plan.md``), which the Meta Ads destination
-filters on.
+PostHog person carries it as ``marketing_consent``, sent when it changes and
+again at every sign-in (``docs/engineering/tracking-plan.md``), which the Meta
+Ads destination filters on.
 
 One account can be used from several browsers with different answers. A report
 replaces the stored answer only under a rule biased to false, so a stale
@@ -75,7 +75,21 @@ async def apply_cookie_consent_report(
     answer, put the new one on the PostHog person."""
     recorded = await record_cookie_consent(user_id, report)
     if recorded.changed and recorded.value is not None:
-        set_marketing_consent(user_id=user_id, value=recorded.value)
+        _send_marketing_consent(user_id, recorded.value)
+
+
+async def send_cookie_consent_at_sign_in(
+    user_id: str, report: CookieConsentReport | None
+) -> None:
+    """Record a signing-in browser's answer, if it has one, then send the
+    account's stored answer whether or not that changed it: one `$set` a
+    sign-in puts right one PostHog dropped earlier."""
+    if report is None:
+        stored = await get_cookie_marketing_consent(user_id)
+    else:
+        stored = (await record_cookie_consent(user_id, report)).value
+    if stored is not None:
+        _send_marketing_consent(user_id, stored)
 
 
 async def record_cookie_consent(
@@ -117,13 +131,14 @@ async def get_cookie_marketing_consent(user_id: str) -> bool | None:
 
 
 def reported_answer(report: CookieConsentReport, now: datetime) -> Answer:
-    """The answer a report stands for: a time in the future is now, and so is
-    a decline's missing one."""
+    """The answer a report stands for, to the millisecond the column keeps: a
+    time in the future is now, and so is a decline's missing one."""
+    now = _to_millisecond(now)
     answered_at = report.answered_at
     if answered_at is not None:
         if answered_at.tzinfo is None:
             answered_at = answered_at.replace(tzinfo=timezone.utc)
-        answered_at = min(answered_at, now)
+        answered_at = min(_to_millisecond(answered_at), now)
     elif not report.marketing:
         answered_at = now
     return Answer(value=report.marketing, answered_at=answered_at)
@@ -158,6 +173,21 @@ def settle(stored: Answer | None, incoming: Answer) -> Answer | None:
 
 def _later(candidate: datetime | None, current: datetime | None) -> bool:
     return candidate is not None and (current is None or candidate > current)
+
+
+# The column is `timestamp(3)`: a finer time would round on the way in, and the
+# same report sent again would then read as given later than the stored one.
+def _to_millisecond(moment: datetime) -> datetime:
+    return moment.replace(microsecond=moment.microsecond // 1000 * 1000)
+
+
+def _send_marketing_consent(user_id: str, value: bool) -> None:
+    if not set_marketing_consent(user_id=user_id, value=value):
+        logger.warning(
+            "PostHog didn't take the marketing_consent of %s; the next sign-in "
+            "sends it again",
+            user_id,
+        )
 
 
 class _StoredRow(BaseModel):

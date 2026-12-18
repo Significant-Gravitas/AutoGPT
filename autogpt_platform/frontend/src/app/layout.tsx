@@ -10,7 +10,6 @@ import { Toaster } from "@/components/molecules/Toast/toaster";
 import { SetupAnalytics } from "@/services/analytics";
 import { buildConsentDefaultsScript } from "@/services/analytics/consent-mode";
 import { ConsentWithdrawalReload } from "@/services/consent/ConsentWithdrawalReload";
-import { getCookiebotCBID } from "@/services/consent/consent";
 import { TrackerCookieCleanup } from "@/services/consent/TrackerCookieCleanup";
 import {
   COOKIEBOT_SCRIPT_ID,
@@ -71,7 +70,7 @@ export default async function RootLayout({
 }>) {
   const headersList = await headers();
   const host = headersList.get("host") || "";
-  const cookiebotCBID = getCookiebotCBID(headersList.get("cookie"));
+  const cookiebotCBID = environment.getCookiebotCBID();
   const cookiebotGeoRegions = environment.getCookiebotGeoRegions();
 
   return (

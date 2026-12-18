@@ -13,17 +13,21 @@ The expected answers are written out below, row by row, rather than worked
 out by the code under test.
 """
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
 from prisma.models import User
 
+from backend.data import cookie_consent
 from backend.data.cookie_consent import (
     CookieConsentReport,
+    RecordedConsent,
     get_cookie_marketing_consent,
     record_cookie_consent,
 )
+from backend.data.db import query_raw_with_schema
 from backend.util.test import SpinTestServer
 
 # A fixed moment in the past, so an hour after it is still a past answer.
@@ -157,6 +161,74 @@ async def test_a_decline_without_a_time_counts_as_given_now(server: SpinTestServ
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_two_reports_at_once_settle_one_after_the_other(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+):
+    # Two browsers decline at once. Both read the stored accept before either
+    # writes: the conditional write lets one through, and the other settles
+    # again against it, so the change is counted (and sent) once.
+    user_id = await _account_holding((True, T))
+    both_read = asyncio.Barrier(2)
+    first_reads = 2
+    read = cookie_consent.query_raw_with_schema
+
+    async def read_then_wait_for_the_other(*args, **kwargs):
+        nonlocal first_reads
+        rows = await read(*args, **kwargs)
+        if first_reads > 0:
+            first_reads -= 1
+            await asyncio.wait_for(both_read.wait(), timeout=10)
+        return rows
+
+    monkeypatch.setattr(
+        cookie_consent, "query_raw_with_schema", read_then_wait_for_the_other
+    )
+    try:
+        recorded = await asyncio.gather(
+            record_cookie_consent(
+                user_id, CookieConsentReport(marketing=False, answered_at=T + HOUR)
+            ),
+            record_cookie_consent(
+                user_id,
+                CookieConsentReport(marketing=False, answered_at=T + 2 * HOUR),
+            ),
+        )
+
+        assert first_reads == 0, "both reports read the stored answer first"
+        row = await User.prisma().find_unique_or_raise(where={"id": user_id})
+        assert (row.cookieMarketingConsent, row.cookieMarketingConsentAt) == (
+            False,
+            T + 2 * HOUR,
+        )
+        assert [r.value for r in recorded] == [False, False]
+        assert sorted(r.changed for r in recorded) == [False, True]
+    finally:
+        await User.prisma().delete(where={"id": user_id})
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_same_report_again_writes_nothing(server: SpinTestServer):
+    # The column keeps milliseconds. A report finer than that is stored to the
+    # millisecond, so the same report sent again isn't taken as a later one.
+    user_id = await _account_holding(None)
+    report = CookieConsentReport(
+        marketing=True, answered_at=T + timedelta(microseconds=123_456)
+    )
+    try:
+        await record_cookie_consent(user_id, report)
+        version = await _row_version(user_id)
+
+        again = await record_cookie_consent(user_id, report)
+
+        assert again == RecordedConsent(value=True, changed=False)
+        assert await _row_version(user_id) == version, "the row was written again"
+        row = await User.prisma().find_unique_or_raise(where={"id": user_id})
+        assert row.cookieMarketingConsentAt == T + timedelta(milliseconds=123)
+    finally:
+        await User.prisma().delete(where={"id": user_id})
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_an_unknown_account_records_nothing(server: SpinTestServer):
     recorded = await record_cookie_consent(
         str(uuid4()), CookieConsentReport(marketing=True, answered_at=T)
@@ -187,3 +259,12 @@ async def _account_holding(stored: tuple[bool, datetime | None] | None) -> str:
         }
     )
     return user_id
+
+
+async def _row_version(user_id: str) -> str:
+    """The row's version: every write to it gives it a new one."""
+    rows = await query_raw_with_schema(
+        'SELECT xmin::text AS version FROM {schema_prefix}"User" WHERE "id" = $1',
+        user_id,
+    )
+    return rows[0]["version"]

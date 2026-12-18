@@ -32,11 +32,23 @@ const STORED_ACCEPT = encodeURIComponent(
   "{stamp:'s1',necessary:true,preferences:true,statistics:true,marketing:true,method:'explicit',ver:1,utc:1765000000000,region:'de'}",
 );
 
-function captureReports(status = 204) {
+const DECLINED_AT = 1765000000000;
+const SEEN_ASKING_AT = 1766000000000;
+
+/** A `CookieConsent` value as Cookiebot stores it. */
+function storedAnswer(stamp: string, marketing: boolean, utc: number) {
+  return encodeURIComponent(
+    `{stamp:'${stamp}',necessary:true,preferences:false,statistics:true,marketing:${marketing},method:'explicit',ver:1,utc:${utc},region:'de'}`,
+  );
+}
+
+/** Captures each report's body; the nth answers with statuses[n], or the last. */
+function captureReports(...statuses: number[]) {
   const bodies: unknown[] = [];
   server.use(
     http.post("*/api/auth/user/cookie-consent", async ({ request }) => {
       bodies.push(await request.json());
+      const status = statuses[bodies.length - 1] ?? statuses.at(-1) ?? 204;
       return new HttpResponse(null, { status });
     }),
   );
@@ -54,9 +66,12 @@ function renderPage() {
   );
 }
 
-// Long enough for a report the page would send on mount to have gone.
-function settle() {
-  return new Promise((resolve) => setTimeout(resolve, 50));
+function setCookies(value: string) {
+  Object.defineProperty(document, "cookie", {
+    configurable: true,
+    writable: true,
+    value,
+  });
 }
 
 beforeEach(() => {
@@ -67,6 +82,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   removeCookiebot();
   Reflect.deleteProperty(document, "cookie");
   setImpersonationViewer(null);
@@ -82,10 +98,11 @@ describe("MarketingConsentReporter", () => {
     renderPage();
     await waitFor(() => expect(bodies).toHaveLength(1));
     act(() => answerCookiebot({ statistics: true, marketing: true }));
-    await settle();
     act(() => answerCookiebot({ statistics: true }));
 
-    await waitFor(() => expect(bodies).toHaveLength(2));
+    await waitFor(() =>
+      expect(bodies).toContainEqual({ marketing: false, answered_at: null }),
+    );
     expect(bodies).toEqual([
       { marketing: true, answered_at: null },
       { marketing: false, answered_at: null },
@@ -108,16 +125,44 @@ describe("MarketingConsentReporter", () => {
     );
   });
 
-  it("reports false while Cookiebot asks again over a stored accept", async () => {
+  it("reports when the visitor gave the answer that counts, not a stale copy's later time", async () => {
     const bodies = captureReports();
-    document.cookie = `CookieConsent=${STORED_ACCEPT}; path=/`;
-    installCookiebot();
+    // A host-only copy left beside a domain-wide one: the decline counts.
+    setCookies(
+      `CookieConsent=${storedAnswer("s1", false, DECLINED_AT)}; CookieConsent=${storedAnswer("s2", true, DECLINED_AT + 86_400_000)}`,
+    );
+    installCookiebot({ statistics: true });
 
     renderPage();
 
     await waitFor(() =>
-      expect(bodies).toEqual([{ marketing: false, answered_at: null }]),
+      expect(bodies).toEqual([
+        { marketing: false, answered_at: new Date(DECLINED_AT).toISOString() },
+      ]),
     );
+  });
+
+  it("reports false while Cookiebot asks again over a stored accept, as of when the page first saw it ask, however often it is sent", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(SEEN_ASKING_AT);
+    const bodies = captureReports(503, 204);
+    document.cookie = `CookieConsent=${STORED_ACCEPT}; path=/`;
+    installCookiebot();
+
+    renderPage();
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    vi.setSystemTime(SEEN_ASKING_AT + 60_000);
+    // Sent again once the failed report is settled, as the banner shows.
+    await waitFor(() => {
+      window.dispatchEvent(new Event("CookiebotOnDialogDisplay"));
+      expect(bodies).toHaveLength(2);
+    });
+
+    const asOfFirstSeen = {
+      marketing: false,
+      answered_at: new Date(SEEN_ASKING_AT).toISOString(),
+    };
+    expect(bodies).toEqual([asOfFirstSeen, asOfFirstSeen]);
   });
 
   it("reports nothing while the visitor hasn't answered", async () => {
@@ -125,39 +170,48 @@ describe("MarketingConsentReporter", () => {
     installCookiebot();
 
     renderPage();
-    await settle();
+    act(() => answerCookiebot({ marketing: true }));
 
-    expect(bodies).toEqual([]);
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies).toEqual([{ marketing: true, answered_at: null }]);
   });
 
   it("reports nothing while an admin acts as someone else", async () => {
     const bodies = captureReports();
     auth.user = { id: "admin-1" };
     setImpersonationViewer({ id: "admin-1", role: "admin" });
-    Object.defineProperty(document, "cookie", {
-      configurable: true,
-      writable: true,
-      value: `${IMPERSONATION_COOKIE_NAME}=${encodeURIComponent(
+    setCookies(
+      `${IMPERSONATION_COOKIE_NAME}=${encodeURIComponent(
         encodeImpersonation({ target: "user-1", owner: "admin-1" }),
       )}`,
-    });
+    );
     installCookiebot({ marketing: true });
 
     renderPage();
-    await settle();
+    act(() => answerCookiebot({ marketing: true }));
+    // The admin stops acting as them; the next answer is their own.
+    setImpersonationViewer(null);
+    act(() => answerCookiebot({ statistics: true }));
 
-    expect(bodies).toEqual([]);
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies).toEqual([{ marketing: false, answered_at: null }]);
   });
 
   it("reports nothing without a Cookiebot domain group", async () => {
     const bodies = captureReports();
     vi.stubEnv("NEXT_PUBLIC_COOKIEBOT_CBID", "");
+    // A CookieConsent cookie something else left on the host.
+    document.cookie = `CookieConsent=${STORED_ACCEPT}; path=/`;
     installCookiebot({ marketing: true });
 
     renderPage();
-    await settle();
+    act(() => answerCookiebot({ marketing: true }));
+    // Only once there is one does an answer count.
+    configureCookiebot();
+    act(() => answerCookiebot({ statistics: true }));
 
-    expect(bodies).toEqual([]);
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies).toEqual([{ marketing: false, answered_at: null }]);
   });
 
   it("sends a report the backend failed again with the next answer", async () => {

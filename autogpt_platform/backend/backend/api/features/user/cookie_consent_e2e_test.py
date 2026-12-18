@@ -5,10 +5,11 @@ scripted_model, run as its container runs it).
 
 The spec: after an entry, the last `marketing_consent` PostHog received for
 the user is the answer's (none without one), `signup_completed` carries it
-itself, a `$set` goes only when the answer changes, and an admin acting as
-the user records nothing. The browser's half (Cookiebot, the hook, the Next
-server contexts) is frontend/src/playwright/journeys/
-marketing-consent-journey.spec.ts.
+itself, a signed-in browser's report sends a `$set` only when the answer
+changes, every sign-in sends the stored answer again, an entry goes on when
+the answer can't be stored, and an admin acting as the user records nothing.
+The browser's half (Cookiebot, the hook, the Next server contexts) is
+frontend/src/playwright/journeys/marketing-consent-journey.spec.ts.
 """
 
 import json
@@ -31,6 +32,7 @@ from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from posthog import Posthog
 
 from backend.api.rest_api import app
+from backend.data import cookie_consent
 from backend.data.cookie_consent import get_cookie_marketing_consent
 from backend.data.user import get_or_create_user
 from backend.util import posthog_client
@@ -85,39 +87,76 @@ async def test_a_sign_up_records_the_answer_and_signup_completed_carries_it(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_sign_in_records_a_changed_answer_and_sends_only_changes(
+async def test_every_sign_in_sends_the_stored_answer_again(
     server: SpinTestServer, client: httpx.AsyncClient, fake_posthog: str
 ):
+    # One `$set` per sign-in, of the answer the account holds after it, so a
+    # sign-in puts right one PostHog dropped earlier.
     account = _Account()
     await get_or_create_user(account.payload())
     accepted = {"marketing": True, "answered_at": T.isoformat()}
     declined = {"marketing": False, "answered_at": (T + timedelta(hours=1)).isoformat()}
 
-    for report in (accepted, accepted, declined, declined):
+    for report in (accepted, accepted, declined, declined, None):
         signed_in = await _as(client, account, "/api/auth/user", report)
         assert signed_in.status_code == 200, signed_in.text
 
     sent = _marketing_consents(_received(fake_posthog, account.user_id))
-    assert sent == [True, False], "one $set per change, in order"
+    assert sent == [True, True, False, False, False]
+    assert await get_cookie_marketing_consent(account.user_id) is False
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_signed_in_browser_reports_a_change(
+async def test_a_signed_in_browser_reports_each_change_once(
     server: SpinTestServer, client: httpx.AsyncClient, fake_posthog: str
 ):
     account = _Account()
     await get_or_create_user(account.payload())
+    accepted = {"marketing": True, "answered_at": T.isoformat()}
+    # A decline without a time, as the legacy `0` cookie gives: given now.
+    declined = {"marketing": False, "answered_at": None}
 
-    for report, answer in [
-        ({"marketing": True, "answered_at": T.isoformat()}, True),
-        # Cookiebot asking again: false, without a time.
-        ({"marketing": False, "answered_at": None}, False),
-    ]:
+    for report in (accepted, accepted, declined, declined):
         reported = await _as(client, account, "/api/auth/user/cookie-consent", report)
         assert reported.status_code == 204, reported.text
-        assert _last_marketing_consent(_received(fake_posthog, account.user_id)) is (
-            answer
-        )
+
+    sent = _marketing_consents(_received(fake_posthog, account.user_id))
+    assert sent == [True, False], "one $set per change, in order"
+    assert await get_cookie_marketing_consent(account.user_id) is False
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("existing", [False, True], ids=["sign-up", "sign-in"])
+async def test_an_entry_goes_on_when_the_answer_cant_be_stored(
+    server: SpinTestServer,
+    client: httpx.AsyncClient,
+    fake_posthog: str,
+    monkeypatch: pytest.MonkeyPatch,
+    existing: bool,
+):
+    account = _Account()
+    if existing:
+        await get_or_create_user(account.payload())
+
+    async def refused(*args, **kwargs) -> int:
+        raise RuntimeError("the database refused the write")
+
+    monkeypatch.setattr(cookie_consent, "execute_raw_with_schema", refused)
+    accepted = {"marketing": True, "answered_at": T.isoformat()}
+
+    entered = await _as(client, account, "/api/auth/user", accepted)
+
+    assert entered.status_code == 200, entered.text
+    assert entered.json()["id"] == account.user_id
+    assert entered.headers["X-AutoGPT-User-Created"] == str(not existing).lower()
+    assert await get_cookie_marketing_consent(account.user_id) is None
+    events = _received(fake_posthog, account.user_id)
+    assert _marketing_consents(events) == []
+    if existing:
+        # The sign-in went on past the answer, to the tier it sends after it.
+        assert "subscription_tier" in _person_properties_set(events)
+    else:
+        assert [e["event"] for e in events].count("signup_completed") == 1
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -210,6 +249,10 @@ def _received(fake: str, distinct_id: str) -> list[dict]:
         return json.load(response)["events"]
 
 
+def _person_properties_set(events: list[dict]) -> set[str]:
+    return {key for e in events for key in (e["properties"].get("$set") or {})}
+
+
 def _marketing_consents(events: list[dict]) -> list[bool]:
     return [
         e["properties"]["$set"]["marketing_consent"]
@@ -231,4 +274,4 @@ def _url_once_up(process: subprocess.Popen[bytes], log: Path) -> str:
         if process.poll() is not None:
             pytest.fail(f"the fake PostHog exited: {log.read_text()}")
         time.sleep(0.1)
-    pytest.fail(f"the fake PostHog didn't start: {log.read_text()}")
+    raise TimeoutError(f"the fake PostHog didn't start: {log.read_text()}")

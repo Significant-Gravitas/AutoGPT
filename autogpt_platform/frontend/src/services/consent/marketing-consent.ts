@@ -17,12 +17,10 @@ import { isOutOfRegionAnswer, readCookieConsentAnsweredAt } from "./cookiebot";
 // allowed; the account records this for marketing.
 export const OUT_OF_REGION_MARKETING_CONSENT = true;
 
-// Cookiebot asking again over a stored answer it no longer accepts: until the
-// visitor answers, marketing is not allowed.
-const ASKING_AGAIN: CookieConsentReport = {
-  marketing: false,
-  answered_at: null,
-};
+// When this page first saw Cookiebot asking again over each stored answer it
+// no longer accepts. Until the visitor answers, marketing is not allowed: a
+// decline as of then, reported with that time however often it is sent.
+const askingAgainSince = new Map<string, Date>();
 
 export interface MarketingConsentReading {
   report: CookieConsentReport;
@@ -51,9 +49,19 @@ export function readMarketingConsent(): MarketingConsentReading | null {
     };
   }
   if (isAwaitingCookiebotAnswer() && identity !== null) {
-    return { report: ASKING_AGAIN, identity };
+    return { report: askingAgain(identity), identity };
   }
   return null;
+}
+
+function askingAgain(identity: string): CookieConsentReport {
+  const since = askingAgainSince.get(identity) ?? new Date();
+  askingAgainSince.set(identity, since);
+  return { marketing: false, answered_at: since };
+}
+
+export function forgetAskingAgainForTests(): void {
+  askingAgainSince.clear();
 }
 
 /**
@@ -69,6 +77,6 @@ export function buildMarketingConsentReport(
   }
   return {
     marketing,
-    answered_at: readCookieConsentAnsweredAt(cookieHeader),
+    answered_at: readCookieConsentAnsweredAt(cookieHeader, marketing),
   };
 }

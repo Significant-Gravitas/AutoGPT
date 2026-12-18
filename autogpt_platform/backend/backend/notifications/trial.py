@@ -136,7 +136,6 @@ async def notify_trial(
     if skip := _notice_skip_reason(trial, kind, current):
         logger.info(f"Dropped trial {kind} notice for user {user_id}: {skip}")
         return True
-    consent_properties = await _marketing_consent_properties(kind, user_id)
     queue = _queue_not_renewing if kind in NOT_RENEWING_KINDS else _queue_notice
     user = await queue(trial, kind, current, user_id)
     if user is None:
@@ -153,9 +152,9 @@ async def notify_trial(
     }
     if failed_invoice is not None:
         properties |= await payment_failure_properties(failed_invoice)
-    _track_billing_event(
-        TRIAL_NOTICE_EVENTS[kind], user_id, properties | consent_properties
-    )
+    # Read last, so the event carries the answer as it stands when it goes.
+    properties |= await _marketing_consent_properties(kind, user_id)
+    _track_billing_event(TRIAL_NOTICE_EVENTS[kind], user_id, properties)
     return True
 
 
@@ -163,8 +162,8 @@ async def _marketing_consent_properties(
     kind: TrialNoticeKind, user_id: str
 ) -> dict[str, Any]:
     """The ``$set`` re-asserting the account's marketing answer on an event
-    Meta is sent. Best-effort: when it can't be read, the event carries the
-    answer the PostHog person already holds."""
+    Meta is sent. An answer that can't be read goes as false, the side the
+    conflict rule leans to; the next sign-in sends the stored one again."""
     if kind not in SENT_TO_META:
         return {}
     try:
@@ -172,10 +171,10 @@ async def _marketing_consent_properties(
     except Exception:
         logger.warning(
             f"Could not read the marketing answer of {user_id} for its trial "
-            f"{kind} event",
+            f"{kind} event; sending false",
             exc_info=True,
         )
-        return {}
+        return marketing_consent_properties(False)
     return marketing_consent_properties(stored)
 
 
