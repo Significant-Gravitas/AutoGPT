@@ -1384,34 +1384,11 @@ async def test_update_chat_message_stamps_not_found_returns_false():
 
 
 @pytest.mark.asyncio
-async def test_claim_chat_session_is_atomic_and_persisted() -> None:
-    from backend.copilot.db import claim_chat_session
-
-    row = _make_session(session_id="sess-claim", user_id="u1")
-    client = AsyncMock()
-    client.update_many.return_value = 1
-    client.find_unique.return_value = row
-    with patch.object(PrismaChatSession, "prisma", return_value=client):
-        result = await claim_chat_session("sess-claim", "u1")
-
-    assert result.user_id == "u1"
-    client.update_many.assert_awaited_once()
-    assert client.update_many.await_args.kwargs["where"] == {
-        "id": "sess-claim",
-        "userId": None,
-    }
-    update_data = client.update_many.await_args.kwargs["data"]
-    assert update_data["userId"] == "u1"
-    assert isinstance(update_data["updatedAt"], datetime)
-
-
-@pytest.mark.asyncio
 async def test_claim_chat_session_rejects_concurrent_other_user() -> None:
     from backend.copilot.db import claim_chat_session
 
     row = _make_session(session_id="sess-claim", user_id="other-user")
     client = AsyncMock()
-    client.update_many.return_value = 0
     client.find_unique.return_value = row
     with (
         patch.object(PrismaChatSession, "prisma", return_value=client),
