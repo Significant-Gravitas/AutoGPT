@@ -405,7 +405,7 @@ async def test_the_wait_for_slow_runs_counts_against_the_deadline(
     read_status: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.setattr(scheduled_work, "RUN_STOPS_DEADLINE_SECONDS", 0.3)
+    monkeypatch.setattr(scheduled_work, "RUN_STOPS_DEADLINE_SECONDS", _DEADLINE_SECONDS)
     monkeypatch.setattr(scheduled_work, "LATE_CHILD_WAIT_SECONDS", 60.0)
     list_runs.side_effect = _runs(running=["parent"])
     stop_run.side_effect = TimeoutError("still running")

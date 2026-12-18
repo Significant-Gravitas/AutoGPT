@@ -54,6 +54,9 @@ STOP_CONCURRENCY = 4
 # The most the bulk stop waits, under the web proxy's 30 s limit; a run still
 # stopping past it has been sent its cancel, and the response lists it.
 STOP_DEADLINE_SECONDS = 20.0
+# A run that wasn't running ends at its stop's first read; one that has started
+# since is waited on this long, then listed as still stopping.
+IDLE_STOP_WAIT_SECONDS = 1.0
 
 router = APIRouter(
     prefix="/admin",
@@ -615,36 +618,41 @@ async def stop_multiple_executions(
 
     stopped: dict[str, bool] = {}
 
-    async def stop_one(exec_id: str, user_id: str) -> None:
+    async def stop_one(exec_id: str, wait_timeout: float) -> None:
         try:
             await stop_graph_execution(
-                user_id=user_id,
+                user_id=runs[exec_id].user_id,
                 graph_exec_id=exec_id,
-                wait_timeout=15.0,
+                wait_timeout=wait_timeout,
                 cascade=True,
             )
             stopped[exec_id] = True
+        except TimeoutError:
+            pass  # Its cancel has gone out, so it's listed as still stopping.
         except Exception as e:
             logger.error(f"Failed to stop execution {exec_id}: {e}")
             stopped[exec_id] = False
 
-    # Running runs last: any other ignores its cancel, and only its stop ends it.
-    order = sorted(runs, key=lambda r: runs[r].status == AgentExecutionStatus.RUNNING)
+    running = [
+        r for r, run in runs.items() if run.status == AgentExecutionStatus.RUNNING
+    ]
+    idle = [r for r, run in runs.items() if run.status != AgentExecutionStatus.RUNNING]
+    # Any other run ignores its cancel, so only its stop ends it, with no wait;
+    # those stops come first, so the deadline can cut off only running runs.
+    await gather_bounded(
+        (stop_one(r, IDLE_STOP_WAIT_SECONDS) for r in idle), STOP_CONCURRENCY
+    )
     try:
         async with asyncio.timeout(STOP_DEADLINE_SECONDS):
-            await send_graph_execution_cancels(
-                [r for r in order if runs[r].status == AgentExecutionStatus.RUNNING]
-            )
-            await gather_bounded(
-                (stop_one(r, runs[r].user_id) for r in order), STOP_CONCURRENCY
-            )
+            await send_graph_execution_cancels(running)
+            await gather_bounded((stop_one(r, 15.0) for r in running), STOP_CONCURRENCY)
     except TimeoutError:
         logger.warning(
             f"Admin {user.user_id}'s bulk stop stopped waiting after "
             f"{STOP_DEADLINE_SECONDS:.0f}s"
         )
 
-    still_stopping = [r for r in order if r not in stopped]
+    still_stopping = [r for r in runs if r not in stopped]
     stopped_count = sum(stopped.values())
     message = f"Stopped {stopped_count} of {len(request.execution_ids)} executions"
     if still_stopping:
