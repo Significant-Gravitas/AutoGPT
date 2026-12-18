@@ -71,7 +71,7 @@ rm "$PR_BODY"
 ### If you do NOT have a workspace that allows testing
 This is common for agents running in worktrees without a full stack. In this case:
 
-1. After creating the PR, run `/pr-review` on it. Push fixes for any issues it finds before triggering the review bot.
+1. After creating the PR, run `/pr-review` on it, then address its findings with `/pr-address` before triggering the review bot.
 2. Then **comment `/review` on the PR** to trigger the review bot
 3. **Poll for the review** rather than blindly waiting — check for new review comments every 30 seconds using `gh api repos/Significant-Gravitas/AutoGPT/pulls/{N}/reviews --paginate` and the GraphQL inline threads query. The bot typically responds within 30 minutes, but polling lets the agent react as soon as it arrives.
 4. Do NOT proceed or merge until the bot review comes back — but bound the
@@ -100,7 +100,7 @@ Once `/pr-review`, the review bot, or human reviewers leave comments:
 | Skill | When to use |
 |---|---|
 | `/pr-test` | E2E testing with docker compose, agent-browser, API calls — use when you have a running workspace |
-| `/pr-review` | Review for correctness, security, code quality — use before requesting human review |
+| `/pr-review` | Review an existing PR for correctness, security and code quality before requesting human review |
 | `/pr-address` | Address reviewer comments and loop until CI green — use after reviews come in; it can also post the `/review` trigger itself if the PR has no review yet |
 
 ## Step 6: Post-creation
