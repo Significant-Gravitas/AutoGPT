@@ -10,6 +10,7 @@ from backend.blocks._base import BlockType
 from backend.data.dynamic_fields import (
     DICT_SPLIT,
     LIST_SPLIT,
+    NODE_INPUT_SCHEMA_FIELDS,
     OBJC_SPLIT,
     assert_safe_pin_name,
     extract_base_field_name,
@@ -1386,20 +1387,12 @@ def _resolve_optional_union(schema: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _dynamic_required_inputs(node: dict[str, Any]) -> list[str]:
-    """Required argument names from a node's dynamic input schema.
-
-    AgentExecutorBlock nodes carry the sub-agent's input schema in
-    ``input_default["input_schema"]``; MCPToolBlock nodes carry the MCP
-    tool's schema in ``input_default["tool_input_schema"]``. Their static
-    block schemas say nothing about these per-node requirements.
-    """
-    block_id = node.get("block_id", "")
-    if block_id not in (AGENT_EXECUTOR_BLOCK_ID, MCP_TOOL_BLOCK_ID):
+    """Required argument names from the inputs a sub-agent or MCP tool node defines
+    for itself, which its block's static schema says nothing about."""
+    field = NODE_INPUT_SCHEMA_FIELDS.get(node.get("block_id", ""))
+    if field is None:
         return []
-    schema_field = (
-        "input_schema" if block_id == AGENT_EXECUTOR_BLOCK_ID else "tool_input_schema"
-    )
-    schema = node.get("input_default", {}).get(schema_field, {})
+    schema = node.get("input_default", {}).get(field, {})
     if not isinstance(schema, dict):
         return []
     required = schema.get("required")
