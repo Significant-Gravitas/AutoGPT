@@ -261,6 +261,10 @@ test.describe("marketing consent on the PostHog person", () => {
       baseURL,
       journeyUser,
     }) => {
+      // Seven changes, each with a page load and a round trip through the
+      // fake PostHog: about 95 s on CI (walk 1 timed out at 90 s on its last
+      // change). The named wait that stalls should fail, not this timeout.
+      test.setTimeout(180_000);
       const userID = journeyUser.id!;
       const analytics = await captureAnalytics(page.context(), {
         consent: "cookiebot",
