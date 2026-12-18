@@ -152,7 +152,7 @@ A rule never runs on a change its own run made, and a chain of rules, each runni
 
 ### Collection imports
 
-A CSV file you import into a collection can be up to 5 MB, with up to 5,000 rows and 30 columns; a larger one is refused with the limit named, so split it and import the parts. A table you keep as a collection from a page's latest result keeps up to 5,000 rows. Imported rows count toward the collection's row limit like any other. An import writes in batches of 500 rows, so when the collection fills part way the batches written before keep their rows, the batch that reached the limit writes none, and the import says why it stopped. An import starts no collection rules.
+A CSV file you import into a collection can be up to 5 MB, with up to 5,000 rows and 30 columns; a larger one is refused with the limit named, so split it and import the parts. A table you keep as a collection from a page's latest result keeps up to 5,000 rows. Imported rows count toward the collection's row limit like any other. An import writes in batches of 500 rows, and when the collection fills part way, the rows written before keep their place, the rest are not written, and the import says why it stopped. An import starts no collection rules.
 
 - **Counted per:** file or table.
 - Not configurable.
