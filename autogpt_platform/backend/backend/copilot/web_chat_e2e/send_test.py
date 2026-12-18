@@ -1,11 +1,13 @@
-"""A message sent from the web chat is answered as dev's route answered it.
+"""A message sent from the web chat is answered as dev's route answered it:
+a new turn, and every refusal before one starts.
 
 Each scenario makes the state one admission case needs, through the app's
 routes and data layer, then sends one message through the real chat stream
 route and records what came back: the answer, every turn handed to the
 copilot executor, and the chat as its owner then loads it. The records in
 ``dev_answers/`` were made by running this sweep on dev's route; the same
-sweep must pass unchanged on the chat service.
+sweep must pass unchanged on the chat service. ``running_turn_test.py`` has
+the sends that meet a running or finished turn.
 """
 
 import uuid
@@ -19,13 +21,11 @@ from pytest_snapshot.plugin import Snapshot
 from backend.api.features.experts import experts_db
 from backend.api.features.experts.reset import _archive_chats
 from backend.copilot.active_turns import get_inflight_turn_limit, get_running_turn_limit
-from backend.copilot.config import ChatConfig
 from backend.copilot.expert_kickoff import scoped_client_message_id
-from backend.copilot.pending_message_helpers import check_pending_call_rate
-from backend.copilot.pending_messages import MAX_PENDING_MESSAGES, claim_client_message
-from backend.copilot.rate_limit import get_global_rate_limits, record_cost_usage
+from backend.copilot.pending_messages import claim_client_message
 
-from .harness import Account, World, assert_answered_as_dev_did
+from .harness import World
+from .records import assert_answered_as_dev_did
 
 pytestmark = pytest.mark.real_org_access
 
@@ -132,90 +132,6 @@ async def a_reset_experts_chat(w: World) -> dict[str, Any]:
     return await w.observe(you, chat, PLAN, reader=you)
 
 
-async def a_follow_up_while_a_turn_runs(w: World) -> dict[str, Any]:
-    you = await w.account("you")
-    chat = await w.chat(you, "chat")
-    await w.start(you, chat, "Plan my week")
-    body = {"message": "Add Friday too", "message_id": "m-2"}
-    return await w.observe(you, chat, body, reader=you)
-
-
-async def a_message_not_the_users_while_a_turn_runs(w: World) -> dict[str, Any]:
-    you = await w.account("you")
-    chat = await w.chat(you, "chat")
-    await w.start(you, chat, "Plan my week")
-    body = {"message": "Here is what I found.", "is_user_message": False}
-    return await w.observe(you, chat, body, reader=you)
-
-
-async def a_follow_up_sent_again(w: World) -> dict[str, Any]:
-    you = await w.account("you")
-    chat = await w.chat(you, "chat")
-    await w.start(you, chat, "Plan my week")
-    body = {"message": "Add Friday too", "message_id": "m-2"}
-    assert (await w.send(you, chat, body))["status"] == 200
-    return await w.observe(you, chat, body, reader=you)
-
-
-async def the_same_text_again_without_an_id(w: World) -> dict[str, Any]:
-    you = await w.account("you")
-    chat = await w.chat(you, "chat")
-    await w.start(you, chat, "Plan my week")
-    return await w.observe(you, chat, PLAN, reader=you)
-
-
-async def the_same_text_again_with_a_new_id(w: World) -> dict[str, Any]:
-    you = await w.account("you")
-    chat = await w.chat(you, "chat")
-    await w.start(you, chat, "Plan my week", message_id="m-1")
-    return await w.observe(you, chat, {**PLAN, "message_id": "m-2"}, reader=you)
-
-
-async def the_running_turns_message_sent_again(w: World) -> dict[str, Any]:
-    you = await w.account("you")
-    chat = await w.chat(you, "chat")
-    await w.start(you, chat, "Plan my week", message_id="m-1")
-    return await w.observe(you, chat, {**PLAN, "message_id": "m-1"}, reader=you)
-
-
-async def the_same_text_again_after_its_turn_ended_unanswered(
-    w: World,
-) -> dict[str, Any]:
-    you = await w.account("you")
-    chat = await w.chat(you, "chat")
-    await w.start(you, chat, "Plan my week")
-    await w.finish_turn(you, chat)
-    return await w.observe(you, chat, PLAN, reader=you)
-
-
-async def a_retry_of_a_turn_that_ended_unanswered(w: World) -> dict[str, Any]:
-    you = await w.account("you")
-    chat = await w.chat(you, "chat")
-    await w.start(you, chat, "Plan my week", message_id="m-1")
-    await w.finish_turn(you, chat)
-    return await w.observe(you, chat, {**PLAN, "message_id": "m-2"}, reader=you)
-
-
-async def a_follow_up_with_the_queue_full(w: World) -> dict[str, Any]:
-    you = await w.account("you")
-    chat = await w.chat(you, "chat")
-    await w.start(you, chat, "Plan my week")
-    for n in range(MAX_PENDING_MESSAGES):
-        queued = await w.send(you, chat, {"message": f"Also item {n}"})
-        assert queued["status"] == 200, queued
-    return await w.observe(you, chat, {"message": "One more"}, reader=you)
-
-
-async def a_follow_up_past_the_per_minute_cap(w: World) -> dict[str, Any]:
-    you = await w.account("you")
-    chat = await w.chat(you, "chat")
-    await w.start(you, chat, "Plan my week")
-    # This minute's follow-ups so far, counted as each one is.
-    for _ in range(30):
-        await check_pending_call_rate(you.user_id)
-    return await w.observe(you, chat, {"message": "Add Friday too"}, reader=you)
-
-
 async def a_copy_of_a_send_still_being_scheduled(w: World) -> dict[str, Any]:
     you = await w.account("you")
     chat = await w.chat(you, "chat")
@@ -224,71 +140,6 @@ async def a_copy_of_a_send_still_being_scheduled(w: World) -> dict[str, Any]:
     scoped = scoped_client_message_id(you.user_id, chat, "m-1")
     assert await claim_client_message(chat, scoped, first_copy) == "claimed"
     return await w.observe(you, chat, {**PLAN, "message_id": "m-1"}, reader=you)
-
-
-async def a_send_after_the_turn_finished(w: World) -> dict[str, Any]:
-    you = await w.account("you")
-    chat = await w.chat(you, "chat")
-    await w.start(you, chat, "Plan my week")
-    await w.finish_turn(you, chat, reply="Here is your week.")
-    body = {"message": "Now plan next week"}
-    return await w.observe(you, chat, body, reader=you)
-
-
-async def a_send_right_after_stop(w: World) -> dict[str, Any]:
-    you = await w.account("you")
-    chat = await w.chat(you, "chat")
-    await w.start(you, chat, "Plan my week")
-    await w.send(you, chat, {"message": "Add Friday too"})
-    # No executor confirms the stop, so the route ends the turn itself.
-    stopped = await w.request(you, "POST", f"/api/chat/sessions/{chat}/cancel")
-    assert stopped["status"] == 200, stopped
-    body = {"message": "Actually, plan next week"}
-    return await w.observe(you, chat, body, reader=you)
-
-
-async def a_kickoff_in_a_plain_chat(w: World) -> dict[str, Any]:
-    you = await w.account("you")
-    chat = await w.chat(you, "chat")
-    body = {"message": "Introduce yourself", "expert_kickoff": True}
-    return await w.observe(you, chat, body, reader=you)
-
-
-async def a_kickoff_without_text(w: World) -> dict[str, Any]:
-    you, chat = await _kickoff_chat(w)
-    body = {"message": "", "expert_kickoff": True}
-    return await w.observe(you, chat, body, reader=you)
-
-
-async def an_experts_kickoff(w: World) -> dict[str, Any]:
-    you, chat = await _kickoff_chat(w)
-    return await w.observe(you, chat, KICKOFF, reader=you)
-
-
-async def a_kickoff_while_another_turn_runs(w: World) -> dict[str, Any]:
-    you, chat = await _kickoff_chat(w)
-    await w.start(you, chat, "Plan my week")
-    return await w.observe(you, chat, KICKOFF, reader=you)
-
-
-async def a_kickoff_sent_again_while_it_runs(w: World) -> dict[str, Any]:
-    you, chat = await _kickoff_chat(w)
-    await w.start(you, chat, **KICKOFF_ARGS)
-    return await w.observe(you, chat, KICKOFF, reader=you)
-
-
-async def a_kickoff_already_answered(w: World) -> dict[str, Any]:
-    you, chat = await _kickoff_chat(w)
-    await w.start(you, chat, **KICKOFF_ARGS)
-    await w.finish_turn(you, chat, reply="Hello, I am Frankie.")
-    return await w.observe(you, chat, KICKOFF, reader=you)
-
-
-async def a_kickoff_stored_but_never_answered(w: World) -> dict[str, Any]:
-    you, chat = await _kickoff_chat(w)
-    await w.start(you, chat, **KICKOFF_ARGS)
-    await w.finish_turn(you, chat)
-    return await w.observe(you, chat, KICKOFF, reader=you)
 
 
 async def a_send_past_the_running_cap(w: World) -> dict[str, Any]:
@@ -334,28 +185,8 @@ async def the_advanced_model_on_max(w: World) -> dict[str, Any]:
 async def a_send_with_the_days_allowance_spent(w: World) -> dict[str, Any]:
     you = await w.account("you")
     chat = await w.chat(you, "chat")
-    await _spend_the_days_allowance(you)
+    await w.spend_the_days_allowance(you)
     return await w.observe(you, chat, PLAN, reader=you)
-
-
-async def a_follow_up_with_the_days_allowance_spent(w: World) -> dict[str, Any]:
-    you = await w.account("you")
-    chat = await w.chat(you, "chat")
-    await w.start(you, chat, "Plan my week")
-    await _spend_the_days_allowance(you)
-    body = {"message": "Add Friday too"}
-    return await w.observe(you, chat, body, reader=you)
-
-
-async def _spend_the_days_allowance(you: Account) -> None:
-    """Spend as much today as the platform allows ``you`` in a day."""
-    config = ChatConfig()
-    daily, _, _ = await get_global_rate_limits(
-        you.user_id,
-        config.daily_cost_limit_microdollars,
-        config.weekly_cost_limit_microdollars,
-    )
-    await record_cost_usage(you.user_id, daily)
 
 
 async def a_mode_picked_with_the_message(w: World) -> dict[str, Any]:
@@ -385,17 +216,6 @@ async def an_admin_acting_as_the_user(w: World) -> dict[str, Any]:
     return await w.observe(admin, chat, PLAN, reader=you, headers=acting)
 
 
-KICKOFF_ARGS: dict[str, Any] = {"text": "Introduce yourself", "expert_kickoff": True}
-KICKOFF = {"message": "Introduce yourself", "expert_kickoff": True}
-
-
-async def _kickoff_chat(w: World) -> tuple[Account, str]:
-    you = await w.account("you")
-    expert = await w.expert(you)
-    chat = await w.chat(you, "kickoff chat", expert_id=expert, expert_kickoff=True)
-    return you, chat
-
-
 SCENARIOS: tuple[Callable[[World], Awaitable[dict[str, Any]]], ...] = (
     a_new_turn,
     a_new_turn_with_the_page_and_voice,
@@ -411,33 +231,13 @@ SCENARIOS: tuple[Callable[[World], Awaitable[dict[str, Any]]], ...] = (
     an_experts_chat,
     a_fired_experts_chat,
     a_reset_experts_chat,
-    a_follow_up_while_a_turn_runs,
-    a_message_not_the_users_while_a_turn_runs,
-    a_follow_up_sent_again,
-    the_same_text_again_without_an_id,
-    the_same_text_again_with_a_new_id,
-    the_running_turns_message_sent_again,
-    the_same_text_again_after_its_turn_ended_unanswered,
-    a_retry_of_a_turn_that_ended_unanswered,
-    a_follow_up_with_the_queue_full,
-    a_follow_up_past_the_per_minute_cap,
     a_copy_of_a_send_still_being_scheduled,
-    a_send_after_the_turn_finished,
-    a_send_right_after_stop,
-    a_kickoff_in_a_plain_chat,
-    a_kickoff_without_text,
-    an_experts_kickoff,
-    a_kickoff_while_another_turn_runs,
-    a_kickoff_sent_again_while_it_runs,
-    a_kickoff_already_answered,
-    a_kickoff_stored_but_never_answered,
     a_send_past_the_running_cap,
     a_send_past_the_in_flight_cap,
     a_send_without_a_plan,
     the_advanced_model_on_pro,
     the_advanced_model_on_max,
     a_send_with_the_days_allowance_spent,
-    a_follow_up_with_the_days_allowance_spent,
     a_mode_picked_with_the_message,
     files_and_folders_that_are_not_the_users,
     an_admin_acting_as_the_user,

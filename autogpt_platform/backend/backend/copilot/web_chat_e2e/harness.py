@@ -12,14 +12,11 @@ running until a scenario ends it the way the executor does.
 
 import asyncio
 import json
-import re
 import sys
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
 
 import httpx
 import prisma.models
@@ -28,53 +25,20 @@ from autogpt_libs.auth import get_optional_user_id, get_user_id
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from prisma.enums import SubscriptionTier
 from pydantic import BaseModel
-from pytest_snapshot.plugin import Snapshot
-from starlette.types import Message, Scope
 
 from backend.api.features.experts import experts_db
 from backend.api.rest_api import app
 from backend.copilot import stream_registry
-from backend.copilot.executor.utils import (
-    COPILOT_EXECUTION_EXCHANGE,
-    COPILOT_EXECUTION_QUEUE_NAME,
-    COPILOT_EXECUTION_ROUTING_KEY,
-    create_copilot_queue_config,
-)
+from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatMessage, append_and_save_message
-from backend.copilot.response_model import ResponseType
-from backend.data.rabbitmq import AsyncRabbitMQ, Queue
+from backend.copilot.rate_limit import get_global_rate_limits, record_cost_usage
 from backend.data.user import get_or_create_user
 from backend.util.background import _background_tasks
 from backend.util.settings import BehaveAs, Settings
 
-# What dev's chat route answered, one file per scenario.
-DEV_ANSWERS = Path(__file__).parent / "dev_answers"
-
-# Ids and times differ on every run; a record names them by what they are.
-_ID = re.compile(
-    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-    r"|\b[0-9a-f]{32,64}\b"
-)
-_STREAM_ID = re.compile(r"\b\d{13}-\d+\b")
-_TIME = re.compile(
-    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?"
-)
-# "Resets in 19h 38m." counts down to the usage window's end.
-_TIME_LEFT = re.compile(r"(?<=Resets in )[^.\"]+")
-_TIME_FIELDS = frozenset(
-    {
-        "created_at",
-        "enqueued_at",
-        "request_arrival_at",
-        "resetsAt",
-        "started_at",
-        "timestamp",
-        "updated_at",
-    }
-)
-# Sentry's trace ids differ on every request and say nothing about the chat.
-_UNRECORDED_FIELDS = frozenset({"trace_headers"})
-_UNRECORDED_HEADERS = frozenset({"content-length", "date", "server"})
+from .records import UNRECORDED_HEADERS, recorded
+from .transport import StreamingASGITransport, opens_a_turn, read_frames
+from .turns import TurnTap
 
 
 def hosted(environment: pytest.MonkeyPatch) -> None:
@@ -85,18 +49,6 @@ def hosted(environment: pytest.MonkeyPatch) -> None:
         settings = vars(module).get("settings")
         if isinstance(settings, Settings):
             environment.setattr(settings.config, "behave_as", BehaveAs.CLOUD)
-
-
-def assert_answered_as_dev_did(
-    snapshot: Snapshot, scenario: str, observed: dict[str, Any]
-) -> None:
-    """``observed`` is what dev's route answered in ``scenario``, recorded in
-    ``DEV_ANSWERS`` by running this sweep on dev with ``--snapshot-update``."""
-    snapshot.snapshot_dir = DEV_ANSWERS
-    snapshot.assert_match(
-        json.dumps(observed, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-        f"{scenario}.json",
-    )
 
 
 class Account(BaseModel):
@@ -116,7 +68,7 @@ class World:
     def __init__(
         self,
         client: httpx.AsyncClient,
-        turns: "_TurnTap",
+        turns: TurnTap,
         set_payment: Callable[[bool], None],
         environment: pytest.MonkeyPatch,
         new_template: Callable[[str], Awaitable[str]],
@@ -147,9 +99,9 @@ class World:
         overrides = dict(app.dependency_overrides)
         app.dependency_overrides.pop(get_user_id, None)
         app.dependency_overrides.pop(get_optional_user_id, None)
-        turns = await _TurnTap.opened()
+        turns = await TurnTap.opened()
         client = httpx.AsyncClient(
-            transport=StreamingASGITransport(), base_url="http://test"
+            transport=StreamingASGITransport(app), base_url="http://test"
         )
         world = cls(client, turns, set_payment, environment, new_template)
         try:
@@ -224,7 +176,7 @@ class World:
         """A send that must start a new turn, for the state a scenario needs."""
         answer = await self.send(sender, chat_id, {"message": text, **body})
         assert answer["status"] == 200, answer
-        assert _opens_a_turn(answer["stream"]), answer
+        assert opens_a_turn(answer["stream"]), answer
         return answer
 
     async def send(
@@ -251,6 +203,16 @@ class World:
             )
         await stream_registry.mark_session_completed(chat_id, turn_id=running.turn_id)
         await self._settle()
+
+    async def spend_the_days_allowance(self, account: Account) -> None:
+        """Spend as much today as the platform allows ``account`` in a day."""
+        config = ChatConfig()
+        daily, _, _ = await get_global_rate_limits(
+            account.user_id,
+            config.daily_cost_limit_microdollars,
+            config.weekly_cost_limit_microdollars,
+        )
+        await record_cost_usage(account.user_id, daily)
 
     async def observe(
         self,
@@ -322,11 +284,11 @@ class World:
                 "headers": {
                     name: value
                     for name, value in sorted(response.headers.items())
-                    if name not in _UNRECORDED_HEADERS
+                    if name not in UNRECORDED_HEADERS
                 },
             }
             if response.headers.get("content-type", "").startswith("text/event-stream"):
-                answer["stream"] = await _frames(response)
+                answer["stream"] = await read_frames(response)
             else:
                 raw = await response.aread()
                 answer["body"] = json.loads(raw) if raw else None
@@ -335,34 +297,7 @@ class World:
 
     def recorded(self, value: Any) -> Any:
         """``value`` with every id and time named by what it is, keys sorted."""
-        unnamed: dict[str, str] = {}
-
-        def text(value: str) -> str:
-            for real, label in self._names.items():
-                value = value.replace(real, label)
-            value = _ID.sub(
-                lambda m: unnamed.setdefault(m.group(), f"<id {len(unnamed) + 1}>"),
-                value,
-            )
-            value = _TIME_LEFT.sub("<time left>", value)
-            return _TIME.sub("<time>", _STREAM_ID.sub("<stream id>", value))
-
-        def walk(value: Any, field: str | None = None) -> Any:
-            if field in _UNRECORDED_FIELDS:
-                return "<not recorded>"
-            if field in _TIME_FIELDS and value is not None:
-                return "<time>"
-            if field == "duration_ms" and value is not None:
-                return "<duration>"
-            if isinstance(value, dict):
-                return {key: walk(value[key], key) for key in sorted(value)}
-            if isinstance(value, list):
-                return [walk(item) for item in value]
-            if isinstance(value, str):
-                return text(value)
-            return value
-
-        return walk(value)
+        return recorded(value, self._names)
 
     async def _settle(self) -> None:
         """Wait out the background work the app started for these accounts and
@@ -394,183 +329,3 @@ class World:
             where={"userId": {"in": self._users}}
         )
         await prisma.models.User.prisma().delete_many(where={"id": {"in": self._users}})
-
-
-def _opens_a_turn(stream: list[dict[str, Any]]) -> bool:
-    """A new turn's stream opens with the status the send publishes."""
-    return bool(stream) and stream[0]["data"].get("type") == ResponseType.STATUS
-
-
-async def _frames(response: httpx.Response) -> list[Any]:
-    """The stream's frames, up to its end or to the status a new turn's
-    stream opens with: no executor runs to say more after it."""
-    frames: list[Any] = []
-    frame: dict[str, Any] = {}
-    data: list[str] = []
-    async for line in response.aiter_lines():
-        if line.startswith("id:"):
-            frame["id"] = line[3:].strip()
-        elif line.startswith("data:"):
-            data.append(line[5:].strip())
-        elif not line and data:
-            payload = "\n".join(data)
-            if payload == "[DONE]":
-                frames.append("[DONE]")
-                return frames
-            frame["data"] = json.loads(payload)
-            frames.append(frame)
-            if frame["data"].get("type") == ResponseType.STATUS:
-                return frames
-            frame, data = {}, []
-    return frames
-
-
-class _TurnTap:
-    """Every turn the app hands the copilot executor, read from a queue of the
-    sweep's own bound beside the executor's: publishing waits for the
-    broker's confirmation, so a turn is here once its request has answered."""
-
-    def __init__(self, client: AsyncRabbitMQ, name: str) -> None:
-        self._client = client
-        self._name = name
-
-    @classmethod
-    async def opened(cls) -> "_TurnTap":
-        name = f"web-chat-e2e-turns-{uuid.uuid4().hex}"
-        # The executor's own exchange and queue, as the app declares them,
-        # and the sweep's queue beside it.
-        config = create_copilot_queue_config()
-        config.queues.append(
-            Queue(
-                name=name,
-                durable=False,
-                exchange=COPILOT_EXECUTION_EXCHANGE,
-                routing_key=COPILOT_EXECUTION_ROUTING_KEY,
-                # Gone within minutes should the sweep die mid-run.
-                arguments={"x-expires": 600_000},
-            )
-        )
-        client = AsyncRabbitMQ(config)
-        await client.connect()
-        return cls(client, name)
-
-    async def taken(self, chats: set[str]) -> list[dict[str, Any]]:
-        """The turns handed over for ``chats`` since the last call, in order."""
-        channel = await self._client.get_channel()
-        queue = await channel.get_queue(self._name)
-        turns = []
-        while (message := await queue.get(no_ack=True, fail=False)) is not None:
-            turn = json.loads(message.body)
-            if turn["session_id"] in chats:
-                turns.append(turn)
-        return turns
-
-    async def close(self, chats: set[str]) -> None:
-        """Take this sweep's turns off the executor's queue, leaving any other
-        turn where it was, and drop the sweep's own queue."""
-        channel = await self._client.get_channel()
-        run_queue = await channel.get_queue(COPILOT_EXECUTION_QUEUE_NAME)
-        others = []
-        while (message := await run_queue.get(no_ack=False, fail=False)) is not None:
-            if json.loads(message.body).get("session_id") in chats:
-                await message.ack()
-            else:
-                others.append(message)
-        for message in others:
-            await message.reject(requeue=True)
-        await (await channel.get_queue(self._name)).delete(
-            if_unused=False, if_empty=False
-        )
-        await self._client.disconnect()
-
-
-class StreamingASGITransport(httpx.AsyncBaseTransport):
-    """Hands the app's response over as the app sends it.
-
-    httpx's own ``ASGITransport`` waits for the whole body, and a started
-    turn's stream ends only when its turn does. Closing a response tells the
-    app its client left, as a browser closing the tab does.
-    """
-
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        body = await request.aread()
-        left = asyncio.Event()
-        head: asyncio.Future[Message] = asyncio.get_running_loop().create_future()
-        chunks: asyncio.Queue[bytes | None] = asyncio.Queue()
-        received = False
-
-        async def receive() -> Message:
-            nonlocal received
-            if not received:
-                received = True
-                return {"type": "http.request", "body": body, "more_body": False}
-            await left.wait()
-            return {"type": "http.disconnect"}
-
-        async def send(message: Message) -> None:
-            if message["type"] == "http.response.start":
-                head.set_result(message)
-            elif message["type"] == "http.response.body":
-                if message.get("body"):
-                    chunks.put_nowait(message["body"])
-                if not message.get("more_body", False):
-                    chunks.put_nowait(None)
-
-        def ended(task: asyncio.Task[None]) -> None:
-            chunks.put_nowait(None)
-            if head.done():
-                return
-            error = None if task.cancelled() else task.exception()
-            head.set_exception(error or AssertionError("the app sent no response"))
-
-        task = asyncio.create_task(app(_scope(request), receive, send))
-        task.add_done_callback(ended)
-        start = await head
-        return httpx.Response(
-            start["status"],
-            headers=[(k.decode(), v.decode()) for k, v in start.get("headers", [])],
-            stream=_Body(chunks, left, task),
-            request=request,
-        )
-
-
-class _Body(httpx.AsyncByteStream):
-    def __init__(
-        self,
-        chunks: "asyncio.Queue[bytes | None]",
-        left: asyncio.Event,
-        task: "asyncio.Task[None]",
-    ) -> None:
-        self._chunks = chunks
-        self._left = left
-        self._task = task
-
-    async def __aiter__(self) -> AsyncIterator[bytes]:
-        while (chunk := await self._chunks.get()) is not None:
-            yield chunk
-
-    async def aclose(self) -> None:
-        self._left.set()
-        done, _ = await asyncio.wait({self._task}, timeout=60)
-        if not done:
-            self._task.cancel()
-            raise AssertionError("the app kept answering after its client left")
-        if not self._task.cancelled() and (error := self._task.exception()):
-            raise error
-
-
-def _scope(request: httpx.Request) -> Scope:
-    return {
-        "type": "http",
-        "asgi": {"version": "3.0"},
-        "http_version": "1.1",
-        "method": request.method,
-        "headers": [(name.lower(), value) for name, value in request.headers.raw],
-        "scheme": request.url.scheme,
-        "path": unquote(request.url.path),
-        "raw_path": request.url.raw_path.split(b"?")[0],
-        "query_string": request.url.query,
-        "server": (request.url.host, request.url.port or 80),
-        "client": ("127.0.0.1", 50000),
-        "root_path": "",
-    }

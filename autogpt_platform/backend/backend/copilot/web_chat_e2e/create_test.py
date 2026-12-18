@@ -15,7 +15,8 @@ import pytest
 from prisma.enums import SubscriptionTier
 from pytest_snapshot.plugin import Snapshot
 
-from .harness import World, assert_answered_as_dev_did
+from .harness import World
+from .records import assert_answered_as_dev_did
 
 pytestmark = pytest.mark.real_org_access
 
