@@ -137,6 +137,65 @@ async def test_a_morning_the_flag_gave_no_answer_runs_once_it_answers(
     assert await _invoices(on_the_28th + timedelta(hours=1), user_id) == ["INV-28"]
 
 
+async def test_a_morning_past_the_catch_up_with_no_flag_answer_is_logged_once(
+    user_id: str,
+    invoices: str,
+    workflow: RuleWorkflow,
+    caplog: pytest.LogCaptureFixture,
+):
+    for day in (27, 28, 30):
+        await _add(user_id, f"INV-{day}", f"2026-11-{day}")
+    created = await _rule(user_id, workflow, days=0)
+    assert await _invoices(datetime(2026, 11, 26, 8, tzinfo=UTC), user_id) == []
+
+    no_answer = AsyncMock(return_value=(False, False))
+    passes = [datetime(2026, 11, day, 8, tzinfo=UTC) for day in (27, 28, 29, 30)]
+    with patch.object(rule_dispatch, "evaluate_feature_flag", no_answer):
+        # A second pass on the 30th finds nothing new to give up.
+        for at in [*passes, passes[-1] + timedelta(minutes=30)]:
+            assert await _invoices(at, user_id) == []
+
+    # By the 30th the 27th is past the two days caught up: it never runs.
+    assert await _invoices(datetime(2026, 11, 30, 9, tzinfo=UTC), user_id) == [
+        "INV-28",
+        "INV-30",
+    ]
+    (dropped,) = [
+        r
+        for r in caplog.records
+        if r.levelname == "ERROR" and r.__dict__.get("rule_id") == created.id
+    ]
+    logged = {k: dropped.__dict__.get(k) for k in ("user_id", "date")}
+    assert logged == {"user_id": user_id, "date": "2026-11-27"}
+    told = dropped.getMessage() + repr(logged)
+    assert not any(name in told for name in ("INV-", "Invoices", "due"))
+
+
+async def test_two_passes_holding_the_same_stale_rule_log_its_given_up_mornings_once(
+    user_id: str,
+    invoices: str,
+    workflow: RuleWorkflow,
+    caplog: pytest.LogCaptureFixture,
+):
+    created = await _rule(user_id, workflow, days=0)
+    assert await _invoices(datetime(2026, 11, 26, 8, tzinfo=UTC), user_id) == []
+    stale = await CollectionRule.prisma().find_unique(
+        where={"id": created.id}, include={"User": True}
+    )
+    assert stale is not None
+    on_the_30th = datetime(2026, 11, 30, 8, tzinfo=UTC)
+
+    await rule_dispatch._give_up_past_catch_up(stale, on_the_30th)
+    await rule_dispatch._give_up_past_catch_up(stale, on_the_30th)
+
+    logged = [
+        r
+        for r in caplog.records
+        if r.levelname == "ERROR" and r.__dict__.get("rule_id") == created.id
+    ]
+    assert len(logged) == 1
+
+
 async def _checked_at(user_id: str) -> datetime | None:
     rule = await CollectionRule.prisma().find_first(where={"userId": user_id})
     assert rule is not None

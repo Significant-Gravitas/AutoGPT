@@ -202,7 +202,10 @@ async def claim_date_rule_starts(now: datetime | None = None) -> list[RuleStart]
     for rule in due:
         owner_on = allowed[rule.userId]
         if owner_on is None:
-            continue  # No answer from the flag: left unchecked for the next pass.
+            # No answer from the flag: left unchecked for the next pass, save the
+            # mornings the catch-up no longer reaches.
+            await _give_up_past_catch_up(rule, now)
+            continue
         # Each rule commits its own claims: one that fails rolls back alone, unchecked
         # so the next pass retries it, and the claims before it must still start.
         try:
@@ -344,6 +347,29 @@ async def _claim_dated(
                 if found is not None:
                     claimed.append((*found, rule))
         return claimed
+
+
+async def _give_up_past_catch_up(rule: CollectionRule, now: datetime) -> None:
+    zone = ZoneInfo(_zone_of(rule))
+    last = now.astimezone(zone).date() - timedelta(days=DATE_CATCH_UP_DAYS + 1)
+    checked = rule.datesCheckedAt
+    if checked is None or checked >= _morning(last, zone):
+        return
+    # Only the pass that moves the check logs it, so each date is logged once.
+    moved = await CollectionRule.prisma().update_many(
+        where={"id": rule.id, "datesCheckedAt": checked},
+        data={"datesCheckedAt": _morning(last, zone)},
+    )
+    if moved:
+        logger.error(
+            "A date rule's mornings fell out of its catch-up waiting for a "
+            "Collections flag answer",
+            extra={
+                "user_id": rule.userId,
+                "rule_id": rule.id,
+                "date": last.isoformat(),
+            },
+        )
 
 
 def _mornings(rule: CollectionRule, now: datetime) -> list[date]:
