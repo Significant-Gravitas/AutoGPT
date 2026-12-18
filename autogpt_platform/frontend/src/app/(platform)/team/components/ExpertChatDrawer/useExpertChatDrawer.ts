@@ -110,14 +110,24 @@ export function useExpertChatDrawer({
     isOpen && resumeLatest && !!expertId && !sessionId && !skipLatest;
   const latestQuery = useGetV2ListSessions(
     latestExpertSessionParams(expertId),
-    { query: { enabled: wantsLatest, refetchOnWindowFocus: false } },
+    {
+      query: {
+        enabled: wantsLatest,
+        refetchOnWindowFocus: false,
+        // A newer thread may have been started in another tab since this list
+        // was cached, so resume only from a list fetched on this open.
+        staleTime: 0,
+        refetchOnMount: "always",
+      },
+    },
   );
 
   useEffect(() => {
     if (!wantsLatest || latestQuery.data?.status !== 200) return;
+    if (latestQuery.isFetching) return;
     const latest = latestQuery.data.data.sessions[0];
     if (latest) setSessionId(latest.id);
-  }, [latestQuery.data, wantsLatest]);
+  }, [latestQuery.data, latestQuery.isFetching, wantsLatest]);
 
   // An expert that has never been kicked off opens the thread itself with its
   // onboarding card, as it does on the copilot page after a hire. Any existing
@@ -181,9 +191,14 @@ export function useExpertChatDrawer({
   const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {
     query: {
       enabled: !!sessionId,
-      staleTime: Infinity,
-      refetchOnWindowFocus: false,
-      refetchOnMount: true,
+      // Another tab (or a turn that finished while this chat was closed) may
+      // have saved messages this cache has never seen, so a cached thread is
+      // never trusted: it shows at once, then catches up on open, on regaining
+      // focus and on reconnecting.
+      staleTime: 0,
+      refetchOnMount: "always",
+      refetchOnWindowFocus: true,
+      refetchOnReconnect: true,
     },
   });
   const hasActiveStream =
