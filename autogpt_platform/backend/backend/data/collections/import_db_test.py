@@ -62,6 +62,10 @@ async def test_the_preview_guesses_each_column_and_names_the_key_candidates(
     assert preview.rows[0]["amount"] == "$1,200"
     assert preview.key_candidates == ["invoice", "amount"]
     assert set(preview.key_types) == KEY_TYPES
+    cased = await importing.preview(
+        user_id, b"sku,name,mail\nab-1,Oko,Ann@Oko.io\nAB-1,Lumen,ann@oko.io\n", None
+    )
+    assert cased.key_candidates == ["sku", "name"]
 
 
 async def test_a_file_becomes_a_new_collection_with_the_chosen_types_and_key(

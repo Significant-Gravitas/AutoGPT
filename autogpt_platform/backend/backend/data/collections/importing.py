@@ -89,7 +89,7 @@ async def preview(user_id: str, raw: bytes, collection_id: str | None) -> Import
         key_candidates=[
             name
             for i, name in enumerate(parsed.columns)
-            if _could_be_key([row[i] for row in parsed.rows])
+            if _could_be_key(_stored_keys(columns[i], [row[i] for row in parsed.rows]))
         ],
         key_field=existing.key_field if existing else None,
         key_types=[t for t in FieldType if t in KEY_TYPES],
@@ -420,7 +420,7 @@ def _stored_keys(column: ImportColumn, values: list[str]) -> list[str]:
 
 
 def _could_be_key(values: list[str]) -> bool:
-    clean = [v.strip().casefold() for v in values]
+    clean = [v.strip() for v in values]
     return all(clean) and len(set(clean)) == len(clean)
 
 
