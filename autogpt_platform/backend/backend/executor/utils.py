@@ -125,6 +125,8 @@ MAX_CREDENTIALS_TITLE_LENGTH = 256
 # on a running child; that child's own parent stops it again once it is cancelled.
 CHILD_STOP_CONCURRENCY = 4
 CHILD_STOP_WAIT_SECONDS = 1.0
+# How long a batch of cancels may take to send; a stop sends its run's cancel again.
+CANCELS_TIMEOUT_SECONDS = 5.0
 
 # ============ Resource Helpers ============ #
 
@@ -1624,6 +1626,34 @@ async def stop_graph_execution(
         f"Workflow run #{graph_exec_id} will need to take longer than {wait_timeout} seconds to stop. "
         f"You can check the status of the execution in the UI or try again later."
     )
+
+
+async def send_graph_execution_cancels(graph_exec_ids: list[str]) -> None:
+    """Tell the executors running these runs to stop them, all at once and without
+    waiting for them to end. Never raises: a cancel that fails, or is still unsent
+    after `CANCELS_TIMEOUT_SECONDS`, is logged. The caller passes only runs it has
+    checked belong to the user it acts for."""
+    if not graph_exec_ids:
+        return
+    try:
+        async with asyncio.timeout(CANCELS_TIMEOUT_SECONDS):
+            queue_client = await get_async_execution_queue()
+            await asyncio.gather(
+                *(_send_cancel(queue_client, run_id) for run_id in graph_exec_ids)
+            )
+    except Exception:
+        logger.warning(
+            f"Could not send all {len(graph_exec_ids)} cancels; "
+            "each run's stop sends its own again",
+            exc_info=True,
+        )
+
+
+async def _send_cancel(queue_client: AsyncRabbitMQ, graph_exec_id: str) -> None:
+    try:
+        await _publish_cancel(queue_client, graph_exec_id)
+    except Exception:
+        logger.warning(f"Could not send run #{graph_exec_id} its cancel", exc_info=True)
 
 
 async def _publish_cancel(queue_client: AsyncRabbitMQ, graph_exec_id: str) -> None:

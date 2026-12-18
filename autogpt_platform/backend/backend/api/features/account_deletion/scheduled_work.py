@@ -13,28 +13,27 @@ from backend.api.features.account_deletion.best_effort import (
     attempt_step,
     log_step_failure,
 )
-from backend.data.execution import ExecutionStatus, get_graph_executions
+from backend.data.execution import ExecutionStatus, get_graph_execution_ids
 from backend.data.graph import set_node_webhook
 from backend.executor.scheduler import SchedulerClient
-from backend.executor.utils import stop_graph_execution
+from backend.executor.utils import send_graph_execution_cancels, stop_graph_execution
 from backend.util.clients import get_scheduler_client
+from backend.util.concurrency import gather_bounded
 
 logger = logging.getLogger(__name__)
 
-# How long each stop waits for its run to confirm it ended. The cancel goes
-# out before the wait, so this bounds the confirmation, not the stop itself:
-# queued and incomplete runs are marked terminated on the first poll, and a
-# running one that needs longer has already been told to stop. Every stop runs
-# at once with cascade off (a child run belongs to the same user, so it is in
-# the list itself), so the whole step takes about this long however many runs
-# there are and however deeply they nest.
+# How long a stop waits for its run to end; every cancel has gone out by then.
+# Listed runs don't cascade, as a child run is listed too; one found later does.
 STOP_WAIT_TIMEOUT_SECONDS = 5.0
+# How many of the user's runs are stopped at a time.
+STOP_CONCURRENCY = 4
+# The most the run stops add to the request, under the web proxy's 30 s limit;
+# past it the remaining waits are skipped, the cancels having gone out first.
+RUN_STOPS_DEADLINE_SECONDS = 20.0
 
-_UNFINISHED_STATUSES = [
-    ExecutionStatus.INCOMPLETE,
-    ExecutionStatus.QUEUED,
-    ExecutionStatus.RUNNING,
-]
+# No executor holds such a run, so it ignores a cancel; its stop ends it at once.
+_IDLE_STATUSES = [ExecutionStatus.INCOMPLETE, ExecutionStatus.QUEUED]
+_UNFINISHED_STATUSES = [*_IDLE_STATUSES, ExecutionStatus.RUNNING]
 
 
 async def stop_user_work(user_id: str) -> None:
@@ -59,7 +58,8 @@ async def stop_user_work(user_id: str) -> None:
     Best effort: each call that fails is logged and the rest still run, and
     this never raises, so the account can still be closed. Every call is
     bounded in time: it waits up to 5 s for running AutoPilot turns to end,
-    and with every service hung it returns in about a minute.
+    and with every service hung it returns in about a minute, plus at most
+    ``RUN_STOPS_DEADLINE_SECONDS`` for stopping its unfinished runs.
     """
     if not user_id:
         # An empty id would turn the run listing into "every user's runs".
@@ -158,26 +158,72 @@ async def _detach_triggered_nodes(user_id: str) -> None:
 
 
 async def _stop_unfinished_runs(user_id: str) -> None:
-    runs = await attempt_step(
+    listed: set[str] = set()
+    ended: set[str] = set()
+    try:
+        async with asyncio.timeout(RUN_STOPS_DEADLINE_SECONDS):
+            # Idle runs first, listed before the running ones so none slips between.
+            idle = await _list_runs(user_id, _IDLE_STATUSES)
+            listed.update(idle)
+            running = [
+                r
+                for r in await _list_runs(user_id, [ExecutionStatus.RUNNING])
+                if r not in listed
+            ]
+            listed.update(running)
+            await send_graph_execution_cancels(running)
+            await _stop_runs(user_id, idle, ended)
+            await _stop_runs(user_id, running, ended)
+            if not listed:
+                return
+            # A run stopped while it started a child run left the child out of the
+            # list; the stops waited for their runs to end, so this lookup finds it.
+            # A listed run whose stop failed isn't retried; only unlisted runs are.
+            late = [
+                r
+                for r in await _list_runs(user_id, _UNFINISHED_STATUSES)
+                if r not in listed
+            ]
+            listed.update(late)
+            await send_graph_execution_cancels(late)
+            await _stop_runs(user_id, late, ended, cascade=True)
+    except TimeoutError:
+        logger.warning(
+            f"Account deletion stopped waiting on the runs of user {user_id} after "
+            f"{RUN_STOPS_DEADLINE_SECONDS:.0f}s, with the stops of "
+            f"{len(listed - ended)} of its {len(listed)} runs unfinished"
+        )
+
+
+async def _list_runs(user_id: str, statuses: list[ExecutionStatus]) -> list[str]:
+    run_ids = await attempt_step(
         "list unfinished runs",
         user_id,
-        get_graph_executions(user_id=user_id, statuses=_UNFINISHED_STATUSES),
+        get_graph_execution_ids(user_id=user_id, statuses=statuses),
     )
-    await asyncio.gather(
-        *(
-            attempt_step(f"stop run #{run.id}", user_id, _stop_run(user_id, run.id))
-            for run in runs or []
+    return run_ids or []
+
+
+async def _stop_runs(
+    user_id: str, run_ids: list[str], ended: set[str], cascade: bool = False
+) -> None:
+    # Built once it has a slot, so a deadline before that leaves no stop unawaited.
+    async def stop(run_id: str) -> None:
+        await attempt_step(
+            f"stop run #{run_id}", user_id, _stop_run(user_id, run_id, cascade)
         )
-    )
+        ended.add(run_id)
+
+    await gather_bounded((stop(run_id) for run_id in run_ids), STOP_CONCURRENCY)
 
 
-async def _stop_run(user_id: str, run_id: str) -> None:
+async def _stop_run(user_id: str, run_id: str, cascade: bool) -> None:
     try:
         await stop_graph_execution(
             user_id=user_id,
             graph_exec_id=run_id,
             wait_timeout=STOP_WAIT_TIMEOUT_SECONDS,
-            cascade=False,
+            cascade=cascade,
         )
     except TimeoutError:
         logger.warning(
