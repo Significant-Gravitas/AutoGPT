@@ -66,7 +66,6 @@ const EMPTY_PAGE = {
 function serveApprovalWorkflow() {
   let settings: GraphSettings = {
     human_in_the_loop_safe_mode: true,
-    sensitive_action_safe_mode: false,
   };
   const agent = getGetV2GetLibraryAgentResponseMock({
     id: "library-agent",
@@ -77,7 +76,6 @@ function serveApprovalWorkflow() {
     credentials_input_schema: { type: "object", properties: {} },
     has_external_trigger: false,
     trigger_setup_info: null,
-    has_sensitive_action: false,
     has_human_in_the_loop: true,
     recommended_schedule_cron: null,
   });
