@@ -576,3 +576,106 @@ describe("useHydrateOnStreamEnd — a send the backend has not written yet", () 
     expect(result).toEqual([...stored, queued]);
   });
 });
+
+describe("useHydrateOnStreamEnd — rows saved in another tab", () => {
+  afterEach(() => {
+    _resetInterruptedToastLedgerForTests();
+    cleanup();
+  });
+
+  function row(
+    seq: number,
+    role: "user" | "assistant",
+    text: string,
+  ): UIMessage<unknown, UIDataTypes, UITools> {
+    return {
+      id: `${SESSION_ID}-seq-${seq}`,
+      role,
+      parts: [{ type: "text", text, state: "done" }],
+    };
+  }
+
+  function local(
+    id: string,
+    role: "user" | "assistant",
+    text: string,
+  ): UIMessage<unknown, UIDataTypes, UITools> {
+    return { id, role, parts: [{ type: "text", text }] };
+  }
+
+  /** What an idle tab shows after a refetch it did not stream itself. */
+  function applyIdleRefetch(prev: Messages, fresh: Messages): Messages | null {
+    let captured: Messages | null = null;
+    const setMessages = vi.fn(
+      (updater: Messages | ((p: Messages) => Messages)) => {
+        captured = typeof updater === "function" ? updater(prev) : updater;
+      },
+    );
+    renderHook(() =>
+      useHydrateOnStreamEnd({
+        sessionId: SESSION_ID,
+        status: "ready",
+        hydratedMessages: fresh,
+        isReconnectScheduled: false,
+        hasActiveStream: false,
+        isFinishProbing: false,
+        setMessages,
+      }),
+    );
+    return captured;
+  }
+
+  it("takes a window that slid forward without growing", () => {
+    // The screen holds the latest 50 rows (51-100). Another tab's turn saved
+    // rows 101-102, so the refetched window is 53-102: newer, not longer.
+    const result = applyIdleRefetch(range(51, 100), range(53, 102));
+
+    expect(result!.map(seqOf)).toEqual(range(51, 102).map(seqOf));
+  });
+
+  it("keeps the screen when the refetch holds nothing newer", () => {
+    const shown = range(51, 102);
+
+    expect(applyIdleRefetch(shown, range(51, 100))).toBe(shown);
+  });
+
+  it("keeps a send the backend has not written yet below the new rows", () => {
+    const shown = [row(1, "user", "Plan it"), row(2, "assistant", "Planned.")];
+    const unsent = local("local-send", "user", "Ship it");
+    const fresh = [
+      ...shown,
+      row(3, "user", "From the other tab"),
+      row(4, "assistant", "Answered there."),
+    ];
+
+    expect(applyIdleRefetch([...shown, unsent], fresh)).toEqual([
+      ...fresh,
+      unsent,
+    ]);
+  });
+
+  it.each([
+    {
+      name: "a stopped answer",
+      shown: [
+        row(1, "user", "Plan it"),
+        local("live-assistant", "assistant", `Half ${CANCELLED_MARKER}`),
+      ],
+      fresh: [row(1, "user", "Plan it"), row(3, "user", "From the other tab")],
+    },
+    {
+      name: "a stored stopped answer a second time",
+      shown: [
+        row(1, "user", "Plan it"),
+        row(2, "assistant", `Half ${CANCELLED_MARKER}`),
+      ],
+      fresh: [
+        row(1, "user", "Plan it"),
+        row(2, "assistant", `Half ${CANCELLED_MARKER}`),
+        row(3, "user", "From the other tab"),
+      ],
+    },
+  ])("does not put $name after rows saved later", ({ shown, fresh }) => {
+    expect(applyIdleRefetch(shown, fresh)).toEqual(fresh);
+  });
+});

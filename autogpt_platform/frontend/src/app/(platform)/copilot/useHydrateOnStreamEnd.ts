@@ -163,6 +163,25 @@ function firstSequence(messages: UIMessage[]): number | null {
   return null;
 }
 
+function lastSequence(messages: UIMessage[]): number | null {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const seq = extractDbSequence(messages[index]);
+    if (seq !== null) return seq;
+  }
+  return null;
+}
+
+/**
+ * Rows saved after everything on screen, which this tab never streamed:
+ * another tab's turn, or a background follow-up. The latest-rows window
+ * slides rather than grows, so a later row, not a longer list, shows them.
+ */
+function hasLaterStoredRow(prev: UIMessage[], hydrated: UIMessage[]) {
+  const shown = lastSequence(prev);
+  const latest = lastSequence(hydrated);
+  return shown !== null && latest !== null && latest > shown;
+}
+
 function isPromotedBubble(message: UIMessage): boolean {
   return (
     typeof message.id === "string" &&
@@ -339,6 +358,7 @@ export function useHydrateOnStreamEnd({
     // immediately, not after the probe loop finishes.
     if (isFinishProbing) return;
 
+    const sendsWereTaken = !streamFailedSinceReplaceRef.current;
     if (needsForceHydrateRef.current) {
       if (isStaleForceHydrateSnapshot) {
         // Still the pre-turn snapshot — wait for the refetch.
@@ -351,7 +371,6 @@ export function useHydrateOnStreamEnd({
       // session refetch — either way this effect re-fires and the replace
       // lands once the backend goes idle, so no timeout fallback is needed.
       if (hasActiveStream) return;
-      const sendsWereTaken = !streamFailedSinceReplaceRef.current;
       setMessages((prev) => {
         const replaced = preservePromotedUserBubbles(
           prev,
@@ -374,8 +393,27 @@ export function useHydrateOnStreamEnd({
       return;
     }
 
-    // Regular length-gated top-up (e.g. pagination brought in older messages).
-    setMessages((prev) => (prev.length >= finalized.length ? prev : finalized));
+    setMessages((prev) => {
+      // Regular length-gated top-up (e.g. pagination brought in older
+      // messages).
+      if (!hasLaterStoredRow(prev, finalized)) {
+        return prev.length >= finalized.length ? prev : finalized;
+      }
+      // Rows saved elsewhere replace the screen as a finished turn's do,
+      // keeping older history and local sends. A stopped answer is not
+      // re-attached: those rows came after the prompt it answered.
+      const replaced = preservePromotedUserBubbles(
+        prev,
+        retainOlderHistory(prev, finalized),
+      );
+      return sendsWereTaken
+        ? preserveUnpersistedUserBubbles(
+            prev,
+            replaced,
+            firstSequence(finalized),
+          )
+        : replaced;
+    });
   }, [
     hydratedMessages,
     setMessages,
