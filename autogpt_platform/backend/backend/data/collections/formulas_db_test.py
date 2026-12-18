@@ -481,6 +481,7 @@ async def test_a_value_read_through_a_link_follows_the_linked_row(
         ("size", "headcount", True),
         ("size", "headcount, company links back", True),
         ("size", "company deleted", True),
+        ("size", "company deleted, company links back", True),
         ("total", "line added", False),
         ("total", "line deleted", False),
         ("weighted", "own amount", False),
@@ -1007,7 +1008,7 @@ async def _change(user_id: str, change: str) -> None:
             await db.update_row(
                 user_id, "Companies", {"employees": 55}, writer=SYNC, key="tidewell.com"
             )
-        case "headcount, company links back":
+        case "headcount, company links back" | "company deleted, company links back":
             # A link to the deal that no roll-up of Deals reads.
             back = FieldSpec(name="lead", type=LINK, target="Deals")
             await db.change_schema(
@@ -1020,7 +1021,7 @@ async def _change(user_id: str, change: str) -> None:
                 writer=SYNC,
                 key="tidewell.com",
             )
-            await _change(user_id, "headcount")
+            await _change(user_id, change.split(", ")[0])
         case "company deleted":
             await db.delete_rows(
                 user_id, "Companies", keys=["tidewell.com"], writer=SYNC
