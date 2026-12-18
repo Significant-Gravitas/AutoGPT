@@ -12,7 +12,11 @@ from backend.blocks._base import Block
 from backend.data import redis_client as redis
 from backend.data.credit import UsageTransactionMetadata
 from backend.data.execution import ExecutionContext, ExecutionStatus, NodeExecutionEntry
-from backend.data.expert_spend import add_weekly_spend, add_weekly_spend_sync
+from backend.data.expert_spend import (
+    add_weekly_spend,
+    add_weekly_spend_sync,
+    spend_now,
+)
 from backend.data.model import NodeExecutionStats
 from backend.notifications.alert_causes import LowBalanceCause, ZeroBalanceCause
 from backend.util.clients import (
@@ -206,6 +210,9 @@ def charge_usage(
         total_cost += cost
 
     if total_cost > 0 and node_exec.execution_context.expert_id:
+        # Reconciliation reads this to keep a refund out of any spend window
+        # that rolled over or was reset after this charge.
+        node_exec.pre_flight_charged_at = spend_now()
         add_weekly_spend_sync(node_exec.execution_context.expert_id, total_cost)
 
     return total_cost, remaining_balance, block_pre_flight
@@ -512,9 +519,14 @@ async def charge_reconciled_usage(
                     f"{node_exec.node_exec_id}"
                 )
         # Keep the expert's weekly meter honest for dynamic-cost blocks:
-        # positive deltas add spend, refunds subtract.
+        # positive deltas add spend, refunds subtract from the windows that
+        # counted the pre-flight charge.
         if node_exec.execution_context.expert_id:
-            await add_weekly_spend(node_exec.execution_context.expert_id, delta)
+            await add_weekly_spend(
+                node_exec.execution_context.expert_id,
+                delta,
+                charged_at=node_exec.pre_flight_charged_at,
+            )
         return delta, remaining_balance
     except Exception:
         logger.exception(

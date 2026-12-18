@@ -5,6 +5,7 @@ import json
 import logging
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import datetime
 from time import perf_counter
 from typing import Any
 
@@ -42,7 +43,7 @@ from backend.data.db_accessors import (
     workspace_db,
 )
 from backend.data.execution import ExecutionContext
-from backend.data.expert_spend import add_weekly_spend
+from backend.data.expert_spend import add_weekly_spend, spend_now
 from backend.data.model import (
     APIKeyCredentials,
     CredentialsFieldInfo,
@@ -598,6 +599,7 @@ async def execute_block(
             # Debited before it runs, as the graph executor charges a node,
             # and settled to what the run cost once it ends (below).
             cost, cost_filter = _pre_run_charge(block, input_data)
+            charged_at = spend_now()
             refused = await _debit_block_run(
                 block=block,
                 input_data=input_data,
@@ -661,6 +663,7 @@ async def execute_block(
                             cost=cost,
                             cost_filter=cost_filter,
                             expert_id=expert_id,
+                            charged_at=charged_at,
                         )
                     )
                 raise
@@ -708,6 +711,7 @@ async def execute_block(
                             session_id=session_id,
                             node_exec_id=node_exec_id,
                             expert_id=expert_id,
+                            charged_at=charged_at,
                         )
                     )
                     try:
@@ -864,6 +868,7 @@ async def _settle_block_run(
     session_id: str,
     node_exec_id: str,
     expert_id: str | None,
+    charged_at: datetime,
 ) -> None:
     """Charge, or give back, the difference between a run's debit and what
     it cost, as the graph executor settles a node
@@ -871,7 +876,9 @@ async def _settle_block_run(
     recorded and the run's wall time, plus, for a run stopped during a model
     call, that request's estimated input. A charge may take the balance
     below zero, since the provider has already been paid. A failure is
-    logged, never raised, so the run's result still reaches the user."""
+    logged, never raised, so the run's result still reaches the user.
+    ``charged_at`` is when the run was debited: a refund leaves out the
+    expert's spend windows that rolled over or were reset since."""
     try:
         stats = block.execution_stats.model_copy(update={"walltime": walltime})
         cost, cost_filter = block_usage_cost(block, input_data, stats=stats)
@@ -911,7 +918,7 @@ async def _settle_block_run(
         if delta > 0:
             await charge_credits(user_id, lambda: delta)
         if metered := await metered_expert_id(user_id, expert_id):
-            await add_weekly_spend(metered, delta)
+            await add_weekly_spend(metered, delta, charged_at=charged_at)
     except Exception as e:
         logger.error(
             "SPEND_METERING_MISSED: block run settled but spend metering "
@@ -958,9 +965,11 @@ async def _refund_block_run(
     cost: int,
     cost_filter: dict[str, Any],
     expert_id: str | None,
+    charged_at: datetime,
 ) -> None:
     """Give back a run's debit. The chat's spend ledger keeps the charge, so
-    it errs towards stopping a chat early, never late."""
+    it errs towards stopping a chat early, never late. The expert's spend
+    windows that rolled over or were reset since ``charged_at`` keep it too."""
     try:
         await credit_db().spend_credits(
             user_id=user_id,
@@ -981,7 +990,7 @@ async def _refund_block_run(
         )
         return
     if metered := await metered_expert_id(user_id, expert_id):
-        await add_weekly_spend(metered, -cost)
+        await add_weekly_spend(metered, -cost, charged_at=charged_at)
 
 
 def _credential_rejected_response(

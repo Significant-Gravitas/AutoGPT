@@ -1946,6 +1946,10 @@ class NodeExecutionEntry(BaseModel):
     # reconcile, leaving the delta computed against a different number).
     # Excluded from dumps — in-memory only, scoped to a single live execution.
     pre_flight_charge: Optional[int] = Field(default=None, exclude=True)
+    # When `charge_usage` billed it. A refund from reconciliation is then kept
+    # out of an expert spend window that rolled over or was reset since the
+    # charge (see `expert_spend.add_weekly_spend`). Also exclude=True.
+    pre_flight_charged_at: Optional[datetime] = Field(default=None, exclude=True)
     # The status a REVIEW/RUNNING row had when a resumed or redelivered run
     # dispatched it again. Its first dispatch was already charged, so this
     # one must not be (#15272), and the status says what is still billed:
