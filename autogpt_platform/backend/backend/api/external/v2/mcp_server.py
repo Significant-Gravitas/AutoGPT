@@ -667,10 +667,10 @@ def _to_the_end(handler: ToolHandler) -> ToolHandler:
     """`handler`, run to its end even if the client disconnects.
 
     The SDK answers a disconnect by cancelling the call. Cut off halfway, a
-    call could queue a run it never bills, counts or records against its retry
-    key, register a webhook it never saves, or leave a schedule unmade, and
-    the client, gone, hears nothing. So every call finishes, and only its
-    answer is lost.
+    call could queue a run it never counts or records against its retry key,
+    register a webhook it never saves, or leave a schedule unmade, and the
+    client, gone, hears nothing. So every call finishes, and only its answer
+    is lost.
     """
 
     async def to_the_end(ctx: Context, **kwargs: Any) -> str | CallToolResult:
