@@ -52,7 +52,7 @@ async def make_rows(
     """*user*'s rows in *place*. New work in a company organization belongs to
     its team or the organization; anywhere else, to the user. Without *org*,
     rows as they were written before organizations, with no org or team:
-    every save tags its rows now, so those are written as they were then."""
+    saves always tag an org, so those rows are untagged here directly."""
     graph = await graph_db.create_graph(
         graph_db.make_graph_model(
             graph_db.Graph(name=f"Workflow {place}", description=""), user
