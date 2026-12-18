@@ -795,15 +795,13 @@ async def test_a_late_write_for_one_payment_never_touches_the_top_up_that_took_i
         before = await UserCredit().get_credits(account.id)
         await _past_the_grace(account.id)
         await reconcile_paid_top_ups()
-        [finished] = [
-            t for t in await _top_ups(account.id) if t.transactionKey == second
-        ]
         outcome = {
             "when the late write landed": landed,
-            "the second at the end": (
-                _state(finished, second),
-                _stored_payment(finished),
-            ),
+            "keyed by the second payment at the end": [
+                (_state(t, second), _stored_payment(t))
+                for t in await _top_ups(account.id)
+                if t.transactionKey == second
+            ],
             "credited by the job": await UserCredit().get_credits(account.id) - before,
             "charges name": _charges_name(fake_stripe, account),
         }
@@ -823,7 +821,9 @@ async def test_a_late_write_for_one_payment_never_touches_the_top_up_that_took_i
             "first top-up": [first_end],
             "taken back": taken,
         },
-        "the second at the end": ("active, keyed by its payment", second),
+        "keyed by the second payment at the end": [
+            ("active, keyed by its payment", second)
+        ],
         "credited by the job": TOP_UP,
         "charges name": {"keys": [key, key], "attempts": 2},
     }
