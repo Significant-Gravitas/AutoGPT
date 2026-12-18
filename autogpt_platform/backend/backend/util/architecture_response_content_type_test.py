@@ -6,6 +6,7 @@ from backend.util.architecture_test import (
     BACKEND_ROOT,
     _argument,
     _iter_backend_py_files,
+    _parsed,
 )
 
 # ---------------------------------------------------------------------------
@@ -64,7 +65,7 @@ def _data_typed_responses() -> tuple[tuple[str, int], ...]:
         if py.name.endswith("_test.py") or py.name == "conftest.py":
             continue
         try:
-            tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+            tree = _parsed(py)
         except SyntaxError:
             continue
         rel = py.relative_to(BACKEND_ROOT).as_posix()

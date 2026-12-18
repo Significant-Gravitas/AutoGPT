@@ -94,7 +94,7 @@ export function LibraryAgentCard({
               <StatusBadge status={statusInfo.status} />
             )}
             <Text variant="small" tone="subtle">
-              {statusInfo.totalRuns} tasks
+              {`${statusInfo.totalRuns} ${statusInfo.totalRuns === 1 ? "task" : "tasks"}`}
             </Text>
           </div>
         </NextLink>
@@ -156,7 +156,7 @@ export function LibraryAgentCard({
               type="button"
               onClick={() => {
                 stashCopilotPrompt({
-                  prompt: `Tell me about my workflow "${name}" (library workflow ID: ${id}). Use find_library_agent with this exact agent_id to look it up, then summarize its current status, recent runs, and how I can get the most out of it.`,
+                  prompt: `Tell me about my workflow with library workflow ID ${id}. Use find_library_agent with this exact agent_id to look it up, then summarize its current status, recent runs, and how I can get the most out of it.`,
                   autosubmit: true,
                 });
                 router.push("/home");

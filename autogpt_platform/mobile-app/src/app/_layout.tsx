@@ -1,4 +1,5 @@
 import "@/polyfills";
+import "@/features/push/pushSetup";
 
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -18,6 +19,7 @@ import { applyAppearance, readAppearance } from "@/lib/appearance";
 import { useSession } from "@/lib/auth/nativeSession";
 import { CachePersistence } from "@/components/CachePersistence";
 import { usePlanGate } from "@/features/plan/usePlanGate";
+import { syncShortcutExperts } from "@/features/shortcuts/shortcutExperts";
 import { useUpdateGate } from "@/features/update/useUpdateGate";
 import { queryClient, signOutIfSessionEnded } from "@/lib/session";
 import { createStyles, useColors, useScheme, type Colors, type Scheme } from "@/lib/theme";
@@ -27,6 +29,7 @@ import { useMountEffect } from "@/lib/useMountEffect";
 // Before anything renders, so a crash in the first render is reported too.
 startMonitoring();
 startAnalytics();
+syncShortcutExperts(queryClient);
 
 // Before the first render, so the app opens in the scheme picked last time.
 applyAppearance(readAppearance());

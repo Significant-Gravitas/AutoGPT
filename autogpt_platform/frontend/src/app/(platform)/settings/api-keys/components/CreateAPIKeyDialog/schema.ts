@@ -1,11 +1,7 @@
 import { z } from "zod";
 
 import { APIKeyPermission } from "@/app/api/__generated__/models/aPIKeyPermission";
-import {
-  SCOPE_API_VERSION,
-  SCOPE_DESCRIPTIONS,
-  SCOPE_GROUPS,
-} from "@/lib/api-key-scopes";
+import { buildPermissionGroups, SCOPE_GROUPS } from "@/lib/api-key-scopes";
 
 export const createAPIKeySchema = z.object({
   name: z
@@ -25,21 +21,4 @@ export const createAPIKeySchema = z.object({
 
 export type CreateAPIKeyFormValues = z.infer<typeof createAPIKeySchema>;
 
-export function humanizePermission(permission: APIKeyPermission): string {
-  return permission
-    .toLowerCase()
-    .split("_")
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(" ");
-}
-
-export const PERMISSION_GROUPS = SCOPE_GROUPS.map((group) => ({
-  ...group,
-  options: Object.values(APIKeyPermission)
-    .filter((permission) => SCOPE_API_VERSION[permission] === group.version)
-    .map((permission) => ({
-      value: permission,
-      label: humanizePermission(permission),
-      description: SCOPE_DESCRIPTIONS[permission],
-    })),
-}));
+export const PERMISSION_GROUPS = buildPermissionGroups(SCOPE_GROUPS);

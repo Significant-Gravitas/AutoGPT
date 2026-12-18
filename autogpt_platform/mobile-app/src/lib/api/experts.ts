@@ -73,16 +73,40 @@ export function listTemplates() {
   return apiRequest<ExpertTemplate[]>("/api/experts/templates");
 }
 
+/** A marketplace skill an area's experts start with (`MarketplaceSkill`). */
+export interface StarterSkill {
+  slug: string;
+  title: string;
+  description: string;
+}
+
+export interface AreaStarterSkills {
+  category: string;
+  skills: StarterSkill[];
+}
+
+export const starterSkillKeys = {
+  list: ["expert-starter-skills"] as const,
+};
+
+export function listStarterSkills({ signal }: { signal?: AbortSignal } = {}) {
+  return apiRequest<AreaStarterSkills[]>("/api/experts/starter-skills", { signal });
+}
+
 export interface CreateExpertBody {
   name: string;
   role: string | null;
-  job_title: string | null;
   avatar_url: string | null;
   color: string | null;
+  /** The area: the server adds its skills and writes the job from the name. */
+  category: string;
+  /** The server sends the new expert's hello; no page here does. */
+  kickoff: true;
 }
 
 interface ExpertResult {
   expert: Expert;
+  failed_attachments?: { kind: "skill" | "workflow"; id: string }[];
 }
 
 /** A refused create or hire; a 409 names the limit it hit in `code` and `limit`. */

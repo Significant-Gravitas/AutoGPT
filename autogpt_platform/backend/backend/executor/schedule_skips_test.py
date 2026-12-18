@@ -1213,7 +1213,7 @@ def test_a_switched_off_block_fails_the_check_with_a_type_of_its_own(
     """A ``ValueError`` still, for every handler that catches one."""
     block = StoreValueBlock()
     block.disabled = True
-    mocker.patch("backend.data.graph.get_block", return_value=block)
+    mocker.patch("backend.data.graph.get_block_definition", return_value=block)
     graph = Graph(name="g", description="", nodes=[Node(block_id=block.id)])
 
     with pytest.raises(BlockDisabledError) as raised:

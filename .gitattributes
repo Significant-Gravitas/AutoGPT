@@ -22,3 +22,6 @@ autogpt_platform/frontend/public/local-pc/*.sh text eol=lf
 # Served at https://setup.agpt.co/install.ps1 from GitHub raw (LF); keep LF on
 # Windows checkouts so local hashes match the pinned digest in install.bat.
 autogpt_platform/installer/install.ps1 text eol=lf
+# What the frontend answers at /install.sh, kept byte for byte by its tests
+# and run through a shell by local_executor's.
+autogpt_platform/frontend/src/app/install.sh/__tests__/served/*.sh text eol=lf
