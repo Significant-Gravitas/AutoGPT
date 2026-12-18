@@ -416,6 +416,40 @@ async def test_a_restored_link_names_only_rows_its_field_links_to_now(
     assert await CollectionRowLink.prisma().count(where={"fromRowId": payment.id}) == 0
 
 
+@pytest.mark.parametrize("in_the_batch", [False, True])
+async def test_a_restore_refuses_links_that_would_make_a_row_its_own(
+    user_id: str, in_the_batch: bool
+):
+    tasks = await db.create_collection(
+        user_id,
+        "Tasks",
+        [
+            FieldSpec(name="task", type=TEXT),
+            FieldSpec(name="parent", type=LINK, target="Tasks", owns=True),
+            FieldSpec(name="next", type=LINK, target="Tasks"),
+        ],
+        "task",
+        writer=OWNER,
+    )
+    # b goes with a and links back as its child, or stays and links back.
+    back = {"parent": "a"} if in_the_batch else {"next": "a"}
+    await db.write_rows(user_id, "Tasks", [{"task": "a"}], writer=SYNC)
+    await db.write_rows(user_id, "Tasks", [{"task": "b", **back}], writer=SYNC)
+    a = await db.update_row(user_id, "Tasks", {"next": "b"}, writer=SYNC, key="a")
+    await db.delete_rows(user_id, "Tasks", keys=["a"], with_children=True, writer=SYNC)
+    owning = FieldSpec(name="next", type=LINK, target="Tasks", owns=True)
+    await db.change_schema(
+        user_id,
+        "Tasks",
+        SchemaChange(remove_fields=["next"], add_fields=[owning]),
+        writer=OWNER,
+    )
+
+    with pytest.raises(CollectionError, match="can't belong to itself"):
+        await db.restore_deleted(user_id, tasks.id, a.id)
+    assert (await db.deleted_rows(user_id, tasks.id)).total == 1
+
+
 async def test_a_restored_row_takes_its_key_from_the_key_field_now(
     user_id: str, ledger: dict[str, str]
 ):

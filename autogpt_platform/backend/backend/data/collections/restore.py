@@ -54,7 +54,10 @@ async def restore(
         if k.collectionId in owners
     ]
     for row in restored:
-        await links.sync(tx, row, stored_fields(owners[row.collectionId].fields))
+        fields = FieldSet(stored_fields(owners[row.collectionId].fields))
+        # Checked as each row's links go in, so a loop between two of them is found.
+        await links.refuse_ownership_cycles(tx, fields, row.id, _dict(row.data))
+        await links.sync(tx, row, fields.fields)
     relinked = await _relink(tx, user_id, kept, alive, leave or set())
     for collection_id in {r.collectionId for r in restored}:
         await computed.refresh_rows(
@@ -234,6 +237,12 @@ async def _relink(
         if back == now:
             continue
         data[field.name] = back if field.many else (back[0] if back else None)
+        await links.refuse_ownership_cycles(
+            tx,
+            FieldSet(stored_fields(collection.fields)),
+            row.id,
+            {field.name: data[field.name]},
+        )
         updated = await CollectionRow.prisma(tx).update(
             where={"id": row.id},
             data={"data": SafeJson(data), "revision": {"increment": 1}},
