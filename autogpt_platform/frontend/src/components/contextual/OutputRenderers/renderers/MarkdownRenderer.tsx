@@ -29,8 +29,8 @@ const markdownPatterns = [
   /^#{1,6}\s+\S+/gmu, // ATX headers (require content)
   /\*\*[^*\n]+?\*\*/u, // **bold**
   /__(?!_)[^_\n]+?__(?!_)/u, // __bold__ (avoid ___/snake_case_)
-  /(?<!\*)\*(?!\*)(?:[^*\n]|(?<=\\)\*)+?(?<!\\)\*(?!\*)/u, // *italic* (try to avoid **)
-  /(?<!_)_(?!_)(?:[^_\n]|(?<=\\)_)+?(?<!\\)_(?!_)/u, // _italic_ with guards
+  /(?:^|[^*])\*(?!\*)(?:[^*\\\n]|\\.)+?\*(?!\*)/u, // *italic* (try to avoid **)
+  /(?:^|[^_])_(?!_)(?:[^_\\\n]|\\.)+?_(?!_)/u, // _italic_ with guards
   /\[([^\]\n]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/u, // Links with optional title (simple)
   /!\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/u, // Images with optional title (simple)
   /`[^`\n]+`/u, // Inline code
@@ -41,7 +41,7 @@ const markdownPatterns = [
   /^\|[^|\n]+(\|[^|\n]+)+\|\s*$/gm, // Table row (at least two cells)
   /^[^\S\n\r\u2028\u2029]*\|(?:\s*:?[-=]{3,}\s*\|)+\s*$/gm, // Table separator row
   /\$\$[\s\S]+?\$\$/u, // Display math
-  /(?<!\\)(?<!\w)\$[^$\n]+?\$(?!\w)/u, // Inline math: avoid prices/ids
+  /(?:^|[^\\\w])\$[^$\n]+?\$(?!\w)/u, // Inline math: avoid prices/ids
 ];
 
 const videoExtensions = [".mp4", ".webm", ".ogg", ".mov", ".avi"];

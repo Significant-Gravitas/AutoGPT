@@ -67,6 +67,9 @@ export function formatDelta(delta: number): string {
 /** The bio's opening sentences, whole: the overview leads with these instead
  *  of clipping the paragraph mid-sentence. */
 export function getBioLead(bio: string, sentences = 2): string {
-  const parts = bio.trim().split(/(?<=[.!?])\s+/);
+  const parts = bio
+    .trim()
+    .replace(/([.!?])\s+/g, "$1\u0000")
+    .split("\u0000");
   return parts.slice(0, sentences).join(" ");
 }
