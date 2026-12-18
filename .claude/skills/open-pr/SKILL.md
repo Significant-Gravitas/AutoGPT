@@ -72,7 +72,7 @@ rm "$PR_BODY"
 This is common for agents running in worktrees without a full stack. In this case:
 
 1. After creating the PR, run `/pr-review` on it to catch obvious issues before triggering the review bot
-2. **Comment `/review` on the PR** after creating it to trigger the review bot
+2. Then **comment `/review` on the PR** to trigger the review bot
 3. **Poll for the review** rather than blindly waiting — check for new review comments every 30 seconds using `gh api repos/Significant-Gravitas/AutoGPT/pulls/{N}/reviews --paginate` and the GraphQL inline threads query. The bot typically responds within 30 minutes, but polling lets the agent react as soon as it arrives.
 4. Do NOT proceed or merge until the bot review comes back — but bound the
    wait at **60 minutes** from the `/review` comment, the same budget
@@ -84,6 +84,7 @@ This is common for agents running in worktrees without a full stack. In this cas
 ```bash
 # After creating the PR:
 PR_NUMBER=$(gh pr view --json number -q .number)
+# Run /pr-review "$PR_NUMBER" before triggering the review bot
 gh pr comment "$PR_NUMBER" --body "/review"
 # Then use /pr-address to poll for and address the review when it arrives
 ```
