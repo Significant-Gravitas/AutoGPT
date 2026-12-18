@@ -304,7 +304,9 @@ async def _find_owned_personal_org(user_id: str):
 
 async def personal_org_tenancy(user_id: str) -> tuple[str, str | None]:
     """*user_id*'s personal org and its default team, bootstrapping the org first
-    if the user has none.
+    if the user has none. The default team is the one the database sends a
+    personal org's rows to (`personal_default_team_id`): its oldest live team
+    marked default.
 
     Raises:
         RuntimeError: the personal org could not be created.
@@ -316,7 +318,8 @@ async def personal_org_tenancy(user_id: str) -> tuple[str, str | None]:
     if member is None:
         raise RuntimeError(f"User {user_id} has no personal organization")
     team = await prisma.team.find_first(
-        where={"orgId": member.orgId, "isDefault": True}
+        where={"orgId": member.orgId, "isDefault": True, "archivedAt": None},
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
     return member.orgId, team.id if team else None
 

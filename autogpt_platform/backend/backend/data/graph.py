@@ -28,6 +28,7 @@ from prisma.models import (
     AgentNodeLink,
     AgentPreset,
     LibraryAgent,
+    OrgMember,
     StoreListingVersion,
 )
 from prisma.types import (
@@ -3867,9 +3868,8 @@ async def __create_graph(
             where={"id": g.id},
             order={"version": "desc"},
         )
-        if any(
-            existing.organizationId != organization_id or existing.teamId != team_id
-            for existing in existing_versions
+        if await _in_another_workspace(
+            tx, existing_versions, user_id, organization_id, team_id
         ):
             raise GraphNotAccessibleError(
                 f"Graph ID {g.id} belongs to a different owner or workspace"
@@ -4033,6 +4033,44 @@ async def _owner_type_of_new_graph(
         if refusal is not None:
             raise NotAuthorizedError(refusal)
     return owner_type
+
+
+async def _in_another_workspace(
+    tx: Prisma,
+    versions: list[AgentGraph],
+    user_id: str,
+    organization_id: str,
+    team_id: str | None,
+) -> bool:
+    """Whether a stored version of a graph is in another workspace than the
+    one a new version of it is saved in. A version of the user's own from
+    before orgs, with neither org nor team, is in their personal org's
+    default team, where the org bootstrap tags it and where a save naming no
+    org puts the next one (`tenancy_for_new_row`)."""
+    elsewhere = [
+        version
+        for version in versions
+        if (version.organizationId, version.teamId) != (organization_id, team_id)
+    ]
+    if not elsewhere:
+        return False
+    if any(
+        version.organizationId or version.teamId or version.userId != user_id
+        for version in elsewhere
+    ):
+        return True
+    personal = await OrgMember.prisma(tx).find_first(
+        where={
+            "orgId": organization_id,
+            "userId": user_id,
+            "isOwner": True,
+            "Org": {"is": {"isPersonal": True, "deletedAt": None}},
+        }
+    )
+    if personal is None:
+        return True
+    _, default_team_id = await canonical_personal_scope(organization_id, None, tx)
+    return team_id != default_team_id
 
 
 async def _owner_type_of_next_version(
