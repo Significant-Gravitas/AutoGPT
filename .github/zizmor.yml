@@ -20,10 +20,6 @@ rules:
       # issue_comment: !deploy and !undeploy act only for org members,
       # collaborators and the batch bot (author_association, first step).
       - platform-dev-deploy-event-dispatcher.yml
-      # pull_request_target: moves PRs opened against master (from a branch
-      # other than dev or hotfix/*) or gitbook to dev; its scripts use only
-      # the PR number and fixed text.
-      - repo-pr-enforce-base-branch.yml
       # pull_request_target: labels PRs (conflicts, size, paths) from metadata.
       - repo-pr-label.yml
       # issue_comment: /reapprove acts only for commenters with write access,
