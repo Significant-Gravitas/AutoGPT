@@ -1,6 +1,8 @@
 import { QueryCache, QueryClient } from "@tanstack/react-query";
 
 import { clearHomeDraft } from "@/features/home/homeDraft";
+import { releaseHeldPrompt } from "@/features/promptLink/heldPrompt";
+import { clearShortcutExperts } from "@/features/shortcuts/shortcutExperts";
 import { resetAnalytics } from "@/lib/analytics/client";
 import { billingKeys } from "@/lib/api/billing";
 import { chatKeys } from "@/lib/api/chat";
@@ -83,6 +85,8 @@ async function clearSession() {
   void queryPersister.removeClient();
   clearSharedFiles();
   clearHomeDraft();
+  clearShortcutExperts();
+  releaseHeldPrompt();
   clearDeliveredNotifications();
   resetAnalytics();
   const controller = new AbortController();
@@ -96,6 +100,7 @@ async function clearSession() {
     // A query in flight during the request can have refilled the cache.
     clearAccessToken();
     queryClient.clear();
+    clearShortcutExperts();
     await queryPersister.removeClient();
   }
 }

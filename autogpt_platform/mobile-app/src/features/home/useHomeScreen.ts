@@ -13,9 +13,10 @@ import { ApiError } from "@/lib/api/client";
 import { expertKeys, listExperts } from "@/lib/api/experts";
 import { getHome, homeKeys } from "@/lib/api/home";
 import { isSessionGone, signOut } from "@/lib/session";
+import { getHeldPrompt, releaseHeldPrompt, useHeldPrompt } from "@/features/promptLink/heldPrompt";
 
 import { areaPrompts } from "./areaPrompts";
-import { clearHomeDraft, homeDraftFor } from "./homeDraft";
+import { clearHomeDraft, homeDraftFor, type HomeDraft } from "./homeDraft";
 import { recipientFromParam } from "./openHome";
 import {
   hasExistingWork,
@@ -24,6 +25,8 @@ import {
   ottoWording,
 } from "./helpers";
 import { startChat } from "./startChat";
+
+const LINKED_EXPERT_GONE = "That expert isn't on your team, so this goes to Otto.";
 
 const FALLBACK_PROMPTS = [
   "Plan my week",
@@ -41,17 +44,19 @@ export function useHomeScreen() {
   const [selectedID, setSelectedID] = useState<string | null>(() =>
     recipientFromParam(params.recipient),
   );
+  const linked = useHeldPrompt();
   // A share the share sheet couldn't send lands here to finish.
-  const [draft, setDraft] = useState(() => draftFor(params.at));
+  const [draft, setDraft] = useState<Draft | null>(() => shareDraftFor(params.at));
   // No chat exists until the first send, so files upload to the workspace.
   const files = useAttachments(null, draft?.files);
+  const [appliedLinkID, setAppliedLinkID] = useState<number | null>(null);
   // Home stays mounted, so a later "new chat with this expert" link arrives as
   // new params: pick its recipient once per request.
   const [handledAt, setHandledAt] = useState(params.at);
   if (params.at !== handledAt) {
     setHandledAt(params.at);
     setSelectedID(recipientFromParam(params.recipient));
-    const next = draftFor(params.at);
+    const next = shareDraftFor(params.at);
     if (next) {
       setDraft(next);
       files.replace(next.files);
@@ -59,6 +64,15 @@ export function useHomeScreen() {
       setDraft(null);
       files.clear();
     }
+  }
+  // A prompt link (Siri, Shortcuts, any app) picks the recipient and fills
+  // the composer once per link; a new key starts the composer afresh with it.
+  if (linked && linked.id !== appliedLinkID) {
+    setAppliedLinkID(linked.id);
+    setSelectedID(linked.expertID);
+    setDraft({ key: `link-${linked.id}`, text: linked.text, files: [], linkID: linked.id });
+    files.clear();
+    setError(null);
   }
   // Asked once, the first time Home opens after sign-in; Settings changes it later.
   const [asksConsent, setAsksConsent] = useState(
@@ -72,9 +86,21 @@ export function useHomeScreen() {
   });
   const home = useQuery({ queryKey: homeKeys.dashboard, queryFn: getHome });
   const experts = useQuery({ queryKey: expertKeys.list, queryFn: listExperts });
+
   const suggested = (data ?? []).filter(Boolean).slice(0, 6).map(ottoWording);
   const team = experts.data ?? [];
   const selected = team.find((expert) => expert.id === selectedID) ?? null;
+  const isLinkedSelection = linked !== null && selectedID !== null && selectedID === linked.expertID;
+  const hasFreshRoster =
+    experts.isSuccess && !experts.isFetching && experts.dataUpdatedAt >= (linked?.at ?? 0);
+  const isResolvingRecipient =
+    selectedID !== null && (!selected || (isLinkedSelection && !hasFreshRoster));
+  // Only a list fetched since the link came in can say the expert has gone.
+  const isLinkedExpertGone = isLinkedSelection && hasFreshRoster && !selected;
+  if (isLinkedExpertGone) {
+    setSelectedID(null);
+    setError(LINKED_EXPERT_GONE);
+  }
   // The suggestions come from what Otto knows about the user's business; an
   // expert gets starters for their own area instead.
   const ottoPrompts = suggested.length > 0 ? suggested : FALLBACK_PROMPTS;
@@ -104,30 +130,10 @@ export function useHomeScreen() {
     }
   }
 
-  /**
-   * Who a send goes to: null for Otto, undefined when it can't go yet. A
-   * "new chat with this expert" link can name someone the team list doesn't
-   * have yet (still loading, or cached from before they were hired), so look
-   * again rather than send it to Otto.
-   */
-  async function recipientID() {
-    if (selectedID === null || selected) return selected?.id ?? null;
-    const asked = selectedID;
-    const fresh = await experts.refetch();
-    const found = fresh.data?.find((expert) => expert.id === asked);
-    if (found) return found.id;
-    if (fresh.isError) {
-      setError("Couldn't load your team. Try again.");
-    } else {
-      // Gone from the team. Someone picked meanwhile keeps their place.
-      setSelectedID((current) => (current === asked ? null : current));
-      setError("That expert isn't on your team any more, so nothing was sent.");
-    }
-    return undefined;
-  }
-
   async function submit(text: string) {
-    if (isStartingRef.current) return false;
+    if (isStartingRef.current || isResolvingRecipient || getHeldPrompt()?.id !== linked?.id) {
+      return false;
+    }
     // A starter row skips the composer's own check, and the send would leave the file behind.
     if (isUploading(files.attachments)) {
       setError("Wait for your files to finish uploading.");
@@ -137,11 +143,10 @@ export function useHomeScreen() {
     setIsStarting(true);
     setError(null);
     try {
-      const expertID = await recipientID();
-      if (expertID === undefined) return false;
-      await startChat(text, expertID ?? undefined, files.readyFiles);
+      await startChat(text, selected?.id, files.readyFiles);
       files.clearSubmitted();
-      if (draft) clearHomeDraft(draft.at);
+      if (linked && getHeldPrompt()?.id === linked.id) releaseHeldPrompt(linked.id);
+      if (draft?.shareAt) clearHomeDraft(draft.shareAt);
       return true;
     } catch (caught) {
       if (isSessionGone(caught)) {
@@ -165,21 +170,34 @@ export function useHomeScreen() {
     selected,
     select,
     placeholder: inputPlaceholder(selected, hasExistingWork(dashboard)),
+    draft: draft && { key: draft.key, text: draft.text, linkID: draft.linkID },
     rows,
     hasDashboard: dashboard !== undefined,
     asksConsent,
     answerConsent: () => setAsksConsent(false),
     files,
-    draft: draft && { text: draft.text, key: draft.at },
     isStarting,
-    error,
+    error:
+      error ??
+      (isResolvingRecipient && experts.isError ? "Couldn't load your team. Pull to refresh." : null),
+    isResolvingRecipient,
     isRefreshing,
     refresh,
     submit,
   };
 }
 
-function draftFor(at: string | undefined) {
+interface Draft {
+  key: string;
+  text: string;
+  files: HomeDraft["files"];
+  /** The prompt link it came from. */
+  linkID?: number;
+  /** The Home request a share's draft came with. */
+  shareAt?: string;
+}
+
+function shareDraftFor(at: string | undefined): Draft | null {
   const draft = homeDraftFor(at);
-  return draft && at ? { ...draft, at } : null;
+  return draft && at ? { key: `share-${at}`, ...draft, shareAt: at } : null;
 }

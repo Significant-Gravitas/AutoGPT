@@ -708,11 +708,14 @@ user, like every backend event. The event names are PostHog's own.
   tools and results unchanged.
 - **Session.** The server is stateless, so the SDK mints a session at
   `initialize` and returns it in the `Mcp-Session-Id` header, and a client
-  that sends it back keeps one `$session_id` across requests.
+  that sends it back keeps one `$session_id` across requests. A client on
+  protocol 2026-07-28 sends no `initialize`, so its events carry no
+  `$session_id`: the 7.x SDK would give every such caller the same
+  process-wide one (`for_user` drops it).
 
 | Event | Sender | Status | Required properties | Fires when |
 | --- | --- | --- | --- | --- |
-| `$mcp_initialize` | backend (MCP Analytics SDK) | live | `$mcp_client_name`, `$mcp_client_version`, `$mcp_client_user_agent`, `$mcp_protocol_version`, `$mcp_server_name`, `$mcp_duration_ms`, `$session_id`, `$mcp_server_build` (the deployed build's git sha) when set | A client sends `initialize`. A tool call in a session the SDK saw no `initialize` for sends one first. |
+| `$mcp_initialize` | backend (MCP Analytics SDK) | live | `$mcp_client_name`, `$mcp_client_version`, `$mcp_client_user_agent`, `$mcp_protocol_version`, `$mcp_server_name`, `$mcp_duration_ms`, `$session_id`, `$mcp_server_build` (the deployed build's git sha) when set | A client sends `initialize`. A client on protocol 2026-07-28 sends none, so this never fires for one, and its other events carry no `$session_id`: counting clients from this event leaves those out. |
 | `$mcp_tools_list` | backend (MCP Analytics SDK) | live | `$mcp_listed_tool_names` (the tools the credential's permissions allow), `$mcp_is_error`, `$mcp_duration_ms`, client and session as above | A client lists the tools. |
 | `$mcp_tool_call` | backend (MCP Analytics SDK) | live | `$mcp_tool_name`, `$mcp_is_error` (also true for a call the server refused, such as a missing permission), `$mcp_error_type` (the exception's class, never its message) when it failed, `$mcp_input_keys` (the names of the arguments sent, not their values), `$mcp_duration_ms`, client and session as above | A tool call ends. |
 
@@ -733,6 +736,7 @@ acting as a user sends none.
 | --- | --- | --- | --- | --- |
 | `$feature_flag_called` | browser (posthog-js), backend (posthog-python) | live | set by PostHog | A PostHog flag is read (`useExperiment`), or the backend evaluates a flag in `EXPERIMENT_FLAGS` through PostHog (not when an override sets it, or with no PostHog client): `chat-connection-upsell`, when it decides whether someone on the hosted app whose plan doesn't include ChatGPT (below Max) sees ChatGPT as a locked connection. |
 | `chunk_reload_triggered` | browser | live | `surface` (`unhandled_rejection`, `error_boundary`), `kind` (`chunk_load`, `missing_module`), `path` | Ops signal: a tab on an older build could not load a code chunk after a deploy (`ChunkLoadError`, `kind: chunk_load`), or its webpack runtime was asked for a module its build never had (`TypeError` reading `call`, `kind: missing_module`), and the page reloaded once to pick up the current build (`lib/chunk-load-reload.ts`). At most one reload a minute per tab. Not a user action; keep out of funnels. |
+| `dom_call_skipped` | browser | live | `call` (`removeChild`, `insertBefore`), `path` | Ops signal: a `removeChild` or `insertBefore` named a node that was no longer a child of the parent it was called on, so it was skipped instead of throwing and crashing the page (`lib/page-translator-guard.ts`). The expected cause is a browser page translator that replaced text React rendered, but the event does not say which caller it was: our own code calling either method on the wrong parent sends it too. At most once per page load; carries no page text. Not a user action; keep out of funnels. |
 
 The arms of the experiments in `Experiment` (`backend/data/experiments.py`)
 are also stored in the database (`analytics.experiment_assignment`), so those

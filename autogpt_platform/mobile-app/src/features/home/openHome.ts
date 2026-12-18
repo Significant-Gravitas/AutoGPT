@@ -1,5 +1,7 @@
 import { router } from "expo-router";
 
+import { releaseHeldPrompt } from "@/features/promptLink/heldPrompt";
+
 import { clearHomeDraft, setHomeDraft, type HomeDraft } from "./homeDraft";
 
 const OTTO = "otto";
@@ -11,6 +13,7 @@ const OTTO = "otto";
  * goes into the composer, ready to finish and send.
  */
 export function openHome(expertID: string | null, draft?: HomeDraft) {
+  releaseHeldPrompt();
   const at = String(Date.now());
   if (draft) setHomeDraft(at, draft);
   else clearHomeDraft();

@@ -87,6 +87,7 @@
         }
       ],
       "expo-sqlite",
+      "./plugins/app-intents/withAppIntents",
       [
         "expo-notifications",
         {
