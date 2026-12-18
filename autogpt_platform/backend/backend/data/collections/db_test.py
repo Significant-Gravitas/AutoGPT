@@ -763,9 +763,17 @@ KEYABLE = {
 async def test_only_text_and_number_fields_can_be_the_key(
     user_id: str, kind: FieldType
 ):
+    link = kind is FieldType.LINK
+    if link:
+        await db.create_collection(
+            user_id,
+            "Places",
+            [FieldSpec(name="place", type=FieldType.TEXT)],
+            writer=OWNER,
+        )
     fields = [
         FieldSpec(name="name", type=FieldType.TEXT),
-        FieldSpec(name="Due", type=kind),
+        FieldSpec(name="Due", type=kind, target="Places" if link else None),
     ]
 
     async def key_at_create() -> str | None:

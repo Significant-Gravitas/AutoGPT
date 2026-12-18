@@ -5,13 +5,23 @@ Otto. Never a workflow's: a block can only add fields, by writing them.
 import json
 from typing import Annotated, Any
 
-from prisma.models import Collection, CollectionRow
+from prisma.models import Collection, CollectionRow, CollectionRowLink
 from pydantic import BaseModel, Field
 
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.util.json import SafeJson, sanitize_string
 
-from .fields import FieldSet, as_stored, check_field_name, check_key_field, key_text
+from . import links
+from .fields import (
+    FieldSet,
+    as_stored,
+    check_field_name,
+    check_key_field,
+    check_title_field,
+    key_text,
+    name_key,
+    stored_fields,
+)
 from .model import (
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
@@ -55,22 +65,28 @@ class SchemaChange(BaseModel):
     change_types: list[TypeChange] = Field(
         default_factory=list, max_length=MAX_TYPE_CHANGES
     )
+    title_field: str | None = Field(
+        default=None,
+        max_length=MAX_FIELD_NAME_CHARS,
+        description="The field a row is shown by where it is linked.",
+    )
+    clear_title: bool = False
 
 
 async def apply_schema_change(
     tx: Any,
     locked: Collection,
     change: SchemaChange,
+    user_id: str,
     *,
     outside: bool,
     zone: str = "UTC",
 ) -> Collection:
     """*outside*: the change is not the owner's, so a name it gives is outside text.
     A retype reads a time typed without a zone in *zone*, the owner's."""
-    fields = FieldSet(
-        [CollectionField.model_validate(f) for f in locked.fields], zone=zone
-    )
+    fields = FieldSet(stored_fields(locked.fields), zone=zone)
     key_field = locked.keyField
+    title_field = locked.titleField
     key_removed = False
     for name in change.remove_fields:
         removed = fields.require(name)
@@ -79,6 +95,8 @@ async def apply_schema_change(
         await _strip_field(tx, locked.id, removed.name)
         if key_field == removed.name:
             key_field, key_removed = None, True
+        if title_field == removed.name:
+            title_field = None
     for rename in change.rename_fields:
         old = fields.require(rename.field)
         # Cleaned as the stored field list will be, so the rows' key matches it.
@@ -93,6 +111,8 @@ async def apply_schema_change(
         ]
         if key_field == old.name:
             key_field = new
+        if title_field == old.name:
+            title_field = new
         old.name = new
         # The old name stays on as an alias, so an outside one keeps the field declared.
         old.named_from_outside = old.named_from_outside or outside
@@ -105,7 +125,11 @@ async def apply_schema_change(
     if change.rename_fields or change.change_types:
         await _refuse_a_row_past_its_size(tx, locked.id)
     for spec in change.add_fields:
-        fields.add(CollectionField(**spec.model_dump(), named_from_outside=outside))
+        field = await links.link_field(
+            tx, user_id, spec, self_id=locked.id, self_name=locked.name
+        )
+        field.named_from_outside = outside
+        fields.add(field)
     if change.clear_key:
         key_field = None
     if change.key_field:
@@ -113,6 +137,10 @@ async def apply_schema_change(
     elif key_retyped and key_field:
         # A key retyped into a type that can't be a key is refused like choosing one.
         check_key_field(fields, key_field)
+    if change.clear_title:
+        title_field = None
+    if change.title_field:
+        title_field = check_title_field(fields, change.title_field)
     # A key field removed and added back under its name leaves the old keys
     # behind, and a retyped key reads "0104" as 104: either way every key is rebuilt.
     if key_field != locked.keyField or key_removed or key_retyped:
@@ -120,6 +148,7 @@ async def apply_schema_change(
     data: dict[str, Any] = {
         "fields": SafeJson([f.model_dump(mode="json") for f in fields.fields]),
         "keyField": key_field,
+        "titleField": title_field,
     }
     if change.rename:
         clean = " ".join(change.rename.split())
@@ -129,10 +158,14 @@ async def apply_schema_change(
             )
         data |= {
             "name": clean,
-            "nameKey": clean.casefold(),
+            "nameKey": name_key(clean),
             "namedFromOutside": outside,
         }
-    if fields.changed or key_field != locked.keyField:
+    if (
+        fields.changed
+        or key_field != locked.keyField
+        or title_field != locked.titleField
+    ):
         data["revision"] = {"increment": 1}
     updated = await Collection.prisma(tx).update(where={"id": locked.id}, data=data)
     assert updated is not None
@@ -159,6 +192,9 @@ async def _rename_in_rows(tx: Any, collection_id: str, old: str, new: str) -> No
         old,
         new,
         client=tx,
+    )
+    await CollectionRowLink.prisma(tx).update_many(
+        where={"fromCollectionId": collection_id, "field": old}, data={"field": new}
     )
 
 
@@ -195,6 +231,10 @@ async def _retype(
     is converted too, or forgotten where it can't be."""
     if field.type is to:
         return
+    if FieldType.LINK in (field.type, to):
+        raise CollectionError(
+            f"'{field.name}' can't change to or from a link; add a new field instead"
+        )
     # A select and a multi-select keep every option, used or not, in its order.
     options = list(field.options) if {field.type, to} <= _CHOICES else []
     target = CollectionField(name=field.name, type=to, unit=field.unit, options=options)
@@ -310,6 +350,9 @@ async def _strip_field(tx: Any, collection_id: str, name: str) -> None:
         collection_id,
         name,
         client=tx,
+    )
+    await CollectionRowLink.prisma(tx).delete_many(
+        where={"fromCollectionId": collection_id, "field": name}
     )
 
 

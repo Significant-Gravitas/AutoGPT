@@ -170,6 +170,68 @@ test("searching and flipping a chip ask the rows route for exactly that", async 
   );
 });
 
+test("a row button on a searched table still reads its field one link away", async () => {
+  const started: unknown[] = [];
+  const withButton = page();
+  Object.assign(withButton.sections[1], {
+    buttons: [
+      {
+        label: "Check",
+        library_agent_id: "lib-check",
+        graph_id: "graph-check",
+        graph_version: 1,
+        inputs: { invoice: "invoice_no", site: "supplier.domain" },
+      },
+    ],
+  });
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json(withButton),
+    ),
+    http.get("/api/proxy/api/collections/col-1/rows", ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      // Only the whole search finds the row, so its button is the searched one.
+      if (query.get("search") !== "nordkai") {
+        return HttpResponse.json({ rows: [], total: 0 });
+      }
+      const found = row("r2", "INV-2002", 1180.5, "Booked");
+      return HttpResponse.json({
+        rows: [
+          query.getAll("hops").includes("supplier.domain")
+            ? { ...found, hops: { "supplier.domain": "nordkai.no" } }
+            : found,
+        ],
+        total: 1,
+      });
+    }),
+    http.post(
+      "/api/proxy/api/graphs/graph-check/execute/1",
+      async ({ request }) => {
+        started.push(await request.json());
+        return HttpResponse.json({ id: "run-1", graph_id: "graph-check" });
+      },
+    ),
+    http.get("/api/proxy/api/graphs/graph-check/executions/run-1", () =>
+      HttpResponse.json({ id: "run-1", status: "COMPLETED" }),
+    ),
+  );
+  render(<PageViewPage />);
+
+  await userEvent.type(
+    (await screen.findAllByLabelText("Search rows"))[0],
+    "nordkai",
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Check: INV-2002" }),
+  );
+
+  await waitFor(() =>
+    expect(started).toEqual([
+      { inputs: { invoice: "INV-2002", site: "nordkai.no" } },
+    ]),
+  );
+});
+
 test("the Collections tab lists each collection with its rows and fields", async () => {
   params.search = "tab=collections";
   server.use(

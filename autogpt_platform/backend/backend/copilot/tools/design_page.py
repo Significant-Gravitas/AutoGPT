@@ -33,7 +33,7 @@ from backend.api.features.pages.service import (
 from backend.api.features.pages.sources import PageSources
 from backend.copilot.gate.subject import NO_OP, Subject
 from backend.copilot.model import ChatSession
-from backend.data.collections.model import CollectionRowRecord
+from backend.data.collections.model import CollectionRowRecord, HeldFrom, LinkRef
 from backend.data.db_accessors import pages_db
 from backend.util.feature_flag import Flag, is_feature_enabled
 
@@ -51,6 +51,8 @@ _PREVIEW_CHARS = 40_000
 # A collection table's preview: its first rows, cells cut short.
 _PREVIEW_ROWS = 10
 _PREVIEW_CELL_CHARS = 200
+# A previewed list (links, held titles, options): its first items, then a count.
+_PREVIEW_ITEMS = 5
 
 
 class PageResponse(ToolResponseBase):
@@ -360,10 +362,12 @@ def _named_from_outside(sources: PageSources, collection_id: str) -> list[str]:
 
 
 def _outside_row(row: CollectionRowRecord, key_field: str | None) -> list[Any]:
-    """A shown row's key, which shows even when its field is not a column, and its
-    values, but for what only the owner typed in the app."""
+    """A shown row's key, which shows even when its field is not a column, its
+    values, but for what only the owner typed in the app, and what it shows of
+    the rows it links to."""
     key = None if key_field in row.typed_fields else row.key
-    return [p for p in (key, row.outside_values(), row.pending) if p]
+    parts = [p for p in (key, row.outside_values(), row.pending) if p]
+    return parts + row.linked_values()
 
 
 def _clipped(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
@@ -518,6 +522,9 @@ def _clip_row(row: CollectionRowRecord) -> CollectionRowRecord:
             "key": _clip_cell(row.key),
             "values": {k: _clip_cell(v) for k, v in row.values.items()},
             "pending": {k: _clip_cell(v) for k, v in row.pending.items()},
+            "pending_from": {k: _clip_held(h) for k, h in row.pending_from.items()},
+            "links": {k: _clip_links(refs) for k, refs in row.links.items()},
+            "hops": {k: _clip_cell(v) for k, v in row.hops.items()},
         }
     )
 
@@ -541,7 +548,27 @@ def _size(model: BaseModel) -> int:
     return len(model.model_dump_json())
 
 
+def _clip_links(refs: list[LinkRef]) -> list[LinkRef]:
+    shown = [
+        ref.model_copy(update={"title": _clip_cell(ref.title)})
+        for ref in refs[:_PREVIEW_ITEMS]
+    ]
+    if len(refs) <= _PREVIEW_ITEMS:
+        return shown
+    # Like every chip, the one counting the rest opens the linked collection.
+    return [*shown, LinkRef(id="more", title=f"+{len(refs) - _PREVIEW_ITEMS} more")]
+
+
+def _clip_held(held: HeldFrom) -> HeldFrom:
+    return held.model_copy(update={"titles": _clip_cell(held.titles)})
+
+
 def _clip_cell(value: Any) -> Any:
+    if isinstance(value, list):
+        shown = [_clip_cell(item) for item in value[:_PREVIEW_ITEMS]]
+        more = len(value) - len(shown)
+        # The card joins a list with commas: "A, B, and 15 more".
+        return [*shown, f"and {more} more"] if more else shown
     if not isinstance(value, str) or len(value) <= _PREVIEW_CELL_CHARS:
         return value
     return value[: _PREVIEW_CELL_CHARS - 1] + "…"

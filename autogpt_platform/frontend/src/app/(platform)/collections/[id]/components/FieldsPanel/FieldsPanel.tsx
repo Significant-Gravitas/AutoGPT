@@ -14,10 +14,14 @@ const TYPE_LABELS: Record<FieldType, string> = {
   select: "Select",
   multi_select: "Multi-select",
   checkbox: "Checkbox",
-  "text.url": "Link",
+  "text.url": "Web address",
   "text.email": "Email",
   "text.phone": "Phone",
+  link: "Link to rows",
 };
+
+// A link field keeps its type: what it links to was fixed when it was made.
+const RETYPABLE = Object.values(FieldType).filter((type) => type !== "link");
 
 interface Props {
   collectionID: string;
@@ -40,21 +44,27 @@ export function FieldsPanel({ collectionID, fields }: Props) {
         {fields.map((field) => (
           <li key={field.name} className="flex items-center gap-2">
             <FieldName field={field} onRename={panel.rename} />
-            <Select
-              id={`type-${field.name}`}
-              label={`Type of ${field.name}`}
-              hideLabel
-              size="small"
-              wrapperClassName="!mb-0 w-36 shrink-0"
-              value={field.type}
-              options={Object.values(FieldType).map((type) => ({
-                value: type,
-                label: TYPE_LABELS[type],
-              }))}
-              onValueChange={(type) =>
-                panel.retype(field.name, type as FieldType)
-              }
-            />
+            {field.type === "link" ? (
+              <Text variant="small" tone="secondary" className="w-36 shrink-0">
+                {TYPE_LABELS.link}
+              </Text>
+            ) : (
+              <Select
+                id={`type-${field.name}`}
+                label={`Type of ${field.name}`}
+                hideLabel
+                size="small"
+                wrapperClassName="!mb-0 w-36 shrink-0"
+                value={field.type}
+                options={RETYPABLE.map((type) => ({
+                  value: type,
+                  label: TYPE_LABELS[type],
+                }))}
+                onValueChange={(type) =>
+                  panel.retype(field.name, type as FieldType)
+                }
+              />
+            )}
           </li>
         ))}
       </ul>
