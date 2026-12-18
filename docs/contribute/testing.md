@@ -89,7 +89,9 @@ whole group and keeps the test files assigned to it by the time they took in CI
 (`.github/scripts/backend-test-durations.json`), so every test runs in exactly one shard and the shards
 of a group take about as long as each other. A new test file runs in the shard with the least
 time so far; refresh the durations from a green run's reports with
-`.github/scripts/backend_test_split.py update`. All shards explicitly load the backend's
+`.github/scripts/backend_test_split.py update`. The data, copilot, executor and api groups
+started the backend's server at or near their first test when each ran in one job, so every
+shard of theirs starts it for its tests too. All shards explicitly load the backend's
 pytest configuration. Backend shards use real PostgreSQL, RabbitMQ, and Redis,
 with an isolated database, virtual host, and Redis cluster for each shard.
 Each shard pays its own service-startup, collection and coverage-report cost, about 8 minutes, so a shard

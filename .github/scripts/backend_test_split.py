@@ -98,6 +98,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         metavar="PATH",
         help="Where to write what this part kept, for verify.",
     )
+    options.addoption(
+        "--test-part-server",
+        action="store_true",
+        help="Start the backend's server for every test that can see it.",
+    )
 
 
 def pytest_collection_modifyitems(
@@ -144,6 +149,26 @@ def pytest_collection_modifyitems(
     if dropped:
         config.hook.pytest_deselected(items=dropped)
     items[:] = kept
+    if config.getoption("test_part_server"):
+        request_the_server(kept)
+
+
+def request_the_server(items: list[pytest.Item]) -> None:
+    """Have each of *items* request the ``server`` fixture before its own.
+
+    Run in one job, the groups this is for started the server at or near
+    their first test, so nearly all their tests ran with it up, and some rely
+    on that without asking for it: a call they leave unstubbed goes to the
+    database or a service, which then isn't there. A part may hold none of
+    the tests that started it. Every test in them sees a ``server``: the
+    backend's own, started once for the session, or a folder's stand-in that
+    starts nothing (backend/util's, copilot/tools', ...).
+    """
+    for item in items:
+        # A function's parametrized tests share this list.
+        names = getattr(item, "fixturenames", None)
+        if isinstance(names, list) and "server" not in names:
+            names.insert(0, "server")
 
 
 def _digest(owner: Mapping[str, int]) -> str:

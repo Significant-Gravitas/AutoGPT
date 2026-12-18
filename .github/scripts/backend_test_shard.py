@@ -79,6 +79,14 @@ GROUP_E2E_FLAGS = {
 # tries instead of retrying until the job's time limit.
 GROUPS_WITHOUT_DATABASE_MANAGER = {"copilot-sdk"}
 
+# Run in one job, these groups started the backend's server at or near their
+# first test (copilot's and api's first, data's 26th, executor's 34th), so
+# nearly all their tests ran with it up, and some still rely on that without
+# asking for it. Every part of them starts it for its tests
+# (backend_test_split.request_the_server); util and copilot-sdk never run it,
+# and remainder ran without it.
+GROUPS_WITH_THE_SERVER = {"data", "copilot", "executor", "api"}
+
 
 def _is_within(path: str, parent: str) -> bool:
     return path.startswith(f"{parent}/")
@@ -108,6 +116,7 @@ def shard_args(shard: str, root: Path = Path()) -> list[str]:
         "backend_test_split",
         f"--test-part={group}:{part}/{PARTS[group]}",
         f"--test-part-report=split-{shard}.json",
+        *(["--test-part-server"] if group in GROUPS_WITH_THE_SERVER else []),
     ]
 
 

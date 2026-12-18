@@ -13,6 +13,7 @@ import backend_test_shard
 import backend_test_split
 from backend_test_shard import (
     GROUPS,
+    GROUPS_WITH_THE_SERVER,
     PARTS,
     REMAINDER,
     SCRIPTS,
@@ -49,6 +50,31 @@ SAMPLE_PATHS = [
     "root_unit_test.py",
 ]
 
+# The backend's own server fixture, which says which part started it, and the
+# stand-ins two folders define instead, as backend/util's and copilot/tools' do.
+SERVER = """import os
+
+import pytest
+
+
+@pytest.fixture(scope="session")
+def server(request):
+    with open(os.environ["SERVER_STARTS"], "a") as starts:
+        starts.write(request.config.getoption("test_part") + "\\n")
+"""
+STAND_IN = """import pytest
+
+
+@pytest.fixture(scope="session")
+def server():
+    pass
+"""
+CONFTESTS = {
+    "backend/conftest.py": SERVER,
+    "backend/api/features/conftest.py": STAND_IN,
+    "backend/copilot/tools/conftest.py": STAND_IN,
+}
+
 
 class BackendShardTests(unittest.TestCase):
     def test_every_test_runs_in_exactly_one_shard_and_the_parts_report_it(self):
@@ -66,6 +92,10 @@ class BackendShardTests(unittest.TestCase):
                 target = backend / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(f"def test_case_{index}(): pass\n")
+            for path, source in CONFTESTS.items():
+                (backend / path).parent.mkdir(parents=True, exist_ok=True)
+                (backend / path).write_text(source)
+            starts = root / "server-starts"
             reports = root / "reports"
             names = []
             for shard in (*SHARDS, STATIC):
@@ -85,6 +115,7 @@ class BackendShardTests(unittest.TestCase):
                         **os.environ,
                         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
                         "PYTHONPATH": str(SCRIPTS),
+                        "SERVER_STARTS": str(starts),
                     },
                     capture_output=True,
                     text=True,
@@ -105,6 +136,18 @@ class BackendShardTests(unittest.TestCase):
                 [f"test_case_{i}" for i in range(len(SAMPLE_PATHS))] + ["test_helper"],
             )
             self.assertEqual(backend_test_split.verify(reports), [])
+            # Every part of a group that runs with the server started it, but
+            # api-1 and copilot-4, whose one file each sees only a stand-in.
+            # The other groups' parts left it alone.
+            self.assertCountEqual(
+                starts.read_text().split(),
+                [
+                    f"{group}:{part}/{PARTS[group]}"
+                    for group in GROUPS_WITH_THE_SERVER
+                    for part in range(1, PARTS[group] + 1)
+                    if (group, part) not in {("api", 1), ("copilot", 4)}
+                ],
+            )
 
     def test_a_group_leaves_out_the_folders_a_nested_group_runs(self):
         static = [f"--ignore={path}" for path in static_tests(Path())]
@@ -139,6 +182,16 @@ class BackendShardTests(unittest.TestCase):
         self.assertEqual(
             shard_args(f"{REMAINDER}-1")[:4],
             ["-c", "pyproject.toml", ".", "../../.github/scripts"],
+        )
+        for shard in SHARDS:
+            group = backend_test_shard.shard_group(shard)
+            self.assertEqual(
+                "--test-part-server" in shard_args(shard),
+                group in GROUPS_WITH_THE_SERVER,
+            )
+        self.assertLessEqual(GROUPS_WITH_THE_SERVER, set(GROUPS))
+        self.assertFalse(
+            GROUPS_WITH_THE_SERVER & backend_test_shard.GROUPS_WITHOUT_DATABASE_MANAGER
         )
 
     def test_every_group_has_parts_and_every_part_a_shard(self):
