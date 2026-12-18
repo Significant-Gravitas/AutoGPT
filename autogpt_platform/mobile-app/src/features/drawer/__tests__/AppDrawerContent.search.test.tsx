@@ -120,7 +120,11 @@ const fileHits: GlobalSearchResponse = {
 };
 
 let client: QueryClient;
-const navigation = { closeDrawer: jest.fn() } as unknown as DrawerContentComponentProps["navigation"];
+let drawerStatus = "open";
+const navigation = {
+  closeDrawer: jest.fn(),
+  getState: () => ({ history: [{ type: "drawer", status: drawerStatus }] }),
+} as unknown as DrawerContentComponentProps["navigation"];
 
 async function renderDrawer() {
   await render(
@@ -152,6 +156,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  drawerStatus = "open";
   await cleanup();
   client.clear();
   jest.clearAllMocks();
@@ -241,6 +246,47 @@ it("stays where the person went if they leave before a routine's chat is found",
 
   expect(openHome).toHaveBeenCalledWith(null);
   expect(router.navigate).not.toHaveBeenCalled();
+});
+
+it("stays on the file opened while a routine's chat was being found", async () => {
+  await renderDrawer();
+  await type("plan");
+  let answer: (page: { sessions: SessionSummary[]; total: number }) => void = () => undefined;
+  jest.mocked(listSessionsPage).mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = resolve;
+    }),
+  );
+
+  await fireEvent.press(await screen.findByText("Weekly plan review"));
+  await fireEvent.press(await screen.findByText("plan.md", undefined, { timeout: 3000 }));
+  await act(async () => {
+    answer({ sessions: [chat("chat-mina", "Launch plan", "mina")], total: 1 });
+  });
+
+  expect(screen.getByText("Viewing plan.md")).toBeTruthy();
+  expect(router.navigate).not.toHaveBeenCalled();
+});
+
+it("stays put if the drawer was swiped shut before a routine's chat was found", async () => {
+  await renderDrawer();
+  await fireEvent.press(screen.getByRole("button", { name: "Search routines" }));
+  await type("weekly");
+  let answer: (page: { sessions: SessionSummary[]; total: number }) => void = () => undefined;
+  jest.mocked(listSessionsPage).mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = resolve;
+    }),
+  );
+
+  await fireEvent.press(await screen.findByText("Weekly plan review"));
+  drawerStatus = "closed";
+  await act(async () => {
+    answer({ sessions: [chat("chat-mina", "Launch plan", "mina")], total: 1 });
+  });
+
+  expect(router.navigate).not.toHaveBeenCalled();
+  expect(openHome).not.toHaveBeenCalled();
 });
 
 it("says when nothing in the scope matches", async () => {

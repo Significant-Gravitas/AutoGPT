@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { router, usePathname } from "expo-router";
-import type { DrawerContentComponentProps } from "expo-router/drawer";
+import { getDrawerStatusFromState, type DrawerContentComponentProps } from "expo-router/drawer";
 import { useRef, useState } from "react";
 
 import {
@@ -11,6 +11,7 @@ import {
 import { useDrawerSearch } from "@/features/drawer/useDrawerSearch";
 import { chatKeys, listSessionsPage } from "@/lib/api/chat";
 import { expertKeys, listExperts, type Expert } from "@/lib/api/experts";
+import type { WorkspaceFile } from "@/lib/api/workspace";
 import { useSession } from "@/lib/auth/nativeSession";
 import { signOut } from "@/lib/session";
 import { openHome } from "@/features/home/openHome";
@@ -37,7 +38,9 @@ export function useAppDrawer(
   });
 
   // Bumped by every way out of the search or the drawer, so a routine's chat
-  // lookup that answers after the person went somewhere else stays put.
+  // lookup that answers after the person went somewhere else stays put. A
+  // swipe or a tap beside the drawer closes it without a call here, so the
+  // lookup also checks the drawer is still open.
   const destination = useRef(0);
 
   const activeSessionID = pathname.startsWith(CHAT_PATH_PREFIX)
@@ -89,12 +92,20 @@ export function useAppDrawer(
     const latest = await listSessionsPage({ expertID: expert.id, limit: 1, pinnedFirst: false })
       .then((page) => page.sessions[0])
       .catch(() => listed);
-    if (ticket !== destination.current) return;
+    // The drawer's content is handed its navigator, whose state is the drawer's.
+    const drawerState = navigation.getState() as Parameters<typeof getDrawerStatusFromState>[0];
+    const isDrawerOpen = getDrawerStatusFromState(drawerState, "closed") === "open";
+    if (ticket !== destination.current || !isDrawerOpen) return;
     if (latest) {
       openChat(latest.id);
       return;
     }
     openExpert(expert);
+  }
+
+  function openFile(file: WorkspaceFile | null) {
+    if (file) destination.current += 1;
+    search.setOpenFile(file);
   }
 
   function newChat() {
@@ -151,7 +162,7 @@ export function useAppDrawer(
     isSearchPending: search.isPending,
     searchFailures: search.failures,
     openFile: search.openFile,
-    setOpenFile: search.setOpenFile,
+    setOpenFile: openFile,
     isLoading,
     isError,
     refetch: refreshAll,
