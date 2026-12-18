@@ -62,10 +62,11 @@ export function ChainMessageParts({
   // compiler on, which would rebuild this with the rows below whenever any
   // prop or the outcomes context changes.
   const segments = useMemo(() => {
-    // Segments are keyed by where they sit. A stream opens every step with a
-    // `step-start`, which draws nothing and which the saved copy of the turn
-    // does not have, so counting them would move the keys, and remount the
-    // cards, when the saved copy replaces the streamed one.
+    // Segments other than chains are keyed by where they sit (chains by
+    // `chainKey`). A stream opens every step with a `step-start`, which draws
+    // nothing and which the saved copy of the turn does not have, so counting
+    // them would move the keys, and remount the cards, when the saved copy
+    // replaces the streamed one.
     const drawn = parts.filter((part) => part.type !== "step-start");
     return isInterview
       ? interviewSegments(drawn)
@@ -87,7 +88,7 @@ export function ChainMessageParts({
     if (segment.kind === "chain") {
       return (
         <ToolChain
-          key={`${messageID}-chain-${segment.index}`}
+          key={`${messageID}-chain-${chainKey(segment)}`}
           parts={segment.parts}
           isStreaming={
             isCurrentlyStreaming && segmentIndex === lastChainSegmentIndex
@@ -131,6 +132,19 @@ export function ChainMessageParts({
       />
     );
   });
+}
+
+/** A chain's key within its message: the first tool call it holds, which the
+ *  streamed turn and the saved copy that replaces it share. Its place among
+ *  the parts can differ between the two (a stream's whitespace-only text,
+ *  which the saved copy drops), and a new key remounts the chain and closes
+ *  any dialog open in it. A chain with no tool call keeps its place. */
+function chainKey(segment: { parts: MessagePart[]; index: number }): string {
+  for (const part of segment.parts) {
+    const id = (part as { toolCallId?: unknown }).toolCallId;
+    if (typeof id === "string" && id) return `call-${id}`;
+  }
+  return String(segment.index);
 }
 
 type InterviewSegment =

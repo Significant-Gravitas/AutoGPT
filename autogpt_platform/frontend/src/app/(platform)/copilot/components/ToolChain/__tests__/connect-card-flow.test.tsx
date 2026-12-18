@@ -1406,45 +1406,53 @@ describe("copilot Connect card, an account and an MCP server in one step", () =>
     expectDialogStillOpen(signIn);
   });
 
-  it("keeps the connect dialog open when the saved turn replaces the streamed one", async () => {
-    const chat = (
-      ids: { user: string; assistant: string },
-      parts: MessagePart[],
-    ): ChatMessage[] => [
-      {
-        id: ids.user,
-        role: "user",
-        parts: [{ type: "text", text: "Read my latest pull request." }],
-      },
-      { id: ids.assistant, role: "assistant", parts },
-    ];
-    // The stream opens each step with a boundary; the saved copy has none.
-    const streamed = chat(
-      { user: "streamed-user-uuid", assistant: "streamed-assistant-uuid" },
-      [{ type: "step-start" } as MessagePart, setupRequirementsPart()],
-    );
-    const saved = chat(
-      { user: `${SESSION_ID}-seq-1`, assistant: `${SESSION_ID}-seq-2` },
-      [setupRequirementsPart()],
-    );
+  // The stream has parts ahead of the card that the saved copy has none of:
+  // a boundary opening each step, and text that is only whitespace, which
+  // the saved copy drops (convertChatSessionToUiMessages).
+  it.each([
+    ["a step boundary", { type: "step-start" } as MessagePart],
+    ["whitespace-only text", { type: "text", text: "\n" } as MessagePart],
+  ])(
+    "keeps the connect dialog open when the saved turn replaces the streamed one (stream opens with %s)",
+    async (_, opening) => {
+      const chat = (
+        ids: { user: string; assistant: string },
+        parts: MessagePart[],
+      ): ChatMessage[] => [
+        {
+          id: ids.user,
+          role: "user",
+          parts: [{ type: "text", text: "Read my latest pull request." }],
+        },
+        { id: ids.assistant, role: "assistant", parts },
+      ];
+      const streamed = chat(
+        { user: "streamed-user-uuid", assistant: "streamed-assistant-uuid" },
+        [opening, setupRequirementsPart()],
+      );
+      const saved = chat(
+        { user: `${SESSION_ID}-seq-1`, assistant: `${SESSION_ID}-seq-2` },
+        [setupRequirementsPart()],
+      );
 
-    const { showMessages } = renderTranscript(streamed, {
-      status: "streaming",
-    });
-    await userEvent
-      .setup()
-      .click(await screen.findByRole("button", { name: "Connect" }));
-    const signIn = await screen.findByRole("button", {
-      name: "Continue with GitHub",
-    });
+      const { showMessages } = renderTranscript(streamed, {
+        status: "streaming",
+      });
+      await userEvent
+        .setup()
+        .click(await screen.findByRole("button", { name: "Connect" }));
+      const signIn = await screen.findByRole("button", {
+        name: "Continue with GitHub",
+      });
 
-    // The turn ends, and then its saved copy replaces what streamed.
-    showMessages(streamed, { status: "ready" });
-    expectDialogStillOpen(signIn);
-    showMessages(saved, { status: "ready" });
+      // The turn ends, and then its saved copy replaces what streamed.
+      showMessages(streamed, { status: "ready" });
+      expectDialogStillOpen(signIn);
+      showMessages(saved, { status: "ready" });
 
-    expectDialogStillOpen(signIn);
-  });
+      expectDialogStillOpen(signIn);
+    },
+  );
 
   it("keeps the connect dialog open when a follow-up splits the turn", async () => {
     const turn = (parts: MessagePart[]): ChatMessage[] => [
