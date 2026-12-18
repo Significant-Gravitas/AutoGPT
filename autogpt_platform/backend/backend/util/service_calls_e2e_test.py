@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import re
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -664,10 +665,14 @@ async def test_a_pool_that_stays_busy_is_asked_three_times_then_answered_busy(
     """Each send that finds the pool busy held the service for the pool's
     whole wait, so a busy pool is asked three times in all, then the call
     raises its busy answer: logged as a warning, since a few busy answers are
-    contention that passes, and not alerted."""
+    contention that passes, and not alerted. Each retry's warning names the
+    service and the method."""
     token = uuid4().hex
     async with _client(_caller(calling), request_retry=True) as client:
-        with caplog.at_level(logging.WARNING, logger=service_module.logger.name):
+        with (
+            caplog.at_level(logging.WARNING, logger=service_module.logger.name),
+            caplog.at_level(logging.WARNING, logger=retry_module.logger.name),
+        ):
             result = await _call(
                 client, "answer_after", calling, token, 10**6, "DatabasePoolBusyError"
             )
@@ -679,13 +684,28 @@ async def test_a_pool_that_stays_busy_is_asked_three_times_then_answered_busy(
             (r["call"], r["limit"], r["attempts"], r["level"])
             for r in gave_up_reports(caplog.records)
         ],
+        "retries": _retries_logged(caplog.records),
         "alerts": alerts,
     } == {
         "came to": "raised DatabasePoolBusyError",
         "sends": 3,
         "reports": [("_CallsService.answer_after", "busy limit", "3", "WARNING")],
+        "retries": [
+            ("Service communication _CallsService", "1", "answer_after"),
+            ("Service communication _CallsService", "2", "answer_after"),
+        ],
         "alerts": [],
     }
+
+
+def _retries_logged(records: list[logging.LogRecord]) -> list[tuple[str, ...]]:
+    """The retries *records* log a warning for, each as what it was in, its
+    attempt and the call it names."""
+    found = (
+        re.match(r"(.*?): Retry attempt (\d+) for '([^']*)'", r.getMessage())
+        for r in records
+    )
+    return [retry.groups() for retry in found if retry is not None]
 
 
 @pytest.mark.parametrize("calling", ["async", "sync"])

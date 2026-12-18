@@ -131,12 +131,12 @@ async def _on_a_worker_thread(make: Callable[[], Coroutine[Any, Any, Any]]) -> A
     its cleanup runs, and its thread is joined, before the test goes on."""
     outcome: list[Any] = []
     loop = asyncio.new_event_loop()
-    running: list[asyncio.Task[Any]] = []
+    # Made before its thread starts the loop, so a cancel always finds it.
+    task = loop.create_task(make())
 
     def work() -> None:
         try:
-            running.append(loop.create_task(make()))
-            outcome.append(loop.run_until_complete(running[0]))
+            outcome.append(loop.run_until_complete(task))
         except asyncio.CancelledError:
             pass
         finally:
@@ -149,9 +149,9 @@ async def _on_a_worker_thread(make: Callable[[], Coroutine[Any, Any, Any]]) -> A
     finally:
         if worker.is_alive():
             with contextlib.suppress(RuntimeError):  # its loop closed meanwhile
-                for task in running:
-                    loop.call_soon_threadsafe(task.cancel)
+                loop.call_soon_threadsafe(task.cancel)
             await asyncio.to_thread(worker.join, HANG_SECONDS)
+        assert not worker.is_alive(), "the stop's thread never ended"
     assert outcome, "the stop never ended"
     return outcome[0]
 

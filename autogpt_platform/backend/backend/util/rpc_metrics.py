@@ -111,8 +111,9 @@ def count_attempt(
 
 
 def count_busy_answer(service: str, method: str, lock: str) -> None:
-    """No caller yet: the organization locks' busy answers count here, with
-    the Organizations work's base (PR 4 of its landing, SECRT-4181)."""
+    """Count a call answered busy because a lock it needed was held, by that
+    lock: for locks a service holds across its calls, such as an
+    organization's. No caller yet."""
     BUSY_ANSWERS.labels(service, method, lock).inc()
 
 

@@ -16,10 +16,15 @@ from typing import Any, cast
 import httpx
 import pytest
 from prisma import Prisma
+from prisma._builder import METHOD_OPERATION_MAPPING
 from prisma.errors import DataError, PrismaError, RawQueryError, UniqueViolationError
 
 from backend.data import db
-from backend.data.db_errors import DatabaseConnectionError, RetryablePrisma
+from backend.data.db_errors import (
+    _WRITE_METHODS,
+    DatabaseConnectionError,
+    RetryablePrisma,
+)
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
 from backend.util import retry as retry_module
 from backend.util import service as service_module
@@ -329,18 +334,24 @@ def test_the_prisma_internals_the_database_layer_builds_on_are_still_there():
     what rests on them.
 
     - Every query a client sends goes through ``_execute(method=...)``, where
-      `RetryablePrisma` notes the writes of the call being answered.
-    - A client says whether it is a transaction's (``is_transaction``).
+      `RetryablePrisma` notes the writes of the call being answered: those of
+      the methods Prisma sends as mutations (``query_first`` is sent as a
+      ``query_raw``).
     - A client connects with the datasource in ``_datasource``, which
       `db.bound_pool_wait` sets before the database manager connects."""
     client = RetryablePrisma()
     client._datasource = {"url": "postgresql://pinned/db?pool_timeout=10"}
     _, datasources = client._prepare_connect_args()
+    sent_as_mutations = {
+        method
+        for method, operation in METHOD_OPERATION_MAPPING.items()
+        if operation == "mutation"
+    }
 
     assert {
         "_execute's keywords": set(inspect.signature(Prisma._execute).parameters),
-        "a client outside a transaction": client.is_transaction(),
         "the datasource it connects with": [ds["url"] for ds in datasources or ()],
+        "the writes it notes": _WRITE_METHODS,
     } == {
         "_execute's keywords": {
             "self",
@@ -349,6 +360,6 @@ def test_the_prisma_internals_the_database_layer_builds_on_are_still_there():
             "model",
             "root_selection",
         },
-        "a client outside a transaction": False,
         "the datasource it connects with": ["postgresql://pinned/db?pool_timeout=10"],
+        "the writes it notes": sent_as_mutations - {"query_first"},
     }

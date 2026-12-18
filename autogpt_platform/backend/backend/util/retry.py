@@ -278,9 +278,9 @@ def _raising_after(
         except Exception as error:
             logger.warning(f"Reporting a retry that gave up failed: {error}")
         outcome = retry_state.outcome
-        assert outcome is not None and outcome.failed
-        last = outcome.exception()
-        assert last is not None
+        last = outcome.exception() if outcome is not None else None
+        if outcome is None or not outcome.failed or last is None:
+            raise RuntimeError("A retry ended by its stop left no error to raise")
         if reraise:
             raise last
         raise RetryError(outcome) from last

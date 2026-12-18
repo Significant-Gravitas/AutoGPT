@@ -792,9 +792,9 @@ class AppServiceClient(ABC):
     @classmethod
     def call_headers(cls) -> dict[str, str]:
         """Headers a call made now carries besides the internal key, read as it
-        is sent: what the caller's context says about the call. A service
-        without a use for one ignores it. None yet: the Organizations work's
-        base (PR 4 of its landing, SECRT-4181) sends whom a call acts for."""
+        is sent: what the caller's context says about the call, such as whom
+        it acts for. None here; a client whose service reads one overrides
+        this."""
         return {}
 
     def health_check(self):
@@ -949,7 +949,9 @@ def get_service_client(
 
         def retrying(method_name: str, deadline: "_CallDeadline") -> Any:
             return retry(method_name, deadline)(
-                deadline.unsent_once_passed(_counted(fn, itertools.count(1)))
+                deadline.unsent_once_passed(
+                    _counted(fn, itertools.count(1)), method_name
+                )
             )
 
         if inspect.iscoroutinefunction(fn):
@@ -993,7 +995,7 @@ def get_service_client(
             return create_retry_decorator(
                 max_attempts=None,
                 max_wait=api_comm_max_wait,
-                context=f"Service communication {service}.{method_name}",
+                context=f"Service communication {service}",
                 retry_if=_sent_again,
                 # Stops are asked in turn until one says stop: the busy count
                 # first, so a busy answer that also meets the deadline is
@@ -1457,10 +1459,13 @@ class _CallDeadline(stop_base):
     def __call__(self, retry_state: RetryCallState) -> bool:
         return monotonic() + retry_state.upcoming_sleep >= self.expires_at
 
-    def unsent_once_passed(self, attempt: Callable[..., Any]) -> Callable[..., Any]:
-        """*attempt*, sent only while the deadline hasn't passed: a retry its
-        wait carried past it raises `_DeadlinePassed` instead, which the
-        call's retry doesn't send again (`_sent_again`)."""
+    def unsent_once_passed(
+        self, attempt: Callable[..., Any], method: str
+    ) -> Callable[..., Any]:
+        """*attempt* of *method*, sent only while the deadline hasn't
+        passed: a retry its wait carried past it raises `_DeadlinePassed`
+        instead, which the call's retry doesn't send again (`_sent_again`).
+        It carries *method*'s name, which the retry's warnings give."""
         if inspect.iscoroutinefunction(attempt):
 
             async def sent_async(*args: Any, **kwargs: Any) -> Any:
@@ -1471,6 +1476,7 @@ class _CallDeadline(stop_base):
                     self.last_error = error
                     raise
 
+            sent_async.__name__ = method
             return sent_async
 
         def sent_sync(*args: Any, **kwargs: Any) -> Any:
@@ -1481,6 +1487,7 @@ class _CallDeadline(stop_base):
                 self.last_error = error
                 raise
 
+        sent_sync.__name__ = method
         return sent_sync
 
     def _sending(self) -> None:
@@ -1492,7 +1499,8 @@ class _CallDeadline(stop_base):
         """The error the call's last attempt ended in, once a wait carried
         the call past its deadline, reported as a call that gave up there."""
         error = self.last_error
-        assert error is not None, "a retry follows an attempt that failed"
+        if error is None:
+            raise RuntimeError("A retry ran out of time with no attempt before it")
         _report_given_up(service, method, self.sends, False, self.started_at, error)
         return error
 
