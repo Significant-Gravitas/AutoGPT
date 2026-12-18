@@ -630,16 +630,17 @@ def _already_running(pid: int | None) -> int:
 
 
 def _status_options(args) -> tuple[Any, Path | None]:
-    """`status`'s options, and the start-at-login entry whose AutoGPT address
-    they now hold, or None.
+    """The options `status` goes by, and the start-at-login entry they were
+    taken from, or None where they are the run's own.
 
-    A bare `status` asks about the hosted AutoGPT, while the computer may be
-    set up for a self-hosted one: its entry starts the daemon with
-    `--platform-url`, and `status` said "Not running" of a daemon that was
-    running. So where the run gives no address (by option, environment or the
-    config file it names), the entry's is taken, as `connect` takes it. Where
-    there is no entry, or it can't be taken over, nothing changes.
-    """
+    On a Mac and on Linux, a run that names no AutoGPT address (by option,
+    by its environment or in the config file it names) goes by what the
+    entry in place holds and the run did not give, as `connect` takes it
+    (connect.taking_what_it_holds): the entry's addresses, and the config
+    file it names, which may be where its address is. So a bare `status`
+    answers for the AutoGPT that the entry starts AutoGPT for. Where there
+    is no entry, or it can't be read or taken over, the run's own options
+    stand."""
     from . import connect, install
     from .config import ConfigFileError, environment_settings
 
@@ -658,7 +659,7 @@ def _status_options(args) -> tuple[Any, Path | None]:
         taken = connect.taking_what_it_holds(args, in_place, said)
     except (ConfigFileError, connect.EntryNotRead, connect.NotTakenOver):
         return args, None
-    if taken.platform_url is None and taken.platform_oauth_url is None:
+    if (taken.platform_url, taken.platform_oauth_url, taken.config) == (None, None, args.config):
         return args, None
     return taken, in_place.where
 
@@ -710,10 +711,13 @@ def _cmd_status(config, args, taken_from: Path | None = None) -> None:
         if local_state.is_paused(where):
             print("  Paused: no connection is made until `autogpt-shim resume`.")
     print(f"Configured platform: {config.platform_url}")
-    if taken_from is not None:
-        print(f"  No --platform-url given: the address is the one {taken_from} starts it with.")
-    elif "platform_url" not in config.model_fields_set:
+    if "platform_url" not in config.model_fields_set:
+        # Whatever was taken from the entry: one that names only the sign-in
+        # pages, or a config file without an address, starts it for the
+        # hosted AutoGPT too.
         print("  No --platform-url given: this is the hosted default.")
+    elif taken_from is not None:
+        print(f"  No --platform-url given: the address is the one {taken_from} starts it with.")
     if config.session_id and config.session_id.strip():
         print(f"Legacy session: {config.session_id.strip()}")
         print(f"Configured allowed_root: {config.allowed_root}")
