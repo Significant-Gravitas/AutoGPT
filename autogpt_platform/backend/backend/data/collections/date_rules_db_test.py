@@ -21,9 +21,13 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 @pytest.fixture(autouse=True)
 def collections_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The owners here have Collections; a rule starts nothing for one who doesn't."""
+    """The owners here have Collections: a rule starts nothing for one who doesn't,
+    and a date pass skips them."""
     monkeypatch.setattr(
         rule_dispatch, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
+    )
+    monkeypatch.setattr(
+        rule_dispatch, "is_feature_enabled", AsyncMock(return_value=True)
     )
 
 

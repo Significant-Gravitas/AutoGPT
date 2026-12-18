@@ -14,9 +14,9 @@ import logging
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Iterable
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from prisma.models import (
     CollectionRow,
@@ -28,13 +28,15 @@ from prisma.models import (
 )
 
 from backend.data.db import query_raw_with_schema, transaction
-from backend.util.feature_flag import Flag, evaluate_feature_flag
+from backend.util.feature_flag import Flag, evaluate_feature_flag, is_feature_enabled
+from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from . import files, history, links, rules
 from .fields import FieldSet, stored_fields
 from .model import IMPORTED, Condition, FieldType, RowQuery, RuleRan, rule_writer
 from .query import Params, where_clause
 from .rule_model import (
+    DATE_CATCH_UP_DAYS,
     DATE_RULE_HOUR,
     GIVE_UP_AFTER,
     MAX_FAILED_STARTS,
@@ -183,24 +185,32 @@ async def with_inputs(
 
 async def claim_date_rule_starts(now: datetime | None = None) -> list[RuleStart]:
     """The runs date rules start in their owners' mornings: one per row holding
-    the rule's date, and never twice for the same row and date."""
+    the rule's date, and never twice for the same row and date. Mornings since
+    the last check are caught up, so a pass that missed one, or an owner whose
+    zone moved east, skips no date."""
     now = now or datetime.now(UTC)
-    due = await CollectionRule.prisma().find_many(
-        where={"event": "date_reached", "enabled": True, "pausedReason": None},
+    # Off, paused or without Collections, a rule is still checked: what it
+    # skipped is recorded as checked, so nothing replays when it is back on.
+    listed = await CollectionRule.prisma().find_many(
+        where={"event": "date_reached"},
         include={"User": True},
         order={"createdAt": "asc"},
     )
+    owners: dict[str, bool] = {}
     claimed: list[tuple[RuleStart, CollectionRow, CollectionRule]] = []
-    for listed in due:
-        today = _morning(listed, now)
-        if today is None:
+    for rule in listed:
+        if not _mornings(rule, now):
             continue
+        if rule.userId not in owners:
+            owners[rule.userId] = await is_feature_enabled(
+                Flag.COLLECTIONS, rule.userId, default=False
+            )
         # Each rule commits its own claims: one that fails rolls back alone, unchecked
         # so the next pass retries it, and the claims before it must still start.
         try:
-            claimed += await _claim_dated(listed.id, today, now)
+            claimed += await _claim_dated(rule.id, now, owners[rule.userId])
         except Exception:
-            logger.exception(f"Date rule {listed.id} couldn't claim its runs")
+            logger.exception(f"Date rule {rule.id} couldn't claim its runs")
     return [
         start.model_copy(update={"inputs": await _inputs(rule, row)})
         for start, row, rule in claimed
@@ -293,7 +303,7 @@ def matches(rule: CollectionRule, change: CollectionRowChange) -> bool:
 
 
 async def _claim_dated(
-    rule_id: str, today: date, now: datetime
+    rule_id: str, now: datetime, owner_on: bool
 ) -> list[tuple[RuleStart, CollectionRow, CollectionRule]]:
     async with transaction() as tx:
         # Locked, so a second pass waits and then sees this morning checked.
@@ -308,62 +318,78 @@ async def _claim_dated(
         # Re-read under the lock: set_rule may have replaced it with another event.
         if rule is None or rule.event != "date_reached":
             return []
-        if rule.pausedReason or not rule.enabled:
-            return []
-        if _morning(rule, now) != today or rule.Collection is None:
+        days = _mornings(rule, now)
+        if not days:
             return []
         await CollectionRule.prisma(tx).update(
             where={"id": rule.id}, data={"datesCheckedAt": now}
         )
+        if not owner_on or rule.pausedReason or not rule.enabled:
+            return []
+        if rule.Collection is None:
+            return []
         fields = FieldSet(stored_fields(rule.Collection.fields))
         field = fields.find(rule.field or "")
         if field is None or field.type is not FieldType.DATE:
             await rules.pause(tx, rule, f"'{rule.field}' is no longer a date field")
             return []
-        target = today - timedelta(days=rule.days or 0)
         claimed: list[tuple[RuleStart, CollectionRow, CollectionRule]] = []
         paused: set[str] = set()
-        for row_id in await _rows_dated(tx, rule, fields, field.name, target):
-            found = await _claim(
-                tx, rule, row_id, f"date:{row_id}:{target}", 1, now, paused
-            )
-            if rule.id in paused:
-                break
-            if found is not None:
-                claimed.append((*found, rule))
+        for day in days:
+            target = day - timedelta(days=rule.days or 0)
+            for row_id in await _rows_dated(tx, rule, fields, field.name, target):
+                found = await _claim(
+                    tx, rule, row_id, f"date:{row_id}:{target}", 1, now, paused
+                )
+                if rule.id in paused:
+                    return claimed
+                if found is not None:
+                    claimed.append((*found, rule))
         return claimed
 
 
-def _morning(rule: CollectionRule, now: datetime) -> date | None:
-    """The owner's date, once their morning has come and if the rule wasn't
-    already checked on it."""
-    zone = _zone(rule.User.timezone if rule.User else "")
-    local = now.astimezone(zone)
-    if local.hour < DATE_RULE_HOUR:
-        return None
+def _mornings(rule: CollectionRule, now: datetime) -> list[date]:
+    """The owner's dates whose morning came after the rule was last checked,
+    in the zone they are in now; a new rule starts with today's."""
+    zone = ZoneInfo(_zone_of(rule))
+    today = now.astimezone(zone).date()
     checked = rule.datesCheckedAt
-    if checked is not None and checked.astimezone(zone).date() >= local.date():
-        return None
-    return local.date()
+    days = (
+        [today]
+        if checked is None
+        else [today - timedelta(days=n) for n in range(DATE_CATCH_UP_DAYS, -1, -1)]
+    )
+    return [
+        day
+        for day in days
+        if (checked is None or checked < _morning(day, zone))
+        and _morning(day, zone) <= now
+    ]
 
 
-def _zone(name: str) -> ZoneInfo:
-    try:
-        return ZoneInfo(name)
-    except (ValueError, ZoneInfoNotFoundError):
-        return ZoneInfo("UTC")
+def _morning(day: date, zone: ZoneInfo) -> datetime:
+    return datetime.combine(day, time(DATE_RULE_HOUR), tzinfo=zone)
+
+
+def _zone_of(rule: CollectionRule) -> str:
+    return get_user_timezone_or_utc(rule.User.timezone if rule.User else None)
 
 
 async def _rows_dated(
     tx: Any, rule: CollectionRule, fields: FieldSet, field: str, day: date
 ) -> list[str]:
-    params = Params(rule.userId, rule.collectionId)
+    """The rows on *day* in the owner's zone that this rule hasn't run for on it,
+    so a date looked at again after a move west counts nothing against the caps."""
+    params = Params(rule.userId, rule.collectionId, zone=_zone_of(rule))
     query = RowQuery(
         conditions=[Condition(field=field, op="is", value=day.isoformat())]
     )
+    claim_key = f"'date:' || r.\"id\" || ':' || {params.add(day.isoformat())}::text"
     found = await query_raw_with_schema(
         f'SELECT r."id" FROM {{schema_prefix}}"CollectionRow" r '
-        f"WHERE {where_clause(fields, query, params)} "
+        f"WHERE {where_clause(fields, query, params)} AND NOT EXISTS (SELECT 1 FROM "
+        f'{{schema_prefix}}"CollectionRuleFire" f WHERE f."ruleId" = '
+        f'{params.add(rule.id)} AND f."changeId" = {claim_key}) '
         f'ORDER BY r."createdAt", r."id" LIMIT {params.add(CLAIM_BATCH)}',
         *params.values,
         client=tx,

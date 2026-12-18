@@ -1,0 +1,120 @@
+"""Date rules in the owner's zone against a real Postgres: a date is the owner's
+day, mornings a pass missed are caught up, and a rule that was off replays nothing."""
+
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
+
+import pytest
+from prisma.models import CollectionRule, User
+
+from . import rule_dispatch, rule_store
+from .date_rules_db_test import (
+    _add,
+    _invoices,
+    _rule,
+    collections_on,
+    invoices,
+    user_id,
+    workflow,
+)
+from .rule_model import RuleUpdate, RuleWorkflow
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+__all__ = ["collections_on", "invoices", "user_id", "workflow"]
+
+# 07:30 on 14 Dec in Los Angeles, then 08:00 on 15 Dec in Tokyo the same evening.
+LA_MORNING = datetime(2026, 12, 14, 15, 30, tzinfo=UTC)
+TOKYO_MORNING = datetime(2026, 12, 14, 23, 0, tzinfo=UTC)
+
+
+async def test_a_time_is_on_the_owners_day_for_a_date_rule(
+    user_id: str, invoices: str, workflow: RuleWorkflow
+):
+    await _zone(user_id, "America/New_York")
+    # 21:00 on 14 Dec in New York.
+    await _add(user_id, "INV-1", "2026-12-15T02:00:00Z")
+    await _rule(user_id, workflow, days=0)
+
+    assert await _invoices(datetime(2026, 12, 14, 12, 30, tzinfo=UTC), user_id) == [
+        "INV-1"
+    ]
+
+
+async def test_mornings_a_pass_missed_are_caught_up_two_days_back(
+    user_id: str, invoices: str, workflow: RuleWorkflow
+):
+    for day in (24, 25, 26, 27, 28):
+        await _add(user_id, f"INV-{day}", f"2026-11-{day}")
+    await _rule(user_id, workflow, days=0)
+    assert await _invoices(datetime(2026, 11, 24, 8, tzinfo=UTC), user_id) == ["INV-24"]
+
+    # No pass ran on the 25th to the 27th; the 25th is past the catch-up.
+    assert await _invoices(datetime(2026, 11, 28, 8, tzinfo=UTC), user_id) == [
+        "INV-26",
+        "INV-27",
+        "INV-28",
+    ]
+    assert await _invoices(datetime(2026, 11, 28, 9, tzinfo=UTC), user_id) == []
+
+
+async def test_moving_east_across_a_date_skips_none(
+    user_id: str, invoices: str, workflow: RuleWorkflow
+):
+    await _zone(user_id, "America/Los_Angeles")
+    await _add(user_id, "INV-14", "2026-12-14")
+    await _add(user_id, "INV-15", "2026-12-15")
+    await _rule(user_id, workflow, days=0)
+    assert await _invoices(LA_MORNING, user_id) == ["INV-14"]
+
+    await _zone(user_id, "Asia/Tokyo")
+
+    assert await _invoices(TOKYO_MORNING, user_id) == ["INV-15"]
+
+
+async def test_moving_west_across_a_date_runs_none_twice_nor_pauses(
+    user_id: str, invoices: str, workflow: RuleWorkflow
+):
+    await _zone(user_id, "Asia/Tokyo")
+    await _add(user_id, "INV-15", "2026-12-15")
+    await _rule(user_id, workflow, days=0)
+    await CollectionRule.prisma().update_many(
+        where={"userId": user_id}, data={"dailyCap": 1}
+    )
+    assert await _invoices(TOKYO_MORNING, user_id) == ["INV-15"]
+
+    await _zone(user_id, "America/Los_Angeles")
+
+    # 07:30 on 15 Dec in Los Angeles: the 15th is looked at again.
+    assert await _invoices(LA_MORNING + timedelta(days=1), user_id) == []
+    (rule,) = await rule_store.list_rules(user_id, "Invoices")
+    assert rule.paused_reason is None
+
+
+@pytest.mark.parametrize("off", ["collections flag", "switch"])
+async def test_a_rule_that_was_off_replays_nothing_once_it_is_back(
+    user_id: str, invoices: str, workflow: RuleWorkflow, off: str
+):
+    await _add(user_id, "INV-27", "2026-11-27")
+    await _add(user_id, "INV-28", "2026-11-28")
+    created = await _rule(user_id, workflow, days=0)
+    assert await _invoices(datetime(2026, 11, 26, 8, tzinfo=UTC), user_id) == []
+    on_the_27th = datetime(2026, 11, 27, 8, tzinfo=UTC)
+
+    if off == "switch":
+        await rule_store.update_rule(
+            user_id, "Invoices", created.id, RuleUpdate(enabled=False)
+        )
+        assert await _invoices(on_the_27th, user_id) == []
+        await rule_store.update_rule(
+            user_id, "Invoices", created.id, RuleUpdate(enabled=True)
+        )
+    else:
+        with patch.object(rule_dispatch, "is_feature_enabled", return_value=False):
+            assert await _invoices(on_the_27th, user_id) == []
+
+    assert await _invoices(datetime(2026, 11, 28, 8, tzinfo=UTC), user_id) == ["INV-28"]
+
+
+async def _zone(user_id: str, zone: str) -> None:
+    await User.prisma().update(where={"id": user_id}, data={"timezone": zone})

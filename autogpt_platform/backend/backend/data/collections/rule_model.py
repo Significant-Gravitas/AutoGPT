@@ -22,6 +22,8 @@ MAX_RULE_VALUE_CHARS = 200
 MAX_RULE_DAYS = 365
 # Date rules are checked once a day from this local hour, the briefing's.
 DATE_RULE_HOUR = 7
+# Mornings a date pass missed are caught up this many days back, at most.
+DATE_CATCH_UP_DAYS = 2
 
 RuleEvent = Literal["row_added", "field_changed", "field_set_to", "date_reached"]
 RuleValue = str | float | bool
