@@ -99,15 +99,22 @@ async def _refuse_taken_keys(
     owners: dict[str, Collection],
     keys: dict[str, str | None],
 ) -> None:
+    coming: set[tuple[str, str]] = set()
     for k in kept:
         key = keys.get(k.id)
         if key is None:
             continue
+        owner = owners[k.collectionId]
+        if (k.collectionId, key) in coming:
+            raise CollectionError(
+                f"Two rows coming back to '{owner.name}' have {owner.keyField} "
+                f"'{key}', so '{k.rowTitle}' can't come back"
+            )
+        coming.add((k.collectionId, key))
         clash = await CollectionRow.prisma(tx).find_first(
             where={"collectionId": k.collectionId, "key": key}
         )
         if clash is not None:
-            owner = owners[k.collectionId]
             raise CollectionError(
                 f"'{owner.name}' has a row with {owner.keyField} '{key}' again, so "
                 f"'{k.rowTitle}' can't come back; rename or delete that row first"

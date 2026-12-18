@@ -192,15 +192,33 @@ async def test_a_restored_row_still_holds_its_newer_value_and_who_wrote_it(
     assert back.pending_from["amount"].writer == SYNC
 
 
+@pytest.mark.parametrize("taken_by", ["a new row", "two rows coming back"])
 async def test_a_key_taken_since_refuses_the_restore_and_keeps_the_row(
-    user_id: str, ledger: dict[str, str]
+    user_id: str, ledger: dict[str, str], taken_by: str
 ):
-    invoice = await db.get_row(user_id, "Invoices", key="INV-8")
+    key = "INV-8" if taken_by == "a new row" else "INV-7"
+    invoice = await db.get_row(user_id, "Invoices", key=key)
     assert invoice is not None
-    await db.delete_rows(user_id, "Invoices", keys=["INV-8"], writer=SYNC)
-    await db.write_rows(user_id, "Invoices", [{"invoice": "INV-8"}], writer=SYNC)
+    if taken_by == "a new row":
+        await db.delete_rows(user_id, "Invoices", keys=["INV-8"], writer=SYNC)
+        await db.write_rows(user_id, "Invoices", [{"invoice": "INV-8"}], writer=SYNC)
+    else:
+        kind = FieldSpec(name="kind", type=TEXT)
+        await db.change_schema(
+            user_id, "Lines", SchemaChange(add_fields=[kind]), writer=OWNER
+        )
+        for line in ("Freight", "Customs"):
+            await db.update_row(
+                user_id, "Lines", {"kind": "Fee"}, writer=SYNC, key=line
+            )
+        await db.delete_rows(
+            user_id, "Invoices", keys=["INV-7"], writer=SYNC, with_children=True
+        )
+        await db.change_schema(
+            user_id, "Lines", SchemaChange(key_field="kind"), writer=OWNER
+        )
 
-    with pytest.raises(CollectionError, match="INV-8' again"):
+    with pytest.raises(CollectionError, match="INV-8' again|'Fee'"):
         await db.restore_deleted(user_id, ledger["invoices"], invoice.id)
     assert (await db.deleted_rows(user_id, ledger["invoices"])).total == 1
 
