@@ -35,9 +35,11 @@ from autogpt_local_executor.protocol import (
 )
 
 
-def _daemon(tmp_path: Path) -> ShimDaemon:
+def _daemon(tmp_path: Path, *, session_id: str | None = "session-1") -> ShimDaemon:
+    """A chat's session, or with no session_id the machine's own connection."""
     config = ShimConfig(
-        session_id="session-1",
+        session_id=session_id,
+        machine_id="machine-1",
         allowed_root=tmp_path,
         audit_log_path=tmp_path / "audit.log",
     )
@@ -49,20 +51,23 @@ def _daemon(tmp_path: Path) -> ShimDaemon:
 
 class _Socket:
     """Records what the shim sends, and answers a REAUTH the way the platform
-    would, as `answer` says."""
+    would, as `answer` says, after leaving the first `unanswered` alone."""
 
-    def __init__(self, daemon: ShimDaemon, answer: Any) -> None:
+    def __init__(self, daemon: ShimDaemon, answer: Any, *, unanswered: int = 0) -> None:
         self.daemon = daemon
         self.answer = answer
+        self.unanswered = unanswered
+        self.frames: list[dict[str, Any]] = []
         self.reauths: list[dict[str, Any]] = []
         self._answers: list[asyncio.Task[None]] = []
 
     async def send(self, raw: str) -> None:
         frame = json.loads(raw)
+        self.frames.append(frame)
         if frame["type"] != MessageType.REAUTH:
             return
         self.reauths.append(frame)
-        if self.answer is not None:
+        if self.answer is not None and len(self.reauths) > self.unanswered:
             self._answers.append(asyncio.ensure_future(self._reply(frame["id"])))
 
     async def _reply(self, message_id: str) -> None:
@@ -85,6 +90,14 @@ def _refusal(message_id: str):
     return make_error(message_id, "AUTH_FAILED", "The access token is not valid.")
 
 
+def _could_not_check(message_id: str):
+    return make_error(
+        message_id,
+        "INTERNAL_ERROR",
+        "The platform could not check the new token; try again shortly.",
+    )
+
+
 def _tokens(daemon: ShimDaemon, monkeypatch: pytest.MonkeyPatch, *results: Any) -> list[dict]:
     """What the daemon's token lookups give, in turn: a string is a token, an
     exception is raised. Each call's arguments are returned."""
@@ -103,9 +116,10 @@ def _tokens(daemon: ShimDaemon, monkeypatch: pytest.MonkeyPatch, *results: Any) 
 
 
 @pytest.fixture(autouse=True)
-def _quick_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+def _quick_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Only the wait between tries. An answer's wait stays as it is: an answer
+    # that comes doesn't wait it out, and a short one ran out on a slow runner.
     monkeypatch.setattr(daemon_module, "REAUTH_RETRY_SECONDS", 0.01)
-    monkeypatch.setattr(daemon_module, "REAUTH_ANSWER_SECONDS", 1.0)
 
 
 async def test_a_renewal_sends_the_refreshed_token_and_returns_its_expiry(
@@ -140,21 +154,90 @@ async def test_a_refusal_ends_the_renewal_without_raising_and_keeps_the_old_toke
         renewed = await daemon._renew_access_token(ws, int(time.time()) + 200)
 
     assert renewed is None
+    # A token the platform refused is refused again: it isn't sent twice.
+    assert len(ws.reauths) == 1
     assert daemon._connection_token == "old-token"
     assert "did not take the renewed access token" in caplog.text
     # The token is a secret: it is not written to the log.
     assert "new-token" not in caplog.text
 
 
-async def test_no_answer_ends_the_renewal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(daemon_module, "REAUTH_ANSWER_SECONDS", 0.05)
+async def test_a_token_the_platform_could_not_check_is_sent_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lookup that failed on the platform (its database out of reach for a
+    moment) used to end the renewal, so the connection closed at the old
+    token's end as before."""
     daemon = _daemon(tmp_path)
-    ws = _Socket(daemon, None)
+    expires_at = int(time.time()) + 3600
+    answers = iter([_could_not_check, _ack(expires_at)])
+    ws = _Socket(daemon, lambda message_id: next(answers)(message_id))
     daemon._ws = ws
     _tokens(daemon, monkeypatch, "new-token")
 
-    assert await daemon._renew_access_token(ws, int(time.time()) + 200) is None
-    assert len(ws.reauths) == 1
+    renewed = await daemon._renew_access_token(ws, int(time.time()) + 200)
+
+    assert renewed == expires_at
+    assert [frame["payload"]["access_token"] for frame in ws.reauths] == ["new-token"] * 2
+    assert daemon._connection_token == "new-token"
+
+
+async def test_no_answer_in_time_is_sent_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(daemon_module, "REAUTH_ANSWER_SECONDS", 0.05)
+    daemon = _daemon(tmp_path)
+    expires_at = int(time.time()) + 3600
+    ws = _Socket(daemon, _ack(expires_at), unanswered=1)
+    daemon._ws = ws
+    _tokens(daemon, monkeypatch, "new-token")
+
+    renewed = await daemon._renew_access_token(ws, int(time.time()) + 200)
+
+    assert renewed == expires_at
+    # At least twice: the first wait ran out, and each wait after it is short
+    # enough to run out on a slow runner too, which is sent again in turn.
+    assert len(ws.reauths) >= 2
+    assert daemon._connection_token == "new-token"
+
+
+async def test_a_platform_that_never_could_check_is_asked_until_the_old_token_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past the old token's end the platform has closed the connection, and
+    the reconnect brings a new token."""
+    daemon = _daemon(tmp_path)
+    ws = _Socket(daemon, _could_not_check)
+    daemon._ws = ws
+    _tokens(daemon, monkeypatch, "new-token")
+
+    renewed = await asyncio.wait_for(
+        daemon._renew_access_token(ws, int(time.time()) + 2), timeout=10
+    )
+
+    assert renewed is None
+    assert ws.reauths
+
+
+async def test_an_answer_that_comes_after_the_wait_goes_nowhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Still the answer to that REAUTH. Taken for a request on the machine's
+    connection, it was answered with an ERROR under its id, a response the
+    platform had no request for, and that ended the platform's side."""
+    monkeypatch.setattr(daemon_module, "REAUTH_ANSWER_SECONDS", 0.05)
+    daemon = _daemon(tmp_path, session_id=None)
+    ws = _Socket(daemon, None)
+    daemon._ws = ws
+
+    assert await daemon._send_reauth(ws, "new-token") is None
+    late = _ack(int(time.time()) + 3600)(ws.reauths[0]["id"])
+    await daemon._on_frame(ws, dump_message(late))
+    await asyncio.sleep(0)
+
+    assert [frame["type"] for frame in ws.frames] == [MessageType.REAUTH]
+    assert daemon._pending_requests == 0
+    assert not daemon._dispatch_tasks
     assert daemon._reauth_waiters == {}
 
 

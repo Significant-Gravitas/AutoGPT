@@ -1356,7 +1356,9 @@ Error codes:
 - `CAPABILITY_NOT_GRANTED` — requested capability not in granted_capabilities
 - `AUTH_FAILED` — token invalid or expired
 - `SHIM_OVERLOADED` — too many concurrent requests (exceeded `max_concurrent`)
-- `INTERNAL_ERROR` — unexpected shim error
+- `INTERNAL_ERROR` — unexpected shim error; in the platform's answer to a
+  `REAUTH`, the platform could not check the token (see
+  [Token renewal](#token-renewal))
 - `FILE_TOO_LARGE` — file or command output exceeded
   `HELLO_ACK.max_file_size_bytes`
 - `DEPENDENCY_MISSING` — a runtime dependency the op needs isn't installed
@@ -1448,15 +1450,25 @@ itself: it is not routed to a request, stored or logged.
   another user or client, or lacks the local-executor scope. The connection
   stays open until the old token's expiry and then closes with 4401. The shim
   logs it and reconnects with a refreshed token, as it did before `REAUTH`.
+- **`ERROR`** with `AUTH_FAILED` and `fatal: true`, then close code 4403: the
+  connection may no longer be held, because the local executor was turned off
+  for the user, or a chat's connection is for a chat that is gone or no longer
+  bound to a Local PC. A `REAUTH` goes through the same checks as a new
+  connection's handshake, and this is the refusal a new connection gets.
+- **`ERROR`** with `INTERNAL_ERROR` and `fatal: false`: the platform could not
+  check the token (its lookup failed, or took over 10 seconds). Nothing is said
+  about the token, and the shim sends it again.
 
 A new token for the same user and client is the only change a `REAUTH` makes.
 It can't switch the connection to another account. A revoked session (4428) is
 still closed at once, with or without a renewal.
 
-If the shim can't get a new token (a keychain that is locked, the token
-endpoint out of reach), it tries again every 30 seconds until the old token
-runs out. A platform without `token_refresh` sends no expiry, and the shim
-reconnects at 4401, as before.
+The shim tries again every 30 seconds until the old token runs out when it
+can't get a new token (a keychain that is locked, the token endpoint out of
+reach), when no answer comes within 30 seconds, and after `INTERNAL_ERROR`. An
+answer that comes after the shim stopped waiting for it is still that
+`REAUTH`'s, and the shim drops it. A platform without `token_refresh` sends no
+expiry, and the shim reconnects at 4401, as before.
 
 ---
 

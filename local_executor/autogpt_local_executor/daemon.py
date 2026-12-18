@@ -792,11 +792,11 @@ class ShimDaemon:
         # Keeping the access token fresh on the open connection: the token it
         # was made with, when the platform ends the connection for it (Unix
         # seconds, None when it never said), the task that renews it, and the
-        # REAUTH frames waiting for an answer by id.
+        # REAUTH frames this connection has had no answer to yet, by id.
         self._connection_token: str | None = None
         self._access_expires_at: int | None = None
         self._token_renewal_task: asyncio.Task[None] | None = None
-        self._reauth_waiters: dict[str, asyncio.Future[Any]] = {}
+        self._reauth_waiters: dict[str, asyncio.Future[AckMessage | ErrorMessage]] = {}
         # The machine's own check of the macOS grants, which its start
         # waits for only so long (_preflight_computer_use).
         self._grants_check: asyncio.Future[None] | None = None
@@ -1643,6 +1643,7 @@ class ShimDaemon:
             self._status_task = self._child_reaper_task = self._hello_again_task = None
             self._token_renewal_task = None
             self._access_expires_at = None
+            self._reauth_waiters.clear()
             for task in own:
                 task.cancel()
             try:
@@ -2283,10 +2284,13 @@ class ShimDaemon:
             except Exception:
                 logger.debug("Failed to send PONG", exc_info=True)
             return
-        # The answer to a REAUTH goes to the renewal waiting for it. Not a
-        # request: it doesn't count as use either.
+        # The answer to a REAUTH goes to the renewal waiting for it, and one
+        # that comes after the renewal stopped waiting goes nowhere. Not a
+        # request, and not use either: taken for a request on the machine's
+        # connection, it is answered with an ERROR under its id, a response
+        # the platform has no request for, and that ends its side.
         if isinstance(msg, AckMessage | ErrorMessage):
-            waiter = self._reauth_waiters.get(msg.id)
+            waiter = self._reauth_waiters.pop(msg.id, None)
             if waiter is not None:
                 if not waiter.done():
                     waiter.set_result(msg)
@@ -2563,7 +2567,10 @@ class ShimDaemon:
     async def _renew_access_token(self, ws: Any, expires_at: int) -> int | None:
         """One renewal: the next token (refreshed, or what another session of
         this computer already refreshed), sent as REAUTH, and when the platform
-        says that token runs out. None when it can't be done."""
+        says that token runs out. What can pass is tried again every
+        REAUTH_RETRY_SECONDS while the old token lasts: a token that can't be
+        had yet, and a platform that didn't answer in time or couldn't check
+        the token (any ERROR but AUTH_FAILED). None when it can't be done."""
         while time.time() < expires_at and self._ws is ws:
             try:
                 token = await self._get_access_token(
@@ -2585,37 +2592,54 @@ class ShimDaemon:
                 continue
             if not token or self._ws is not ws:
                 return None
-            frame = make_reauth(token)
-            waiter: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
-            self._reauth_waiters[frame.id] = waiter
             try:
-                await self._send_frame(ws, frame)
-                async with asyncio.timeout(REAUTH_ANSWER_SECONDS):
-                    answer = await waiter
-            except TimeoutError:
-                logger.warning("The platform did not answer the access token renewal in time")
-                return None
+                answer = await self._send_reauth(ws, token)
             except (websockets.exceptions.ConnectionClosed, SessionRevokedSendError):
                 return None
-            finally:
-                self._reauth_waiters.pop(frame.id, None)
-            if (
-                isinstance(answer, AckMessage)
-                and answer.payload.ok
-                and answer.payload.access_token_expires_at is not None
-            ):
-                self._connection_token = token
-                logger.info(
-                    "Access token renewed on the open connection; good until %s",
-                    time.strftime(
-                        "%H:%M:%S", time.localtime(answer.payload.access_token_expires_at)
-                    ),
+            if isinstance(answer, AckMessage):
+                if answer.payload.ok and answer.payload.access_token_expires_at is not None:
+                    self._connection_token = token
+                    logger.info(
+                        "Access token renewed on the open connection; good until %s",
+                        time.strftime(
+                            "%H:%M:%S", time.localtime(answer.payload.access_token_expires_at)
+                        ),
+                    )
+                    return answer.payload.access_token_expires_at
+                logger.warning("The platform did not take the renewed access token: no new expiry")
+                return None
+            if answer is not None and answer.payload.code == ErrorCode.AUTH_FAILED:
+                logger.warning(
+                    "The platform did not take the renewed access token: %s",
+                    answer.payload.message,
                 )
-                return answer.payload.access_token_expires_at
-            reason = answer.payload.message if isinstance(answer, ErrorMessage) else "no new expiry"
-            logger.warning("The platform did not take the renewed access token: %s", reason)
-            return None
+                return None
+            logger.warning(
+                "The platform %s; trying again in %ds",
+                "did not answer the access token renewal in time"
+                if answer is None
+                else f"could not take the renewed access token yet ({answer.payload.message})",
+                int(REAUTH_RETRY_SECONDS),
+            )
+            await asyncio.sleep(REAUTH_RETRY_SECONDS)
         return None
+
+    async def _send_reauth(self, ws: Any, token: str) -> AckMessage | ErrorMessage | None:
+        """Send *token* as REAUTH, and return the platform's answer, or None
+        when none came in REAUTH_ANSWER_SECONDS. The REAUTH stays in
+        `_reauth_waiters` until its answer comes or the connection ends, so a
+        late answer is still known for this REAUTH's, and dropped (_on_frame)."""
+        frame = make_reauth(token)
+        waiter: asyncio.Future[AckMessage | ErrorMessage] = (
+            asyncio.get_running_loop().create_future()
+        )
+        self._reauth_waiters[frame.id] = waiter
+        await self._send_frame(ws, frame)
+        try:
+            async with asyncio.timeout(REAUTH_ANSWER_SECONDS):
+                return await waiter
+        except TimeoutError:
+            return None
 
     async def _child_reaper(self, ws: Any) -> None:
         try:
