@@ -21,6 +21,9 @@ import { MessagePartRenderer } from "./MessagePartRenderer";
 
 interface Props {
   parts: MessagePart[];
+  /** Prefixes the keys of the parts. In the transcript it is the row's key
+   *  (`TranscriptRow.renderKey`), which can still be the streamed message's
+   *  id after the saved copy replaced it, so use it for keys only. */
   messageID: string;
   isCurrentlyStreaming: boolean;
   canActOnCards?: boolean;
@@ -58,13 +61,16 @@ export function ChainMessageParts({
   // its own row derivation stays memoised. A manual memo even with the
   // compiler on, which would rebuild this with the rows below whenever any
   // prop or the outcomes context changes.
-  const segments = useMemo(
-    () =>
-      isInterview
-        ? interviewSegments(parts)
-        : buildChainSegments(parts, isChainableToolPart),
-    [parts, isInterview],
-  );
+  const segments = useMemo(() => {
+    // Segments are keyed by where they sit. A stream opens every step with a
+    // `step-start`, which draws nothing and which the saved copy of the turn
+    // does not have, so counting them would move the keys, and remount the
+    // cards, when the saved copy replaces the streamed one.
+    const drawn = parts.filter((part) => part.type !== "step-start");
+    return isInterview
+      ? interviewSegments(drawn)
+      : buildChainSegments(drawn, isChainableToolPart);
+  }, [parts, isInterview]);
   const lastChainSegmentIndex = segments.findLastIndex(
     (segment) => segment.kind === "chain",
   );

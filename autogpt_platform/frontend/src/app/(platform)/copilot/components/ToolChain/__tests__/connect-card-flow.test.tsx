@@ -111,6 +111,7 @@ vi.mock("../../DrawnLineLoader/DrawnLineLoader", () => ({
 import { toast } from "@/components/molecules/Toast/use-toast";
 
 type ChatMessage = UIMessage<unknown, UIDataTypes, UITools>;
+type TranscriptStatus = "ready" | "streaming";
 
 const REQUIRED_SCOPE = "repo";
 const SESSION_ID = "session-1";
@@ -1333,7 +1334,9 @@ describe("copilot Connect card, an account and an MCP server in one step", () =>
     await userEvent
       .setup()
       .click(await screen.findByRole("button", { name: "Connect" }));
-    await screen.findByRole("button", { name: "Continue with GitHub" });
+    const signIn = await screen.findByRole("button", {
+      name: "Continue with GitHub",
+    });
 
     rerender(
       chain([setupRequirementsPart(), step("call-a", "input-available")]),
@@ -1348,11 +1351,8 @@ describe("copilot Connect card, an account and an MCP server in one step", () =>
         step("call-b", "input-available"),
       ]),
     );
-    await new Promise((resolve) => setTimeout(resolve, 600));
 
-    expect(
-      screen.getByRole("button", { name: "Continue with GitHub" }),
-    ).toBeDefined();
+    expectDialogStillOpen(signIn);
   });
 
   it("keeps the connect dialog open while the transcript streams more output", async () => {
@@ -1382,7 +1382,9 @@ describe("copilot Connect card, an account and an MCP server in one step", () =>
     await userEvent
       .setup()
       .click(await screen.findByRole("button", { name: "Connect" }));
-    await screen.findByRole("button", { name: "Continue with GitHub" });
+    const signIn = await screen.findByRole("button", {
+      name: "Continue with GitHub",
+    });
 
     showMessages(assistant([setupRequirementsPart(), text("Working")]));
     showMessages(
@@ -1400,38 +1402,98 @@ describe("copilot Connect card, an account and an MCP server in one step", () =>
         text("Done"),
       ]),
     );
-    await new Promise((resolve) => setTimeout(resolve, 600));
 
-    expect(
-      screen.getByRole("button", { name: "Continue with GitHub" }),
-    ).toBeDefined();
+    expectDialogStillOpen(signIn);
   });
 
-  it("keeps the connect dialog open when the streamed ids give way to the saved ones", async () => {
-    const chat = (assistantId: string, userId: string): ChatMessage[] => [
+  it("keeps the connect dialog open when the saved turn replaces the streamed one", async () => {
+    const chat = (
+      ids: { user: string; assistant: string },
+      parts: MessagePart[],
+    ): ChatMessage[] => [
       {
-        id: userId,
+        id: ids.user,
         role: "user",
         parts: [{ type: "text", text: "Read my latest pull request." }],
       },
-      { id: assistantId, role: "assistant", parts: [setupRequirementsPart()] },
+      { id: ids.assistant, role: "assistant", parts },
     ];
-
-    const { showMessages } = renderTranscript(
-      chat("streamed-assistant-uuid", "streamed-user-uuid"),
-      { status: "streaming" },
+    // The stream opens each step with a boundary; the saved copy has none.
+    const streamed = chat(
+      { user: "streamed-user-uuid", assistant: "streamed-assistant-uuid" },
+      [{ type: "step-start" } as MessagePart, setupRequirementsPart()],
     );
+    const saved = chat(
+      { user: `${SESSION_ID}-seq-1`, assistant: `${SESSION_ID}-seq-2` },
+      [setupRequirementsPart()],
+    );
+
+    const { showMessages } = renderTranscript(streamed, {
+      status: "streaming",
+    });
     await userEvent
       .setup()
       .click(await screen.findByRole("button", { name: "Connect" }));
-    await screen.findByRole("button", { name: "Continue with GitHub" });
+    const signIn = await screen.findByRole("button", {
+      name: "Continue with GitHub",
+    });
 
-    showMessages(chat(`${SESSION_ID}-seq-2`, `${SESSION_ID}-seq-1`));
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    // The turn ends, and then its saved copy replaces what streamed.
+    showMessages(streamed, { status: "ready" });
+    expectDialogStillOpen(signIn);
+    showMessages(saved, { status: "ready" });
 
-    expect(
-      screen.getByRole("button", { name: "Continue with GitHub" }),
-    ).toBeDefined();
+    expectDialogStillOpen(signIn);
+  });
+
+  it("keeps the connect dialog open when a follow-up splits the turn", async () => {
+    const turn = (parts: MessagePart[]): ChatMessage[] => [
+      {
+        id: "streamed-user-uuid",
+        role: "user",
+        parts: [{ type: "text", text: "Read my latest pull request." }],
+      },
+      { id: "streamed-assistant-uuid", role: "assistant", parts },
+    ];
+    const above = [
+      { type: "step-start" } as MessagePart,
+      setupRequirementsPart(),
+    ];
+
+    const { showMessages } = renderTranscript(turn(above), {
+      status: "streaming",
+    });
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Connect" }));
+    const signIn = await screen.findByRole("button", {
+      name: "Continue with GitHub",
+    });
+
+    // Otto takes in a follow-up: the card now sits above the user's message,
+    // in a row of its own, and the reply goes on below it.
+    showMessages(
+      turn([
+        ...above,
+        {
+          type: "data-pending-drained",
+          id: "hint-1",
+          data: {
+            drainedCount: 1,
+            messages: [{ id: "pending-1", content: "Check its CI too." }],
+          },
+        } as MessagePart,
+        { type: "step-start" } as MessagePart,
+        {
+          type: "text",
+          text: "Checking the CI as well.",
+          state: "streaming",
+        } as MessagePart,
+      ]),
+    );
+
+    await screen.findByText("Check its CI too.");
+    expectDialogStillOpen(signIn);
   });
 
   it("gives an MCP card that lands after the send a Proceed", async () => {
@@ -2208,16 +2270,16 @@ async function findAnswer(messageID: string): Promise<HTMLElement> {
  *  card wherever its answer falls among them. */
 function renderTranscript(
   messages: ChatMessage[],
-  { status = "ready" }: { status?: "ready" | "streaming" } = {},
+  { status = "ready" }: { status?: TranscriptStatus } = {},
 ) {
   const onSend = vi.fn();
-  function transcript(shown: ChatMessage[]) {
+  function transcript(shown: ChatMessage[], shownStatus = status) {
     return (
       <CredentialsProvider>
         <CopilotChatActionsProvider onSend={onSend}>
           <ChatMessagesContainer
             messages={shown}
-            status={status}
+            status={shownStatus}
             error={undefined}
             isLoading={false}
             sessionID={SESSION_ID}
@@ -2235,8 +2297,12 @@ function renderTranscript(
   return {
     onSend,
     ...utils,
-    /** The same page, once the chat has moved on to `shown`. */
-    showMessages: (shown: ChatMessage[]) => utils.rerender(transcript(shown)),
+    /** The same page, once the chat has moved on to `shown`, and the turn
+     *  to `options.status` when given. */
+    showMessages: (
+      shown: ChatMessage[],
+      options: { status?: TranscriptStatus } = {},
+    ) => utils.rerender(transcript(shown, options.status)),
   };
 }
 
@@ -2323,6 +2389,15 @@ function answerSplitByAFollowUp(above: MessagePart): ChatMessage[] {
       ] as ChatMessage["parts"],
     },
   ];
+}
+
+/** The connect dialog the user opened is still on screen, and is the same
+ *  one: a dialog built again would have dropped the sign-in it started.
+ *  `getByRole` skips anything hidden from the user. */
+function expectDialogStillOpen(signIn: HTMLElement) {
+  expect(screen.getByRole("button", { name: "Continue with GitHub" })).toBe(
+    signIn,
+  );
 }
 
 async function completeConnectFlow() {

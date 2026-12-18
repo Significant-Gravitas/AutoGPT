@@ -717,23 +717,20 @@ function getRowHeldCallKind(message: ChatMessage) {
 }
 
 // A held call's result row renders nothing, so it stays out of the list: an
-// empty row would still take a gap.
+// empty row would still take a gap. The rows' keys are made here, and only
+// here (see `assignStableRowKeys`).
 function toTranscriptRows(
   renderRows: ChatMessage[],
   knownRowKeys: Map<string, string>,
 ): TranscriptRow[] {
-  const rows: TranscriptRow[] = [];
-  const keys = assignStableRowKeys(renderRows, knownRowKeys);
-  renderRows.forEach((message, rowIndex) => {
-    if (getRowHeldCallKind(message) !== "result") {
-      rows.push({
-        message,
-        rowIndex,
-        renderKey: keys.get(message.id) ?? message.id,
-      });
-    }
-  });
-  return rows;
+  const shown = renderRows.flatMap((message, rowIndex) =>
+    getRowHeldCallKind(message) === "result" ? [] : [{ message, rowIndex }],
+  );
+  const keys = assignStableRowKeys(
+    shown.map((row) => row.message),
+    knownRowKeys,
+  );
+  return shown.map((row, index) => ({ ...row, renderKey: keys[index] }));
 }
 
 /** Whether the last assistant message's last text part is a persisted error

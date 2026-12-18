@@ -19,8 +19,9 @@ interface Props {
 }
 
 /** The transcript's rows, windowed: only the rows on screen, a few either
- *  side and the newest turn are mounted. Rows keep `key={message.id}`, so a
- *  row's state survives for as long as it stays in the window. */
+ *  side and the newest turn are mounted. A row is keyed, and measured, by its
+ *  `renderKey`, so its state survives for as long as it stays in the window,
+ *  even as its saved copy replaces the streamed message. */
 export function VirtualTranscript({
   rows,
   renderRow,

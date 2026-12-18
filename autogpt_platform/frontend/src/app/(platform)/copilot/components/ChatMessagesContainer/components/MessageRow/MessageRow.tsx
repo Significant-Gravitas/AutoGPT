@@ -42,9 +42,10 @@ interface Props {
   /** The rendered row: a message, or one segment of a turn split at a
    *  mid-turn follow-up. */
   message: ChatMessage;
-  /** Keys the row's parts. It stays put when the message id changes, so the
-   *  cards in a turn keep their state as the turn is saved. */
-  renderKey?: string;
+  /** The row's key (`TranscriptRow.renderKey`), and the prefix of every key
+   *  inside the row. It stays put when the message id changes, so the cards
+   *  in a turn keep their state as the turn is saved. */
+  renderKey: string;
   /** Last rendered row and an assistant one. Only this row gets `onRetry`
    *  and keeps its actions visible without hover. */
   isLastAssistant: boolean;
@@ -191,7 +192,7 @@ export const MessageRow = memo(function MessageRow({
         {isAssistant ? (
           <ChainMessageParts
             parts={renderableParts}
-            messageID={renderKey ?? message.id}
+            messageID={renderKey}
             isCurrentlyStreaming={isCurrentlyStreaming}
             canActOnCards={isLastAssistant && !isTurnSettling}
             isLatestAnswer={isLatestAnswer}
@@ -209,9 +210,9 @@ export const MessageRow = memo(function MessageRow({
           >
             {renderableParts.map((part, i) => (
               <MessagePartRenderer
-                key={`${message.id}-${i}`}
+                key={`${renderKey}-${i}`}
                 part={part}
-                messageID={message.id}
+                messageID={renderKey}
                 partIndex={i}
                 fileUrlBuilder={fileUrlBuilder}
                 readOnly={readOnly}
