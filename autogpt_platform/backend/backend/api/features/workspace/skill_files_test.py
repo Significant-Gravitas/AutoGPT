@@ -13,7 +13,9 @@ from unittest.mock import patch
 
 import prisma
 import pytest
+from autogpt_libs.auth.models import RequestContext
 
+from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.workspace.routes import (
     get_storage_usage,
     list_workspace_files,
@@ -194,8 +196,27 @@ async def _list_files(user_id: str, **filters):
         include_internal=False,
     )
     params.update(filters)
-    response = await list_workspace_files(user_id=user_id, **params)
+    response = await list_workspace_files(
+        user_id=user_id, ctx=await _personal_context(user_id), **params
+    )
     return response.files
+
+
+async def _personal_context(user_id: str) -> RequestContext:
+    """What a request that names no organization resolves to."""
+    org_id, team_id = await get_user_default_team(user_id)
+    assert org_id is not None
+    return RequestContext(
+        user_id=user_id,
+        org_id=org_id,
+        team_id=team_id,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=True,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
 
 
 async def _run_backfill(workspace_id: str) -> None:

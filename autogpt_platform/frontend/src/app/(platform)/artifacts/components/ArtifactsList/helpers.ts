@@ -28,16 +28,16 @@ export function deriveFileOrigin(filePath: string | undefined): FileOrigin {
   const match = (filePath ?? "").match(SESSION_PATH_RE);
   if (match) {
     const sessionId = match[1];
-    return {
-      kind: "session",
-      sessionId,
-      href: `/copilot?sessionId=${encodeURIComponent(sessionId)}`,
-    };
+    return { kind: "session", sessionId, href: getChatHref(sessionId) };
   }
   return { kind: "builder", href: "/build" };
 }
 
-export interface FileSource {
+function getChatHref(sessionId: string): string {
+  return `/copilot?sessionId=${encodeURIComponent(sessionId)}`;
+}
+
+export interface FileSourceInfo {
   /** Where the file came from, for files no expert badge already names. */
   label: string | null;
   /** The chat the file was made in; null when there is none to open. */
@@ -45,6 +45,7 @@ export interface FileSource {
 }
 
 export const UNTITLED_CHAT_LABEL = "Untitled chat";
+const UNAVAILABLE_CHAT_LABEL = "Chat unavailable";
 
 /**
  * Says which chat, or which part of the product, a file came from, so rows
@@ -56,19 +57,23 @@ export function getFileSource(
     WorkspaceFileItem,
     "path" | "origin" | "expert_id" | "session_id" | "session_title"
   >,
-): FileSource {
+): FileSourceInfo {
   if (file.session_id) {
     return {
       label: file.expert_id ? null : "Otto",
       chat: {
         title: file.session_title?.trim() || UNTITLED_CHAT_LABEL,
-        href: `/copilot?sessionId=${encodeURIComponent(file.session_id)}`,
+        href: getChatHref(file.session_id),
       },
     };
   }
-  // The path names a chat the API could not find, so it was deleted.
+  // The API leaves out a chat the viewer can't open here, whether it was
+  // deleted or belongs to someone else, so the label claims neither.
   if (deriveFileOrigin(file.path).kind === "session") {
-    return { label: file.expert_id ? null : "Deleted chat", chat: null };
+    return {
+      label: file.expert_id ? null : UNAVAILABLE_CHAT_LABEL,
+      chat: null,
+    };
   }
   return {
     label: file.origin === "uploaded" ? "Upload" : "Builder",

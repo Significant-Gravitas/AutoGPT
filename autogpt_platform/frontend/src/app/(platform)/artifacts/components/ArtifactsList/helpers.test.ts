@@ -588,10 +588,10 @@ describe("getFileSource", () => {
     expect(source.chat?.title).toBe("Launch");
   });
 
-  test("a file in a chat that no longer exists has no link", () => {
+  test("a file in a chat the API left out has no link and no reason given", () => {
     expect(
       getFileSource({ ...base, path: "/sessions/gone/report.md" }),
-    ).toEqual({ label: "Deleted chat", chat: null });
+    ).toEqual({ label: "Chat unavailable", chat: null });
   });
 
   test("labels files made outside a chat by where they came from", () => {

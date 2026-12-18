@@ -11,7 +11,12 @@ from urllib.parse import quote
 
 import aiohttp
 import fastapi
-from autogpt_libs.auth.dependencies import get_user_id, requires_user
+from autogpt_libs.auth.dependencies import (
+    get_request_context,
+    get_user_id,
+    requires_user,
+)
+from autogpt_libs.auth.models import RequestContext
 from fastapi import Depends, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from prisma.errors import UniqueViolationError
@@ -357,6 +362,7 @@ async def delete_workspace_file(
 )
 async def rename_workspace_file_route(
     user_id: Annotated[str, fastapi.Security(get_user_id)],
+    ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
     file_id: str,
     payload: RenameFileRequest,
 ) -> WorkspaceFileItem:
@@ -380,7 +386,7 @@ async def rename_workspace_file_route(
         await invalidate_skills_index_for_path(user_id, file.path)
     if renamed is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
-    source_by_session = await _sources_by_session(user_id, [renamed])
+    source_by_session = await _sources_by_session(user_id, ctx.org_id, [renamed])
     return _to_file_item(renamed, source_by_session)
 
 
@@ -456,21 +462,24 @@ def _session_id_of(path: str) -> str | None:
 
 
 async def _sources_by_session(
-    user_id: str, files: list[WorkspaceFile]
+    user_id: str, organization_id: str, files: list[WorkspaceFile]
 ) -> dict[str, ChatSessionSource]:
     """Attribute listed files to the chat (and expert) they live in."""
     session_ids = sorted({sid for f in files if (sid := _session_id_of(f.path))})
     if not session_ids:
         return {}
-    return await get_chat_session_sources(user_id, session_ids)
+    return await get_chat_session_sources(
+        user_id, session_ids, organization_id=organization_id
+    )
 
 
 def _to_file_item(
     f: WorkspaceFile, source_by_session: dict[str, ChatSessionSource]
 ) -> WorkspaceFileItem:
     session_id_of_file = _session_id_of(f.path)
-    # A session that is gone (or not the caller's) is left out of the lookup;
-    # the file then carries no chat link rather than a dead one.
+    # A session the chat page would not open here (deleted, someone else's,
+    # or in another organization) is left out of the lookup; the file then
+    # carries no chat link rather than a dead one.
     source = source_by_session.get(session_id_of_file) if session_id_of_file else None
     return WorkspaceFileItem(
         id=f.id,
@@ -497,6 +506,7 @@ def _to_file_item(
 )
 async def list_workspace_files(
     user_id: Annotated[str, fastapi.Security(get_user_id)],
+    ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
     session_id: str | None = Query(default=None),
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
@@ -668,7 +678,7 @@ async def list_workspace_files(
     files = await manager.list_files(**list_kwargs)
     has_more = len(files) > limit
     page = files[:limit]
-    source_by_session = await _sources_by_session(user_id, page)
+    source_by_session = await _sources_by_session(user_id, ctx.org_id, page)
 
     return ListFilesResponse(
         files=[_to_file_item(f, source_by_session) for f in page],

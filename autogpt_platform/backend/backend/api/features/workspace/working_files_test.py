@@ -12,9 +12,11 @@ from pathlib import Path
 
 import prisma
 import pytest
+from autogpt_libs.auth.models import RequestContext
 
 from backend.api.features.home.recent_work import compose_recent_work
 from backend.api.features.home.service import _get_work_events
+from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.workspace.routes import list_workspace_files
 from backend.blocks.airtable.bases import AirtableListBasesBlock
 from backend.blocks.airtable.schema import AirtableCreateTableBlock
@@ -212,8 +214,23 @@ async def _run_block(user_id: str, session, block, provider: str) -> None:
 
 
 async def _list_files(user_id: str, session_id: str | None = None):
+    org_id, team_id = await get_user_default_team(user_id)
+    assert org_id is not None
+    # What a request that names no organization resolves to.
+    ctx = RequestContext(
+        user_id=user_id,
+        org_id=org_id,
+        team_id=team_id,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=True,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
     response = await list_workspace_files(
         user_id=user_id,
+        ctx=ctx,
         session_id=session_id,
         limit=200,
         offset=0,

@@ -105,15 +105,20 @@ class ChatSessionSource(BaseModel):
 
 
 async def get_chat_session_sources(
-    user_id: str, session_ids: list[str]
+    user_id: str, session_ids: list[str], *, organization_id: str | None
 ) -> dict[str, ChatSessionSource]:
-    """Map each of *user_id*'s sessions in *session_ids* to its expert and
-    title. Sessions that do not belong to the user are left out."""
+    """Map each session in *session_ids* that *user_id* can open in
+    *organization_id* to its expert and title.
+
+    Visibility is the chat page's own (``_own_org_scope``), so a session left
+    out is one that page would not open: deleted, someone else's, or one of
+    the user's chats in another organization."""
     if not session_ids:
         return {}
-    rows = await PrismaChatSession.prisma().find_many(
-        where={"id": {"in": session_ids}, "userId": user_id}
-    )
+    where: ChatSessionWhereInput = {"id": {"in": session_ids}, "userId": user_id}
+    if org_scope := _own_org_scope(organization_id):
+        where["AND"] = org_scope
+    rows = await PrismaChatSession.prisma().find_many(where=where)
     return {
         row.id: ChatSessionSource(expert_id=row.expertId, title=row.title)
         for row in rows

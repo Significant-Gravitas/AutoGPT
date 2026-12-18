@@ -9,6 +9,8 @@ import aiohttp
 import fastapi
 import fastapi.testclient
 import pytest
+from autogpt_libs.auth.dependencies import get_request_context
+from autogpt_libs.auth.models import RequestContext
 from multidict import CIMultiDict, CIMultiDictProxy
 from prisma.errors import UniqueViolationError
 from yarl import URL
@@ -54,8 +56,23 @@ def setup_app_auth(mock_jwt_user):
     from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     yield
     app.dependency_overrides.clear()
+
+
+def _request_context(user_id: str) -> RequestContext:
+    return RequestContext(
+        user_id=user_id,
+        org_id="org-1",
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
 
 
 def _make_workspace(user_id: str = "test-user-id") -> Workspace:
@@ -640,6 +657,7 @@ async def test_renaming_a_skill_file_reaches_the_owners_cached_skill_index():
         assert [s.name for s in await list_user_skills("u-1", "expert-1")] == ["brief"]
         await rename_workspace_file_route(
             user_id="u-1",
+            ctx=_request_context("u-1"),
             file_id=f"id-{_EXPERT_SKILL}",
             payload=RenameFileRequest(name="notes.md"),
         )
@@ -1607,7 +1625,10 @@ def test_list_files_attributes_each_file_to_its_expert(
         None,
         None,
     ]
-    mock_expert_ids.assert_awaited_once_with(test_user_id, ["sess-a", "sess-p"])
+    # Scoped to the active organization, as the chat page is.
+    mock_expert_ids.assert_awaited_once_with(
+        test_user_id, ["sess-a", "sess-p"], organization_id="test-org"
+    )
 
 
 @patch("backend.api.features.workspace.routes.get_chat_session_sources")
@@ -1626,7 +1647,8 @@ def test_list_files_returns_the_source_chat_of_each_file(
     mock_instance.list_files.return_value = [
         _make_file(id="f1", name="report.md", path="/sessions/sess-a/report.md"),
         _make_file(id="f2", name="report.md", path="/sessions/sess-b/report.md"),
-        # The chat was deleted, so there is no chat to link to.
+        # A chat the lookup left out (deleted, someone else's, or in another
+        # organization) has nothing to link to.
         _make_file(id="f3", name="report.md", path="/sessions/gone/report.md"),
         _make_file(id="f4", name="report.md", path="/report.md"),
     ]
@@ -1672,7 +1694,9 @@ def _unique_violation() -> UniqueViolationError:
 @patch("backend.api.features.workspace.routes.get_chat_session_sources")
 @patch("backend.api.features.workspace.routes.rename_workspace_file")
 @patch("backend.api.features.workspace.routes.get_workspace")
-def test_rename_file_success(mock_get_workspace, mock_rename, mock_expert_ids, mocker):
+def test_rename_file_success(
+    mock_get_workspace, mock_rename, mock_expert_ids, mocker, test_user_id
+):
     mocker.patch(
         f"{_ROUTES}.get_workspace_file", new=AsyncMock(return_value=_make_file())
     )
@@ -1690,7 +1714,11 @@ def test_rename_file_success(mock_get_workspace, mock_rename, mock_expert_ids, m
     assert data["name"] == "plan.md"
     assert data["path"] == "/sessions/sess-a/plan.md"
     assert data["expert_id"] == "expert-a"
+    assert (data["session_id"], data["session_title"]) == ("sess-a", "Plan the launch")
     mock_rename.assert_awaited_once_with("f1", "ws-001", "plan.md")
+    mock_expert_ids.assert_awaited_once_with(
+        test_user_id, ["sess-a"], organization_id="test-org"
+    )
 
 
 @patch("backend.api.features.workspace.routes.rename_workspace_file")
