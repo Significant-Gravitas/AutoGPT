@@ -225,7 +225,7 @@ async def _record(
         'DELETE FROM {schema_prefix}"CollectionRowChange" WHERE "rowId" = $1 AND '
         'NOT "ruleCheck" AND "id" NOT IN (SELECT "id" FROM '
         '{schema_prefix}"CollectionRowChange" WHERE "rowId" = $1 '
-        f'ORDER BY "at" DESC, "id" DESC LIMIT {MAX_CHANGES_PER_ROW})',
+        f'ORDER BY "at" DESC, "seq" DESC LIMIT {MAX_CHANGES_PER_ROW})',
         row.id,
         client=tx,
     )
