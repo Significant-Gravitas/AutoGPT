@@ -195,7 +195,7 @@ def _headline(
     subject: "GateSubject | None",
     references: list[Reference] | None,
 ) -> Headline:
-    if subject is None:
+    if subject is None or subject.tool_card:
         return headline_for(tool_name, args, references)
     if subject.preview is not None:
         return Headline(ask=subject.preview.ask, object=subject.preview.object)
@@ -396,7 +396,7 @@ def _payload_subject(
     # ``block:<id>`` or ``workflow:<graph id>``.
     kind, _, ident = subject.key.partition(":")
     return Subject(
-        kind=kind or "tool",
+        kind="tool" if subject.tool_card else kind or "tool",
         key=subject.key,
         name=subject.name,
         effect=subject.effect.value,

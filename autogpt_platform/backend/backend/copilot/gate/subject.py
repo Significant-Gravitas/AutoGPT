@@ -49,6 +49,8 @@ class Subject(BaseModel):
     # What a block will create or change in a connected account, in the
     # user's words, which the card shows in place of the raw inputs.
     preview: ChangePreview | None = None
+    # Keys a rule on one of the tool's own actions; the card stays the tool's.
+    tool_card: bool = False
 
 
 # A schema lookup, ``validate_only``, a dry run, or a trigger workflow's details:

@@ -86,6 +86,7 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
             ListChatPlatformChannelsTool,
             PostToChatPlatformTool,
         )
+        from .collections_tool import CollectionTool
         from .confirm_expert_change import ConfirmExpertChangeTool
         from .connect_integration import ConnectIntegrationTool
         from .consult_teammate import ConsultTeammateTool
@@ -187,6 +188,7 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
             "ask_question": AskQuestionTool(),
             "render_ui": RenderUITool(),
             "design_page": DesignPageTool(),
+            "collection": CollectionTool(),
             "create_agent": CreateAgentTool(),
             "customize_agent": CustomizeAgentTool(),
             "decompose_goal": DecomposeGoalTool(),
@@ -456,10 +458,15 @@ def origin_disabled_tools(origin: "ChatSessionOrigin | None") -> frozenset[str]:
 
 async def flag_disabled_tools(session: "ChatSession") -> frozenset[str]:
     """Tools this turn's surface or a per-user flag keeps out; both engines hide them."""
+    from .collections_tool import collection_disabled_tools
     from .design_page import pages_disabled_tools
     from .render_ui import render_ui_disabled_tools
 
-    return render_ui_disabled_tools(session) | await pages_disabled_tools(session)
+    return (
+        render_ui_disabled_tools(session)
+        | await pages_disabled_tools(session)
+        | await collection_disabled_tools(session)
+    )
 
 
 # The tools only an onboarding interview is offered: its end signal closes the

@@ -17,6 +17,7 @@ from backend.api.features.search.hybrid_search import (
     HybridSearchRow,
     bound_search_query,
     unified_hybrid_search,
+    without_flagged_blocks,
 )
 
 from .models import MarketplaceSearchResult, SearchContentType
@@ -81,7 +82,7 @@ async def search(
         page_size=page.limit,
         user_id=auth.user_id,
     )
-    results = await _in_tenant_results(results, auth)
+    results = await _in_tenant_results(without_flagged_blocks(results), auth)
 
     results_page = page.paged(
         [

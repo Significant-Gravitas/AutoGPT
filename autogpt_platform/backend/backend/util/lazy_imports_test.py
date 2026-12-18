@@ -269,6 +269,8 @@ assert "backend.copilot.tools.agent_browser" not in sys.modules
 assert "backend.copilot.tools.design_page" not in sys.modules
 assert "backend.api.features.pages.design" not in sys.modules
 assert "backend.copilot.tools.render_ui" not in sys.modules
+assert "backend.copilot.tools.collections_tool" not in sys.modules
+assert "backend.data.collections.model" not in sys.modules
 
 # Accessing the capability registry triggers lazy configuration without deadlocking.
 from backend.copilot.capabilities.registry import configured_tool

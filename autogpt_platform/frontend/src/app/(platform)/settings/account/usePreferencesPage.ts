@@ -6,13 +6,13 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import {
   getGetV1GetNotificationPreferencesQueryKey,
-  getGetV1GetUserTimezoneQueryKey,
   postV1ApplyAVolumeKnobChoiceFromABriefingFooterLink,
   useGetV1GetNotificationPreferences,
   useGetV1GetUserTimezone,
   usePostV1UpdateNotificationPreferences,
   usePostV1UpdateUserTimezone,
 } from "@/app/api/__generated__/endpoints/auth/auth";
+import { invalidateZoneReaders } from "@/lib/react-query/invalidateZoneReaders";
 import type { UpdateTimezoneRequestTimezone } from "@/app/api/__generated__/models/updateTimezoneRequestTimezone";
 import { okData } from "@/app/api/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
@@ -241,9 +241,7 @@ export function usePreferencesPage() {
             timezone: snapshot.timezone as UpdateTimezoneRequestTimezone,
           },
         });
-        await queryClient.invalidateQueries({
-          queryKey: getGetV1GetUserTimezoneQueryKey(),
-        });
+        await invalidateZoneReaders(queryClient);
         const persistedTimezone =
           (result.status === 200 && result.data?.timezone) || snapshot.timezone;
         setSavedState((prev) => ({ ...prev, timezone: persistedTimezone }));

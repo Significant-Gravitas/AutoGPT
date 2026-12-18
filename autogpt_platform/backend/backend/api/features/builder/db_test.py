@@ -6,6 +6,7 @@ small set of fake entries so they're deterministic and don't depend on the
 real ~400-block registry; one test exercises the real index builder.
 """
 
+import uuid
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -14,7 +15,9 @@ import pytest
 
 import backend.api.features.builder.db as db
 from backend.api.features.builder.routes import sanitize_query
+from backend.blocks import blocks_hidden_for
 from backend.blocks._base import BlockInfo, BlockType
+from backend.blocks.collections import AddToCollectionBlock
 from backend.util.text import split_camelcase
 
 
@@ -117,9 +120,10 @@ def _entry(
     *,
     is_integration: bool = False,
     has_llm_model: bool = False,
+    block_id: str | None = None,
 ) -> db._BlockIndexEntry:
     return db._BlockIndexEntry(
-        block_info=BlockInfo.model_construct(id=name, name=name),
+        block_info=BlockInfo.model_construct(id=block_id or name, name=name),
         normalized_name=normalized_name,
         name_sort_key=name.lower(),
         searchable_text=searchable_text,
@@ -343,6 +347,74 @@ async def test_build_cached_search_results_merges_all_branches(mocker):
     # The user travels with it, so a query too long for the search engine is
     # reported against whoever searched.
     mock_marketplace.assert_awaited_once_with([], "youtube", "youtube", "user-1")
+
+
+@pytest.mark.parametrize("flag_on", [True, False])
+@pytest.mark.parametrize("query", ["collection", ""])
+async def test_search_offers_a_flagged_block_only_while_its_flag_is_on(
+    mocker, query: str, flag_on: bool
+):
+    _patch_index(
+        mocker,
+        [
+            _entry(
+                "AddToCollectionBlock",
+                "add to collection",
+                "add a row",
+                block_id=AddToCollectionBlock().id,
+            ),
+            _entry("CollectionSummary", "collection summary", "sum a collection"),
+        ],
+    )
+    mocker.patch(
+        "backend.util.feature_flag.is_feature_enabled",
+        AsyncMock(return_value=flag_on),
+    )
+
+    result = await db._build_cached_search_results.__wrapped__(
+        "user-1",
+        query,
+        ("blocks",),
+        (),
+        hidden=tuple(sorted(await blocks_hidden_for("user-1"))),
+    )
+
+    names = [item.name for item in result.items]
+    assert "CollectionSummary" in names
+    assert ("AddToCollectionBlock" in names) is flag_on
+    assert result.total_items["blocks"] == len(names)
+
+
+async def test_a_flag_flip_changes_the_next_cached_search(mocker):
+    _patch_index(
+        mocker,
+        [
+            _entry(
+                "AddToCollectionBlock",
+                "add to collection",
+                "add a row",
+                block_id=AddToCollectionBlock().id,
+            )
+        ],
+    )
+    flag = mocker.patch(
+        "backend.util.feature_flag.is_feature_enabled", AsyncMock(return_value=True)
+    )
+    # Its own user, so no cached search from another run answers.
+    user_id = f"user-{uuid.uuid4()}"
+
+    async def listed() -> list[str]:
+        result = await db.get_sorted_search_results(
+            user_id=user_id, search_query="collection", filters=["blocks"]
+        )
+        return [item.name for item in result.items]
+
+    before = await listed()
+    flag.return_value = False
+    after = await listed()
+
+    assert before == ["AddToCollectionBlock"]
+    assert after == []
 
 
 def test_search_blocks_routes_query_vs_listing(mocker):
