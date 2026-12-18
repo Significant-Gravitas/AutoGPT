@@ -2070,3 +2070,60 @@ async def test_work_that_outlives_a_checked_write_is_not_one():
 
     assert outliving.run(in_a_checked_call) is False
     assert (ran, put_off.after) == (["ran"], [])
+
+
+def _live_member(*, owner: bool = False) -> RequestContext:
+    return RequestContext(
+        user_id="u1",
+        org_id="org-1",
+        team_id=None,
+        is_org_owner=owner,
+        is_org_admin=owner,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "live_ctx, answer",
+    [(_live_member(owner=True), _live_member(owner=True)), (None, None)],
+    ids=["role-allows-it", "membership-gone"],
+)
+async def test_the_org_permission_lock_answers_with_the_live_membership(
+    mocker, live_ctx, answer
+):
+    """Their live context when their role allows the action; None when their
+    membership is gone, for the caller to say their access was revoked."""
+    mocker.patch.object(tenancy, "lock_live_org_membership_scopes", AsyncMock())
+    read = mocker.patch.object(
+        tenancy, "_get_live_context", AsyncMock(return_value=live_ctx)
+    )
+
+    found = await tenancy.lock_live_org_permission_scope(
+        MagicMock(), "u1", "org-1", OrgAction.MANAGE_MEMBERS
+    )
+
+    assert found == answer
+    read.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_the_org_permission_lock_says_when_a_role_lacks_the_action(mocker):
+    """Still a member, so nothing was revoked: their role doesn't allow it.
+    The one read of their membership answers it."""
+    locks = mocker.patch.object(tenancy, "lock_live_org_membership_scopes", AsyncMock())
+    read = mocker.patch.object(
+        tenancy, "_get_live_context", AsyncMock(return_value=_live_member())
+    )
+
+    with pytest.raises(NotAuthorizedError) as refused:
+        await tenancy.lock_live_org_permission_scope(
+            MagicMock(), "u1", "org-1", OrgAction.MANAGE_MEMBERS, ["u2"]
+        )
+
+    assert str(refused.value) == tenancy.ORG_ROLE_REFUSAL
+    assert locks.await_args.args[1:] == ("org-1", ["u1", "u2"])
+    read.assert_awaited_once()

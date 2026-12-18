@@ -931,6 +931,9 @@ async def lock_live_scope_shared(
     await _lock_live_scope(client, user_id, organization_id, team_id)
 
 
+ORG_ROLE_REFUSAL = "Your role in this organization doesn't allow this."
+
+
 async def lock_live_org_permission_scope(
     client: Prisma,
     user_id: str,
@@ -938,13 +941,23 @@ async def lock_live_org_permission_scope(
     action: OrgAction,
     related_user_ids: list[str] | None = None,
 ) -> RequestContext | None:
+    """Lock the membership scopes of *user_id* and *related_user_ids* in
+    *organization_id*, and read *user_id*'s live context there: None when they
+    are no longer an active member of the live organization.
+
+    Raises:
+        NotAuthorizedError: they are, but their role there doesn't allow
+            *action* (`ORG_ROLE_REFUSAL`), which is not access they lost.
+    """
     await lock_live_org_membership_scopes(
         client,
         organization_id,
         [user_id, *(related_user_ids or [])],
     )
     ctx = await _get_live_context(user_id, organization_id, None, client)
-    return ctx if ctx is not None and check_org_permission(ctx, action) else None
+    if ctx is not None and not check_org_permission(ctx, action):
+        raise NotAuthorizedError(ORG_ROLE_REFUSAL)
+    return ctx
 
 
 async def lock_live_org_or_team_permission_scope(

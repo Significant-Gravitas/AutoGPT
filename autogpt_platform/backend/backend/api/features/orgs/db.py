@@ -63,7 +63,13 @@ async def _lock_authorized_org_action(
     related_user_ids: list[str] | None = None,
 ) -> RequestContext | None:
     """Lock the org and check the actor may act; the actor's live context, or
-    None for a system change."""
+    None for a system change.
+
+    Raises:
+        NotAuthorizedError: the actor's membership is gone ("access was
+            revoked"), or their role there doesn't allow *action*
+            (`lock_live_org_permission_scope`).
+    """
     if actor_user_id is None:
         await lock_live_org_scope(client, org_id)
         return None
