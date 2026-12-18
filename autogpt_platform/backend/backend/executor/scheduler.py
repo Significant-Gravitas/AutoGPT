@@ -2768,7 +2768,7 @@ _PARKED_SCAN_LIMIT = 1000
 _SCHEDULE_INDEX_SETTLE_S = 600
 
 
-def get_blocks() -> dict[str, type["AnyBlockSchema"]]:
+def get_blocks() -> Mapping[str, type["AnyBlockSchema"]]:
     from backend.blocks import get_blocks as _impl
 
     return _impl()
@@ -3451,10 +3451,13 @@ class Scheduler(AppService):
         super().run_service()
 
     def _load_blocks_once_serving(self) -> None:
-        """Load the block registry once the RPC server is up, then freeze it.
+        """Warm the block registry once the RPC server is up, then freeze it.
 
-        The first add-schedule loads it inside graph validation otherwise. Not in
-        ``run_service``: the server starts only after it, on the loop it hands over to.
+        In lazy mode this validates the manifest and loads SDK provider configs
+        ahead of the first schedule request while keeping unused block modules
+        deferred; individual blocks load on demand during graph validation.
+        Not in ``run_service``: the server starts only after it, on the loop it
+        hands over to.
         """
         while not (self.http_server and self.http_server.started):
             if not self.scheduler.running:

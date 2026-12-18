@@ -2,9 +2,8 @@
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-import stripe
 from prisma.enums import NotificationType
 
 from backend.data.credit import (
@@ -35,6 +34,11 @@ from backend.notifications.trial_audience import (
 )
 from backend.notifications.trial_plan import notice_plan
 from backend.util.posthog_events import PostHogEvent
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 # Stripe sends customer.subscription.trial_will_end three days before

@@ -21,8 +21,8 @@ that sync found nobody to write, so a join asks for one more sync.
 
 import logging
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
-import stripe
 from prisma.enums import NotificationType
 
 from backend.data.credit import (
@@ -63,6 +63,11 @@ from backend.util.clients import get_database_manager_async_client
 from backend.util.logging import TruncatedLogger
 from backend.util.product_analytics import track_subscription_ended
 from backend.util.settings import Settings
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = TruncatedLogger(logging.getLogger(__name__), prefix="[Lifecycle]")
 settings = Settings()

@@ -1,7 +1,6 @@
 import logging
-from typing import Annotated, Awaitable
+from typing import TYPE_CHECKING, Annotated, Awaitable
 
-import stripe
 from autogpt_libs.auth import get_user_id
 from fastapi import APIRouter, Depends, Header, HTTPException, Security
 from prisma.enums import SubscriptionTier
@@ -41,6 +40,11 @@ from backend.data.subscription_trial_invoice import get_trial_payment_due
 from backend.data.user import get_user_by_id
 from backend.util.product_analytics import track_checkout_started
 from backend.util.settings import Settings
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 

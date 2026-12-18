@@ -1,9 +1,10 @@
 """Card-only Checkout using the durable, server-selected trial offer."""
 
-import logging
-from typing import Any
+from __future__ import annotations
 
-import stripe
+import logging
+from typing import TYPE_CHECKING, Any
+
 from prisma.enums import SubscriptionTier
 from prisma.errors import PrismaError
 from prisma.models import SubscriptionTrial
@@ -42,6 +43,11 @@ from backend.data.subscription_trial_config import (
 from backend.data.subscription_trial_eligibility import (
     verify_trial_eligibility as _verify_eligibility,
 )
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 

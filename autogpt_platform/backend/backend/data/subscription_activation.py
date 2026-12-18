@@ -5,9 +5,9 @@ is only read, so a DB rollback or any replay cannot delete paid consumption.
 """
 
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, uuid5
 
-import stripe
 from prisma import Prisma
 from prisma.enums import SubscriptionTier
 from prisma.models import User
@@ -34,6 +34,11 @@ from backend.data.subscription_activation_target import (
     subscription_price_id,
 )
 from backend.data.subscription_trial import TrialState
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 
 async def reconcile_paid_activation(

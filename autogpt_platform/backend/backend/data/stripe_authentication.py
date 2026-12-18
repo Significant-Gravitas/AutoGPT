@@ -1,6 +1,14 @@
 """Whether a refused Stripe charge only needs the customer's bank to confirm it."""
 
-import stripe
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
+
 
 # The card is fine but the bank wants 3DS. Stripe documents
 # ``authentication_required`` (also a ``card_declined`` decline code) and

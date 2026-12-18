@@ -99,8 +99,8 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING
 
-import stripe
 from autogpt_libs.auth import remember_account_closed
 from prisma.enums import AccountDeletionSource
 from prisma.models import AccountDeletionRequest
@@ -125,6 +125,11 @@ from backend.data.user import forget_refusal, get_user_by_id
 from backend.notifications.auth import send_account_deleted_email
 from backend.util.posthog_client import capture_anonymous
 from backend.util.posthog_events import PostHogEvent
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 

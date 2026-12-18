@@ -15,8 +15,8 @@ re-read inside that lock, never from a copy an earlier read left behind.
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
 
-import stripe
 from autogpt_libs.utils.synchronize import AsyncRedisKeyedMutex
 from prisma.enums import CreditTransactionType
 from prisma.errors import UniqueViolationError
@@ -35,6 +35,11 @@ from backend.data.wallet_payment_state import (
 )
 from backend.util.exceptions import InsufficientBalanceError
 from backend.util.json import SafeJson
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 

@@ -1,9 +1,10 @@
 """Live owned subscription and invoice previews for explicit trial conversion."""
 
-from datetime import UTC, datetime, timedelta
-from typing import TypedDict
+from __future__ import annotations
 
-import stripe
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, TypedDict
+
 from prisma.enums import SubscriptionTier
 from prisma.models import User
 
@@ -23,6 +24,11 @@ from backend.data.subscription_activation_models import (
 )
 from backend.data.subscription_trial import TrialState, get_subscription_trial
 from backend.data.subscription_trial_payment import SubscriptionPlanTerms
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 
 class SubscriptionItemsUpdate(TypedDict, total=False):

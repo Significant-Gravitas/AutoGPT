@@ -18,9 +18,8 @@ cancel the newer one as a duplicate.
 
 import logging
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import stripe
 from prisma.enums import SubscriptionTier
 from prisma.models import User
 from pydantic import BaseModel
@@ -43,6 +42,11 @@ from backend.data.wallet_payment_state import (
     WalletPaymentState,
     find_wallet_payment,
 )
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 

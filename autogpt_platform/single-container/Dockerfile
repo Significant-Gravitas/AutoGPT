@@ -234,6 +234,7 @@ COPY --from=backend-code /app/autogpt_platform/catalog /app/autogpt_platform/cat
 COPY --from=backend-code /app/docs /app/docs
 RUN POETRY_VIRTUALENVS_CREATE=true POETRY_VIRTUALENVS_IN_PROJECT=true \
     poetry install --no-ansi --only-root \
+    && poetry run generate-block-manifest \
     && rm -f /app/autogpt_platform/backend/config.json \
     && ln -s /data/config/backend.json /app/autogpt_platform/backend/config.json
 

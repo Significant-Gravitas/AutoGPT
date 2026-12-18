@@ -1,15 +1,19 @@
 """Recover a paid Checkout's owned and origin-validated return destination."""
 
 import logging
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
-
-import stripe
 
 from backend.data.credit import CHECKOUT_SESSION_ID_PLACEHOLDER
 from backend.data.stripe_client import stripe_call, stripe_list_items
 from backend.data.subscription_activation_models import ActivationPreviewRequest
 from backend.data.subscription_activation_stripe import BillingSubscription
 from backend.util.settings import Settings
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 

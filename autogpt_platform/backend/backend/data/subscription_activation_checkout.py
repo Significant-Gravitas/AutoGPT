@@ -2,8 +2,8 @@
 
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
-import stripe
 from prisma.models import User
 
 from backend.data import credit
@@ -36,6 +36,11 @@ from backend.data.subscription_activation_stripe import (
 )
 from backend.data.subscription_checkout import subscription_checkout_lock
 from backend.data.subscription_trial_conversion import PENDING_UPDATE_API_VERSION
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 

@@ -372,8 +372,9 @@ class DatabaseManager(AppService):
             logger.info(f"[{self.service_name}] ⏳ Connecting to Database...")
             await db.connect()
 
-            # Load the block registry before serving. The first RPC that needs a
-            # block loads it otherwise, on this event loop, and every RPC waits.
+            # Warm the block registry (manifest + SDK provider configs in lazy
+            # mode) before serving so the first RPC does not trigger registry
+            # initialization on this event loop.
             load_started = time.monotonic()
             block_count = len(get_blocks())
             logger.info(

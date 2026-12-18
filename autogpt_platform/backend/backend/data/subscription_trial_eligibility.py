@@ -1,10 +1,17 @@
-import stripe
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
 
 from backend.data.stripe_client import stripe_call, stripe_list_items
 from backend.data.subscription_checkout import SubscriptionCheckoutUnavailable
 from backend.data.subscription_trial import TrialState
 from backend.data.subscription_trial_config import TrialOffer
 from backend.data.user import get_user_by_id
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 
 async def verify_trial_eligibility(

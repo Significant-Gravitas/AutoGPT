@@ -23,3 +23,6 @@ migrations/*/rollback*.sql
 # Workspace files
 workspaces/
 store-media/
+
+# Build-time generated lazy block manifest
+backend/blocks/_manifest.json

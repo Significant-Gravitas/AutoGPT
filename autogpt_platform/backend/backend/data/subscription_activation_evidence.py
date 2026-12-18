@@ -1,9 +1,15 @@
 """Validate settled invoices independently of cash collected (credits count)."""
 
-import stripe
+from typing import TYPE_CHECKING
+
 from pydantic import BaseModel, RootModel, TypeAdapter
 
 from backend.data.stripe_client import stripe_call, stripe_list_items
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 
 class InvoiceId(RootModel[str]):

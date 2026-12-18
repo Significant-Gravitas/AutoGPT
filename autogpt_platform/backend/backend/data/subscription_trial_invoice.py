@@ -1,13 +1,18 @@
 """The open invoice a trial's failed first charge leaves behind."""
 
 import logging
+from typing import TYPE_CHECKING
 
-import stripe
 from pydantic import BaseModel, ValidationError
 
 from backend.data.stripe_client import stripe_call
 from backend.data.subscription_trial import TrialState
 from backend.data.subscription_trial_payment import SubscriptionSnapshot
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 

@@ -1,9 +1,8 @@
 """Explicit Pro/Max trial conversion; pro-activation is the historical URL."""
 
 import logging
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
-import stripe
 from autogpt_libs.auth import get_user_id, requires_user
 from fastapi import APIRouter, Depends, HTTPException, Security
 
@@ -24,6 +23,11 @@ from backend.data.subscription_activation_models import (
     ActivationUnavailable,
 )
 from backend.data.subscription_checkout import SubscriptionCheckoutUnavailable
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 

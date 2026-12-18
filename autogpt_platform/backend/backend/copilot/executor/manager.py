@@ -20,7 +20,7 @@ from prometheus_client import Gauge, start_http_server
 from pydantic import BaseModel, ValidationError
 
 import backend.data.llm_registry
-from backend.blocks import get_blocks
+from backend.blocks import LazyBlockRegistry, get_blocks
 from backend.copilot import after_turn, engine_switch, stream_registry
 from backend.copilot.executor.utils import schedule_turn
 from backend.copilot.turn_metrics import turns_counter
@@ -150,10 +150,15 @@ class CoPilotExecutor(AppProcess):
 
         _load_catalog()
         start_cli_warmup()
-        # Load the block registry before taking turns. A turn's first tool call
-        # loads it otherwise, and the collections over the grown heap stall every turn.
+        # Materialize the block registry before taking turns and freeze the
+        # resulting heap: ``_google_block_refs`` and the capability index
+        # iterate ``get_blocks().items()`` on live turns, so deferring block
+        # imports here would pull every block onto the post-freeze heap.
         load_started = time.monotonic()
-        block_count = len(get_blocks())
+        blocks = get_blocks()
+        if isinstance(blocks, LazyBlockRegistry):
+            blocks.materialize()
+        block_count = len(blocks)
         logger.info(
             f"Loaded {block_count} blocks in {time.monotonic() - load_started:.1f}s"
         )

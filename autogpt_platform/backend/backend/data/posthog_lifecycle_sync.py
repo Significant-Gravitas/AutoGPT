@@ -37,9 +37,8 @@ import weakref
 from collections import Counter
 from collections.abc import Coroutine, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import stripe
 from prisma.models import SubscriptionTrial, User
 from pydantic import BaseModel
 
@@ -64,6 +63,11 @@ from backend.notifications.lifecycle_audience import (
 from backend.util import posthog_client
 from backend.util.posthog_client import get_posthog_client
 from backend.util.posthog_events import PostHogEvent
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 
