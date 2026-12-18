@@ -48,17 +48,21 @@ def window_start(window: SpendWindow, now: datetime | None = None) -> datetime:
     return day - timedelta(days=day.weekday())
 
 
-async def add_weekly_spend(expert_id: str, amount: int) -> None:
-    """Add *amount* credits (may be negative for refund reconciliation) to
-    the expert's current week and day counters. Never raises — a metering
-    failure must not fail the charge that triggered it."""
+async def add_weekly_spend(expert_id: str, amount: float) -> None:
+    """Add *amount* credits (may be negative for refund reconciliation, and
+    fractional for chat turns that cost under a credit) to the expert's
+    current week and day counters. Never raises — a metering failure must
+    not fail the charge that triggered it."""
     if amount == 0:
         return
     try:
         redis = await get_redis_async()
         for window in ("week", "day"):
             key = spend_key(expert_id, window)
-            await redis.incrby(key, amount)
+            # Always the float increment: Redis refuses INCRBY on a key that
+            # already holds a fraction, which would drop a block charge that
+            # lands after a sub-credit chat turn. INCRBYFLOAT accepts both.
+            await redis.incrbyfloat(key, amount)
             await redis.expire(key, _KEY_TTL_SECONDS[window])
     except Exception as e:
         logger.warning(
@@ -76,7 +80,7 @@ def add_weekly_spend_sync(expert_id: str, amount: int) -> None:
         redis = get_redis()
         for window in ("week", "day"):
             key = spend_key(expert_id, window)
-            redis.incrby(key, amount)
+            redis.incrbyfloat(key, amount)
             redis.expire(key, _KEY_TTL_SECONDS[window])
     except Exception as e:
         logger.warning(
@@ -113,7 +117,7 @@ async def get_spend(expert_id: str, window: SpendWindow) -> int:
     try:
         redis = await get_redis_async()
         value = await redis.get(spend_key(expert_id, window))
-        return max(0, int(value)) if value is not None else 0
+        return max(0, int(float(value))) if value is not None else 0
     except Exception as e:
         logger.warning(
             f"Failed to read spend for expert #{expert_id}: " f"{type(e).__name__}: {e}"

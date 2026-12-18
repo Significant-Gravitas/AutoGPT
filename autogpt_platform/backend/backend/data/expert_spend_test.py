@@ -26,12 +26,12 @@ def test_window_start_is_monday_or_midnight() -> None:
 
 @pytest.mark.asyncio
 async def test_add_spend_feeds_both_windows(mocker) -> None:
-    redis = MagicMock(incrby=AsyncMock(), expire=AsyncMock())
+    redis = MagicMock(incrbyfloat=AsyncMock(), expire=AsyncMock())
     mocker.patch.object(expert_spend, "get_redis_async", AsyncMock(return_value=redis))
 
     await expert_spend.add_weekly_spend("e", 7)
 
-    assert [c.args for c in redis.incrby.await_args_list] == [
+    assert [c.args for c in redis.incrbyfloat.await_args_list] == [
         (expert_spend.spend_key("e", "week"), 7),
         (expert_spend.spend_key("e", "day"), 7),
     ]
@@ -57,3 +57,45 @@ async def test_get_spend_reads_the_requested_window_and_clamps(mocker) -> None:
     assert await expert_spend.get_spend("e", "day") == 0
 
     redis.get.assert_awaited_once_with(expert_spend.spend_key("e", "day"))
+
+
+@pytest.mark.asyncio
+async def test_fractional_spend_accumulates_instead_of_rounding(mocker) -> None:
+    """A chat turn under a credit must still count: it is added as a float and
+    the integer view floors only the running total."""
+    redis = MagicMock(incrbyfloat=AsyncMock(), expire=AsyncMock())
+    mocker.patch.object(expert_spend, "get_redis_async", AsyncMock(return_value=redis))
+
+    await expert_spend.add_weekly_spend("e", 0.4)
+
+    assert redis.incrbyfloat.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_spend_reads_a_float_counter_as_whole_credits(mocker) -> None:
+    redis = MagicMock(get=AsyncMock(return_value=b"12.75"))
+    mocker.patch.object(expert_spend, "get_redis_async", AsyncMock(return_value=redis))
+
+    assert await expert_spend.get_spend("e", "week") == 12
+
+
+@pytest.mark.asyncio
+async def test_a_whole_charge_lands_after_a_fractional_one() -> None:
+    """Against the stack's Redis: INCRBY refuses a key that holds a fraction,
+    so a block charge after a sub-credit chat turn would be dropped."""
+    from uuid import uuid4
+
+    from backend.data.redis_client import get_redis_async
+
+    expert_id = f"exp-{uuid4().hex}"
+    try:
+        await expert_spend.add_weekly_spend(expert_id, 0.4)
+        await expert_spend.add_weekly_spend(expert_id, 5)
+        assert await expert_spend.get_spend(expert_id, "week") == 5
+        await expert_spend.add_weekly_spend(expert_id, 0.7)
+        assert await expert_spend.get_spend(expert_id, "week") == 6
+    finally:
+        await expert_spend.reset_weekly_spend(expert_id)
+        await (await get_redis_async()).delete(
+            expert_spend.spend_key(expert_id, "week")
+        )

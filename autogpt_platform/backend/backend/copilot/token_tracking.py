@@ -20,6 +20,7 @@ from openai.types.completion_usage import PromptTokensDetails
 from backend.copilot.credit_billing import credit_billed_turn, record_credit_billed_cost
 from backend.copilot.trial_cost_context import get_trial_cost_context
 from backend.data.db_accessors import platform_cost_db
+from backend.data.expert_spend import add_weekly_spend
 from backend.data.platform_cost import PlatformCostEntry, usd_to_microdollars
 
 from .context import get_current_envelope
@@ -119,6 +120,9 @@ async def drain_pending_cost_logs(timeout: float = 5.0) -> None:
             timeout,
         )
 
+
+# 100 credits = $1, so one credit is 10,000 microdollars.
+_MICRODOLLARS_PER_CREDIT = 10_000
 
 # Identifiers used by PlatformCostLog for copilot turns (not tied to a real
 # block/credential in the block_cost_config or credentials_store tables).
@@ -257,6 +261,23 @@ async def persist_and_record_usage(
                 cost_float = val
 
     cost_microdollars = usd_to_microdollars(cost_float)
+
+    # A turn in an expert's chat is that expert's spend, whoever the callers
+    # remembered to name: the session knows its owner.
+    if expert_id is None and session is not None:
+        expert_id = session.expert_id
+
+    if (
+        charge_plan
+        and expert_id
+        and cost_microdollars is not None
+        and cost_microdollars > 0
+    ):
+        # The expert's spend counters track what its work costs, not what the
+        # user's plan allows: they are fed whether the global limits are
+        # on, off (-1) or the install has no credits at all. add_weekly_spend
+        # never raises.
+        await add_weekly_spend(expert_id, cost_microdollars / _MICRODOLLARS_PER_CREDIT)
 
     if charge_plan and cost_microdollars is not None and cost_microdollars > 0:
         # A turn billed to credits is charged to the credit balance as its cost
