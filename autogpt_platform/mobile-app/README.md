@@ -146,15 +146,13 @@ Builds read the profile's `env` in `eas.json`, then the EAS environment named by
 
 ### Over-the-air updates
 
-A JavaScript-only fix can reach phones without a store release. Each profile builds on its own channel (`dev`, `production`), and an update only reaches builds of the same `version` (the `appVersion` runtime policy), so any native change needs a new version and a store build. Version 0.4.0 is one: it adds the Siri and Shortcuts actions, so 0.3.x phones get no update until they install the 0.4.0 store build. The prompt link itself is JavaScript.
+A JavaScript-only fix can reach phones without a store release. Each profile builds on its own channel (`dev`, `production`), and an update only reaches builds of the same `version` (the `appVersion` runtime policy), so any native change needs a new version and a store build. Version 0.4.0 is one: it adds the Siri and Shortcuts actions, the iOS share extension and Android's share targets, so 0.3.x phones get no update until they install the 0.4.0 store build. The prompt link itself is JavaScript.
 
 ```sh
 pnpm update:production   # or pnpm update:dev
 ```
 
 The scripts set the channel's server addresses themselves, because `eas update` doesn't read a build profile's `env`, then upload the update's source maps to Sentry (needs `SENTRY_AUTH_TOKEN` in your shell). A phone downloads an update at launch and runs it from the next launch.
-
-Version 0.4.0 added the iOS share extension and Android's share targets, so it needs a store build; an update can't bring sharing to a 0.3.x build.
 
 ### Minimum version
 
