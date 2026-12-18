@@ -13,17 +13,28 @@ interface Props {
   onClose: () => void;
 }
 
+const AMOUNT_ERROR = "Enter a dollar amount like 25 or 12.50";
+
 export function EditBudgetDialog({ expert, open, onClose }: Props) {
-  const { value, setValue, isInvalid, isPending, save } = useEditBudgetDialog({
-    expert,
-    open,
-    onClose,
-  });
+  const {
+    value,
+    setValue,
+    dailyValue,
+    setDailyValue,
+    fiveHourValue,
+    setFiveHourValue,
+    weeklyInvalid,
+    dailyInvalid,
+    fiveHourInvalid,
+    isInvalid,
+    isPending,
+    save,
+  } = useEditBudgetDialog({ expert, open, onClose });
 
   return (
     <Dialog
       variant="compact"
-      title="Weekly budget"
+      title="Budget limits"
       styling={{ maxWidth: "24rem" }}
       controlled={{
         isOpen: open,
@@ -42,15 +53,47 @@ export function EditBudgetDialog({ expert, open, onClose }: Props) {
               labelVariant="small"
               placeholder="e.g. 25"
               value={value}
-              error={
-                isInvalid ? "Enter a dollar amount like 25 or 12.50" : undefined
-              }
+              error={weeklyInvalid ? AMOUNT_ERROR : undefined}
               onChange={(event) => setValue(event.target.value)}
               wrapperClassName="!mb-0"
             />
             <Text variant="small" tone="muted">
               What {expert.name} may spend each week, in dollars. Leave empty
               for the default, or enter 0 to remove the cap.
+            </Text>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Input
+              id="expert-daily-budget"
+              size="small"
+              label="Daily limit (optional)"
+              labelVariant="small"
+              placeholder="No limit"
+              value={dailyValue}
+              error={dailyInvalid ? AMOUNT_ERROR : undefined}
+              onChange={(event) => setDailyValue(event.target.value)}
+              wrapperClassName="!mb-0"
+            />
+            <Text variant="small" tone="muted">
+              Pauses new runs for the rest of the day (UTC). Leave empty for no
+              limit.
+            </Text>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Input
+              id="expert-five-hour-budget"
+              size="small"
+              label="5-hour limit (optional)"
+              labelVariant="small"
+              placeholder="No limit"
+              value={fiveHourValue}
+              error={fiveHourInvalid ? AMOUNT_ERROR : undefined}
+              onChange={(event) => setFiveHourValue(event.target.value)}
+              wrapperClassName="!mb-0"
+            />
+            <Text variant="small" tone="muted">
+              Pauses new runs until the next 5-hour block starts (00, 05, 10, 15
+              and 20 UTC). Leave empty for no limit.
             </Text>
           </div>
           <div className="flex justify-end gap-2">

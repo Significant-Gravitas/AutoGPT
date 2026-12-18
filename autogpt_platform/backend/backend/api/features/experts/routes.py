@@ -27,6 +27,7 @@ from backend.api.features.experts.models import (
     Expert,
     ExpertActivity,
     ExpertAvatarUpdate,
+    ExpertBudgetReset,
     ExpertBudgetUpdate,
     ExpertCredentialRef,
     ExpertDetachPreview,
@@ -648,9 +649,39 @@ async def update_expert_budget(
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> Expert:
     try:
-        return await experts_db.update_budget(user_id, expert_id, request.weekly_budget)
+        return await experts_db.update_budget(
+            user_id,
+            expert_id,
+            request.weekly_budget,
+            daily_budget=request.daily_budget,
+            five_hour_budget=request.five_hour_budget,
+            fields=set(request.model_fields_set),
+        )
     except experts_db.ExpertNotFoundError as e:
         raise fastapi.HTTPException(status_code=404, detail=str(e))
+
+
+@router.post(
+    "/{expert_id}/budget/reset",
+    operation_id="reset_expert_budget_window",
+    responses={
+        404: {"description": "Expert not found"},
+        503: {"description": "Could not reach the spend counter"},
+    },
+)
+async def reset_expert_budget_window(
+    expert_id: str,
+    request: ExpertBudgetReset,
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> Expert:
+    try:
+        return await experts_db.reset_budget_window(user_id, expert_id, request.window)
+    except experts_db.ExpertNotFoundError as e:
+        raise fastapi.HTTPException(status_code=404, detail=str(e))
+    except experts_db.BudgetResetFailedError:
+        raise fastapi.HTTPException(
+            status_code=503, detail="Could not reset the spend counter, try again."
+        )
 
 
 @router.patch(

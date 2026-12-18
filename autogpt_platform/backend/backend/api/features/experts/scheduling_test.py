@@ -402,3 +402,127 @@ async def test_a_fully_defaulted_graph_still_gets_its_schedule(mocker) -> None:
     workflow_client.update_many.assert_awaited_once_with(
         where={"id": "wf-1", "scheduleId": None}, data={"scheduleId": "sched-1"}
     )
+
+
+# ─── Daily and 5-hour limits ───────────────────────────────────────────
+
+
+def _budget_row(**overrides):
+    values = {
+        "id": "expert-1",
+        "name": "Maria",
+        "isArchived": False,
+        "schedulesPausedAt": None,
+        "weeklyBudget": None,
+        "dailyBudget": None,
+        "fiveHourBudget": None,
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def _gate_mocks(mocker, row, spends: dict[str, int]):
+    expert_client = mocker.MagicMock()
+    expert_client.find_first = AsyncMock(return_value=row)
+    mocker.patch.object(prisma.models.Expert, "prisma", return_value=expert_client)
+
+    async def read(_expert_id: str, window: str) -> int:
+        return spends.get(window, 0)
+
+    mocker.patch.object(scheduling, "get_spend", side_effect=read)
+    mocker.patch.object(
+        scheduling,
+        "get_weekly_spend",
+        new=AsyncMock(return_value=spends.get("week", 0)),
+    )
+    pause = mocker.patch.object(
+        scheduling, "pause_expert_schedules", new=AsyncMock(return_value=True)
+    )
+    post = mocker.patch.object(
+        scheduling.chat_db, "append_expert_run_message", new=AsyncMock()
+    )
+    return pause, post
+
+
+def test_short_budgets_are_none_unless_a_positive_cap_is_set() -> None:
+    assert scheduling.effective_daily_budget(_budget_row()) is None
+    assert scheduling.effective_daily_budget(_budget_row(dailyBudget=0)) is None
+    assert scheduling.effective_daily_budget(_budget_row(dailyBudget=300)) == 300
+    assert scheduling.effective_five_hour_budget(_budget_row()) is None
+    assert scheduling.effective_five_hour_budget(_budget_row(fiveHourBudget=120)) == 120
+
+
+@pytest.mark.asyncio
+async def test_five_hour_limit_blocks_the_run_without_pausing_schedules(
+    mocker,
+) -> None:
+    pause, post = _gate_mocks(
+        mocker, _budget_row(fiveHourBudget=100), {"fivehour": 100, "week": 10}
+    )
+
+    with pytest.raises(ExpertRunPausedError, match="5-hour"):
+        await scheduling.enforce_expert_run_budget("owner", "expert-1")
+
+    # It clears itself when the bucket rolls over, so nothing is paused.
+    pause.assert_not_awaited()
+    post.assert_awaited_once()
+    assert "resets at" in post.await_args.kwargs["content"]
+
+
+@pytest.mark.asyncio
+async def test_daily_limit_blocks_the_run_without_pausing_schedules(mocker) -> None:
+    pause, post = _gate_mocks(
+        mocker, _budget_row(dailyBudget=200), {"day": 250, "fivehour": 10}
+    )
+
+    with pytest.raises(ExpertRunPausedError, match="daily"):
+        await scheduling.enforce_expert_run_budget("owner", "expert-1")
+
+    pause.assert_not_awaited()
+    post.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_runs_pass_while_under_every_limit(mocker) -> None:
+    pause, post = _gate_mocks(
+        mocker,
+        _budget_row(dailyBudget=200, fiveHourBudget=100, weeklyBudget=1_000),
+        {"day": 199, "fivehour": 99, "week": 10},
+    )
+
+    await scheduling.enforce_expert_run_budget("owner", "expert-1")
+
+    pause.assert_not_awaited()
+    post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_limits_left_unset_are_never_read(mocker) -> None:
+    _gate_mocks(mocker, _budget_row(weeklyBudget=1_000), {})
+
+    await scheduling.enforce_expert_run_budget("owner", "expert-1")
+
+    scheduling.get_spend.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_weekly_cap_still_pauses_when_short_limits_are_fine(mocker) -> None:
+    pause, _post = _gate_mocks(
+        mocker,
+        _budget_row(dailyBudget=10_000, weeklyBudget=100),
+        {"day": 5, "week": 150},
+    )
+
+    with pytest.raises(ExpertRunPausedError, match="weekly"):
+        await scheduling.enforce_expert_run_budget("owner", "expert-1")
+
+    pause.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_thread_post_does_not_change_the_decision(mocker) -> None:
+    _pause, post = _gate_mocks(mocker, _budget_row(dailyBudget=100), {"day": 100})
+    post.side_effect = RuntimeError("db down")
+
+    with pytest.raises(ExpertRunPausedError, match="daily"):
+        await scheduling.enforce_expert_run_budget("owner", "expert-1")

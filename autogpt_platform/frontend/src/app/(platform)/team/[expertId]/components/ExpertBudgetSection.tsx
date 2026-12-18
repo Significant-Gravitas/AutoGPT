@@ -10,6 +10,7 @@ import { useState } from "react";
 import { SpendMeter } from "../../components/ExpertTeamCard/components/SpendMeter";
 import { getWeeklySpend } from "../../helpers";
 import { EditBudgetDialog } from "./EditBudgetDialog/EditBudgetDialog";
+import { ShortWindowMeter } from "./ShortWindowMeter";
 
 interface Props {
   expert: Expert;
@@ -73,6 +74,8 @@ export function ExpertBudgetSection({ expert, color, className }: Props) {
         muted={!weeklySpend}
         color={color}
       />
+      <ShortWindowMeter expert={expert} window="fivehour" color={color} />
+      <ShortWindowMeter expert={expert} window="day" color={color} />
       <EditBudgetDialog
         expert={expert}
         open={isEditOpen}

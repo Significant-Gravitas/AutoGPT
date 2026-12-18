@@ -164,6 +164,22 @@ export function getWeeklySpend(expert: Expert) {
   return { spent: expert.weekly_spend ?? 0, budget: expert.weekly_budget };
 }
 
+export type ShortSpendWindow = "day" | "fivehour";
+
+// The optional daily and 5-hour caps. Null when the cap is not set (the
+// backend treats a null or 0 cap as no limit).
+export function getShortWindowSpend(expert: Expert, window: ShortSpendWindow) {
+  const isDay = window === "day";
+  const budget = isDay ? expert.daily_budget : expert.five_hour_budget;
+  if (budget == null || budget <= 0) return null;
+  return {
+    spent: (isDay ? expert.daily_spend : expert.five_hour_spend) ?? 0,
+    budget,
+    resetsAt:
+      (isDay ? expert.daily_resets_at : expert.five_hour_resets_at) ?? null,
+  };
+}
+
 export type ExpertRosterStatus = "idle" | "working" | "needs-you";
 
 // Missing setup is not a card status: the Setup needed card above the

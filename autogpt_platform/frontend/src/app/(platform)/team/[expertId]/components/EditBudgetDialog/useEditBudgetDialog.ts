@@ -23,19 +23,41 @@ function toUsdInput(credits: number | null | undefined) {
   return Number.isInteger(dollars) ? String(dollars) : dollars.toFixed(2);
 }
 
-export function useEditBudgetDialog({ expert, open, onClose }: Args) {
-  const queryClient = useQueryClient();
-  const [value, setValue] = useState(() => toUsdInput(expert.weekly_budget));
-
-  useEffect(() => {
-    if (open) setValue(toUsdInput(expert.weekly_budget));
-  }, [open, expert.weekly_budget]);
-
+// An empty box means "not set"; anything else must be a dollar amount.
+function parseField(value: string) {
   const trimmed = value.trim();
   const credits = trimmed
     ? parseUsdToCredits(trimmed, WEEKLY_BUDGET_MAX_CREDITS)
     : null;
-  const isInvalid = trimmed.length > 0 && credits === null;
+  return { credits, isInvalid: trimmed.length > 0 && credits === null };
+}
+
+export function useEditBudgetDialog({ expert, open, onClose }: Args) {
+  const queryClient = useQueryClient();
+  const [value, setValue] = useState(() => toUsdInput(expert.weekly_budget));
+  const [dailyValue, setDailyValue] = useState(() =>
+    toUsdInput(expert.daily_budget),
+  );
+  const [fiveHourValue, setFiveHourValue] = useState(() =>
+    toUsdInput(expert.five_hour_budget),
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    setValue(toUsdInput(expert.weekly_budget));
+    setDailyValue(toUsdInput(expert.daily_budget));
+    setFiveHourValue(toUsdInput(expert.five_hour_budget));
+  }, [
+    open,
+    expert.weekly_budget,
+    expert.daily_budget,
+    expert.five_hour_budget,
+  ]);
+
+  const weekly = parseField(value);
+  const daily = parseField(dailyValue);
+  const fiveHour = parseField(fiveHourValue);
+  const isInvalid = weekly.isInvalid || daily.isInvalid || fiveHour.isInvalid;
 
   const { mutate, isPending } = useUpdateExpertBudget({
     mutation: {
@@ -60,8 +82,41 @@ export function useEditBudgetDialog({ expert, open, onClose }: Args) {
   function save(event: FormEvent) {
     event.preventDefault();
     if (isInvalid || isPending) return;
-    mutate({ expertId: expert.id, data: { weekly_budget: credits } });
+    // Send only the caps the owner changed, so saving one never rewrites
+    // the others.
+    const data: {
+      weekly_budget?: number | null;
+      daily_budget?: number | null;
+      five_hour_budget?: number | null;
+    } = {};
+    if (weekly.credits !== (expert.weekly_budget ?? null)) {
+      data.weekly_budget = weekly.credits;
+    }
+    if (daily.credits !== (expert.daily_budget ?? null)) {
+      data.daily_budget = daily.credits;
+    }
+    if (fiveHour.credits !== (expert.five_hour_budget ?? null)) {
+      data.five_hour_budget = fiveHour.credits;
+    }
+    if (Object.keys(data).length === 0) {
+      onClose();
+      return;
+    }
+    mutate({ expertId: expert.id, data });
   }
 
-  return { value, setValue, isInvalid, isPending, save };
+  return {
+    value,
+    setValue,
+    dailyValue,
+    setDailyValue,
+    fiveHourValue,
+    setFiveHourValue,
+    weeklyInvalid: weekly.isInvalid,
+    dailyInvalid: daily.isInvalid,
+    fiveHourInvalid: fiveHour.isInvalid,
+    isInvalid,
+    isPending,
+    save,
+  };
 }

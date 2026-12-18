@@ -13,6 +13,7 @@ import {
   getUpdateExpertSkillsMockHandler200,
   getUpdateExpertAvatarMockHandler,
   getUpdateExpertBudgetMockHandler,
+  getResetExpertBudgetWindowMockHandler,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import {
   getGetV2GetLibraryAgentsByIdsMockHandler200,
@@ -1355,7 +1356,7 @@ describe("ExpertDetailPage", () => {
     await user.click(
       await screen.findByRole("button", { name: "Edit budget" }),
     );
-    const dialog = screen.getByRole("dialog", { name: "Weekly budget" });
+    const dialog = screen.getByRole("dialog", { name: "Budget limits" });
     const input = within(dialog).getByRole("textbox", {
       name: "Weekly budget",
     });
@@ -1368,9 +1369,112 @@ describe("ExpertDetailPage", () => {
     await waitFor(() => expect(bodies).toEqual([{ weekly_budget: 2500 }]));
     await waitFor(() =>
       expect(
-        screen.queryByRole("dialog", { name: "Weekly budget" }),
+        screen.queryByRole("dialog", { name: "Budget limits" }),
       ).toBeNull(),
     );
+  });
+
+  test("sends only the limit that changed when saving the budget", async () => {
+    const bodies: unknown[] = [];
+    server.use(
+      getGetExpertMockHandler(() => ({
+        ...maria,
+        weekly_budget: 2500,
+        daily_budget: 1000,
+      })),
+      getUpdateExpertBudgetMockHandler(async ({ request }) => {
+        bodies.push(await request.clone().json());
+        return { ...maria, weekly_budget: 2500, daily_budget: 1000 };
+      }),
+    );
+    const user = userEvent.setup();
+    render(<ExpertDetailPage />);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Edit budget" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Budget limits" });
+    await user.type(
+      within(dialog).getByRole("textbox", { name: "5-hour limit (optional)" }),
+      "5",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Save budget" }),
+    );
+
+    await waitFor(() => expect(bodies).toEqual([{ five_hour_budget: 500 }]));
+  });
+
+  test("clearing the daily limit sends null for it alone", async () => {
+    const bodies: unknown[] = [];
+    server.use(
+      getGetExpertMockHandler(() => ({ ...maria, daily_budget: 1000 })),
+      getUpdateExpertBudgetMockHandler(async ({ request }) => {
+        bodies.push(await request.clone().json());
+        return maria;
+      }),
+    );
+    const user = userEvent.setup();
+    render(<ExpertDetailPage />);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Edit budget" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Budget limits" });
+    await user.clear(
+      within(dialog).getByRole("textbox", { name: "Daily limit (optional)" }),
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Save budget" }),
+    );
+
+    await waitFor(() => expect(bodies).toEqual([{ daily_budget: null }]));
+  });
+
+  test("shows the optional limits only when set, and resets one on click", async () => {
+    const bodies: unknown[] = [];
+    server.use(
+      getGetExpertMockHandler(() => ({
+        ...maria,
+        daily_budget: 1000,
+        daily_spend: 400,
+        five_hour_budget: 500,
+        five_hour_spend: 500,
+        five_hour_resets_at: "2026-12-18T15:00:00Z",
+      })),
+      getResetExpertBudgetWindowMockHandler(async ({ request }) => {
+        bodies.push(await request.clone().json());
+        return maria;
+      }),
+    );
+    const user = userEvent.setup();
+    render(<ExpertDetailPage />);
+
+    expect(
+      await screen.findByRole("progressbar", { name: "5-hour spend" }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("progressbar", { name: "Daily spend" }),
+    ).toBeDefined();
+    expect(screen.getByText(/paused until/)).toBeDefined();
+
+    await user.click(
+      screen.getByRole("button", { name: "Reset 5-hour spend" }),
+    );
+
+    await waitFor(() => expect(bodies).toEqual([{ window: "fivehour" }]));
+  });
+
+  test("hides the daily and 5-hour meters when no limit is set", async () => {
+    render(<ExpertDetailPage />);
+
+    await screen.findByRole("region", { name: "Maria budget" });
+    expect(
+      screen.queryByRole("progressbar", { name: "Daily spend" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("progressbar", { name: "5-hour spend" }),
+    ).toBeNull();
   });
 
   test("opening the chat closes the Soul panel and vice versa", async () => {

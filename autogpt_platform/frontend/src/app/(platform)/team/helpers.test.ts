@@ -9,6 +9,7 @@ import {
   getAssignToastTitle,
   getExpertCover,
   getExpertRosterStatus,
+  getShortWindowSpend,
   groupExpertsByPods,
 } from "./helpers";
 
@@ -298,5 +299,47 @@ describe("getExpertCover", () => {
         id: "expert-4",
       }),
     ).toEqual({ art: null, color: "#A5B09A" });
+  });
+});
+
+describe("getShortWindowSpend", () => {
+  test("is null while the cap is unset or zero", () => {
+    const expert = makeExpert("a");
+    expect(getShortWindowSpend(expert, "day")).toBeNull();
+    expect(getShortWindowSpend(expert, "fivehour")).toBeNull();
+    expect(
+      getShortWindowSpend({ ...expert, daily_budget: 0 }, "day"),
+    ).toBeNull();
+  });
+
+  test("reads each window from its own fields", () => {
+    const expert = {
+      ...makeExpert("a"),
+      daily_budget: 1000,
+      daily_spend: 250,
+      daily_resets_at: "2026-12-19T00:00:00Z",
+      five_hour_budget: 300,
+      five_hour_spend: 120,
+      five_hour_resets_at: "2026-12-18T15:00:00Z",
+    };
+    expect(getShortWindowSpend(expert, "day")).toEqual({
+      spent: 250,
+      budget: 1000,
+      resetsAt: "2026-12-19T00:00:00Z",
+    });
+    expect(getShortWindowSpend(expert, "fivehour")).toEqual({
+      spent: 120,
+      budget: 300,
+      resetsAt: "2026-12-18T15:00:00Z",
+    });
+  });
+
+  test("defaults the spend to zero before any is recorded", () => {
+    const expert = { ...makeExpert("a"), daily_budget: 500 };
+    expect(getShortWindowSpend(expert, "day")).toEqual({
+      spent: 0,
+      budget: 500,
+      resetsAt: null,
+    });
   });
 });

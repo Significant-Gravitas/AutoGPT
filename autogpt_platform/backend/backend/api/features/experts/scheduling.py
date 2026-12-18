@@ -20,7 +20,14 @@ from backend.api.features.experts.errors import ExpertScheduleCleanupError
 from backend.api.features.experts.models import ExpertDetachPreview
 from backend.copilot import db as chat_db
 from backend.copilot.dream.registry import sync_expert_scope
-from backend.data.expert_spend import get_weekly_spend, reset_weekly_spend
+from backend.data.expert_spend import (
+    SpendWindow,
+    get_spend,
+    get_weekly_spend,
+    reset_weekly_spend,
+    spend_key,
+    window_end,
+)
 from backend.data.model import CredentialsMetaInput
 from backend.data.user import get_user_by_id
 from backend.util.clients import get_scheduler_client
@@ -50,6 +57,20 @@ def effective_weekly_budget(row: prisma.models.Expert) -> int | None:
         else settings.config.expert_weekly_credit_budget_default
     )
     return budget if budget > 0 else None
+
+
+def _optional_cap(value: object) -> int | None:
+    return value if isinstance(value, int) and value > 0 else None
+
+
+def effective_daily_budget(row: prisma.models.Expert) -> int | None:
+    """The optional per-day cap, or None when the owner set none."""
+    return _optional_cap(row.dailyBudget)
+
+
+def effective_five_hour_budget(row: prisma.models.Expert) -> int | None:
+    """The optional per-5-hour cap, or None when the owner set none."""
+    return _optional_cap(row.fiveHourBudget)
 
 
 async def create_workflow_schedule(
@@ -541,6 +562,7 @@ async def enforce_expert_run_budget(user_id: str, expert_id: str) -> None:
         )
     if expert.schedulesPausedAt is not None:
         raise ExpertRunPausedError(f"{expert.name}'s schedules are paused.", expert_id)
+    await _enforce_short_windows(user_id, expert)
     budget = effective_weekly_budget(expert)
     if budget is None:
         return
@@ -559,6 +581,71 @@ async def enforce_expert_run_budget(user_id: str, expert_id: str) -> None:
         )
     if spent >= int(budget * _BUDGET_WARN_FRACTION):
         await _post_budget_message(user_id, expert, spent, budget, breached=False)
+
+
+_WINDOW_LABELS: dict[SpendWindow, str] = {
+    "day": "daily",
+    "fivehour": "5-hour",
+}
+
+
+async def _enforce_short_windows(user_id: str, expert: prisma.models.Expert) -> None:
+    """Block the run when a daily or 5-hour cap is spent. These caps never
+    pause the schedules: the counter restarts on its own when the window
+    rolls over, so runs resume then (or at once on the owner's reset), and
+    the blocked fires are simply skipped. One thread message per window."""
+    caps: list[tuple[SpendWindow, int | None]] = [
+        ("fivehour", effective_five_hour_budget(expert)),
+        ("day", effective_daily_budget(expert)),
+    ]
+    for window, cap in caps:
+        if cap is None:
+            continue
+        spent = await get_spend(expert.id, window)
+        if spent < cap:
+            continue
+        await _post_window_message(user_id, expert, window, spent, cap)
+        label = _WINDOW_LABELS[window]
+        raise ExpertRunPausedError(
+            f"{expert.name} hit her {label} credit limit ({spent}/{cap}); "
+            "scheduled runs resume when it resets.",
+            expert.id,
+        )
+
+
+async def _post_window_message(
+    user_id: str,
+    expert: prisma.models.Expert,
+    window: SpendWindow,
+    spent: int,
+    cap: int,
+) -> None:
+    """Tell the owner a short limit stopped a run. Deduped per expert per
+    window bucket via the deterministic message id; never raises."""
+    now = datetime.now(timezone.utc)
+    label = _WINDOW_LABELS[window]
+    bucket = spend_key(expert.id, window, now).rsplit(":", 1)[-1]
+    message_id = str(
+        uuid.uuid5(_POST_NAMESPACE, f"budget-{window}:{expert.id}:{bucket}")
+    )
+    resets = window_end(window, now).strftime("%H:%M UTC")
+    content = (
+        f"I've reached my {label} credit limit ({spent} of {cap} credits), "
+        f"so new scheduled runs wait until it resets at {resets}. You can "
+        "also reset it from the Team page."
+    )
+    try:
+        await chat_db.append_expert_run_message(
+            user_id=user_id,
+            expert_id=expert.id,
+            content=content,
+            message_id=message_id,
+        )
+    except Exception as e:
+        logger.warning(
+            f"Failed to post {window} limit message for expert #{expert.id}: "
+            f"{type(e).__name__}: {e}"
+        )
 
 
 async def _post_budget_message(
