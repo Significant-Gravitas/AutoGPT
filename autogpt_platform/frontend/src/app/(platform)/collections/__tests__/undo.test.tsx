@@ -397,11 +397,14 @@ test("a row's own history sends one put back at a time", async () => {
   const panel = within(await screen.findByRole("dialog"));
   const putBack = await panel.findByRole("button", { name: "Put it back" });
 
-  await userEvent.click(putBack);
-  await waitFor(() => expect(writes).toHaveLength(1));
-  await waitFor(() => expect(putBack.hasAttribute("disabled")).toBe(true));
-  await userEvent.click(putBack);
-  answer();
+  try {
+    await userEvent.click(putBack);
+    await waitFor(() => expect(writes).toHaveLength(1));
+    await waitFor(() => expect(putBack.hasAttribute("disabled")).toBe(true));
+    await userEvent.click(putBack);
+  } finally {
+    answer();
+  }
 
   await waitFor(() => expect(putBack.hasAttribute("disabled")).toBe(false));
   expect(writes).toHaveLength(1);
