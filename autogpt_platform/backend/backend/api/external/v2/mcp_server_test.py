@@ -784,12 +784,7 @@ async def test_only_a_tool_that_spends_platform_money_checks_the_allowance(
 def test_a_run_agent_call_is_a_paid_run_as_the_tool_reads_it(
     args: dict[str, Any], paid_run: bool
 ):
-    assert starts_a_paid_run("run_agent", args) is paid_run
-
-
-def test_another_tools_call_is_no_paid_run():
-    """Even with arguments `run_agent` would read as a run."""
-    assert not starts_a_paid_run("validate_agent_graph", {})
+    assert starts_a_paid_run(args) is paid_run
 
 
 @pytest.mark.parametrize(

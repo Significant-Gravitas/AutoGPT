@@ -14,10 +14,8 @@ refused. Refusals come back as the tool's own error JSON.
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Awaitable, Callable, Protocol
+from typing import Any, Awaitable, Callable, Protocol
 
-import anyio
 from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
 from starlette import status
@@ -88,7 +86,7 @@ async def run_with_retry_key(
         key = retry_key(sent_key)
     except ValueError as e:
         return _error(str(e), "idempotency_key_invalid")
-    if not starts_a_paid_run(tool_name, args):
+    if key is None or not starts_a_paid_run(args):
         return await run()
     claim = RunClaim(
         key=key,
@@ -97,51 +95,18 @@ async def run_with_retry_key(
         team_id=tenant.team_id,
         fingerprint=request_fingerprint(tool=tool_name, arguments=args),
     )
-    async with _finishing(claim):
-        if key is None:
-            return await _run_recorded(claim, run)
-        return await _keyed_run(claim, key, tenant, run)
-
-
-@asynccontextmanager
-async def _finishing(claim: RunClaim) -> AsyncIterator[None]:
-    """A paid run's call, run to the end whatever its client does, then its
-    key freed if it recorded no run.
-
-    The SDK cancels the call of a client that disconnects. Cut off halfway, a
-    call could queue a run it never bills, counts or records, or leave its key
-    held with no run, refusing the retry as in flight until the key expires,
-    or freed with the run already queued, so the retry starts it again. So it
-    runs to its end, a wait for the run's result included. One that fails or
-    is cancelled once its run is recorded keeps the key.
-    """
-    with anyio.CancelScope(shield=True):
-        try:
-            yield
-        finally:
-            await claim.release()  # a no-op once a run was recorded
-
-
-async def _keyed_run(
-    claim: RunClaim,
-    key: str,
-    tenant: Tenant,
-    run: Callable[[], Awaitable[ToolReply]],
-) -> ToolReply:
-    """The call under the key it sent: refused, answered from the run the key
-    already names, or run with its run recorded against the key."""
     try:
         await claim_key(claim)
     except HTTPException as e:
         return _refusal(_REFUSALS.get(e.status_code, _UNAVAILABLE), key)
-    if claim.existing_run_id is None:
-        return await _run_recorded(claim, run)
-    try:
-        return await _replay(claim.existing_run_id, tenant)
-    except Exception:
-        # As for the tool itself: the caller gets no internal error text.
-        logger.exception("Could not read back the run a retry key started")
-        return _refusal(_UNAVAILABLE, key)
+    if claim.existing_run_id is not None:
+        try:
+            return await _replay(claim.existing_run_id, tenant)
+        except Exception:
+            # As for the tool itself: the caller gets no internal error text.
+            logger.exception("Could not read back the run a retry key started")
+            return _refusal(_UNAVAILABLE, key)
+    return await _run_recorded(claim, run)
 
 
 async def _run_recorded(
@@ -149,24 +114,27 @@ async def _run_recorded(
 ) -> ToolReply:
     """The call, with its run recorded against the key the moment it is queued.
 
-    A reply naming a run the hook didn't report is recorded too, so a run
-    started outside the hook still keeps its key.
+    A call that fails or is cancelled after that keeps the key; one that queued
+    nothing frees it. A reply naming a run the hook didn't report is recorded
+    too, so a run started outside the hook still keeps its key.
     """
 
     async def record(run_id: str) -> None:
         if claim.run_id is not None:
             return  # the key stays on the first run the call queued
         claim.run_id = run_id  # the run's key from here, however the call ends
-        # Shielded on its own too: `_finishing` holds off a disconnect, not a
-        # cancel of the task itself, and a write cut off would leave the key
-        # on no run, refusing every retry as in flight until it expires.
+        # Shielded: a write cut off by a cancelled call would leave the key on
+        # no run, refusing every retry as in flight until it expires.
         await asyncio.shield(claim.record(run_id))
 
-    with reporting_started_runs(record):
-        reply = await run()
-    if claim.run_id is None and (run_id := _started_run(reply)):
-        await record(run_id)
-    return reply
+    try:
+        with reporting_started_runs(record):
+            reply = await run()
+        if claim.run_id is None and (run_id := _started_run(reply)):
+            await record(run_id)
+        return reply
+    finally:
+        await claim.release()  # a no-op once a run was recorded
 
 
 def _started_run(reply: ToolReply) -> str | None:

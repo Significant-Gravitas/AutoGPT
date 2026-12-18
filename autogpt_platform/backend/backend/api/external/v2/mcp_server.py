@@ -15,8 +15,9 @@ required permissions are satisfied by the caller's API key / OAuth token.
 import logging
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
-from typing import Any, AsyncIterator, Optional, Sequence
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Sequence
 
+import anyio
 import pydantic
 from autogpt_libs.auth.closed_accounts import AccountState, get_account_state
 from mcp.server.auth.middleware.auth_context import get_access_token
@@ -646,7 +647,7 @@ def _mcp_tool(tool: BaseTool, required_perms: Sequence[APIKeyPermission]) -> MCP
     required_scopes = [p.value for p in required_perms]
     hints = tool_hints(tool.name)
     return MCPTool(
-        fn=_create_tool_handler(tool, required_scopes),
+        fn=_to_the_end(_create_tool_handler(tool, required_scopes)),
         name=tool.name,
         title=hints.title,
         description=tool.external_description,
@@ -657,6 +658,26 @@ def _mcp_tool(tool: BaseTool, required_perms: Sequence[APIKeyPermission]) -> MCP
         annotations=hints,
         meta={META_KEY_REQUIRED_SCOPES: required_scopes},
     )
+
+
+ToolHandler = Callable[..., Awaitable[str | CallToolResult]]
+
+
+def _to_the_end(handler: ToolHandler) -> ToolHandler:
+    """`handler`, run to its end even if the client disconnects.
+
+    The SDK answers a disconnect by cancelling the call. Cut off halfway, a
+    call could queue a run it never bills, counts or records against its retry
+    key, register a webhook it never saves, or leave a schedule unmade, and
+    the client, gone, hears nothing. So every call finishes, and only its
+    answer is lost.
+    """
+
+    async def to_the_end(ctx: Context, **kwargs: Any) -> str | CallToolResult:
+        with anyio.fail_after(None, shield=True):  # the shield, with no deadline
+            return await handler(ctx, **kwargs)
+
+    return to_the_end
 
 
 # ---------------------------------------------------------------------------

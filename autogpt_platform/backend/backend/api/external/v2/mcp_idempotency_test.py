@@ -419,18 +419,22 @@ async def test_a_call_cancelled_after_queueing_its_run_keeps_its_key(
     [LATEST_MODERN_VERSION, LATEST_HANDSHAKE_VERSION],
     ids=["2026-07-28", "handshake"],
 )
-@pytest.mark.parametrize("sent", [{RETRY_KEY: "k-1"}, {}], ids=["key", "no-key"])
-async def test_a_run_whose_client_hangs_up_before_it_is_queued_is_still_queued(
+@pytest.mark.parametrize(
+    "sent",
+    [{RETRY_KEY: "k-1"}, {}, {"cron": "0 9 * * *", "schedule_name": "Daily"}],
+    ids=["run-with-key", "run", "schedule"],
+)
+async def test_a_call_whose_client_hangs_up_midway_still_finishes(
     tool: mock.AsyncMock,
     mocker: pytest_mock.MockFixture,
     era: str,
     sent: dict[str, str],
 ):
     """The SDK cancels a call when its client disconnects, on either protocol
-    era. A call that starts a run still queues it and does what follows, such
-    as billing it, and one with a key leaves the key on the run, so a retry
-    gets that run back: neither refused as in flight until the key expires,
-    nor a second run."""
+    era. The call still finishes: a run is still queued and the steps after it
+    run, such as billing it, a schedule is still made, and a key stays on its
+    run, so a retry gets that run back: neither refused as in flight until the
+    key expires, nor a second run."""
     mocker.patch(
         "backend.api.external.v2.mcp_server.ExternalAPITokenVerifier.verify_token",
         new_callable=mock.AsyncMock,
@@ -479,7 +483,7 @@ async def test_a_run_whose_client_hangs_up_before_it_is_queued_is_still_queued(
                 await request
 
     assert steps == ["queued", "billed"]
-    if sent:
+    if RETRY_KEY in sent:
         failed, retry = await _call({**RUN, **sent})
         assert not failed and retry["execution_id"] == "run-1"
         assert tool.await_count == 1
