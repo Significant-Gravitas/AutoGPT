@@ -211,6 +211,27 @@ async def test_undoing_a_run_takes_back_each_row_nothing_changed_since(
     assert again is not None and again.values["amount"] == 1
 
 
+async def test_undo_skips_a_row_whose_old_key_another_row_has_taken_since(
+    user_id: str, deals: str, graph: str
+):
+    run = await _run(user_id, graph)
+    writer = workflow_writer(graph)
+    await db.update_row(
+        user_id, "Deals", {"deal": "Renewal 2"}, writer=writer, key="Renewal", run=run
+    )
+    await db.update_row(
+        user_id, "Deals", {"amount": 1}, writer=writer, key="Annual", run=run
+    )
+    await db.add_row(user_id, "Deals", {"deal": "Renewal"})
+
+    undone = await db.undo_run(user_id, run)
+
+    assert (undone.put_back, undone.skipped) == (1, 1)
+    annual = await db.get_row(user_id, "Deals", key="Annual")
+    assert annual is not None and annual.values["amount"] == 3400
+    assert await db.get_row(user_id, "Deals", key="Renewal 2") is not None
+
+
 async def test_undoing_a_run_drops_the_value_it_held_and_where_it_came_from(
     user_id: str, deals: str, graph: str
 ):

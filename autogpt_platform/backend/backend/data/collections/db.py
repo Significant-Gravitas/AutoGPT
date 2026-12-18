@@ -559,7 +559,8 @@ async def put_back_change(
         )
         fields = FieldSet(_fields(locked))
         merged = person_edit(_state(row), values)
-        saved = await _put_back(tx, locked, row, merged.state, fields)
+        key = await _put_back_key(tx, locked, row, merged.state, fields)
+        saved = await _put_back(tx, locked, row, merged.state, fields, key)
     (record,) = await _with_links(user_id, [saved], fields.fields)
     return PutBackResult(row=record, put_back=sorted(values), skipped=skipped)
 
@@ -1267,11 +1268,13 @@ async def _save(
 
 
 async def _put_back(
-    tx: Any, locked: Collection, row: CollectionRow, state: RowState, fields: FieldSet
+    tx: Any,
+    locked: Collection,
+    row: CollectionRow,
+    state: RowState,
+    fields: FieldSet,
+    key: str | None,
 ) -> CollectionRow:
-    key_field = _key_field(fields, locked.keyField)
-    key = key_text(state.data.get(key_field)) if key_field else None
-    await _refuse_duplicate_key(tx, locked, key, row.id)
     formulas = await computed.formulas(tx, locked.userId, locked, fields)
     saved = await _save(
         tx,
@@ -1287,6 +1290,16 @@ async def _put_back(
     )
     await formulas.finish(OWNER, TAKE_BACK)
     return saved
+
+
+async def _put_back_key(
+    tx: Any, locked: Collection, row: CollectionRow, state: RowState, fields: FieldSet
+) -> str | None:
+    """The row's key with *state* back; refused when another row has it now."""
+    key_field = _key_field(fields, locked.keyField)
+    key = key_text(state.data.get(key_field)) if key_field else None
+    await _refuse_duplicate_key(tx, locked, key, row.id)
+    return key
 
 
 async def _undo_row(
@@ -1345,7 +1358,11 @@ async def _undo_values(tx: Any, locked: Collection, plan: undo.RowPlan) -> bool:
         state.drop_held(name)
     if not values and not held:
         return False
-    await _put_back(tx, locked, row, state, fields)
+    try:
+        key = await _put_back_key(tx, locked, row, state, fields)
+    except CollectionError:
+        return False
+    await _put_back(tx, locked, row, state, fields, key)
     return True
 
 
