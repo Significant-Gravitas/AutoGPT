@@ -431,7 +431,8 @@ def _names(header: list[str]) -> list[str]:
     names: list[str] = []
     seen: set[str] = set()
     for index, raw in enumerate(header):
-        base = raw.strip()[:MAX_FIELD_NAME_CHARS] or f"column {index + 1}"
+        # A field name can't start with _, so an _id column imports as id.
+        base = raw.strip().lstrip("_ ")[:MAX_FIELD_NAME_CHARS] or f"column {index + 1}"
         name, n = base, 2
         while name.casefold() in seen:
             name, n = f"{base[: MAX_FIELD_NAME_CHARS - 4]} {n}", n + 1

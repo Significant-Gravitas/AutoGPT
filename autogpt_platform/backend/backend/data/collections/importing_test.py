@@ -33,6 +33,7 @@ def test_blank_and_repeated_headers_get_names_of_their_own() -> None:
     parsed = importing.parse_csv(b"name,,Name,name\na,b,c,d\n")
 
     assert parsed.columns == ["name", "column 2", "Name 2", "name 3"]
+    assert importing.parse_csv(b"_id,id\na,b\n").columns == ["id", "id 2"]
 
 
 def test_short_rows_are_padded_and_blank_rows_dropped() -> None:
