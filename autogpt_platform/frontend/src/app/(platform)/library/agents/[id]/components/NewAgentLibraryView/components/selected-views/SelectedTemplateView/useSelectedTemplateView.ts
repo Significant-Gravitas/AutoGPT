@@ -26,6 +26,7 @@ import { findOwnCredentialProvider } from "@/components/contextual/CredentialsIn
 import { useSavedNodeCredentials } from "../../modals/RunAgentModal/useSavedNodeCredentials";
 import { useVersionAgent } from "../shared/useVersionAgent";
 import {
+  emptyRequiredDates,
   emptyRequiredNumbers,
   missingInputsToast,
   readFormValues,
@@ -229,7 +230,9 @@ export function useSelectedTemplateView({
   function readInputs(mergedOver?: Record<string, unknown>) {
     const missing = [
       ...emptyRequiredNumbers(inputSchema, inputs),
+      ...emptyRequiredDates(inputSchema, inputs),
       ...emptyRequiredNumbers(triggerConfigSchema, triggerConfig),
+      ...emptyRequiredDates(triggerConfigSchema, triggerConfig),
     ];
     if (missing.length > 0) {
       toast(missingInputsToast(missing));
