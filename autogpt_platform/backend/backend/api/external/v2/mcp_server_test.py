@@ -24,6 +24,7 @@ from prisma.enums import APIKeyPermission
 from starlette.routing import Match
 
 from backend.api.external.v2.mcp_calls import TOOL_LIMITERS, starts_a_paid_run
+from backend.api.external.v2.mcp_idempotency import ToolReply
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_server import (
     EXTERNAL_USE_EXCLUSIONS,
@@ -264,6 +265,32 @@ async def test_a_rejected_tool_call_is_an_error_not_a_successful_denial(
     )
     with pytest.raises(ToolError, match="READ_GRAPH"):
         await handler(ctx=Context())
+
+
+async def test_arguments_read_from_the_request_never_override_those_passed_on(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """The arguments the client sent only add back what a wrapper dropped:
+    where the handler was passed a value too, that value is what runs."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token", return_value=_token()
+    )
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.check_ids_in_tenant",
+        new_callable=mock.AsyncMock,
+    )
+    run_tool = mocker.patch(
+        "backend.api.external.v2.mcp_server._run_tool",
+        new_callable=mock.AsyncMock,
+        return_value=ToolReply(text="checked"),
+    )
+    ctx = mock.Mock()
+    ctx.request_context.params = {"arguments": {"agent_json": {"nodes": ["sent"]}}}
+    handler = _create_tool_handler(TOOL_REGISTRY["validate_agent_graph"], [])
+
+    await handler(ctx, agent_json={"nodes": ["passed on"]})
+
+    assert run_tool.await_args.args[1] == {"agent_json": {"nodes": ["passed on"]}}
 
 
 def test_every_tool_is_either_exposed_or_explicitly_excluded():

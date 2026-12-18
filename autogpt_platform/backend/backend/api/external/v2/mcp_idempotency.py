@@ -108,13 +108,12 @@ async def _finishing(claim: RunClaim) -> AsyncIterator[None]:
     """A paid run's call, run to the end whatever its client does, then its
     key freed if it recorded no run.
 
-    SDK 2 cancels the call of a client that disconnects, where SDK 1 let it
-    finish. Cut off halfway, a call could queue a run it never bills, counts
-    or records, or leave its key held with no run, refusing the retry as in
-    flight until the key expires, or freed with the run already queued, so the
-    retry starts it again. So it finishes, as it did on SDK 1, a wait for the
-    run's result included. One that fails or is cancelled once its run is
-    recorded keeps the key.
+    The SDK cancels the call of a client that disconnects. Cut off halfway, a
+    call could queue a run it never bills, counts or records, or leave its key
+    held with no run, refusing the retry as in flight until the key expires,
+    or freed with the run already queued, so the retry starts it again. So it
+    runs to its end, a wait for the run's result included. One that fails or
+    is cancelled once its run is recorded keeps the key.
     """
     with anyio.CancelScope(shield=True):
         try:

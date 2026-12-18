@@ -426,11 +426,11 @@ async def test_a_run_whose_client_hangs_up_before_it_is_queued_is_still_queued(
     era: str,
     sent: dict[str, str],
 ):
-    """SDK 2 cancels a call when its client disconnects, on either protocol
-    era, where SDK 1 let it finish. A call that starts a run still queues it
-    and does what follows, such as billing it, and one with a key leaves the
-    key on the run, so a retry gets that run back: neither refused as in
-    flight until the key expires, nor a second run."""
+    """The SDK cancels a call when its client disconnects, on either protocol
+    era. A call that starts a run still queues it and does what follows, such
+    as billing it, and one with a key leaves the key on the run, so a retry
+    gets that run back: neither refused as in flight until the key expires,
+    nor a second run."""
     mocker.patch(
         "backend.api.external.v2.mcp_server.ExternalAPITokenVerifier.verify_token",
         new_callable=mock.AsyncMock,
@@ -494,8 +494,8 @@ async def test_a_call_whose_client_hangs_up_after_queueing_still_finishes(
     tool: mock.AsyncMock, mocker: pytest_mock.MockFixture, era: str
 ):
     """What a call does once its run is queued and recorded (bill it, count
-    it, wait for its result) runs to the end after its client hangs up, as on
-    SDK 1: cut off there, a queued run would go unbilled."""
+    it, wait for its result) runs to the end after its client hangs up: cut
+    off there, a queued run would go unbilled. The key stays on the run."""
     mocker.patch(
         "backend.api.external.v2.mcp_server.ExternalAPITokenVerifier.verify_token",
         new_callable=mock.AsyncMock,
@@ -540,6 +540,9 @@ async def test_a_call_whose_client_hangs_up_after_queueing_still_finishes(
                 await request
 
     assert steps == ["billed"]
+    failed, retry = await _call({**RUN, RETRY_KEY: "k-1"})
+    assert not failed and retry["execution_id"] == "run-1"
+    assert tool.await_count == 1
 
 
 async def _post_then_hang_up(
