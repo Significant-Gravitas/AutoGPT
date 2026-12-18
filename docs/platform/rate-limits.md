@@ -149,6 +149,16 @@ The **Send Email To Me** block emails your own account address from the Platform
 - **What you see:** past the limit, the block sends nothing, and its `error` output says "Already sent 20 emails to this account today, the most allowed in a day. Try again after midnight UTC."
 - **Self-hosting:** `OWNER_EMAIL_DAILY_LIMIT` (default `20`; `0` allows none).
 
+## Pages
+
+### Pages per account
+
+Otto can keep up to 50 pages for you, pinned ones included. Changing a page you already have doesn't count; a new page past that is refused, and you can delete one to add another.
+
+- **Counted per:** account.
+- **What you see:** Otto doesn't save the new page and says why: "You have the most pages one account can keep (50)".
+- Not configurable.
+
 ## Sandboxes
 
 ### Sandboxes running at once

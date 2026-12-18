@@ -104,6 +104,10 @@ class Flag(str, Enum):
     # under way can still be read, ended and finished. Fail-closed.
     ONBOARDING_INTERVIEW_VOICE = "onboarding-interview-voice"
 
+    # Workflow pages: Otto composes a page for one library workflow, shown in
+    # its library view. Off: no tool, the routes answer 404. Default off.
+    PAGES = "pages"
+
     # --- Dream-system gates (P0) ---
     #
     # No "enabled-users list" flag — per-flag targeting natively
