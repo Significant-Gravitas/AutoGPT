@@ -1,3 +1,4 @@
+import { TEST_BACKEND_BASE_URL } from "@/app/(platform)/copilot/__tests__/sse-helpers";
 import { FieldType } from "@/app/api/__generated__/models/fieldType";
 import { server } from "@/mocks/mock-server";
 import {
@@ -40,7 +41,25 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
   useGetFlag: (flag: string) => flag === "collections" && flags.collections,
 }));
 
+vi.mock("@/lib/auth/actions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth/actions")>()),
+  getWebSocketToken: async () => ({ token: "test-token" }),
+}));
+
+vi.mock("@/services/environment", async (importActual) => {
+  const actual = await importActual<typeof import("@/services/environment")>();
+  return {
+    ...actual,
+    environment: {
+      ...actual.environment,
+      getAGPTServerBaseUrl: () => TEST_BACKEND_BASE_URL,
+    },
+  };
+});
+
 const API = "/api/proxy/api";
+// The preview and the import go straight to the backend.
+const BACKEND = `${TEST_BACKEND_BASE_URL}/api`;
 const FILE = "invoice,supplier,amount\nINV-1,Oko,$40\nINV-2,Oko,$15\n";
 const CREATED = {
   id: "c-new",
@@ -69,10 +88,16 @@ function previewOf(collectionID: string | null) {
       },
       { name: "supplier", type: "text", options: [], field: null },
       { name: "amount", type: "number", unit: "$", options: [], field: null },
+      { name: "paid", type: "text", options: [], field: null },
     ],
     rows: [
-      { invoice: "INV-1", supplier: "Oko", amount: "$40" },
-      { invoice: "INV-2", supplier: "Oko", amount: "$15" },
+      {
+        invoice: "INV-1",
+        supplier: "Oko",
+        amount: "$40",
+        paid: "2026-11-30T12:00:00Z",
+      },
+      { invoice: "INV-2", supplier: "Oko", amount: "$15", paid: "" },
     ],
     total: 2,
     key_candidates: ["invoice", "amount"],
@@ -86,12 +111,12 @@ function serveImport(
   result: { held?: number } = {},
 ) {
   server.use(
-    http.post(`${API}/collections/import/preview`, async ({ request }) => {
+    http.post(`${BACKEND}/collections/import/preview`, async ({ request }) => {
       const form = await request.formData();
       sent.previewFor = (form.get("collection_id") as string | null) ?? null;
       return HttpResponse.json(previewOf(sent.previewFor));
     }),
-    http.post(`${API}/collections/import`, async ({ request }) => {
+    http.post(`${BACKEND}/collections/import`, async ({ request }) => {
       const form = await request.formData();
       sent.settings = JSON.parse(String(form.get("settings")));
       return HttpResponse.json({
@@ -122,6 +147,7 @@ test("a file becomes a new collection with the types and key the person picked",
 
   const dialog = await chooseFile();
   await within(dialog).findByText("invoices.csv: 2 rows.");
+  expect(within(dialog).getByText("2026-11-30T12:00:00Z")).toBeTruthy();
   expect(sent.previewFor).toBeNull();
   await userEvent.click(within(dialog).getByLabelText("Type of supplier"));
   expect(
@@ -168,7 +194,9 @@ test("into an existing collection, its own fields keep their types, a new one ta
   const dialog = await chooseFile();
   await within(dialog).findByText(/Rows whose invoice matches a row here/);
   expect(sent.previewFor).toBe("invoices");
-  expect(within(dialog).getByText("New fields: supplier, amount")).toBeTruthy();
+  expect(
+    within(dialog).getByText("New fields: supplier, amount, paid"),
+  ).toBeTruthy();
   expect(within(dialog).queryByLabelText("Type of invoice")).toBeNull();
   expect(within(dialog).queryByLabelText("Each row is named by")).toBeNull();
   await userEvent.click(within(dialog).getByLabelText("Type of amount"));
@@ -202,7 +230,7 @@ test("a column is offered as the key only while its type can be one", async () =
   serveImport({});
   const preview = previewOf(null);
   server.use(
-    http.post(`${API}/collections/import/preview`, () =>
+    http.post(`${BACKEND}/collections/import/preview`, () =>
       HttpResponse.json({
         ...preview,
         columns: [...preview.columns, { name: "due", type: "date" }],
@@ -229,7 +257,7 @@ test("an import that finishes after its file was replaced leaves the new file op
   serveImport({});
   let finish: (() => void) | undefined;
   server.use(
-    http.post(`${API}/collections/import`, async () => {
+    http.post(`${BACKEND}/collections/import`, async () => {
       await new Promise<void>((resolve) => {
         finish = resolve;
       });
@@ -260,7 +288,7 @@ test("a preview that answers after its dialog closed never shows for the next fi
   serveImport({});
   const answer: Record<string, () => void> = {};
   server.use(
-    http.post(`${API}/collections/import/preview`, async ({ request }) => {
+    http.post(`${BACKEND}/collections/import/preview`, async ({ request }) => {
       const file = (await request.formData()).get("file") as File;
       await new Promise<void>((resolve) => {
         answer[file.name] = resolve;

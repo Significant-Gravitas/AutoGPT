@@ -1,4 +1,6 @@
 import type { CollectionFileUpload } from "@/app/api/__generated__/models/collectionFileUpload";
+import type { ImportPreview } from "@/app/api/__generated__/models/importPreview";
+import type { ImportResult } from "@/app/api/__generated__/models/importResult";
 import { getWebSocketToken } from "@/lib/auth/actions";
 import {
   ApiError,
@@ -71,12 +73,14 @@ interface DirectUploadArgs {
   path: string;
   file: File;
   searchParams?: Record<string, string>;
+  fields?: Record<string, string>;
 }
 
 async function postFileToBackend({
   path,
   file,
   searchParams,
+  fields,
 }: DirectUploadArgs): Promise<Response> {
   const { token, error: tokenError, retryable } = await getWebSocketToken();
   if (tokenError && retryable) throw new AuthTokenUnavailableError();
@@ -93,6 +97,9 @@ async function postFileToBackend({
 
   const formData = new FormData();
   formData.append("file", file);
+  for (const [key, value] of Object.entries(fields ?? {})) {
+    formData.append(key, value);
+  }
 
   return fetch(url.toString(), {
     method: "POST",
@@ -176,6 +183,34 @@ export async function uploadCollectionFileDirect(
   const res = await postFileToBackend({
     path: `/api/collections/${encodeURIComponent(collectionID)}/files`,
     file,
+  });
+  if (!res.ok) throw await uploadError(res);
+  return res.json();
+}
+
+/** A CSV file's columns and first rows, before it is imported. */
+export async function previewCollectionImportDirect(
+  file: File,
+  collectionID?: string,
+): Promise<ImportPreview> {
+  const res = await postFileToBackend({
+    path: "/api/collections/import/preview",
+    file,
+    fields: collectionID ? { collection_id: collectionID } : undefined,
+  });
+  if (!res.ok) throw await uploadError(res);
+  return res.json();
+}
+
+/** A CSV file's rows written into a new collection or an existing one. */
+export async function importCollectionCSVDirect(
+  file: File,
+  settings: string,
+): Promise<ImportResult> {
+  const res = await postFileToBackend({
+    path: "/api/collections/import",
+    file,
+    fields: { settings },
   });
   if (!res.ok) throw await uploadError(res);
   return res.json();
