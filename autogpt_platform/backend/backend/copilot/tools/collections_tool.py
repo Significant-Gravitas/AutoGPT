@@ -592,7 +592,8 @@ def catalogue() -> dict[str, Any]:
             "next_days take a number of days as value.",
             "A person's edit to a cell stands over a different value you write; "
             "the page offers them yours.",
-            "A field with a formula is worked out on every write and stored, so it "
+            "A field with a formula is worked out and stored when its row, a row it "
+            "reads or its formula changes, so it "
             "filters, sorts and sums like its type; nothing writes it, and its "
             "value doesn't count toward row_bytes. " + FORMULA_ALLOWED,
             "A link field points at rows of another collection (target, by name): "
