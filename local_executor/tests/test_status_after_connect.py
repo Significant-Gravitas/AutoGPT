@@ -8,6 +8,7 @@ person to `auth`, which is one part of what `connect` does.
 from __future__ import annotations
 
 import dataclasses
+import io
 import shlex
 import sys
 from collections.abc import Callable, Iterator
@@ -259,6 +260,7 @@ def test_status_does_not_say_not_running_of_a_service_that_runs_and_has_said_not
 
 SELF_HOSTED = "http://localhost:8006"
 OTHER = "https://other.example"
+OTHER_WS = "wss://other.example/ws"
 
 
 def _a_world(home: Path, platform: str, monkeypatch: pytest.MonkeyPatch) -> World:
@@ -414,6 +416,69 @@ def test_a_status_that_reports_a_pause_names_the_resume_that_takes_it_away(
     # Typed as it stands, it takes the pause away.
     _the_command(monkeypatch, *words)
     assert "Paused" not in _the_whole_of_status(world, tmp_path, monkeypatch, capsys)
+
+
+@pytest.mark.parametrize("named_by", ["environment", "config file"])
+def test_a_status_whose_run_names_a_websocket_address_goes_by_its_own_options(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    started: Callable[..., None],
+    named_by: str,
+) -> None:
+    """A WebSocket address the run gives picks the state folder status
+    reads, so the entry's addresses are not taken over it: status named the
+    entry's AutoGPT while it read the state of another."""
+    world = _a_world(home, "linux", monkeypatch)
+    world.options = ("--platform-url", SELF_HOSTED)
+    world.connected_before()
+    started(*world.options)
+    given: tuple[str, ...] = ()
+    if named_by == "environment":
+        monkeypatch.setenv("AUTOGPT_SHIM_PLATFORM_WS_URL", OTHER_WS)
+    else:
+        settings = tmp_path / "other.toml"
+        settings.write_text(f'platform_ws_url = "{OTHER_WS}"\n', encoding="utf-8")
+        given = ("--config", str(settings))
+
+    out = _the_whole_of_status(world, tmp_path, monkeypatch, capsys, given)
+
+    assert "starts it with" not in out
+    assert f"Configured platform: {SELF_HOSTED}\n" not in out
+
+
+def test_a_pause_line_this_output_can_not_carry_is_shown_and_said_to_be_not_exact(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    started: Callable[..., None],
+) -> None:
+    """The resume command names the entry's config file. A name the output
+    can't carry (here a terminal that takes ASCII alone) ended status with a
+    traceback before the platform and start-at-login lines. It is shown as
+    `revoke` shows its command: escaped, then said not to be exact."""
+    settings = tmp_path / "café.toml"
+    settings.write_text(f'platform_url = "{SELF_HOSTED}"\n', encoding="utf-8")
+    world = _a_world(home, "linux", monkeypatch)
+    world.config_path, world.config_file_names = settings, SELF_HOSTED
+    world.connected_before()
+    started("--config", str(settings))
+    _the_command(monkeypatch, "--config", str(settings), "pause")
+    monkeypatch.setattr(install, "_current_platform_for_install", lambda: world.platform)
+    monkeypatch.setattr(install, "run_command", world.manager)
+    monkeypatch.setattr(cli.os, "getuid", lambda: UID, raising=False)
+    written = io.BytesIO()
+    strict = io.TextIOWrapper(written, encoding="ascii", errors="strict", write_through=True)
+    monkeypatch.setattr(sys, "stdout", strict)
+
+    _the_command(monkeypatch, "status")
+
+    lines = written.getvalue().decode("ascii").splitlines()
+    (at,) = (i for i, line in enumerate(lines) if line.startswith("  Paused: "))
+    assert "caf\\xe9.toml" in lines[at]
+    assert lines[at + 1] == f"  {cli._NOT_EXACT}"
+    assert f"Configured platform: {SELF_HOSTED}" in lines
 
 
 def _an_entry_in_place(home: Path, config: Path | None, *before: str) -> None:

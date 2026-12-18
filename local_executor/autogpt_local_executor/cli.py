@@ -651,7 +651,10 @@ def _status_options(args) -> tuple[Any, Path | None]:
         return args, None
     try:
         said = {*environment_settings(), *connect._said_in_its_file(args)}
-        if "platform_url" in said or "platform_oauth_url" in said:
+        # A WebSocket address the run gives is an address too: it picks the
+        # state folder status reads, so the entry's addresses would name an
+        # AutoGPT other than the one whose state is shown.
+        if {"platform_url", "platform_oauth_url", "platform_ws_url"} & said:
             return args, None
         in_place = connect.entry_in_place(plat)
         if in_place is None:
@@ -666,6 +669,7 @@ def _status_options(args) -> tuple[Any, Path | None]:
 
 def _cmd_status(config, args, taken_from: Path | None = None) -> None:
     from . import connect, local_state
+    from .doctor import _printable
 
     where = local_state.folder(config)
     state = local_state.read(where)
@@ -716,7 +720,13 @@ def _cmd_status(config, args, taken_from: Path | None = None) -> None:
             # pause of the AutoGPT a bare command names, which can be
             # another, and says "Resumed." all the same.
             resume = connect.typed_with(args)("resume")
-            print(f"  Paused: no connection is made until `{resume}`.")
+            # As `revoke` says its command: a config file's name this
+            # output can't carry must not end status before the rest.
+            says = f"  Paused: no connection is made until `{resume}`."
+            shown = _printable(says)
+            print(shown)
+            if shown != says:
+                print(f"  {_NOT_EXACT}")
     print(f"Configured platform: {config.platform_url}")
     if "platform_url" not in config.model_fields_set:
         # Whatever was taken from the entry: one that names only the sign-in
