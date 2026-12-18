@@ -77,6 +77,8 @@ async def _start(start: RuleStart) -> None:
             trigger=ExecutionTrigger.COLLECTION,
             trigger_ref=start.fire_id,
             expert_id=start.expert_id,
+            organization_id=start.organization_id,
+            team_id=start.team_id,
         )
     except ExpertRunPausedError as e:
         # Skipped as the expert's schedules are, and no failure of the rule's own.

@@ -12,6 +12,14 @@ const CHATGPT_PROVIDER = "codex";
 // billing page.
 const MAX_UPGRADE_PATH = "/settings/billing?upgrade=MAX";
 
+// Named so the user knows which connect was refused; anything not listed is a
+// plain service. Microsoft 365 Copilot connects through the account's one
+// Microsoft connection, which also covers mail, calendar and files, so the
+// title names Microsoft.
+const NAMED_CONNECT_TITLES: Record<string, string> = {
+  microsoft: "Connecting Microsoft needs an active plan",
+};
+
 export const PAYWALL_TOAST_DURATION_MS = 15_000;
 
 /** The backend answers 402 when the account has no plan (or its trial
@@ -37,12 +45,15 @@ export function toastIfPlanRequired(error: unknown, title: string) {
 }
 
 /** The plan toast for a refused connect. ChatGPT needs Max or higher, so
- *  "needs an active plan" would tell a paying user they have no plan. */
+ *  "needs an active plan" would tell a paying user they have no plan; a
+ *  named subscription says which one was refused. */
 export function toastIfConnectPlanRequired(error: unknown, provider: string) {
   if (provider !== CHATGPT_PROVIDER) {
     return toastIfPlanRequired(
       error,
-      "Connecting a service needs an active plan",
+      Object.hasOwn(NAMED_CONNECT_TITLES, provider)
+        ? NAMED_CONNECT_TITLES[provider]
+        : "Connecting a service needs an active plan",
     );
   }
   if (!isPaywallError(error)) return false;
