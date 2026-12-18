@@ -1,7 +1,7 @@
 import logging
 import time
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager
 from typing import TYPE_CHECKING, Concatenate, ParamSpec, TypeVar, cast
 
 from prisma.enums import ContentType
@@ -137,6 +137,7 @@ from backend.data.credit import (
     reconcile_stripe_tier_for_user,
     sync_subscription_from_stripe,
 )
+from backend.data.db_errors import tracking_writes
 from backend.data.execution import (
     create_graph_execution,
     get_block_error_stats,
@@ -370,6 +371,7 @@ class DatabaseManager(AppService):
     async def lifespan(self, app: "FastAPI"):
         async with super().lifespan(app):
             logger.info(f"[{self.service_name}] ⏳ Connecting to Database...")
+            db.bound_pool_wait(db.DATABASE_MANAGER_POOL_WAIT_SECONDS)
             await db.connect()
 
             # Load the block registry before serving. The first RPC that needs a
@@ -401,6 +403,12 @@ class DatabaseManager(AppService):
             raise UnhealthyServiceError(f"Database health check failed: {e}")
 
         return await super().health_check()
+
+    def answering_a_call(self) -> AbstractContextManager[None]:
+        """Each call is answered tracking its writes: once one has landed, a
+        busy pool is the call's error rather than "ask again", since sent
+        again the call would write it twice (`db_errors.tracking_writes`)."""
+        return tracking_writes()
 
     @classmethod
     def get_port(cls) -> int:
