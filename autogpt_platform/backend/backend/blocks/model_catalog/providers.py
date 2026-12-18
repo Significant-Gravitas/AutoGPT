@@ -128,19 +128,25 @@ class Catalog:
             raise ValueError("Unexpected pricing redirect.")
         return replicate_price(page.text(), spec, inputs)
 
-    async def submit(self, spec: ModelSpec, inputs: Schema) -> str:
+    async def submit(
+        self, spec: ModelSpec, inputs: Schema, *, webhook: str | None = None
+    ) -> str:
         if self.provider == "fal":
             response = await self.request(
-                "POST", f"{QUEUE}/{spec.model}", payload=inputs
+                "POST",
+                f"{QUEUE}/{spec.model}",
+                payload=inputs,
+                params={"fal_webhook": webhook} if webhook else None,
             )
             request_id = response["request_id"]
         else:
             if not spec.version:
                 raise ValueError("Replicate did not publish a model version.")
+            payload: Schema = {"version": spec.version, "input": inputs}
+            if webhook:
+                payload.update(webhook=webhook, webhook_events_filter=["completed"])
             response = await self.request(
-                "POST",
-                REPLICATE + "/predictions",
-                payload={"version": spec.version, "input": inputs},
+                "POST", REPLICATE + "/predictions", payload=payload
             )
             request_id = response["id"]
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", request_id):

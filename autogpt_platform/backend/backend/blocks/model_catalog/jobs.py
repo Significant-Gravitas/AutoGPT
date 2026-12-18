@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import logging
 import secrets
 import time
 from collections.abc import Callable
@@ -11,7 +10,6 @@ from decimal import Decimal
 from aiohttp import ClientConnectorError
 from pydantic import BaseModel
 from redis.asyncio.lock import Lock as AsyncRedisLock
-from redis.exceptions import RedisError
 
 from backend.data.execution import ExecutionContext
 from backend.data.redis_client import get_redis_async
@@ -20,11 +18,11 @@ from backend.data.redis_helpers import (
     register_pending_item,
     string_compare_and_set,
 )
-from backend.util.encryption import JSONCryptor
 from backend.util.request import HTTPClientError, HTTPServerError, UnresolvableHostError
 from backend.util.settings import Settings
 
 from .costs import credits
+from .handoff import Dispatch, job_key
 from .media import resolve_inputs
 from .providers import Catalog
 from .reservations import Reservation
@@ -42,7 +40,6 @@ from .settlement import (
 )
 
 QUOTE_TTL = 600
-logger = logging.getLogger(__name__)
 
 
 class Quote(BaseModel):
@@ -69,11 +66,6 @@ def _key(
         ]
     )
     return f"model-run:{scope}"
-
-
-def _job_key(key: str) -> str:
-    # Redis Cluster hashes the text inside braces to the same slot as PENDING.
-    return f"{{{PENDING}}}:{key}:job"
 
 
 class Jobs:
@@ -119,7 +111,11 @@ class Jobs:
         if not await lock.acquire():
             raise ValueError("Already running. Check status with the same request ID.")
         try:
-            if await redis.get(key + ":submitted"):
+            if (
+                await redis.get(key + ":submitted")
+                or await redis.hexists(ACCEPTED, job_key(key))
+                or await redis.exists(job_key(key))
+            ):
                 raise ValueError(
                     "Already submitted. Use status with the same request ID."
                 )
@@ -185,27 +181,57 @@ class Jobs:
             or not self.context.node_exec_id
         ):
             raise ValueError("Run models from a chat.")
+        receipt = Receipt(
+            provider=self.catalog.provider,
+            user_id=self.context.user_id,
+            session_id=self.context.session_id,
+            expert_id=self.context.expert_id,
+            workspace_id=self.context.workspace_id,
+            graph_exec_id=self.context.graph_exec_id,
+            organization_id=self.context.organization_id,
+            team_id=self.context.team_id,
+            spend_buckets=self.reservation.spend_buckets if self.reservation else [],
+            submitted_at=time.time(),
+            model=quote.model,
+            request_id="",
+            node_exec_id=self.context.node_exec_id or "",
+            usd=quote.usd,
+            outputs=quote.outputs,
+        )
+        dispatch = Dispatch.prepare(key, receipt) if debited else None
+        webhook = dispatch.callback_url() if dispatch else None
         marker = key + ":submitted"
-        claim = f"dispatch:{debited}:{secrets.token_hex(16)}"
-        try:
-            claimed = await redis.set(marker, claim, ex=JOB_TTL, nx=True)
-            if (
-                claimed
-                and debited
-                and (not self.reservation or not await self.reservation.release())
-            ):
+        claim = f"dispatch:0:{secrets.token_hex(16)}"
+        if dispatch:
+            if not self.reservation:
                 raise ValueError("This reservation expired. Prepare a new request.")
-        except BaseException:
-            await string_compare_and_set(redis, marker, expected=claim, new=None)
-            raise
-        if not claimed:
-            raise ValueError("Already submitted. Use status with the same request ID.")
-        submitted_at = time.time()
+            try:
+                if not await self.reservation.transfer(dispatch.key, dispatch.staged):
+                    raise ValueError(
+                        "The reservation expired or was already submitted. Check status."
+                    )
+            except BaseException:
+                # A lost acknowledgement may have transferred the debit. No
+                # provider request has started, so return it to refund recovery.
+                await self.reservation.transfer(
+                    dispatch.key, dispatch.staged, restore=True
+                )
+                raise
+        else:
+            try:
+                claimed = await redis.set(marker, claim, ex=JOB_TTL, nx=True)
+            except BaseException:
+                await string_compare_and_set(redis, marker, expected=claim, new=None)
+                raise
+            if not claimed:
+                raise ValueError(
+                    "Already submitted. Use status with the same request ID."
+                )
         # A lost response or an interruption after dispatch does not prove
         # the provider rejected the work. Keep the debit through registration.
         may_have_run = True
         try:
-            request_id = await self.catalog.submit(spec, inputs)
+            request_id = await self.catalog.submit(spec, inputs, webhook=webhook)
         except (ClientConnectorError, UnresolvableHostError):
             may_have_run = False
             raise
@@ -221,71 +247,20 @@ class Jobs:
             if may_have_run:
                 record(quote.usd)
             else:
-                if self.reservation:
-                    await self.reservation.register()
-                await string_compare_and_set(redis, marker, expected=claim, new=None)
-
-        receipt = Receipt(
-            provider=self.catalog.provider,
-            user_id=self.context.user_id,
-            session_id=self.context.session_id,
-            expert_id=self.context.expert_id,
-            workspace_id=self.context.workspace_id,
-            graph_exec_id=self.context.graph_exec_id,
-            organization_id=self.context.organization_id,
-            team_id=self.context.team_id,
-            spend_buckets=self.reservation.spend_buckets if self.reservation else [],
-            submitted_at=submitted_at,
-            model=quote.model,
-            request_id=request_id,
-            node_exec_id=self.context.node_exec_id or "",
-            usd=quote.usd,
-            outputs=quote.outputs,
-        )
-        job_key = _job_key(key)
-        if debited:
-            from backend.copilot.pending_messages import finish_despite_cancellation
-
-            async def register() -> None:
-                encrypted = JSONCryptor().encrypt(receipt.model_dump(mode="json"))
-                due = receipt.submitted_at + 60
-                try:
-                    await redis.hset(ACCEPTED, job_key, encrypted)
-                except RedisError:
-                    # The scheduler may have moved the receipt after a lost ACK.
-                    # Never overwrite a job that it already settled.
-                    try:
-                        await register_pending_item(
-                            redis,
-                            PENDING,
-                            job_key,
-                            ACCEPTED,
-                            due=due,
-                            fallback=encrypted,
-                        )
-                    except RedisError:
-                        await redis.hsetnx(ACCEPTED, job_key, encrypted)
-                    return
-                try:
-                    await register_pending_item(
-                        redis, PENDING, job_key, ACCEPTED, due=due
+                if dispatch and self.reservation:
+                    await self.reservation.transfer(
+                        dispatch.key, dispatch.staged, restore=True
                     )
-                except Exception:
-                    logger.exception(
-                        "Accepted model job queued for registration recovery: %s",
-                        job_key,
+                else:
+                    await string_compare_and_set(
+                        redis, marker, expected=claim, new=None
                     )
 
-            # Once accepted, finish registration before
-            # the chat runner settles a cancelled tool call.
-            registration = asyncio.create_task(register())
-            try:
-                await asyncio.shield(registration)
-            except asyncio.CancelledError:
-                await finish_despite_cancellation(registration)
-                raise
+        if dispatch:
+            await dispatch.register(request_id)
         else:
-            await save_record(job_key, receipt, JOB_TTL)
+            receipt.request_id = request_id
+            await save_record(job_key(key), receipt, JOB_TTL)
         return {
             "request_id": token,
             "status": "pending",
@@ -294,7 +269,7 @@ class Jobs:
         }
 
     async def status(self, token: str, refund: Refund) -> Schema:
-        key = _job_key(self.key(token))
+        key = job_key(self.key(token))
         redis = await get_redis_async()
         pending = {
             "status": "pending",
@@ -303,7 +278,10 @@ class Jobs:
         }
         if not await redis.exists(key):
             marker = as_str(await redis.get(self.key(token) + ":submitted"))
-            if await redis.hexists(ACCEPTED, key):
+            staged = as_str(await redis.hget(ACCEPTED, key))
+            if staged and staged.startswith("dispatch:"):
+                marker = str(credits(Dispatch(key, staged).receipt.usd))
+            elif staged:
                 await register_pending_item(
                     redis, PENDING, key, ACCEPTED, due=time.time()
                 )

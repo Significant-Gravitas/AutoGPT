@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from backend.blocks.fal._auth import TEST_CREDENTIALS
-from backend.blocks.model_catalog import jobs, settlement
+from backend.blocks.model_catalog import handoff, jobs, reservations, settlement
 from backend.blocks.model_catalog.blocks import (
     ReplicateModelCatalogBlock,
 )
@@ -24,16 +24,16 @@ async def test_lost_claim_ack_does_not_fake_a_charge_or_block_retry(
     from redis.exceptions import TimeoutError as RedisTimeoutError
 
     token = (await service.run(**PREPARE))["request_id"]
-    write = service.store.set
+    write = service.store.eval
 
-    async def lose_claim(key, *args, **kwargs):
-        result = await write(key, *args, **kwargs)
-        if key.endswith(":submitted"):
+    async def lose_claim(script, count, *args, **kwargs):
+        result = await write(script, count, *args, **kwargs)
+        if args[:2] == (reservations.RESERVATIONS, jobs.ACCEPTED):
             raise RedisTimeoutError("claim ack lost")
         return result
 
     with monkeypatch.context() as failure:
-        failure.setattr(service.store, "set", lose_claim)
+        failure.setattr(service.store, "eval", lose_claim)
         assert "error" in await service.run(action="run", request_id=token)
     assert not service.submissions and service.wallet.paid == 0
     assert "credits_reserved" not in await service.run(
@@ -194,10 +194,13 @@ async def test_failed_acceptance_write_keeps_provider_id(service, monkeypatch):
 
     token = (await service.run(**PREPARE))["request_id"]
 
+    commit = handoff.hash_compare_and_set
+
     async def unavailable(*args, **kwargs):
+        monkeypatch.setattr(handoff, "hash_compare_and_set", commit)
         raise RedisTimeoutError("acceptance write failed before staging")
 
-    monkeypatch.setattr(service.store, "hset", unavailable)
+    monkeypatch.setattr(handoff, "hash_compare_and_set", unavailable)
     assert (await service.run(action="run", request_id=token))["status"] == "pending"
     service.state = "COMPLETED"
     await service.reconcile()
@@ -215,8 +218,7 @@ async def test_status_recovers_after_interrupted_acceptance(service, monkeypatch
         raise RedisTimeoutError("temporary registration failure")
 
     with monkeypatch.context() as failure:
-        failure.setattr(service.store, "hset", fail)
-        failure.setattr(jobs, "register_pending_item", fail)
+        failure.setattr(handoff, "register_pending_item", fail)
         result = await service.run(action="run", request_id=token)
     assert result["status"] == "pending"
     assert await service.store.hlen(jobs.ACCEPTED) == 1

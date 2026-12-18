@@ -10,6 +10,7 @@ from cryptography.fernet import Fernet
 from fakeredis.aioredis import FakeRedis
 
 from backend.blocks.model_catalog import (
+    handoff,
     jobs,
     media,
     providers,
@@ -66,6 +67,7 @@ def _content(name):
 
 class Service:
     def __init__(self):
+        self.callback_base = "https://platform.example"
         self.wallet = _Wallet(1000)
         self.approval = AsyncMock(return_value=None)
         self.session = make_session(user_id="user", expert_id="video-expert")
@@ -290,7 +292,12 @@ async def catalog_service(monkeypatch):
         lambda: MagicMock(config=MagicMock(enable_credit=True)),
     )
     monkeypatch.setattr(model_billing, "credit_db", lambda: service.wallet)
-    for module in (jobs, reservations, settlement):
+    monkeypatch.setattr(
+        handoff,
+        "Settings",
+        lambda: MagicMock(config=MagicMock(platform_base_url=service.callback_base)),
+    )
+    for module in (handoff, jobs, reservations, settlement):
         monkeypatch.setattr(
             module, "get_redis_async", AsyncMock(return_value=service.store)
         )

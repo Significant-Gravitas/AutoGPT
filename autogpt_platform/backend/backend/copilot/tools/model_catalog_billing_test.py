@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
-from backend.blocks.model_catalog import jobs, settlement
+from backend.blocks.model_catalog import handoff, jobs, settlement
 from backend.blocks.model_catalog.blocks import (
     ReplicateModelCatalogBlock,
 )
@@ -45,14 +45,14 @@ async def test_cancel_during_registration_still_allows_background_refund(
     token = (await service.run(**PREPARE))["request_id"]
     registered = asyncio.Event()
     resume = asyncio.Event()
-    register = jobs.register_pending_item
+    register = handoff.register_pending_item
 
     async def pause_before_commit(*args, **kwargs):
         registered.set()
         await resume.wait()
         await register(*args, **kwargs)
 
-    monkeypatch.setattr(jobs, "register_pending_item", pause_before_commit)
+    monkeypatch.setattr(handoff, "register_pending_item", pause_before_commit)
     async with asyncio.timeout(10), asyncio.TaskGroup() as group:
         task = group.create_task(service.run(action="run", request_id=token))
         try:

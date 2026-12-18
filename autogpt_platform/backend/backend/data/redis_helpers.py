@@ -308,10 +308,22 @@ return 1
 """
 
 
+_TRANSFER_HASH_ITEM_LUA = """
+if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2]
+    or redis.call('EXISTS', KEYS[3]) == 1 then
+    return 0
+end
+if redis.call('HSETNX', KEYS[2], ARGV[3], ARGV[4]) == 0 then
+    return 0
+end
+redis.call('HDEL', KEYS[1], ARGV[1])
+return 1
+"""
+
+
 _REGISTER_PENDING_ITEM_LUA = """
 local record = redis.call('HGET', KEYS[3], KEYS[2])
-if not record and ARGV[2] ~= '' then record = ARGV[2] end
-if record then
+if record and string.sub(record, 1, 9) ~= 'dispatch:' then
     if redis.call('EXISTS', KEYS[2]) == 0 then
         redis.call('ZADD', KEYS[1], ARGV[1], KEYS[2])
         redis.call('SET', KEYS[2], record)
@@ -808,6 +820,28 @@ async def string_compare_and_set(
     return int(result) == 1
 
 
+async def transfer_hash_item(
+    redis: AsyncRedisClient,
+    *,
+    source: tuple[str, str, str],
+    target: tuple[str, str, str],
+    unless_exists: str,
+) -> bool:
+    """Atomically move ownership between hashes unless a final record exists.
+
+    Source and target each carry a hash key, field and value. Match the source
+    and require the destination field to be vacant before changing either.
+    """
+    keys = (source[0], target[0], unless_exists)
+    if len({key_slot(k.encode()) for k in keys}) != 1:
+        raise ValueError("Transfer keys must share a Redis slot")
+    return bool(
+        await cast(
+            Any, redis.eval(_TRANSFER_HASH_ITEM_LUA, 3, *keys, *source[1:], *target[1:])
+        )
+    )
+
+
 async def register_pending_item(
     redis: AsyncRedisClient,
     index: str,
@@ -815,7 +849,6 @@ async def register_pending_item(
     staging: str,
     *,
     due: float,
-    fallback: str = "",
 ) -> None:
     """Move an encrypted acceptance into the scheduler without expiring outstanding work."""
     if len({key_slot(k.encode()) for k in (key, index, staging)}) != 1:
@@ -823,9 +856,7 @@ async def register_pending_item(
     try:
         await cast(
             Any,
-            redis.eval(
-                _REGISTER_PENDING_ITEM_LUA, 3, index, key, staging, str(due), fallback
-            ),
+            redis.eval(_REGISTER_PENDING_ITEM_LUA, 3, index, key, staging, str(due)),
         )
     except (RedisTimeoutError, RedisConnectionError):
         if not await redis.exists(key):

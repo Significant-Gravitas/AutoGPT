@@ -13,12 +13,14 @@ from backend.data.redis_helpers import (
     as_str,
     hash_compare_and_delete,
     hash_compare_and_set,
+    transfer_hash_item,
 )
 from backend.util.encryption import JSONCryptor
 
 from .providers import Provider
+from .settlement import ACCEPTED, PENDING
 
-RESERVATIONS = "model-run:reservations"
+RESERVATIONS = f"{{{PENDING}}}:reservations"
 RESERVATION_TIMEOUT = 300
 logger = logging.getLogger(__name__)
 
@@ -45,8 +47,18 @@ class Reservation(BaseModel):
         if not await redis.hsetnx(RESERVATIONS, self.key, self._record):
             raise ValueError("The model reservation already exists.")
 
+    async def transfer(self, key: str, staged: str, *, restore: bool = False) -> bool:
+        reservation = (RESERVATIONS, self.key, self._record)
+        dispatch = (ACCEPTED, key, staged)
+        return await transfer_hash_item(
+            await get_redis_async(),
+            source=dispatch if restore else reservation,
+            target=reservation if restore else dispatch,
+            unless_exists=key,
+        )
+
     async def release(self) -> bool:
-        """Only the original owner can transfer the debit to a provider job."""
+        """Remove an unused reservation after refusal or refund."""
         return await hash_compare_and_delete(
             await get_redis_async(), RESERVATIONS, self.key, expected=self._record
         )

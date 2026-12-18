@@ -111,7 +111,10 @@ async def test_replicate_prices_output_count_and_rejects_unknown_units(service):
     result = await service.run(action="status", request_id=quote["request_id"])
     assert len(result["files"]) == 3
     assert service.wallet.debits == [2]
-    assert service.submissions == [{"version": "version", "input": {"num_outputs": 3}}]
+    assert len(service.submissions) == 1
+    assert service.submissions[0]["version"] == "version"
+    assert service.submissions[0]["input"] == {"num_outputs": 3}
+    assert service.submissions[0]["webhook_events_filter"] == ["completed"]
 
 
 async def test_background_refund_survives_interrupted_chat(service):

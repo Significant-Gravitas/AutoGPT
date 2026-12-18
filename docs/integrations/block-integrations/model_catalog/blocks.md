@@ -11,6 +11,8 @@ Ask Otto or an expert to find and run a model in chat. Both catalogs support pla
 
 If `status` reports an unconfirmed submission, contact support with the request ID before trying again. The provider may already have started the job, so any quoted credits stay reserved.
 
+If you host the platform, set `PLATFORM_BASE_URL` to its public HTTPS address and allow incoming provider webhooks under `/api/integrations/model-catalog/webhooks/`. For platform credit runs, a signed callback can recover the provider request ID if the original response is lost. Without HTTPS, the platform can still poll saved requests, but an unconfirmed submission needs manual reconciliation.
+
 If an output cannot be saved, check the available space in your workspace and use `status` again. For runs paid with platform credits, the catalog retries delivery for up to 24 hours after detecting completion. Billing can finish while delivery is still pending.
 <!-- END MANUAL -->
 

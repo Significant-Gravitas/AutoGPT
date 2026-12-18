@@ -212,7 +212,9 @@ async def advance_job(
 async def reconcile_jobs(catalogs: dict[Provider, Catalog], refund: Refund) -> None:
     """Finish billing even if the chat stopped before polling the provider."""
     redis = await get_redis_async()
-    async for accepted, _ in redis.hscan_iter(ACCEPTED):
+    async for accepted, value in redis.hscan_iter(ACCEPTED):
+        if (as_str(value) or "").startswith("dispatch:"):
+            continue
         await register_pending_item(
             redis, PENDING, as_str(accepted) or "", ACCEPTED, due=time.time()
         )
