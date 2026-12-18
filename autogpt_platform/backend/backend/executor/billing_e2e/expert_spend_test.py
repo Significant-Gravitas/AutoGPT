@@ -3,8 +3,7 @@ the expert's weekly budget.
 
 A chat with an expert is the expert's work, as are the workflows it runs, so
 both are its spend: the figure the Team page shows for it this week, and the
-one its weekly budget is checked against before each run it starts. Chat turns
-were left out of that figure until #18297 (issue #18292), on every install.
+one its weekly budget is checked against before each run it starts.
 
 The chat goes the way a user's does on the baseline engine: three turns, one
 of them a tool round, against a fake model provider on localhost that keeps

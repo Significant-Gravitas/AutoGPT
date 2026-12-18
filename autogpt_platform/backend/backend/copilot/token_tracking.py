@@ -259,8 +259,7 @@ async def persist_and_record_usage(
 
     cost_microdollars = usd_to_microdollars(cost_float)
 
-    # A turn in an expert's chat is that expert's spend, whoever the callers
-    # remembered to name: the session knows its owner.
+    # With no expert named, the chat's own expert is charged.
     if expert_id is None and session is not None:
         expert_id = session.expert_id
 

@@ -20,6 +20,13 @@ class _OnWednesday(datetime):
         return WEDNESDAY
 
 
+@pytest.fixture(autouse=True)
+def on_wednesday(monkeypatch) -> None:
+    """The counters' clock, pinned so a test's write and its expected key fall
+    in the same week and day."""
+    monkeypatch.setattr(expert_spend, "datetime", _OnWednesday)
+
+
 def test_keys_bucket_by_window() -> None:
     assert expert_spend.spend_key("e", "week", WEDNESDAY) == "expert-spend:e:2026-W37"
     assert expert_spend.spend_key("e", "day", WEDNESDAY) == "expert-spend:e:2026-09-09"
@@ -79,7 +86,10 @@ async def test_fractional_spend_accumulates_instead_of_rounding(mocker) -> None:
 
     await expert_spend.add_weekly_spend("e", 0.4)
 
-    assert redis.incrbyfloat.await_count == 2
+    assert [c.args for c in redis.incrbyfloat.await_args_list] == [
+        (expert_spend.spend_key("e", "week"), 0.4),
+        (expert_spend.spend_key("e", "day"), 0.4),
+    ]
 
 
 @pytest.mark.asyncio
@@ -104,10 +114,9 @@ async def test_spend_reads_a_float_counter_as_whole_credits(
 
 
 @pytest.mark.asyncio
-async def test_a_whole_charge_lands_after_a_fractional_one(monkeypatch) -> None:
+async def test_a_whole_charge_lands_after_a_fractional_one() -> None:
     """Against the stack's Redis: INCRBY refuses a key that holds a fraction,
     so a block charge after a sub-credit chat turn would be dropped."""
-    monkeypatch.setattr(expert_spend, "datetime", _OnWednesday)
     expert_id = f"exp-{uuid4().hex}"
     try:
         await expert_spend.add_weekly_spend(expert_id, 0.4)

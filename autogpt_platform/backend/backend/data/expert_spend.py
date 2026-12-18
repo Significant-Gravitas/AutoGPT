@@ -72,7 +72,7 @@ async def add_weekly_spend(expert_id: str, amount: float) -> None:
         )
 
 
-def add_weekly_spend_sync(expert_id: str, amount: int) -> None:
+def add_weekly_spend_sync(expert_id: str, amount: float) -> None:
     """Sync variant for the pre-flight charge path (``charge_usage`` runs
     on a worker thread with the sync clients). Same never-raises contract."""
     if amount == 0:
@@ -118,8 +118,10 @@ async def get_spend(expert_id: str, window: SpendWindow) -> int:
 
     Chat turns add fractions of a credit, and part of a credit counts as a
     whole one, as billing charges it (``credit_billing.credits_for``): 3.6
-    credits read as 4, so a few cents of chat never show as nothing. The
-    counter is rounded to a millionth of a credit first, so a float sum of
+    credits read as 4, so a few cents of chat never show as nothing, and the
+    budget gate can pause an expert up to a credit before its exact spend
+    reaches the budget. The counter is rounded to a millionth of a credit
+    first, so a float sum of
     exact amounts (0.2 + 2.2 + 0.6 is 3.0000000000000004) is not pushed up a
     whole credit by its last bit.
     """
