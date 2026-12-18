@@ -158,6 +158,25 @@ def test_inputs_at_the_value_bound_are_accepted():
     assert len(rows) == 1
 
 
+def test_an_input_exactly_on_the_byte_bound_is_accepted():
+    """One input of `cap - 12` characters is exactly `cap` bytes as an object:
+    its braces, its quoted name, the colon and the quoted value. One more byte
+    is refused, so the bound is where it has always been."""
+    assert (
+        len(
+            preset_input_rows(
+                {"essay": "x" * (MAX_PRESET_INPUT_BYTES - 12)}, user_id="user-1"
+            )
+        )
+        == 1
+    )
+
+    with pytest.raises(InvalidInputError, match="bytes"):
+        preset_input_rows(
+            {"essay": "x" * (MAX_PRESET_INPUT_BYTES - 11)}, user_id="user-1"
+        )
+
+
 def test_one_input_under_the_payload_bound_is_accepted():
     rows = preset_input_rows(
         {"essay": "x" * (MAX_PRESET_INPUT_BYTES // 2)}, user_id="user-1"
