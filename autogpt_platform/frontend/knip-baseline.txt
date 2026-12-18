@@ -75,7 +75,6 @@ src/lib/autogpt-server-api/types.ts: exports PROVIDER_NAMES
 src/lib/autogpt-server-api/types.ts: exports determineDataType
 src/lib/autogpt-server-api/types.ts: types BlockIOSubType
 src/lib/autogpt-server-api/types.ts: types NotificationType
-src/lib/constants.ts: exports MARKETPLACE_EXPERTS_HREF
 src/lib/timezone-utils.ts: exports getTimezoneGmtOffset
 src/lib/utils.ts: exports isEmpty
 src/mocks/index.ts: files index.ts

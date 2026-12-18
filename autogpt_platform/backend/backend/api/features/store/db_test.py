@@ -1,6 +1,7 @@
 import ast
 import inspect
 import json
+import logging
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -11,6 +12,11 @@ import pytest
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from prisma import Prisma
 
+from backend.api.features.search.embeddings import EMBEDDING_DIM
+from backend.api.features.search.hybrid_search import (
+    SEARCH_QUERY_TRUNCATED,
+    lexical_rank_tsquery_sql,
+)
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
 from backend.util.exceptions import (
     ConflictError,
@@ -38,6 +44,15 @@ async def setup_prisma():
     except prisma.errors.ClientAlreadyRegisteredError:
         pass
     yield
+
+
+@pytest.fixture(autouse=True)
+def _personal_org(mocker):
+    """A row written without an org takes the user's personal one."""
+    mocker.patch(
+        "backend.data.tenancy.personal_org_tenancy",
+        AsyncMock(return_value=("org-personal", "team-default")),
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -344,6 +359,8 @@ async def test_a_submission_in_an_organization_lands_on_a_listing_it_owns(
     await _submit(organization_id="org-1")
 
     version_prisma.create.assert_awaited_once()
+    # A listing written before its org was set still gives the version one.
+    assert version_prisma.create.await_args.kwargs["data"]["organizationId"] == "org-1"
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -793,6 +810,36 @@ async def test_get_store_agents_rejects_nul_before_querying():
 
         hybrid_query_raw.assert_not_awaited()
         fallback_query_raw.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_get_store_agents_reports_one_cut_and_ranks_by_bounded_terms(
+    caplog: pytest.LogCaptureFixture,
+):
+    """The marketplace cuts a long query once for the whole call and reports that
+    cut with who asked, not once per search path; both paths rank rows by a
+    bounded number of its terms."""
+    caplog.set_level(logging.ERROR, logger="backend.api.features.search.hybrid_search")
+    with patch(
+        "backend.api.features.store.hybrid_search.query_raw_with_schema",
+        AsyncMock(return_value=[]),
+    ) as hybrid_query_raw, patch(
+        "backend.api.features.store.db.query_raw_with_schema",
+        AsyncMock(return_value=[]),
+    ) as fallback_query_raw, patch(
+        "backend.api.features.store.hybrid_search.embed_query",
+        AsyncMock(return_value=[0.1] * EMBEDDING_DIM),
+    ):
+        await db.get_store_agents(search_query="word " * 2_000, user_id="user-1")
+
+    hybrid_sql = hybrid_query_raw.call_args.args[0]
+    assert f"ts_rank_cd(uce.search, {lexical_rank_tsquery_sql('$1')})" in hybrid_sql
+    fallback_sql = fallback_query_raw.call_args.args[0]
+    assert lexical_rank_tsquery_sql("$1") in fallback_sql
+    assert fallback_sql.count("plainto_tsquery") == 1  # the @@ match only
+    cut = [r for r in caplog.records if r.getMessage() == SEARCH_QUERY_TRUNCATED]
+    # 9,999: the bound strips before it measures, so the trailing space is gone.
+    assert [(r.measured_length, r.user_id) for r in cut] == [(9_999, "user-1")]
 
 
 @pytest.mark.asyncio(loop_scope="session")

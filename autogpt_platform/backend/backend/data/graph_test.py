@@ -1,5 +1,6 @@
 import json
 import logging
+import traceback
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -38,7 +39,7 @@ from backend.blocks.io import (
     AgentInputBlock,
     AgentOutputBlock,
 )
-from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, LLMModel
+from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, AITextGeneratorBlock, LLMModel
 from backend.blocks.mcp.block import MCPToolBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
 from backend.data.dynamic_fields import parse_execution_output
@@ -1413,6 +1414,118 @@ async def test_an_edit_that_unnames_an_output_keeps_the_saved_version(
     }
     versions = await get_graph_all_versions(created.id, user_id=DEFAULT_USER_ID)
     assert [version.version for version in versions] == [created.version]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_every_version_sharing_a_failing_sub_graph_names_the_same_cause(
+    server: SpinTestServer,
+):
+    # The versions share one sub-graph model, so only the first walks it. The
+    # rest read what that walk left behind, and must be told what it was: a
+    # refusal naming nothing is not actionable for whoever has to fix it.
+    sub_graph = await db_create_graph(
+        Graph(
+            name="Sub",
+            description="",
+            nodes=[
+                Node(
+                    block_id=AITextGeneratorBlock().id,
+                    input_default={"prompt": "Hi", "model": "no-such-model"},
+                )
+            ],
+        ),
+        DEFAULT_USER_ID,
+    )
+    parent_id = str(uuid4())
+    for _ in range(3):
+        await db_create_graph(
+            Graph(
+                id=parent_id,
+                name="Parent",
+                description="",
+                nodes=[
+                    Node(
+                        block_id=AgentExecutorBlock().id,
+                        input_default={
+                            "user_id": DEFAULT_USER_ID,
+                            "graph_id": sub_graph.id,
+                            "graph_version": sub_graph.version,
+                            "inputs": {},
+                            "input_schema": {},
+                            "output_schema": {},
+                        },
+                    )
+                ],
+            ),
+            DEFAULT_USER_ID,
+        )
+
+    versions = await get_graph_all_versions(
+        parent_id, user_id=DEFAULT_USER_ID, include_subgraphs=True
+    )
+
+    assert len(versions) == 3
+    depths = []
+    for version in versions:
+        with pytest.raises(ValueError, match="no-such-model") as raised:
+            version.credentials_input_schema
+        depths.append(len(traceback.extract_tb(raised.value.__traceback__)))
+
+    # The first version walks the sub-graph; the rest are told what it raised.
+    # Those retellings cost the same each time: raising one remembered instance
+    # again appends a frame to its traceback, so sharing it across a long
+    # version list would grow the traceback with the list.
+    assert depths[2] == depths[1]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_version_list_converts_and_strips_a_sub_graph_its_versions_share_once(
+    server: SpinTestServer, mocker
+):
+    sub_graph = await db_create_graph(
+        Graph(name="Sub", description="", nodes=[Node(block_id=StoreValueBlock().id)]),
+        DEFAULT_USER_ID,
+    )
+    parent_id = str(uuid4())
+    for _ in range(3):
+        await db_create_graph(
+            Graph(
+                id=parent_id,
+                name="Parent",
+                description="",
+                nodes=[
+                    Node(
+                        block_id=AgentExecutorBlock().id,
+                        input_default={
+                            "user_id": DEFAULT_USER_ID,
+                            "graph_id": sub_graph.id,
+                            "graph_version": sub_graph.version,
+                            "inputs": {},
+                            "input_schema": {},
+                            "output_schema": {},
+                        },
+                    )
+                ],
+            ),
+            DEFAULT_USER_ID,
+        )
+    node_from_db = mocker.spy(NodeModel, "from_db")
+
+    versions = await get_graph_all_versions(
+        parent_id, user_id=DEFAULT_USER_ID, include_subgraphs=True
+    )
+
+    assert len(versions) == 3
+    assert node_from_db.call_count == 3 + 1
+    assert len({id(version.sub_graphs[0]) for version in versions}) == 1
+    schemas = [version.credentials_input_schema for version in versions]
+    stripped_sub_graphs: dict[int, BaseGraph] = {}
+    copies = [version.shared_copy(stripped_sub_graphs) for version in versions]
+    assert len({id(copy.sub_graphs[0]) for copy in copies}) == 1
+    # What the owner's view derived from the unstripped nodes stays with it.
+    memo = copies[0].sub_graphs[0]._shared_memo
+    assert memo is not None and memo.credentials_inputs is None
+    assert [copy.credentials_input_schema for copy in copies] == schemas
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -3448,7 +3561,7 @@ async def test_get_graph_settings_resolves_against_the_running_version(
                     "isCreatedByUser": True,
                     "settings": SafeJson(
                         {
-                            "sensitive_action_safe_mode": safe_mode,
+                            "human_in_the_loop_safe_mode": safe_mode,
                             "builder_chat_session_id": f"settings-v{version}",
                         }
                     ),
@@ -3460,7 +3573,7 @@ async def test_get_graph_settings_resolves_against_the_running_version(
         )
 
         assert settings.builder_chat_session_id == expected_session_id
-        assert settings.sensitive_action_safe_mode is expected_safe_mode
+        assert settings.human_in_the_loop_safe_mode is expected_safe_mode
     finally:
         await LibraryAgent.prisma().delete_many(where={"userId": user_id})
         await AgentGraph.prisma().delete_many(where={"id": graph_id})
