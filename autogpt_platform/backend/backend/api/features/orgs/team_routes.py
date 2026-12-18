@@ -11,7 +11,7 @@ from autogpt_libs.auth.permissions import OrgAction, check_org_permission
 from fastapi import APIRouter, HTTPException, Query, Security
 
 from backend.api.org_rollout import org_rollout_cleanup
-from backend.data.tenancy import live_org_context_barrier
+from backend.data.tenancy import ORG_ROLE_REFUSAL, live_org_context_barrier
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
 from . import db as org_db
@@ -70,8 +70,10 @@ async def _live_org_view(
     if ctx.org_id != org_id:
         raise HTTPException(403, detail="Not a member of this organization")
     async with live_org_context_barrier(ctx.user_id, org_id) as live_ctx:
-        if live_ctx is None or not check_org_permission(live_ctx, action):
+        if live_ctx is None:
             raise HTTPException(403, detail="Organization access was revoked")
+        if not check_org_permission(live_ctx, action):
+            raise HTTPException(403, detail=ORG_ROLE_REFUSAL)
         yield live_ctx
 
 

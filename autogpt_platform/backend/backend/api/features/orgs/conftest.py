@@ -48,6 +48,7 @@ def mock_live_tenancy_boundaries(mocker, request):
     mocker.patch(
         "backend.api.features.orgs.routes.live_org_permission_barrier", allowed
     )
+    mocker.patch("backend.api.features.orgs.routes.live_org_context_barrier", context)
     mocker.patch(
         "backend.api.features.orgs.grant_routes.live_org_context_barrier", context
     )

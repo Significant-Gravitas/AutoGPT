@@ -24,6 +24,7 @@ from pydantic import ValidationError
 from backend.api.features.orgs import general_team, member_removal
 from backend.api.features.orgs.invitation_routes import create_invitation
 from backend.api.features.orgs.model import CreateInvitationRequest
+from backend.data.tenancy import ORG_ROLE_REFUSAL
 from backend.util.exceptions import (
     InsufficientBalanceError,
     NotAuthorizedError,
@@ -1245,6 +1246,18 @@ class TestOrgAvatarUpload:
             )
 
         self.mocker.patch.object(routes, "live_org_permission_barrier", scoped_access)
+        self._live_context_is(ctx)
+
+    def _live_context_is(self, live_ctx):
+        """What the upload's live check reads of the caller: *live_ctx*, or
+        None for a membership that is gone."""
+        from backend.api.features.orgs import routes
+
+        @asynccontextmanager
+        async def live_context(*_args, **_kwargs):
+            yield live_ctx
+
+        self.mocker.patch.object(routes, "live_org_context_barrier", live_context)
 
     def _authenticate_user(self):
         from autogpt_libs.auth import get_request_context, get_user_id
@@ -1316,6 +1329,27 @@ class TestOrgAvatarUpload:
 
         assert resp.status_code == 403
         assert "Missing org permission" in resp.json()["detail"]
+        self.mock_upload.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "live_ctx, detail",
+        [
+            (None, "Organization access was revoked"),
+            (_member_ctx(user_id=USER_ID), ORG_ROLE_REFUSAL),
+        ],
+        ids=["membership-gone", "role-lacks-it"],
+    )
+    def test_an_upload_refused_live_says_whether_access_or_the_role_refused(
+        self, live_ctx, detail
+    ):
+        """The request's own check passed as the owner; by the live check
+        they have left, or are a plain member now, and are told which."""
+        self._authenticate_as(_owner_ctx())
+        self._live_context_is(live_ctx)
+
+        resp = self._post_avatar()
+
+        assert (resp.status_code, resp.json()["detail"]) == (403, detail)
         self.mock_upload.assert_not_called()
 
     def test_upload_targeting_org_outside_context_returns_403(self):
