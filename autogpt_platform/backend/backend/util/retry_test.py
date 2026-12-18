@@ -4,6 +4,7 @@ import time
 from unittest.mock import Mock, patch
 
 import pytest
+from tenacity import RetryError
 
 from backend.util import retry as retry_module
 from backend.util.retry import (
@@ -422,6 +423,28 @@ def test_a_retry_a_stop_ended_is_reported_then_raises_its_error(monkeypatch):
     with pytest.raises(ValueError, match="refused 1"):
         call(ValueError)
     assert (attempts, reported) == (1, [(3, "refused 3")])
+
+
+def test_a_retry_that_doesnt_reraise_still_raises_retry_error_once_reported(
+    monkeypatch,
+):
+    """With ``reraise=False``, retries a stop ended raise tenacity's
+    ``RetryError``, holding the last attempt, as they do without `gave_up`,
+    after `gave_up` has heard of them."""
+    monkeypatch.setattr(retry_module, "_interruptible_sleep", lambda _seconds: None)
+    reported: list[int] = []
+
+    @create_retry_decorator(
+        max_attempts=2,
+        reraise=False,
+        gave_up=lambda retry_state: reported.append(retry_state.attempt_number),
+    )
+    def call() -> None:
+        raise ConnectionError("refused")
+
+    with pytest.raises(RetryError) as raised:
+        call()
+    assert (reported, str(raised.value.last_attempt.exception())) == ([2], "refused")
 
 
 @pytest.mark.parametrize("posts", [True, False], ids=["posted", "post-failed"])

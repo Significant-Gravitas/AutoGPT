@@ -1,6 +1,5 @@
-"""What the RPC layer counts, so the hiccups that make a call fail or lose its
-answer are measured before they are fixed. Nothing here changes how a call
-behaves.
+"""What the RPC layer counts about its calls, as Prometheus metrics. Nothing
+here changes how a call behaves.
 
 - Every client attempt, by method, whether it was the first or a retry, and
   how it ended (`count_attempt`). Each carries its number in
@@ -125,7 +124,7 @@ class CallsInFlight:
         self,
         app: ASGIApp,
         service: str,
-        in_flight: list[str],
+        in_flight: Tally[str],
         methods: frozenset[str],
     ) -> None:
         self.app = app
@@ -145,12 +144,14 @@ class CallsInFlight:
         attempt = _attempt_of(scope)
         if attempt > 1:
             REPLAYED_CALLS.labels(self.service, method).inc()
-        self.in_flight.append(method)
+        self.in_flight[method] += 1
         CALLS_IN_FLIGHT.labels(self.service).inc()
         try:
             await self.app(scope, receive, send)
         finally:
-            self.in_flight.remove(method)
+            self.in_flight[method] -= 1
+            if not self.in_flight[method]:
+                del self.in_flight[method]
             CALLS_IN_FLIGHT.labels(self.service).dec()
 
 
@@ -165,15 +166,16 @@ def _attempt_of(scope: Scope) -> int:
     return 1
 
 
-def report_calls_in_flight_at_shutdown(service: str, in_flight: list[str]) -> None:
+def report_calls_in_flight_at_shutdown(service: str, in_flight: Tally[str]) -> None:
     """Count and log the calls *service* is still handling as it is told to
     stop: each loses its answer if the process ends before it does."""
-    calls = list(in_flight)
-    if calls:
-        CALLS_IN_FLIGHT_AT_SHUTDOWN.labels(service).inc(len(calls))
+    calls = +in_flight
+    total = calls.total()
+    if total:
+        CALLS_IN_FLIGHT_AT_SHUTDOWN.labels(service).inc(total)
     logger.info(
-        f"[{service}] Told to stop with {len(calls)} call(s) in flight"
-        + (f": {dict(sorted(Tally(calls).items()))}" if calls else "")
+        f"[{service}] Told to stop with {total} call(s) in flight"
+        + (f": {dict(sorted(calls.items()))}" if total else "")
     )
 
 

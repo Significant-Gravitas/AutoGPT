@@ -9,6 +9,7 @@ import threading
 import time
 import typing
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager
 from functools import update_wrapper
@@ -17,6 +18,7 @@ from typing import (
     Any,
     Awaitable,
     Callable,
+    ClassVar,
     Concatenate,
     Coroutine,
     Optional,
@@ -41,12 +43,20 @@ from tenacity.stop import stop_base
 import backend.util.exceptions as exceptions
 from backend.api.utils.validation_errors import describe_validation_error
 from backend.data import redis_client
-from backend.data.db_errors import DatabaseConnectionError, DatabasePoolBusyError
+from backend.data.db_errors import (
+    DatabaseConnectionError,
+    DatabasePoolBusyError,
+    tracking_writes,
+)
 from backend.monitoring.instrumentation import instrument_fastapi
 from backend.util import tracing
 from backend.util.json import to_dict
 from backend.util.metrics import sentry_init
-from backend.util.process import AppProcess, freeze_startup_heap
+from backend.util.process import (
+    STOP_TIMEOUT_SECONDS,
+    AppProcess,
+    freeze_startup_heap,
+)
 from backend.util.request import HTTPServerError as RequestHTTPServerError
 from backend.util.request_credentials import remember_request_credentials
 from backend.util.retry import (
@@ -83,12 +93,12 @@ api_comm_max_wait = config.pyro_client_max_wait
 # call written into a connection as the server closes it fails with httpx.ReadError.
 rpc_server_keepalive_seconds = 60
 rpc_client_keepalive_expiry_seconds = rpc_server_keepalive_seconds / 2
-# A call answered busy, with no pooled connection free
+# A call answered busy, such as by a pool with no connection free
 # (`DatabasePoolBusyError`), is tried this many times in all: a pool that
 # stays busy then fails the call within about half a minute, instead of the
 # call being sent again until its deadline (`RPC_CALL_DEADLINE_SECONDS`), each
 # try holding the database manager for its whole wait.
-SCOPE_LOCKS_BUSY_ATTEMPTS = 3
+BUSY_ANSWER_ATTEMPTS = 3
 # How long the RPC server, told to stop, keeps answering the calls it has
 # before it cuts them: past the 30 s a transaction may last
 # (`backend.data.db.TRANSACTION_TIMEOUT`), and under the pod's grace period,
@@ -395,6 +405,11 @@ class AppService(BaseAppService, ABC):
     fastapi_app: FastAPI
     http_server: uvicorn.Server | None = None
     log_level: str = "info"
+    # A parent stopping it (`AppProcess.stop`) waits out its drain, then the
+    # time any process gets to finish stopping, before it kills it.
+    stop_timeout_seconds: ClassVar[float] = (
+        RPC_GRACEFUL_SHUTDOWN_SECONDS + STOP_TIMEOUT_SECONDS
+    )
 
     def set_log_level(self, log_level: str):
         """Set the uvicorn log level. Returns self for chaining."""
@@ -501,12 +516,18 @@ class AppService(BaseAppService, ABC):
         RequestBodyModel = create_model("RequestBodyModel", **fields)
         f = func.__get__(self) if is_bound_method else func
 
+        # Each call is answered tracking its writes: a busy pool after one
+        # lands is not answered "ask again" (`db_errors.tracking_writes`).
         if asyncio.iscoroutinefunction(f):
 
             async def async_endpoint(body: RequestBodyModel):  # type: ignore #RequestBodyModel being variable
-                result = await f(
-                    **{name: getattr(body, name) for name in type(body).model_fields}
-                )
+                with tracking_writes():
+                    result = await f(
+                        **{
+                            name: getattr(body, name)
+                            for name in type(body).model_fields
+                        }
+                    )
                 _validate_no_prisma_objects(result, f"{func.__name__} result")
                 return result
 
@@ -514,9 +535,13 @@ class AppService(BaseAppService, ABC):
         else:
 
             def sync_endpoint(body: RequestBodyModel):  # type: ignore #RequestBodyModel being variable
-                result = f(
-                    **{name: getattr(body, name) for name in type(body).model_fields}
-                )
+                with tracking_writes():
+                    result = f(
+                        **{
+                            name: getattr(body, name)
+                            for name in type(body).model_fields
+                        }
+                    )
                 _validate_no_prisma_objects(result, f"{func.__name__} result")
                 return result
 
@@ -587,8 +612,9 @@ class AppService(BaseAppService, ABC):
                     f"[{self.service_name}] 🛑 Received {signame} ({signum}) - "
                     "Entering RPC server graceful shutdown"
                 )
+                # Built with the app, before the server that's running.
                 report_calls_in_flight_at_shutdown(
-                    self.service_name, getattr(self, "_calls_in_flight", [])
+                    self.service_name, self._calls_in_flight
                 )
                 self.http_server.handle_exit(signum, frame)  # stop accepting requests
 
@@ -653,10 +679,14 @@ class AppService(BaseAppService, ABC):
     async def _readiness(self) -> str:
         """The health check the routes answer: failed from the moment the
         server is told to stop (`_self_terminate`), so it leaves rotation
-        while it finishes the calls it has."""
+        while it finishes the calls it has. A check already under way when
+        it is told fails too: looked at again once the check is done."""
         if self._shutting_down:
             raise UnhealthyServiceError("Shutting down", log=False)
-        return await self.health_check()
+        health = await self.health_check()
+        if self._shutting_down:
+            raise UnhealthyServiceError("Shutting down", log=False)
+        return health
 
     def run(self):
         sentry_init()
@@ -680,7 +710,7 @@ class AppService(BaseAppService, ABC):
         health checks and metrics, and nothing else."""
         app = FastAPI(lifespan=self._serving_lifespan)
         # The calls being handled, by method, for the count made at SIGTERM.
-        self._calls_in_flight: list[str] = []
+        self._calls_in_flight: Counter[str] = Counter()
 
         # Add Prometheus instrumentation to all services
         try:
@@ -900,24 +930,42 @@ def get_service_client(
 
     def _numbered_per_call(
         fn: Callable[..., R],
-        retry: Callable[[], Callable[[Callable[..., Any]], Callable[..., Any]]],
+        service: str,
+        retry: Callable[[str, "_CallDeadline"], Callable[..., Any]],
     ) -> Callable[..., R]:
         """*fn* retried by the decorator *retry* builds, built afresh for each
-        call: its attempts are numbered from one (`_counted`), and what the
-        retry keeps, such as a deadline, is that call's alone."""
+        call from its method's name and its deadline: its attempts are
+        numbered from one (`_counted`), what the retry keeps is that call's
+        alone, and no attempt is sent once its deadline has passed
+        (`_CallDeadline.unsent_once_passed`): a call whose wait carried it
+        past it is reported as given up there, and raises its last error."""
 
-        def retrying() -> Callable[..., Any]:
-            return retry()(_counted(fn, itertools.count(1)))
+        def retrying(method_name: str, deadline: "_CallDeadline") -> Any:
+            return retry(method_name, deadline)(
+                deadline.unsent_once_passed(_counted(fn, itertools.count(1)))
+            )
 
         if inspect.iscoroutinefunction(fn):
 
-            async def call_async(*args: Any, **kwargs: Any) -> Any:
-                return await retrying()(*args, **kwargs)
+            async def call_async(self: Any, method_name: str, **kwargs: Any) -> Any:
+                deadline = _CallDeadline()
+                try:
+                    return await retrying(method_name, deadline)(
+                        self, method_name, **kwargs
+                    )
+                except _DeadlinePassed:
+                    pass
+                raise deadline.ran_out(service, method_name)
 
             return cast(Callable[..., R], call_async)
 
-        def call_sync(*args: Any, **kwargs: Any) -> Any:
-            return retrying()(*args, **kwargs)
+        def call_sync(self: Any, method_name: str, **kwargs: Any) -> Any:
+            deadline = _CallDeadline()
+            try:
+                return retrying(method_name, deadline)(self, method_name, **kwargs)
+            except _DeadlinePassed:
+                pass
+            raise deadline.ran_out(service, method_name)
 
         return cast(Callable[..., R], call_sync)
 
@@ -925,27 +973,36 @@ def get_service_client(
         """*fn*, each attempt counted and numbered (`_counted`), and, for a
         retrying client, sent again as `_sent_again` says, within
         ``RPC_CALL_DEADLINE_SECONDS`` of its first attempt and
-        ``SCOPE_LOCKS_BUSY_ATTEMPTS`` busy answers; a call that runs out of
+        ``BUSY_ANSWER_ATTEMPTS`` busy answers; a call that runs out of
         either is reported (`_report_given_up`)."""
         if not request_retry:
             return cast(Callable[..., R], _counted(fn))
         service = service_client_type.get_service_type().__name__
 
-        def sending_again() -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-            deadline = _CallDeadline()
-            busy = _ScopeLocksBusyAttempts()
+        def sending_again(
+            method_name: str, deadline: "_CallDeadline"
+        ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+            busy = _BusyAnswerAttempts()
             return create_retry_decorator(
                 max_attempts=None,
                 max_wait=api_comm_max_wait,
                 context="Service communication",
                 retry_if=_sent_again,
-                also_stop=deadline | busy,
+                # Stops are asked in turn until one says stop: the busy count
+                # first, so a busy answer that also meets the deadline is
+                # still counted, and reported as the busy limit.
+                also_stop=busy | deadline,
                 gave_up=lambda retry_state: _report_given_up(
-                    service, deadline, busy, retry_state
+                    service,
+                    method_name,
+                    deadline.sends,
+                    busy.busy >= BUSY_ANSWER_ATTEMPTS,
+                    deadline.started_at,
+                    _last_error(retry_state),
                 ),
             )
 
-        return _numbered_per_call(fn, sending_again)
+        return _numbered_per_call(fn, service, sending_again)
 
     class DynamicClient:
         def __init__(self) -> None:
@@ -1357,8 +1414,8 @@ def _loaded_backend_error_class(
     return None
 
 
-class _ScopeLocksBusyAttempts(stop_base):
-    """Stops a call's retries once ``SCOPE_LOCKS_BUSY_ATTEMPTS`` of its attempts
+class _BusyAnswerAttempts(stop_base):
+    """Stops a call's retries once ``BUSY_ANSWER_ATTEMPTS`` of its attempts
     have ended busy, with no pooled connection free (`DatabasePoolBusyError`).
     Each such attempt held the server for its whole wait, so asking on and on
     would keep up the load that made it busy."""
@@ -1367,52 +1424,97 @@ class _ScopeLocksBusyAttempts(stop_base):
         self.busy = 0
 
     def __call__(self, retry_state: RetryCallState) -> bool:
-        if retry_state.outcome is not None and isinstance(
-            retry_state.outcome.exception(), DatabasePoolBusyError
-        ):
+        if isinstance(_last_error(retry_state), DatabasePoolBusyError):
             self.busy += 1
-        return self.busy >= SCOPE_LOCKS_BUSY_ATTEMPTS
+        return self.busy >= BUSY_ANSWER_ATTEMPTS
+
+
+class _DeadlinePassed(Exception):
+    """An attempt not sent: its call's deadline passed while it waited."""
 
 
 class _CallDeadline(stop_base):
     """Stops a call's retries, of any error, before an attempt that would start
     more than ``RPC_CALL_DEADLINE_SECONDS`` after its first. Made for each call,
-    as its first attempt starts (`_numbered_per_call`)."""
+    as its first attempt starts (`_numbered_per_call`). It stops them before
+    each wait, by the time the wait asks for; one that ends later than it
+    asked, past the deadline, sends nothing more (`unsent_once_passed`)."""
 
     def __init__(self) -> None:
         self.started_at = monotonic()
         self.expires_at = self.started_at + RPC_CALL_DEADLINE_SECONDS
+        # The attempts sent, and the error the last of them ended in.
+        self.sends = 0
+        self.last_error: BaseException | None = None
 
     def __call__(self, retry_state: RetryCallState) -> bool:
         return monotonic() + retry_state.upcoming_sleep >= self.expires_at
 
+    def unsent_once_passed(self, attempt: Callable[..., Any]) -> Callable[..., Any]:
+        """*attempt*, sent only while the deadline hasn't passed: a retry its
+        wait carried past it raises `_DeadlinePassed` instead, which the
+        call's retry doesn't send again (`_sent_again`)."""
+        if inspect.iscoroutinefunction(attempt):
+
+            async def sent_async(*args: Any, **kwargs: Any) -> Any:
+                self._sending()
+                try:
+                    return await attempt(*args, **kwargs)
+                except BaseException as error:
+                    self.last_error = error
+                    raise
+
+            return sent_async
+
+        def sent_sync(*args: Any, **kwargs: Any) -> Any:
+            self._sending()
+            try:
+                return attempt(*args, **kwargs)
+            except BaseException as error:
+                self.last_error = error
+                raise
+
+        return sent_sync
+
+    def _sending(self) -> None:
+        if self.sends and monotonic() >= self.expires_at:
+            raise _DeadlinePassed()
+        self.sends += 1
+
+    def ran_out(self, service: str, method: str) -> BaseException:
+        """The error the call's last attempt ended in, once a wait carried
+        the call past its deadline, reported as a call that gave up there."""
+        error = self.last_error
+        assert error is not None, "a retry follows an attempt that failed"
+        _report_given_up(service, method, self.sends, False, self.started_at, error)
+        return error
+
+
+def _last_error(retry_state: RetryCallState) -> BaseException | None:
+    outcome = retry_state.outcome
+    return outcome.exception() if outcome is not None else None
+
 
 def _report_given_up(
     service: str,
-    deadline: _CallDeadline,
-    busy: _ScopeLocksBusyAttempts,
-    retry_state: RetryCallState,
+    method: str,
+    attempts: int,
+    at_busy_limit: bool,
+    started_at: float,
+    error: BaseException | None,
 ) -> None:
-    """A retrying call stopped sending itself again while its last error was
-    one it sends again for. At its deadline: logged as an error with the
-    service, method, attempts and time taken, and alerted at most once every
-    ``ALERT_RATE_LIMIT_SECONDS`` for each service and method. At its busy
-    limit: logged as a warning, and not alerted, since a few busy answers are
-    contention that passes, each counted already where the pool waited out
-    (`db_errors.POOL_TIMEOUTS`). Retries stopped for the process's shutdown
-    are neither."""
+    """A retrying call to *service*'s *method* stopped sending itself again
+    after *attempts*, its last error one it sends again for. At its deadline:
+    logged as an error with the service, method, attempts and time taken,
+    and alerted at most once every ``ALERT_RATE_LIMIT_SECONDS`` for each
+    service and method. At its busy limit: logged as a warning, and not
+    alerted, since a few busy answers are contention that passes, each
+    counted already where the pool waited out (`db_errors.POOL_TIMEOUTS`).
+    Retries stopped for the process's shutdown are neither."""
     if is_shutting_down():
         return
-    method = (
-        retry_state.args[1]
-        if len(retry_state.args) > 1
-        else retry_state.kwargs.get("method_name", "unknown")
-    )
-    outcome = retry_state.outcome
-    error = outcome.exception() if outcome is not None else None
-    attempts = retry_state.attempt_number
-    took = monotonic() - deadline.started_at
-    if busy.busy >= SCOPE_LOCKS_BUSY_ATTEMPTS:
+    took = monotonic() - started_at
+    if at_busy_limit:
         logger.warning(
             f"{service}.{method} gave up at its busy limit after {attempts} "
             f"attempts in {took:.0f} s: {type(error).__name__}: {error}"

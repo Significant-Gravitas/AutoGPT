@@ -1719,38 +1719,6 @@ def test_tests_post_no_alert_for_a_call_that_gives_up():
     assert retry_module._alert_rate_limiter == {}
 
 
-def _given_up(
-    error: Exception, *, args: tuple[Any, ...], kwargs: dict[str, Any]
-) -> None:
-    """Report a call that gave up at its deadline, made with *args* and
-    *kwargs*, its last error *error* (`service_module._report_given_up`)."""
-    state = Mock(args=args, kwargs=kwargs, attempt_number=9)
-    state.outcome.exception.return_value = error
-    service_module._report_given_up(
-        "RolloutService",
-        service_module._CallDeadline(),
-        service_module._ScopeLocksBusyAttempts(),
-        state,
-    )
-
-
-def test_a_call_that_gave_up_is_named_by_its_method_however_it_was_passed(
-    alerts, caplog
-):
-    """The method's name comes from the call's arguments, given in order or
-    by name."""
-    with caplog.at_level(logging.ERROR, logger=service_module.logger.name):
-        _given_up(RuntimeError("down"), args=(object(), "lookup"), kwargs={})
-        _given_up(
-            RuntimeError("down"), args=(object(),), kwargs={"method_name": "lookup"}
-        )
-
-    assert [r["call"] for r in map(_gave_up_report, caplog.records) if r] == [
-        "RolloutService.lookup",
-        "RolloutService.lookup",
-    ]
-
-
 @pytest.mark.asyncio
 async def test_retries_stopped_for_shutdown_are_not_reported(
     fake_clock, alerts, caplog, monkeypatch

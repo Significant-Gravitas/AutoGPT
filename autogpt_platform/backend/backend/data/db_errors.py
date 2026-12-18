@@ -15,7 +15,10 @@ A query that waited out the connection pool's timeout (P2024) raises
 ``DatabasePoolBusyError``, a ``DatabaseConnectionError`` too: nothing ran, and the
 database manager, whose wait for a connection is short
 (`backend.data.db.bound_pool_wait`), answers it as busy, which its clients ask
-again on.
+again on. Only while the call being answered has written nothing, though
+(`tracking_writes`): once a write of that call has landed, asked again it
+would land twice, so its pool timeout raises Prisma's own ``DataError``, which
+the database manager answers 400 and its clients don't send again.
 
 A statement timeout (SQLSTATE 57014) and an operation timeout (P1008) are left
 as they were, on purpose: they mostly mean the database is overloaded, and the
@@ -25,6 +28,9 @@ re-running the statement on it.
 
 import json
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +57,22 @@ POOL_TIMEOUTS = Counter(
     "autogpt_db_pool_timeouts_total",
     "Queries that waited out the database connection pool's timeout (P2024)",
 )
+# Every query Prisma sends its engine as a mutation, so one that can write. A
+# raw query is one, a SELECT or not: nothing tells a raw read from a raw write.
+_WRITE_METHODS = frozenset(
+    {
+        "create",
+        "create_many",
+        "update",
+        "update_many",
+        "upsert",
+        "delete",
+        "delete_many",
+        "execute_raw",
+        "query_raw",
+        "query_first",
+    }
+)
 # A raw query reports a Postgres error as P2010, with the SQLSTATE in its meta.
 # Any other query reports it as an error with no code, whose message embeds the
 # error as Rust prints it. Every string in it is quoted, with its own quotes
@@ -70,9 +92,66 @@ class DatabasePoolBusyError(DatabaseConnectionError):
     query never ran, so it can run when it is asked again."""
 
 
+class _WritesOfACall:
+    """What the call being answered has written: whether a write of it has
+    landed, outside a transaction or in one that committed (`landed`), and
+    the transactions it wrote in that haven't committed yet (`pending`)."""
+
+    def __init__(self) -> None:
+        self.landed = False
+        self.pending: set[str] = set()
+
+
+# The writes of the call this process is answering, for each call
+# (`tracking_writes`); None outside one.
+_writes_of_the_call: ContextVar[_WritesOfACall | None] = ContextVar(
+    "db_writes_of_the_call", default=None
+)
+
+
+@contextmanager
+def tracking_writes() -> Iterator[None]:
+    """Track the writes of the one call answered inside, so that a pool
+    timeout after one of them lands is not answered busy: asked again, the
+    call would write it twice. The RPC server answers each call inside one
+    (`backend.util.service.AppService`)."""
+    token = _writes_of_the_call.set(_WritesOfACall())
+    try:
+        yield
+    finally:
+        _writes_of_the_call.reset(token)
+
+
+def transaction_committed(tx_id: str | None) -> None:
+    """The transaction *tx_id* committed: whatever the call being answered
+    wrote in it has landed (`backend.data.db.transaction`)."""
+    writes = _writes_of_the_call.get()
+    if writes is not None and tx_id in writes.pending:
+        writes.pending.discard(tx_id)
+        writes.landed = True
+
+
+def _wrote(tx_id: str | None) -> None:
+    """A query that can write ran for the call being answered: it has landed,
+    unless it ran in the transaction *tx_id*, which has yet to commit."""
+    writes = _writes_of_the_call.get()
+    if writes is None:
+        return
+    if tx_id is None:
+        writes.landed = True
+    else:
+        writes.pending.add(tx_id)
+
+
+def _the_call_wrote() -> bool:
+    writes = _writes_of_the_call.get()
+    return writes is not None and writes.landed
+
+
 class RetryablePrisma(Prisma):
     """A Prisma client whose queries raise ``DatabaseConnectionError`` for the
-    errors a retry can cure."""
+    errors a retry can cure, and that notes each write of the call being
+    answered (`tracking_writes`)."""
 
     def _create_engine(self, dml_path: Path | None = None) -> AsyncAbstractEngine:
         return _QueryEngine(
@@ -80,6 +159,15 @@ class RetryablePrisma(Prisma):
             log_queries=self._log_queries,
             http_config=self._http_config,
         )
+
+    async def _execute(self, **query: Any) -> Any:
+        """Every query a model or a raw call sends goes through here, which is
+        where it is told by its method (`_WRITE_METHODS`) whether it can
+        write."""
+        answer = await super()._execute(**query)
+        if query["method"] in _WRITE_METHODS:
+            _wrote(self._tx_id)
+        return answer
 
 
 class _QueryEngine(AsyncQueryEngine):
@@ -101,7 +189,10 @@ class _QueryEngine(AsyncQueryEngine):
                 user_facing["meta"] = {}
             if user_facing.get("error_code") == POOL_TIMEOUT:
                 POOL_TIMEOUTS.inc()
-                raise DatabasePoolBusyError(error)
+                if not _the_call_wrote():
+                    raise DatabasePoolBusyError(error)
+                # After a write: raised below as Prisma raises it.
+                continue
             if _cured_by_a_retry(user_facing):
                 raise DatabaseConnectionError(error)
         return super()._process_response_data(data=data, response=response)

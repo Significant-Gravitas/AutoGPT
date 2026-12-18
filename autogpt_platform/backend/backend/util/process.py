@@ -43,6 +43,9 @@ class AppProcess(ABC):
     # Opens the flag vendor's client before `run`, so no read waits on its
     # first load. A service that never reads a flag opts out.
     reads_feature_flags: ClassVar[bool] = True
+    # How long `stop` waits for the process to end on SIGTERM before it kills
+    # it: longer for one that drains work first (`AppService`).
+    stop_timeout_seconds: ClassVar[float] = STOP_TIMEOUT_SECONDS
 
     if "forkserver" in get_all_start_methods():
         set_start_method("forkserver", force=True)
@@ -200,12 +203,12 @@ class AppProcess(ABC):
 
         pid = self.process.pid
         self.process.terminate()
-        self.process.join(timeout=STOP_TIMEOUT_SECONDS)
+        self.process.join(timeout=self.stop_timeout_seconds)
 
         if self.process.is_alive():
             logger.warning(
                 f"[{self.service_name}] with PID {pid} ignored SIGTERM "
-                f"for {STOP_TIMEOUT_SECONDS}s; killing it"
+                f"for {self.stop_timeout_seconds:g}s; killing it"
             )
             self.process.kill()
             self.process.join(timeout=STOP_TIMEOUT_SECONDS)

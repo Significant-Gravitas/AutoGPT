@@ -298,19 +298,24 @@ async def calls_service() -> AsyncIterator[None]:
 
 class _FakeClock:
     """A retrying client's clock and waits, where a wait only moves the
-    clock on."""
+    clock on: by as long as it asked, or, for a wait a test makes end late,
+    to the time it set (`ends_at`, by the wait's number from one), as a
+    process paused while it waited wakes past its time."""
 
     def __init__(self) -> None:
         self.now = 0.0
+        self.waits = 0
+        self.ends_at: dict[int, float] = {}
 
     def monotonic(self) -> float:
         return self.now
 
     def sleep(self, seconds: float) -> None:
-        self.now += seconds
+        self.waits += 1
+        self.now = max(self.now + seconds, self.ends_at.get(self.waits, 0.0))
 
     async def async_sleep(self, seconds: float) -> None:
-        self.now += seconds
+        self.sleep(seconds)
 
 
 @pytest.fixture
@@ -660,6 +665,74 @@ async def test_a_pool_that_stays_busy_is_asked_three_times_then_answered_busy(
         "sends": 3,
         "reports": [("_CallsService.answer_after", "busy limit", "3", "WARNING")],
         "alerts": [],
+    }
+
+
+async def test_a_third_busy_answer_as_the_deadline_comes_is_the_busy_limit(
+    calls_service: None,
+    fake_clock: _FakeClock,
+    alerts: list[str],
+    caplog: pytest.LogCaptureFixture,
+):
+    """A pool that stays busy until the call's deadline: its third busy
+    answer comes as the deadline would end the call too, and still counts.
+    The call stops at its busy limit, a warning and no alert, as any call a
+    busy pool turned away three times."""
+    # The second wait ends a second short of the deadline: the third send
+    # goes, and the wait after it would cross the deadline.
+    fake_clock.ends_at = {2: service_module.RPC_CALL_DEADLINE_SECONDS - 1}
+    token = uuid4().hex
+    async with _client(_CallsServiceClient, request_retry=True) as client:
+        with caplog.at_level(logging.WARNING, logger=service_module.logger.name):
+            result = await _sent(
+                client.answer_after(token, 10**6, "DatabasePoolBusyError")
+            )
+
+    assert {
+        "came to": _came_to(result),
+        "sends": await _sends(token),
+        "reports": [
+            (r["call"], r["limit"], r["attempts"], r["level"])
+            for r in gave_up_reports(caplog.records)
+        ],
+        "alerts": alerts,
+    } == {
+        "came to": "raised DatabasePoolBusyError",
+        "sends": 3,
+        "reports": [("_CallsService.answer_after", "busy limit", "3", "WARNING")],
+        "alerts": [],
+    }
+
+
+async def test_a_wait_that_ends_past_the_deadline_sends_nothing_more(
+    calls_service: None,
+    fake_clock: _FakeClock,
+    alerts: list[str],
+    caplog: pytest.LogCaptureFixture,
+):
+    """A wait before a retry can end later than it asked, as a process
+    paused while it waited wakes late. One that ends past the call's
+    deadline sends nothing more: the call raises the error its last attempt
+    ended in, and is reported, and alerted, as given up at its deadline."""
+    fake_clock.ends_at = {2: service_module.RPC_CALL_DEADLINE_SECONDS + 1}
+    token = uuid4().hex
+    async with _client(_CallsServiceClient, request_retry=True) as client:
+        with caplog.at_level(logging.ERROR, logger=service_module.logger.name):
+            result = await _sent(client.answer_after(token, 10**6, "RedisError"))
+
+    assert {
+        "came to": _came_to(result),
+        "sends": await _sends(token),
+        "reports": [
+            (r["call"], r["limit"], r["attempts"], r["level"])
+            for r in gave_up_reports(caplog.records)
+        ],
+        "alerts": [alert.splitlines()[0] for alert in alerts],
+    } == {
+        "came to": "raised RedisError",
+        "sends": 2,
+        "reports": [("_CallsService.answer_after", "deadline", "2", "ERROR")],
+        "alerts": ["🚨 CRITICAL: Service call gave up: _CallsService.answer_after"],
     }
 
 
