@@ -10,7 +10,10 @@ import type { PageCollectionCards } from "@/app/api/__generated__/models/pageCol
 import type { PageCollectionChart } from "@/app/api/__generated__/models/pageCollectionChart";
 import type { PageCollectionNumbers } from "@/app/api/__generated__/models/pageCollectionNumbers";
 import type { PageCollectionTable } from "@/app/api/__generated__/models/pageCollectionTable";
+import type { PausedRule } from "@/app/api/__generated__/models/pausedRule";
+import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
+import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
 import type { PageLive } from "../Page";
 
 interface Props {
@@ -26,6 +29,40 @@ interface Props {
 }
 
 export function CollectionSection({ section, live }: Props) {
+  const paused = section.paused_rules ?? [];
+  return (
+    <div className="flex flex-col gap-2">
+      {paused.map((rule) => (
+        <PausedRuleNotice
+          key={rule.name}
+          rule={rule}
+          collectionID={section.collection_id}
+        />
+      ))}
+      <SectionBody section={section} live={live} />
+    </div>
+  );
+}
+
+function PausedRuleNotice({
+  rule,
+  collectionID,
+}: {
+  rule: PausedRule;
+  collectionID: string;
+}) {
+  return (
+    <Alert variant="warning">
+      <AlertDescription>
+        The rule &ldquo;{rule.name}&rdquo; paused itself: {rule.reason}.{" "}
+        <Link href={`/collections/${collectionID}`}>Switch it on again</Link>{" "}
+        when you&rsquo;re ready.
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+function SectionBody({ section, live }: Props) {
   const onRunStarted = live?.onRunStarted;
   switch (section.kind) {
     case "collection_numbers":

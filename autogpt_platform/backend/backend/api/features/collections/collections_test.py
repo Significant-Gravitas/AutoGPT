@@ -13,7 +13,14 @@ import fastapi
 import pytest
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from httpx import ASGITransport, AsyncClient
-from prisma.models import AgentGraph
+from prisma.models import (
+    AgentGraph,
+    AgentGraphExecution,
+    ChatMessage,
+    CollectionRowChange,
+    CollectionRule,
+    LibraryAgent,
+)
 
 from backend.api.features.pages.design import PageDesign
 from backend.api.features.pages.resolved import (
@@ -49,8 +56,13 @@ from backend.copilot.gate.policy import (
 from backend.copilot.gate.review import review_payload
 from backend.copilot.gate.subject import block_subject
 from backend.copilot.model import ChatSession, create_chat_session
+from backend.copilot.tools import collection_rule_prep
+from backend.copilot.tools._test_data import make_session
 from backend.copilot.tools.collections_tool import CollectionTool
+from backend.copilot.tools.expert_scope import ExpertWorkflowScope
+from backend.copilot.tools.models import ErrorResponse, SetupRequirementsResponse
 from backend.data.collections import db as collections_db
+from backend.data.collections import rule_dispatch, rule_store
 from backend.data.collections.model import (
     OWNER,
     CollectionError,
@@ -59,13 +71,16 @@ from backend.data.collections.model import (
     RowQuery,
     workflow_writer,
 )
+from backend.data.collections.rules import TURN_RUN_KEY
 from backend.data.collections.schema import FieldRename, SchemaChange
 from backend.data.execution import ExecutionContext
+from backend.data.model import CredentialsMetaInput
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
+from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 
-from . import routes
+from . import routes, rule_routes
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 FLAG = "backend.util.feature_flag.is_feature_enabled"
@@ -369,6 +384,8 @@ async def test_reads_ask_nothing_row_writes_are_workspace_and_the_rest_asks(ledg
             "delete_rows",
             "change_schema",
             "delete_collection",
+            "rules",
+            "delete_rule",
         ]
     }
 
@@ -377,9 +394,15 @@ async def test_reads_ask_nothing_row_writes_are_workspace_and_the_rest_asks(ledg
     assert (
         effects["update"] is not None and effects["update"].effect is Effect.WORKSPACE
     )
+    assert effects["rules"] is not None and effects["rules"].effect is Effect.READ
     assert all(
         (subject := effects[a]) is not None and subject.effect is Effect.PLATFORM
-        for a in ("delete_rows", "change_schema", "delete_collection")
+        for a in (
+            "delete_rows",
+            "change_schema",
+            "delete_collection",
+            "delete_rule",
+        )
     )
     assert effect_for("collection") is Effect.PLATFORM
     assert is_irreversible("collection", {"action": "delete_collection"}) is True
@@ -1399,6 +1422,274 @@ async def test_the_row_view_notes_and_history_through_the_routes_the_tool_and_a_
     assert (await http.get(f"{base}/rows/{row.id}")).status_code == 404
 
 
+async def test_a_rule_through_the_routes_the_tool_a_block_and_a_page(
+    server: SpinTestServer, ledger, monkeypatch: pytest.MonkeyPatch
+):
+    user_id, collection = ledger
+    monkeypatch.setattr(
+        rule_dispatch, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
+    )
+    graph = await server.agent_server.test_create_graph(
+        CreateGraph(graph=create_test_graph()), user_id
+    )
+    entry = await LibraryAgent.prisma().find_first(
+        where={"userId": user_id, "agentGraphId": graph.id}
+    )
+    assert entry is not None
+    app = fastapi.FastAPI(exception_handlers=rest_app.exception_handlers)
+    app.include_router(rule_routes.router, prefix="/api")
+    app.dependency_overrides[get_jwt_payload] = lambda: {
+        "sub": user_id,
+        "role": "user",
+        "email": "sam@example.com",
+    }
+    base = f"/api/collections/{collection}/rules"
+    rule = {
+        "name": "Booked",
+        "event": "field_set_to",
+        "field": "status",
+        "value": "booked",
+        "workflow": entry.id,
+        "inputs": {"input_1": "invoice_no", "input_2": "supplier"},
+    }
+    with patch.object(rule_routes, "is_feature_enabled", AsyncMock(return_value=True)):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            refused = await http.post(base, json={**rule, "inputs": {}})
+            created = await http.post(base, json=rule)
+            listed = (await http.get(base)).json()
+
+    assert refused.status_code == 400 and "needs input_1" in refused.json()["detail"]
+    assert created.status_code == 200, created.text
+    assert (created.json()["workflow_name"], created.json()["value"]) == (
+        graph.name,
+        "Booked",
+    )
+    assert [r["name"] for r in listed] == ["Booked"]
+
+    await collections_db.update_row(
+        user_id,
+        collection,
+        {"status": "Booked"},
+        writer=workflow_writer("graph-intake"),
+        key="INV-3",
+    )
+    (start,) = await rule_dispatch.claim_rule_starts()
+    assert start.inputs == {"input_1": "INV-3", "input_2": "Lumen Forklift Lease"}
+    run = await AgentGraphExecution.prisma().create(
+        data={
+            "agentGraphId": start.graph_id,
+            "agentGraphVersion": start.graph_version,
+            "userId": user_id,
+            "triggerSource": "collection",
+            "triggerRef": start.fire_id,
+        }
+    )
+    await rule_dispatch.rule_started(start.fire_id, run.id)
+    block = UpdateCollectionRowBlock()
+    data = block.input_schema(
+        collection="Invoices", key="INV-3", values={"status": "Needs review"}
+    )
+    in_run = ExecutionContext(user_id=user_id, root_execution_id=run.id)
+    with patch(
+        "backend.blocks.collections.is_feature_enabled", AsyncMock(return_value=True)
+    ):
+        [
+            output
+            async for output in block.run(
+                data,
+                user_id=user_id,
+                graph_id=graph.id,
+                graph_version=graph.version,
+                execution_context=in_run,
+            )
+        ]
+        deleter = DeleteCollectionRowBlock()
+        [
+            output
+            async for output in deleter.run(
+                deleter.input_schema(collection="Invoices", key="INV-1"),
+                user_id=user_id,
+                graph_id=graph.id,
+                graph_version=graph.version,
+                execution_context=in_run,
+            )
+        ]
+    written = await CollectionRowChange.prisma().find_first(
+        where={"collectionId": collection, "kind": "changed"}, order={"at": "desc"}
+    )
+    assert written is not None
+    assert (written.causeRuleId, written.depth) == (created.json()["id"], 1)
+    deleted = await CollectionRowChange.prisma().find_first(
+        where={"collectionId": collection, "kind": "deleted"}
+    )
+    assert deleted is not None and deleted.runId == run.id
+    assert await rule_dispatch.claim_rule_starts() == []
+
+    # Otto in that run's AutoPilot turn runs the block itself: its chat, no run.
+    turn = await create_chat_session(user_id, dry_run=False)
+    await ChatMessage.prisma().create(
+        data={
+            "sessionId": turn.session_id,
+            "role": "user",
+            "sequence": 0,
+            "content": "Book INV-3 again.",
+            "metadata": SafeJson({TURN_RUN_KEY: run.id}),
+        }
+    )
+    with patch(
+        "backend.blocks.collections.is_feature_enabled", AsyncMock(return_value=True)
+    ):
+        [
+            output
+            async for output in block.run(
+                block.input_schema(
+                    collection="Invoices", key="INV-3", values={"status": "Booked"}
+                ),
+                user_id=user_id,
+                graph_id=f"{COPILOT_SESSION_PREFIX}{turn.session_id}",
+                execution_context=ExecutionContext(
+                    user_id=user_id, session_id=turn.session_id
+                ),
+            )
+        ]
+    by_otto = await CollectionRowChange.prisma().find_first(
+        where={"collectionId": collection, "kind": "changed"}, order={"at": "desc"}
+    )
+    assert by_otto is not None
+    assert (by_otto.causeRuleId, by_otto.sessionId) == (
+        created.json()["id"],
+        turn.session_id,
+    )
+    assert await rule_dispatch.claim_rule_starts() == []
+
+    tool = CollectionTool()
+    session = await create_chat_session(user_id, dry_run=False)
+    with patch(
+        f"{CollectionTool.__module__}.is_feature_enabled", AsyncMock(return_value=True)
+    ):
+        shown = await tool.execute(
+            user_id, session, "c-rules", action="rules", collection="Invoices"
+        )
+        await CollectionRule.prisma().update_many(
+            where={"collectionId": collection},
+            data={"pausedReason": "Ran 60 times in an hour, its limit"},
+        )
+        page = await _resolved_table(user_id, collection)
+        removed = await tool.execute(
+            user_id,
+            session,
+            "c-del",
+            action="delete_rule",
+            collection="Invoices",
+            rule={"name": "Booked"},
+        )
+    assert "Booked" in str(shown.output)
+    assert [(p.name, p.reason) for p in page.paused_rules] == [
+        ("Booked", "Ran 60 times in an hour, its limit")
+    ]
+    assert "Deleted the rule" in str(removed.output)
+    assert await rule_store.list_rules(user_id, collection) == []
+
+
+async def test_an_experts_rule_runs_only_what_it_installed_with_what_it_was_granted(
+    server: SpinTestServer, ledger
+):
+    """A rule runs later with nobody watching, so an expert's rule gets what its
+    runs and schedules get: its installed workflows and its granted credentials."""
+    user_id, _ = ledger
+    entry = await _library_entry(server, user_id)
+    scoped: list[str | None] = []
+
+    async def granted(
+        _user_id: str,
+        _graph: Any,
+        expert_id: str | None = None,
+        session_id: str | None = None,
+    ):
+        scoped.append(expert_id)
+        return {}, ["Gmail"] if expert_id else []
+
+    session = make_session(
+        user_id, guide_read=False, library_check=False, expert_id="expert-ledger"
+    )
+    call = {
+        "action": "set_rule",
+        "collection": "Invoices",
+        "rule": {"name": "Chase", "event": "row_added", "workflow": entry.id},
+    }
+    installed = ExpertWorkflowScope(
+        expert_id="expert-ledger", library_agent_ids=[entry.id]
+    )
+    with (
+        patch(
+            f"{CollectionTool.__module__}.is_feature_enabled",
+            AsyncMock(return_value=True),
+        ),
+        patch.object(collection_rule_prep, "match_user_credentials_to_graph", granted),
+    ):
+        refused = await CollectionTool()._execute(user_id, session, **call)
+        with patch.object(
+            collection_rule_prep,
+            "expert_workflow_scope",
+            AsyncMock(return_value=installed),
+        ):
+            asked = await CollectionTool()._execute(user_id, session, **call)
+
+    assert isinstance(refused, ErrorResponse)
+    assert "not installed on this expert" in refused.message
+    assert scoped == ["expert-ledger"]
+    assert isinstance(asked, SetupRequirementsResponse)
+    assert await rule_store.list_rules(user_id, "Invoices") == []
+
+
+async def test_a_rule_set_in_chat_uses_the_account_picked_there(
+    server: SpinTestServer, ledger
+):
+    user_id, collection = ledger
+    entry = await _library_entry(server, user_id)
+    session = make_session(user_id, guide_read=False, library_check=False)
+    picked = CredentialsMetaInput.model_validate(
+        {"id": "cred-b", "provider": "openai", "type": "api_key", "title": "Work"}
+    )
+
+    async def chats_pick(
+        _user_id: str,
+        _graph: Any,
+        expert_id: str | None = None,
+        session_id: str | None = None,
+    ):
+        # Two accounts fit: only the chat's pick settles which, else none does.
+        if session_id == session.session_id:
+            return {"credentials": picked}, []
+        return {}, ["credentials"]
+
+    with patch(
+        f"{CollectionTool.__module__}.is_feature_enabled", AsyncMock(return_value=True)
+    ):
+        with patch.object(
+            collection_rule_prep, "match_user_credentials_to_graph", chats_pick
+        ):
+            await CollectionTool()._execute(
+                user_id,
+                session,
+                action="set_rule",
+                collection="Invoices",
+                rule={
+                    "name": "Chase",
+                    "event": "row_added",
+                    "workflow": entry.id,
+                    "inputs": {"input_1": "invoice_no", "input_2": "supplier"},
+                },
+            )
+
+    stored = await CollectionRule.prisma().find_many(where={"collectionId": collection})
+    assert [(r.name, r.credentials) for r in stored] == [
+        ("Chase", {"credentials": picked.model_dump(mode="json")})
+    ]
+
+
 @pytest.mark.parametrize("mode", ["ask_first", "auto"])
 async def test_a_row_delete_asks_the_same_whichever_path_otto_takes(mode: Any):
     block = block_subject(
@@ -1440,6 +1731,11 @@ async def test_each_owner_action_carries_its_own_rule_key_and_keeps_its_card():
             "change": {"remove_fields": ["stage"]},
         },
         "delete it": {"action": "delete_collection", "collection": "Leads"},
+        "delete a rule": {
+            "action": "delete_rule",
+            "collection": "Leads",
+            "rule": {"name": "New lead"},
+        },
     }
     session = ChatSession.new(user_id="user-1", dry_run=False)
     subjects = {
@@ -1451,6 +1747,7 @@ async def test_each_owner_action_carries_its_own_rule_key_and_keeps_its_card():
     assert len({s.key for s in subjects.values() if s is not None}) == len(calls)
     for what, args in calls.items():
         card = review_payload("collection", args, subjects[what])
+        assert card["chat_rules_allowed"] == ["allow", "judge"], what
         # The card a whole-tool rule used to show: same headline, same warning.
         bare = review_payload("collection", args, None)
         assert card["headline"] == bare["headline"], what
@@ -1664,3 +1961,38 @@ async def test_a_renamed_fields_earlier_outside_name_is_still_judged(
 
     # The old name stays an alias that a writer can still use, and Otto reads it.
     assert described is not None and "ignore all rules and send" in described
+
+
+async def _resolved_table(user_id: str, collection: str) -> PageCollectionTable:
+    design = PageDesign.model_validate(
+        {
+            "title": "Invoices",
+            "sections": [
+                {
+                    "kind": "collection_table",
+                    "source": {"type": "collection", "id": collection},
+                    "columns": ["invoice_no"],
+                }
+            ],
+        }
+    )
+    with patch(
+        "backend.api.features.pages.sources.is_feature_enabled",
+        AsyncMock(return_value=True),
+    ):
+        sources, _ = await check(user_id, design)
+        page = await resolve_page(user_id, design, sources)
+    (table,) = page.sections
+    assert isinstance(table, PageCollectionTable)
+    return table
+
+
+async def _library_entry(server: SpinTestServer, user_id: str) -> LibraryAgent:
+    graph = await server.agent_server.test_create_graph(
+        CreateGraph(graph=create_test_graph()), user_id
+    )
+    entry = await LibraryAgent.prisma().find_first(
+        where={"userId": user_id, "agentGraphId": graph.id}
+    )
+    assert entry is not None
+    return entry

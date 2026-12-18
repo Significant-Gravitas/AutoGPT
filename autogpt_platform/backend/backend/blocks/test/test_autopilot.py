@@ -409,6 +409,7 @@ class TestRecoveryEnqueue:
             "do work",
             False,
             permissions=CopilotPermissions(tools=["web_fetch"], tools_exclude=False),
+            run_id=ctx.root_execution_id,
         )
 
     @pytest.mark.asyncio

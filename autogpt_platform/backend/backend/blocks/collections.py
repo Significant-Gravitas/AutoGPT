@@ -145,6 +145,9 @@ class AddToCollectionBlock(CollectionBlockBase):
             match_on_key=input_data.match_on_key,
             write_id=node_exec_id,
             create_missing_links=input_data.create_missing_links,
+            run=execution_context.root_execution_id,
+            # Otto running the block itself has its chat and no run.
+            session=execution_context.session_id,
         )
         (row,) = result.rows
         yield "row", _row(row)
@@ -162,6 +165,8 @@ class AddToCollectionBlock(CollectionBlockBase):
         match_on_key: bool,
         write_id: str,
         create_missing_links: bool,
+        run: str | None,
+        session: str | None,
     ) -> WriteResult:
         return await collections_db().write_rows(
             user_id,
@@ -171,6 +176,8 @@ class AddToCollectionBlock(CollectionBlockBase):
             match_on_key=match_on_key,
             write_id=write_id,
             create_missing_links=create_missing_links,
+            run=run,
+            session=session,
         )
 
 
@@ -230,13 +237,23 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
             yield "row", {**input_data.values, "_id": input_data.row_id or ""}
             return
         row = await self._update(
-            user_id, input_data, writer=_writer(graph_id, execution_context)
+            user_id,
+            input_data,
+            writer=_writer(graph_id, execution_context),
+            run=execution_context.root_execution_id,
+            session=execution_context.session_id,
         )
         yield "row", _row(row)
         yield "row_id", row.id
 
     async def _update(
-        self, user_id: str, input_data: Input, *, writer: Writer
+        self,
+        user_id: str,
+        input_data: Input,
+        *,
+        writer: Writer,
+        run: str | None,
+        session: str | None,
     ) -> CollectionRowRecord:
         return await collections_db().update_row(
             user_id,
@@ -245,6 +262,8 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
             writer=writer,
             key=input_data.key,
             row_id=input_data.row_id,
+            run=run,
+            session=session,
         )
 
 
@@ -519,7 +538,11 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
             return
         try:
             deleted = await self._delete(
-                user_id, input_data, writer=_writer(graph_id, execution_context)
+                user_id,
+                input_data,
+                writer=_writer(graph_id, execution_context),
+                run=execution_context.root_execution_id,
+                session=execution_context.session_id,
             )
         except OwnedRowsError as e:
             them = "it" if e.children == 1 else "them"
@@ -528,7 +551,15 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
             ) from e
         yield "deleted", deleted > 0
 
-    async def _delete(self, user_id: str, input_data: Input, *, writer: Writer) -> int:
+    async def _delete(
+        self,
+        user_id: str,
+        input_data: Input,
+        *,
+        writer: Writer,
+        run: str | None,
+        session: str | None,
+    ) -> int:
         # The id wins over the key, as in Get and Update; passing both would
         # delete two rows when they name different ones.
         return await collections_db().delete_rows(
@@ -540,6 +571,8 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
             row_ids=[input_data.row_id] if input_data.row_id else None,
             with_children=input_data.with_owned_rows,
             writer=writer,
+            run=run,
+            session=session,
         )
 
 

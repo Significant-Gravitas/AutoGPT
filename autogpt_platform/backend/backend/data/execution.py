@@ -174,6 +174,7 @@ class ExecutionTrigger(StrEnum):
     ``webhook``  an integration webhook fired (webhook id in triggerRef)
     ``copilot``  the copilot run_agent tool (chat session id in triggerRef)
     ``subgraph`` nested run started by an AgentExecutorBlock (parent exec id)
+    ``collection`` a collection rule fired on a row change (rule fire id)
     ``admin``    reserved for future admin-initiated executions
     """
 
@@ -183,6 +184,7 @@ class ExecutionTrigger(StrEnum):
     WEBHOOK = "webhook"
     COPILOT = "copilot"
     SUBGRAPH = "subgraph"
+    COLLECTION = "collection"
     ADMIN = "admin"
 
 

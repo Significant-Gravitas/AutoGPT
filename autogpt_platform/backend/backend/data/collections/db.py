@@ -20,7 +20,7 @@ from backend.data.user import get_user_by_id
 from backend.util.json import SafeJson
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
-from . import history, links, notes, titles
+from . import history, links, notes, rules, titles
 from .fields import (
     FieldSet,
     check_field_name,
@@ -80,6 +80,7 @@ from .query import (
     where_clause,
     where_conditions,
 )
+from .rule_model import NO_CAUSE, RuleCause
 from .schema import SchemaChange, apply_schema_change
 from .writers import name_held
 from .zones import owner_zone
@@ -136,14 +137,19 @@ async def write_rows(
     write_id: str | None = None,
     create: bool = True,
     create_missing_links: bool = False,
+    run: str | None = None,
+    session: str | None = None,
 ) -> WriteResult:
     """Add *rows*, or with *match_on_key* update the row each key names and
     add the rest. A field no row had before is added with an inferred type;
     *write_id* makes a retried add of a keyless row a no-op. A link names a
-    row by key or id; with *create_missing_links* a key no row has is added."""
+    row by key or id; with *create_missing_links* a key no row has is added.
+    *run* is the workflow run writing, so a rule's run is known by its writes;
+    *session* is the chat writing, for Otto and experts."""
     zone = await owner_zone(user_id)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=create, writer=writer)
+        cause = await rules.cause_of_write(tx, user_id, run, session)
         fields = FieldSet(_fields(locked), zone=zone)
         key_field = _key_field(fields, locked.keyField)
         if match_on_key and key_field is None:
@@ -173,6 +179,7 @@ async def write_rows(
                 writer=writer,
                 row_id=existing.id if existing else None,
                 create_missing=create_missing_links,
+                cause=cause,
             )
             if create_missing_links and any(
                 f.target == locked.id for f in fields.links()
@@ -186,12 +193,19 @@ async def write_rows(
                     raise CollectionError(
                         f"A row with {key_field} '{key}' exists; match on key to update it"
                     )
-                merged = automated_write(_state(existing), values, _by(writer))
+                merged = automated_write(_state(existing), values, _by(writer, cause))
                 for name in merged.held:
                     result.held[name] = result.held.get(name, 0) + 1
                 saved = (
                     await _save(
-                        tx, locked, existing, merged.state, writer, fields, key=key
+                        tx,
+                        locked,
+                        existing,
+                        merged.state,
+                        writer,
+                        fields,
+                        key=key,
+                        cause=cause,
                     )
                     if merged.changed
                     else existing
@@ -204,7 +218,14 @@ async def write_rows(
                     f"'{locked.name}' holds the most rows a collection takes ({MAX_ROWS:,})"
                 )
             created = await _insert(
-                tx, locked, new_row(values, by_person=False), writer, fields, key, step
+                tx,
+                locked,
+                new_row(values, by_person=False),
+                writer,
+                fields,
+                key,
+                step,
+                cause=cause,
             )
             count += 1
             result.added += 1
@@ -223,11 +244,14 @@ async def update_row(
     writer: Writer,
     key: str | None = None,
     row_id: str | None = None,
+    run: str | None = None,
+    session: str | None = None,
 ) -> CollectionRowRecord:
     """An automated change to the named fields of one row, found by key or id."""
     zone = await owner_zone(user_id)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=False)
+        cause = await rules.cause_of_write(tx, user_id, run, session)
         fields = FieldSet(_fields(locked), zone=zone)
         row = await _one(tx, locked, key=key, row_id=row_id)
         key_field = _key_field(fields, locked.keyField)
@@ -238,14 +262,15 @@ async def update_row(
             fields.coerce_row(values, grow=True),
             writer=writer,
             row_id=row.id,
+            cause=cause,
         )
-        merged = automated_write(_state(row), coerced, _by(writer))
+        merged = automated_write(_state(row), coerced, _by(writer, cause))
         saved = row
         if merged.changed:
             new_key = key_text(merged.state.data.get(key_field)) if key_field else None
             await _refuse_duplicate_key(tx, locked, new_key, row.id)
             saved = await _save(
-                tx, locked, row, merged.state, writer, fields, key=new_key
+                tx, locked, row, merged.state, writer, fields, key=new_key, cause=cause
             )
         await _store_fields(tx, locked, fields)
     return (await _with_links(user_id, [saved], fields.fields))[0]
@@ -359,19 +384,24 @@ async def delete_rows(
     row_ids: list[str] | None = None,
     with_children: bool = False,
     writer: Writer,
+    run: str | None = None,
+    session: str | None = None,
 ) -> int:
     """Deletes the rows named; a row other rows belong to is refused, saying how
-    many, unless *with_children* deletes them with it."""
+    many, unless *with_children* deletes them with it. *run* is the workflow run
+    deleting."""
     try:
         return await _delete_rows(
-            user_id, collection, keys, row_ids, with_children, writer
+            user_id, collection, keys, row_ids, with_children, writer, run, session
         )
     except DataError as e:
         if sqlstate_of(e) != DEADLOCK_DETECTED:
             raise
     # A row that starts linking to a doomed row after the first read can deadlock
     # the delete, which no lock order prevents; a fresh transaction reads it in time.
-    return await _delete_rows(user_id, collection, keys, row_ids, with_children, writer)
+    return await _delete_rows(
+        user_id, collection, keys, row_ids, with_children, writer, run, session
+    )
 
 
 async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
@@ -629,6 +659,7 @@ async def change_schema(
         locked = await _lock(tx, user_id, collection, create=False)
         if change.rename and name_key(change.rename) != locked.nameKey:
             await _refuse_taken_name(tx, user_id, change.rename)
+        await rules.pause_on_removed_fields(tx, locked, change.remove_fields)
         updated = await apply_schema_change(
             tx, locked, change, user_id, outside=writer != OWNER, zone=zone
         )
@@ -643,10 +674,13 @@ async def _delete_rows(
     row_ids: list[str] | None,
     with_children: bool,
     writer: Writer,
+    run: str | None,
+    session: str | None,
 ) -> int:
     # Under the collection lock, so a delete waits for an edit that read the row.
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=False)
+        cause = await rules.cause_of_write(tx, user_id, run, session)
         ids = list(row_ids or [])
         if keys:
             keyed = await CollectionRow.prisma(tx).find_many(
@@ -659,7 +693,13 @@ async def _delete_rows(
         if not ids:
             return 0
         return await links.delete_rows(
-            tx, user_id, locked.id, ids, with_children=with_children, writer=writer
+            tx,
+            user_id,
+            locked.id,
+            ids,
+            with_children=with_children,
+            writer=writer,
+            cause=cause,
         )
 
 
@@ -840,6 +880,8 @@ async def _insert(
     fields: FieldSet,
     key: str | None,
     write_id: str | None,
+    *,
+    cause: RuleCause = NO_CAUSE,
 ) -> CollectionRow:
     check_row_size(state.data)
     created = await CollectionRow.prisma(tx).create(
@@ -857,7 +899,7 @@ async def _insert(
         }
     )
     await links.sync(tx, created, fields.fields)
-    await history.created(tx, created, _current(locked, fields))
+    await history.created(tx, created, _current(locked, fields), cause)
     return created
 
 
@@ -871,6 +913,7 @@ async def _save(
     *,
     key: str | None,
     accepted: bool = False,
+    cause: RuleCause = NO_CAUSE,
     kept: bool = False,
 ) -> CollectionRow:
     check_row_size(state.data)
@@ -890,7 +933,7 @@ async def _save(
     assert saved is not None
     await links.sync(tx, saved, fields.fields)
     await history.saved(
-        tx, row, saved, _current(locked, fields), accepted=accepted, kept=kept
+        tx, row, saved, _current(locked, fields), cause, accepted=accepted, kept=kept
     )
     return saved
 
@@ -1122,8 +1165,13 @@ def _typed(row: CollectionRow) -> list[str]:
     return [name for name in row.manualFields or [] if name not in row.sourceData]
 
 
-def _by(writer: Writer) -> HeldBy:
-    return HeldBy(writer=writer, at=datetime.now(timezone.utc))
+def _by(writer: Writer, cause: RuleCause) -> HeldBy:
+    return HeldBy(
+        writer=writer,
+        at=datetime.now(timezone.utc),
+        run_id=cause.run_id,
+        session_id=cause.session_id,
+    )
 
 
 def _as_dict(value: Any) -> dict[str, Any]:

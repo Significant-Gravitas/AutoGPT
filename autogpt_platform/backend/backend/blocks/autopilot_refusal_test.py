@@ -25,6 +25,7 @@ from backend.blocks.autopilot import (
 )
 from backend.copilot.sdk.session_waiter import SessionResult
 from backend.copilot.turn_pause import TurnPause
+from backend.data.collections.rules import TURN_RUN_KEY
 from backend.data.execution import ExecutionContext
 
 
@@ -181,6 +182,42 @@ async def test_a_recovery_run_is_still_the_blocks_turn():
     # Billed to the same wallet: the organization's in an organization's run.
     kwargs = enqueue.await_args.kwargs
     assert (kwargs["organization_id"], kwargs["team_id"]) == ("org-1", "team-1")
+
+
+@pytest.mark.asyncio
+async def test_the_blocks_turn_and_its_recovery_name_the_run_they_run_inside():
+    """So a collection write Otto makes in them is the run's own (rules.py)."""
+    block = AutoPilotBlock()
+    session = MagicMock()
+    session.metadata.llm_auth_provider = "platform"
+    session.metadata.llm_credential_id = None
+    queue = AsyncMock(side_effect=RuntimeError("executor gone"))
+    schedule_turn = AsyncMock()
+
+    with (
+        patch.object(block, "create_session", AsyncMock(return_value="sess-1")),
+        patch("backend.copilot.sdk.session_waiter.run_copilot_turn_via_queue", queue),
+        patch(
+            "backend.copilot.model.get_chat_session", AsyncMock(return_value=session)
+        ),
+        patch("backend.copilot.executor.utils.schedule_turn", schedule_turn),
+    ):
+        outputs = [
+            name
+            async for name, _ in block.run(
+                AutoPilotBlock.Input(
+                    prompt="go", transport=AutoPilotTransport.PLATFORM
+                ),
+                execution_context=ExecutionContext(
+                    user_id="user-1", root_execution_id="run-1"
+                ),
+            )
+        ]
+
+    assert outputs == ["session_id", "error"]
+    inside = {TURN_RUN_KEY: "run-1"}
+    assert queue.await_args.kwargs["message_metadata"] == inside
+    assert schedule_turn.await_args.kwargs["message_metadata"] == inside
 
 
 @pytest.mark.asyncio
