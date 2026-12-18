@@ -19,7 +19,7 @@ Delete, pause or unpause every Exa Search Monitor matching a name, status or met
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-This block sends `POST /monitors/batch` to Exa with the action, a filter built from name, status and metadata, `dry_run` and `limit`. At least one filter must be set; the block refuses to act on every monitor at once. `dry_run` is on by default, so the first run only reports which monitors would be affected; turn it off to apply the action. Each call handles up to `limit` monitors (1-500); run it again while `has_more` is true. The block does not charge for the call. The block is flagged as an irreversible action because `delete` cannot be undone. It needs your own Exa API key and fails with a clear message on the platform's shared Exa key, since every user of that key shares one Exa account.
+This block sends `POST /monitors/batch` to Exa with the action, a filter built from name, status and metadata, `dry_run` and `limit`. At least one filter must be set; the block refuses to act on every monitor at once. `dry_run` is on by default, so the first run only reports which monitors would be affected; turn it off to apply the action. Each call handles up to `limit` monitors (1-500); run it again while `has_more` is true. The block does not charge for the call. `delete` cannot be undone. It needs your own Exa API key and fails with a clear message on the platform's shared Exa key, since every user of that key shares one Exa account.
 <!-- END MANUAL -->
 
 ### Inputs
