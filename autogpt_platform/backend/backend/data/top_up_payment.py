@@ -75,10 +75,16 @@ async def unactivated_top_up(payment_intent_id: str) -> UnactivatedTopUp | None:
     payment_intent = await stripe_call(
         stripe.PaymentIntent.retrieve_async, payment_intent_id
     )
-    metadata = payment_intent.metadata or {}
+    # Read without assuming the fields: a payment that isn't a tagged top-up
+    # of ours (a subscription invoice's) is simply not one.
+    metadata = payment_intent.get("metadata") or {}
     transaction_key = metadata.get(TRANSACTION_KEY_METADATA)
     user_id = metadata.get(USER_ID_METADATA)
-    if not transaction_key or not user_id or payment_intent.status != "succeeded":
+    if (
+        not transaction_key
+        or not user_id
+        or payment_intent.get("status") != "succeeded"
+    ):
         return None
     user = await User.prisma().find_unique(where={"id": user_id})
     if user is not None and user.stripeCustomerId != payment_intent.customer:
