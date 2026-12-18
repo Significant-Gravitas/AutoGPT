@@ -112,7 +112,7 @@ describe("GitHub credential type selector", () => {
     );
 
     expect(
-      screen.getByRole("tab", { name: /Personal Access Token/ }),
+      screen.getByRole("tab", { name: "Personal Access Token" }),
     ).toBeDefined();
     expect(
       screen.getByRole("button", { name: "Add Personal Access Token" }),
