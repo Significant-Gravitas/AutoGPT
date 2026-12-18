@@ -25,8 +25,9 @@ const ORDERED: ConditionOp[] = ["is", "gt", "lt", "gte", "lte"];
 const BLANK: ConditionOp[] = ["empty", "not_empty"];
 const OPS: Record<FieldType, ConditionOp[]> = {
   text: ["is", "is_not", "contains", ...BLANK],
-  email: ["is", "is_not", "contains", ...BLANK],
-  url: ["is", "is_not", "contains", ...BLANK],
+  "text.url": ["is", "is_not", "contains", ...BLANK],
+  "text.email": ["is", "is_not", "contains", ...BLANK],
+  "text.phone": ["is", "is_not", "contains", ...BLANK],
   select: ["is", "is_not", ...BLANK],
   multi_select: ["is", ...BLANK],
   number: [...ORDERED, ...BLANK],

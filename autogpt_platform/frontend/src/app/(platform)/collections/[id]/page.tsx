@@ -47,6 +47,17 @@ function CollectionView() {
       </main>
     );
   }
+  if (view.collectionError) {
+    return (
+      <main className="mx-auto w-full max-w-5xl p-4 sm:p-6">
+        <ErrorCard
+          responseError={view.collectionError}
+          context="this collection"
+          onRetry={view.retryCollection}
+        />
+      </main>
+    );
+  }
   if (view.isLoading || !collection) {
     return (
       <main className="mx-auto w-full max-w-5xl p-4 sm:p-6">
@@ -73,7 +84,7 @@ function CollectionView() {
             <Text variant="small" tone="secondary">
               Holds up to {view.limits.rows.toLocaleString("en-US")} rows and{" "}
               {view.limits.fields} fields, {view.limits.row_bytes / 1024} KB a
-              row.
+              row, not counting formulas.
             </Text>
           ) : null}
         </div>
@@ -110,10 +121,16 @@ function CollectionView() {
         kept={collection.deleted_rows ?? 0}
       />
       <FieldsPanel collectionID={collection.id} fields={collection.fields} />
-      <RulesPanel collectionID={collection.id} />
+      <RulesPanel
+        collectionID={collection.id}
+        zone={view.zone ?? null}
+        dateFields={collection.fields
+          .filter((field) => field.type === "date")
+          .flatMap((field) => [field.name, ...(field.aliases ?? [])])}
+      />
       <HistoryPanel
         collectionID={collection.id}
-        columns={columnsOf(collection.fields)}
+        columns={columnsOf(collection.fields, view.zone ?? null)}
       />
       <Dialog
         controlled={{
@@ -152,7 +169,7 @@ function CollectionRows({
   query: ReturnType<typeof useCollectionQuery>;
   view: ReturnType<typeof useCollectionView>;
 }) {
-  const columns = columnsOf(collection.fields);
+  const columns = columnsOf(collection.fields, view.zone ?? null);
   const hidden = query.spec.hidden ?? [];
   const shown = columns.filter((c) => !hidden.includes(c.field));
   const kind = query.spec.kind ?? "table";

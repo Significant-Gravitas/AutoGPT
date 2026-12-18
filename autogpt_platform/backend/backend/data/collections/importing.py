@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from backend.util.csv_delimiter import guess_delimiter
 
 from . import db
-from .fields import FieldSet, check_row_size, coerce, infer_type, key_text
+from .fields import FieldSet, check_row_size, coerce, infer_type, is_email, key_text
 from .import_model import (
     IMPORT_BATCH,
     IMPORTABLE,
@@ -47,7 +47,6 @@ _GUARDED = ("=", "+", "-", "@", "\t", "\r")
 _NUMBER = re.compile(
     r"(?P<unit>[$€£])?\s*(?P<n>-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|-?\.\d+)\s*(?P<pct>%)?"
 )
-_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _TRUE, _FALSE = {"true", "yes"}, {"false", "no"}
 _MAX_OPTION_CHARS = 60
 _MAX_CHOICE_CHARS = 100
@@ -120,7 +119,9 @@ async def keep_table(
         _column(column, [row[i] for row in parsed.rows], None)
         for i, column in enumerate(parsed.columns)
     ]
-    info = await db.create_collection(user_id, name, [_spec(c) for c in columns])
+    info = await db.create_collection(
+        user_id, name, [_spec(c) for c in columns], writer=IMPORTED
+    )
     return await _write(user_id, info, columns, parsed)
 
 
@@ -164,7 +165,7 @@ def guess(name: str, values: list[str]) -> ImportColumn:
     for kind in (FieldType.DATE, FieldType.URL):
         if all(infer_type(v) is kind for v in filled):
             return ImportColumn(name=name, type=kind)
-    if all(_EMAIL.fullmatch(v) for v in filled):
+    if all(is_email(v) for v in filled):
         return ImportColumn(name=name, type=FieldType.EMAIL)
     distinct = list(dict.fromkeys(filled))
     if (
@@ -247,7 +248,9 @@ async def _into_existing(
     new = [_spec(c) for c in columns if c.field is None]
     if not new:
         return info
-    return await db.change_schema(user_id, info.id, SchemaChange(add_fields=new))
+    return await db.change_schema(
+        user_id, info.id, SchemaChange(add_fields=new), writer=IMPORTED
+    )
 
 
 async def _new(
@@ -268,7 +271,11 @@ async def _new(
                 f"'{settings.key}' is empty or repeated in some rows, so it can't name each row"
             )
     return await db.create_collection(
-        user_id, settings.name.strip(), [_spec(c) for c in columns], settings.key
+        user_id,
+        settings.name.strip(),
+        [_spec(c) for c in columns],
+        settings.key,
+        writer=IMPORTED,
     )
 
 
@@ -353,7 +360,7 @@ def _refusal(fields: FieldSet, values: dict[str, Any], key: str | None) -> str |
     if key is not None and values.get(key) is None:
         return f"It has no {key}"
     try:
-        check_row_size(fields.coerce_row(values, grow=False))
+        check_row_size(fields.coerce_row(values, grow=False), fields)
     except CollectionError as error:
         return str(error)
     return None

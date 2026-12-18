@@ -181,16 +181,38 @@ test("adding a file uploads it for the collection, and removing one keeps the re
   const { saved, uploads } = serve();
   render(<CollectionViewPage />);
 
-  await userEvent.upload(
-    await screen.findByLabelText("Choose a file for receipt of Lunch"),
-    new File(["%PDF-1.4"], "taxi.pdf", { type: "application/pdf" }),
+  const picker = await screen.findByLabelText(
+    "Choose a file for receipt of Lunch",
   );
-  await screen.findByRole("link", { name: /taxi\.pdf/ });
-  await userEvent.click(
-    screen.getByRole("button", {
-      name: "Remove lunch.png from receipt of Lunch",
+  let refetched = () => {};
+  const refetch = new Promise<void>((resolve) => (refetched = resolve));
+  // Holds the row's refetch after the upload's save, then lets serve() answer it.
+  server.use(
+    http.get(`${API}/rows`, () => refetch.then(() => undefined), {
+      once: true,
     }),
   );
+  await userEvent.upload(
+    picker,
+    new File(["%PDF-1.4"], "taxi.pdf", { type: "application/pdf" }),
+  );
+  await waitFor(() => expect(saved).toHaveLength(1));
+  // The cell still shows the files from before it: a remove now would drop taxi.pdf.
+  expect(removeButton("lunch.png").disabled).toBe(true);
+  refetched();
+  await screen.findByRole("link", { name: /taxi\.pdf/ });
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  // Holds the remove's save, then lets serve() answer it.
+  server.use(
+    http.patch(`${API}/rows/:rowID`, () => held.then(() => undefined), {
+      once: true,
+    }),
+  );
+  await userEvent.click(removeButton("lunch.png"));
+  // Built from the files still shown, a second removal would put lunch.png back.
+  expect(removeButton("old.pdf").disabled).toBe(true);
+  release();
 
   await waitFor(() => expect(saved).toHaveLength(2));
   expect(uploads).toEqual(["taxi.pdf"]);
@@ -210,6 +232,12 @@ test("adding a file uploads it for the collection, and removing one keeps the re
   expect(screen.getByRole("link", { name: /taxi\.pdf/ })).toBeDefined();
   expect(screen.getByText("old.pdf · file removed")).toBeDefined();
 });
+
+function removeButton(name: string) {
+  return screen.getByRole<HTMLButtonElement>("button", {
+    name: `Remove ${name} from receipt of Lunch`,
+  });
+}
 
 test("a file that lands after the row changed is saved against the row as it is now", async () => {
   const { saved } = serve();

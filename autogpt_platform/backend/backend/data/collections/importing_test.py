@@ -2,10 +2,11 @@
 
 import pytest
 from prisma.models import CollectionRowChange, CollectionRule
+from pydantic import ValidationError
 
 from . import importing, rule_dispatch
-from .import_model import MAX_IMPORT_BYTES, MAX_IMPORT_ROWS, ImportColumn
-from .model import CollectionError, FieldType
+from .import_model import MAX_IMPORT_BYTES, MAX_IMPORT_ROWS, ImportColumn, KeepTable
+from .model import MAX_FIELDS, CollectionError, FieldType
 
 
 def test_a_utf8_file_with_a_bom_reads_its_header_plainly() -> None:
@@ -72,6 +73,9 @@ def test_a_file_past_a_limit_is_refused_by_name(raw: bytes, message: str) -> Non
         (["2026-11-30", "2026-01-02"], FieldType.DATE, None),
         (["https://oko.example", "http://lumen.example/x"], FieldType.URL, None),
         (["ap@oko.example", "maya@lumen.example"], FieldType.EMAIL, None),
+        (["ap@oko.example", "a" * 320 + "@oko.example"], FieldType.TEXT, None),
+        (["ap@oko.example", "ap@oko.example lumen"], FieldType.TEXT, None),
+        (["ap@oko", "ap@.example"], FieldType.TEXT, None),
         (["Kestrel Fuel Cards", "Oko Studio"], FieldType.TEXT, None),
         (["30/11/2026", "2026-11-30"], FieldType.TEXT, None),
         (["", " "], FieldType.TEXT, None),
@@ -121,3 +125,9 @@ def test_an_imported_row_starts_no_rule(writer: str, fires: bool) -> None:
     )
 
     assert rule_dispatch.matches(rule, change) is fires
+
+
+def test_a_kept_table_row_is_no_wider_than_a_collection() -> None:
+    assert KeepTable(name="Leads", columns=["a"], rows=[["x"] * MAX_FIELDS])
+    with pytest.raises(ValidationError):
+        KeepTable(name="Leads", columns=["a"], rows=[["x"] * (MAX_FIELDS + 1)])

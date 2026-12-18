@@ -8,7 +8,12 @@ from backend.api.features.pages.collection_design import (
     collection_problems,
 )
 from backend.api.features.pages.collection_resolve import _hops, _with_unit
-from backend.data.collections.model import CollectionInfo, FieldType, RowQuery
+from backend.data.collections.model import (
+    CollectionField,
+    CollectionInfo,
+    FieldType,
+    RowQuery,
+)
 
 
 @pytest.mark.parametrize(
@@ -95,7 +100,18 @@ def test_every_field_two_row_buttons_read_through_links_fits_one_query() -> None
     ]
     keep = {field for button in buttons for field in button.inputs.values()}
 
-    assert len(RowQuery(hops=_hops(keep)).hops) == 12
+    assert len(RowQuery(hops=_hops(keep, {})).hops) == 12
+
+
+def test_own_fields_named_with_a_dot_take_no_hop() -> None:
+    fields = [
+        CollectionField(name=f"Company.f{i}", type=FieldType.TEXT) for i in range(7)
+    ]
+    by_name = {f.name.casefold(): f for f in fields}
+    # Two buttons bind each field as "company.fN"; keep holds both spellings.
+    keep = {f.name for f in fields} | {f.name.lower() for f in fields}
+
+    assert RowQuery(hops=_hops(keep, by_name)).hops == []
 
 
 def test_a_button_input_named_like_a_path_reads_a_field_of_that_name() -> None:
@@ -104,4 +120,42 @@ def test_a_button_input_named_like_a_path_reads_a_field_of_that_name() -> None:
     assert _button_fields([button], {"company.domain": FieldType.TEXT}) == []
     assert _button_fields([button], {"company": FieldType.TEXT}) == [
         "'company.domain' reads through 'company', which is not a link field"
+    ]
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        {"kind": "collection_table", "columns": ["deal"]},
+        {"kind": "collection_cards", "card_title": "deal"},
+    ],
+    ids=["table", "cards"],
+)
+@pytest.mark.parametrize("field, kind", [("company", "link"), ("receipt", "file")])
+def test_a_section_sorted_by_a_link_field_is_refused(
+    section: dict, field: str, kind: str
+) -> None:
+    deals = CollectionInfo.model_validate(
+        {
+            "id": "c1",
+            "name": "Deals",
+            "fields": [
+                {"name": "deal", "type": "text"},
+                {"name": "company", "type": "link", "target": "c2"},
+                {"name": "receipt", "type": "file"},
+            ],
+            "revision": 1,
+            "updated_at": "2026-11-22T09:00:00Z",
+        }
+    )
+    designed = TypeAdapter(CollectionSection).validate_python(
+        {
+            "source": {"type": "collection", "id": "c1"},
+            "sort": {"field": field, "direction": "asc"},
+            **section,
+        }
+    )
+
+    assert collection_problems(designed, deals) == [
+        f"a section can't be sorted by the {kind} field '{field}'"
     ]

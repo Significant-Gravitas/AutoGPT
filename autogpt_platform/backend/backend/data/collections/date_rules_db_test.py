@@ -3,6 +3,7 @@ days away in the owner's morning, once per row and date, within the caps."""
 
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from prisma.models import AgentGraph, Collection, CollectionRule, LibraryAgent, User
@@ -11,11 +12,20 @@ from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
 from . import db, rule_dispatch, rule_store, rule_sweep
-from .model import CollectionError, FieldSpec, FieldType, workflow_writer
+from .model import OWNER, CollectionError, FieldSpec, FieldType, workflow_writer
 from .rule_model import RuleSpec, RuleStart, RuleUpdate, RuleWorkflow
-from .schema import SchemaChange
+from .schema import SchemaChange, TypeChange
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+@pytest.fixture(autouse=True)
+def collections_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The owners here have Collections; a rule starts nothing for one who doesn't."""
+    monkeypatch.setattr(
+        rule_dispatch, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
+    )
+
 
 SYNC = workflow_writer("graph-billing-sync")
 # 08:30 UTC on 28 Nov: past 07:00 for a person in UTC.
@@ -46,6 +56,7 @@ async def invoices(user_id: str) -> str:
             FieldSpec(name="memo", type=FieldType.TEXT),
         ],
         key_field="invoice",
+        writer=OWNER,
     )
     return created.id
 
@@ -118,15 +129,30 @@ async def test_a_date_rule_waits_for_the_owners_own_morning(
     assert await _invoices(MORNING.replace(hour=0), user_id) == ["INV-1"]
 
 
+# A removed field pauses its rules as the schema changes; a retyped one, at the morning.
+@pytest.mark.parametrize(
+    "change, reason",
+    [
+        (SchemaChange(remove_fields=["due"]), "Its field 'due' was removed"),
+        (
+            SchemaChange(change_types=[TypeChange(field="due", type=FieldType.TEXT)]),
+            "'due' is no longer a date field",
+        ),
+    ],
+)
 async def test_a_rule_whose_date_field_went_pauses_and_says_so(
-    user_id: str, invoices: str, workflow: RuleWorkflow
+    user_id: str,
+    invoices: str,
+    workflow: RuleWorkflow,
+    change: SchemaChange,
+    reason: str,
 ):
     await _rule(user_id, workflow, days=0)
-    await db.change_schema(user_id, "Invoices", SchemaChange(remove_fields=["due"]))
+    await db.change_schema(user_id, "Invoices", change, writer=OWNER)
 
     assert await _invoices(MORNING, user_id) == []
     (rule,) = await rule_store.list_rules(user_id, "Invoices")
-    assert rule.paused_reason == "'due' is no longer a date field"
+    assert rule.paused_reason == reason
 
 
 async def test_a_date_rule_over_its_hourly_cap_pauses(

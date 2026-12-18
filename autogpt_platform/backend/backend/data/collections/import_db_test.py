@@ -11,7 +11,7 @@ from backend.util.test import SpinTestServer
 
 from . import db, importing
 from .import_model import ImportColumnChoice, ImportSettings
-from .model import OTTO, CollectionError, FieldSpec, FieldType, RowQuery
+from .model import OTTO, OWNER, CollectionError, FieldSpec, FieldType, RowQuery
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -69,6 +69,7 @@ async def test_a_file_becomes_a_new_collection_with_the_chosen_types_and_key(
     info = result.collection
     assert info.key_field == "invoice"
     types = {f.name: f.type for f in info.fields}
+    assert all(f.named_from_outside for f in info.fields)
     assert types["supplier"] is FieldType.SELECT
     assert types["amount"] is FieldType.NUMBER
     rows = await db.query_rows(user_id, info.id, RowQuery(limit=10))
@@ -106,6 +107,7 @@ async def test_an_import_updates_matching_rows_adds_the_rest_and_clears_nothing(
             FieldSpec(name="note", type=FieldType.TEXT),
         ],
         key_field="invoice",
+        writer=OWNER,
     )
     await db.write_rows(
         user_id,
@@ -133,6 +135,8 @@ async def test_an_import_updates_matching_rows_adds_the_rest_and_clears_nothing(
     )
 
     assert (result.added, result.updated, result.held) == (1, 2, 1)
+    outside = {f.name for f in result.collection.fields if f.named_from_outside}
+    assert outside == {"city"}
     assert result.skipped == 1
     assert result.skipped_rows[0].line == 6
     assert "invoice" in result.skipped_rows[0].reason
@@ -178,6 +182,7 @@ async def test_a_row_naming_a_missing_row_is_skipped_and_every_other_row_lands(
         "Companies",
         [FieldSpec(name="domain", type=FieldType.TEXT)],
         key_field="domain",
+        writer=OWNER,
     )
     await db.write_rows(
         user_id,
@@ -192,6 +197,7 @@ async def test_a_row_naming_a_missing_row_is_skipped_and_every_other_row_lands(
             FieldSpec(name="deal", type=FieldType.TEXT),
             FieldSpec(name="company", type=FieldType.LINK, target="Companies"),
         ],
+        writer=OWNER,
     )
     # Batches of 3: the bad reference is mid-batch, and two rows follow in the next.
     file = (
@@ -229,6 +235,7 @@ async def test_a_table_otto_showed_is_kept_with_its_types_guessed(
     )
 
     types = {f.name: f.type for f in result.collection.fields}
+    assert all(f.named_from_outside for f in result.collection.fields)
     assert types == {
         "Supplier": FieldType.TEXT,
         "Spend": FieldType.NUMBER,

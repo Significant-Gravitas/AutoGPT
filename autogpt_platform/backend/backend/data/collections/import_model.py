@@ -1,6 +1,6 @@
 """What a CSV import previews and returns, and what keeping a table takes."""
 
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, Field
 
@@ -85,4 +85,6 @@ class ImportResult(BaseModel):
 class KeepTable(BaseModel):
     name: str = Field(min_length=1, max_length=MAX_NAME_CHARS)
     columns: list[str] = Field(min_length=1, max_length=MAX_FIELDS)
-    rows: list[list[Any]] = Field(min_length=1, max_length=MAX_KEPT_ROWS)
+    rows: list[Annotated[list[Any], Field(max_length=MAX_FIELDS)]] = Field(
+        min_length=1, max_length=MAX_KEPT_ROWS
+    )

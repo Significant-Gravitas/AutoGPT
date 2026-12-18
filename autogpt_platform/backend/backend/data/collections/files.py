@@ -24,6 +24,7 @@ from backend.data.workspace_folder import (
     create_folder,
     delete_folder,
 )
+from backend.data.workspace_scope import EXPERT_FILE_ACCESS_DENIED, WorkspaceScope
 from backend.util.exceptions import NotFoundError
 
 from .fields import FieldSet
@@ -40,26 +41,39 @@ async def resolve(
     fields: FieldSet,
     values: dict[str, Any],
     current: dict[str, Any] | None = None,
+    scope: WorkspaceScope | None = None,
 ) -> dict[str, Any]:
-    """*values* with each new file reference checked against the owner's files
-    and filled in; a file the cell already held stays, deleted or not."""
+    """*values* with each new file reference checked against the owner's files,
+    and against *scope* for an expert, and filled in; a file the cell already
+    held stays, deleted or not."""
     names = [
         f.name for f in fields.fields if f.type is FieldType.FILE and values.get(f.name)
     ]
     if not names:
         return values
     held = {
-        ref["file_id"]: ref
+        (name, ref["file_id"]): ref
         for name in names
         for ref in _refs((current or {}).get(name))
     }
-    wanted = {ref["file_id"] for name in names for ref in values[name]} - held.keys()
+    wanted = {
+        r["file_id"] for n in names for r in values[n] if (n, r["file_id"]) not in held
+    }
     found = await _owned(tx, user_id, wanted)
     missing = sorted(wanted - found.keys())
     if missing:
-        raise CollectionError(f"There's no file '{missing[0]}' in your files")
-    known = {**held, **found}
-    return {**values, **{n: [known[r["file_id"]] for r in values[n]] for n in names}}
+        named = {r["file_id"]: r.get("name") for n in names for r in values[n]}
+        shown = named.get(missing[0]) or missing[0]
+        raise CollectionError(f"There's no file '{shown}' in your files")
+    if scope is not None:
+        await _refuse_outside(tx, scope, found)
+    return {
+        **values,
+        **{
+            n: [held.get((n, r["file_id"])) or found[r["file_id"]] for r in values[n]]
+            for n in names
+        },
+    }
 
 
 async def mark_removed(
@@ -67,6 +81,9 @@ async def mark_removed(
 ) -> None:
     """Each file a cell names but the owner has since deleted, marked removed."""
     names = [f.name for f in fields.fields if f.type is FieldType.FILE]
+    for record in records:
+        # A file's name and details come from Files, not from what the owner typed.
+        record.typed_fields = [n for n in record.typed_fields if n not in names]
     ids = {
         ref["file_id"]
         for record in records
@@ -75,13 +92,20 @@ async def mark_removed(
     }
     if not ids:
         return
-    live = set(await _owned(None, user_id, ids))
+    # A live file reads as it is now, so a rename in Files shows; a deleted one
+    # keeps what was stored.
+    live = await _owned(None, user_id, ids)
     for record in records:
         for name in names:
             refs = _refs(record.values.get(name))
             if refs:
                 record.values[name] = [
-                    {**ref, "removed": ref["file_id"] not in live} for ref in refs
+                    {
+                        **ref,
+                        **live.get(ref["file_id"], {}),
+                        "removed": ref["file_id"] not in live,
+                    }
+                    for ref in refs
                 ]
 
 
@@ -95,20 +119,34 @@ def holds_files(value: Any) -> bool:
     return bool(_refs(value))
 
 
-async def file_upload(user_id: str, collection_id: str, file_id: str) -> str | None:
-    """Puts an uploaded file in its collection's folder, made on first use; when
-    no folder can be made it stays at the top of the owner's files, and why is
-    returned."""
+async def upload_folder(
+    user_id: str, collection_id: str
+) -> tuple[UserWorkspaceFolder | None, str | None]:
+    """The folder an upload to the collection goes in, made on first use; when
+    none can be made, no folder and why, and the upload stays at the top of the
+    owner's files."""
     workspace = await get_or_create_workspace(user_id)
     try:
         folder_id = await _collection_folder(workspace.id, user_id, collection_id)
-        await bulk_move_files_to_folder(workspace.id, [file_id], folder_id)
     except (FolderValidationError, NotFoundError) as e:
-        return (
-            "Saved at the top of your files, as its collection's folder couldn't "
-            f"be made: {e}"
-        )
+        return None, _unfiled(e)
+    return await UserWorkspaceFolder.prisma().find_unique(where={"id": folder_id}), None
+
+
+async def file_upload(folder: UserWorkspaceFolder, file_id: str) -> str | None:
+    """Puts an uploaded file in its collection's folder; why not, when it can't."""
+    try:
+        await bulk_move_files_to_folder(folder.workspaceId, [file_id], folder.id)
+    except (FolderValidationError, NotFoundError) as e:
+        return _unfiled(e)
     return None
+
+
+def _unfiled(error: Exception) -> str:
+    return (
+        "Saved at the top of your files, as its collection's folder couldn't "
+        f"be made: {error}"
+    )
 
 
 async def _collection_folder(
@@ -191,6 +229,19 @@ async def _owned(tx: Any, user_id: str, ids: set[str]) -> dict[str, dict[str, An
         f.id: {"file_id": f.id, "name": f.name, "mime": f.mimeType, "size": f.sizeBytes}
         for f in found
     }
+
+
+async def _refuse_outside(
+    tx: Any, scope: WorkspaceScope, found: dict[str, dict[str, Any]]
+) -> None:
+    # Read access, as for an attachment: a cell only names the file.
+    stored = await UserWorkspaceFile.prisma(tx).find_many(
+        where={"id": {"in": list(found)}}
+    )
+    denied = sorted(f.name for f in stored if not scope.allows_path(f.path))
+    if denied:
+        named = ", ".join(f"'{name}'" for name in denied)
+        raise CollectionError(f"{named}: {EXPERT_FILE_ACCESS_DENIED}")
 
 
 def _refs(value: Any) -> list[dict[str, Any]]:

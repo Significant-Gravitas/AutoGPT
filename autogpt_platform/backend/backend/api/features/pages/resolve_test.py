@@ -86,15 +86,14 @@ class Fakes:
         self.facts: list[MemoryFact] = []
         self.expert_runs: list[ExpertRun] = []
         self.activity = ExpertActivity(timezone="UTC", days=[])
+        self.expert_spend = 120
 
     async def get_graph_executions(self, **kw: Any) -> list[GraphExecutionMeta]:
         if kw.get("execution_ids"):
             return [self.full[i] for i in kw["execution_ids"] if i in self.full]
         if kw.get("expert_id"):
             statuses = kw.get("statuses") or []
-            if ExecutionStatus.REVIEW in statuses:
-                return self.paused_by_expert
-            return [] if statuses else [meta("e1", cost=120)]
+            return self.paused_by_expert if ExecutionStatus.REVIEW in statuses else []
         runs = self.recent.get(kw["graph_id"], [])
         if kw.get("statuses") == [ExecutionStatus.COMPLETED]:
             done = self.latest.get(kw["graph_id"])
@@ -150,8 +149,12 @@ def fakes() -> Any:
         list_expert_runs=AsyncMock(side_effect=lambda *a: data.expert_runs),
         get_expert_activity=AsyncMock(side_effect=lambda *a: data.activity),
     )
+    costs = MagicMock(
+        get_expert_spend_cents=AsyncMock(side_effect=lambda *a: data.expert_spend)
+    )
     with (
         patch(f"{_MODULE}.execution_db", return_value=execution),
+        patch(f"{_MODULE}.execution_cost_db", return_value=costs),
         patch(f"{_MODULE}.library_db", return_value=library),
         patch(f"{_MODULE}.review_db", return_value=reviews),
         patch(f"{_MODULE}.experts_db", return_value=experts),
@@ -219,7 +222,14 @@ async def test_a_row_button_carries_each_rows_value_and_a_bound_field_starts_fro
 
 
 TYPED_SOURCE = agent(
-    "source", outputs={"rows": {"type": "array"}, "urgent": {}, "tags": {}, "note": {}}
+    "source",
+    outputs={
+        "rows": {"type": "array"},
+        "urgent": {},
+        "tags": {},
+        "note": {},
+        "none": {},
+    },
 )
 TYPED_TARGET = agent(
     "target",
@@ -228,6 +238,7 @@ TYPED_TARGET = agent(
         "note": {"anyOf": [{"type": "string"}, {"type": "null"}]},
         "urgent": {"type": "boolean"},
         "tags": {"type": "array"},
+        "title": {"type": "string"},
     },
 )
 LONG_NOTE = "x" * 600
@@ -251,14 +262,15 @@ def row_table(column: str) -> dict[str, Any]:
 async def test_a_row_button_and_a_bound_field_pass_values_as_their_input_takes_them(
     fakes: Fakes,
 ) -> None:
-    """Display text (1,234, a clipped note, "false") never reaches a run."""
+    """Display text (1,234, a clipped note, "false", a blank's "—") never reaches a run."""
     fakes.latest["graph-source"] = run(
         "s1",
         {
-            "rows": [[{"id": 1234, "note": LONG_NOTE}, {"id": 5678, "note": "short"}]],
+            "rows": [[{"id": 1234, "note": LONG_NOTE}, {"id": 5678, "note": ""}]],
             "urgent": [False],
             "tags": [["a", "b"]],
             "note": [{"k": 1}],
+            "none": [None],
         },
         "graph-source",
     )
@@ -266,6 +278,14 @@ async def test_a_row_button_and_a_bound_field_pass_values_as_their_input_takes_t
         {"input": name, "from_output": {"workflow": "source", "output": name}}
         for name in ("urgent", "tags", "note")
     ]
+    # An output with no value leaves the field on its default, not "null".
+    bound.append(
+        {
+            "input": "title",
+            "default": "fallback",
+            "from_output": {"workflow": "source", "output": "none"},
+        }
+    )
 
     result, form = (
         await resolve(
@@ -282,11 +302,13 @@ async def test_a_row_button_and_a_bound_field_pass_values_as_their_input_takes_t
     ).sections
 
     assert result.kind == "latest_result" and form.kind == "run_form"
-    assert [r.values for r in result.row_runs] == [[1234, 5678], [LONG_NOTE, "short"]]
-    assert [(f.input, f.default) for f in form.fields[:3]] == [
+    assert [r.values for r in result.row_runs] == [[1234, 5678], [LONG_NOTE, ""]]
+    assert result.blocks[1].rows[1] == ["5,678", "—"]
+    assert [(f.input, f.default) for f in form.fields[:4]] == [
         ("urgent", False),
         ("tags", ["a", "b"]),
         ("note", '{"k": 1}'),
+        ("title", "fallback"),
     ]
 
 
@@ -695,6 +717,86 @@ async def test_the_latest_result_reaches_past_a_streak_of_dry_runs() -> None:
         ).sections
 
     assert latest.kind == "latest_result" and latest.run_id == "real"
+    assert execution.get_graph_execution.await_args.kwargs["execution_id"] == "real"
+
+
+@pytest.mark.asyncio
+async def test_recent_runs_page_past_a_streak_of_dry_runs(fakes: Fakes) -> None:
+    dry = [
+        meta(f"dry-{i}", "graph-draft", inputs={"keyword": "dry"}).model_copy(
+            update={"is_dry_run": True}
+        )
+        for i in range(30)
+    ]
+    recent = [*dry, meta("real", "graph-draft", inputs={"keyword": "real"})]
+
+    async def page_of(**kw: Any) -> list[GraphExecutionMeta]:
+        start = kw.get("offset") or 0
+        return recent[start : start + kw["limit"]]
+
+    execution = MagicMock(
+        get_graph_executions=AsyncMock(side_effect=page_of),
+        get_graph_execution=AsyncMock(
+            return_value=run("real", {"title": ["Post"]}, "graph-draft")
+        ),
+    )
+    history_section = {
+        "kind": "run_history",
+        "workflow": "draft",
+        "columns": [{"label": "Title", "output": "title"}],
+    }
+    with patch(f"{_MODULE}.execution_db", return_value=execution):
+        form, history = (await resolve(DRAFT_FORM, history_section)).sections
+
+    assert form.fields[0].default == "real"
+    assert [(row.run_id, row.cells) for row in history.rows] == [("real", ["Post"])]
+
+
+@pytest.mark.asyncio
+async def test_a_trend_skips_a_run_whose_output_is_not_a_finite_number(
+    fakes: Fakes,
+) -> None:
+    outputs = {"d0": "NaN", "d1": 2, "d2": 1}
+    fakes.recent["graph-draft"] = [
+        meta(run_id, "graph-draft", minutes_ago=i) for i, run_id in enumerate(outputs)
+    ]
+    fakes.full = {
+        run_id: run(run_id, {"title": [value]}, "graph-draft")
+        for run_id, value in outputs.items()
+    }
+
+    (trend,) = (
+        await resolve(
+            {
+                "kind": "run_trend",
+                "workflow": "draft",
+                "value": "output",
+                "output": "title",
+            }
+        )
+    ).sections
+
+    assert trend.kind == "run_trend" and trend.block is not None
+    assert trend.block.series[0].values == [1.0, 2.0]
+
+
+@pytest.mark.asyncio
+async def test_a_long_title_keeps_its_rows_left_out_note(fakes: Fakes) -> None:
+    rows = [{"keyword": f"k{i}"} for i in range(21)]
+    fakes.latest["graph-ideas"] = run("ideas-1", {"keywords": [rows], "topic": ["t"]})
+    card = {
+        "type": "table",
+        "title": "T" * 120,
+        "output": "keywords",
+        "columns": [{"label": "Keyword", "key": "keyword"}],
+    }
+
+    (result,) = (
+        await resolve({"kind": "latest_result", "workflow": "ideas", "cards": [card]})
+    ).sections
+
+    (table,) = result.blocks
+    assert table.title.endswith(" · 20 of 21 rows") and len(table.title) <= 120
 
 
 @pytest.mark.parametrize(

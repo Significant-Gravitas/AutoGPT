@@ -164,10 +164,12 @@ test("Load more after a cleared search shows none of the search's rows while it 
   expect(await screen.findByText("T-5")).toBeDefined();
   await userEvent.clear(search);
   expect(await screen.findByText("3 of 7 rows")).toBeDefined();
-  await userEvent.click(screen.getByRole("button", { name: "Load more" }));
-
-  expect(screen.queryByText("T-5")).toBeNull();
-  release();
+  try {
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(screen.queryByText("T-5")).toBeNull();
+  } finally {
+    release();
+  }
   expect(await screen.findByText("T-5")).toBeDefined();
 });
 

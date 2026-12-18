@@ -19,7 +19,8 @@ from backend.blocks._base import (
     BlockSchema,
     BlockType,
 )
-from backend.blocks.llm import LLMModel
+from backend.data.llm_registry.llm_models import LLMModel
+from backend.data.tenancy import tenancy_for_new_row
 from backend.integrations.providers import ProviderName
 from backend.util.cache import cached
 from backend.util.models import Pagination
@@ -222,13 +223,14 @@ async def update_search(
         )
         if updated:
             return search.search_id
+    organization_id, _ = await tenancy_for_new_row(user_id, organization_id)
     new_search = await prisma.models.BuilderSearchHistory.prisma().create(
         data={
             "userId": user_id,
             "searchQuery": search.search_query or "",
             "filter": search.filter or [],  # type: ignore
             "byCreator": search.by_creator or [],
-            **({"organizationId": organization_id} if organization_id else {}),
+            "organizationId": organization_id,
         }
     )
     return new_search.id
@@ -270,13 +272,15 @@ async def get_sorted_search_results(
     normalized_creators: tuple[str, ...] = tuple(sorted(set(by_creator or [])))
     # organization_id participates in the cache key: my_agents results are
     # org-scoped, so a user switching orgs must not see cached results
-    # from another org context.
+    # from another org context. So does the hidden-block set, so a flag flip
+    # shows on the next search; sorted, as a frozenset's repr varies by process.
     return await _build_cached_search_results(
         user_id=user_id,
         search_query=search_query or "",
         filters=normalized_filters,
         by_creator=normalized_creators,
         organization_id=organization_id,
+        hidden=tuple(sorted(await blocks_hidden_for(user_id))),
     )
 
 
@@ -287,6 +291,7 @@ async def _build_cached_search_results(
     filters: tuple[FilterType, ...],
     by_creator: tuple[str, ...],
     organization_id: str | None = None,
+    hidden: tuple[str, ...] = (),
 ) -> _SearchCacheEntry:
     normalized_query = (search_query or "").strip().lower()
 
@@ -314,7 +319,7 @@ async def _build_cached_search_results(
                 normalized_query,
                 include_blocks,
                 include_integrations,
-                await blocks_hidden_for(user_id),
+                frozenset(hidden),
             )
         )
     if include_library_agents:
@@ -323,7 +328,9 @@ async def _build_cached_search_results(
         )
     if include_marketplace_agents:
         branches.append(
-            _search_marketplace(list(by_creator), search_query, normalized_query)
+            _search_marketplace(
+                list(by_creator), search_query, normalized_query, user_id
+            )
         )
 
     scored_items: list[_ScoredItem] = []
@@ -397,12 +404,14 @@ async def _search_marketplace(
     by_creator: list[str],
     search_query: str,
     normalized_query: str,
+    user_id: str | None = None,
 ) -> _SearchBranchResult:
     marketplace_response = await store_db.get_store_agents(
         creators=by_creator or None,
         search_query=search_query or None,
         page=1,
         page_size=MAX_MARKETPLACE_AGENT_RESULTS,
+        user_id=user_id,
     )
     items = _build_marketplace_items(
         agents=marketplace_response.agents,

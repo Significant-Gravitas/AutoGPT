@@ -7,6 +7,7 @@ start takes, and claims it again under one key, so it starts once however many
 passes find it.
 """
 
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -22,22 +23,23 @@ from prisma.types import CollectionRuleFireWhereInput
 
 from backend.data.db import query_raw_with_schema, transaction
 
-from . import rule_dispatch
-from .rule_model import RuleStart
+from . import rule_dispatch, rules
+from .rule_model import GIVE_UP_AFTER, RuleStart
 from .rule_store import GONE_WORKFLOW
 from .rules import RULE_TRIGGER
+
+logger = logging.getLogger(__name__)
 
 # A pass claims at most CLAIM_BATCH changes for up to MAX_RULES_PER_COLLECTION rules
 # each and starts them one by one: a claim this old is no start still in flight.
 LOST_AFTER = timedelta(hours=1)
-# Past its rule's daily cap window a lost run is too late to start.
-GIVE_UP_AFTER = timedelta(days=1)
 SWEEP_BATCH = 50
 # A fire claimed again; it is never claimed a third time.
 RETRY_PREFIX = "retry:"
 # A date rule's claim is keyed date:<row>:<day> (rule_dispatch._claim_dated).
 DATE_PREFIX = "date:"
 LOST_START = "Its start was lost, so it was started again"
+OWNER_OFF = "Collections were off for you when it was retried"
 
 _Taken = tuple[RuleStart, CollectionRow, CollectionRule]
 
@@ -64,20 +66,22 @@ async def restart_lost_rule_starts(
         order=[{"at": "asc"}, {"id": "asc"}],
         take=SWEEP_BATCH,
     )
+    allowed = await rule_dispatch.collections_on(fire.userId for fire in lost)
     taken: list[_Taken] = []
     for fire in lost:
-        found = await _retake(fire.id, now)
+        # Each retake commits on its own: one that fails must not lose the others.
+        try:
+            found = await _retake(fire.id, now, allowed[fire.userId])
+        except Exception:
+            logger.exception(f"Couldn't retake rule fire {fire.id}")
+            continue
         if found is not None:
             taken.append(found)
     # Read once committed, as the dispatcher reads a link's other row.
-    return [
-        start.model_copy(update={"inputs": await rule_dispatch._inputs(rule, row)})
-        for start, row, rule in taken
-    ]
+    return await rule_dispatch.with_inputs(taken)
 
 
-async def _retake(fire_id: str, now: datetime) -> _Taken | None:
-    recorded: str | None = None
+async def _retake(fire_id: str, now: datetime, owner_on: bool | None) -> _Taken | None:
     async with transaction() as tx:
         fire = await CollectionRuleFire.prisma(tx).find_first(
             where={"id": fire_id, "status": "claimed"}
@@ -85,13 +89,11 @@ async def _retake(fire_id: str, now: datetime) -> _Taken | None:
         if fire is None:
             return None
         run = await _started_run(tx, fire)
-        if run is not None:
-            recorded = run if await _settle(tx, fire, "started", run=run) else None
-        else:
-            return await _claim_again(tx, fire, now)
-    if recorded is not None:
-        # The run started and only its record was lost: make the record, once.
-        await rule_dispatch.rule_started(fire_id, recorded)
+        if run is None:
+            return await _claim_again(tx, fire, now, owner_on)
+        # The run started and only its record was lost: make it with the settle.
+        if await _settle(tx, fire, "started", run=run):
+            await rule_dispatch.record_start(tx, fire, run)
     return None
 
 
@@ -108,13 +110,18 @@ async def _started_run(tx: Any, fire: CollectionRuleFire) -> str | None:
 
 
 async def _claim_again(
-    tx: Any, fire: CollectionRuleFire, now: datetime
+    tx: Any, fire: CollectionRuleFire, now: datetime, owner_on: bool | None
 ) -> _Taken | None:
     rule = await CollectionRule.prisma(tx).find_unique(
         where={"id": fire.ruleId}, include={"Collection": True}
     )
     if rule is None or not rule.enabled or rule.pausedReason:
         await _settle(tx, fire, "failed", error="The rule was off when it was retried")
+        return None
+    if owner_on is None:
+        return None  # No answer from the flag: left claimed for the next sweep.
+    if not owner_on:
+        await _settle(tx, fire, "failed", error=OWNER_OFF)
         return None
     row = await CollectionRow.prisma(tx).find_first(
         where={"id": fire.rowId, "userId": fire.userId}
@@ -129,6 +136,10 @@ async def _claim_again(
     )
     if agent is None or rule.Collection is None:
         await _settle(tx, fire, "failed", error=GONE_WORKFLOW)
+        return None
+    if rule.expertId and not await rule_dispatch._installed(tx, rule, agent):
+        await _settle(tx, fire, "failed", error=rule_dispatch.UNINSTALLED)
+        await rules.pause(tx, rule, rule_dispatch.UNINSTALLED)
         return None
     # The dispatcher's own claim, keyed by the lost one: one sweep wins it.
     claimed = await query_raw_with_schema(
@@ -156,6 +167,9 @@ async def _claim_again(
         graph_version=agent.agentGraphVersion,
         inputs={},
         credentials=rule_dispatch._as_dict(rule.credentials),
+        expert_id=rule.expertId,
+        organization_id=agent.organizationId,
+        team_id=agent.teamId,
     )
     return start, row, rule
 

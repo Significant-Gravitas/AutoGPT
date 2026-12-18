@@ -1,9 +1,9 @@
 """A collection's rules: which change runs which workflow, and the bounds on it."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 MAX_RULES_PER_COLLECTION = 5
 # Runs one rule may start; the owner may lower them, never raise them.
@@ -14,6 +14,8 @@ USER_HOURLY_RULE_RUNS = 200
 # A change made this many rule runs deep fires nothing, which ends every cycle.
 MAX_RULE_DEPTH = 3
 MAX_FAILED_STARTS = 5
+# Past its rule's daily cap window a change or a lost run is too late to start.
+GIVE_UP_AFTER = timedelta(days=1)
 MAX_RULE_INPUTS = 6
 MAX_RULE_VALUE_CHARS = 200
 # A date rule runs this many days before (negative) or after the date, at most.
@@ -44,6 +46,13 @@ class RuleSpec(BaseModel):
     daily_cap: int = Field(default=RULE_DAILY_CAP, ge=1, le=RULE_DAILY_CAP)
     enabled: bool = True
 
+    @field_validator("name")
+    @classmethod
+    def _named(cls, name: str) -> str:
+        if not name.strip():
+            raise ValueError("A rule needs a name")
+        return name.strip()
+
 
 class RuleWorkflow(BaseModel):
     """The library entry a rule runs, read where the user's credentials can be
@@ -55,6 +64,8 @@ class RuleWorkflow(BaseModel):
     required_inputs: list[str]
     # Input name -> credentials meta, as add_graph_execution takes them.
     credentials: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    # The expert whose rule this is: its runs are that expert's.
+    expert_id: str | None = None
 
 
 class RuleUpdate(BaseModel):
@@ -96,8 +107,12 @@ class RuleCause(BaseModel):
     depth: int = 0
     run_id: str | None = None
     session_id: str | None = None
-    # A write taken back: what it changes is recorded and matched by no rule.
+    # A write taken back, or a value a row looks up from the written one: what
+    # it changes is recorded and matched by no rule.
     quiet: bool = False
+    # Set with quiet on a value a row looks up from the written one, so its
+    # history entry says why no rule ran.
+    looked_up: bool = False
 
 
 class RuleStart(BaseModel):
@@ -110,6 +125,11 @@ class RuleStart(BaseModel):
     graph_version: int
     inputs: dict[str, Any]
     credentials: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    expert_id: str | None = None
+    # The library entry's, so the run is in the workflow's organization, as a
+    # schedule's run is in the schedule's.
+    organization_id: str | None = None
+    team_id: str | None = None
 
 
 NO_CAUSE = RuleCause()

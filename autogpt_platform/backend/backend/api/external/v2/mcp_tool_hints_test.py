@@ -12,8 +12,6 @@ from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.base import BaseTool
 
 # Permissions that let a credential look things up and change nothing.
-# USE_TOOLS is here because it lets a key spend on a lookup such as a web
-# search, not change anything.
 READ_PERMISSIONS = frozenset(
     {
         APIKeyPermission.IDENTITY,
@@ -27,7 +25,6 @@ READ_PERMISSIONS = frozenset(
         APIKeyPermission.READ_RUN_REVIEW,
         APIKeyPermission.READ_CREDITS,
         APIKeyPermission.READ_FILES,
-        APIKeyPermission.USE_TOOLS,
     }
 )
 
@@ -97,7 +94,7 @@ def test_a_tool_an_argument_makes_write_a_file_is_not_idempotent():
 
 def test_a_tool_that_deletes_or_changes_by_name_is_destructive():
     for name, hints in MCP_TOOL_HINTS.items():
-        if re.match(r"(delete|update|edit|move)_", name):
+        if re.match(r"(delete|update|edit|move|pause|resume)_", name):
             assert hints.destructiveHint is True, name
 
 
