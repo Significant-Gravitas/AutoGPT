@@ -8,6 +8,7 @@ nothing is sent, and the first attempt says so once in the log.
 import asyncio
 import logging
 import time
+from asyncio import sleep
 from functools import cache
 from typing import Any, Literal
 from weakref import WeakKeyDictionary
@@ -128,7 +129,7 @@ async def send_live_activity_pushes(
         delay = next(delays, None) if failed else None
         if delay is None:
             break
-        await asyncio.sleep(delay)
+        await sleep(delay)
         pending = failed
     return outcome
 

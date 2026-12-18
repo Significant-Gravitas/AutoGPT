@@ -83,7 +83,7 @@ def test_register_live_activity_checks_a_turn_that_may_be_over(mocker, test_user
         new_callable=AsyncMock,
     )
     catch_up = mocker.patch("backend.api.features.push.routes.catch_up_later")
-    mocker.patch("backend.api.features.push.routes.time.time", return_value=1705.0)
+    mocker.patch("backend.api.features.push.routes.time", return_value=1705.0)
 
     response = client.post(
         "/live-activities", json={**BODY, "started_seconds_ago": 4.5}

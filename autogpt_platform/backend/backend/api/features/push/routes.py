@@ -1,4 +1,4 @@
-import time
+from time import time
 from typing import Annotated
 
 from autogpt_libs.auth import get_user_id, requires_user
@@ -155,7 +155,7 @@ async def register_live_activity_route(
     except ValueError as e:
         raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail=str(e))
     if body.started_seconds_ago is not None:
-        started_at = time.time() - body.started_seconds_ago
+        started_at = time() - body.started_seconds_ago
         catch_up_later(user_id, body.session_id, started_at)
 
 

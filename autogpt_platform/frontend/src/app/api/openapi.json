@@ -33721,9 +33721,12 @@
             "title": "Show Previews",
             "default": true
           },
-          "started_at": {
-            "anyOf": [{ "type": "number" }, { "type": "null" }],
-            "title": "Started At"
+          "started_seconds_ago": {
+            "anyOf": [
+              { "type": "number", "maximum": 86400.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Started Seconds Ago"
           }
         },
         "type": "object",

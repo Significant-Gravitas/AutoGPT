@@ -186,7 +186,7 @@ async def test_keeps_one_connection_for_many_pushes(mocker, p8_key):
     ],
 )
 async def test_retries_a_push_apple_could_not_take(mocker, apns, p8_key, busy):
-    sleep = mocker.patch.object(apns_sender.asyncio, "sleep", new_callable=AsyncMock)
+    sleep = mocker.patch.object(apns_sender, "sleep", new_callable=AsyncMock)
     answers = iter([busy, busy, lambda: httpx.Response(200)])
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -209,7 +209,7 @@ async def test_retries_a_push_apple_could_not_take(mocker, apns, p8_key, busy):
 
 @pytest.mark.asyncio
 async def test_gives_up_on_a_busy_push_after_the_retries(mocker, apns, p8_key):
-    mocker.patch.object(apns_sender.asyncio, "sleep", new_callable=AsyncMock)
+    mocker.patch.object(apns_sender, "sleep", new_callable=AsyncMock)
     requests = apns(lambda request: httpx.Response(500, json={"reason": "Internal"}))
     push = LiveActivityPush(push_token=TOKEN, payload={}, priority=10)
 
