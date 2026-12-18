@@ -45,6 +45,7 @@ def _block(block_id: str, name: str, block_type: BlockType):
     class FakeBlock:
         id = block_id
         disabled = False
+        chat_only = False
         categories = []
         input_schema = _EmptyInputSchema()
 
@@ -76,6 +77,27 @@ def mixed_blocks(monkeypatch):
     monkeypatch.setattr(db, "load_all_blocks", lambda: blocks)
     db._get_static_counts.cache_clear()
     return blocks
+
+
+async def test_catalogs_stay_out_of_workflow_listings(monkeypatch):
+    import backend.blocks
+    from backend.api.external.v1 import routes
+    from backend.api.external.v2 import blocks
+    from backend.blocks.model_catalog.blocks import (
+        FalModelCatalogBlock,
+        ReplicateModelCatalogBlock,
+    )
+
+    catalogs = {
+        cls().id: cls for cls in (FalModelCatalogBlock, ReplicateModelCatalogBlock)
+    }
+    monkeypatch.setattr(db, "load_all_blocks", lambda: catalogs)
+    monkeypatch.setattr(backend.blocks, "get_blocks", lambda: catalogs)
+    monkeypatch.setattr(blocks, "get_blocks", lambda: catalogs)
+    assert db.get_blocks().pagination.total_items == 0
+    assert db.get_block_categories() == []
+    assert await routes.get_graph_blocks() == []
+    assert blocks._compute_blocks_sync() == []
 
 
 def test_get_blocks_treats_webhook_triggers_as_input_blocks(mixed_blocks):
@@ -280,6 +302,9 @@ def test_index_excludes_disabled_and_excluded_blocks():
     assert len(entries) > 0
     entry_ids = {entry.block_info.id for entry in entries}
     assert entry_ids.isdisjoint(db.EXCLUDED_BLOCK_IDS)
+    assert entry_ids.isdisjoint(
+        key for key, cls in db.load_all_blocks().items() if cls.chat_only
+    )
 
     sample = entries[0]
     assert sample.normalized_name

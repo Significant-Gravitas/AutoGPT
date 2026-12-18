@@ -35,7 +35,7 @@ def _compute_blocks_sync() -> list[BlockInfo]:
     return [
         BlockInfo.from_internal(block)
         for block_class in get_blocks().values()
-        if not (block := block_class()).disabled
+        if not (block := block_class()).disabled and not block.chat_only
     ]
 
 
