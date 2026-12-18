@@ -114,6 +114,21 @@ export function ToolChain({
   isLatestAnswer = true,
 }: Props) {
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
+  // Rows the user has open. The collapsed window only shows the newest
+  // rows, and a row that slides out unmounts and forgets it was open, so
+  // these stay on screen until closed.
+  const [openRowKeys, setOpenRowKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const setRowOpen = useCallback((key: string, isOpen: boolean) => {
+    setOpenRowKeys((prev) => {
+      if (prev.has(key) === isOpen) return prev;
+      const next = new Set(prev);
+      if (isOpen) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
   const panelId = useId();
   const reducedMotion = useReducedMotion();
 
@@ -320,7 +335,11 @@ export function ToolChain({
   const visible = actionOnly
     ? shownRows.filter((row) => row.requiresAction)
     : windowMode || !panelOpen
-      ? shownRows.slice(-COLLAPSED_WINDOW)
+      ? shownRows.filter(
+          (row, i) =>
+            i >= shownRows.length - COLLAPSED_WINDOW ||
+            openRowKeys.has(row.key),
+        )
       : shownRows;
 
   // A finished chain closes with a "Done" step, so the rail always ends on
@@ -446,6 +465,9 @@ export function ToolChain({
                               row={row}
                               isLast={i === visible.length - 1 && !showDone}
                               readOnly={readOnly}
+                              onOpenChange={(isOpen) =>
+                                setRowOpen(row.key, isOpen)
+                              }
                             />
                           </ChainActionsContext.Provider>
                         </m.div>

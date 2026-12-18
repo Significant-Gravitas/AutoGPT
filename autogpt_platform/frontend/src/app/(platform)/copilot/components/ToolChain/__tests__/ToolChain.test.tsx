@@ -197,6 +197,60 @@ describe("ToolChain", () => {
     expect(header.getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("keeps a row the user opened on screen when new output pushes it out of the window", async () => {
+    const user = userEvent.setup();
+    const command = (id: string, cmd: string, stdout: string) =>
+      toolPart("bash_exec", "output-available", {
+        toolCallId: id,
+        input: { command: cmd },
+        output: { stdout, exit_code: 0 },
+      });
+    const first = command("call-1", "echo first", "first-output-marker");
+    const second = command("call-2", "echo second", "second-output-marker");
+    const third = command("call-3", "echo third", "third-output-marker");
+
+    const { rerender } = render(
+      <ToolChain parts={[first, second]} isStreaming />,
+    );
+    await user.click(getRowToggle(/echo first/i));
+    expect(screen.getByText(/first-output-marker/)).toBeDefined();
+
+    rerender(<ToolChain parts={[first, second, third]} isStreaming />);
+    // A row leaving the window plays its exit animation first, so give it
+    // time to unmount before checking that the opened one stayed.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+
+    expect(getRowToggle(/echo first/i).getAttribute("aria-expanded")).toBe(
+      "true",
+    );
+    expect(screen.getByText(/first-output-marker/)).toBeDefined();
+  });
+
+  it("lets a closed row slide out of the window again", async () => {
+    const user = userEvent.setup();
+    const command = (id: string, cmd: string) =>
+      toolPart("bash_exec", "output-available", {
+        toolCallId: id,
+        input: { command: cmd },
+        output: { stdout: "out", exit_code: 0 },
+      });
+    const first = command("call-1", "echo first");
+    const second = command("call-2", "echo second");
+    const third = command("call-3", "echo third");
+
+    const { rerender } = render(
+      <ToolChain parts={[first, second]} isStreaming />,
+    );
+    await user.click(getRowToggle(/echo first/i));
+    await user.click(getRowToggle(/echo first/i));
+
+    rerender(<ToolChain parts={[first, second, third]} isStreaming />);
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /echo first/i })).toBeNull(),
+    );
+  });
+
   it("streams live reasoning inline without needing a click", () => {
     render(
       <ToolChain

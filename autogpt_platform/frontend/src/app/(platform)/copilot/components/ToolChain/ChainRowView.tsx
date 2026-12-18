@@ -52,6 +52,9 @@ interface Props {
   row: ChainRow;
   isLast: boolean;
   readOnly?: boolean;
+  /** Tells the chain when the row is opened or closed, so it can keep an
+   *  opened row on screen while the collapsed window slides past it. */
+  onOpenChange?: (open: boolean) => void;
 }
 
 const SUB_SESSION_TOOLS = new Set([
@@ -77,8 +80,16 @@ function isLiveSubSessionRow(row: ChainRow): boolean {
   );
 }
 
-export function ChainRowView({ row, isLast, readOnly = false }: Props) {
+export function ChainRowView({
+  row,
+  isLast,
+  readOnly = false,
+  onOpenChange,
+}: Props) {
   const [open, setOpen] = useState(row.requiresAction === true);
+  useEffect(() => {
+    onOpenChange?.(open);
+  }, [open, onOpenChange]);
   const isReasoning = row.category === "reasoning";
   const artifactPanelOpen = useCopilotUIStore((s) => s.artifactPanel.isOpen);
 
