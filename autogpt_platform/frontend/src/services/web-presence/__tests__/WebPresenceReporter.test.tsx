@@ -71,12 +71,13 @@ describe("WebPresenceReporter", () => {
     focused = false;
     window.dispatchEvent(new Event("blur"));
     await waitFor(() => expect(reports).toHaveLength(2));
-    // Let the failure land before the next check.
-    await new Promise((resolve) => setTimeout(resolve, 20));
 
-    document.dispatchEvent(new Event("visibilitychange"));
-
-    await waitFor(() => expect(reports).toHaveLength(3));
+    // Checks again until the failure has landed and the retry goes out; one
+    // more check after that sends nothing, as the retry said it all.
+    await waitFor(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(reports).toHaveLength(3);
+    });
     expect(reports[2]).toEqual({ tab_id: reports[0].tab_id, active: false });
   });
 

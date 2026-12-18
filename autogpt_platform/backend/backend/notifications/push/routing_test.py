@@ -97,7 +97,7 @@ async def test_a_finished_reply_skips_the_phone_while_the_web_app_is_in_use(
     [
         ("Which region?", False, True),
         (None, False, False),
-        ("Something else?", False, False),
+        ("Something else?", True, False),
         ("Which region?", True, False),
     ],
     ids=["still-open", "answered", "a-new-question", "the-same-words-asked-again"],

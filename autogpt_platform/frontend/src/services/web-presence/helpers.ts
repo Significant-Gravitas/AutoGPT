@@ -17,6 +17,9 @@ export function startPresenceReports() {
   const tabID = crypto.randomUUID();
   let lastInputAt = Date.now();
   let reportedInUse = false;
+  // Each report waits for the one before it, so the backend applies them in
+  // the order they were sent and a late "in use" can't land after "left".
+  let lastReport: Promise<unknown> = Promise.resolve();
 
   function isInUse() {
     return (
@@ -28,15 +31,17 @@ export function startPresenceReports() {
 
   function send(active: boolean) {
     reportedInUse = active;
-    postPushReportWhetherAWebTabIsInUse(
-      { tab_id: tabID, active },
-      { keepalive: true },
-    ).catch(() => {
-      // A lost "in use" report only means the phone rings as it would
-      // without one. A lost "left" report would keep the phone quiet until
-      // the backend forgets the tab, so the next report says it again.
-      if (!active) reportedInUse = true;
-    });
+    lastReport = lastReport.then(() =>
+      postPushReportWhetherAWebTabIsInUse(
+        { tab_id: tabID, active },
+        { keepalive: true },
+      ).catch(() => {
+        // A lost "in use" report only means the phone rings as it would
+        // without one. A lost "left" report would keep the phone quiet until
+        // the backend forgets the tab, so the next report says it again.
+        if (!active) reportedInUse = true;
+      }),
+    );
   }
 
   function report() {
