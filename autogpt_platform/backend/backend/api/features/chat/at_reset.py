@@ -14,10 +14,6 @@ from autogpt_libs import auth
 from fastapi import APIRouter, Depends, HTTPException, Response, Security
 from pydantic import BaseModel, Field, model_validator
 
-from backend.api.features.chat.routes import (
-    _validate_and_get_session,
-    _validate_and_get_writable_session,
-)
 from backend.copilot.at_reset import (
     AtResetKind,
     NoResetAhead,
@@ -25,6 +21,7 @@ from backend.copilot.at_reset import (
     next_reset_run_at,
 )
 from backend.copilot.at_reset_lock import at_reset_job_lock
+from backend.copilot.chats.sessions import get_owned_chat, get_writable_chat
 from backend.copilot.continuation import RESUMED_AT_RESET_NOTE, as_model_prompt
 from backend.copilot.model import ChatSessionInfo
 from backend.copilot.rate_limit import RateLimitUnavailable, enforce_payment_paywall
@@ -107,7 +104,7 @@ async def schedule_at_reset(
     send joins the message already waiting, so nothing written meanwhile is
     lost. Sending a message in the chat cancels a pending resume.
     """
-    session = await _validate_and_get_writable_session(session_id, user_id)
+    session = await get_writable_chat(session_id, user_id)
     run_at = await _run_at(user_id, session, request.kind)
     job_id = at_reset_schedule_id(request.kind, session_id)
     async with _holding(job_id):
@@ -144,7 +141,7 @@ async def list_at_reset(
     user_id: Annotated[str, Security(auth.get_user_id)],
 ) -> AtResetTurnsResponse:
     """The chat's pending resume and send at the budget reset."""
-    await _validate_and_get_session(session_id, user_id)
+    await get_owned_chat(session_id, user_id)
     turns = [_as_turn(job) for job in await _chat_turns(user_id, session_id)]
     return AtResetTurnsResponse(jobs=[t for t in turns if t is not None])
 
@@ -163,7 +160,7 @@ async def cancel_at_reset(
 ) -> Response:
     """Cancel the chat's resume or send at the budget reset; one that isn't
     set is already cancelled."""
-    await _validate_and_get_session(session_id, user_id)
+    await get_owned_chat(session_id, user_id)
     async with _holding(at_reset_schedule_id(kind, session_id)):
         await _scheduler().cancel_at_reset_turn(
             user_id=user_id, session_id=session_id, kind=kind

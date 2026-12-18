@@ -41,6 +41,11 @@ from backend.copilot.active_turns import (
     get_inflight_turn_limit,
     inflight_turn_limit_message,
 )
+from backend.copilot.chats import admission as chat_admission
+from backend.copilot.chats import attempt as chat_attempt
+from backend.copilot.chats import dispatch as chat_dispatch
+from backend.copilot.chats import send as chat_send
+from backend.copilot.chats import sessions as chat_sessions
 from backend.copilot.expert_kickoff import scoped_client_message_id
 from backend.copilot.model import (
     ChatSessionInfo,
@@ -71,25 +76,22 @@ STREAM = f"/sessions/{CHAT_ID}/stream"
 
 # Where the send path looks up each name these tests patch by name.
 _SEND_PATH: dict[str, ModuleType] = {
-    name: chat_routes
-    for name in (
-        "advanced_tier_entitled",
-        "cancel_resume_at_reset_in_background",
-        "chat_message_has_assistant_reply",
-        "check_rate_limit",
-        "get_chat_session_metadata",
-        "get_global_rate_limits",
-        "is_feature_enabled",
-        "is_turn_in_flight",
-        "pending_message_was_received",
-        "queue_pending_for_http",
-        "resolve_attachable_workspace_folders",
-        "resolve_attachments_for_http",
-        "schedule_chat_turn",
-        "update_session_autopilot_mode",
-        "wait_for_next_turn",
-        "wait_for_stopped_turn",
-    )
+    "advanced_tier_entitled": chat_admission,
+    "cancel_resume_at_reset_in_background": chat_dispatch,
+    "chat_message_has_assistant_reply": chat_admission,
+    "check_rate_limit": chat_admission,
+    "get_chat_session_metadata": chat_sessions,
+    "get_global_rate_limits": chat_admission,
+    "is_feature_enabled": chat_admission,
+    "is_turn_in_flight": chat_send,
+    "pending_message_was_received": chat_send,
+    "queue_pending_for_http": chat_attempt,
+    "resolve_attachable_workspace_folders": chat_send,
+    "resolve_attachments_for_http": chat_send,
+    "schedule_chat_turn": chat_dispatch,
+    "update_session_autopilot_mode": chat_admission,
+    "wait_for_next_turn": chat_dispatch,
+    "wait_for_stopped_turn": chat_send,
 }
 
 app = fastapi.FastAPI()

@@ -28,7 +28,7 @@ from backend.util import posthog_client
 # Every module that imports the check by name.
 _PAYWALL_CHECK_SITES = (
     "backend.copilot.rate_limit.is_user_paywalled",
-    "backend.api.features.chat.routes.is_user_paywalled",
+    "backend.copilot.chats.admission.is_user_paywalled",
     "backend.executor.utils.is_user_paywalled",
     "backend.api.features.integrations.router.is_user_paywalled",
     "backend.api.external.v2.mcp_calls.is_user_paywalled",

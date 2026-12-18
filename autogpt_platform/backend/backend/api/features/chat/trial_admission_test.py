@@ -22,6 +22,11 @@ from backend.api.features.chat import routes as chat_routes
 from backend.copilot import rate_limit, usage_activation
 from backend.copilot.billing_e2e.trial_account import active_trial, usage_state_of
 from backend.copilot.briefing import scheduling as briefing_scheduling
+from backend.copilot.chats import admission as chat_admission
+from backend.copilot.chats import attempt as chat_attempt
+from backend.copilot.chats import dispatch as chat_dispatch
+from backend.copilot.chats import send as chat_send
+from backend.copilot.chats import sessions as chat_sessions
 from backend.copilot.model import ChatSession
 from backend.copilot.pending_message_helpers import StreamRegistryUnavailable
 from backend.copilot.rate_limit import SubscriptionTier, UserPaywalledError
@@ -99,7 +104,7 @@ def setup_app_auth(mock_jwt_user):
 def account(mocker: pytest_mock.MockerFixture, test_user_id: str) -> RouteTrialAccount:
     account = RouteTrialAccount(test_user_id)
     mocker.patch.object(rate_limit, "is_user_paywalled", _REAL_IS_USER_PAYWALLED)
-    mocker.patch.object(chat_routes, "is_user_paywalled", _REAL_IS_USER_PAYWALLED)
+    mocker.patch.object(chat_admission, "is_user_paywalled", _REAL_IS_USER_PAYWALLED)
     mocker.patch.object(
         rate_limit, "_fetch_user_tier", AsyncMock(side_effect=account.read_tier)
     )
@@ -139,9 +144,9 @@ def scheduled(mocker: pytest_mock.MockerFixture, test_user_id: str) -> AsyncMock
     """The turns the route handed to the executor."""
     session = ChatSession.new(test_user_id, dry_run=False)
     mocker.patch.object(
-        chat_routes, "_validate_and_get_session", AsyncMock(return_value=session)
+        chat_sessions, "get_owned_chat", AsyncMock(return_value=session)
     )
-    mocker.patch.object(chat_routes, "is_turn_in_flight", AsyncMock(return_value=False))
+    mocker.patch.object(chat_send, "is_turn_in_flight", AsyncMock(return_value=False))
     mocker.patch.object(
         briefing_scheduling, "ensure_morning_briefing_scheduled", AsyncMock()
     )
@@ -152,7 +157,7 @@ def scheduled(mocker: pytest_mock.MockerFixture, test_user_id: str) -> AsyncMock
         AsyncMock(return_value=None),
     )
     return mocker.patch.object(
-        chat_routes, "schedule_chat_turn", AsyncMock(return_value="turn-1")
+        chat_dispatch, "schedule_chat_turn", AsyncMock(return_value="turn-1")
     )
 
 
@@ -287,10 +292,10 @@ def test_the_session_checks_run_beside_the_paywall_and_in_flight_reads(
 
     account.before_usage_read = before_usage_read
     mocker.patch.object(
-        chat_routes, "_validate_and_get_session", AsyncMock(side_effect=check_session)
+        chat_sessions, "get_owned_chat", AsyncMock(side_effect=check_session)
     )
     mocker.patch.object(
-        chat_routes, "is_turn_in_flight", AsyncMock(side_effect=read_in_flight)
+        chat_send, "is_turn_in_flight", AsyncMock(side_effect=read_in_flight)
     )
 
     response = _send_message()
@@ -317,10 +322,10 @@ def test_a_refused_session_is_refused_whatever_the_in_flight_read_found(
         raise fastapi.HTTPException(status_code=404)
 
     mocker.patch.object(
-        chat_routes, "_validate_and_get_session", AsyncMock(side_effect=refuse_session)
+        chat_sessions, "get_owned_chat", AsyncMock(side_effect=refuse_session)
     )
     mocker.patch.object(
-        chat_routes, "is_turn_in_flight", AsyncMock(side_effect=read_in_flight)
+        chat_send, "is_turn_in_flight", AsyncMock(side_effect=read_in_flight)
     )
 
     response = _send_message()
@@ -334,8 +339,8 @@ def test_the_in_flight_check_still_answers_for_a_message_sent_mid_turn(
     scheduled: AsyncMock,
     mocker: pytest_mock.MockerFixture,
 ) -> None:
-    mocker.patch.object(chat_routes, "is_turn_in_flight", AsyncMock(return_value=True))
-    queued = mocker.patch.object(chat_routes, "queue_pending_for_http", AsyncMock())
+    mocker.patch.object(chat_send, "is_turn_in_flight", AsyncMock(return_value=True))
+    queued = mocker.patch.object(chat_attempt, "queue_pending_for_http", AsyncMock())
 
     response = _send_message()
 
@@ -350,9 +355,9 @@ def test_a_message_that_is_not_the_users_never_waits_on_the_in_flight_check(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
     in_flight = mocker.patch.object(
-        chat_routes, "is_turn_in_flight", AsyncMock(return_value=True)
+        chat_send, "is_turn_in_flight", AsyncMock(return_value=True)
     )
-    queued = mocker.patch.object(chat_routes, "queue_pending_for_http", AsyncMock())
+    queued = mocker.patch.object(chat_attempt, "queue_pending_for_http", AsyncMock())
 
     response = client.post(
         "/sessions/sess-1/stream",
@@ -377,24 +382,25 @@ def _hold_early_reads(mocker: pytest_mock.MockerFixture):
             started.set()
         await asyncio.Event().wait()
 
-    mocker.patch.object(chat_routes, "_read_paywall_state", held_read)
-    mocker.patch.object(chat_routes, "is_turn_in_flight", held_read)
+    mocker.patch.object(chat_admission, "read_paywall_state", held_read)
+    mocker.patch.object(chat_send, "is_turn_in_flight", held_read)
     return started, owned
 
 
 @pytest.mark.parametrize(
-    ("gate", "status"),
+    ("module", "gate", "status"),
     [
-        ("_validate_and_get_writable_session", 404),
-        ("_apply_autopilot_mode", 402),
-        ("enforce_model_entitlement", 403),
-        ("record_card_decisions", 400),
+        (chat_send, "get_writable_chat", 404),
+        (chat_admission, "apply_autopilot_mode", 402),
+        (chat_admission, "enforce_model_entitlement", 403),
+        (chat_send, "record_card_decisions", 400),
     ],
 )
 def test_every_preflight_refusal_drains_the_early_reads(
     account: RouteTrialAccount,
     scheduled: AsyncMock,
     mocker: pytest_mock.MockerFixture,
+    module,
     gate: str,
     status: int,
 ) -> None:
@@ -404,7 +410,7 @@ def test_every_preflight_refusal_drains_the_early_reads(
         await asyncio.wait_for(started.wait(), _WATCHDOG_SECONDS)
         raise fastapi.HTTPException(status_code=status)
 
-    mocker.patch.object(chat_routes, gate, refuse)
+    mocker.patch.object(module, gate, refuse)
     with client:
         assert _send_message().status_code == status
         assert len(owned) == 2
@@ -423,7 +429,7 @@ def test_a_pending_receipt_returns_without_leaving_the_early_reads_running(
         await asyncio.wait_for(started.wait(), _WATCHDOG_SECONDS)
         return True
 
-    mocker.patch.object(chat_routes, "pending_message_was_received", received)
+    mocker.patch.object(chat_send, "pending_message_was_received", received)
     with client:
         assert _send_message().status_code == 200
         assert len(owned) == 2
@@ -442,15 +448,13 @@ async def test_cancelling_admission_drains_its_early_reads(
         validation.set()
         await asyncio.Event().wait()
 
-    mocker.patch.object(
-        chat_routes, "_validate_and_get_writable_session", wait_for_session
-    )
+    mocker.patch.object(chat_send, "get_writable_chat", wait_for_session)
     request = asyncio.create_task(
         chat_routes.stream_chat_post(
             "sess-1",
             chat_routes.StreamChatRequest(message="hello"),
             user_id=test_user_id,
-            ctx=MagicMock(),
+            ctx=MagicMock(org_id="org-1", team_id=None),
             http_request=MagicMock(),
         )
     )
