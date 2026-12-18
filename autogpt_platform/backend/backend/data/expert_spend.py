@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from backend.data.redis_client import get_redis, get_redis_async
-from backend.data.redis_helpers import adjust_counter_once
+from backend.data.redis_helpers import contribution_key, meter_contribution
 
 logger = logging.getLogger(__name__)
 
@@ -73,19 +73,35 @@ async def add_weekly_spend(expert_id: str, amount: float) -> None:
         )
 
 
-async def refund_expert_spend(
-    expert_id: str, amount: int, *, refund_key: str, charged_at: datetime
-) -> None:
-    """Retry each original bucket independently if reconciliation is interrupted."""
+async def reserve_expert_spend(
+    expert_id: str, amount: int, operation_id: str
+) -> list[str]:
+    """Capture both original buckets so delayed refunds survive calendar changes."""
     redis = await get_redis_async()
+    now = datetime.now(timezone.utc)
+    buckets = []
     for window in ("week", "day"):
-        await adjust_counter_once(
-            redis,
-            spend_key(expert_id, window, charged_at),
-            -amount,
-            operation_id=refund_key,
-            ttl=_KEY_TTL_SECONDS[window],
-        )
+        key = spend_key(expert_id, window, now)
+        try:
+            await meter_contribution(
+                redis,
+                key,
+                amount,
+                operation_id=operation_id,
+                ttl=_KEY_TTL_SECONDS[window],
+            )
+        except Exception:
+            logger.exception("Could not confirm model spend for %s", key)
+        buckets.append(key)
+    return buckets
+
+
+async def refund_expert_spend(
+    buckets: list[str], amount: int, *, refund_key: str
+) -> None:
+    redis = await get_redis_async()
+    for key in buckets:
+        await meter_contribution(redis, key, -amount, operation_id=refund_key)
 
 
 def add_weekly_spend_sync(expert_id: str, amount: float) -> None:
@@ -114,7 +130,10 @@ async def reset_weekly_spend(expert_id: str) -> None:
     failure the user can simply resume again."""
     try:
         redis = await get_redis_async()
-        await redis.delete(spend_key(expert_id, "week"), spend_key(expert_id, "day"))
+        now = datetime.now(timezone.utc)
+        for window in ("week", "day"):
+            key = spend_key(expert_id, window, now)
+            await redis.delete(key, contribution_key(key))
     except Exception as e:
         logger.warning(
             f"Failed to reset spend for expert #{expert_id}: "

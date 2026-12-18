@@ -36,7 +36,7 @@ from backend.copilot.sdk.env import config as chat_config
 from backend.copilot.sdk.file_ref import FileRefExpansionError, expand_file_refs_in_args
 from backend.copilot.tool_display import emit_tool_display_name
 from backend.copilot.tree import charge_credits
-from backend.data.credit import UsageTransactionMetadata
+from backend.data.credit import UsageTransactionMetadata, model_refund_key
 from backend.data.db_accessors import (
     credit_db,
     spend_approval_db,
@@ -44,7 +44,11 @@ from backend.data.db_accessors import (
     workspace_db,
 )
 from backend.data.execution import ExecutionContext
-from backend.data.expert_spend import add_weekly_spend
+from backend.data.expert_spend import (
+    add_weekly_spend,
+    refund_expert_spend,
+    reserve_expert_spend,
+)
 from backend.data.model import (
     APIKeyCredentials,
     CredentialsFieldInfo,
@@ -280,6 +284,7 @@ async def _charge_block_credits(
     cost_filter: dict[str, Any],
     session_id: str,
     expert_id: str | None = None,
+    catalog: ModelCatalogBase | None = None,
 ) -> None:
     """Debit a block run before it starts.
 
@@ -304,7 +309,11 @@ async def _charge_block_credits(
     try:
         # Before the expert metering, which can fail after the debit landed.
         await charge_credits(user_id, lambda: cost)
-        if expert_id:
+        if expert_id and catalog is not None:
+            catalog.spend_buckets = await reserve_expert_spend(
+                expert_id, cost, model_refund_key(user_id, session_id, node_exec_id)
+            )
+        elif expert_id:
             await add_weekly_spend(expert_id, cost)
     except Exception as e:
         # The debit landed, so the run is paid for and goes ahead; only the
@@ -844,6 +853,7 @@ async def _debit_block_run(
             cost_filter=cost_filter,
             session_id=session_id,
             expert_id=await metered_expert_id(user_id, expert_id),
+            catalog=block if isinstance(block, ModelCatalogBase) else None,
         )
     except InsufficientBalanceError:
         return ErrorResponse(
@@ -892,9 +902,14 @@ async def _settle_block_run(
     logged, never raised, so the run's result still reaches the user."""
     try:
         stats = block.execution_stats.model_copy(update={"walltime": walltime})
-        cost, cost_filter = block_usage_cost(block, input_data, stats=stats)
-        if stopped:
-            cost = _with_stop_estimate(block, input_data, stats, cost, debited)
+        if isinstance(block, ModelCatalogBase):
+            if block.submitted:
+                return  # The receipt owns the exact integer debit until reconciliation.
+            cost, cost_filter = 0, {}
+        else:
+            cost, cost_filter = block_usage_cost(block, input_data, stats=stats)
+            if stopped:
+                cost = _with_stop_estimate(block, input_data, stats, cost, debited)
         delta = cost - debited
         if delta == 0:
             return
@@ -928,7 +943,14 @@ async def _settle_block_run(
         # ``_refund_block_run`` does.
         if delta > 0:
             await charge_credits(user_id, lambda: delta)
-        if metered := await metered_expert_id(user_id, expert_id):
+        if isinstance(block, ModelCatalogBase):
+            if block.spend_buckets:
+                await refund_expert_spend(
+                    block.spend_buckets,
+                    -delta,
+                    refund_key=model_refund_key(user_id, session_id, node_exec_id),
+                )
+        elif metered := await metered_expert_id(user_id, expert_id):
             await add_weekly_spend(metered, delta)
     except Exception as e:
         logger.error(

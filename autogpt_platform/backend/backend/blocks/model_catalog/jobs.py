@@ -48,6 +48,7 @@ class Receipt(BaseModel):
     graph_exec_id: str
     organization_id: str | None
     team_id: str | None
+    spend_buckets: list[str] = []
     submitted_at: float
     completed_at: float | None = None
     charged: int | None = None
@@ -115,11 +116,13 @@ class Jobs:
         context: ExecutionContext,
         credential_id: str,
         funded: bool,
+        spend_buckets: list[str],
     ):
         self.catalog = catalog
         self.context = context
         self.credential_id = credential_id
         self.funded = funded
+        self.spend_buckets = spend_buckets
 
     def key(self, token: str) -> str:
         return _key(self.context, self.credential_id, self.catalog.provider, token)
@@ -237,6 +240,7 @@ class Jobs:
             graph_exec_id=self.context.graph_exec_id,
             organization_id=self.context.organization_id,
             team_id=self.context.team_id,
+            spend_buckets=self.spend_buckets,
             submitted_at=submitted_at,
             model=quote.model,
             request_id=request_id,

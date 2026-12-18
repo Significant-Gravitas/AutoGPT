@@ -317,12 +317,18 @@ return 1
 """
 
 
-_ADJUST_COUNTER_ONCE_LUA = """
-if redis.call('EXISTS', KEYS[2]) == 0 then
-    if redis.call('EXISTS', KEYS[1]) == 1 then
-        redis.call('INCRBYFLOAT', KEYS[1], ARGV[1])
+_METER_CONTRIBUTION_LUA = """
+if ARGV[1] == 'debit' then
+    if redis.call('SADD', KEYS[2], ARGV[2]) == 1 then
+        redis.call('INCRBYFLOAT', KEYS[1], ARGV[3])
+        redis.call('EXPIRE', KEYS[1], ARGV[4])
+        redis.call('EXPIRE', KEYS[2], ARGV[4])
     end
-    redis.call('SET', KEYS[2], '1', 'EX', ARGV[2])
+elseif redis.call('SISMEMBER', KEYS[2], ARGV[2]) == 1 then
+    if redis.call('EXISTS', KEYS[1]) == 1 then
+        redis.call('INCRBYFLOAT', KEYS[1], ARGV[3])
+    end
+    redis.call('SREM', KEYS[2], ARGV[2])
 end
 return 1
 """
@@ -822,20 +828,28 @@ async def register_pending_item(
             raise
 
 
-async def adjust_counter_once(
-    redis: AsyncRedisClient, key: str, amount: float, *, operation_id: str, ttl: int
+def contribution_key(key: str) -> str:
+    return f"{{{key}}}:contributions"
+
+
+async def meter_contribution(
+    redis: AsyncRedisClient, key: str, amount: int, *, operation_id: str, ttl: int = 0
 ) -> None:
-    """Apply an adjustment once to an existing counter, preserving its expiry."""
-    marker = f"{{{key}}}:applied:{operation_id}"
-    if ttl <= 0 or key_slot(key.encode()) != key_slot(marker.encode()):
-        raise ValueError("Adjustment needs a positive TTL and the counter’s Redis slot")
+    """Refund a debit at most once and only while its original contribution exists."""
+    contributions = contribution_key(key)
+    if (amount > 0 and ttl <= 0) or key_slot(key.encode()) != key_slot(
+        contributions.encode()
+    ):
+        raise ValueError("Invalid counter TTL or Redis slot")
     await cast(
         Any,
         redis.eval(
-            _ADJUST_COUNTER_ONCE_LUA,
+            _METER_CONTRIBUTION_LUA,
             2,
             key,
-            marker,
+            contributions,
+            "debit" if amount > 0 else "refund",
+            operation_id,
             str(amount),
             str(ttl),
         ),

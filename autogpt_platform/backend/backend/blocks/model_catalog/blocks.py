@@ -1,4 +1,3 @@
-import math
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
@@ -26,7 +25,6 @@ from backend.data.model import (
 )
 from backend.util.exceptions import BlockInputError
 
-from .costs import CREDITS_PER_USD, credits
 from .jobs import Jobs, Refund
 from .providers import Catalog, Provider
 from .schema import Schema
@@ -73,6 +71,8 @@ class ModelCatalogBase(Block):
         test_input: Schema,
     ):
         self.provider = provider
+        self.spend_buckets: list[str] = []
+        self.submitted = False
         super().__init__(
             id=block_id,
             description=f"Discover and run {provider.title()} models in chat for images, video, audio, speech, music, transcription, 3D and more. Search by task, describe a model, prepare validated inputs for a credit quote, run once, then use status to retrieve saved files and data.",
@@ -106,12 +106,9 @@ class ModelCatalogBase(Block):
             raise self._invalid(str(exc)) from exc
 
     def record(self, usd: Decimal) -> None:
-        cost = float(usd)
-        # The generic USD meter rounds up floats. Don't round a whole credit up twice.
-        if math.ceil(cost * CREDITS_PER_USD) > credits(usd):
-            cost = math.nextafter(cost, 0)
+        self.submitted = True
         self.merge_stats(
-            NodeExecutionStats(provider_cost=cost, provider_cost_type="cost_usd")
+            NodeExecutionStats(provider_cost=float(usd), provider_cost_type="cost_usd")
         )
 
     async def run(
@@ -130,6 +127,7 @@ class ModelCatalogBase(Block):
             execution_context,
             credentials.id,
             is_platform_credential(credentials.id),
+            self.spend_buckets,
         )
         try:
             result = await self._dispatch(input_data, jobs, model_debit, model_refund)

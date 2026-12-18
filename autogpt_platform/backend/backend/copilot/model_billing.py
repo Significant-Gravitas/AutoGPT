@@ -1,7 +1,5 @@
 """Recover platform-funded generations without replaying chat or sending a new request."""
 
-from datetime import datetime, timezone
-
 from backend.blocks.model_catalog.blocks import (
     FalModelCatalogBlock,
     ReplicateModelCatalogBlock,
@@ -35,14 +33,13 @@ async def refund_model_run(receipt: Receipt, amount: int) -> None:
             reason="copilot_model_refund",
         ),
     )
-    if receipt.expert_id and Settings().config.enable_credit:
+    if receipt.spend_buckets and Settings().config.enable_credit:
         await refund_expert_spend(
-            receipt.expert_id,
+            receipt.spend_buckets,
             amount,
             refund_key=model_refund_key(
                 receipt.user_id, receipt.session_id, receipt.node_exec_id
             ),
-            charged_at=datetime.fromtimestamp(receipt.submitted_at, tz=timezone.utc),
         )
 
 

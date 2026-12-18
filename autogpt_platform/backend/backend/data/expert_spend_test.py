@@ -62,9 +62,10 @@ async def test_reset_clears_both_windows(mocker) -> None:
 
     await expert_spend.reset_weekly_spend("e")
 
-    redis.delete.assert_awaited_once_with(
-        expert_spend.spend_key("e", "week"), expert_spend.spend_key("e", "day")
-    )
+    assert redis.delete.await_count == 2
+    for window in ("week", "day"):
+        key = expert_spend.spend_key("e", window)
+        redis.delete.assert_any_await(key, f"{{{key}}}:contributions")
 
 
 @pytest.mark.asyncio

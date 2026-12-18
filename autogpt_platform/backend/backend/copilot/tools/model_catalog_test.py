@@ -749,3 +749,45 @@ async def test_replicate_output_saved_before_provider_expiry(service, monkeypatc
     result = await service.run(action="status", request_id=token)
     assert result["request_id"] == token and len(result["files"]) == 3
     assert service.stored.await_count == 3 and service.wallet.paid == 2
+
+
+async def test_preserves_integer_quote_at_float_boundary(service):
+    service.price = service.billed = "0.020000000000000001"
+    quote = await service.run(**PREPARE)
+    assert quote["credits"] == 4
+    await service.run(action="run", request_id=quote["request_id"])
+    assert service.wallet.debits == [4]
+    service.state = "COMPLETED"
+    await service.reconcile()
+    assert service.wallet.debits == [4]
+
+
+async def test_resume_excludes_old_refunds_from_new_spend(service):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    await expert_spend.reset_weekly_spend("video-expert")
+    await expert_spend.add_weekly_spend("video-expert", 5)
+    service.state = "COMPLETED"
+    await service.reconcile()
+    assert service.wallet.paid == 15
+    for window in ("week", "day"):
+        assert await expert_spend.get_spend("video-expert", window) == 5
+
+
+async def test_refund_uses_original_buckets_across_iso_week(service, monkeypatch):
+    from datetime import datetime, timezone
+
+    sunday = datetime(2026, 1, 4, 23, 59, tzinfo=timezone.utc)
+    token = (await service.run(**PREPARE))["request_id"]
+    with monkeypatch.context() as clock:
+        clock.setattr(
+            expert_spend, "datetime", MagicMock(now=MagicMock(return_value=sunday))
+        )
+        await service.run(action="run", request_id=token)
+    await expert_spend.add_weekly_spend("video-expert", 5)
+    service.state = "COMPLETED"
+    await service.reconcile()
+    for window in ("day", "week"):
+        key = expert_spend.spend_key("video-expert", window, sunday)
+        assert float(await service.store.get(key)) == 15
+        assert await expert_spend.get_spend("video-expert", window) == 5
