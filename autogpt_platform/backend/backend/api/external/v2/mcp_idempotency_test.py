@@ -427,16 +427,17 @@ async def test_a_run_whose_client_hangs_up_before_it_is_queued_is_still_queued(
     sent: dict[str, str],
 ):
     """SDK 2 cancels a call when its client disconnects, on either protocol
-    era, where SDK 1 let it finish. A call that starts a run still queues it,
-    and one with a key leaves the key on it, so a retry gets that run back:
-    neither refused as in flight until the key expires, nor a second run."""
+    era, where SDK 1 let it finish. A call that starts a run still queues it
+    and does what follows, such as billing it, and one with a key leaves the
+    key on the run, so a retry gets that run back: neither refused as in
+    flight until the key expires, nor a second run."""
     mocker.patch(
         "backend.api.external.v2.mcp_server.ExternalAPITokenVerifier.verify_token",
         new_callable=mock.AsyncMock,
         return_value=TOKEN,
     )
     publishing, publish, ended = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    queued: list[str] = []
+    steps: list[str] = []
 
     async def queue_as_the_client_hangs_up(
         *_args: Any, **_kwargs: Any
@@ -445,7 +446,9 @@ async def test_a_run_whose_client_hangs_up_before_it_is_queued_is_still_queued(
             publishing.set()
             await publish.wait()  # the queue's publish, under way as it hangs up
             await report_started_run("run-1")
-            queued.append("run-1")
+            steps.append("queued")
+            await asyncio.sleep(0)  # then the steps after it, as `run_agent` bills
+            steps.append("billed")
             return ExecutionStartedResponse(
                 message="Started",
                 execution_id="run-1",
@@ -475,7 +478,7 @@ async def test_a_run_whose_client_hangs_up_before_it_is_queued_is_still_queued(
                 await ended.wait()
                 await request
 
-    assert queued == ["run-1"]
+    assert steps == ["queued", "billed"]
     if sent:
         failed, retry = await _call({**RUN, **sent})
         assert not failed and retry["execution_id"] == "run-1"
@@ -487,30 +490,37 @@ async def test_a_run_whose_client_hangs_up_before_it_is_queued_is_still_queued(
     [LATEST_MODERN_VERSION, LATEST_HANDSHAKE_VERSION],
     ids=["2026-07-28", "handshake"],
 )
-async def test_a_call_whose_run_is_queued_ends_when_its_client_hangs_up(
+async def test_a_call_whose_client_hangs_up_after_queueing_still_finishes(
     tool: mock.AsyncMock, mocker: pytest_mock.MockFixture, era: str
 ):
-    """Once its run is queued and recorded the call needs nothing more, so a
-    client that hangs up while it waits for the run's result ends it."""
+    """What a call does once its run is queued and recorded (bill it, count
+    it, wait for its result) runs to the end after its client hangs up, as on
+    SDK 1: cut off there, a queued run would go unbilled."""
     mocker.patch(
         "backend.api.external.v2.mcp_server.ExternalAPITokenVerifier.verify_token",
         new_callable=mock.AsyncMock,
         return_value=TOKEN,
     )
-    queued, result, ended = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    queued, bill, ended = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    steps: list[str] = []
 
-    async def queue_then_wait_for_the_result(
-        *_args: Any, **_kwargs: Any
-    ) -> ExecutionStartedResponse:
+    async def queue_then_bill(*_args: Any, **_kwargs: Any) -> ExecutionStartedResponse:
         try:
             await report_started_run("run-1")
             queued.set()
-            await result.wait()  # the client hangs up while this waits
-            raise AssertionError("the call should have ended")
+            await bill.wait()  # the client hangs up while the call bills
+            steps.append("billed")
+            return ExecutionStartedResponse(
+                message="Started",
+                execution_id="run-1",
+                graph_id="graph-1",
+                graph_name="Mail digest",
+                session_id=None,
+            )
         finally:
             ended.set()
 
-    tool.side_effect = queue_then_wait_for_the_result
+    tool.side_effect = queue_then_bill
     hang_up = asyncio.Event()
     mount = MCPMount()
     async with mount.running():
@@ -521,12 +531,15 @@ async def test_a_call_whose_run_is_queued_ends_when_its_client_hangs_up(
             async with asyncio.timeout(30):
                 await queued.wait()
                 hang_up.set()
-                await ended.wait()
+                await anyio.wait_all_tasks_blocked()  # the server has heard it
         finally:
             # Every way out lets the call end, so no request outlives the test.
-            result.set()
+            bill.set()
             async with asyncio.timeout(30):
+                await ended.wait()
                 await request
+
+    assert steps == ["billed"]
 
 
 async def _post_then_hang_up(

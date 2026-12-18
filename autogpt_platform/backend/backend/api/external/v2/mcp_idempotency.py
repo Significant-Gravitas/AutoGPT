@@ -97,26 +97,28 @@ async def run_with_retry_key(
         team_id=tenant.team_id,
         fingerprint=request_fingerprint(tool=tool_name, arguments=args),
     )
-    async with _settling(claim) as settling:
+    async with _finishing(claim):
         if key is None:
-            return await _run_recorded(claim, run, settling)
-        return await _keyed_run(claim, key, tenant, run, settling)
+            return await _run_recorded(claim, run)
+        return await _keyed_run(claim, key, tenant, run)
 
 
 @asynccontextmanager
-async def _settling(claim: RunClaim) -> AsyncIterator[anyio.CancelScope]:
-    """A paid run's call, shielded from its client's disconnect until the run
-    is recorded, then its key freed if it recorded none.
+async def _finishing(claim: RunClaim) -> AsyncIterator[None]:
+    """A paid run's call, run to the end whatever its client does, then its
+    key freed if it recorded no run.
 
     SDK 2 cancels the call of a client that disconnects, where SDK 1 let it
-    finish. Cut off halfway, a call could leave a run half started, or its key
-    held with no run, refusing the retry as in flight until the key expires,
-    or freed with the run already queued, so the retry starts it again. A call
-    that fails or is cancelled once its run is recorded keeps the key.
+    finish. Cut off halfway, a call could queue a run it never bills, counts
+    or records, or leave its key held with no run, refusing the retry as in
+    flight until the key expires, or freed with the run already queued, so the
+    retry starts it again. So it finishes, as it did on SDK 1, a wait for the
+    run's result included. One that fails or is cancelled once its run is
+    recorded keeps the key.
     """
-    with anyio.CancelScope(shield=True) as scope:
+    with anyio.CancelScope(shield=True):
         try:
-            yield scope
+            yield
         finally:
             await claim.release()  # a no-op once a run was recorded
 
@@ -126,7 +128,6 @@ async def _keyed_run(
     key: str,
     tenant: Tenant,
     run: Callable[[], Awaitable[ToolReply]],
-    settling: anyio.CancelScope,
 ) -> ToolReply:
     """The call under the key it sent: refused, answered from the run the key
     already names, or run with its run recorded against the key."""
@@ -135,7 +136,7 @@ async def _keyed_run(
     except HTTPException as e:
         return _refusal(_REFUSALS.get(e.status_code, _UNAVAILABLE), key)
     if claim.existing_run_id is None:
-        return await _run_recorded(claim, run, settling)
+        return await _run_recorded(claim, run)
     try:
         return await _replay(claim.existing_run_id, tenant)
     except Exception:
@@ -145,26 +146,22 @@ async def _keyed_run(
 
 
 async def _run_recorded(
-    claim: RunClaim,
-    run: Callable[[], Awaitable[ToolReply]],
-    settling: anyio.CancelScope,
+    claim: RunClaim, run: Callable[[], Awaitable[ToolReply]]
 ) -> ToolReply:
     """The call, with its run recorded against the key the moment it is queued.
 
     A reply naming a run the hook didn't report is recorded too, so a run
-    started outside the hook still keeps its key. Once the run is recorded it
-    needs nothing more from the call, so `settling` stops shielding it, and a
-    client that has gone can end the rest, such as a wait for the run's result.
+    started outside the hook still keeps its key.
     """
 
     async def record(run_id: str) -> None:
         if claim.run_id is not None:
             return  # the key stays on the first run the call queued
         claim.run_id = run_id  # the run's key from here, however the call ends
-        # Shielded: a write cut off by a cancelled call would leave the key on
-        # no run, refusing every retry as in flight until it expires.
+        # Shielded on its own too: `_finishing` holds off a disconnect, not a
+        # cancel of the task itself, and a write cut off would leave the key
+        # on no run, refusing every retry as in flight until it expires.
         await asyncio.shield(claim.record(run_id))
-        settling.shield = False
 
     with reporting_started_runs(record):
         reply = await run()
