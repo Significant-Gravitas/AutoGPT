@@ -17,6 +17,10 @@ const appGroup = new ExtensionStorage(APP_GROUP);
 // the next sign-in's snapshot doesn't blank it. Only a write that succeeds
 // counts: one the key store refuses leaves the delete to finish its cleanup.
 let androidSaves = 0;
+// How often, and how many times, a sign-out tries again to clear a snapshot
+// the key store wouldn't let go of.
+const CLEAR_RETRY_MS = 5_000;
+const CLEAR_TRIES = 5;
 
 /** Saves the snapshot, or removes it with null, and redraws the widgets. */
 export function saveWidgetSnapshot(json: string | null) {
@@ -31,24 +35,35 @@ export function saveWidgetSnapshot(json: string | null) {
     androidSaves++;
     drawAndroidWidgets(json);
   } else {
-    const save = androidSaves;
-    SecureStore.deleteItemAsync(SNAPSHOT_KEY)
-      .catch(() => {
-        if (save === androidSaves) retireAndroidSnapshot();
-      })
-      .finally(() => {
-        if (save === androidSaves) drawAndroidWidgets(null);
-      });
+    clearAndroidSnapshot(androidSaves, 1);
   }
 }
 
-// A snapshot that can't be removed is overwritten with one that reads back as
-// nothing, so a later timed redraw can't show the account that signed out.
+/**
+ * Removes the snapshot, or overwrites it with one that reads back as nothing,
+ * so a later timed redraw can't show the account that signed out. When the
+ * key store refuses both, it tries again a little later, until a newer
+ * snapshot is saved or the tries run out.
+ */
+function clearAndroidSnapshot(save: number, attempt: number) {
+  SecureStore.deleteItemAsync(SNAPSHOT_KEY)
+    .catch(() => {
+      if (save !== androidSaves || retireAndroidSnapshot()) return;
+      if (attempt < CLEAR_TRIES) {
+        setTimeout(() => clearAndroidSnapshot(save, attempt + 1), CLEAR_RETRY_MS);
+      }
+    })
+    .finally(() => {
+      if (save === androidSaves) drawAndroidWidgets(null);
+    });
+}
+
 function retireAndroidSnapshot() {
   try {
     SecureStore.setItem(SNAPSHOT_KEY, "{}");
+    return true;
   } catch {
-    // The key store refuses writes as well as deletes; reads fail the same way.
+    return false;
   }
 }
 

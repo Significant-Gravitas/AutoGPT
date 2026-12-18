@@ -7,7 +7,7 @@ const mockKeyStore = new Map<string, string>();
 let mockDeleteFails = false;
 let mockFinishDelete: () => void = () => undefined;
 let mockHoldDelete = false;
-let mockRefuseNextWrite = false;
+let mockRefusedWrites = 0;
 
 jest.mock("@bacons/apple-targets", () => ({
   ExtensionStorage: class {
@@ -24,8 +24,8 @@ jest.mock("../android/HomeWidgets", () => ({
 }));
 jest.mock("expo-secure-store", () => ({
   setItem: (key: string, value: string) => {
-    if (mockRefuseNextWrite) {
-      mockRefuseNextWrite = false;
+    if (mockRefusedWrites > 0) {
+      mockRefusedWrites -= 1;
       throw new Error("Key store locked");
     }
     mockKeyStore.set(key, value);
@@ -49,7 +49,7 @@ beforeEach(() => {
   mockKeyStore.clear();
   mockDeleteFails = false;
   mockHoldDelete = false;
-  mockRefuseNextWrite = false;
+  mockRefusedWrites = 0;
 });
 
 test("sign-out leaves the Android widget nothing to draw", async () => {
@@ -91,7 +91,7 @@ test("a refused write doesn't stop a failed sign-out delete from cleaning up", a
   mockDeleteFails = true;
   saveWidgetSnapshot(null);
 
-  mockRefuseNextWrite = true;
+  mockRefusedWrites = 1;
   expect(() => saveWidgetSnapshot(SNAPSHOT)).toThrow();
   jest.mocked(requestWidgetUpdate).mockClear();
   mockFinishDelete();
@@ -99,4 +99,22 @@ test("a refused write doesn't stop a failed sign-out delete from cleaning up", a
 
   expect(await loadAndroidSnapshot()).toBeNull();
   expect(requestWidgetUpdate).toHaveBeenCalled();
+});
+
+test("when the key store refuses both the delete and the overwrite, sign-out tries again", async () => {
+  jest.useFakeTimers({ doNotFake: ["setImmediate"] });
+  saveWidgetSnapshot(SNAPSHOT);
+  mockDeleteFails = true;
+  mockRefusedWrites = 1;
+
+  saveWidgetSnapshot(null);
+  await settle();
+  expect(await loadAndroidSnapshot()).not.toBeNull();
+
+  mockDeleteFails = false;
+  jest.advanceTimersByTime(5_000);
+  await settle();
+  jest.useRealTimers();
+
+  expect(await loadAndroidSnapshot()).toBeNull();
 });
