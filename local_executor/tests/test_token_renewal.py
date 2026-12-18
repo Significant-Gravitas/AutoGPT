@@ -1,0 +1,337 @@
+"""Renewing the access token on the open connection (REAUTH).
+
+The platform ends a connection the moment its access token runs out, which
+dropped a shim and the chats on it every hour. A shim that advertises
+`token_refresh` is told when its token runs out, and sends the next one on the
+open connection before then.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+import autogpt_local_executor.daemon as daemon_module
+from autogpt_local_executor.audit import AuditWriter
+from autogpt_local_executor.config import ShimConfig
+from autogpt_local_executor.daemon import DaemonAuthenticationError, ShimDaemon
+from autogpt_local_executor.protocol import (
+    AckMessage,
+    AckPayload,
+    HelloAckMessage,
+    HelloAckPayload,
+    MessageType,
+    dump_message,
+    make_error,
+    make_reauth,
+    now_ts,
+    parse_message,
+)
+
+
+def _daemon(tmp_path: Path) -> ShimDaemon:
+    config = ShimConfig(
+        session_id="session-1",
+        allowed_root=tmp_path,
+        audit_log_path=tmp_path / "audit.log",
+    )
+    daemon = ShimDaemon(config, token_store=object(), audit=MagicMock(spec=AuditWriter))
+    daemon._running = True
+    daemon._connection_token = "old-token"
+    return daemon
+
+
+class _Socket:
+    """Records what the shim sends, and answers a REAUTH the way the platform
+    would, as `answer` says."""
+
+    def __init__(self, daemon: ShimDaemon, answer: Any) -> None:
+        self.daemon = daemon
+        self.answer = answer
+        self.reauths: list[dict[str, Any]] = []
+        self._answers: list[asyncio.Task[None]] = []
+
+    async def send(self, raw: str) -> None:
+        frame = json.loads(raw)
+        if frame["type"] != MessageType.REAUTH:
+            return
+        self.reauths.append(frame)
+        if self.answer is not None:
+            self._answers.append(asyncio.ensure_future(self._reply(frame["id"])))
+
+    async def _reply(self, message_id: str) -> None:
+        reply = self.answer(message_id)
+        await self.daemon._on_frame(self, dump_message(reply))
+
+
+def _ack(expires_at: int):
+    def answer(message_id: str) -> AckMessage:
+        return AckMessage(
+            id=message_id,
+            ts=now_ts(),
+            payload=AckPayload(ok=True, access_token_expires_at=expires_at),
+        )
+
+    return answer
+
+
+def _refusal(message_id: str):
+    return make_error(message_id, "AUTH_FAILED", "The access token is not valid.")
+
+
+def _tokens(daemon: ShimDaemon, monkeypatch: pytest.MonkeyPatch, *results: Any) -> list[dict]:
+    """What the daemon's token lookups give, in turn: a string is a token, an
+    exception is raised. Each call's arguments are returned."""
+    calls: list[dict] = []
+    queue = list(results)
+
+    async def get_token(*, refresh_on_fail: bool, rejected_token: str | None = None):
+        calls.append({"refresh_on_fail": refresh_on_fail, "rejected_token": rejected_token})
+        result = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    monkeypatch.setattr(daemon, "_get_access_token", get_token)
+    return calls
+
+
+@pytest.fixture(autouse=True)
+def _quick_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(daemon_module, "REAUTH_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(daemon_module, "REAUTH_ANSWER_SECONDS", 1.0)
+
+
+async def test_a_renewal_sends_the_refreshed_token_and_returns_its_expiry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    daemon = _daemon(tmp_path)
+    ws = _Socket(daemon, _ack(int(time.time()) + 3600))
+    daemon._ws = ws
+    calls = _tokens(daemon, monkeypatch, "new-token")
+
+    expires_at = int(time.time()) + 200
+    renewed = await daemon._renew_access_token(ws, expires_at)
+
+    assert renewed is not None and renewed > expires_at
+    assert [frame["payload"] for frame in ws.reauths] == [{"access_token": "new-token"}]
+    # It asks for a refresh of the token this connection was made with, so a
+    # token another session of this computer already refreshed is used as it is.
+    assert calls == [{"refresh_on_fail": True, "rejected_token": "old-token"}]
+    assert daemon._connection_token == "new-token"
+    assert daemon._reauth_waiters == {}
+
+
+async def test_a_refusal_ends_the_renewal_without_raising_and_keeps_the_old_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    daemon = _daemon(tmp_path)
+    ws = _Socket(daemon, _refusal)
+    daemon._ws = ws
+    _tokens(daemon, monkeypatch, "new-token")
+
+    with caplog.at_level("WARNING"):
+        renewed = await daemon._renew_access_token(ws, int(time.time()) + 200)
+
+    assert renewed is None
+    assert daemon._connection_token == "old-token"
+    assert "did not take the renewed access token" in caplog.text
+    # The token is a secret: it is not written to the log.
+    assert "new-token" not in caplog.text
+
+
+async def test_no_answer_ends_the_renewal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(daemon_module, "REAUTH_ANSWER_SECONDS", 0.05)
+    daemon = _daemon(tmp_path)
+    ws = _Socket(daemon, None)
+    daemon._ws = ws
+    _tokens(daemon, monkeypatch, "new-token")
+
+    assert await daemon._renew_access_token(ws, int(time.time()) + 200) is None
+    assert len(ws.reauths) == 1
+    assert daemon._reauth_waiters == {}
+
+
+async def test_a_token_that_cannot_be_had_yet_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    daemon = _daemon(tmp_path)
+    ws = _Socket(daemon, _ack(int(time.time()) + 3600))
+    daemon._ws = ws
+    calls = _tokens(daemon, monkeypatch, RuntimeError("keychain locked"), "new-token")
+
+    assert await daemon._renew_access_token(ws, int(time.time()) + 200) is not None
+    assert len(calls) == 2
+    assert [frame["payload"]["access_token"] for frame in ws.reauths] == ["new-token"]
+
+
+async def test_a_refused_sign_in_leaves_it_to_the_reconnect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    daemon = _daemon(tmp_path)
+    ws = _Socket(daemon, _ack(int(time.time()) + 3600))
+    daemon._ws = ws
+    _tokens(daemon, monkeypatch, DaemonAuthenticationError("sign in again"))
+
+    assert await daemon._renew_access_token(ws, int(time.time()) + 200) is None
+    assert ws.reauths == []
+
+
+async def test_it_stops_trying_once_the_old_token_has_run_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    daemon = _daemon(tmp_path)
+    ws = _Socket(daemon, _ack(int(time.time()) + 3600))
+    daemon._ws = ws
+    calls = _tokens(daemon, monkeypatch, RuntimeError("endpoint unreachable"))
+
+    assert await daemon._renew_access_token(ws, int(time.time()) - 1) is None
+    assert calls == []
+
+
+async def test_the_task_renews_before_the_token_ends_and_again_for_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    daemon = _daemon(tmp_path)
+    ws = _Socket(daemon, _ack(int(time.time()) + 3600))
+    daemon._ws = ws
+    _tokens(daemon, monkeypatch, "new-token")
+    waits: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr(daemon_module.asyncio, "sleep", sleep)
+    expires_at = int(time.time()) + 1000
+    task = asyncio.ensure_future(daemon._token_renewal(ws, expires_at))
+    deadline = time.monotonic() + 5
+    while len(ws.reauths) < 2:
+        assert time.monotonic() < deadline, "the second renewal never came"
+        await real_sleep(0.005)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+    # The first wait is until the lead before the token's end, spread so that
+    # shims signed in together don't refresh together; the next is an hour on.
+    lead, spread = daemon_module.REAUTH_LEAD_SECONDS, daemon_module.REAUTH_SPREAD_SECONDS
+    assert 1000 - lead - spread - 5 <= waits[0] <= 1000 - lead + 5
+    assert waits[1] > 3000
+
+
+async def test_the_task_ends_when_a_renewal_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    daemon = _daemon(tmp_path)
+    ws = _Socket(daemon, _refusal)
+    daemon._ws = ws
+    _tokens(daemon, monkeypatch, "new-token")
+    monkeypatch.setattr(daemon_module, "REAUTH_LEAD_SECONDS", 10_000.0)
+
+    await asyncio.wait_for(daemon._token_renewal(ws, int(time.time()) + 100), timeout=5)
+    assert len(ws.reauths) == 1
+
+
+async def test_an_answer_for_no_renewal_is_not_taken_for_one(tmp_path: Path) -> None:
+    daemon = _daemon(tmp_path)
+    ws = _Socket(daemon, None)
+    daemon._ws = ws
+    waiter: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+    daemon._reauth_waiters["waiting"] = waiter
+
+    await daemon._on_frame(ws, dump_message(_ack(1)("another-id")))
+
+    assert not waiter.done()
+
+
+def _handshake_socket(daemon: ShimDaemon, **payload: Any):
+    ws = MagicMock()
+    sent: list[str] = []
+
+    async def send(raw: str) -> None:
+        sent.append(raw)
+
+    async def recv() -> str:
+        hello = json.loads(sent[0])
+        return dump_message(
+            HelloAckMessage(
+                id=hello["id"],
+                ts=now_ts(),
+                payload=HelloAckPayload(
+                    session_id="session-1", connection_id="connection-1", **payload
+                ),
+            )
+        )
+
+    ws.send = send
+    ws.recv = recv
+    return ws, sent
+
+
+async def test_hello_offers_token_refresh_and_the_expiry_is_kept(tmp_path: Path) -> None:
+    daemon = _daemon(tmp_path)
+    ws, sent = _handshake_socket(
+        daemon,
+        granted_capabilities=["files", "token_refresh"],
+        access_token_expires_at=int(time.time()) + 3600,
+    )
+
+    await daemon._handshake(ws)
+
+    assert "token_refresh" in json.loads(sent[0])["payload"]["capabilities"]
+    assert daemon._access_expires_at is not None
+
+
+async def test_an_expiry_the_platform_did_not_grant_renewal_for_is_ignored(
+    tmp_path: Path,
+) -> None:
+    daemon = _daemon(tmp_path)
+    ws, _ = _handshake_socket(
+        daemon,
+        granted_capabilities=["files"],
+        access_token_expires_at=int(time.time()) + 3600,
+    )
+
+    await daemon._handshake(ws)
+
+    assert daemon._access_expires_at is None
+
+
+async def test_a_platform_that_sends_no_expiry_starts_no_renewal(tmp_path: Path) -> None:
+    daemon = _daemon(tmp_path)
+    ws, _ = _handshake_socket(daemon, granted_capabilities=["files", "token_refresh"])
+
+    await daemon._handshake(ws)
+
+    assert daemon._access_expires_at is None
+
+
+def test_reauth_frames_round_trip_without_the_token_in_their_repr() -> None:
+    frame = make_reauth("secret-token")
+    parsed = parse_message(dump_message(frame))
+
+    assert parsed.type == MessageType.REAUTH
+    assert parsed.payload.access_token == "secret-token"
+    assert "secret-token" not in repr(parsed)
+
+
+def test_an_ack_carries_the_new_expiry() -> None:
+    parsed = parse_message(
+        json.dumps(
+            {
+                "type": "ACK",
+                "id": "1",
+                "ts": 1.0,
+                "payload": {"ok": True, "access_token_expires_at": 1_900_000_000},
+            }
+        )
+    )
+
+    assert parsed.payload.access_token_expires_at == 1_900_000_000

@@ -9,6 +9,7 @@ import logging
 import time
 import uuid
 from asyncio import sleep
+from dataclasses import dataclass
 from time import time as wall_clock
 
 from fastapi import APIRouter, WebSocket
@@ -30,7 +31,10 @@ from backend.copilot.tools.local_pc_metrics import (
     record_shim_disconnected,
 )
 from backend.copilot.tools.local_pc_relay import get_local_pc_relay
-from backend.copilot.tools.local_pc_relay_protocol import machine_scope_id
+from backend.copilot.tools.local_pc_relay_protocol import (
+    ReauthRejected,
+    machine_scope_id,
+)
 from backend.copilot.tools.local_pc_shim import (
     COMMAND_TIMEOUT_SECONDS,
     MAX_FILE_SIZE_BYTES,
@@ -52,8 +56,12 @@ _TOKEN_RECHECK_SECONDS = 60.0
 # The OAuth scope a Local PC connection needs, and the only one it needs.
 LOCAL_EXECUTOR_SCOPE = "CONNECT_LOCAL_EXECUTOR"
 MAX_CONCURRENT_REQUESTS = 4
+# The companion may send REAUTH (a fresh access token, on the open connection)
+# and learns when the token it connected with runs out.
+TOKEN_REFRESH_CAPABILITY = "token_refresh"
 SERVER_SUPPORTED_CAPABILITIES = frozenset(
     {
+        TOKEN_REFRESH_CAPABILITY,
         "shell",
         "files",
         "computer_use",
@@ -68,7 +76,65 @@ class ShimIdentity(BaseModel):
     user_id: str
     client_id: str
     expires_at: int
+    token: str | None = None
     execution_target: LocalExecutionTargetMetadata | None = None
+
+    def access_watch(self) -> AccessWatch:
+        return AccessWatch(
+            user_id=self.user_id,
+            client_id=self.client_id,
+            expires_at=self.expires_at,
+            token=self.token,
+        )
+
+
+@dataclass
+class AccessWatch:
+    """The access token one connection is held to, and when it runs out.
+
+    A connection starts with the token it opened with. REAUTH swaps in a
+    fresh one for the same owner, so the connection outlives its first
+    token instead of being closed at its expiry for a reconnect.
+    ``token`` is None where the token is read from the handshake header.
+    """
+
+    user_id: str
+    client_id: str
+    expires_at: int
+    token: str | None = None
+
+    async def accept_reauth(self, token: str) -> int:
+        """Switch to *token*, and return when it expires.
+
+        The new token must belong to the same owner and companion, carry the
+        Local PC scope and still be live; the connection keeps its old token
+        otherwise, and the refusal says why in words the companion logs.
+        """
+        try:
+            info = await introspect_token(token, token_type_hint="access_token")
+        except Exception:
+            logger.warning(
+                "[LocalPC] Could not introspect a re-authentication token",
+                exc_info=True,
+            )
+            raise ReauthRejected(
+                "The platform could not check the new token; try again shortly."
+            ) from None
+        if (
+            not info.active
+            or info.token_type != "access_token"
+            or info.exp is None
+            or info.exp <= int(wall_clock())
+        ):
+            raise ReauthRejected("The new token is not active.")
+        if info.user_id != self.user_id or info.client_id != self.client_id:
+            # Never another account's token on this account's connection.
+            raise ReauthRejected("The new token belongs to another sign-in.")
+        if LOCAL_EXECUTOR_SCOPE not in (info.scopes or []):
+            raise ReauthRejected("The new token lacks the Local PC permission.")
+        self.token = token
+        self.expires_at = info.exp
+        return info.exp
 
 
 @router.websocket("/ws/local-executor")
@@ -85,6 +151,7 @@ async def local_executor_machine_ws(websocket: WebSocket) -> None:
         websocket,
         allow_null_root=True,
         connection_id=connection_id,
+        access_expires_at=identity.expires_at,
     )
     if hello is None:
         return
@@ -94,6 +161,7 @@ async def local_executor_machine_ws(websocket: WebSocket) -> None:
     relay_hello["allowed_root"] = None
     relay_hello["connection_kind"] = "machine"
     token_recheck = asyncio.Event()
+    watch = identity.access_watch()
     relay_task = asyncio.create_task(
         get_local_pc_relay().serve_websocket(
             scope_id,
@@ -103,11 +171,12 @@ async def local_executor_machine_ws(websocket: WebSocket) -> None:
             client_id=identity.client_id,
             connection_id=connection_id,
             on_token_recheck=token_recheck.set,
+            on_reauth=watch.accept_reauth,
         )
     )
     expiry_task = asyncio.create_task(
         _close_when_access_ends(
-            websocket, identity.expires_at, token_recheck, user_id=identity.user_id
+            websocket, watch, token_recheck, user_id=identity.user_id
         )
     )
     try:
@@ -130,7 +199,10 @@ async def local_executor_ws(
 
     await websocket.accept()
     hello = await _receive_hello(
-        session_id, websocket, execution_target=identity.execution_target
+        session_id,
+        websocket,
+        execution_target=identity.execution_target,
+        access_expires_at=identity.expires_at,
     )
     if hello is None:
         return
@@ -151,6 +223,7 @@ async def local_executor_ws(
     )
 
     token_recheck = asyncio.Event()
+    watch = identity.access_watch()
     relay_task = asyncio.create_task(
         manager.serve_websocket(
             session_id,
@@ -159,11 +232,12 @@ async def local_executor_ws(
             user_id=user_id,
             client_id=client_id,
             on_token_recheck=token_recheck.set,
+            on_reauth=watch.accept_reauth,
         )
     )
     expiry_task = asyncio.create_task(
         _close_when_access_ends(
-            websocket, identity.expires_at, token_recheck, user_id=identity.user_id
+            websocket, watch, token_recheck, user_id=identity.user_id
         )
     )
     try:
@@ -298,6 +372,7 @@ async def _authenticate_connection(
         user_id=user_id,
         client_id=client_id,
         expires_at=token_info.exp,
+        token=token,
         execution_target=execution_target,
     )
 
@@ -332,7 +407,7 @@ async def _deny(
 
 async def _close_when_access_ends(
     websocket: WebSocket,
-    expires_at: int,
+    access: AccessWatch | int,
     recheck: asyncio.Event | None = None,
     *,
     user_id: str | None = None,
@@ -347,13 +422,23 @@ async def _close_when_access_ends(
     handshake alone would only catch for the next connection.
 
     A token that has expired closes with 4401 however that is noticed: the
-    companion renews it and reconnects, where 4428 ends its sign-in."""
-    while (remaining := expires_at - wall_clock()) > 0:
+    companion renews it and reconnects, where 4428 ends its sign-in.
+
+    ``access`` is the connection's AccessWatch, or just an expiry for a
+    connection that holds its handshake token. A REAUTH moves the watch's
+    expiry on, so the connection runs past the token it opened with; the
+    expiry is read afresh at each step for that."""
+    watch = (
+        access
+        if isinstance(access, AccessWatch)
+        else AccessWatch(user_id="", client_id="", expires_at=access)
+    )
+    while (remaining := watch.expires_at - wall_clock()) > 0:
         await _wait_for_recheck(recheck, min(remaining, _TOKEN_RECHECK_SECONDS))
-        if expires_at - wall_clock() <= 0:
+        if watch.expires_at - wall_clock() <= 0:
             break
-        if not await _token_still_active(websocket):
-            if expires_at - wall_clock() <= 0:
+        if not await _token_still_active(websocket, watch):
+            if watch.expires_at - wall_clock() <= 0:
                 # It ran out while it was looked up, and the lookup calls an
                 # expired token inactive too.
                 break
@@ -377,8 +462,11 @@ async def _wait_for_recheck(recheck: asyncio.Event | None, timeout: float) -> No
     recheck.clear()
 
 
-async def _token_still_active(websocket: WebSocket) -> bool:
-    token = _bearer_token(websocket)
+async def _token_still_active(
+    websocket: WebSocket, watch: AccessWatch | None = None
+) -> bool:
+    token = watch.token if watch is not None and watch.token else None
+    token = token or _bearer_token(websocket)
     if token is None:
         return False
     try:
@@ -408,6 +496,7 @@ async def _receive_hello(
     allow_null_root: bool = False,
     connection_id: str | None = None,
     execution_target: LocalExecutionTargetMetadata | None = None,
+    access_expires_at: int | None = None,
 ) -> ShimHello | None:
     try:
         raw = await asyncio.wait_for(
@@ -491,6 +580,14 @@ async def _receive_hello(
                         **(
                             {"connection_id": connection_id}
                             if connection_id is not None
+                            else {}
+                        ),
+                        # Only to a companion that asked for it: an older
+                        # one refuses a payload field it does not know.
+                        **(
+                            {"access_token_expires_at": access_expires_at}
+                            if access_expires_at is not None
+                            and TOKEN_REFRESH_CAPABILITY in granted_capabilities
                             else {}
                         ),
                     },

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 
 from pydantic import BaseModel, Field
@@ -95,6 +95,23 @@ NONTERMINAL_RESPONSE_TYPES = frozenset({"LOCAL_LLM_COMPLETION_CHUNK"})
 # A control message the relay handles itself and never forwards: one of the
 # owner's tokens was revoked, so the connection rechecks its own token now.
 TOKEN_RECHECK = "TOKEN_RECHECK"
+# The companion's frame carrying a fresh access token for the connection it is
+# on (PROTOCOL.md, Re-authentication). The relay hands the token to the
+# connection's owner, who decides, and answers ACK or ERROR; it is never
+# forwarded or stored, and the token never reaches a log.
+REAUTH = "REAUTH"
+# A REAUTH frame is a short token in an envelope; a frame this size that names
+# the type is looked at, so the common large frame is not parsed twice.
+MAX_REAUTH_BYTES = 8 * 1024
+
+
+class ReauthRejected(Exception):
+    """The new token was refused; the message says why, for the companion."""
+
+
+# Takes the new token and returns when it expires (epoch seconds), or raises
+# ReauthRejected.
+ReauthHandler = Callable[[str], Awaitable[int]]
 _REPLY_ID_PATTERN = r"^[0-9a-f]{32}$"
 
 
@@ -143,6 +160,7 @@ class RelayBackend(Protocol):
         client_id: str,
         connection_id: str | None = None,
         on_token_recheck: Callable[[], None] | None = None,
+        on_reauth: ReauthHandler | None = None,
     ) -> None: ...
 
     async def revoke_owner(

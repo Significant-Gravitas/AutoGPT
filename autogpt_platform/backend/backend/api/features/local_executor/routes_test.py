@@ -58,6 +58,20 @@ def _envelope(msg_type: str, payload: dict, msg_id: str = "test-msg") -> str:
     return json.dumps({"type": msg_type, "id": msg_id, "ts": 0.0, "payload": payload})
 
 
+def _reauth_hello(capabilities: list[str]) -> str:
+    return _envelope(
+        "HELLO",
+        {
+            "machine_id": "m-uuid",
+            "platform": "darwin",
+            "arch": "arm64",
+            "allowed_root": "/Users/test/ws",
+            "capabilities": capabilities,
+            "protocol_version": "2.0",
+        },
+    )
+
+
 def _make_app() -> FastAPI:
     """Minimal FastAPI app that exposes only the local-executor route.
 
@@ -380,6 +394,97 @@ class TestHandshake:
                     assert json.loads(ws.receive_text())["type"] == "HELLO_ACK"
                     ws.receive_text()
         assert exc_info.value.code == 4401
+
+    def test_hello_ack_tells_a_token_refresh_companion_when_its_token_ends(
+        self, _patched_introspect, _fresh_manager
+    ):
+        client = TestClient(_make_app())
+        with client.websocket_connect(
+            "/ws/local-executor/sess-1", headers=_AUTH_HEADERS
+        ) as ws:
+            ws.send_text(_reauth_hello(["files", "token_refresh"]))
+            ack = json.loads(ws.receive_text())
+        assert ack["payload"]["granted_capabilities"] == ["files", "token_refresh"]
+        assert ack["payload"]["access_token_expires_at"] == _FAKE_TOKEN_INFO.exp
+
+    def test_hello_ack_leaves_the_expiry_out_for_an_older_companion(
+        self, _patched_introspect, _fresh_manager
+    ):
+        """An older companion refuses a payload field it does not know."""
+        client = TestClient(_make_app())
+        with client.websocket_connect(
+            "/ws/local-executor/sess-1", headers=_AUTH_HEADERS
+        ) as ws:
+            ws.send_text(_reauth_hello(["files"]))
+            ack = json.loads(ws.receive_text())
+        assert "access_token_expires_at" not in ack["payload"]
+
+    def test_reauth_keeps_a_connection_open_past_its_first_token(
+        self, _patched_introspect, _fresh_manager
+    ):
+        """The hourly drop: the platform closed the connection when the token it
+        opened with ran out. A fresh token sent on the open connection moves
+        that expiry, so the connection stays up."""
+        client = TestClient(_make_app())
+        first = _FAKE_TOKEN_INFO.model_copy(update={"exp": int(time.time()) + 2})
+        fresh = _FAKE_TOKEN_INFO.model_copy(update={"exp": int(time.time()) + 3600})
+
+        def introspect(token: str, **_kwargs: object) -> TokenIntrospectionResult:
+            return fresh if token == "fresh-token" else first
+
+        with patch(
+            "backend.api.features.local_executor.websocket.introspect_token",
+            side_effect=introspect,
+        ):
+            with client.websocket_connect(
+                "/ws/local-executor/sess-1", headers=_AUTH_HEADERS
+            ) as ws:
+                ws.send_text(_reauth_hello(["files", "token_refresh"]))
+                assert json.loads(ws.receive_text())["type"] == "HELLO_ACK"
+                ws.send_text(
+                    _envelope("REAUTH", {"access_token": "fresh-token"}, "r-1")
+                )
+                reply = json.loads(ws.receive_text())
+                assert reply["type"] == "ACK"
+                assert reply["id"] == "r-1"
+                assert reply["payload"] == {
+                    "ok": True,
+                    "access_token_expires_at": fresh.exp,
+                }
+                # Past the first token's expiry, still connected: asked again.
+                time.sleep(3)
+                ws.send_text(
+                    _envelope("REAUTH", {"access_token": "fresh-token"}, "r-2")
+                )
+                assert json.loads(ws.receive_text())["id"] == "r-2"
+
+    def test_reauth_with_another_users_token_is_refused_and_changes_nothing(
+        self, _patched_introspect, _fresh_manager
+    ):
+        client = TestClient(_make_app())
+        other = _FAKE_TOKEN_INFO.model_copy(update={"user_id": "someone-else"})
+
+        def introspect(token: str, **_kwargs: object) -> TokenIntrospectionResult:
+            return other if token == "other-token" else _FAKE_TOKEN_INFO
+
+        with patch(
+            "backend.api.features.local_executor.websocket.introspect_token",
+            side_effect=introspect,
+        ):
+            with client.websocket_connect(
+                "/ws/local-executor/sess-1", headers=_AUTH_HEADERS
+            ) as ws:
+                ws.send_text(_reauth_hello(["files", "token_refresh"]))
+                ws.receive_text()
+                ws.send_text(
+                    _envelope("REAUTH", {"access_token": "other-token"}, "r-1")
+                )
+                reply = json.loads(ws.receive_text())
+        assert reply["type"] == "ERROR"
+        assert reply["id"] == "r-1"
+        assert reply["payload"]["code"] == "AUTH_FAILED"
+        assert reply["payload"]["fatal"] is False
+        assert "other-token" not in json.dumps(reply)
 
     def test_route_rejects_missing_token(self, _patched_introspect, _fresh_manager):
         app = _make_app()

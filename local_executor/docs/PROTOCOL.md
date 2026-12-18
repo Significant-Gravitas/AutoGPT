@@ -124,7 +124,8 @@ on the platform side, the session SHOULD be torn down with code 4426).
       "directory_browse",          // control WS only
       "shell",                     // unless turned off on the computer (--disable-shell)
       "files",                     // always present
-      "computer_use"               // unless turned off (--disable-computer-use); cua-driver installed and started
+      "computer_use",              // unless turned off (--disable-computer-use); cua-driver installed and started
+      "token_refresh"              // always present: the shim sends a new access token on the open connection
     ],
     "allowed_root": null,        // control WS; canonical root on a data WS
     "computer_use_driver": {"name": "cua-driver", "version": "0.38.0", "runtime": "direct"},
@@ -135,7 +136,7 @@ on the platform side, the session SHOULD be torn down with code 4426).
 }
 ```
 
-Those four are every capability a HELLO carries today. `local_llm`,
+Those five are every capability a HELLO carries today. `local_llm`,
 `recording`, `hardware_serial`, `hardware_usb` and `hardware_gpio` are
 reserved names for work that isn't built: the shim never offers them,
 whatever its local settings say, so the platform is never granted one and
@@ -197,10 +198,16 @@ flag is enabled, until capture and interpretation are complete end to end.
     "granted_capabilities": ["directory_browse"],  // control; a data WS gets its subset, e.g. ["shell", "files"]
     "max_file_size_bytes": 10485760,
     "command_timeout_seconds": 30,
-    "max_concurrent": 4                          // shim caps in-flight requests
+    "max_concurrent": 4,                         // shim caps in-flight requests
+    "access_token_expires_at": 1234571490        // only with token_refresh granted; Unix seconds
   }
 }
 ```
+
+`access_token_expires_at` is when the platform stops accepting the access
+token this connection was made with, and ends the connection (close code
+4401). It is sent only when `token_refresh` is among the granted capabilities,
+and the shim ignores it otherwise. See [Token renewal](#token-renewal).
 
 The effective negotiated wire-protocol version is computed per
 [Versioning](#versioning). Mismatched majors close the WebSocket with code
@@ -1411,6 +1418,45 @@ depends on `code`.
 ```
 
 Platform sends `PING` every 30s. Shim must respond with `PONG` within 10s or connection is dropped.
+
+---
+
+### Token renewal
+
+An access token lasts about an hour, and the platform closes a connection
+with 4401 the moment the token it was made with runs out. A shim that
+advertised `token_refresh` and was granted it renews the token on the open
+connection instead, so the connection and the work on it carry on.
+
+#### `REAUTH` (shim → platform)
+```json
+{ "type": "REAUTH", "id": "uuid", "ts": 1234567890.0, "version": "2.0",
+  "payload": { "access_token": "<the new access token>" } }
+```
+
+The shim sends it a few minutes before `access_token_expires_at` (five minutes
+less up to a minute's spread, so shims that signed in together don't refresh
+together), with the token it has just refreshed or that another session of the
+same computer has. The platform answers with the same `id`, and handles it
+itself: it is not routed to a request, stored or logged.
+
+- **`ACK`** with `payload: {"ok": true, "access_token_expires_at": <Unix seconds>}`:
+  the token is taken, and the connection stays open until the new expiry. The
+  shim renews again before then.
+- **`ERROR`** with `AUTH_FAILED` and `fatal: false`: the token is refused,
+  because it isn't active, isn't an access token, has run out, was issued for
+  another user or client, or lacks the local-executor scope. The connection
+  stays open until the old token's expiry and then closes with 4401. The shim
+  logs it and reconnects with a refreshed token, as it did before `REAUTH`.
+
+A new token for the same user and client is the only change a `REAUTH` makes.
+It can't switch the connection to another account. A revoked session (4428) is
+still closed at once, with or without a renewal.
+
+If the shim can't get a new token (a keychain that is locked, the token
+endpoint out of reach), it tries again every 30 seconds until the old token
+runs out. A platform without `token_refresh` sends no expiry, and the shim
+reconnects at 4401, as before.
 
 ---
 

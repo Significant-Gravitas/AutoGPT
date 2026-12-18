@@ -236,6 +236,16 @@ Both routes check the same things before they accept the connection
 After the HELLO it relays the protocol's messages, and it closes the
 connection when the token expires (4401), when it is revoked (4428, which
 tells the shim not to reconnect) or when the flag is turned off (4403).
+
+A shim that advertises `token_refresh` is told in `HELLO_ACK` when its token
+expires (`access_token_expires_at`) and sends the next token in a `REAUTH`
+message on the open connection, which the relay answers itself
+(`AccessWatch.accept_reauth`). The token is checked the way a new
+connection's is (active, an access token, unexpired, the same user and
+client, with the `CONNECT_LOCAL_EXECUTOR` scope), and the expiry watch moves
+to the new token's. A token that fails the checks gets a non-fatal `ERROR`
+and the connection ends at the old expiry (4401), as it did before. See
+[PROTOCOL.md](PROTOCOL.md#token-renewal).
 [PROTOCOL.md](PROTOCOL.md) lists the close codes after which the shim
 doesn't reconnect (4426 to 4428).
 

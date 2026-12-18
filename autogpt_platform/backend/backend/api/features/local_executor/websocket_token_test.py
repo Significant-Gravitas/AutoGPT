@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import json
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -8,6 +9,7 @@ import pytest
 
 from backend.api.features.local_executor import websocket as ws_module
 from backend.copilot.tools.local_pc_relay import RedisShimRelay
+from backend.copilot.tools.local_pc_relay_protocol import ReauthRejected
 from backend.copilot.tools.local_pc_relay_test_support import FakeRedis, FakeWebSocket
 from backend.copilot.tools.local_pc_shim import ShimConnectionManager
 
@@ -250,3 +252,227 @@ async def test_revoking_one_computers_token_leaves_the_others_connected(
             await other_watch
         await other_ws.close()
         await asyncio.wait_for(other_serve, 5)
+
+
+def _token_info(**overrides: object) -> SimpleNamespace:
+    info = {
+        "active": True,
+        "token_type": "access_token",
+        "user_id": "user-1",
+        "client_id": "autogpt-local-executor",
+        "scopes": ["CONNECT_LOCAL_EXECUTOR"],
+        "exp": int(time.time()) + 3600,
+    }
+    return SimpleNamespace(**{**info, **overrides})
+
+
+def _watch() -> ws_module.AccessWatch:
+    return ws_module.AccessWatch(
+        user_id="user-1",
+        client_id="autogpt-local-executor",
+        expires_at=int(time.time()) + 60,
+        token="old-token",
+    )
+
+
+@pytest.mark.asyncio
+async def test_reauth_moves_the_watch_to_the_new_token_and_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fresh = _token_info()
+    monkeypatch.setattr(ws_module, "introspect_token", AsyncMock(return_value=fresh))
+    watch = _watch()
+
+    assert await watch.accept_reauth("new-token") == fresh.exp
+
+    assert (watch.token, watch.expires_at) == ("new-token", fresh.exp)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"active": False},
+        {"token_type": "refresh_token"},
+        {"exp": None},
+        {"exp": 1},
+        {"user_id": "user-2"},
+        {"client_id": "another-app"},
+        {"scopes": ["READ_ONLY"]},
+    ],
+)
+async def test_reauth_refuses_a_token_that_is_not_this_connections_to_take(
+    monkeypatch: pytest.MonkeyPatch, override: dict[str, object]
+) -> None:
+    monkeypatch.setattr(
+        ws_module, "introspect_token", AsyncMock(return_value=_token_info(**override))
+    )
+    watch = _watch()
+    before = (watch.token, watch.expires_at)
+
+    with pytest.raises(ReauthRejected):
+        await watch.accept_reauth("new-token")
+
+    assert (watch.token, watch.expires_at) == before
+
+
+@pytest.mark.asyncio
+async def test_reauth_that_cannot_check_the_token_is_refused_to_retry_later(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        ws_module,
+        "introspect_token",
+        AsyncMock(side_effect=RuntimeError("database unavailable")),
+    )
+    watch = _watch()
+
+    with pytest.raises(ReauthRejected, match="try again"):
+        await watch.accept_reauth("new-token")
+
+    assert watch.token == "old-token"
+
+
+@pytest.mark.asyncio
+async def test_a_reauth_in_time_stops_the_connection_closing_at_the_old_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The close at the first token's expiry was the hourly drop."""
+    clock = SimpleNamespace(now=1_000.0)
+    monkeypatch.setattr(ws_module, "wall_clock", lambda: clock.now)
+    introspected: list[str] = []
+
+    async def introspect(token: str, **_kwargs: object) -> SimpleNamespace:
+        introspected.append(token)
+        if token == "new-token":
+            clock.now += 0  # unchanged: the lookup does not move time
+        return _token_info(exp=int(clock.now) + 3600)
+
+    monkeypatch.setattr(ws_module, "introspect_token", introspect)
+    watch = ws_module.AccessWatch(
+        user_id="user-1",
+        client_id="autogpt-local-executor",
+        expires_at=1_030,
+        token="old-token",
+    )
+    websocket = _websocket()
+    recheck = asyncio.Event()
+    watcher = asyncio.create_task(
+        ws_module._close_when_access_ends(websocket, watch, recheck)
+    )
+    try:
+        await watch.accept_reauth("new-token")  # the companion renewed in time
+        clock.now = 1_031.0  # past the first token's expiry
+        recheck.set()
+        await asyncio.sleep(0.1)
+
+        assert not watcher.done()
+        websocket.close.assert_not_awaited()
+        # The check that ran went by the new token, not the handshake's.
+        assert introspected[-1] == "new-token"
+    finally:
+        watcher.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watcher
+
+
+@pytest.mark.asyncio
+async def test_without_a_reauth_the_connection_still_closes_at_the_old_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A companion that cannot re-authenticate keeps today's behaviour."""
+    clock = SimpleNamespace(now=1_000.0)
+    monkeypatch.setattr(ws_module, "wall_clock", lambda: clock.now)
+    monkeypatch.setattr(
+        ws_module, "introspect_token", AsyncMock(return_value=_token_info())
+    )
+    watch = ws_module.AccessWatch(
+        user_id="user-1", client_id="c", expires_at=1_030, token="old-token"
+    )
+    websocket = _websocket()
+    recheck = asyncio.Event()
+    watcher = asyncio.create_task(
+        ws_module._close_when_access_ends(websocket, watch, recheck)
+    )
+    clock.now = 1_031.0
+    recheck.set()
+    await asyncio.wait_for(watcher, 5)
+
+    websocket.close.assert_awaited_once_with(code=4401, reason="Access token expired")
+
+
+@pytest.mark.asyncio
+async def test_the_relay_answers_a_reauth_and_routes_nothing_else_of_it() -> None:
+    relay = RedisShimRelay(FakeRedis())
+    websocket = FakeWebSocket()
+    seen: list[str] = []
+
+    async def on_reauth(token: str) -> int:
+        seen.append(token)
+        return 1_234
+
+    serve = asyncio.create_task(
+        relay.serve_websocket(
+            "session-1",
+            websocket,
+            hello={"machine_id": "machine"},
+            user_id="user-1",
+            client_id="autogpt-local-executor",
+            on_reauth=on_reauth,
+        )
+    )
+    try:
+        await relay.wait_for_presence("session-1", timeout=1)
+        await websocket.inbound.put(
+            json.dumps(
+                {
+                    "type": "REAUTH",
+                    "id": "r-1",
+                    "ts": 0.0,
+                    "payload": {"access_token": "secret-token"},
+                }
+            )
+        )
+        reply = json.loads(await asyncio.wait_for(websocket.outbound.get(), 5))
+
+        assert seen == ["secret-token"]
+        assert reply["type"] == "ACK" and reply["id"] == "r-1"
+        assert reply["payload"] == {"ok": True, "access_token_expires_at": 1_234}
+        assert not serve.done()  # a response frame with no request would end it
+    finally:
+        await websocket.close()
+        await asyncio.wait_for(serve, 5)
+
+
+@pytest.mark.asyncio
+async def test_the_relay_refuses_a_reauth_nobody_handles() -> None:
+    relay = RedisShimRelay(FakeRedis())
+    websocket = FakeWebSocket()
+    serve = asyncio.create_task(
+        relay.serve_websocket(
+            "session-1",
+            websocket,
+            hello={"machine_id": "machine"},
+            user_id="user-1",
+            client_id="autogpt-local-executor",
+        )
+    )
+    try:
+        await relay.wait_for_presence("session-1", timeout=1)
+        await websocket.inbound.put(
+            json.dumps(
+                {
+                    "type": "REAUTH",
+                    "id": "r-1",
+                    "ts": 0.0,
+                    "payload": {"access_token": "t"},
+                }
+            )
+        )
+        reply = json.loads(await asyncio.wait_for(websocket.outbound.get(), 5))
+
+        assert reply["type"] == "ERROR" and reply["payload"]["code"] == "AUTH_FAILED"
+        assert not serve.done()
+    finally:
+        await websocket.close()
+        await asyncio.wait_for(serve, 5)

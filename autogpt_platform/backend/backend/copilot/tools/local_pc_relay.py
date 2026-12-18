@@ -25,8 +25,12 @@ from .local_pc_relay_presence import (
     register_presence,
 )
 from .local_pc_relay_protocol import (
+    MAX_REAUTH_BYTES,
+    REAUTH,
     SHIM_RESPONSE_TYPES,
     TOKEN_RECHECK,
+    ReauthHandler,
+    ReauthRejected,
     RelayConnectionReplaced,
     RelayPresence,
     RelayWebSocket,
@@ -129,6 +133,7 @@ class RedisShimRelay:
         client_id: str,
         connection_id: str | None = None,
         on_token_recheck: Callable[[], None] | None = None,
+        on_reauth: ReauthHandler | None = None,
     ) -> None:
         presence, previous = await self._register_presence(
             session_id,
@@ -188,8 +193,55 @@ class RedisShimRelay:
                 response_router.remove_request(message["id"])
                 raise
 
+        async def answer_reauth(raw: str) -> bool:
+            """Handle a REAUTH frame, and say whether *raw* was one.
+
+            It is answered here and goes no further: it is no response to a
+            request, and its token is a secret that must not be routed,
+            stored or logged."""
+            if len(raw) > MAX_REAUTH_BYTES or f'"{REAUTH}"' not in raw:
+                return False
+            try:
+                message = json.loads(raw)
+            except ValueError:
+                return False
+            if not isinstance(message, dict) or message.get("type") != REAUTH:
+                return False
+            message_id = message.get("id")
+            payload = message.get("payload")
+            token = payload.get("access_token") if isinstance(payload, dict) else None
+            if not isinstance(message_id, str) or not message_id:
+                raise ValueError(
+                    "Local executor envelope must have a non-empty string id"
+                )
+            if on_reauth is None or not isinstance(token, str) or not token:
+                reply = _reauth_error(
+                    message_id, "Re-authentication is not supported here."
+                )
+            else:
+                try:
+                    expires_at = await on_reauth(token)
+                except ReauthRejected as exc:
+                    reply = _reauth_error(message_id, str(exc))
+                else:
+                    reply = json.dumps(
+                        {
+                            "type": "ACK",
+                            "id": message_id,
+                            "ts": time.time(),
+                            "payload": {
+                                "ok": True,
+                                "access_token_expires_at": expires_at,
+                            },
+                        }
+                    )
+            await send_to_shim(reply)
+            return True
+
         async def pump_responses() -> None:
             async for raw in websocket.iter_text():
+                if await answer_reauth(raw):
+                    continue
                 message = validate_envelope(raw, SHIM_RESPONSE_TYPES)
                 await response_router.route(raw, message)
 
@@ -296,3 +348,16 @@ def get_local_pc_relay() -> RedisShimRelay:
     if _relay is None:
         _relay = RedisShimRelay()
     return _relay
+
+
+def _reauth_error(message_id: str, message: str) -> str:
+    """The ERROR answering a REAUTH that was refused. Not fatal: the
+    connection stays up on its old token until that expires."""
+    return json.dumps(
+        {
+            "type": "ERROR",
+            "id": message_id,
+            "ts": time.time(),
+            "payload": {"code": "AUTH_FAILED", "message": message, "fatal": False},
+        }
+    )
