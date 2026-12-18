@@ -2,6 +2,7 @@
 their links, notes and history; restored under their own ids; counted toward
 the limit while kept; deleted for good on request or after 30 days."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -9,16 +10,20 @@ import pytest
 from prisma.models import (
     AgentGraph,
     CollectionDeletedRow,
+    CollectionRow,
     CollectionRowChange,
     CollectionRowLink,
     CollectionRowNote,
     LibraryAgent,
 )
 
+from backend.data.db import query_raw_with_schema, transaction
 from backend.data.user import get_or_create_user
+from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 
 from . import db, limits, rule_dispatch, rule_store, trash
+from .links_db_test import _blocked_by
 from .model import OWNER, CollectionError, FieldSpec, FieldType, workflow_writer
 from .rule_model import RuleSpec, RuleWorkflow
 from .schema import FieldRename, SchemaChange
@@ -133,6 +138,38 @@ async def test_a_deleted_row_comes_back_with_its_children_links_notes_and_histor
     assert (await db.deleted_rows(user_id, ledger["invoices"])).total == 0
     info = await db.get_collection(user_id, "Invoices")
     assert info is not None and (info.row_count, info.deleted_rows) == (2, 0)
+
+
+async def test_an_edit_to_a_row_that_linked_in_lands_during_a_restore_and_stays(
+    user_id: str, ledger: dict[str, str]
+):
+    invoice = await db.get_row(user_id, "Invoices", key="INV-7")
+    assert invoice is not None
+    payment = await _payment(user_id)
+    await db.delete_rows(
+        user_id, "Invoices", keys=["INV-7"], writer=SYNC, with_children=True
+    )
+    stored = await CollectionRow.prisma().find_unique(where={"id": payment.id})
+    assert stored is not None
+    async with transaction() as tx:
+        (me,) = await query_raw_with_schema("SELECT pg_backend_pid() AS pid", client=tx)
+        await CollectionRow.prisma(tx).update(
+            where={"id": payment.id},
+            data={
+                "key": "P-2",
+                "data": SafeJson({**dict(stored.data), "payment": "P-2"}),
+                "revision": {"increment": 1},
+            },
+        )
+        restoring = asyncio.create_task(
+            db.restore_deleted(user_id, ledger["invoices"], invoice.id)
+        )
+        await asyncio.wait_for(_blocked_by(me["pid"], restoring), timeout=10)
+    await asyncio.wait_for(restoring, timeout=10)
+
+    back = await db.get_row(user_id, "Payments", key="P-2")
+    assert back is not None and back.values["payment"] == "P-2"
+    assert back.values["invoices"] == [invoice.id, await _id(user_id, "INV-8")]
 
 
 async def test_a_restored_row_still_holds_its_newer_value_and_who_wrote_it(

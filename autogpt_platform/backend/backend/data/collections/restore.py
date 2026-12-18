@@ -6,6 +6,7 @@ from typing import Any
 
 from prisma.models import Collection, CollectionDeletedRow, CollectionRow
 
+from backend.data.db import query_raw_with_schema
 from backend.util.json import SafeJson
 
 from . import computed, history, links, titles, trash
@@ -190,6 +191,14 @@ async def _relink(
                 cells.setdefault((cell["row_id"], cell["field"]), cell.get("before"))
     relinked = 0
     for (row_id, name), before in cells.items():
+        # Held as the write below holds it, so an edit committed meanwhile is read.
+        await query_raw_with_schema(
+            'SELECT "id" FROM {schema_prefix}"CollectionRow" WHERE "id" = $1 '
+            'AND "userId" = $2 FOR NO KEY UPDATE',
+            row_id,
+            user_id,
+            client=tx,
+        )
         row = await CollectionRow.prisma(tx).find_first(
             where={"id": row_id, "userId": user_id}
         )
