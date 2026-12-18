@@ -562,8 +562,8 @@ async def _tops(
     tops: dict[str, str] = {}
     for child in children:
         at, seen = child, {child}
-        while at not in ids and parent.get(at) not in (None, *seen):
-            at = parent[at]
+        while at not in ids and (up := parent.get(at)) is not None and up not in seen:
+            at = up
             seen.add(at)
         tops[child] = at if at in ids else min(ids)
     return tops
