@@ -4329,6 +4329,8 @@ model PersonalMemoryOrganization {
   User           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   organizationId String
   Organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId])
 }
 
 // Every memory scope (a person's, or one hired expert's) and the group its
@@ -4343,4 +4345,5 @@ model MemoryScopeRegistry {
   groupId        String
 
   @@index([userId])
+  @@index([organizationId])
 }

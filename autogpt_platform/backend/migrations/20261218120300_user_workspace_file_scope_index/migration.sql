@@ -10,10 +10,15 @@
 -- transaction. The same holds for every index 20261218120301 to
 -- 20261218120313 builds.
 --
--- A concurrent build that is interrupted leaves an INVALID index of this
--- name, which IF NOT EXISTS then skips. To recover: DROP INDEX CONCURRENTLY
--- the index the migration names, mark the migration rolled back (prisma
--- migrate resolve --rolled-back <the migration's name>) and deploy again. If
--- the statement timeout stopped it, build it by hand in a session with a
--- longer one and mark the migration applied (--applied) instead.
+-- A concurrent build that is interrupted (a lost connection, or the role's
+-- statement timeout) leaves an INVALID index of this name, and IF NOT EXISTS
+-- would skip it on a retry, so drop it first: DROP INDEX CONCURRENTLY IF
+-- EXISTS on the index the migration names. Then either mark the migration
+-- rolled back (prisma migrate resolve --rolled-back <the migration's name>)
+-- and deploy again, or, if the statement timeout stopped it, run the
+-- migration's statement by hand in a session with a longer statement_timeout,
+-- check that the index is valid (SELECT indisvalid FROM pg_index WHERE
+-- indexrelid = '"<the index>"'::regclass must return true), and only then
+-- mark the migration applied (--applied). The same steps recover each index
+-- 20261218120301 to 20261218120313 builds.
 CREATE INDEX CONCURRENTLY IF NOT EXISTS "UserWorkspaceFile_workspaceId_organizationId_teamId_isDelet_idx" ON "UserWorkspaceFile"("workspaceId", "organizationId", "teamId", "isDeleted");
