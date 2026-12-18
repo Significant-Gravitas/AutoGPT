@@ -20,15 +20,12 @@ from backend.data.checked_calls import (
     in_a_checked_call,
 )
 from backend.data.tenancy import (
-    BILLING_ONLY_ORG_ROLE,
-    BILLING_ONLY_TEAM_ROLE,
     get_user_team_ids,
     has_live_resource_access,
     is_own_personal_org,
     live_agent_graph_access_barrier,
     organization_filter,
     require_role_where_resource_lives,
-    resource_role_refusal,
     visibility_filter,
     writable_organization_ids,
 )
@@ -1222,12 +1219,12 @@ def test_custom_field_names():
     }
 
 
-def _org_member(*, owner=False, admin=False, billing=False) -> SimpleNamespace:
-    return SimpleNamespace(isOwner=owner, isAdmin=admin, isBillingManager=billing)
+def _org_member(*, owner=False, admin=False) -> SimpleNamespace:
+    return SimpleNamespace(isOwner=owner, isAdmin=admin, isBillingManager=False)
 
 
-def _team_member(team_id: str, *, admin=False, billing=False) -> SimpleNamespace:
-    return SimpleNamespace(teamId=team_id, isAdmin=admin, isBillingManager=billing)
+def _team_member(team_id: str, *, admin=False) -> SimpleNamespace:
+    return SimpleNamespace(teamId=team_id, isAdmin=admin, isBillingManager=False)
 
 
 @pytest.fixture
@@ -1242,43 +1239,9 @@ def members(mocker):
 
 
 @pytest.mark.asyncio
-async def test_get_user_team_ids_filters_active_org_memberships(mocker):
-    m1 = MagicMock()
-    m1.teamId = "team-a"
-    m1.isAdmin = False
-    m1.isBillingManager = False
-    billing_only = MagicMock()
-    billing_only.teamId = "team-billing"
-    billing_only.isAdmin = False
-    billing_only.isBillingManager = True
-    admin_and_billing = MagicMock()
-    admin_and_billing.teamId = "team-admin"
-    admin_and_billing.isAdmin = True
-    admin_and_billing.isBillingManager = True
+async def test_get_user_team_ids_leaves_out_an_org_they_are_no_longer_in(mocker):
     mock_prisma = MagicMock()
-    mock_prisma.orgmember.find_first = AsyncMock(
-        return_value=MagicMock(isOwner=False, isAdmin=False, isBillingManager=False)
-    )
-    mock_prisma.teammember.find_many = AsyncMock(
-        return_value=[m1, billing_only, admin_and_billing]
-    )
-    mocker.patch.object(tenancy, "prisma", mock_prisma)
-
-    result = await get_user_team_ids("u1", "org-1")
-
-    assert result == ["team-a", "team-admin"]
-    where = mock_prisma.teammember.find_many.call_args.kwargs["where"]
-    assert where["userId"] == "u1"
-    assert where["status"] == "ACTIVE"
-    assert where["Team"] == {"is": {"orgId": "org-1", "archivedAt": None}}
-
-
-@pytest.mark.asyncio
-async def test_get_user_team_ids_excludes_org_billing_only_member(mocker):
-    mock_prisma = MagicMock()
-    mock_prisma.orgmember.find_first = AsyncMock(
-        return_value=MagicMock(isOwner=False, isAdmin=False, isBillingManager=True)
-    )
+    mock_prisma.orgmember.find_first = AsyncMock(return_value=None)
     mock_prisma.teammember.find_many = AsyncMock()
     mocker.patch.object(tenancy, "prisma", mock_prisma)
 
@@ -1286,41 +1249,33 @@ async def test_get_user_team_ids_excludes_org_billing_only_member(mocker):
     mock_prisma.teammember.find_many.assert_not_awaited()
 
 
-def _membership_row(*, org_billing=False, team_billing=False) -> dict:
+def _membership_row(*, team_admin=False) -> dict:
     """The one row the live membership read returns: an ordinary org member,
     in the named team."""
     return {
         "isOwner": False,
         "isAdmin": False,
-        "isBillingManager": org_billing,
+        "isBillingManager": False,
         "isPersonal": False,
         "inTeam": True,
         "teamIsDefault": False,
-        "teamIsAdmin": False,
-        "teamIsBillingManager": team_billing,
+        "teamIsAdmin": team_admin,
+        "teamIsBillingManager": False,
     }
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("access", ["view", "create", "execute"])
 @pytest.mark.parametrize(
     "row, allowed",
-    [
-        (_membership_row(), True),
-        (_membership_row(team_billing=True), False),
-        (_membership_row(org_billing=True), False),
-    ],
-    ids=["plain member", "billing-only team role", "billing-only org role"],
+    [(_membership_row(), False), (_membership_row(team_admin=True), True)],
+    ids=["plain member", "team admin"],
 )
-async def test_live_resource_access_follows_the_roles_read(
-    mocker, access, row, allowed
-):
+async def test_deleting_a_teams_workflow_takes_its_admin(mocker, row, allowed):
     mock_prisma = MagicMock()
     mock_prisma.query_raw = AsyncMock(return_value=[row])
     mocker.patch.object(tenancy, "prisma", mock_prisma)
 
-    assert await has_live_resource_access("u1", "org-1", "team-1", access) is allowed
-    assert mock_prisma.query_raw.await_args.args[1:] == ("u1", "org-1", "team-1")
+    assert await has_live_resource_access("u1", "org-1", "team-1", "delete") is allowed
 
 
 @pytest.mark.asyncio
@@ -1509,43 +1464,14 @@ async def test_get_user_team_ids_checks_active_org_and_team(members):
 
 
 @pytest.mark.asyncio
-async def test_get_user_team_ids_leaves_out_teams_where_the_user_only_manages_billing(
-    members,
-):
-    members.teammember.find_many.return_value = [
-        _team_member("member-of"),
-        _team_member("billing-only", billing=True),
-        _team_member("admin-and-billing", admin=True, billing=True),
-        _team_member("admin-of", admin=True),
-    ]
-
-    assert await get_user_team_ids("u1", "org-1") == [
-        "member-of",
-        "admin-and-billing",
-        "admin-of",
-    ]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "org_member, teams",
-    [
-        (None, []),
-        (_org_member(billing=True), []),
-        (_org_member(owner=True, billing=True), ["team-a"]),
-        (_org_member(admin=True, billing=True), ["team-a"]),
-        (_org_member(), ["team-a"]),
-    ],
-    ids=[
-        "not-an-active-member",
-        "org-billing-manager",
-        "owner-and-billing-manager",
-        "admin-and-billing-manager",
-        "plain-member",
-    ],
+    [(None, []), (_org_member(), ["team-a"])],
+    ids=["not-an-active-member", "member"],
 )
-async def test_get_user_team_ids_follows_the_org_role(members, org_member, teams):
-    """An org billing manager sees no team's rows, whatever teams they're on."""
+async def test_get_user_team_ids_follows_the_org_membership(members, org_member, teams):
+    """An active member of the organization has their teams' rows; someone no
+    longer in it has none."""
     members.orgmember.find_first.return_value = org_member
     members.teammember.find_many.return_value = [_team_member("team-a")]
 
@@ -1596,9 +1522,15 @@ async def test_get_user_team_ids_reads_the_org_membership_unless_the_request_ver
     members.teammember.find_many.assert_awaited_once()
 
 
-async def _require(team_id: str | None = "team-1", org_id: str | None = "org-1"):
+async def _require(
+    team_id: str | None = "team-1",
+    org_id: str | None = "org-1",
+    *,
+    org_action: OrgAction = OrgAction.SHARE_RESOURCES,
+    team_action: TeamAction = TeamAction.VIEW_EXECUTIONS,
+):
     await require_role_where_resource_lives(
-        "u1", org_id, team_id, OrgAction.SHARE_RESOURCES, TeamAction.VIEW_EXECUTIONS
+        "u1", org_id, team_id, org_action, team_action
     )
 
 
@@ -1607,53 +1539,20 @@ async def _require(team_id: str | None = "team-1", org_id: str | None = "org-1")
     "org_member, team_member",
     [
         (_org_member(), _team_member("team-1")),
-        (_org_member(), _team_member("team-1", admin=True, billing=True)),
-        (_org_member(owner=True, billing=True), _team_member("team-1")),
         (_org_member(), None),
         (None, None),
     ],
-    ids=[
-        "team-member",
-        "team-admin-and-billing",
-        "owner-and-billing",
-        "no-longer-on-the-team",
-        "no-longer-in-the-org",
-    ],
+    ids=["team-member", "no-longer-on-the-team", "no-longer-in-the-org"],
 )
 async def test_a_role_that_holds_the_action_or_no_membership_is_not_refused(
     members, org_member, team_member
 ):
-    """Without a membership there the route's ownership checks decide, as before."""
+    """Without a membership there the route's ownership checks decide, as
+    before."""
     members.orgmember.find_first.return_value = org_member
     members.teammember.find_first.return_value = team_member
 
     await _require()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "org_member, team_member, refused_in",
-    [
-        (_org_member(billing=True), None, "organization"),
-        (_org_member(billing=True), _team_member("team-1"), "organization"),
-        (_org_member(), _team_member("team-1", billing=True), "workspace"),
-        (_org_member(owner=True), _team_member("team-1", billing=True), "workspace"),
-    ],
-    ids=[
-        "org-billing-manager",
-        "org-billing-manager-on-the-team",
-        "team-billing-manager",
-        "owner-who-only-manages-the-teams-billing",
-    ],
-)
-async def test_a_billing_manager_role_where_the_resource_lives_is_refused(
-    members, org_member, team_member, refused_in
-):
-    members.orgmember.find_first.return_value = org_member
-    members.teammember.find_first.return_value = team_member
-
-    with pytest.raises(NotAuthorizedError, match=refused_in):
-        await _require()
 
 
 @pytest.mark.asyncio
@@ -1678,102 +1577,8 @@ async def test_an_untagged_resource_needs_no_lookup(members):
 
 @pytest.mark.asyncio
 async def test_an_org_home_resource_checks_only_the_org_role(members):
-    members.orgmember.find_first.return_value = _org_member(billing=True)
-
     with pytest.raises(NotAuthorizedError, match="organization"):
-        await _require(team_id=None)
-    members.teammember.find_first.assert_not_awaited()
-
-
-TEAM_REFUSAL = BILLING_ONLY_TEAM_ROLE.format(team_id="team-1")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "org_member, team_member, team_id, refusal",
-    [
-        (_org_member(billing=True), None, None, BILLING_ONLY_ORG_ROLE),
-        (
-            _org_member(billing=True),
-            _team_member("team-1"),
-            "team-1",
-            BILLING_ONLY_ORG_ROLE,
-        ),
-        (_org_member(), _team_member("team-1", billing=True), "team-1", TEAM_REFUSAL),
-        (
-            _org_member(owner=True),
-            _team_member("team-1", billing=True),
-            "team-1",
-            TEAM_REFUSAL,
-        ),
-    ],
-    ids=[
-        "org-billing-manager-in-org-home",
-        "org-billing-manager-on-the-team",
-        "team-billing-manager",
-        "owner-who-only-manages-the-teams-billing",
-    ],
-)
-async def test_a_role_that_covers_only_billing_is_refused_the_resources(
-    members, org_member, team_member, team_id, refusal
-):
-    members.orgmember.find_first.return_value = org_member
-    members.teammember.find_first.return_value = team_member
-
-    assert await resource_role_refusal("u1", "org-1", team_id) == refusal
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "org_member, team_member",
-    [
-        (_org_member(), _team_member("team-1")),
-        (_org_member(owner=True, billing=True), _team_member("team-1")),
-        (_org_member(admin=True, billing=True), _team_member("team-1")),
-        (_org_member(), _team_member("team-1", admin=True, billing=True)),
-        (_org_member(), None),
-        (None, None),
-    ],
-    ids=[
-        "plain-member",
-        "owner-and-billing",
-        "admin-and-billing",
-        "team-admin-and-billing",
-        "not-on-the-team",
-        "not-in-the-org",
-    ],
-)
-async def test_a_role_that_covers_workflows_or_no_membership_is_not_refused(
-    members, org_member, team_member
-):
-    """Membership itself is checked where the org and team are resolved."""
-    members.orgmember.find_first.return_value = org_member
-    members.teammember.find_first.return_value = team_member
-
-    assert await resource_role_refusal("u1", "org-1", "team-1") is None
-
-
-@pytest.mark.asyncio
-async def test_the_role_comes_from_active_memberships_within_the_org(members):
-    await resource_role_refusal("u1", "org-1", "team-1")
-
-    assert members.orgmember.find_first.call_args.kwargs["where"] == {
-        "userId": "u1",
-        "orgId": "org-1",
-        "status": "ACTIVE",
-    }
-    assert members.teammember.find_first.call_args.kwargs["where"] == {
-        "userId": "u1",
-        "teamId": "team-1",
-        "status": "ACTIVE",
-        "Team": {"is": {"orgId": "org-1", "archivedAt": None}},
-    }
-
-
-@pytest.mark.asyncio
-async def test_org_home_reads_no_team_membership(members):
-    assert await resource_role_refusal("u1", "org-1", None) is None
-
+        await _require(team_id=None, org_action=OrgAction.DELETE_RESOURCES)
     members.teammember.find_first.assert_not_awaited()
 
 

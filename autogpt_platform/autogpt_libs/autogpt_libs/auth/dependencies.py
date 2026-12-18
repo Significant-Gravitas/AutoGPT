@@ -745,9 +745,8 @@ def requires_resource_permission(
     an org's workflows, runs, library or marketplace submissions.
 
     In org-home context the user must hold *org_action*; in a team context,
-    *team_action* in that team as well. The matrix gives billing managers none
-    of the resource actions, so a membership whose only role is billing
-    manager is refused with 403.
+    *team_action* in that team as well. Every member may do there what a plain
+    member may, whatever other role they hold (the matrix in ``permissions``).
 
     Example::
 

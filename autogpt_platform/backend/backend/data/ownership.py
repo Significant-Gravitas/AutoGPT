@@ -154,12 +154,11 @@ async def shared_role_refusal(
     they may.
 
     They need an active membership of the live organization. On the org's
-    row their role there decides. On a team's row they need an org role that
-    covers workflows at all (not billing alone), and an active membership of
-    the team, not archived, whose role allows it. Someone who may only look
-    at the team (`team_access`) may VIEW its rows and do nothing else there
-    until they join it, except that the organization's owner and admins may
-    REMOVE_CONNECTION on any of its live teams, in it or not.
+    row their role there decides. On a team's row they need an active
+    membership of the team, not archived, whose role allows it. Someone who
+    may only look at the team (`team_access`) may VIEW its rows and do nothing
+    else there until they join it, except that the organization's owner and
+    admins may REMOVE_CONNECTION on any of its live teams, in it or not.
     """
     refusal, _, _ = await _decide(user_id, organization_id, team_id, action, client)
     return refusal
@@ -259,8 +258,8 @@ def decide_in_team(
     The one rule for a team's rows: `shared_role_refusal` answers with it,
     and so does the All teams page's workflow count
     (`team_details.may_view_workflows`). The count follows it from outside a
-    team too: its owner and admins get one for every team, and anyone whose
-    role covers workflows for an open one. The library doesn't list a team's
+    team too: its owner and admins get one for every team, and everyone else
+    in the organization for an open one. The library doesn't list a team's
     workflows to someone outside it yet (it refuses them `X-Team-Id`); it
     matches the count once view-only team contexts land.
     """
@@ -270,8 +269,6 @@ def decide_in_team(
     access = team_access(
         is_org_owner=org_context.is_org_owner,
         is_org_admin=org_context.is_org_admin,
-        # The check above: an org role that may view resources covers them.
-        org_role_grants_resources=True,
         org_is_personal=org_context.org_is_personal,
         team_is_live=live is not None,
         team_is_open=live is not None and live.joinPolicy == TeamJoinPolicy.OPEN,
@@ -305,8 +302,7 @@ async def _team_with_membership(
     org member's active membership of a live one."""
     team = await db.team.find_first(
         where={"id": team_id, "orgId": org_member.orgId},
-        # Only the caller's own membership: `grant_access._no_access_reason`
-        # reads any entry in `Members` as theirs.
+        # Only the caller's own membership, so an entry in `Members` is theirs.
         include={
             "Members": {"where": {"userId": org_member.userId, "status": "ACTIVE"}}
         },

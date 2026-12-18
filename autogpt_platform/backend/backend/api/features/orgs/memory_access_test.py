@@ -119,7 +119,9 @@ async def test_shared_memory_team_access_requires_active_org_membership() -> Non
 
 
 @pytest.mark.asyncio
-async def test_shared_memory_access_marks_billing_only_roles_unavailable() -> None:
+async def test_shared_memory_is_a_billing_managers_as_any_members() -> None:
+    """A billing manager of the org and the team reads and writes their shared
+    memory as every member does; only admins and owners review it."""
     with patch("backend.api.features.orgs.db.prisma") as mock_prisma:
         mock_prisma.orgmember.find_first = AsyncMock(
             return_value=SimpleNamespace(
@@ -141,10 +143,12 @@ async def test_shared_memory_access_marks_billing_only_roles_unavailable() -> No
         team_access = await list_shared_memory_team_access("org-1", "user-1")
 
     assert org_access is not None
-    assert org_access.can_view is False
-    assert org_access.can_write is False
-    assert team_access[0].can_view is False
-    assert team_access[0].can_write is False
+    assert (org_access.is_admin, org_access.can_view, org_access.can_write) == (
+        False,
+        True,
+        True,
+    )
+    assert (team_access[0].can_view, team_access[0].can_write) == (True, True)
 
 
 @pytest.mark.asyncio

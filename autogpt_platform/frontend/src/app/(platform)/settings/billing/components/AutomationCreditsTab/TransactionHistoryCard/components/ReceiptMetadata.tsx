@@ -1,5 +1,4 @@
 import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
-import type { TransactionHistoryView } from "@/app/api/__generated__/models/transactionHistoryView";
 import { Badge } from "@/components/atoms/Badge/Badge";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -12,12 +11,12 @@ import {
   type Transaction,
 } from "../helpers";
 
-type Props = { transaction: Transaction; view: TransactionHistoryView };
+type Props = { transaction: Transaction };
 
 const WITHHELD_NOTE =
   "Only the person who ran it, their team's admins, and the owner and admins see what it was for";
 
-export function ReceiptMetadata({ transaction, view }: Props) {
+export function ReceiptMetadata({ transaction }: Props) {
   const started = formatActivityDate(transaction.execution_started_at);
   const posted = formatActivityDate(transaction.transaction_time);
   const cutoff = formatActivityDate(transaction.receipt_as_of);
@@ -69,7 +68,7 @@ export function ReceiptMetadata({ transaction, view }: Props) {
           />
         )}
       </div>
-      <ReceiptDestination transaction={transaction} view={view} />
+      <ReceiptDestination transaction={transaction} />
     </div>
   );
 }
@@ -95,7 +94,7 @@ function MetadataField({
   );
 }
 
-function ReceiptDestination({ transaction, view }: Props) {
+function ReceiptDestination({ transaction }: Props) {
   const href = taskHref(transaction);
   const conversationHref = transaction.conversation_id
     ? `/copilot?sessionId=${encodeURIComponent(transaction.conversation_id)}`
@@ -124,16 +123,6 @@ function ReceiptDestination({ transaction, view }: Props) {
   // added, granted or refunded gets no note about opening one, whoever
   // started it.
   if (transaction.transaction_type !== "USAGE") return null;
-  // A billing manager's own usage charge: their role opens none of the
-  // organization's workflows, runs or conversations.
-  if (view === "billing")
-    return (
-      <Text variant="small" tone="secondary">
-        {transaction.activity_type === "copilot_tools"
-          ? "Your billing role doesn't open conversations"
-          : "Your billing role doesn't open workflows or runs"}
-      </Text>
-    );
   if (isSomeoneElses(transaction))
     return (
       <Text variant="small" tone="secondary">

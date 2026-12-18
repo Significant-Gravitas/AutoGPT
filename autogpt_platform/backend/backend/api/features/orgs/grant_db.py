@@ -188,11 +188,7 @@ async def list_received_grants(
             "Team": {"is": {"orgId": org_id, "archivedAt": None}},
         }
     )
-    team_ids = [
-        membership.teamId
-        for membership in memberships
-        if membership.isAdmin or not membership.isBillingManager
-    ]
+    team_ids = [membership.teamId for membership in memberships]
     if not team_ids:
         return []
 

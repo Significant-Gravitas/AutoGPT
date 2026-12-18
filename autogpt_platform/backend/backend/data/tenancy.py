@@ -9,13 +9,8 @@ and fetch surface applies identical semantics:
 - untagged rows (created before org tagging, not yet backfilled) stay
   visible to their owning user
 
-A team membership whose only role is billing manager covers the team's
-spend, not its workflows and runs (the role matrix in
-``autogpt_libs.auth.permissions``), so it doesn't make the team's rows
-visible, and neither does any team membership of an org billing manager. The
-routes that list and read rows also check the caller's org role
-(``requires_resource_permission``, and ``resource_role_refusal`` on the
-External API), which keeps org billing managers from org-home rows there.
+Every active membership counts, whatever its role: a billing manager is a
+member too (the role matrix in ``autogpt_libs.auth.permissions``).
 
 ``organization_id`` must come from a membership-verified RequestContext
 (or an equally trusted source such as ExecutionContext) — this module
@@ -42,7 +37,7 @@ from autogpt_libs.auth.permissions import (
 from prisma import Prisma
 from prisma.enums import OrgMemberStatus
 from prisma.errors import DataError
-from prisma.models import OrgMember, TeamMember
+from prisma.models import TeamMember
 from prisma.types import AgentGraphWhereInput, TeamMemberWhereInput
 
 from backend.data import request_slots
@@ -461,7 +456,7 @@ async def _request_or_direct_transaction(
 
 
 async def get_user_team_ids(user_id: str, organization_id: str) -> list[str]:
-    """Resource-capable ACTIVE teams for a user in an organization.
+    """A user's ACTIVE teams in an organization, whatever their roles there.
 
     Their org membership comes from what the request verified when the org's
     home takes no locks (`_unlocked_context`): a personal org's owner's, which
@@ -479,7 +474,7 @@ async def get_user_team_ids(user_id: str, organization_id: str) -> list[str]:
                 "Org": {"is": {"deletedAt": None}},
             }
         )
-        if org_member is None or not org_role_grants_resources(org_member):
+        if org_member is None:
             return []
 
     memberships = await prisma.teammember.find_many(
@@ -489,11 +484,7 @@ async def get_user_team_ids(user_id: str, organization_id: str) -> list[str]:
             "Team": {"is": {"orgId": organization_id, "archivedAt": None}},
         }
     )
-    return [
-        membership.teamId
-        for membership in memberships
-        if membership.isAdmin or not membership.isBillingManager
-    ]
+    return [membership.teamId for membership in memberships]
 
 
 async def live_team_memberships(user_id: str, organization_id: str) -> list[TeamMember]:
@@ -1643,52 +1634,6 @@ def organization_filter(
     return {"OR": clauses}
 
 
-def org_role_grants_resources(member: OrgMember) -> bool:
-    """Whether an org membership's role covers the org's workflows and runs."""
-    return member.isOwner or member.isAdmin or not member.isBillingManager
-
-
-def team_role_grants_resources(member: TeamMember) -> bool:
-    """Whether a team membership's role covers the team's workflows and runs."""
-    return member.isAdmin or not member.isBillingManager
-
-
-BILLING_ONLY_ORG_ROLE = (
-    "Your role in this organization covers its billing, not its workflows, runs "
-    "or library"
-)
-
-
-BILLING_ONLY_TEAM_ROLE = (
-    "Your role in team {team_id} covers its billing, not its workflows, runs or "
-    "library"
-)
-
-
-async def resource_role_refusal(
-    user_id: str, organization_id: str, team_id: str | None
-) -> str | None:
-    """Why the user's role keeps them from the workflows, runs and library of
-    *organization_id*, and of team *team_id* in it when one is given, or None
-    when it doesn't.
-
-    The roles come from the user's ACTIVE memberships there, read on every
-    call. A membership the user doesn't hold refuses nothing here: membership
-    itself is checked where the org and team are resolved.
-    """
-    org_member, team_member = await asyncio.gather(
-        prisma.orgmember.find_first(
-            where={"userId": user_id, "orgId": organization_id, "status": "ACTIVE"}
-        ),
-        _active_team_membership(user_id, organization_id, team_id),
-    )
-    if org_member is not None and not org_role_grants_resources(org_member):
-        return BILLING_ONLY_ORG_ROLE
-    if team_member is not None and not team_role_grants_resources(team_member):
-        return BILLING_ONLY_TEAM_ROLE.format(team_id=team_id)
-    return None
-
-
 async def require_role_where_resource_lives(
     user_id: str,
     organization_id: str | None,
@@ -1744,18 +1689,3 @@ async def require_role_where_resource_lives(
         raise NotAuthorizedError("Your role in this organization doesn't allow this.")
     if team_member is not None and not check_team_permission(ctx, team_action):
         raise NotAuthorizedError("Your role in this workspace doesn't allow this.")
-
-
-async def _active_team_membership(
-    user_id: str, organization_id: str, team_id: str | None
-) -> TeamMember | None:
-    if not team_id:
-        return None
-    return await prisma.teammember.find_first(
-        where={
-            "userId": user_id,
-            "teamId": team_id,
-            "status": "ACTIVE",
-            "Team": {"is": {"orgId": organization_id, "archivedAt": None}},
-        }
-    )

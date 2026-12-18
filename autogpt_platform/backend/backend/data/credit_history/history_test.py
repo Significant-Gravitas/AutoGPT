@@ -268,7 +268,6 @@ async def test_org_aggregation_preserves_amounts_and_wallet_boundary(history_wal
                 kind="org",
                 every_charge=True,
                 details_everywhere=True,
-                opens_workflows=True,
             ),
         )
         assert len(result.transactions) == 1

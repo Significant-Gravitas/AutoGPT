@@ -737,30 +737,24 @@ def test_update_schedule_hides_other_users_schedules_behind_404(
     assert response.status_code == 404
 
 
-@pytest.mark.parametrize(
-    "org_billing, team_id, team_billing",
-    [(True, None, False), (False, "team-1", True)],
-    ids=["org-billing-manager", "team-billing-manager"],
-)
-def test_a_role_that_covers_only_billing_cannot_create_a_schedule(
+def test_someone_who_only_views_the_team_cannot_schedule_its_workflow(
     mocker: pytest_mock.MockFixture,
     test_user_id: str,
-    org_billing: bool,
-    team_id: str | None,
-    team_billing: bool,
 ) -> None:
     """The schedule is tagged with the request's org and team, and its runs
-    start there: a role that covers spend, not running workflows, can't."""
+    start there, which looking at the team doesn't cover. A billing manager is a member like any other there (`resource_roles_db_test.py`).
+    """
     app.dependency_overrides[get_request_context] = lambda: RequestContext(
         user_id=test_user_id,
         org_id="test-org",
-        team_id=team_id,
+        team_id="team-1",
         is_org_owner=False,
-        is_org_admin=False,
-        is_org_billing_manager=org_billing,
+        is_org_admin=True,
+        is_org_billing_manager=True,
         is_team_admin=False,
-        is_team_billing_manager=team_billing,
+        is_team_billing_manager=True,
         seat_status="ACTIVE",
+        team_view_only=True,
     )
     mocker.patch(
         "backend.api.features.schedules.routes.graph_db.get_graph",

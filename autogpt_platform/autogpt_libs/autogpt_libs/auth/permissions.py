@@ -42,7 +42,10 @@ class TeamAction(str, Enum):
     MANAGE_MEMBERS = "MANAGE_MEMBERS"
     MANAGE_SETTINGS = "MANAGE_SETTINGS"
     MANAGE_CREDENTIALS = "MANAGE_CREDENTIALS"
+    # The charges for work in the team, everyone's, and their totals.
     VIEW_SPEND = "VIEW_SPEND"
+    # What each of those charges was for: its workflow, steps and run.
+    VIEW_CHARGE_DETAILS = "VIEW_CHARGE_DETAILS"
     CREATE_AGENTS = "CREATE_AGENTS"
     USE_CREDENTIALS = "USE_CREDENTIALS"
     VIEW_EXECUTIONS = "VIEW_EXECUTIONS"
@@ -63,7 +66,6 @@ def team_access(
     *,
     is_org_owner: bool,
     is_org_admin: bool,
-    org_role_grants_resources: bool,
     org_is_personal: bool | None,
     team_is_live: bool,
     team_is_open: bool,
@@ -71,9 +73,9 @@ def team_access(
 ) -> TeamAccess | None:
     """MEMBER for an active member of a live team. VIEW for someone in a team
     organization who isn't in the team and may look at its workflows, but not
-    act on them: its owner and admins on any team, and on an OPEN team anyone
-    whose org role covers workflows (`org_role_grants_resources`: not billing
-    alone). None for anyone else, and for an archived team.
+    act on them: its owner and admins on any team, and anyone else in the
+    organization on an OPEN team. None for anyone else, and for an archived
+    team.
 
     ``org_is_personal is False``, not falsy: a caller that didn't read the
     fact (None) never makes a viewer, and a personal organization has none.
@@ -84,16 +86,14 @@ def team_access(
         return TeamAccess.MEMBER
     if org_is_personal is not False:
         return None
-    if is_org_owner or is_org_admin:
-        return TeamAccess.VIEW
-    if team_is_open and org_role_grants_resources:
+    if is_org_owner or is_org_admin or team_is_open:
         return TeamAccess.VIEW
     return None
 
 
 # Org permission map: action -> set of roles that are allowed.
 # Roles checked via RequestContext boolean flags.
-# "member" means any active org member (no special role flag required).
+# "member" is every active org member, whatever other role they hold.
 _ORG_PERMISSIONS: dict[OrgAction, set[str]] = {
     OrgAction.DELETE_ORG: {"owner"},
     OrgAction.RENAME_ORG: {"owner", "admin"},
@@ -101,14 +101,14 @@ _ORG_PERMISSIONS: dict[OrgAction, set[str]] = {
     OrgAction.MANAGE_WORKSPACES: {"owner", "admin"},
     OrgAction.CREATE_WORKSPACES: {"owner", "admin"},
     OrgAction.MANAGE_BILLING: {"owner", "billing_manager"},
-    OrgAction.PUBLISH_TO_STORE: {"owner", "admin", "member"},
+    OrgAction.PUBLISH_TO_STORE: {"member"},
     OrgAction.TRANSFER_RESOURCES: {"owner", "admin"},
-    OrgAction.VIEW_ORG: {"owner", "admin", "billing_manager", "member"},
-    OrgAction.VIEW_RESOURCES: {"owner", "admin", "member"},
-    OrgAction.CREATE_RESOURCES: {"owner", "admin", "member"},
-    OrgAction.EXECUTE_RESOURCES: {"owner", "admin", "member"},
-    OrgAction.MANAGE_CREDENTIALS: {"owner", "admin", "member"},
-    OrgAction.SHARE_RESOURCES: {"owner", "admin", "member"},
+    OrgAction.VIEW_ORG: {"member"},
+    OrgAction.VIEW_RESOURCES: {"member"},
+    OrgAction.CREATE_RESOURCES: {"member"},
+    OrgAction.EXECUTE_RESOURCES: {"member"},
+    OrgAction.MANAGE_CREDENTIALS: {"member"},
+    OrgAction.SHARE_RESOURCES: {"member"},
     OrgAction.DELETE_RESOURCES: {"owner", "admin"},
     OrgAction.MANAGE_ORG_CREDENTIALS: {"owner", "admin"},
     OrgAction.VIEW_SPEND: {"owner", "admin", "billing_manager"},
@@ -116,7 +116,7 @@ _ORG_PERMISSIONS: dict[OrgAction, set[str]] = {
 }
 
 # Workspace permission map: action -> set of roles that are allowed.
-# "team_member" means any workspace member with no special workspace role.
+# "team_member" is every member of the team, whatever other role they hold.
 # "team_viewer" looks at a team they aren't in (`RequestContext.team_view_only`,
 # `team_access`): they may see its workflows, nothing more.
 _TEAM_PERMISSIONS: dict[TeamAction, set[str]] = {
@@ -124,6 +124,7 @@ _TEAM_PERMISSIONS: dict[TeamAction, set[str]] = {
     TeamAction.MANAGE_SETTINGS: {"team_admin"},
     TeamAction.MANAGE_CREDENTIALS: {"team_admin"},
     TeamAction.VIEW_SPEND: {"team_admin", "team_billing_manager"},
+    TeamAction.VIEW_CHARGE_DETAILS: {"team_admin"},
     TeamAction.CREATE_AGENTS: {"team_admin", "team_member"},
     TeamAction.USE_CREDENTIALS: {"team_admin", "team_member"},
     TeamAction.VIEW_EXECUTIONS: {"team_admin", "team_member"},
@@ -136,21 +137,15 @@ _TEAM_PERMISSIONS: dict[TeamAction, set[str]] = {
 
 def _get_org_roles(ctx: RequestContext) -> set[str]:
     """Derive the set of org-level role tags from a RequestContext."""
-    roles: set[str] = set()
+    # Every member gets "member": owner, admin and billing manager each add to
+    # what a plain member can do, and take nothing away from it.
+    roles: set[str] = {"member"}
     if ctx.is_org_owner:
         roles.add("owner")
     if ctx.is_org_admin:
         roles.add("admin")
     if ctx.is_org_billing_manager:
         roles.add("billing_manager")
-    # A plain member (no owner/admin/billing_manager flags) gets "member".
-    # Owner and admin also get "member" since they can do everything a member can.
-    # Billing managers do NOT get "member" — they only get finance-related actions.
-    if ctx.is_org_owner or ctx.is_org_admin:
-        roles.add("member")
-    elif not ctx.is_org_billing_manager:
-        # Plain member with no special role flags
-        roles.add("member")
     return roles
 
 
@@ -164,11 +159,10 @@ def _get_team_roles(ctx: RequestContext) -> set[str]:
         roles.add("team_admin")
     if ctx.is_team_billing_manager:
         roles.add("team_billing_manager")
-    # Regular workspace members (not admin, not billing_manager) get team_member.
-    # WS admins also get team_member (they can do everything a member can).
+    # Every member of the team gets team_member: its admins and billing
+    # managers add to what a plain member can do.
     if ctx.team_id is not None:
-        if ctx.is_team_admin or (not ctx.is_team_billing_manager):
-            roles.add("team_member")
+        roles.add("team_member")
     return roles
 
 

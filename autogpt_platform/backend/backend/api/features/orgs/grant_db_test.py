@@ -266,6 +266,21 @@ class TestListReceivedGrants:
         assert grant_where["principalId"] == {"in": ["team-1"]}
         assert grant_where["principalType"] == GrantPrincipalType.TEAM
 
+    @pytest.mark.asyncio
+    async def test_a_teams_billing_manager_receives_its_grants(self, mock_prisma):
+        """They're a member of the team like anyone in it."""
+        mock_prisma.teammember.find_many = AsyncMock(
+            return_value=[
+                MagicMock(teamId="team-1", isAdmin=False, isBillingManager=True),
+                MagicMock(teamId="team-2", isAdmin=True, isBillingManager=True),
+            ]
+        )
+
+        await grant_db.list_received_grants("org-1", "u1")
+
+        grant_where = mock_prisma.agentgraphgrant.find_many.call_args.kwargs["where"]
+        assert grant_where["principalId"] == {"in": ["team-1", "team-2"]}
+
 
 @pytest.mark.asyncio
 async def test_a_grant_cannot_hand_out_the_owners_credentials(mock_prisma):

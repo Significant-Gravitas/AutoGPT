@@ -79,7 +79,6 @@ TEAM_ADMIN = SpendView(
     user_id="viewer",
     organization_id="org-1",
     kind="teams",
-    opens_workflows=True,
     team_ids=["team-a", "team-b"],
     detail_team_ids=["team-a"],
 )
@@ -120,7 +119,6 @@ async def test_page_cursor_preserves_snapshot_and_exact_position(monkeypatch):
         "user_id": "user",
         "organization_id": None,
         "names_everywhere": False,
-        "opens_workflows": True,
     }
 
 
@@ -332,7 +330,6 @@ async def test_viewer_context_does_not_switch_the_wallet(monkeypatch):
         user_id="user",
         organization_id="current-context",
         names_everywhere=False,
-        opens_workflows=True,
     )
     assert page.next_cursor
     decode_cursor(page.next_cursor, cursor_scope("user", None, None))

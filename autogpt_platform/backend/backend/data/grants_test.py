@@ -33,21 +33,21 @@ def _grant(
     return row
 
 
-def _membership(team_id="team-1", org_id="org-1"):
+def _membership(team_id="team-1", org_id="org-1", *, billing_manager=False):
     membership = MagicMock()
     membership.teamId = team_id
     membership.Team = MagicMock(orgId=org_id)
     membership.isAdmin = False
-    membership.isBillingManager = False
+    membership.isBillingManager = billing_manager
     return membership
 
 
-def _org_membership(org_id="org-1", *, billing_only=False):
+def _org_membership(org_id="org-1", *, billing_manager=False):
     return MagicMock(
         orgId=org_id,
         isOwner=False,
         isAdmin=False,
-        isBillingManager=billing_only,
+        isBillingManager=billing_manager,
     )
 
 
@@ -214,16 +214,27 @@ class TestResolveGraphGrant:
         )
 
     @pytest.mark.asyncio
-    async def test_org_billing_only_membership_makes_grant_inert(self, mock_prisma):
-        mock_prisma.agentgraphgrant.find_many = AsyncMock(return_value=[_grant()])
-        mock_prisma.teammember.find_many = AsyncMock(return_value=[_membership()])
+    @pytest.mark.parametrize(
+        "org_billing, team_billing",
+        [(True, False), (False, True), (True, True)],
+        ids=["org-billing-manager", "team-billing-manager", "both"],
+    )
+    async def test_a_billing_managers_memberships_cover_the_grant(
+        self, mock_prisma, org_billing, team_billing
+    ):
+        """A billing manager is a member of the org and the team like any other."""
+        grant = _grant()
+        mock_prisma.agentgraphgrant.find_many = AsyncMock(return_value=[grant])
+        mock_prisma.teammember.find_many = AsyncMock(
+            return_value=[_membership(billing_manager=team_billing)]
+        )
         mock_prisma.orgmember.find_many = AsyncMock(
-            return_value=[_org_membership(billing_only=True)]
+            return_value=[_org_membership(billing_manager=org_billing)]
         )
 
         assert (
             await resolve_graph_grant("u1", "g1", capability=GrantCapability.EXECUTE)
-            is None
+            is grant
         )
 
 

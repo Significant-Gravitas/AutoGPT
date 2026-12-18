@@ -29,13 +29,9 @@ _WHO_MAY_CREATE_A_TEAMS_SHARES = (
 )
 # To an owner or admin of the organization outside the team a workflow lives
 # in, who may see its shares and stop one, but not share it. The share dialog
-# shows the last two with what to do next (`cannotShareCopy` in the frontend's
+# shows the last one with what to do next (`cannotShareCopy` in the frontend's
 # `ShareAgentDialog/helpers.ts`); change both together.
 JOIN_THE_TEAM_TO_SHARE = "Join this workflow's team to share it."
-TEAM_ROLE_CANNOT_SHARE = (
-    "Your role in this workflow's team doesn't cover its workflows, so you "
-    "can't share it."
-)
 TEAM_DELETED_CANNOT_SHARE = "This workflow's team was deleted, so it can't be shared."
 
 
@@ -131,16 +127,11 @@ async def _refusal(
 def _no_access_reason(team: Team | None) -> CannotShareReason:
     """Why an owner or admin of the organization with no access to the team a
     workflow lives in, *team* as that read found it, may not share it: the
-    team was deleted, or they're in it in a role that doesn't cover its
-    workflows. Otherwise, with no standing in the organization left to read
-    the team with, or a team they may not even look at or that isn't the
+    team was deleted. Otherwise, with no standing in the organization left to
+    read the team with, or a team they may not even look at or that isn't the
     organization's, they're refused as anyone else is."""
     if team is not None and team.archivedAt is not None:
         return CannotShareReason.TEAM_DELETED
-    if team is not None and team.Members:
-        # `ownership._team_with_membership` reads only the caller's own active
-        # membership into `Members`, so an entry there is theirs.
-        return CannotShareReason.TEAM_ROLE
     return CannotShareReason.NOT_ALLOWED
 
 
@@ -150,8 +141,6 @@ def _message(
     """What a refusal of *action* for *reason* says."""
     if reason is CannotShareReason.JOIN_TEAM:
         return JOIN_THE_TEAM_TO_SHARE
-    if reason is CannotShareReason.TEAM_ROLE:
-        return TEAM_ROLE_CANNOT_SHARE
     if reason is CannotShareReason.TEAM_DELETED:
         return TEAM_DELETED_CANNOT_SHARE
     if sharing and graph.ownerType == OwnerType.TEAM:

@@ -5,8 +5,9 @@ A workflow a team owns can be shared, its shares seen and stopped, by that
 team's admins, who may already delete it. A person's workflow stays its
 owner's to share. The organization's owner and admins see and stop any
 workflow's shares, but share one that lives in a team only once they've
-joined that team, in a role there that sees its workflows, so the team sees
-who shares its work; in the organization's home they share as before. The
+joined that team, in any role there, its billing manager's included, so the
+team sees who shares its work; in the organization's home they share as
+before. The
 list of a workflow's shares says whether the caller may share it, and names
 the workflow's own team when joining it would let them. Every
 request goes through the grant routes with the context their own dependency,
@@ -60,10 +61,6 @@ TEAM_ADMINS_TO_SHARE = (
 ITS_OWNER = "the workflow's owner, or an organization owner or admin,"
 ORG_ADMINS = "an organization owner or admin"
 JOIN_THE_TEAM = "Join this workflow's team to share it."
-TEAM_ROLE_CANNOT_SHARE = (
-    "Your role in this workflow's team doesn't cover its workflows, so you "
-    "can't share it."
-)
 TEAM_DELETED_CANNOT_SHARE = "This workflow's team was deleted, so it can't be shared."
 JOIN = CannotShareReason.JOIN_TEAM
 
@@ -269,7 +266,7 @@ _CALLERS = {
     "admin_in_team": True,
     "admin_outside": False,
     "owner_outside": False,
-    "billing_only_admin": False,
+    "admin_as_billing_manager_in_team": True,
     "admin_org_home": True,
     "admin_deleted_team": False,
 }
@@ -296,29 +293,19 @@ async def test_the_list_says_they_may_share_exactly_when_sharing_succeeds(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_an_admin_in_the_team_in_a_role_without_its_workflows_is_named_no_team(
+async def test_an_admin_in_the_team_as_its_billing_manager_shares_its_workflow(
     org: Org,
 ):
-    """The organization's admin is in Research only as its billing manager,
-    a role that doesn't see its workflows. They may not share Research's
-    workflow, and since they're in Research already, the list doesn't tell
-    them to join it."""
+    """The organization's admin is in Research only as its billing manager:
+    one of the team's own all the same, as any member is, so they share
+    Research's workflow."""
     await team_db.add_team_member(
         org.research, org.org_admin, org.id, is_billing_manager=True
     )
     ctx = await _as(org.org_admin, org)
 
-    assert await _standing(ctx, org.teams) == (
-        False,
-        CannotShareReason.TEAM_ROLE,
-        None,
-    )
-    with pytest.raises(HTTPException) as refused:
-        await _share(ctx, org.teams, org.design)
-    assert (refused.value.status_code, refused.value.detail) == (
-        403,
-        TEAM_ROLE_CANNOT_SHARE,
-    )
+    assert await _standing(ctx, org.teams) == (True, None, None)
+    assert (await _share(ctx, org.teams, org.design)).principal_id == org.design
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -398,15 +385,15 @@ async def test_a_team_admin_is_refused_once_removed_from_the_team_or_its_admins(
     await _assert_refused(as_promoted, grant, TEAM_ADMINS)
 
 
-@pytest.mark.parametrize("change", ["removed", "billing_only", "plain_member"])
+@pytest.mark.parametrize("change", ["removed", "billing_manager", "plain_member"])
 @pytest.mark.asyncio(loop_scope="session")
 async def test_an_admin_who_lost_their_standing_is_refused_as_anyone_else(
     org: Org, change: str
 ):
     """The route found an organization admin, who lost that standing before
-    the grant code read it: removed from the organization, left only its
-    billing manager, or made a plain member outside the private team the
-    workflow lives in. Neither the list nor sharing says that team was
+    the grant code read it: removed from the organization, or made its billing
+    manager or a plain member, outside the private team the workflow lives
+    in. Neither the list nor sharing says that team was
     deleted, or names a role in a team they're not in: they're refused as
     anyone else is."""
     studio, workflow = await _studio(org)
@@ -596,7 +583,7 @@ async def _caller(org: Org, caller: str) -> tuple[RequestContext, str]:
     if caller == "owner_outside":
         _, workflow = await _studio(org)
         return await _as(org.owner, org), workflow
-    if caller == "billing_only_admin":
+    if caller == "admin_as_billing_manager_in_team":
         await team_db.add_team_member(
             org.research, org.org_admin, org.id, is_billing_manager=True
         )
@@ -617,16 +604,7 @@ async def _lose_standing(org: Org, change: str, studio: str) -> None:
             org.id, org.org_admin, requesting_user_id=org.owner
         )
         return
-    if change == "billing_only":
-        await orgs_db.update_org_member(
-            org.id,
-            org.org_admin,
-            is_admin=False,
-            is_billing_manager=True,
-            requesting_user_id=org.owner,
-        )
-        return
-    if change == "plain_member":
+    if change in ("billing_manager", "plain_member"):
         await team_db.update_team(
             studio, {"joinPolicy": "PRIVATE"}, org_id=org.id, actor_user_id=org.owner
         )
@@ -634,7 +612,7 @@ async def _lose_standing(org: Org, change: str, studio: str) -> None:
             org.id,
             org.org_admin,
             is_admin=False,
-            is_billing_manager=None,
+            is_billing_manager=True if change == "billing_manager" else None,
             requesting_user_id=org.owner,
         )
         return

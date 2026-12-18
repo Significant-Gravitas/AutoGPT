@@ -25837,7 +25837,7 @@
       },
       "CannotShareReason": {
         "type": "string",
-        "enum": ["join_team", "team_role", "team_deleted", "not_allowed"],
+        "enum": ["join_team", "team_deleted", "not_allowed"],
         "title": "CannotShareReason",
         "description": "Why someone may not share a workflow, or change a share of it, as the\nlist of its shares reports in `cannot_share_reason`. Seeing or stopping\nits shares is refused only as NOT_ALLOWED."
       },

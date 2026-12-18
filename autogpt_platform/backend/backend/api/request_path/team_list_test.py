@@ -44,7 +44,6 @@ class Company(BaseModel):
     admin: Account
     member: Account
     team_admin: Account
-    billing: Account
 
     def as_(self, person: Account) -> dict[str, str]:
         """*person*'s headers in the company, at its home."""
@@ -68,7 +67,6 @@ async def company(
         "admin": await _in_company(accounts, org_id, general, is_admin=True),
         "member": await _in_company(accounts, org_id, general),
         "team_admin": await _in_company(accounts, org_id, general),
-        "billing": await _in_company(accounts, org_id, general, is_billing=True),
     }
     design = await accounts.team(org_id, people["member"])
     ops = await accounts.team(org_id, owner)
@@ -100,12 +98,11 @@ async def _in_company(
     general: str,
     *,
     is_admin: bool = False,
-    is_billing: bool = False,
 ) -> Account:
     """A new person in the company and its default team, with the same role in
     both, as accepting an invitation makes them."""
     person = await accounts.personal()
-    roles = {"isAdmin": is_admin, "isBillingManager": is_billing}
+    roles = {"isAdmin": is_admin}
     await prisma.orgmember.create(
         data={"orgId": org_id, "userId": person.user_id, "status": "ACTIVE", **roles}
     )
@@ -205,21 +202,6 @@ async def test_without_detail_the_list_carries_no_counts_or_admins(
     for team in teams.values():
         assert team["workflow_count"] is None
         assert team["admins"] is None
-
-
-async def test_a_billing_only_member_gets_no_workflow_counts(
-    api: httpx.AsyncClient, company: Company
-) -> None:
-    """Their role covers the company's billing, not its workflows, so no team's
-    count is theirs to read; a plain member reads one for every team listed,
-    an open team they aren't in included, since they may look at it."""
-    billing = await _teams(api, company, company.billing, detail=True)
-    member = await _teams(api, company, company.member, detail=True)
-
-    assert set(billing) == {company.general, company.design, company.ops}
-    assert all(team["workflow_count"] is None for team in billing.values())
-    assert all(team["admins"] is None for team in billing.values())
-    assert all(team["workflow_count"] == 0 for team in member.values())
 
 
 @pytest.mark.parametrize(

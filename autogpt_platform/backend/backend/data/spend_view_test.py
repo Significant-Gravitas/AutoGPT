@@ -46,7 +46,6 @@ def test_the_owner_and_admins_see_every_charge_in_detail(roles):
         kind="org",
         every_charge=True,
         details_everywhere=True,
-        opens_workflows=True,
     )
 
 
@@ -56,18 +55,15 @@ def test_a_billing_manager_sees_every_charges_money_only():
     assert view.kind == "billing"
     assert view.every_charge
     assert not view.details_everywhere
-    # Their own charges they see in full (the history query), but their role
-    # opens none of the organization's workflows, so nothing links to them.
-    assert not view.opens_workflows
+    # Their own charges they see in full (the history query), as every member
+    # does; everyone else's, their money only.
     assert view.detail_team_ids == []
 
 
 def test_a_member_sees_their_own_charges_in_detail():
     view = spend_view_for(_ctx(), [_membership("alpha"), _membership("beta")])
 
-    assert view == SpendView(
-        user_id="reader", organization_id="org", kind="own", opens_workflows=True
-    )
+    assert view == SpendView(user_id="reader", organization_id="org", kind="own")
 
 
 def test_a_team_admin_sees_their_teams_charges_in_detail():
@@ -86,9 +82,16 @@ def test_a_team_billing_manager_sees_the_teams_money_only():
 
     assert view.kind == "teams"
     assert view.team_ids == ["beta"]
-    # A billing-only role in the team covers none of its workflows.
+    # A member of the team who also manages its billing: what a teammate's
+    # charge was for stays with its admins.
     assert view.detail_team_ids == []
-    assert view.opens_workflows
+
+
+def test_a_team_admin_who_manages_its_billing_too_sees_its_charges_in_detail():
+    view = spend_view_for(_ctx(), [_membership("beta", admin=True, billing=True)])
+
+    assert view.team_ids == ["beta"]
+    assert view.detail_team_ids == ["beta"]
 
 
 @pytest.mark.asyncio

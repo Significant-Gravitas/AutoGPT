@@ -1,4 +1,3 @@
-import type { TransactionHistoryView } from "@/app/api/__generated__/models/transactionHistoryView";
 import { Text } from "@/components/atoms/Text/Text";
 import { activityName, receiptNote, type Transaction } from "../helpers";
 import { ReceiptBreakdown } from "./ReceiptBreakdown";
@@ -8,7 +7,6 @@ import { ReceiptRelations } from "./ReceiptRelations";
 
 type Props = {
   transaction: Transaction;
-  view: TransactionHistoryView;
   receiptID: string;
   loadedTransactions: Transaction[];
   onSelectRelated: (executionID: string) => void;
@@ -16,7 +14,6 @@ type Props = {
 
 export function TransactionReceipt({
   transaction,
-  view,
   receiptID,
   loadedTransactions,
   onSelectRelated,
@@ -52,7 +49,7 @@ export function TransactionReceipt({
         loadedTransactions={loadedTransactions}
         onSelectRelated={onSelectRelated}
       />
-      <ReceiptMetadata transaction={transaction} view={view} />
+      <ReceiptMetadata transaction={transaction} />
       <ReceiptEntries transaction={transaction} />
     </section>
   );

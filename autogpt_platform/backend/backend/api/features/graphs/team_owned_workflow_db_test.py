@@ -33,11 +33,7 @@ from backend.data.account_erasure.shared_agents import (
 from backend.data.graph import validate_graph_execution_permissions
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
-from backend.util.exceptions import (
-    GraphNotAccessibleError,
-    NotAuthorizedError,
-    NotFoundError,
-)
+from backend.util.exceptions import GraphNotAccessibleError, NotFoundError
 from backend.util.test import SpinTestServer, wait_execution
 
 
@@ -242,7 +238,7 @@ async def test_only_its_team_runs_a_teams_workflow_and_its_admins_delete_it(
 async def test_the_organizations_workflow_is_its_members_by_their_org_role(
     server: SpinTestServer,
 ):
-    owner, admin, maker, billing = [await _user() for _ in range(4)]
+    owner, admin, maker, billing, outsider = [await _user() for _ in range(5)]
     org = await orgs_db.create_org("Org home org", f"org-home-{_hex()}", owner)
     for user_id in (admin, maker, billing):
         await orgs_db.add_org_member(org.id, user_id)
@@ -257,16 +253,18 @@ async def test_the_organizations_workflow_is_its_members_by_their_org_role(
     )
     assert await _owners(graph.id) == [(1, None, OwnerType.ORG, maker)]
 
-    await validate_graph_execution_permissions(
-        owner, graph.id, graph.version, organization_id=org.id
+    # A billing manager is a member like any other: they run it and set its
+    # active version; someone outside the organization does neither.
+    for user_id in (owner, billing):
+        await validate_graph_execution_permissions(
+            user_id, graph.id, graph.version, organization_id=org.id
+        )
+    await graph_db.set_graph_active_version(
+        graph.id, graph.version, billing, organization_id=org.id
     )
     with pytest.raises(GraphNotAccessibleError):
         await validate_graph_execution_permissions(
-            billing, graph.id, graph.version, organization_id=org.id
-        )
-    with pytest.raises(NotAuthorizedError):
-        await graph_db.set_graph_active_version(
-            graph.id, graph.version, billing, organization_id=org.id
+            outsider, graph.id, graph.version, organization_id=org.id
         )
 
     async def delete(user_id: str) -> int:
@@ -275,10 +273,12 @@ async def test_the_organizations_workflow_is_its_members_by_their_org_role(
         )
         return response["version_counts"]
 
-    # Its maker is a member like any other: deleting is for its admins.
-    with pytest.raises(HTTPException) as refused:
-        await delete(maker)
-    assert refused.value.status_code == 403
+    # Its maker and a billing manager are members like any other: deleting is
+    # for its admins.
+    for user_id in (maker, billing):
+        with pytest.raises(HTTPException) as refused:
+            await delete(user_id)
+        assert refused.value.status_code == 403
     assert await delete(admin) == 1
 
 

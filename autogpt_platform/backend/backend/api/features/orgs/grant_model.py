@@ -63,8 +63,6 @@ class CannotShareReason(str, Enum):
 
     # An organization owner or admin outside the team the workflow lives in.
     JOIN_TEAM = "join_team"
-    # In that team, in a role that doesn't cover its workflows.
-    TEAM_ROLE = "team_role"
     # The team the workflow lives in was deleted.
     TEAM_DELETED = "team_deleted"
     # Not its maker, an admin of the team that owns it, or an owner or admin.
