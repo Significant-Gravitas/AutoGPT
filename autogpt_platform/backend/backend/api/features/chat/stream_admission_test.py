@@ -662,6 +662,60 @@ def test_a_turn_runs_in_the_organization_and_team_its_chat_belongs_to(
     assert (kwargs["organization_id"], kwargs["team_id"]) == expected
 
 
+# ─── The expert kickoff's own id ────────────────────────────────────────
+
+
+def test_a_kickoff_is_never_claimed_as_a_client_send(world: _World) -> None:
+    """The kickoff's id is the server's, and its replays are answered from
+    its stored row: it takes no client-message claim, whatever id the client
+    sent, and repeats of its text collapse as for any send without one."""
+    assert world.chat is not None
+    world.chat.expert_id = "expert-1"
+
+    response = client.post(
+        STREAM,
+        json={
+            "message": "You were just hired.",
+            "message_id": "click-1",
+            "expert_kickoff": True,
+        },
+    )
+
+    assert response.status_code == 200
+    assert world.claims.values == {}
+    assert world.schedule.await_args.kwargs["dedupe_content"] is True
+
+
+@pytest.mark.parametrize(
+    ("has_reply", "turn_running"),
+    [(True, False), (False, True)],
+    ids=["answered", "stored_and_running"],
+)
+def test_a_kickoff_the_chat_already_has_gets_an_empty_stream(
+    world: _World, has_reply: bool, turn_running: bool
+) -> None:
+    """Nothing new starts, and there is nothing of this send's to follow."""
+    assert world.chat is not None
+    world.chat.expert_id = "expert-1"
+    world.reply_status.return_value = has_reply
+    world.in_flight.return_value = turn_running
+
+    response = client.post(
+        STREAM, json={"message": "You were just hired.", "expert_kickoff": True}
+    )
+
+    assert response.status_code == 200
+    assert _events(response) == [
+        "start",
+        "start-step",
+        "finish-step",
+        "finish",
+        "[DONE]",
+    ]
+    world.schedule.assert_not_awaited()
+    world.subscribe.assert_not_awaited()
+
+
 # ─── What a new turn carries ────────────────────────────────────────────
 
 
@@ -811,6 +865,37 @@ def test_attached_folders_are_named_in_the_message_and_never_expanded(
     assert kwargs["file_ids"] is None
 
 
+def _workspace_file(file_id: str) -> MagicMock:
+    attached = MagicMock(id=file_id, mimeType="text/plain", sizeBytes=2048)
+    attached.name = f"{file_id}.txt"
+    return attached
+
+
+@pytest.mark.parametrize(
+    ("resolved", "turn_file_ids"),
+    [(["file-1"], ["file-1"]), ([], None)],
+    ids=["one_of_two_resolves", "none_resolves"],
+)
+def test_only_the_files_that_resolve_reach_the_turn(
+    world: _World,
+    mocker: pytest_mock.MockerFixture,
+    resolved: list[str],
+    turn_file_ids: list[str] | None,
+) -> None:
+    _patch(
+        mocker,
+        "resolve_attachments_for_http",
+        AsyncMock(return_value=[_workspace_file(f) for f in resolved]),
+    )
+
+    response = client.post(
+        STREAM, json={"message": "Read these", "file_ids": ["file-1", "file-gone"]}
+    )
+
+    assert response.status_code == 200
+    assert world.schedule.await_args.kwargs["file_ids"] == turn_file_ids
+
+
 # ─── Follow-ups to the running turn ─────────────────────────────────────
 
 
@@ -877,6 +962,42 @@ def test_a_send_that_loses_the_next_turn_to_another_follows_it_without_its_files
     assert "file_id=file-1" in world.schedule.await_args.kwargs["message"]
     assert queue.await_args.kwargs["message"] == "Use these notes"
     assert queue.await_args.kwargs["file_ids"] == ["file-1"]
+
+
+def test_a_copy_of_a_queued_follow_up_is_answered_as_queued_after_its_claim_lapsed(
+    world: _World,
+) -> None:
+    """The follow-up's receipt outlives the claim on its id: the copy is
+    answered as queued, and nothing is queued or started again."""
+    world.received.return_value = True
+
+    response = client.post(
+        STREAM, json={"message": "And example.org?", "message_id": "click-1"}
+    )
+
+    assert response.status_code == 200
+    assert "data-follow-up-queued" in _events(response)
+    world.push.assert_not_awaited()
+    world.schedule.assert_not_awaited()
+
+
+def test_a_copy_of_the_running_turns_own_message_is_not_queued_again(
+    world: _World,
+) -> None:
+    """The running turn's own message, already stored, arrives again once
+    the claim on its id has lapsed: it is that turn's, so it joins nothing
+    and its store finds the duplicate."""
+    world.in_flight.return_value = True
+    # Stored, and the turn has not replied yet.
+    world.reply_status.return_value = False
+    world.schedule.return_value = None
+
+    response = client.post(STREAM, json={"message": "hello", "message_id": "click-1"})
+
+    assert response.status_code == 200
+    world.push.assert_not_awaited()
+    world.schedule.assert_awaited_once()
+    world.subscribe.assert_awaited_once()
 
 
 def test_a_follow_up_that_finds_its_turn_over_starts_the_next_turn(

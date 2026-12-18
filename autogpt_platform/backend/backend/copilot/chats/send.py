@@ -126,7 +126,8 @@ async def _admit(
 async def _checked(
     caller: ChatCaller, chat_id: str, request: OutgoingMessage, arrived_at: float
 ) -> SendAttempt:
-    """The checks every message passes before anything reads the running turn."""
+    """The checks every message passes, in order; the running turn's state
+    is read only after them."""
     user_id = caller.user_id
     session = await get_writable_chat(chat_id, user_id)
     message = _normalised(request)

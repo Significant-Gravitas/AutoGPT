@@ -6293,6 +6293,32 @@ def test_create_session_with_builder_graph_id_returns_404_when_not_owned(
     assert "not found" in response.json()["detail"].lower()
 
 
+@pytest.mark.parametrize(
+    ("route", "detail"),
+    [
+        (
+            {"llm_auth_provider": "codex", "llm_credential_id": "cred-codex"},
+            "codex_builder_session_unsupported",
+        ),
+        ({"llm_credential_id": "cred-1"}, "platform_builder_session_unsupported"),
+    ],
+    ids=["codex", "platform_with_a_credential"],
+)
+def test_a_builder_session_runs_on_the_platform_connection_only(
+    mocker: pytest_mock.MockerFixture, route: dict[str, str], detail: str
+) -> None:
+    builder = mocker.patch(
+        "backend.api.features.chat.routes.get_or_create_builder_session",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post("/sessions", json={"builder_graph_id": "graph-1", **route})
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": detail}
+    builder.assert_not_awaited()
+
+
 def test_create_session_without_builder_graph_id_creates_fresh(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
