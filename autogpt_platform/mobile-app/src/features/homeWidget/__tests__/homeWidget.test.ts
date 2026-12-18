@@ -127,6 +127,36 @@ test("a refresh loads the Home feed even with Home closed", async () => {
   expect(stored()?.items).toHaveLength(1);
 });
 
+test("a refresh while Home is loading starts a new load", async () => {
+  let finishFirst: (value: HomeDashboard) => void = () => undefined;
+  jest
+    .mocked(getHome)
+    .mockClear()
+    .mockImplementationOnce(() => new Promise((resolve) => (finishFirst = resolve)))
+    .mockResolvedValueOnce(home);
+  void client.prefetchQuery({ queryKey: homeKeys.dashboard, queryFn: getHome });
+
+  refreshHomeWidget();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  finishFirst({ ...home, attention: [] });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  expect(getHome).toHaveBeenCalledTimes(2);
+  expect(stored()?.items).toHaveLength(1);
+});
+
+test("a new pass keeps the time the feed was loaded", () => {
+  jest.useFakeTimers({ now: 1_000 });
+  client.setQueryData(homeKeys.dashboard, home);
+  const pass = stored().askToken;
+
+  jest.setSystemTime(60_000);
+  takeWidgetDictation(pass);
+  jest.useRealTimers();
+
+  expect(stored()).toMatchObject({ updatedAt: 1_000, askToken: mockKeyStore.get(PASS_KEY) });
+});
+
 test("no refresh while signed out", () => {
   jest.mocked(getHome).mockClear();
   mockSession = null;

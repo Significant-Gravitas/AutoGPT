@@ -16,11 +16,11 @@ const HAS_WIDGETS = Platform.OS === "ios" || Platform.OS === "android";
 
 let client: QueryClient | null = null;
 
-function write(dashboard: HomeDashboard) {
+function write(dashboard: HomeDashboard, loadedAt?: number) {
   // No session: a fetch that finished after a sign-out.
   if (sessionMark() === null) return;
   try {
-    saveWidgetSnapshot(JSON.stringify(widgetSnapshot(dashboard, currentAskToken())));
+    saveWidgetSnapshot(JSON.stringify(widgetSnapshot(dashboard, currentAskToken(), loadedAt)));
   } catch {
     // The widget keeps its last snapshot; the next load tries again.
   }
@@ -40,8 +40,20 @@ export function syncHomeWidget(queryClient: QueryClient) {
 
 /** Loads the Home feed again, even with Home closed, so the widget catches up. */
 export function refreshHomeWidget() {
-  if (!client || sessionMark() === null) return;
-  void client.prefetchQuery({ queryKey: homeKeys.dashboard, queryFn: getHome, staleTime: 0 });
+  const queryClient = client;
+  if (!queryClient || sessionMark() === null) return;
+  // A load already under way may have left before the change that brought us
+  // here, so start a new one instead of joining it.
+  void queryClient
+    .cancelQueries({ queryKey: homeKeys.dashboard, exact: true })
+    .then(() => {
+      if (sessionMark() === null) return;
+      return queryClient.prefetchQuery({
+        queryKey: homeKeys.dashboard,
+        queryFn: getHome,
+        staleTime: 0,
+      });
+    });
 }
 
 /**
@@ -50,8 +62,9 @@ export function refreshHomeWidget() {
  */
 export function takeWidgetDictation(token: string) {
   const until = takeAskToken(token);
-  const dashboard = client?.getQueryData<HomeDashboard>(homeKeys.dashboard);
-  if (until !== undefined && dashboard) write(dashboard);
+  // The new pass goes out with the feed as last loaded, and its load time.
+  const cached = client?.getQueryState<HomeDashboard>(homeKeys.dashboard);
+  if (until !== undefined && cached?.data) write(cached.data, cached.dataUpdatedAt);
   return until;
 }
 
