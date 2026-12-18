@@ -10,6 +10,7 @@ export const IMPORT_TYPES: FieldType[] = [
   FieldType.checkbox,
   FieldType.texturl,
   FieldType.textemail,
+  FieldType.textphone,
 ];
 
 export const NO_KEY = "__none__";

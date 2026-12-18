@@ -118,6 +118,18 @@ test("a file becomes a new collection with the types and key the person picked",
   await within(dialog).findByText("invoices.csv: 2 rows.");
   expect(sent.previewFor).toBeNull();
   await userEvent.click(within(dialog).getByLabelText("Type of supplier"));
+  expect(
+    (await screen.findAllByRole("option")).map((option) => option.textContent),
+  ).toEqual([
+    "Text",
+    "Number",
+    "Date",
+    "Select",
+    "Checkbox",
+    "Web address",
+    "Email",
+    "Phone",
+  ]);
   await userEvent.click(await screen.findByRole("option", { name: "Select" }));
   await userEvent.click(within(dialog).getByLabelText("Each row is named by"));
   await userEvent.click(await screen.findByRole("option", { name: "invoice" }));

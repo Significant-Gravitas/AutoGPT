@@ -15,11 +15,11 @@ from .model import OTTO, OWNER, CollectionError, FieldSpec, FieldType, RowQuery
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-INVOICES = b"""invoice,supplier,amount,status,paid
-INV-1,Oko Studio,"$1,200",Booked,yes
-INV-2,Lumen Forklift Lease,$340,Open,no
-INV-3,Oko Studio,$90,Booked,
-INV-4,Nordkai Customs,$15,Open,no
+INVOICES = b"""invoice,supplier,amount,status,paid,phone
+INV-1,Oko Studio,"$1,200",Booked,yes,+31 20 555 0134
+INV-2,Lumen Forklift Lease,$340,Open,no,(040) 555-0199
+INV-3,Oko Studio,$90,Booked,,+31 20 555 0134
+INV-4,Nordkai Customs,$15,Open,no,040 555 0177
 """
 
 
@@ -46,6 +46,7 @@ async def test_the_preview_guesses_each_column_and_names_the_key_candidates(
         ("amount", FieldType.NUMBER),
         ("status", FieldType.SELECT),
         ("paid", FieldType.CHECKBOX),
+        ("phone", FieldType.TEXT),
     ]
     assert preview.total == 4
     assert preview.rows[0]["amount"] == "$1,200"
@@ -60,7 +61,10 @@ async def test_a_file_becomes_a_new_collection_with_the_chosen_types_and_key(
         INVOICES,
         ImportSettings(
             name="Invoices",
-            columns=[ImportColumnChoice(name="supplier", type=FieldType.SELECT)],
+            columns=[
+                ImportColumnChoice(name="supplier", type=FieldType.SELECT),
+                ImportColumnChoice(name="phone", type=FieldType.PHONE),
+            ],
             key="invoice",
         ),
     )
@@ -72,11 +76,13 @@ async def test_a_file_becomes_a_new_collection_with_the_chosen_types_and_key(
     assert all(f.named_from_outside for f in info.fields)
     assert types["supplier"] is FieldType.SELECT
     assert types["amount"] is FieldType.NUMBER
+    assert types["phone"] is FieldType.PHONE
     rows = await db.query_rows(user_id, info.id, RowQuery(limit=10))
     by_key = {r.values["invoice"]: r.values for r in rows.rows}
     assert by_key["INV-1"]["amount"] == 1200
     assert by_key["INV-1"]["paid"] is True
     assert "paid" not in by_key["INV-3"]
+    assert by_key["INV-2"]["phone"] == "(040) 555-0199"
 
 
 @pytest.mark.parametrize(

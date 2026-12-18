@@ -27,6 +27,7 @@ IMPORTABLE = (
     FieldType.CHECKBOX,
     FieldType.URL,
     FieldType.EMAIL,
+    FieldType.PHONE,
 )
 
 
