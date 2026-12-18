@@ -577,6 +577,9 @@ async def test_undo_puts_back_under_a_field_renamed_since_and_skips_one_removed(
         key="Annual",
         run=run,
     )
+    await db.update_row(
+        user_id, "Deals", {"memo": "Lost"}, writer=writer, key="Pilot", run=run
+    )
     await db.change_schema(
         user_id,
         "Deals",
@@ -592,7 +595,7 @@ async def test_undo_puts_back_under_a_field_renamed_since_and_skips_one_removed(
     annual = await db.get_row(user_id, "Deals", key="Annual")
     assert annual is not None
     stored = await CollectionRow.prisma().find_unique(where={"id": annual.id})
-    assert stored is not None and undone.put_back == 1
+    assert stored is not None and (undone.put_back, undone.skipped) == (1, 1)
     data, source = dict(stored.data), dict(stored.sourceData)
     assert "memo" not in data and "memo" not in source and "amount" not in data
     assert data["total"] == 3400

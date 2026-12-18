@@ -1320,11 +1320,13 @@ async def _undo_row(
         if plan.fields or plan.held:
             await _undo_values(tx, locked, plan)
         return result.model_copy(update={"restored": result.restored + back.restored})
-    await _undo_values(tx, locked, plan)
-    return result.model_copy(update={"put_back": result.put_back + 1})
+    if await _undo_values(tx, locked, plan):
+        return result.model_copy(update={"put_back": result.put_back + 1})
+    return result.model_copy(update={"skipped": result.skipped + 1})
 
 
-async def _undo_values(tx: Any, locked: Collection, plan: undo.RowPlan) -> None:
+async def _undo_values(tx: Any, locked: Collection, plan: undo.RowPlan) -> bool:
+    """The run's changes to the row put back; whether there was any to put back."""
     row = await _one(tx, locked, row_id=plan.row_id)
     fields = FieldSet(_fields(locked))
     data = _state(row).data
@@ -1338,10 +1340,13 @@ async def _undo_values(tx: Any, locked: Collection, plan: undo.RowPlan) -> None:
         tx, locked.userId, fields, undo.fitting(fields, before)
     )
     state = undo.undo_write(_state(row), values)
-    for name, value in plan.held.items():
-        if state.pending.get(name) == value:
-            state.drop_held(name)
+    held = [n for n, v in plan.held.items() if state.pending.get(n) == v]
+    for name in held:
+        state.drop_held(name)
+    if not values and not held:
+        return False
     await _put_back(tx, locked, row, state, fields)
+    return True
 
 
 def _current(locked: Collection, fields: FieldSet) -> Collection:
