@@ -2673,8 +2673,10 @@ def check_preset_inputs(entries: Mapping[str, object], *, user_id: str) -> None:
     """The bounds on what one preset's inputs may be: how many, how big, and how
     many JSON values they hold."""
     check_preset_input_count(entries)
-    payload = json_dumps(entries)
-    payload_bytes = len(payload.encode())
+    # The values are measured as a list, and the names beside them, because
+    # json_dumps drops a mapping key starting with _sa, which a name may be.
+    payload = json_dumps(list(entries.values()))
+    payload_bytes = len(payload.encode()) + len(json_dumps(list(entries)).encode())
     if payload_bytes > MAX_PRESET_INPUT_BYTES:
         _refuse_preset_inputs(
             "bytes",

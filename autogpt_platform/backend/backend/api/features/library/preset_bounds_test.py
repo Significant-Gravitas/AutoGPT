@@ -39,8 +39,11 @@ _SECRET_TEXT = "the-users-own-essay"
         ({"essay": "x" * (MAX_PRESET_INPUT_BYTES + 1)}, "bytes"),
         ({"config": [[]] * MAX_PRESET_INPUT_VALUES}, "values"),
         ({"config": [0] * MAX_PRESET_INPUT_VALUES}, "values"),
+        # An input name is not checked against the graph's, and the encoder
+        # json_dumps runs drops a mapping key starting with _sa.
+        ({"_sample": [0] * MAX_PRESET_INPUT_VALUES}, "values"),
     ],
-    ids=["bytes", "values", "plain values"],
+    ids=["bytes", "values", "plain values", "a name the encoder drops as a key"],
 )
 def test_inputs_over_a_payload_bound_are_refused(inputs: dict, expected: str):
     with pytest.raises(InvalidInputError, match=expected):
