@@ -389,6 +389,14 @@ async def _add_by_key(
     key = key_text(values[key_field.name])
     if key is None:
         raise CollectionError(f"A link to '{target.name}' names no row")
+    # The lock its insert's count trigger takes anyway, so two writes adding rows
+    # here take turns at the limit.
+    await query_raw_with_schema(
+        'SELECT "id" FROM {schema_prefix}"Collection" WHERE "id" = $1 '
+        "FOR NO KEY UPDATE",
+        target.id,
+        client=tx,
+    )
     current = await Collection.prisma(tx).find_unique(where={"id": target.id})
     limits.refuse_when_full(
         target.name,
