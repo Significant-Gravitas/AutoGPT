@@ -10,6 +10,10 @@ import prisma.models
 import prisma.types
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 
+from backend.api.features.search.hybrid_search import (
+    bound_search_query,
+    lexical_rank_tsquery_sql,
+)
 from backend.data.account_deletion import is_account_closed
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.db_endpoints import db_endpoint
@@ -24,7 +28,7 @@ from backend.data.graph import (
 from backend.data.includes import AGENT_GRAPH_INCLUDE
 from backend.data.notifications import NotificationEventModel, VerdictData
 from backend.data.profile import ensure_user_profile
-from backend.data.tenancy import require_role_where_resource_lives
+from backend.data.tenancy import require_role_where_resource_lives, tenancy_for_new_row
 from backend.notifications.queue import queue_notification_async
 from backend.util.cron import normalize_recommended_schedule
 from backend.util.exceptions import (
@@ -32,6 +36,7 @@ from backend.util.exceptions import (
     DatabaseError,
     NotFoundError,
     PreconditionFailed,
+    SubGraphsTooLargeError,
 )
 from backend.util.settings import Settings
 from backend.util.sql import escape_like
@@ -75,9 +80,13 @@ async def get_store_agents(
     page: int = 1,
     page_size: int = 20,
     public_search: bool = False,
+    user_id: str | None = None,
 ) -> store_model.StoreAgentsResponse:
     """
     Get PUBLIC store agents from the StoreAgent view.
+
+    ``user_id`` names whoever asked, for the log when their query is too long;
+    the marketplace itself is public, so callers without one simply omit it.
 
     Search behavior:
     - With search_query: Uses hybrid search (semantic + lexical)
@@ -103,6 +112,11 @@ async def get_store_agents(
     # Before the try below, which would turn this 400 into a DatabaseError.
     if search_query and "\x00" in search_query:
         raise ValueError("Search text must not contain NUL characters")
+
+    # Once, above both search paths: each bounds its own input as a backstop, so
+    # a query bounded here reports one cut rather than one per path it reaches.
+    if search_query:
+        search_query, _ = bound_search_query(search_query, user_id=user_id)
 
     try:
         # If search_query is provided, use hybrid search (embeddings + tsvector)
@@ -242,7 +256,8 @@ async def _fallback_store_agent_search(
         return [store_model.StoreAgent.from_db(a) for a in db_agents], total
 
     # Text search using ad-hoc tsvector on StoreAgent view fields
-    params: list[Any] = [search_query]
+    bounded_query, _ = bound_search_query(search_query)
+    params: list[Any] = [bounded_query]
     filters = ["sa.is_available = true"]
     param_idx = 2
 
@@ -273,7 +288,7 @@ async def _fallback_store_agent_search(
                         COALESCE(sa.sub_heading, '') || ' ' ||
                         COALESCE(sa.description, '')
                     ),
-                    plainto_tsquery('english', $1)
+                    {lexical_rank_tsquery_sql("$1")}
                 ) AS rank,
                 COUNT(*) OVER () AS total_count
             FROM {{schema_prefix}}"StoreAgent" sa
@@ -432,7 +447,9 @@ async def get_available_graph(
         graph.clear_auto_credentials()
         return graph
 
-    except NotFoundError:
+    except (NotFoundError, SubGraphsTooLargeError):
+        # Both are answered by the global handlers, as 404 and 400; wrapping
+        # either in a DatabaseError would answer 500 and log a second event.
         raise
     except Exception as e:
         logger.error(f"Error getting agent: {e}")
@@ -995,6 +1012,7 @@ async def create_store_submission(
                 "Remove them before submitting it."
             )
 
+        new_listing_org_id, _ = await tenancy_for_new_row(user_id, organization_id)
         async with transaction() as tx:
             # Take the insert's foreign-key lock before touching the pending version.
             # A concurrent withdrawal also locks the listing before the version.
@@ -1067,6 +1085,11 @@ async def create_store_submission(
                     "submittedAt": datetime.now(tz=timezone.utc),
                     "changesSummary": changes_summary,
                     "recommendedScheduleCron": recommended_schedule_cron,
+                    "organizationId": (
+                        existing_listing.owningOrgId
+                        if existing_listing and existing_listing.owningOrgId
+                        else new_listing_org_id
+                    ),
                     "StoreListing": {
                         "connect_or_create": {
                             "where": {"agentGraphId": graph_id},
@@ -1081,11 +1104,7 @@ async def create_store_submission(
                                 # rejects the whole create when a raw FK
                                 # field is mixed in ("Field does not exist
                                 # in enclosing type").
-                                **(
-                                    {"OwningOrg": {"connect": {"id": organization_id}}}
-                                    if organization_id
-                                    else {}
-                                ),
+                                "OwningOrg": {"connect": {"id": new_listing_org_id}},
                             },
                         }
                     },
@@ -1592,7 +1611,10 @@ async def review_store_submission(
     try:
         submission = await prisma.models.StoreListingVersion.prisma().find_unique(
             where={"id": store_listing_version_id},
-            include={"AgentGraph": {"include": AGENT_GRAPH_INCLUDE}},
+            include={
+                "AgentGraph": {"include": AGENT_GRAPH_INCLUDE},
+                "StoreListing": True,
+            },
         )
 
         if not submission:
@@ -1603,6 +1625,7 @@ async def review_store_submission(
         creator_user_id = submission.AgentGraph.userId
 
         sub_graphs = []
+        submission_org_id = None
         if is_approved:
             if submission.isDeleted:
                 raise ConflictError(
@@ -1615,11 +1638,21 @@ async def review_store_submission(
                     f"{_format_graph_refs(foreign_refs)}, so it can't be approved."
                 )
             sub_graphs = await get_sub_graphs(submission.AgentGraph)
+            # The listing's org: a version written before versions carried
+            # one has none, or the personal org the org bootstrap gave it.
+            # Resolved before the review's transaction opens, which keeps its
+            # queries on the transaction's client.
+            listing = submission.StoreListing
+            submission_org_id, _ = await tenancy_for_new_row(
+                creator_user_id,
+                (listing.owningOrgId if listing else None) or submission.organizationId,
+            )
 
         reviewed_submission, reactivated_id = await _record_submission_review(
             submission,
             submission.AgentGraph,
             sub_graphs,
+            organization_id=submission_org_id,
             is_approved=is_approved,
             external_comments=external_comments,
             internal_comments=internal_comments,
@@ -1647,7 +1680,9 @@ async def review_store_submission(
             reviewed_submission
         )
 
-    except (NotFoundError, PreconditionFailed, ConflictError):
+    except (NotFoundError, PreconditionFailed, ConflictError, SubGraphsTooLargeError):
+        # Each has a global handler; wrapping one in a DatabaseError would answer
+        # 500 instead and log a second event.
         raise
     except Exception as e:
         logger.error(f"Could not create store submission review: {e}")
@@ -1659,6 +1694,7 @@ async def _record_submission_review(
     root_graph: prisma.models.AgentGraph,
     sub_graphs: list[prisma.models.AgentGraph],
     *,
+    organization_id: str | None,
     is_approved: bool,
     external_comments: str,
     internal_comments: str,
@@ -1667,6 +1703,11 @@ async def _record_submission_review(
     reactivated_id = None
     async with transaction() as tx:
         if is_approved:
+            if organization_id is None:
+                raise ValueError(
+                    "Approving a submission needs the organization its "
+                    "sub-workflows are listed in"
+                )
             # Direct and parent reviews may write the same listings. Include the
             # review target in the order in which dependencies are approved.
             for graph in sorted([root_graph, *sub_graphs], key=lambda graph: graph.id):
@@ -1679,6 +1720,7 @@ async def _record_submission_review(
                         submission.name,
                         submission.agentGraphVersion,
                         root_graph.userId,
+                        organization_id,
                     )
 
         else:
@@ -1974,8 +2016,12 @@ async def _approve_sub_agent(
     main_agent_name: str,
     main_agent_graph_version: int,
     main_agent_user_id: str,
+    main_agent_organization_id: str,
 ) -> None:
-    """Approve a single sub-agent by creating/updating store listings as needed"""
+    """Approve a single sub-agent by creating/updating store listings as needed.
+
+    A new listing goes to the organization of the workflow it is a part of.
+    """
     heading = f"Sub-agent of {main_agent_name} v{main_agent_graph_version}"
 
     # Find existing listing for this sub-agent
@@ -1998,11 +2044,15 @@ async def _approve_sub_agent(
                 slug=f"sub-agent-{sub_graph.id[:8]}",
                 agentGraphId=sub_graph.id,
                 owningUserId=main_agent_user_id,
+                owningOrgId=main_agent_organization_id,
                 hasApprovedVersion=True,
                 Versions={
                     "create": [
                         _create_sub_agent_version_data(
-                            sub_graph, heading, main_agent_name
+                            sub_graph,
+                            heading,
+                            main_agent_name,
+                            main_agent_organization_id,
                         )
                     ]
                 },
@@ -2061,7 +2111,12 @@ async def _approve_sub_agent(
     next_version = max((v.version for v in listing.Versions or []), default=0) + 1
     await prisma.models.StoreListingVersion.prisma(tx).create(
         data={
-            **_create_sub_agent_version_data(sub_graph, heading, main_agent_name),
+            **_create_sub_agent_version_data(
+                sub_graph,
+                heading,
+                main_agent_name,
+                listing.owningOrgId or main_agent_organization_id,
+            ),
             "version": next_version,
             "storeListingId": listing.id,
         }
@@ -2088,11 +2143,15 @@ def _format_graph_refs(refs: list[tuple[str, int]]) -> str:
 
 
 def _create_sub_agent_version_data(
-    sub_graph: prisma.models.AgentGraph, heading: str, main_agent_name: str
+    sub_graph: prisma.models.AgentGraph,
+    heading: str,
+    main_agent_name: str,
+    organization_id: str,
 ) -> prisma.types.StoreListingVersionCreateInput:
     """Create store listing version data for a sub-agent"""
     return prisma.types.StoreListingVersionCreateInput(
         agentGraphId=sub_graph.id,
+        organizationId=organization_id,
         agentGraphVersion=sub_graph.version,
         name=sub_graph.name or heading,
         submissionStatus=prisma.enums.SubmissionStatus.APPROVED,

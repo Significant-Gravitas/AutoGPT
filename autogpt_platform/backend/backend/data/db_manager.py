@@ -432,6 +432,9 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     # ============ Graph Executions ============ #
     create_graph_execution = _(execution.create_graph_execution)
     get_child_graph_executions = _(execution.get_child_graph_executions)
+    get_unfinished_child_graph_execution_ids = _(
+        execution.get_unfinished_child_graph_execution_ids
+    )
     get_connected_output_nodes = _(graph_db.get_connected_output_nodes)
     get_latest_node_execution = _(execution.get_latest_node_execution)
     get_graph_execution = _(execution.get_graph_execution)
@@ -457,6 +460,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_copied_graph_ids = _(graph_db.get_copied_graph_ids)
     get_graph_metadata = _(graph_db.get_graph_metadata)
     get_graph_settings = _(graph_db.get_graph_settings)
+    get_owned_graph_organizations = _(graph_db.get_owned_graph_organizations)
     is_graph_version_owner = _(graph_db.is_graph_version_owner)
     get_node = _(graph_db.get_node)
     get_store_listed_graphs = _(graph_db.get_store_listed_graphs)
@@ -500,10 +504,13 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     )
     get_pending_reviews_for_user = _(human_review.get_pending_reviews_for_user)
     get_reviews_by_node_exec_ids = _(human_review.get_reviews_by_node_exec_ids)
+    get_waiting_card_chat = _(human_review.get_waiting_card_chat)
+    get_waiting_review_ids_for_execution = _(
+        human_review.get_waiting_review_ids_for_execution
+    )
     process_all_reviews_for_execution = _(
         human_review.process_all_reviews_for_execution
     )
-    record_gate_approval = _(human_review.record_gate_approval)
     release_review_claim = _(human_review.release_review_claim)
     reopen_review = _(human_review.reopen_review)
     update_review_processed_status = _(human_review.update_review_processed_status)
@@ -565,6 +572,9 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     create_library_agent = _(library_db.create_library_agent)
     get_library_agent = _(library_db.get_library_agent)
     get_library_agent_by_graph_id = _(library_db.get_library_agent_by_graph_id)
+    get_library_agent_organizations_by_any_id = _(
+        library_db.get_library_agent_organizations_by_any_id
+    )
     update_library_agent = _(library_db.update_library_agent)
     update_graph_in_library = _(library_db.update_graph_in_library)
     validate_graph_execution_permissions = _(

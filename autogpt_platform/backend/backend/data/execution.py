@@ -54,7 +54,11 @@ from backend.data.sharing.execution_shares import (
     live_execution_share,
     soft_delete_and_unshare_execution,
 )
-from backend.data.tenancy import get_user_team_ids, visibility_filter
+from backend.data.tenancy import (
+    get_user_team_ids,
+    tenancy_for_new_row,
+    visibility_filter,
+)
 from backend.notifications.scoring import score_completed_run
 from backend.util import type as type_utils
 from backend.util.exceptions import (
@@ -113,7 +117,6 @@ class ExecutionContext(BaseModel):
 
     # Safety settings
     human_in_the_loop_safe_mode: bool = True
-    sensitive_action_safe_mode: bool = False
     dry_run: bool = False  # When True, blocks are LLM-simulated, no real execution
 
     # User settings
@@ -140,13 +143,6 @@ class ExecutionContext(BaseModel):
     # Expert attribution: carried at runtime so billing can meter per-expert
     # spend and the executor can post run results into the expert's thread.
     expert_id: Optional[str] = None
-
-    # The chat that started this run, whose approval gate answers its review
-    # pauses; None for any run no chat started.
-    approval_chat_id: Optional[str] = None
-    # The workflow's own sensitive_action_safe_mode, before a chat forced the
-    # pause on; None on a context that predates it.
-    graph_sensitive_action_safe_mode: Optional[bool] = None
 
 
 # -------------------------- Models -------------------------- #
@@ -1018,6 +1014,30 @@ async def get_graph_execution(
 
 
 @db_endpoint
+async def get_unfinished_child_graph_execution_ids(parent_exec_id: str) -> list[str]:
+    """The IDs of a run's child runs that have not finished, running ones
+    first, reading the `id` column alone."""
+    rows = await query_raw_with_schema(
+        """
+        SELECT "id"
+        FROM {schema_prefix}"AgentGraphExecution"
+        WHERE "parentGraphExecutionId" = $1
+          AND "isDeleted" = false
+          AND "executionStatus"::text = ANY($2::text[])
+        ORDER BY "executionStatus"::text = 'RUNNING' DESC
+        """,
+        parent_exec_id,
+        [
+            ExecutionStatus.QUEUED.value,
+            ExecutionStatus.INCOMPLETE.value,
+            ExecutionStatus.RUNNING.value,
+            ExecutionStatus.REVIEW.value,
+        ],
+    )
+    return [row["id"] for row in rows]
+
+
+@db_endpoint
 async def get_child_graph_executions(
     parent_exec_id: str,
 ) -> list[GraphExecutionMeta]:
@@ -1080,6 +1100,9 @@ async def create_graph_execution(
         if expert is None:
             raise ValueError(f"Expert #{expert_id} is unavailable")
 
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     result = await AgentGraphExecution.prisma().create(
         data={
             "agentGraphId": graph_id,
@@ -1117,8 +1140,7 @@ async def create_graph_execution(
             **({"scheduleId": schedule_id} if schedule_id else {}),
             **({"webhookId": webhook_id} if webhook_id else {}),
             **({"stats": Json({"is_dry_run": True})} if is_dry_run else {}),
-            # Tenancy dual-write fields
-            **({"organizationId": organization_id} if organization_id else {}),
+            "organizationId": organization_id,
             **({"teamId": team_id} if team_id else {}),
         },
         include=GRAPH_EXECUTION_INCLUDE_WITH_NODES,

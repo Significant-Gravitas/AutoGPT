@@ -13,6 +13,7 @@ import prisma.models
 from pydantic import BaseModel, Field
 
 from backend.data.db_endpoints import db_endpoint
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.json import SafeJson
 
 ActivityEventCategory = Literal["FILE", "INTEGRATION", "RUN", "SCHEDULE"]
@@ -75,10 +76,13 @@ class ActivityEvent(ActivityEventDraft):
 async def create_activity_event(
     user_id: str, draft: ActivityEventDraft
 ) -> ActivityEvent:
+    """Store *draft* as *user_id*'s event, in the draft's organization or,
+    without one, the user's personal organization."""
+    organization_id, _ = await tenancy_for_new_row(user_id, draft.organization_id)
     row = await prisma.models.ActivityEvent.prisma().create(
         data={
             "userId": user_id,
-            "organizationId": draft.organization_id,
+            "organizationId": organization_id,
             "expertId": draft.expert_id,
             "sessionId": draft.session_id,
             "graphExecId": draft.graph_exec_id,
