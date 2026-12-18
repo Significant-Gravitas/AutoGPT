@@ -1,10 +1,11 @@
 import fnmatch
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
 from backend_test_shard import SHARDS
+from backend_test_split import COVERAGE_DATA
 
 GITHUB = Path(__file__).resolve().parents[1]
 
@@ -20,12 +21,13 @@ def _step(job: dict, name: str) -> dict:
 
 
 class BackendCoverageContractTests(unittest.TestCase):
-    """Codecov merged only about 40 of a commit's uploads when each backend
-    shard sent its own, so the shards send their coverage data to one job per
-    Python version, which uploads it combined."""
+    """The backend shards send their coverage data to one job per Python
+    version, which sends Codecov a single report combined from every shard's
+    data, or none."""
 
     def setUp(self):
-        self.jobs = _workflow()["jobs"]
+        self.workflow = _workflow()
+        self.jobs = self.workflow["jobs"]
 
     def test_the_shards_upload_validated_coverage_data_and_nothing_to_codecov(self):
         test = self.jobs["test"]
@@ -43,6 +45,9 @@ class BackendCoverageContractTests(unittest.TestCase):
             "${{ !cancelled() && steps.validate-coverage-data.outcome == 'success' }}",
         )
         data_file = _step(test, "Test shard")["env"]["COVERAGE_FILE"]
+        self.assertEqual(
+            data_file, COVERAGE_DATA.format(shard="${{ matrix.test-shard }}")
+        )
         self.assertTrue(upload["with"]["path"].endswith(data_file))
 
     def test_each_python_version_combines_every_shards_data(self):
@@ -73,11 +78,35 @@ class BackendCoverageContractTests(unittest.TestCase):
                 {f"backend-coverage-py{version}-{shard}" for shard in SHARDS},
             )
 
+    def test_the_data_is_combined_only_once_every_shards_is_there(self):
+        coverage = self.jobs["coverage"]
+        folder = PurePosixPath(
+            _step(coverage, "Download the shards' coverage data")["with"]["path"]
+        )
+        # The download's path is from the workspace; the steps run in the backend.
+        self.assertNotIn("defaults", coverage)
+        self.assertEqual(
+            str(folder.parent), self.workflow["defaults"]["run"]["working-directory"]
+        )
+        names = [step.get("name") for step in coverage["steps"]]
+        check = _step(coverage, "Check every shard's coverage data is here")
+        combine = _step(coverage, "Combine coverage data")
+        self.assertLess(names.index(check["name"]), names.index(combine["name"]))
+        self.assertIn(
+            f"backend_test_split.py coverage --data-dir {folder.name}", check["run"]
+        )
+        self.assertNotIn("continue-on-error", check)
+        # Without an if, a step runs only when every step before it succeeded.
+        for step in (check, combine, _step(coverage, "Validate coverage report")):
+            self.assertNotIn("if", step)
+        self.assertIn(
+            f"{folder.name}/{COVERAGE_DATA.format(shard='*')}", combine["run"]
+        )
+
     def test_codecov_gets_one_validated_report_per_python_version(self):
         coverage = self.jobs["coverage"]
         validate = _step(coverage, "Validate coverage report")
         self.assertEqual(validate["id"], "validate-backend-coverage")
-        self.assertEqual(validate["if"], "${{ always() }}")
         self.assertNotIn("continue-on-error", validate)
         self.assertIn("validate_cobertura.py coverage.xml", validate["run"])
         upload = _step(coverage, "Upload coverage report to Codecov")

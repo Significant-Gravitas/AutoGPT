@@ -46,8 +46,7 @@ flags:
       - autogpt_platform/backend/
     carryforward: true
     # One upload per Python version: backend CI's coverage job combines every
-    # test shard's data first (Codecov merged only about 40 of a commit's
-    # uploads when each of its 90 shards sent one). A verdict from fewer is partial.
+    # test shard's data into it first. A verdict from fewer is partial.
     after_n_builds: 3
   platform-frontend:
     paths:

@@ -839,10 +839,10 @@ jobs:
       RABBITMQ_DEFAULT_PASS: "ci-${{ github.run_id }}-${{ github.run_attempt }}"
       GRAPHITI_FALKORDB_PASSWORD: "ci-${{ github.run_id }}-${{ github.run_attempt }}"
 
-  # Each shard measures part of a Python version's suite. Codecov merged only
-  # about 40 of a commit's uploads when every shard sent its own (90 of them),
-  # so the shards upload their coverage data and this job combines a version's
-  # into one report and one upload.
+  # Each shard measures part of a Python version's suite and uploads its
+  # coverage data. This job combines a version's into the one report Codecov
+  # gets for it (after_n_builds in codecov.yml), and sends none unless every
+  # shard's data is there.
   coverage:
     name: coverage (${{ matrix.python-version }})
     needs: [test]
@@ -880,6 +880,11 @@ jobs:
           path: autogpt_platform/backend/shard-coverage
           merge-multiple: true
 
+      - name: Check every shard's coverage data is here
+        # A report combined without a shard's, say one that failed before its
+        # upload, would still stand for the whole version.
+        run: python ../../.github/scripts/backend_test_split.py coverage --data-dir shard-coverage
+
       - name: Combine coverage data
         # The shards ran the same checkout path, so their file paths match
         # this one; pyproject.toml's [tool.coverage] settings apply.
@@ -889,7 +894,6 @@ jobs:
 
       - name: Validate coverage report
         id: validate-backend-coverage
-        if: ${{ always() }}
         run: python3 ../../.github/scripts/validate_cobertura.py coverage.xml
 
       - name: Upload coverage report to Codecov

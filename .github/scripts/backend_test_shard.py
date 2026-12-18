@@ -32,9 +32,9 @@ REMAINDER = "remainder"
 # How many CI jobs each group's tests run in. Every part collects the whole
 # group and runs the files backend_test_split.py assigns it by their measured
 # times (backend-test-durations.json), so each holds about the same share of
-# the group's time. Every job also spends about 8 minutes on setup, collection
-# and the coverage report whatever it runs, so these keep each part's tests
-# near 4 minutes: under 15 for the job (CI runs of 2026-12-18).
+# the group's time. Every job also spends about 5 minutes on setup, starting
+# the services and the server, and collection, whatever it runs, so these keep
+# each part's tests near 4 minutes and the job well under 15.
 PARTS = {
     "data": 3,
     "copilot": 5,
@@ -80,9 +80,8 @@ GROUP_E2E_FLAGS = {
 GROUPS_WITHOUT_DATABASE_MANAGER = {"copilot-sdk"}
 
 # Run in one job, these groups started the backend's server at or near their
-# first test (copilot's and api's first, data's 26th, executor's 34th), so
-# nearly all their tests ran with it up, and some still rely on that without
-# asking for it. Every part of them starts it for its tests
+# first test, so nearly all their tests ran with it up, and some still rely on
+# that without asking for it. Every part of them starts it for its tests
 # (backend_test_split.request_the_server); util and copilot-sdk never run it,
 # and remainder ran without it.
 GROUPS_WITH_THE_SERVER = {"data", "copilot", "executor", "api"}

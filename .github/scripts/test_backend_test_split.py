@@ -1,13 +1,26 @@
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from xml.etree import ElementTree
 
 import backend_test_split
-from backend_test_shard import GROUPS, PARTS, REMAINDER
-from backend_test_split import DURATIONS, assign_parts, parse_part, update, verify
+from backend_test_shard import GROUPS, PARTS, REMAINDER, SHARDS
+from backend_test_split import (
+    COVERAGE_DATA,
+    DURATIONS,
+    assign_parts,
+    main,
+    missing_coverage,
+    parse_part,
+    request_the_server,
+    update,
+    verify,
+)
 
 
 class AssignPartsTests(unittest.TestCase):
@@ -49,6 +62,36 @@ class AssignPartsTests(unittest.TestCase):
         for spec in ("api", "api:0/3", "api:4/3", "api:1", ":1/2"):
             with self.subTest(spec=spec), self.assertRaises(ValueError):
                 parse_part(spec)
+
+
+class RequestTheServerTests(unittest.TestCase):
+    def test_each_test_requests_the_server_before_its_own_fixtures_once(self):
+        # As pytest gives them: a function's parametrized tests share one list.
+        shared = ["graph", "user"]
+        cases = [SimpleNamespace(nodeid=f"t[{i}]", fixturenames=shared) for i in (1, 2)]
+        asks = SimpleNamespace(nodeid="u", fixturenames=["user", "server"])
+        request_the_server([*cases, asks])
+        self.assertEqual(shared, ["server", "graph", "user"])
+        self.assertEqual(asks.fixturenames, ["user", "server"])
+
+    def test_a_pytest_that_stops_handing_out_the_list_fails_the_run(self):
+        class Copies:
+            nodeid = "copies"
+
+            @property
+            def fixturenames(self):
+                return ["graph"]
+
+        for item in (
+            SimpleNamespace(nodeid="tuple", fixturenames=("graph",)),
+            Copies(),
+            SimpleNamespace(nodeid="none"),
+        ):
+            with (
+                self.subTest(item=item.nodeid),
+                self.assertRaisesRegex(RuntimeError, f"to {item.nodeid}'s fixtures"),
+            ):
+                request_the_server([item])
 
 
 def _report(group, part, parts, files, collected, kept=None, assignment="same"):
@@ -100,6 +143,13 @@ class VerifyTests(unittest.TestCase):
         (self.reports / "backend-test-reports-py3.12-api-2/split-api-2.json").unlink()
         self.assertIn("shard api-2", verify(self.reports)[0])
 
+    def test_a_report_in_another_shards_folder_fails(self):
+        self.write_group()
+        self.write("3.12", "api-2", _report("api", 3, 3, ["d", "e"], 6))
+        problems = verify(self.reports)
+        self.assertIn("shard api-2", problems[0])
+        self.assertIn("a report of api-3", problems[0])
+
     def test_a_report_missing_a_field_fails(self):
         incomplete = _report("api", 2, 3, ["c"], 6, kept=2)
         del incomplete["assignment"]
@@ -127,54 +177,137 @@ class VerifyTests(unittest.TestCase):
 
 
 class UpdateTests(unittest.TestCase):
-    def test_times_come_from_each_runs_reports_per_file_and_group(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            backend, scripts = root / "backend", root / "scripts"
-            for path in (
-                backend / "backend/api/x_test.py",
-                backend / "backend/api/y_test.py",
-                scripts / "test_helper.py",
-            ):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("")
-            first, second = root / "first", root / "second"
-            cases = {
-                (first, "3.11", "api-1"): [("backend.api.x_test.TestX", 1.0)] * 2,
-                (first, "3.12", "api-2"): [("backend.api.x_test", 4.0)],
-                (first, "3.12", "remainder-1"): [("test_helper.Tests", 0.5)],
-                (second, "3.12", "api"): [
-                    ("backend.api.x_test", 50.0),
-                    ("backend.api.y_test", 3.0),
-                    ("backend.api.gone_test", 9.0),
-                ],
-            }
-            for (run, version, shard), results in cases.items():
-                folder = run / f"backend-test-reports-py{version}-{shard}"
-                folder.mkdir(parents=True)
-                suite = ElementTree.Element("testsuite")
-                for classname, seconds in results:
-                    ElementTree.SubElement(
-                        suite,
-                        "testcase",
-                        classname=classname,
-                        name="t",
-                        time=str(seconds),
-                    )
-                ElementTree.ElementTree(suite).write(folder / f"junit-{shard}.xml")
-            with (
-                patch.object(backend_test_split, "BACKEND", backend),
-                patch.object(backend_test_split, "SCRIPTS", scripts),
-            ):
-                durations = update([first, second], PARTS)
-            self.assertEqual(
-                durations,
-                {
-                    # x's two Python versions took 2 s and 4 s in the first run.
-                    "api": {"backend/api/x_test.py": 3.0, "backend/api/y_test.py": 3.0},
-                    REMAINDER: {"../../.github/scripts/test_helper.py": 0.5},
-                },
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        backend, scripts = self.root / "backend", self.root / "scripts"
+        for path in (
+            backend / "backend/api/x_test.py",
+            backend / "backend/api/y_test.py",
+            scripts / "test_helper.py",
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("")
+        for name, value in (("BACKEND", backend), ("SCRIPTS", scripts)):
+            patcher = patch.object(backend_test_split, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def write(self, run, version, shard, results):
+        folder = self.root / run / f"backend-test-reports-py{version}-{shard}"
+        folder.mkdir(parents=True)
+        suite = ElementTree.Element("testsuite")
+        for classname, seconds in results:
+            ElementTree.SubElement(
+                suite, "testcase", classname=classname, name="t", time=str(seconds)
             )
+        ElementTree.ElementTree(suite).write(folder / f"junit-{shard}.xml")
+
+    def refresh(self, output, *runs):
+        """main's ``update``: its status, and what it printed to stderr."""
+        errors = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(errors):
+            status = main(
+                ["update", *(str(self.root / run) for run in runs)]
+                + ["--output", str(output)]
+            )
+        return status, errors.getvalue()
+
+    def test_times_come_from_each_runs_reports_per_file_and_group(self):
+        self.write("first", "3.11", "api-1", [("backend.api.x_test.TestX", 1.0)] * 2)
+        self.write("first", "3.12", "api-2", [("backend.api.x_test", 4.0)])
+        self.write("first", "3.12", "remainder-1", [("test_helper.Tests", 0.5)])
+        self.write(
+            "second",
+            "3.12",
+            "api",
+            [
+                ("backend.api.x_test", 50.0),
+                ("backend.api.y_test", 3.0),
+                ("backend.api.gone_test", 9.0),
+            ],
+        )
+        self.assertEqual(
+            update([self.root / "first", self.root / "second"], PARTS),
+            {
+                # x's two Python versions took 2 s and 4 s in the first run.
+                "api": {"backend/api/x_test.py": 3.0, "backend/api/y_test.py": 3.0},
+                REMAINDER: {"../../.github/scripts/test_helper.py": 0.5},
+            },
+        )
+
+    def test_a_report_of_a_group_parts_lacks_fails(self):
+        self.write("run", "3.12", "retired-1", [("backend.api.x_test", 1.0)])
+        with self.assertRaisesRegex(ValueError, "no group 'retired'"):
+            update([self.root / "run"], PARTS)
+
+    def test_a_refresh_keeps_the_times_of_groups_its_reports_lack(self):
+        self.write("run", "3.12", "api-1", [("backend.api.x_test", 2.0)])
+        output = self.root / "durations.json"
+        output.write_text(
+            json.dumps(
+                {
+                    "api": {"backend/api/old_test.py": 9.0},
+                    "data": {"backend/data/a_test.py": 7.0},
+                    "retired": {"backend/retired/b_test.py": 1.0},
+                }
+            )
+        )
+        status, errors = self.refresh(output, "run")
+        self.assertEqual(status, 0)
+        self.assertEqual(
+            json.loads(output.read_text()),
+            {
+                "api": {"backend/api/x_test.py": 2.0},
+                "data": {"backend/data/a_test.py": 7.0},
+            },
+        )
+        self.assertIn("Kept the times of data", errors)
+
+    def test_a_refresh_from_no_reports_changes_nothing(self):
+        (self.root / "empty").mkdir()
+        output = self.root / "durations.json"
+        output.write_text('{"api": {"backend/api/x_test.py": 3.0}}\n')
+        status, errors = self.refresh(output, "empty")
+        self.assertEqual(status, 1)
+        self.assertEqual(
+            output.read_text(), '{"api": {"backend/api/x_test.py": 3.0}}\n'
+        )
+        self.assertIn("is unchanged", errors)
+
+
+class CoverageTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.data = Path(temporary.name)
+
+    def write(self, *shards):
+        for shard in shards:
+            (self.data / COVERAGE_DATA.format(shard=shard)).write_bytes(b"data")
+
+    def check(self):
+        """main's ``coverage``: its status, and what it printed to stderr."""
+        errors = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(errors):
+            status = main(["coverage", "--data-dir", str(self.data)])
+        return status, errors.getvalue()
+
+    def test_the_shards_without_their_data_file_are_missing(self):
+        self.write("api-1", "api-3")
+        self.assertEqual(
+            missing_coverage(self.data, ["api-1", "api-2", "api-3"]), ["api-2"]
+        )
+
+    def test_the_coverage_job_waits_for_every_shards_data(self):
+        self.write(*SHARDS[1:])
+        status, errors = self.check()
+        self.assertEqual(status, 1)
+        self.assertIn(f"1 of {len(SHARDS)} shards", errors)
+        self.assertIn(SHARDS[0], errors)
+        self.write(SHARDS[0])
+        self.assertEqual(self.check(), (0, ""))
 
 
 class DurationsFileTests(unittest.TestCase):
