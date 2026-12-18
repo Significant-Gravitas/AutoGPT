@@ -379,9 +379,13 @@ def _refusal(fields: FieldSet, values: dict[str, Any], key: str | None) -> str |
     if key is not None and values.get(key) is None:
         return f"It has no {key}"
     try:
-        check_row_size(fields.coerce_row(values, grow=False), fields)
+        row = fields.coerce_row(values, grow=False)
+        check_row_size(row, fields)
     except CollectionError as error:
         return str(error)
+    # A key that cleans to nothing, such as a NUL-only cell, names no row.
+    if key is not None and key_text(row.get(key)) is None:
+        return f"It has no {key}"
     return None
 
 

@@ -5,8 +5,9 @@ from prisma.models import CollectionRowChange, CollectionRule
 from pydantic import ValidationError
 
 from . import importing, rule_dispatch
+from .fields import FieldSet
 from .import_model import MAX_IMPORT_BYTES, MAX_IMPORT_ROWS, ImportColumn, KeepTable
-from .model import MAX_FIELDS, CollectionError, FieldType
+from .model import MAX_FIELDS, CollectionError, CollectionField, FieldType
 
 
 def test_a_utf8_file_with_a_bom_reads_its_header_plainly() -> None:
@@ -125,6 +126,11 @@ def test_a_cell_becomes_the_value_its_field_takes(
     kind: FieldType, text: str, value: object
 ) -> None:
     assert importing.typed(ImportColumn(name="c", type=kind), text) == value
+
+
+def test_a_key_that_cleans_to_nothing_skips_its_row() -> None:
+    fields = FieldSet([CollectionField(name="code", type=FieldType.TEXT)])
+    assert importing._refusal(fields, {"code": "\x00"}, "code") == "It has no code"
 
 
 @pytest.mark.parametrize("writer, fires", [("import", False), ("user", True)])
