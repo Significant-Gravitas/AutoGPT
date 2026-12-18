@@ -55,7 +55,10 @@ class StreamingASGITransport(httpx.AsyncBaseTransport):
             error = None if task.cancelled() else task.exception()
             head.set_exception(error or AssertionError("the app sent no response"))
 
-        task = asyncio.create_task(self._app(_scope(request), receive, send))
+        async def answer() -> None:
+            await self._app(_scope(request), receive, send)
+
+        task = asyncio.create_task(answer())
         task.add_done_callback(ended)
         start = await head
         return httpx.Response(
