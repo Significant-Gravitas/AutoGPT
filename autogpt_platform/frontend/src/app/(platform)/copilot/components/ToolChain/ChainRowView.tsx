@@ -52,9 +52,12 @@ interface Props {
   row: ChainRow;
   isLast: boolean;
   readOnly?: boolean;
-  /** Tells the chain when the row is opened or closed, so it can keep an
-   *  opened row on screen while the collapsed window slides past it. */
-  onOpenChange?: (open: boolean) => void;
+  /** The user opened this row and hasn't closed it. The collapsed chain can
+   *  unmount a row and show it again later, so it mounts open. */
+  userOpened?: boolean;
+  /** The user opened or closed the row. A row opening itself (an action, a
+   *  browser step, a live teammate) is not reported. */
+  onToggle?: (open: boolean) => void;
 }
 
 const SUB_SESSION_TOOLS = new Set([
@@ -80,16 +83,27 @@ function isLiveSubSessionRow(row: ChainRow): boolean {
   );
 }
 
+/** Whether the row has a card to open. A row without one has no toggle, so
+ *  nothing can close it. */
+export function rowHasContent(row: ChainRow): boolean {
+  if (row.category === "reasoning") return !!row.reasoningText;
+  return (
+    !row.supersededSubSession &&
+    ((row.output !== undefined && row.output !== "" && !row.emptyResult) ||
+      isLiveSubSessionRow(row) ||
+      !!row.held?.card ||
+      heldShowsOwnCall(row))
+  );
+}
+
 export function ChainRowView({
   row,
   isLast,
   readOnly = false,
-  onOpenChange,
+  userOpened = false,
+  onToggle,
 }: Props) {
-  const [open, setOpen] = useState(row.requiresAction === true);
-  useEffect(() => {
-    onOpenChange?.(open);
-  }, [open, onOpenChange]);
+  const [open, setOpen] = useState(row.requiresAction === true || userOpened);
   const isReasoning = row.category === "reasoning";
   const artifactPanelOpen = useCopilotUIStore((s) => s.artifactPanel.isOpen);
 
@@ -137,13 +151,7 @@ export function ChainRowView({
     );
   const liveReasoning =
     isReasoning && row.state === "running" && !!row.reasoningText;
-  const hasContent = isReasoning
-    ? !!row.reasoningText
-    : !row.supersededSubSession &&
-      ((row.output !== undefined && row.output !== "" && !row.emptyResult) ||
-        liveSubSession ||
-        !!row.held?.card ||
-        heldShowsOwnCall(row));
+  const hasContent = rowHasContent(row);
   const showContent = liveReasoning || (open && hasContent);
   const rowText = (
     <SwapText
@@ -176,6 +184,11 @@ export function ChainRowView({
       <StepClock stepKey={row.key} />
     ) : null;
 
+  function handleToggle() {
+    setOpen(!open);
+    onToggle?.(!open);
+  }
+
   return (
     <div className="flex items-stretch gap-2.5">
       <div className="flex w-7 flex-col items-center">
@@ -201,7 +214,7 @@ export function ChainRowView({
         {hasContent ? (
           <button
             type="button"
-            onClick={() => setOpen(!open)}
+            onClick={handleToggle}
             aria-expanded={showContent}
             className="group/row flex h-7 min-w-0 items-center gap-1.5"
           >
