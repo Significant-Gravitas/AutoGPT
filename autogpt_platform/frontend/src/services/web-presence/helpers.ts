@@ -32,7 +32,10 @@ export function startPresenceReports() {
       { tab_id: tabID, active },
       { keepalive: true },
     ).catch(() => {
-      // A lost report only means the phone rings as it would without one.
+      // A lost "in use" report only means the phone rings as it would
+      // without one. A lost "left" report would keep the phone quiet until
+      // the backend forgets the tab, so the next report says it again.
+      if (!active) reportedInUse = true;
     });
   }
 

@@ -51,6 +51,35 @@ describe("WebPresenceReporter", () => {
     expect(reports[1]).toEqual({ tab_id: reports[0].tab_id, active: false });
   });
 
+  test("a failed report that the tab was left is sent again", async () => {
+    let failNext = false;
+    server.use(
+      http.post("*/api/push/web-presence", async ({ request }) => {
+        reports.push((await request.json()) as Report);
+        if (failNext) {
+          failNext = false;
+          return new HttpResponse(null, { status: 503 });
+        }
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    signIn();
+    render(<WebPresenceReporter />);
+    await waitFor(() => expect(reports).toHaveLength(1));
+
+    failNext = true;
+    focused = false;
+    window.dispatchEvent(new Event("blur"));
+    await waitFor(() => expect(reports).toHaveLength(2));
+    // Let the failure land before the next check.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    document.dispatchEvent(new Event("visibilitychange"));
+
+    await waitFor(() => expect(reports).toHaveLength(3));
+    expect(reports[2]).toEqual({ tab_id: reports[0].tab_id, active: false });
+  });
+
   test("a touch on a tab that was left reports it in use again", async () => {
     focused = false;
     signIn();
