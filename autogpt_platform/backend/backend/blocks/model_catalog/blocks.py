@@ -75,7 +75,7 @@ class ModelCatalogBase(Block):
         self.provider = provider
         super().__init__(
             id=block_id,
-            description=f"Discover and run {provider} models for image, video, audio, speech, music, transcription, 3D and more. Search by task, describe a model, prepare validated inputs for a credit quote, run once, then use status to retrieve saved files and data.",
+            description=f"Discover and run {provider.title()} models in chat for images, video, audio, speech, music, transcription, 3D and more. Search by task, describe a model, prepare validated inputs for a credit quote, run once, then use status to retrieve saved files and data.",
             categories={BlockCategory.AI, BlockCategory.SEARCH},
             input_schema=inputs,
             output_schema=CatalogOutput,

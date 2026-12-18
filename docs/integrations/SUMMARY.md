@@ -147,6 +147,7 @@
 * [Logic](block-integrations/logic.md)
 * [Mcp Block](block-integrations/mcp/block.md)
 * [Misc](block-integrations/misc.md)
+* [Model Catalog Blocks](block-integrations/model_catalog/blocks.md)
 * [Notion Append To Page](block-integrations/notion/append_to_page.md)
 * [Notion Create Page](block-integrations/notion/create_page.md)
 * [Notion Read Database](block-integrations/notion/read_database.md)

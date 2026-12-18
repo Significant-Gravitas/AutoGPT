@@ -1,0 +1,91 @@
+---
+description: Ask Otto or an expert to find and run a model in chat.
+layout:
+  description:
+    visible: false
+---
+
+# Model Catalog Blocks
+<!-- MANUAL: file_description -->
+Ask Otto or an expert to find and run a model in chat. Both catalogs support platform credits when the price can be calculated in advance. You can also connect your own provider key, in which case the provider bills your account directly.
+<!-- END MANUAL -->
+
+## Fal Model Catalog
+
+### What it is
+Discover and run Fal models in chat for images, video, audio, speech, music, transcription, 3D and more. Search by task, describe a model, prepare validated inputs for a credit quote, run once, then use status to retrieve saved files and data.
+
+### How it works
+<!-- MANUAL: how_it_works -->
+Use `search` with a task such as `image to video`, then `describe` with the returned `model_id` to see the supported inputs and outputs. Pass the model ID and your chosen settings to `prepare`. For a credit quote, Fal must return a complete, exact account estimate for those inputs. Changing settings such as duration or resolution requires a new quote.
+
+The quote lasts 10 minutes. Use `run` once with its `request_id`, then use `status` with that same ID in the same chat. The quoted credits are reserved when the run starts. A lower confirmed charge returns the difference. If the final bill is unavailable, a successful run keeps the quoted charge.
+<!-- END MANUAL -->
+
+### Inputs
+
+| Input | Description | Type | Required |
+|-------|-------------|------|----------|
+| action | Search by task, describe one model, prepare and quote inputs, run once, then check status. | "search" \| "describe" \| "prepare" \| "run" \| "status" | Yes |
+| query | Search keywords such as image editing, speech to text or music. | str | No |
+| model_id | Exact model ID from search. Only for describe or prepare. | str | No |
+| inputs | For prepare only. Match the described schema. Use workspace:// file references for media. | Dict[str, Any] | No |
+| request_id | For run or status only. Copy the request ID from prepare exactly. | str | No |
+
+### Outputs
+
+| Output | Description | Type |
+|--------|-------------|------|
+| error | Error message if the operation failed | str |
+| result | Search results, model schema, credit quote, or job status with text, files, structured data and credits charged. | Dict[str, Any] |
+
+### Possible use case
+<!-- MANUAL: use_case -->
+**Video budgeting** — Compare quotes for two clip lengths before generating a video.
+
+**Voiceover** — Find a speech model and check which voices it supports.
+
+**Image editing** — Supply a workspace image to a model that accepts a source image.
+<!-- END MANUAL -->
+
+---
+
+## Replicate Model Catalog
+
+### What it is
+Discover and run Replicate models in chat for images, video, audio, speech, music, transcription, 3D and more. Search by task, describe a model, prepare validated inputs for a credit quote, run once, then use status to retrieve saved files and data.
+
+### How it works
+<!-- MANUAL: how_it_works -->
+Use `search` to find a public model, then `describe` to check its input names, types and defaults. Use `prepare` with the selected `model_id` and `inputs`. The catalog calculates a credit quote from Replicate’s published rates when the billable quantity is known. If the price depends on unpredictable runtime, choose another model or connect your own key.
+
+Use `run` with the prepared `request_id` within 10 minutes. If the job is still running, use `status` in the same chat to retrieve the result without starting another job. The result can contain workspace files, text and structured data.
+<!-- END MANUAL -->
+
+### Inputs
+
+| Input | Description | Type | Required |
+|-------|-------------|------|----------|
+| action | Search by task, describe one model, prepare and quote inputs, run once, then check status. | "search" \| "describe" \| "prepare" \| "run" \| "status" | Yes |
+| query | Search keywords such as image editing, speech to text or music. | str | No |
+| model_id | Exact model ID from search. Only for describe or prepare. | str | No |
+| inputs | For prepare only. Match the described schema. Use workspace:// file references for media. | Dict[str, Any] | No |
+| request_id | For run or status only. Copy the request ID from prepare exactly. | str | No |
+
+### Outputs
+
+| Output | Description | Type |
+|--------|-------------|------|
+| error | Error message if the operation failed | str |
+| result | Search results, model schema, credit quote, or job status with text, files, structured data and credits charged. | Dict[str, Any] |
+
+### Possible use case
+<!-- MANUAL: use_case -->
+**Image variations** — Check the cost of generating several images from one prompt.
+
+**Transcription** — Find a model that accepts an audio file and returns text.
+
+**Upscaling** — Check which scale factors a model supports before submitting a photo.
+<!-- END MANUAL -->
+
+---
