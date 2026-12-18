@@ -225,6 +225,17 @@ async def test_a_missing_app_is_registered_for_its_owner(
 
 
 @pytest.mark.asyncio
+async def test_an_install_registers_the_app_before_any_account_exists(
+    mocker: pytest_mock.MockerFixture,
+):
+    table = _table(mocker, existing=None)
+
+    assert await ensure_local_executor_oauth_app(None) == "created"
+    data = table.create.await_args.kwargs["data"]
+    assert (data["ownerId"], data["isPublic"], data["isActive"]) == (None, True, True)
+
+
+@pytest.mark.asyncio
 async def test_losing_the_race_to_register_counts_as_existing(
     mocker: pytest_mock.MockerFixture,
 ):

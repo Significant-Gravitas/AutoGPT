@@ -81,6 +81,16 @@ registration, the sign-in and the refresh all need the platform's
 public-client support, which a deployment has from #13050 on (see
 [Public-client support](#public-client-support-a-platform-prerequisite)).
 
+**On a self-hosted install, automatically.** `setup-autogpt.sh` (and
+`setup-autogpt.bat`) register the app once the backend answers, by running
+`python -m backend.cli.register_local_executor_app` in the `rest_server`
+container (`poetry run register-local-executor-app` from
+`autogpt_platform/backend`). No account exists yet at that point, so the app
+has no owner. It is the same definition as below, running it again changes
+nothing, and the 30-day cleanup of idle ownerless apps skips the app with the
+configured Local PC client ID. If the step fails, the installer says so and the
+platform still works; run the command again, or use the admin area.
+
 **From the admin area.** An administrator opens **Admin › OAuth Apps**
 (`/admin/oauth-apps`). The **Local PC sign-in** card at the top says whether
 a computer can sign in to this deployment. When the app isn't registered, the
@@ -92,7 +102,8 @@ callback URIs. On a self-hosted instance, make your account an administrator
 first (`autogpt-admin promote you@example.com`, see the platform's getting
 started guide).
 
-The app belongs to the account that registers it, so register it from an
+The app belongs to the account that registers it (the installer's has no
+owner, and is not affected by this), so register it from an
 account that will stay. That account can't be erased while other accounts
 are signed in through the app: the erasure stops and asks for the app to be
 moved to another owner first, which today is a change to

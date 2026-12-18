@@ -69,10 +69,15 @@ def is_local_pc_app(client_id: str) -> bool:
 
 
 async def ensure_local_executor_oauth_app(
-    owner_id: str,
+    owner_id: str | None,
 ) -> Literal["created", "existing"]:
     """Register the executor's public OAuth app unless one with its client
-    id exists: "created", or "existing" for one left as it is."""
+    id exists: "created", or "existing" for one left as it is.
+
+    `owner_id` is None for the registration an install makes before any
+    account exists. The idle-client cleanup spares this app, which is what
+    keeps an app without an owner from being taken for a self-registered one.
+    """
     client_id = ChatConfig().local_pc_executor_oauth_client_id
     if await OAuthApplication.prisma().find_unique(where={"clientId": client_id}):
         return "existing"
