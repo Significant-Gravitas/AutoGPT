@@ -17,9 +17,8 @@ export function startPresenceReports() {
   const tabID = crypto.randomUUID();
   let lastInputAt = Date.now();
   let reportedInUse = false;
-  // An "in use" report still on its way, which could land after a later
-  // "left" and undo it.
-  let pendingInUse: Promise<void> | null = null;
+  // Reports go out at once and can land out of order; each knows its place.
+  let sentCount = 0;
 
   function isInUse() {
     return (
@@ -31,30 +30,24 @@ export function startPresenceReports() {
 
   function send(active: boolean) {
     reportedInUse = active;
-    const request = postPushReportWhetherAWebTabIsInUse(
+    sentCount += 1;
+    const number = sentCount;
+    postPushReportWhetherAWebTabIsInUse(
       { tab_id: tabID, active },
       { keepalive: true },
     ).then(
-      () => undefined,
+      () => {
+        // A later report of the other state may have landed first, and this
+        // one has just undone it, so the latest state is said again.
+        if (number < sentCount && active !== reportedInUse) send(reportedInUse);
+      },
       () => {
         // A lost "in use" report only means the phone rings as it would
         // without one. A lost "left" report would keep the phone quiet until
         // the backend forgets the tab, so the next report says it again.
-        if (!active) reportedInUse = true;
+        if (!active && number === sentCount) reportedInUse = true;
       },
     );
-    if (active) {
-      pendingInUse = request;
-      request.then(() => {
-        if (pendingInUse === request) pendingInUse = null;
-      });
-      return;
-    }
-    // "Left" goes out at once, so a closing page still sends it. If an "in
-    // use" report was still on its way, say "left" again once it has landed.
-    pendingInUse?.then(() => {
-      if (!reportedInUse) send(false);
-    });
   }
 
   function report() {

@@ -110,6 +110,41 @@ describe("WebPresenceReporter", () => {
     expect(reports[2]).toEqual({ tab_id: reports[0].tab_id, active: false });
   });
 
+  test("a left report that lands after a newer in-use one is undone", async () => {
+    let land: () => void = () => undefined;
+    let slowNext = false;
+    server.use(
+      http.post("*/api/push/web-presence", async ({ request }) => {
+        const report = (await request.json()) as Report;
+        reports.push(report);
+        if (slowNext) {
+          slowNext = false;
+          await new Promise<void>((resolve) => {
+            land = resolve;
+          });
+        }
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    signIn();
+    render(<WebPresenceReporter />);
+    await waitFor(() => expect(reports).toHaveLength(1));
+
+    slowNext = true;
+    focused = false;
+    window.dispatchEvent(new Event("blur"));
+    await waitFor(() => expect(reports).toHaveLength(2));
+    focused = true;
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(reports).toHaveLength(3));
+    expect(reports[2].active).toBe(true);
+
+    land();
+
+    await waitFor(() => expect(reports).toHaveLength(4));
+    expect(reports[3]).toEqual({ tab_id: reports[0].tab_id, active: true });
+  });
+
   test("a touch on a tab that was left reports it in use again", async () => {
     focused = false;
     signIn();
