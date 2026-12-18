@@ -1394,7 +1394,12 @@ async def update_agent_version_in_library(
         tenancy = (library_agent.organizationId, library_agent.teamId)
         moved: prisma.types.LibraryAgentUpdateInput = {}
         if version_tenancy is not None and version_tenancy != tenancy:
-            moved = await _entry_moved_to(library_agent, *version_tenancy, tx)
+            moved = await _entry_moved_to(
+                library_agent,
+                organization_id=version_tenancy[0],
+                team_id=version_tenancy[1],
+                client=tx,
+            )
             tenancy = version_tenancy
             scope_key = library_scope_key(*version_tenancy)
 
@@ -2078,9 +2083,10 @@ async def _move_entry_to_version_tenancy(
 
 async def _entry_moved_to(
     entry: prisma.models.LibraryAgent,
+    *,
     organization_id: str,
     team_id: str | None,
-    client: prisma.Prisma | None = None,
+    client: prisma.Prisma,
 ) -> prisma.types.LibraryAgentUpdateInput:
     """The columns that put *entry* in *organization_id* and *team_id*, out of
     a folder of its old org, as `_move_entry_to_version_tenancy` moves it."""
@@ -2089,7 +2095,7 @@ async def _entry_moved_to(
         "Team": {"connect": {"id": team_id}} if team_id else {"disconnect": True},
     }
     if await _leaves_folder(
-        entry.folderId, entry.organizationId, organization_id, client
+        entry.folderId, entry.organizationId, organization_id, client=client
     ):
         moved["Folder"] = {"disconnect": True}
     return moved
