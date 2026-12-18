@@ -1,8 +1,12 @@
 import io
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -64,7 +68,65 @@ class AssignPartsTests(unittest.TestCase):
                 parse_part(spec)
 
 
+# Like the backend's own server fixture (backend/conftest.py).
+ASYNC_SERVER = """import os
+
+import pytest_asyncio
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def server():
+    with open(os.environ["SERVER_STARTS"], "a") as starts:
+        starts.write("started\\n")
+    yield
+"""
+
+
+def _pytest_asyncio_major() -> int:
+    try:
+        return int(metadata.version("pytest-asyncio").split(".")[0])
+    except metadata.PackageNotFoundError:
+        return 0
+
+
 class RequestTheServerTests(unittest.TestCase):
+    # CI runs these with the backend's dependencies, where it never skips;
+    # validate_junit.py fails any skip there that isn't allowed.
+    @unittest.skipIf(
+        _pytest_asyncio_major() < 1, "needs the backend's pytest-asyncio (1.x)"
+    )
+    def test_the_async_session_server_starts_for_tests_that_never_ask(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "conftest.py").write_text(ASYNC_SERVER)
+            (root / "x_test.py").write_text(
+                "def test_sync():\n    pass\n\n\nasync def test_async():\n    pass\n"
+            )
+            (root / "durations.json").write_text("{}")
+            result = subprocess.run(
+                [
+                    *(sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"),
+                    *("-p", "pytest_asyncio.plugin", "-p", "backend_test_split"),
+                    *("-o", "asyncio_mode=auto"),
+                    *("-o", "asyncio_default_fixture_loop_scope=session"),
+                    *("-o", "asyncio_default_test_loop_scope=session"),
+                    *("--test-part=group:1/1", "--test-durations=durations.json"),
+                    *("--test-part-server", "x_test.py"),
+                ],
+                cwd=root,
+                env={
+                    **os.environ,
+                    "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+                    "PYTHONPATH": str(backend_test_split.SCRIPTS),
+                    "SERVER_STARTS": str(root / "starts"),
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("2 passed", result.stdout)
+            self.assertEqual((root / "starts").read_text().splitlines(), ["started"])
+
     def test_each_test_requests_the_server_before_its_own_fixtures_once(self):
         # As pytest gives them: a function's parametrized tests share one list.
         shared = ["graph", "user"]
