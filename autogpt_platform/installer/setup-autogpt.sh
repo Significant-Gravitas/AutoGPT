@@ -498,7 +498,10 @@ run_docker() {
     LOG_FILE="$REPO_DIR/autogpt_platform/logs/docker_setup.log"
     
     if $DOCKER_COMPOSE_CMD up -d > "$LOG_FILE" 2>&1; then
-        check_backend_running && register_local_executor_app
+        check_backend_running
+        # Tried even when the backend hasn't answered yet: registering needs
+        # only its container and the database, and a failure says how to retry.
+        register_local_executor_app
         print_color "GREEN" "✓ Services started successfully!"
     else
         print_color "RED" "Docker compose failed. Check log file for details: $LOG_FILE"

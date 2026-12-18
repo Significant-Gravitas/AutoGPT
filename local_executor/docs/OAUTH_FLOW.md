@@ -86,10 +86,13 @@ public-client support, which a deployment has from #13050 on (see
 `python -m backend.cli.register_local_executor_app` in the `rest_server`
 container (`poetry run register-local-executor-app` from
 `autogpt_platform/backend`). No account exists yet at that point, so the app
-has no owner. It is the same definition as below, running it again changes
-nothing, and the 30-day cleanup of idle ownerless apps skips the app with the
-configured Local PC client ID. If the step fails, the installer says so and the
-platform still works; run the command again, or use the admin area.
+has no owner. It is the same definition as below, and running it again changes
+nothing. The platform knows the app by its client ID, the one its Local PC
+setting names, so it never takes it for a client that registered itself: it
+may grant `CONNECT_LOCAL_EXECUTOR`, it keeps working with self-registration
+turned off (`OAUTH_DYNAMIC_CLIENT_REGISTRATION=false`), and the 30-day cleanup
+of idle ownerless apps skips it. If the step fails, the installer says so and
+the platform still works; run the command again, or use the admin area.
 
 **From the admin area.** An administrator opens **Admin › OAuth Apps**
 (`/admin/oauth-apps`). The **Local PC sign-in** card at the top says whether

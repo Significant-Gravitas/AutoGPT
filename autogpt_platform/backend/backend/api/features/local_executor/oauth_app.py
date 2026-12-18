@@ -3,10 +3,11 @@
 
 The executor is the public OAuth client named by
 ``ChatConfig.local_pc_executor_oauth_client_id``. Each deployment registers
-it in its own database: an admin through ``POST /api/oauth/admin/local-executor``
-on a real deployment, and the preview seed (``seed-preview-marketplace``) on a
-preview. Both write the row defined here, and
-``GET /api/oauth/admin/local-executor`` holds a deployment's row to it.
+it in its own database: the installer through ``register-local-executor-app``
+on a self-hosted install, an admin through
+``POST /api/oauth/admin/local-executor``, and the preview seed
+(``seed-preview-marketplace``) on a preview. All of them write the row defined
+here, and ``GET /api/oauth/admin/local-executor`` holds a deployment's row to it.
 """
 
 import asyncio
@@ -64,7 +65,9 @@ class RegistrationCheck(BaseModel):
 def is_local_pc_app(client_id: str) -> bool:
     """Whether `client_id` is this deployment's own app for connecting a
     computer. The consent page asks about the computer for it, where any
-    other app gets the page that names the app and lists what it asks for."""
+    other app gets the page that names the app and lists what it asks for,
+    and the OAuth routes don't take its row for a self-registered app when it
+    has no owner."""
     return client_id == ChatConfig().local_pc_executor_oauth_client_id
 
 
@@ -75,8 +78,9 @@ async def ensure_local_executor_oauth_app(
     id exists: "created", or "existing" for one left as it is.
 
     `owner_id` is None for the registration an install makes before any
-    account exists. The idle-client cleanup spares this app, which is what
-    keeps an app without an owner from being taken for a self-registered one.
+    account exists. The OAuth routes take that row for this deployment's own
+    app, not one that registered itself (``is_self_registered``), and the
+    idle-client cleanup spares it.
     """
     client_id = ChatConfig().local_pc_executor_oauth_client_id
     if await OAuthApplication.prisma().find_unique(where={"clientId": client_id}):

@@ -1,3 +1,5 @@
+import pytest
+
 from backend.api.features.local_executor.oauth_app import RegistrationCheck
 
 from . import register_local_executor_app as cli
@@ -46,4 +48,16 @@ async def test_an_app_that_cannot_sign_in_fails_the_run(mocker, capsys):
     assert await cli._run() == 1
 
     assert "it is turned off" in capsys.readouterr().err
+    disconnect.assert_awaited_once()
+
+
+async def test_a_registration_that_raises_disconnects_and_fails_the_run(mocker):
+    """The installer reads a non-zero exit as a failed step: an exception out
+    of the run is one, and the connection is closed first."""
+    ensure, disconnect = _patch(mocker)
+    ensure.side_effect = ConnectionError("database unavailable")
+
+    with pytest.raises(ConnectionError):
+        await cli._run()
+
     disconnect.assert_awaited_once()

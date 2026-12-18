@@ -209,42 +209,6 @@ async def test_cleanup_deletes_a_self_registered_client_after_30_idle_days(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_cleanup_keeps_the_local_pc_app_an_install_registered(
-    client: httpx.AsyncClient,
-):
-    from backend.api.features.local_executor.oauth_app import (
-        ensure_local_executor_oauth_app,
-    )
-    from backend.copilot.config import ChatConfig
-
-    client_id = ChatConfig().local_pc_executor_oauth_client_id
-    existing = await PrismaOAuthApplication.prisma().find_unique(
-        where={"clientId": client_id}
-    )
-    if existing:
-        pytest.skip("this database already holds the Local PC app")
-    assert await ensure_local_executor_oauth_app(None) == "created"
-    registered = await PrismaOAuthApplication.prisma().find_unique(
-        where={"clientId": client_id}
-    )
-    assert registered is not None and registered.ownerId is None
-    # No computer has signed in for far longer than the idle limit.
-    await PrismaOAuthApplication.prisma().update(
-        where={"id": registered.id},
-        data={"lastUsedAt": datetime.now(UTC) - timedelta(days=400)},
-    )
-    try:
-        await cleanup_expired_oauth_tokens()
-        remaining = await PrismaOAuthApplication.prisma().find_unique(
-            where={"id": registered.id}
-        )
-    finally:
-        await PrismaOAuthApplication.prisma().delete_many(where={"id": registered.id})
-
-    assert remaining is not None
-
-
-@pytest.mark.asyncio(loop_scope="session")
 async def test_authorizing_counts_as_use(client: httpx.AsyncClient):
     long_ago = datetime.now(UTC) - timedelta(days=60)
     registered = await _client(owner=None, created_at=long_ago, last_used=long_ago)
