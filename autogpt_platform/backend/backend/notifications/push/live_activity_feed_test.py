@@ -13,7 +13,7 @@ from backend.copilot.response_model import (
 )
 from backend.data.mobile_live_activity import LiveActivityDTO
 from backend.notifications.push import live_activity_feed
-from backend.notifications.push.apns_sender import ApnsCredentials
+from backend.notifications.push.apns_sender import ApnsCredentials, PushOutcome
 from backend.notifications.push.live_activity_feed import (
     LOOKUP_RETRY_SECONDS,
     LOOKUP_WINDOW_SECONDS,
@@ -65,7 +65,11 @@ def db(mocker) -> MagicMock:
 
 @pytest.fixture
 def pushed(mocker) -> AsyncMock:
-    return mocker.patch.object(live_activity_feed, "push_content", AsyncMock())
+    return mocker.patch.object(
+        live_activity_feed,
+        "push_content",
+        AsyncMock(return_value=PushOutcome(delivered=[ACTIVITY.push_token])),
+    )
 
 
 def step(call_id: str, name: str) -> list:
@@ -202,3 +206,20 @@ async def test_close_cancels_a_waiting_push(clock, db, pushed, mocker):
 
     assert feed._task is not None and feed._task.cancelled()
     assert pushed.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_step_apple_could_not_take_goes_again(clock, db, pushed):
+    pushed.side_effect = [
+        PushOutcome(busy=[ACTIVITY.push_token]),
+        PushOutcome(delivered=[ACTIVITY.push_token]),
+    ]
+    feed = LiveActivityFeed(CREDENTIALS, "user-a", "chat-a", clock=clock)
+
+    for chunk in step("c1", "Reading your inbox"):
+        feed.observe(chunk)
+    await settle(feed)
+
+    texts = [call.args[3].text for call in pushed.await_args_list]
+    assert texts == ["Reading your inbox", "Reading your inbox"]
+    assert clock.now == 1000 + MIN_INTERVAL_SECONDS

@@ -98,11 +98,14 @@ class LiveActivityFeed:
                     await sleep(LOOKUP_RETRY_SECONDS)
                     continue
                 content = self._tracker.content
-                self._sent = content
                 self._last_push_at = self._clock()
-                await push_content(
+                outcome = await push_content(
                     self._credentials, self._user_id, activities, content, "update"
                 )
+                # When Apple could take none of them just now, the step stays
+                # pending and goes again once the interval has passed.
+                if outcome.delivered or not outcome.busy:
+                    self._sent = content
         except Exception:
             logger.exception(f"Live Activity update failed for {self._session_id}")
 

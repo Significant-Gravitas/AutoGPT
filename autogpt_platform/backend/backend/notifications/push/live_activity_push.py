@@ -103,7 +103,12 @@ async def finish_live_activities(
         if not activities:
             return
         content = await _final_content(
-            user_id, session_id, status, cancelled, turn_origin
+            user_id,
+            session_id,
+            status,
+            cancelled,
+            turn_origin,
+            ended_at=ended_at if ended_at is not None else time.time(),
         )
         if content.phase == "needs_you":
             # No later push of this turn would bring it, so it is retried too.
@@ -128,17 +133,21 @@ async def _final_content(
     status: Literal["completed", "failed"],
     cancelled: bool,
     turn_origin: str | None,
+    *,
+    ended_at: float,
 ) -> ActivityContent:
     if cancelled:
-        return ActivityContent(phase="stopped", ended_at=time.time())
+        return ActivityContent(phase="stopped", ended_at=ended_at)
     db = get_database_manager_async_client()
     if await db.get_pending_reviews_for_chat_session(session_id, user_id):
         return ActivityContent(phase="needs_you")
     if status == "failed":
-        return ActivityContent(phase="failed", ended_at=time.time())
+        return ActivityContent(phase="failed", ended_at=ended_at)
     context = await load_reply_context(user_id, session_id, status, turn_origin)
-    question = first_line(context.question_text) if context else None
-    if question:
-        return ActivityContent(phase="needs_you", text=question)
+    if context and context.question_text:
+        # Waits on the person even when no line of it reads as text.
+        return ActivityContent(
+            phase="needs_you", text=first_line(context.question_text)
+        )
     reply = first_line(context.reply_text) if context else None
-    return ActivityContent(phase="done", text=reply, ended_at=time.time())
+    return ActivityContent(phase="done", text=reply, ended_at=ended_at)

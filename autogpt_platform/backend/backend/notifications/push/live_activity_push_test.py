@@ -242,3 +242,27 @@ async def test_gone_tokens_are_forgotten_for_that_user(db, apns):
     # By token: an activity that sent a new one since keeps it.
     db.delete_gone_live_activities.assert_awaited_once_with("user-a", ["aa" * 32])
     db.delete_live_activities.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_question_with_no_text_line_still_needs_you(db, apns, reply):
+    reply.return_value = reply.return_value.model_copy(
+        update={"question_text": "```\nmain or dev?\n```"}
+    )
+
+    await finish_live_activities("user-a", "chat-a", "completed", False, "chat")
+
+    [aps] = sent(apns)
+    assert aps["event"] == "update"
+    assert aps["content-state"] == {"phase": "needs_you"}
+    db.delete_live_activities.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_end_carries_when_the_turn_ended(db, apns, reply):
+    await finish_live_activities(
+        "user-a", "chat-a", "completed", False, "chat", ended_at=REGISTERED_AT + 30
+    )
+
+    [aps] = sent(apns)
+    assert aps["content-state"]["endedAt"] == REGISTERED_AT + 30

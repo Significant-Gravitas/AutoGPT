@@ -97,6 +97,8 @@ class PushOutcome(BaseModel):
     delivered: list[str] = []
     # These will never reach a phone again.
     gone: list[str] = []
+    # Apple could not take these just now; they may go later.
+    busy: list[str] = []
 
 
 async def send_live_activity_pushes(
@@ -128,6 +130,7 @@ async def send_live_activity_pushes(
                 failed.append(push)
         delay = next(delays, None) if failed else None
         if delay is None:
+            outcome.busy = [push.push_token for push in failed]
             break
         await sleep(delay)
         pending = failed
