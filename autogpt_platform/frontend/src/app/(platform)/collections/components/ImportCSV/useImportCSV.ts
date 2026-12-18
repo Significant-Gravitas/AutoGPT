@@ -83,7 +83,9 @@ export function useImportCSV({ collectionID, collectionName }: Args) {
       const result = okData(response);
       if (!result) return;
       toast(importToast(result, collectionName ?? result.collection.name));
-      close();
+      // A file chosen while this one imported stays open.
+      const current = showing.current === file;
+      if (current) close();
       await queryClient.invalidateQueries({
         predicate: (query) => {
           const key = String(query.queryKey[0]);
@@ -92,7 +94,9 @@ export function useImportCSV({ collectionID, collectionName }: Args) {
           );
         },
       });
-      if (!collectionID) router.push(`/collections/${result.collection.id}`);
+      if (!collectionID && current && showing.current === null) {
+        router.push(`/collections/${result.collection.id}`);
+      }
     } catch (error) {
       failed("Couldn't import that file", error);
     }

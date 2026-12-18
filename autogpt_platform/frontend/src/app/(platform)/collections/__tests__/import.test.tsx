@@ -197,6 +197,37 @@ test("into an existing collection, its own fields keep their types, a new one ta
   expect(push).not.toHaveBeenCalled();
 });
 
+test("an import that finishes after its file was replaced leaves the new file open", async () => {
+  serveImport({});
+  let finish: (() => void) | undefined;
+  server.use(
+    http.post(`${API}/collections/import`, async () => {
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      return HttpResponse.json({ collection: CREATED, added: 2 });
+    }),
+  );
+  render(<ImportCSV />);
+
+  const first = await chooseFile();
+  await userEvent.click(
+    await within(first).findByRole("button", { name: "Import 2 rows" }),
+  );
+  await waitFor(() => expect(finish).toBeDefined());
+  await userEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+  await userEvent.upload(
+    screen.getByLabelText("Choose a CSV file"),
+    new File([FILE], "b.csv", { type: "text/csv" }),
+  );
+  await screen.findByText("b.csv: 2 rows.");
+  finish?.();
+
+  await waitFor(() => expect(toast).toHaveBeenCalled());
+  expect(screen.getByText("b.csv: 2 rows.")).toBeTruthy();
+  expect(push).not.toHaveBeenCalled();
+});
+
 test("a preview that answers after its dialog closed never shows for the next file", async () => {
   serveImport({});
   const answer: Record<string, () => void> = {};
