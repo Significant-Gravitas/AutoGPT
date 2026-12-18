@@ -69,6 +69,14 @@ from backend.data.subscription_upgrade_models import (
     StoredUpgradePreview,
     UpgradePreviewUnavailable,
 )
+from backend.data.top_up_payment import (
+    accept_open_dispute,
+    alert_activation_not_confirmed,
+    close_unactivated_top_up,
+    closed_without_credits,
+    top_up_payment_metadata,
+    unactivated_top_up,
+)
 from backend.data.user import get_user_by_id, get_user_email_by_id
 from backend.data.wallet_payment_state import invoice_paid_from_wallet
 from backend.notifications.queue import queue_notification_async
@@ -437,6 +445,20 @@ class UserCreditBase(ABC):
         are disabled.
         """
         return []
+
+    async def activate_paid_top_up(
+        self, user_id: str, transaction_key: str, payment_intent: stripe.PaymentIntent
+    ) -> int | None:
+        """Activate the inactive top-up *payment_intent* paid for, as the
+        top-up itself does once its charge succeeds: its credits added, keyed
+        by the payment, the payment stored. The balance; None when the
+        transaction was no longer inactive under *transaction_key*."""
+        return await self._enable_transaction(
+            transaction_key=transaction_key,
+            user_id=user_id,
+            metadata=SafeJson({"payment_intent": payment_intent}),
+            new_transaction_key=payment_intent.id,
+        )
 
     @staticmethod
     def time_now() -> datetime:
@@ -1230,15 +1252,17 @@ class UserCredit(UserCreditBase):
     async def _find_top_up(
         self, request: stripe.Refund | stripe.Dispute
     ) -> CreditTransaction | None:
-        transaction = await CreditTransaction.prisma().find_first(
-            where={
-                "transactionKey": str(request.payment_intent),
-                "isActive": True,
-                "type": CreditTransactionType.TOP_UP,
-            }
-        )
+        active_top_up: CreditTransactionWhereInput = {
+            "transactionKey": str(request.payment_intent),
+            "isActive": True,
+            "type": CreditTransactionType.TOP_UP,
+        }
+        transaction = await CreditTransaction.prisma().find_first(where=active_top_up)
         if transaction:
             return transaction
+        if request.payment_intent and await self._settle_unactivated_top_up(request):
+            # None when the top-up was closed without credits.
+            return await CreditTransaction.prisma().find_first(where=active_top_up)
         # A Checkout top-up stays keyed by its session until fulfilled, so a miss
         # raises (Stripe retries) unless the payment cannot have bought credits.
         if not request.payment_intent or not await self._paid_invoice_without_credits(
@@ -1255,6 +1279,32 @@ class UserCredit(UserCreditBase):
             f"{request.payment_intent} paid a subscription invoice, which grants no credits"
         )
         return None
+
+    async def _settle_unactivated_top_up(
+        self, request: stripe.Refund | stripe.Dispute
+    ) -> bool:
+        """Settle *request* against a paid top-up whose credits were never
+        activated: a dispute closes the top-up without credits and is
+        accepted, since the customer never had them; a refund activates it,
+        for the refund to be taken back as from any top-up. True when the
+        payment was such a top-up, whatever was left to do."""
+        payment_intent_id = str(request.payment_intent)
+        top_up = await unactivated_top_up(payment_intent_id)
+        if top_up is None:
+            if not await closed_without_credits(payment_intent_id):
+                return False
+        elif isinstance(request, stripe.Refund) and not top_up.account_erased:
+            await self.activate_paid_top_up(
+                top_up.transaction.userId,
+                top_up.transaction.transactionKey,
+                top_up.payment_intent,
+            )
+            return True
+        elif not await close_unactivated_top_up(top_up, request.id):
+            return True  # Activated first: handled as for any top-up.
+        if isinstance(request, stripe.Dispute):
+            await accept_open_dispute(request)
+        return True
 
     async def _paid_invoice_without_credits(self, payment_intent_id: str) -> bool:
         # With the grant on, a paid subscription invoice buys credits too.
@@ -1371,6 +1421,11 @@ class UserCredit(UserCreditBase):
                             "enabled": True,
                             "allow_redirects": "never",
                         },
+                        # What the payment is for, kept by Stripe even if the
+                        # transaction is never activated (top_up_reconciliation).
+                        metadata=top_up_payment_metadata(
+                            transaction_key, user_id, top_up_type
+                        ),
                     )
                     if payment_intent.status == "succeeded":
                         successful_transaction = SafeJson(
@@ -1406,12 +1461,21 @@ class UserCredit(UserCreditBase):
                 f"Out of {len(payment_methods)} payment methods tried, none is supported"
             )
 
-        activation = await self._enable_transaction(
-            transaction_key=transaction_key,
-            new_transaction_key=new_transaction_key,
-            user_id=user_id,
-            metadata=successful_transaction,
-        )
+        try:
+            activation = await self._enable_transaction(
+                transaction_key=transaction_key,
+                new_transaction_key=new_transaction_key,
+                user_id=user_id,
+                metadata=successful_transaction,
+            )
+        except Exception as error:
+            # The card was charged, so the credits are owed: reported once,
+            # for the reconciliation job to finish. A card check charged nothing.
+            if charged is not None:
+                await alert_activation_not_confirmed(
+                    transaction_key, str(charged.id), amount, top_up_type, error
+                )
+            raise
         # ``_enable_transaction`` returns None when the transaction is missing
         # or already active — skip the conversion event in that no-op case so
         # webhook/retry replays don't double-emit.

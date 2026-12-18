@@ -1,0 +1,292 @@
+"""A fake Stripe for the end-to-end tests of paid top-ups whose credits were
+never activated (`top_up_reconciliation_e2e_test`), served over HTTP from the
+test's own process at the API base the Stripe SDK is pointed at.
+
+It models what those flows call: each customer's one card, off-session
+charges (succeeded, or declined for a customer the test marks), listing and
+reading payments and their charges, and accepting a dispute. It keeps every
+request, so a test reads "one charge" and "nothing written" from it. Anything
+else is answered 404 "Not modelled", and kept too."""
+
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+from uuid import uuid4
+
+from pydantic import BaseModel
+
+# `stripe_client.api_base_override` honours an API base only beside a test key.
+STRIPE_KEY = "sk_test_paid_top_ups"  # pragma: allowlist secret
+# The longest a held charge read waits for the test to let it go.
+HELD_SECONDS = 60.0
+
+
+class StripeRequest(BaseModel):
+    method: str
+    path: str
+    fields: dict[str, str]
+
+
+class FakeStripe:
+    """Stripe's API as a paid top-up, the reconciliation job and the
+    dispute and refund webhooks call it."""
+
+    def __init__(self) -> None:
+        self.requests: list[StripeRequest] = []
+        # The payments the platform's charges made, as (customer, payment id).
+        self._charged: list[tuple[str, str]] = []
+        self._payments: dict[str, dict[str, Any]] = {}
+        self._charges: dict[str, dict[str, Any]] = {}
+        self._declining: set[str] = set()
+        self._lock = threading.Lock()
+        self._holding = False
+        self._held = threading.Event()
+        self._released = threading.Event()
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(self))
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self.url = f"http://127.0.0.1:{self._server.server_port}"
+
+    def open(self) -> None:
+        self._thread.start()
+
+    def close(self) -> None:
+        self._released.set()
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=10)
+
+    # ---- What the test sets up or does at Stripe's end ---- #
+
+    def decline(self, customer: str) -> None:
+        """Decline every charge of *customer*'s card from now on."""
+        with self._lock:
+            self._declining.add(customer)
+
+    def refund(self, payment_id: str, cents: int) -> str:
+        """Refund *cents* of a payment's charge, as the Dashboard does."""
+        with self._lock:
+            charge = self._charges[self._payments[payment_id]["latest_charge"]]
+            charge["amount_refunded"] += cents
+            charge["refunded"] = charge["amount_refunded"] >= charge["amount"]
+        return f"re_{uuid4().hex[:24]}"
+
+    def dispute(self, payment_id: str) -> str:
+        """Dispute a payment's charge, as the cardholder's bank does."""
+        with self._lock:
+            self._charges[self._payments[payment_id]["latest_charge"]][
+                "disputed"
+            ] = True
+        return f"dp_{uuid4().hex[:24]}"
+
+    def name_another_payer(self, payment_id: str, user_id: str) -> None:
+        """Make a payment's metadata name *user_id* as its payer."""
+        with self._lock:
+            self._payments[payment_id]["metadata"]["user_id"] = user_id
+
+    def add_payment(self, customer: str, amount: int, metadata: dict[str, str]) -> str:
+        """A payment that succeeded without going through the platform."""
+        with self._lock:
+            return self._new_payment(customer, amount, metadata, "succeeded")["id"]
+
+    def hold_charge_reads(self) -> None:
+        """Answer each charge read only once `release` is called, with the
+        charge as it was when the read came in."""
+        with self._lock:
+            self._holding = True
+
+    def wait_until_a_charge_read_is_held(self, timeout: float = HELD_SECONDS) -> bool:
+        return self._held.wait(timeout)
+
+    def release(self) -> None:
+        self._released.set()
+
+    # ---- What the test reads ---- #
+
+    def charges(self, customer: str) -> list[StripeRequest]:
+        """Every charge *customer*'s card was asked for."""
+        with self._lock:
+            return [
+                r
+                for r in self.requests
+                if r.method == "POST"
+                and r.path == "/v1/payment_intents"
+                and r.fields.get("customer") == customer
+            ]
+
+    def payments_charged(self, customer: str) -> list[str]:
+        """The payments *customer*'s charges made, declined ones included."""
+        with self._lock:
+            return [p for c, p in self._charged if c == customer]
+
+    def mark(self) -> int:
+        with self._lock:
+            return len(self.requests)
+
+    def writes_since(self, mark: int) -> list[StripeRequest]:
+        with self._lock:
+            return [r for r in self.requests[mark:] if r.method != "GET"]
+
+    # ---- The API ---- #
+
+    def answer(self, method: str, path: str, fields: dict[str, str]) -> tuple[int, Any]:
+        with self._lock:
+            self.requests.append(StripeRequest(method=method, path=path, fields=fields))
+        parts = path.strip("/").split("/")
+        if method == "GET" and path == "/v1/payment_methods":
+            return 200, _listed("/v1/payment_methods", [_card(fields["customer"])])
+        if method == "POST" and path == "/v1/payment_intents":
+            return self._charge(fields)
+        if method == "GET" and path == "/v1/payment_intents":
+            return 200, self._list_payments(fields)
+        if (
+            method == "GET"
+            and parts[:2] == ["v1", "payment_intents"]
+            and len(parts) == 3
+        ):
+            return self._read(self._payments, parts[2])
+        if method == "GET" and parts[:2] == ["v1", "charges"] and len(parts) == 3:
+            return self._read_charge(parts[2])
+        if (
+            method == "POST"
+            and parts[:2] == ["v1", "disputes"]
+            and parts[3:] == ["close"]
+        ):
+            return 200, {"id": parts[2], "object": "dispute", "status": "lost"}
+        return 404, _error("invalid_request_error", f"Not modelled: {method} {path}")
+
+    def _charge(self, fields: dict[str, str]) -> tuple[int, Any]:
+        customer = fields["customer"]
+        metadata = {
+            key[len("metadata[") : -1]: value
+            for key, value in fields.items()
+            if key.startswith("metadata[")
+        }
+        with self._lock:
+            declined = customer in self._declining
+            payment = self._new_payment(
+                customer,
+                int(fields["amount"]),
+                metadata,
+                "requires_payment_method" if declined else "succeeded",
+            )
+            self._charged.append((customer, payment["id"]))
+        if declined:
+            error = _error("card_error", "Your card has insufficient funds.")
+            error["error"].update(
+                code="card_declined",
+                decline_code="insufficient_funds",
+                payment_intent=payment,
+            )
+            return 402, error
+        return 200, payment
+
+    def _new_payment(
+        self, customer: str, amount: int, metadata: dict[str, str], status: str
+    ) -> dict[str, Any]:
+        payment_id = f"pi_{uuid4().hex[:24]}"
+        charge_id = f"ch_{uuid4().hex[:24]}" if status == "succeeded" else None
+        if charge_id:
+            self._charges[charge_id] = {
+                "id": charge_id,
+                "object": "charge",
+                "amount": amount,
+                "amount_refunded": 0,
+                "refunded": False,
+                "disputed": False,
+                "payment_intent": payment_id,
+                "livemode": False,
+            }
+        self._payments[payment_id] = {
+            "id": payment_id,
+            "object": "payment_intent",
+            "status": status,
+            "amount": amount,
+            "currency": "usd",
+            "customer": customer,
+            "description": "AutoGPT Platform Credits",
+            "metadata": metadata,
+            "latest_charge": charge_id,
+            "invoice": None,
+            "created": int(time.time()),
+            "livemode": False,
+        }
+        return self._payments[payment_id]
+
+    def _list_payments(self, fields: dict[str, str]) -> dict[str, Any]:
+        since = int(fields.get("created[gte]", "0"))
+        with self._lock:
+            listed = [
+                p
+                for p in self._payments.values()
+                if p["customer"] == fields.get("customer") and p["created"] >= since
+            ]
+        return _listed("/v1/payment_intents", listed)
+
+    def _read(self, store: dict[str, dict[str, Any]], key: str) -> tuple[int, Any]:
+        with self._lock:
+            found = store.get(key)
+            answer = json.loads(json.dumps(found)) if found else None
+        if answer is None:
+            return 404, _error("invalid_request_error", f"No such object: {key}")
+        return 200, answer
+
+    def _read_charge(self, charge_id: str) -> tuple[int, Any]:
+        status, charge = self._read(self._charges, charge_id)
+        with self._lock:
+            holding = self._holding
+        if holding:
+            self._held.set()
+            self._released.wait(HELD_SECONDS)
+        return status, charge
+
+
+def _card(customer: str) -> dict[str, Any]:
+    return {
+        "id": f"pm_card_{customer}",
+        "object": "payment_method",
+        "type": "card",
+        "customer": customer,
+        "card": {"brand": "visa", "last4": "4242", "exp_month": 12, "exp_year": 2040},
+        "livemode": False,
+    }
+
+
+def _listed(url: str, data: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"object": "list", "url": url, "has_more": False, "data": data}
+
+
+def _error(kind: str, message: str) -> dict[str, Any]:
+    return {"error": {"type": kind, "message": message}}
+
+
+def _handler(fake: FakeStripe) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            url = urlparse(self.path)
+            self._send(*fake.answer("GET", url.path, _fields(url.query)))
+
+        def do_POST(self) -> None:
+            url = urlparse(self.path)
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length).decode()
+            self._send(*fake.answer("POST", url.path, _fields(body)))
+
+        def _send(self, status: int, body: Any) -> None:
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            """Quiet: the test reads the requests, not a request log."""
+
+    return Handler
+
+
+def _fields(encoded: str) -> dict[str, str]:
+    return {key: values[0] for key, values in parse_qs(encoded).items()}
