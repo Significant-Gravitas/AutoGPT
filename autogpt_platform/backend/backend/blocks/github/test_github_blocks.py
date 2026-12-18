@@ -1842,3 +1842,37 @@ class TestGithubReplyToComment:
                         comment_type="issue",
                     )
                 )
+
+    def test_review_comment_reply_rejects_mismatched_pr(self):
+        comment_url = "https://api.github.com/repos/owner/repo/pulls/comments/123"
+        api = _FakeApi(
+            responses={
+                comment_url: {
+                    "id": 123,
+                    "pull_request_url": "https://api.github.com/repos/owner/repo/pulls/8",
+                },
+            }
+        )
+        with mock.patch.object(issues, "get_api", lambda *a, **kw: api):
+            with pytest.raises(ValueError, match="not owner/repo#7"):
+                asyncio.run(
+                    issues.GithubReplyToCommentBlock.reply_to_comment(
+                        TEST_CREDENTIALS,
+                        "https://github.com/owner/repo/pull/7",
+                        123,
+                        "Fixed!",
+                        comment_type="review",
+                    )
+                )
+
+    @pytest.mark.parametrize(
+        "bad_url",
+        [
+            "https://ghes.example.com/owner/repo/issues/1",
+            "https://github.com/repos/owner/repo/issues/1",
+            "https://api.github.com/owner/repo/issues/1",
+        ],
+    )
+    def test_parse_issue_or_pr_url_rejects_invalid_origin_or_path_form(self, bad_url):
+        with pytest.raises(ValueError, match="Invalid GitHub issue or pull request URL"):
+            issues.GithubCommentBlock._parse_issue_or_pr_url(bad_url)

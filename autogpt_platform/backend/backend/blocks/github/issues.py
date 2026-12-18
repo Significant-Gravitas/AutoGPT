@@ -92,9 +92,11 @@ class GithubCommentBlock(Block):
         if "://" not in raw:
             raw = f"https://{raw}"
         parsed = urlparse(raw)
+        host = (parsed.hostname or "").lower()
         parts = [p for p in parsed.path.strip("/").split("/") if p]
         if (
-            len(parts) >= 5
+            host == "api.github.com"
+            and len(parts) >= 5
             and parts[0] == "repos"
             and parts[3] in ("issues", "pull", "pulls")
         ):
@@ -107,7 +109,11 @@ class GithubCommentBlock(Block):
                 kind,
                 parts[4],
             )
-        if len(parts) >= 4 and parts[2] in ("issues", "pull"):
+        if (
+            host in ("github.com", "www.github.com")
+            and len(parts) >= 4
+            and parts[2] in ("issues", "pull")
+        ):
             return (
                 parsed.scheme or "https",
                 parsed.netloc or "github.com",
@@ -240,6 +246,29 @@ class GithubReplyToCommentBlock(Block):
         )
 
     @staticmethod
+    def _verify_comment_target(
+        comment_target_url: str | None,
+        owner: str,
+        repo: str,
+        number: str,
+        comment_id: int,
+    ) -> None:
+        if not comment_target_url:
+            return
+        _s, _n, c_owner, c_repo, _c_kind, c_number = (
+            GithubCommentBlock._parse_issue_or_pr_url(comment_target_url)
+        )
+        if (c_owner.lower(), c_repo.lower(), c_number) != (
+            owner.lower(),
+            repo.lower(),
+            number,
+        ):
+            raise ValueError(
+                f"Comment {comment_id} belongs to {c_owner}/{c_repo}#{c_number}, "
+                f"not {owner}/{repo}#{number}."
+            )
+
+    @staticmethod
     async def reply_to_comment(
         credentials: GithubCredentials,
         issue_url: str,
@@ -262,6 +291,13 @@ class GithubReplyToCommentBlock(Block):
             )
             target_resp = await api.get(review_comment_url)
             target_comment = target_resp.json()
+            GithubReplyToCommentBlock._verify_comment_target(
+                target_comment.get("pull_request_url"),
+                owner,
+                repo,
+                number,
+                comment_id,
+            )
             root_comment_id = target_comment.get("in_reply_to_id") or comment_id
             endpoint = (
                 f"{GITHUB_API_URL}/repos/{owner}/{repo}"
@@ -277,20 +313,13 @@ class GithubReplyToCommentBlock(Block):
         )
         orig_resp = await api.get(orig_endpoint)
         orig_comment = orig_resp.json()
-        orig_issue_url = orig_comment.get("issue_url")
-        if orig_issue_url:
-            _s, _n, c_owner, c_repo, _c_kind, c_number = (
-                GithubCommentBlock._parse_issue_or_pr_url(orig_issue_url)
-            )
-            if (c_owner.lower(), c_repo.lower(), c_number) != (
-                owner.lower(),
-                repo.lower(),
-                number,
-            ):
-                raise ValueError(
-                    f"Comment {comment_id} belongs to {c_owner}/{c_repo}#{c_number}, "
-                    f"not {owner}/{repo}#{number}."
-                )
+        GithubReplyToCommentBlock._verify_comment_target(
+            orig_comment.get("issue_url"),
+            owner,
+            repo,
+            number,
+            comment_id,
+        )
         orig_body = (orig_comment.get("body") or "").strip()
         author = (orig_comment.get("user") or {}).get("login")
 
