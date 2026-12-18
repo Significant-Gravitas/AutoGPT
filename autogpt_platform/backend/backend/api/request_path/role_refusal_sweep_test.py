@@ -10,11 +10,13 @@ The routes these worlds can't call meaningfully are left out with a reason
 (``route_sweep.NOT_CALLED``); every other route is called.
 
 Someone still in the organization who is refused is told it is their role,
-never that their access is gone. Nothing answered to the member removed names
-one of the organization's rows, and on each route that reached into the
+never that their access is gone, and gets their answer on the routes every
+member uses (``route_sweep.ANCHORS``). Nothing answered to the member removed
+names one of the organization's rows, and on each route that reached into the
 organization for the plain member, they change nothing, and a refusal tells
 them their access is gone, never that it is their role; or, for what was
-theirs there, that it isn't found.
+theirs there, that it isn't found. A route that crashes for anyone fails the
+sweep.
 """
 
 import re
@@ -31,7 +33,14 @@ from backend.api.request_path.member_world import (
     remove_what_sweeps_made,
     token_read_everywhere,
 )
-from backend.api.request_path.route_sweep import Answer, answer, sweep_order
+from backend.api.request_path.route_sweep import (
+    ANCHORS,
+    Answer,
+    answer,
+    crashed,
+    succeeded,
+    sweep_order,
+)
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -95,7 +104,12 @@ async def test_a_member_is_told_their_role_refuses_what_it_does(
         if route.key in NOT_ABOUT_THE_CALLER:
             continue
         got = await answer(api, route, world)
-        if _refused(got) and (GONE.search(got.detail) or not ROLE.search(got.detail)):
+        crash = crashed(route, got)
+        if crash:
+            wrong.append(crash)
+        elif route.key in ANCHORS and not succeeded(got):
+            wrong.append(f"{route.key}: not let in: {got.status} {got.detail!r}")
+        elif _refused(got) and (GONE.search(got.detail) or not ROLE.search(got.detail)):
             wrong.append(f"{route.key}: {got.status} {got.detail!r}")
 
     assert not wrong, "\n".join(wrong)
@@ -119,7 +133,15 @@ async def test_a_member_removed_from_the_organization_is_told_their_access_is_go
         as_member = await answer(api, route, member)
         as_removed = await answer(api, route, removed)
         leaked = set(as_removed.names) - OWN
-        if leaked:
+        crash = crashed(route, as_member, as_removed)
+        if crash:
+            wrong.append(crash)
+        elif route.key in ANCHORS and not succeeded(as_member):
+            wrong.append(
+                f"{route.key}: the member not let in: {as_member.status} "
+                f"{as_member.detail!r}"
+            )
+        elif leaked:
             wrong.append(f"{route.key}: names {sorted(leaked)} to them")
         elif _reaches_the_organization(as_member) and not _told_gone(
             route.method, as_removed
