@@ -147,11 +147,6 @@ async def reset_window_spend(expert_id: str, window: SpendWindow) -> bool:
         return False
 
 
-async def get_window_spends(expert_id: str) -> dict[SpendWindow, int]:
-    """All three current-window spends (display path; errs to 0)."""
-    return {w: await get_spend(expert_id, w) for w in ALL_WINDOWS}
-
-
 async def get_weekly_spend(expert_id: str) -> int:
     return await get_spend(expert_id, "week")
 

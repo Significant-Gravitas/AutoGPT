@@ -317,10 +317,10 @@ describe("getShortWindowSpend", () => {
       ...makeExpert("a"),
       daily_budget: 1000,
       daily_spend: 250,
-      daily_resets_at: "2026-12-19T00:00:00Z",
+      daily_resets_at: "2026-12-19T00:00:00Z" as unknown as Date,
       five_hour_budget: 300,
       five_hour_spend: 120,
-      five_hour_resets_at: "2026-12-18T15:00:00Z",
+      five_hour_resets_at: "2026-12-18T15:00:00Z" as unknown as Date,
     };
     expect(getShortWindowSpend(expert, "day")).toEqual({
       spent: 250,

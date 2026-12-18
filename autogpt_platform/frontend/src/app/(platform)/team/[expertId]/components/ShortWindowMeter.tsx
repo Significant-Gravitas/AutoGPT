@@ -20,9 +20,11 @@ const COPY: Record<
   },
 };
 
-function formatResetTime(iso: string | null) {
-  if (!iso) return null;
-  const date = new Date(iso);
+/** The generated client types the timestamp as `Date`, but the JSON body keeps
+ *  it as an ISO string; `new Date()` accepts either. */
+function formatResetTime(resetsAt: Date | string | null) {
+  if (!resetsAt) return null;
+  const date = new Date(resetsAt);
   if (Number.isNaN(date.getTime())) return null;
   return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }

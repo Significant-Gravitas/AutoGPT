@@ -1440,7 +1440,7 @@ describe("ExpertDetailPage", () => {
         daily_spend: 400,
         five_hour_budget: 500,
         five_hour_spend: 500,
-        five_hour_resets_at: "2026-12-18T15:00:00Z",
+        five_hour_resets_at: "2026-12-18T15:00:00Z" as unknown as Date,
       })),
       getResetExpertBudgetWindowMockHandler(async ({ request }) => {
         bodies.push(await request.clone().json());
