@@ -13,8 +13,9 @@ accept can never undo a newer decline:
 
 - a ``true`` replaces a stored ``false`` only if it is an answer the visitor
   gave (it has Cookiebot's time) after that ``false``;
-- a ``false`` replaces a stored ``true`` unless it is an answer given before
-  that ``true``;
+- a ``false`` always replaces a stored ``true``: a browser clock running
+  behind can date a newer decline before an older accept, and a withdrawal
+  must never be lost;
 - a time in the future, from a browser clock ahead of ours, counts as none:
   it can't be ordered against another browser's answer, and taking it as now
   would make the same old accept newer each time it is reported;
@@ -186,13 +187,10 @@ def settle(stored: Answer | None, incoming: Answer) -> Answer | None:
             and incoming.answered_at > stored.answered_at
         )
         return incoming if given_after else None
-    # An incoming false always has a time; it loses only to a true given after.
-    given_before = (
-        stored.answered_at is not None
-        and incoming.answered_at is not None
-        and incoming.answered_at < stored.answered_at
-    )
-    return None if given_before else incoming
+    # A false replaces a true whatever its time: a browser clock running
+    # behind can date a newer decline before an older accept, and a
+    # withdrawal must never be lost.
+    return incoming
 
 
 def _later(candidate: datetime | None, current: datetime | None) -> bool:

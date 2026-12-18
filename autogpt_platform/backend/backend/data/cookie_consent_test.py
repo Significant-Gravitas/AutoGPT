@@ -4,7 +4,7 @@ stored answer met by every kind of report a browser sends.
 The rule, as the design states it (backend/data/cookie_consent.py):
 
 - a true replaces a stored false only if the visitor gave it after the false;
-- a false replaces a stored true unless the visitor gave it before the true;
+- a false always replaces a stored true, whatever its time;
 - a time in the future (a browser clock ahead of ours) counts as none;
 - a false without a time counts as given now;
 - Cookiebot's answer for a visitor outside every consent region (-1) is a
@@ -80,15 +80,15 @@ EXPECTED: dict[str, dict[str, bool]] = {
         "false given after T": False,
         "false without a time (re-ask)": False,
     },
-    # Only a decline the visitor gave before the accept leaves it standing;
-    # one given at the same moment wins.
+    # Every decline replaces it, even one dated before it: a browser clock
+    # running behind can date a newer decline earlier.
     "stored true given at T": {
         "true given before T": True,
         "true given at T": True,
         "true given after T": True,
         "true without a time (-1)": True,
         "true dated in the future": True,
-        "false given before T": True,
+        "false given before T": False,
         "false given at T": False,
         "false given after T": False,
         "false without a time (re-ask)": False,

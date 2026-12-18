@@ -7,6 +7,7 @@ The spec: after an entry, the last `marketing_consent` PostHog received for
 the user is the answer's (none without one), `signup_completed` carries it
 itself, a signed-in browser's report sends a `$set` only when the answer
 changes, an accept dated ahead of the server's clock never undoes a decline,
+a decline dated before the stored accept still withdraws it,
 a report that can't be settled is refused so the browser sends it again,
 every sign-in sends the stored answer again (even when the new one can't be
 stored), an entry goes on when the answer can't be stored, and an admin
@@ -146,6 +147,29 @@ async def test_an_accept_dated_ahead_of_the_server_never_undoes_a_decline(
     declined = {"marketing": False, "answered_at": None}
 
     for report in (accepted_ahead, declined, accepted_ahead):
+        reported = await _as(client, account, "/api/auth/user/cookie-consent", report)
+        assert reported.status_code == 204, reported.text
+
+    sent = _marketing_consents(_received(fake_posthog, account.user_id))
+    assert sent == [True, False]
+    assert await get_cookie_marketing_consent(account.user_id) is False
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_decline_dated_before_the_stored_accept_still_withdraws_it(
+    server: SpinTestServer, client: httpx.AsyncClient, fake_posthog: str
+):
+    # A browser whose clock runs behind dates a newer decline before the
+    # accept another browser gave. The withdrawal must not be lost to it.
+    account = _Account()
+    await get_or_create_user(account.payload())
+    accepted = {"marketing": True, "answered_at": T.isoformat()}
+    declined_behind = {
+        "marketing": False,
+        "answered_at": (T - timedelta(hours=1)).isoformat(),
+    }
+
+    for report in (accepted, declined_behind):
         reported = await _as(client, account, "/api/auth/user/cookie-consent", report)
         assert reported.status_code == 204, reported.text
 

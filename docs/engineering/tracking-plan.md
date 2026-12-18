@@ -915,8 +915,9 @@ platform.agpt.co. The marketing site's answer stays on agpt.co.
     (self-hosted installs), or while an admin acts as the user.
 - **Answers from several browsers settle biased to false.** A `true` replaces
   a stored `false` only when the visitor gave it after that `false` (Cookiebot's
-  `utc`). A `false` replaces a stored `true` unless the visitor gave it before.
-  A `false` without a time counts as given now. A time in the future, from a
+  `utc`). A `false` always replaces a stored `true`, even one dated after it:
+  a browser clock running behind can date a newer decline earlier, and a
+  withdrawal must never be lost. A `false` without a time counts as given now. A time in the future, from a
   browser clock ahead of the server's, counts as none, so such an accept never
   undoes a decline. An old accept on a laptop can't undo a newer decline on a
   phone.
