@@ -2503,6 +2503,11 @@ async def append_plain_session_message(
         return None
 
     session_id = str(uuid.uuid4())
+    # The route is the one the caller's scope gives: with no org, the user's
+    # own default connection, never one of a business ambient to the call.
+    route = await _default_route_metadata(
+        user_id, organization_id=organization_id, origin="interactive"
+    )
     organization_id, team_id = await tenancy_for_new_row(
         user_id, organization_id, team_id
     )
@@ -2512,9 +2517,7 @@ async def append_plain_session_message(
         organization_id=organization_id,
         team_id=team_id,
         expert_id=None,
-        metadata=await _default_route_metadata(
-            user_id, organization_id=organization_id, origin="interactive"
-        ),
+        metadata=route,
     )
     message: ChatMessageCreateWithoutRelationsInput = {
         "id": message_id,

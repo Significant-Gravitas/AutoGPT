@@ -214,8 +214,13 @@ async def update_search(
 ) -> str:
     """
     Update the user's search entry with ``search.search_id``, or create one when
-    that id is missing or not the user's, and return the entry's ID.
+    that id is missing or not the user's, and return the entry's ID. A call
+    naming no workspace searches in the personal org's default team, where
+    its new entries go (`tenancy_for_new_row`).
     """
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id_restriction
+    )
     if search.search_id:
         # Only the caller's entry in the workspace the search runs in.
         updated = await prisma.models.BuilderSearchHistory.prisma().update_many(
@@ -223,7 +228,7 @@ async def update_search(
                 "id": search.search_id,
                 "userId": user_id,
                 "organizationId": organization_id,
-                "teamId": team_id_restriction,
+                "teamId": team_id,
             },
             data={
                 "searchQuery": search.search_query or "",
@@ -233,9 +238,6 @@ async def update_search(
         )
         if updated:
             return search.search_id
-    organization_id, team_id = await tenancy_for_new_row(
-        user_id, organization_id, team_id_restriction
-    )
     new_search = await prisma.models.BuilderSearchHistory.prisma().create(
         data={
             "userId": user_id,

@@ -181,7 +181,9 @@ async def _resolve(ref: Reference, call: _Call) -> Reference:
 
 
 async def _library_folder(folder_id: str, call: _Call) -> _Found | None:
-    folder = await library_db().get_folder(folder_id, call.user_id)
+    folder = await _users_folder(folder_id, call)
+    if folder is None:
+        return None
     parent = await _parent_folder(folder.parent_id, call) if folder.parent_id else None
     return _Found(
         kind="Library folder",
@@ -467,10 +469,25 @@ def _team_href(expert_id: str) -> str:
 
 async def _parent_folder(parent_id: str, call: _Call) -> LibraryFolder | None:
     try:
-        return await library_db().get_folder(parent_id, call.user_id)
+        return await _users_folder(parent_id, call)
     except Exception:
         # The folder itself resolved; a missing parent only drops the line.
         return None
+
+
+async def _users_folder(folder_id: str, call: _Call) -> LibraryFolder | None:
+    """The caller's own folder, read in the org and team it lives in: the
+    folder a held call names can be in any of their workspaces."""
+    scope = await library_db().get_folder_scope(folder_id, call.user_id)
+    if scope is None:
+        return None
+    organization_id, team_id = scope
+    return await library_db().get_folder(
+        folder_id,
+        call.user_id,
+        organization_id=organization_id,
+        team_id_restriction=team_id,
+    )
 
 
 def _agent(agent: LibraryAgent) -> _Found:

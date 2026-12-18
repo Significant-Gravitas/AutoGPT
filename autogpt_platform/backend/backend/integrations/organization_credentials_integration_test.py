@@ -606,7 +606,9 @@ async def test_briefing_chat_ignores_ambient_business_connection(owner, monkeypa
         )
     assert session_id is not None
     session = await chat_db.get_chat_session_metadata(session_id)
-    assert session.organization_id is None
+    # A chat written with no org is in the personal one (#16959), never the
+    # business the call ran beside.
+    assert session.organization_id == personal
     assert session.metadata.llm_credential_id == credentials[0].id
     assert session.metadata.llm_auth_provider == "codex"
 
