@@ -1514,7 +1514,7 @@ async def test_each_call_is_sent_again_for_300_s_from_its_first_attempt(
 async def test_a_not_found_raised_by_the_method_is_not_retried(
     previous_release, monkeypatch
 ):
-    monkeypatch.setattr(service_module, "RPC_CALL_DEADLINE_SECONDS", 2)
+    monkeypatch.setattr(service_module.config, "rpc_call_deadline_seconds", 2)
     client = get_service_client(RolloutServiceClient, request_retry=True)
 
     with pytest.raises(NotFoundError, match="record-1"):

@@ -215,6 +215,11 @@ async def _in_a_transaction(user_id: str) -> None:
         await _KV.prisma(tx).create(data=_row(user_id, "made"))
 
 
+async def _in_a_batch(user_id: str) -> None:
+    async with db.prisma.batch_() as batch:
+        batch.agentnodeexecutionkeyvaluedata.create(data=_row(user_id, "made"))
+
+
 async def _add_one(user_id: str) -> None:
     await db.execute_raw_with_schema(
         f'UPDATE {{schema_prefix}}"{WRITTEN_TABLE}" '
@@ -224,8 +229,8 @@ async def _add_one(user_id: str) -> None:
     )
 
 
-# Each kind of write a call can make, by the Prisma method it goes through, and
-# a transaction that commits one.
+# Each kind of write a call can make, by the Prisma method it goes through, a
+# transaction that commits one, and a batch.
 WRITES: dict[str, Callable[[str], Awaitable[None]]] = {
     "create": _create,
     "create_many": _create_many,
@@ -238,6 +243,7 @@ WRITES: dict[str, Callable[[str], Awaitable[None]]] = {
     "query_raw": _query_raw,
     "query_first": _query_first,
     "transaction": _in_a_transaction,
+    "batch": _in_a_batch,
 }
 # What each kind leaves of the user's rows, by key, with the count each holds:
 # a row seeded with a count of 0 first where the kind changes one.
@@ -253,6 +259,7 @@ WRITTEN: dict[str, dict[str, int]] = {
     "query_raw": {"made": 1},
     "query_first": {"made": 1},
     "transaction": {"made": 1},
+    "batch": {"made": 1},
 }
 SEEDED = {"update", "update_many", "upsert", "delete", "delete_many"}
 

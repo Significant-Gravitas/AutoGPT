@@ -1,6 +1,8 @@
 import logging
 from typing import TYPE_CHECKING, Any, Optional
 
+from aio_pika.exceptions import AMQPError, ChannelInvalidStateError
+
 from backend.blocks._base import (
     Block,
     BlockCategory,
@@ -19,11 +21,32 @@ from backend.data.execution import (
     exec_channel,
 )
 from backend.data.model import NodeExecutionStats, SchemaField
+from backend.util.retry import create_retry_decorator
 
 if TYPE_CHECKING:
     from backend.executor.utils import LogMetadata
 
 _logger = logging.getLogger(__name__)
+
+
+def _broker_error(error: BaseException) -> bool:
+    """Whether *error* is the message broker's: refused, cut off, or its
+    channel closed, as a sub-run's stop meets it publishing the run's
+    cancel (`AgentExecutorBlock._stop`)."""
+    return isinstance(error, (AMQPError, ChannelInvalidStateError))
+
+
+# A sub-run's stop is tried again when its cancel couldn't reach the broker
+# once the broker's own client had tried five times
+# (`AsyncRabbitMQ.publish_message`): publishing a run's cancel again is safe,
+# and the stop then starts over, its reads made again. Nothing else it raises
+# is tried again: the database manager's client sends its own calls again as
+# far as that is any use (`backend.util.service`).
+_tried_again_on_a_broker_error = create_retry_decorator(
+    max_attempts=5,
+    context="Stopping a sub-run",
+    retry_if=_broker_error,
+)
 
 NO_WORKFLOW_TO_RUN = (
     "This sub-workflow has no workflow to run: remove it, or add the workflow you "
@@ -191,15 +214,16 @@ class AgentExecutorBlock(Block):
             )
         )
 
+    @_tried_again_on_a_broker_error
     async def _stop(
         self,
         graph_exec_id: str,
         user_id: str,
         logger: "LogMetadata",
     ) -> None:
-        """Stop the run. Tried once: the database manager's client already
-        sends its calls again where that can help (`backend.util.service`),
-        so this is not to be wrapped in a retry."""
+        """Stop the run. Tried again only when its cancel couldn't reach the
+        broker (`_tried_again_on_a_broker_error`); anything else is raised
+        from the one try."""
         from backend.executor import utils as execution_utils
 
         log_id = f"Graph exec-id: {graph_exec_id}"

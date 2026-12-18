@@ -93,18 +93,14 @@ rpc_client_keepalive_expiry_seconds = rpc_server_keepalive_seconds / 2
 # A call answered busy, such as by a pool with no connection free
 # (`DatabasePoolBusyError`), is tried this many times in all: a pool that
 # stays busy then fails the call within about half a minute, instead of the
-# call being sent again until its deadline (`RPC_CALL_DEADLINE_SECONDS`), each
-# try holding the database manager for its whole wait.
+# call being sent again until its deadline (`_CallDeadline`), each try holding
+# the database manager for its whole wait.
 BUSY_ANSWER_ATTEMPTS = 3
 # How long the RPC server, told to stop, keeps answering the calls it has
 # before it cuts them: past the 30 s a transaction may last
 # (`backend.data.db.TRANSACTION_TIMEOUT`), and under the pod's grace period,
 # which also covers the pause before the signal (the infra repo's preStop).
 RPC_GRACEFUL_SHUTDOWN_SECONDS = 45
-# How long a retrying client sends a call again, in all, from its first attempt:
-# the five minutes a rollout may take to replace a server that lacks the call's
-# route, and that a lost database connection or held locks may take to clear.
-RPC_CALL_DEADLINE_SECONDS = 300
 # Set on an answer the client may send its call again for
 # (`AppService._handle_internal_http_error`, ``retried``): the server decides
 # which of its errors pass, and the client reads no error class, but for the
@@ -980,10 +976,21 @@ def get_service_client(
 
     def _maybe_retry(fn: Callable[..., R]) -> Callable[..., R]:
         """*fn*, each attempt counted and numbered (`_counted`), and, for a
-        retrying client, sent again as `_sent_again` says, within
-        ``RPC_CALL_DEADLINE_SECONDS`` of its first attempt and
-        ``BUSY_ANSWER_ATTEMPTS`` busy answers; a call that runs out of
-        either is reported (`_report_given_up`)."""
+        retrying client, sent again as `_sent_again` says, within its call's
+        deadline (`_CallDeadline`) and ``BUSY_ANSWER_ATTEMPTS`` busy answers;
+        a call that runs out of either is reported (`_report_given_up`).
+
+        A retried call goes through these, from the outside in:
+
+        1. ``call_async`` or ``call_sync`` (`_numbered_per_call`) makes the
+           call's deadline and the rest, afresh for each call; a call whose
+           wait carried it past its deadline raises its last error here.
+        2. The retry (``sending_again``) sends the attempt again as
+           `_sent_again` says, until the busy limit or the deadline stops it.
+        3. ``sent_async`` or ``sent_sync`` (`_CallDeadline.unsent_once_passed`)
+           sends nothing once the deadline has passed.
+        4. `_counted` numbers and counts the attempt, around *fn*, the HTTP
+           request itself."""
         if not request_retry:
             return cast(Callable[..., R], _counted(fn))
         service = service_client_type.get_service_type().__name__
@@ -1444,14 +1451,17 @@ class _DeadlinePassed(Exception):
 
 class _CallDeadline(stop_base):
     """Stops a call's retries, of any error, before an attempt that would start
-    more than ``RPC_CALL_DEADLINE_SECONDS`` after its first. Made for each call,
-    as its first attempt starts (`_numbered_per_call`). It stops them before
-    each wait, by the time the wait asks for; one that ends later than it
-    asked, past the deadline, sends nothing more (`unsent_once_passed`)."""
+    more than ``Config.rpc_call_deadline_seconds`` after its first: five
+    minutes by default, the time a rollout may take to replace a server that
+    lacks the call's route, and that a lost database connection or held locks
+    may take to clear. Made for each call, as its first attempt starts
+    (`_numbered_per_call`). It stops them before each wait, by the time the
+    wait asks for; one that ends later than it asked, past the deadline, sends
+    nothing more (`unsent_once_passed`)."""
 
     def __init__(self) -> None:
         self.started_at = monotonic()
-        self.expires_at = self.started_at + RPC_CALL_DEADLINE_SECONDS
+        self.expires_at = self.started_at + config.rpc_call_deadline_seconds
         # The attempts sent, and the error the last of them ended in.
         self.sends = 0
         self.last_error: BaseException | None = None

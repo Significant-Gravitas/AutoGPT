@@ -212,6 +212,14 @@ class InsufficientBalanceError(ValueError):
         return self.message
 
 
+class TopUpNotActivatedError(Exception):
+    """A top-up's payment went through, but its credits are still inactive:
+    the database stayed out of reach for every try at making them active
+    (`backend.data.credit`). The message names the payment and the
+    transaction, for whoever settles them. Never sent again: a call that
+    raised it has already been given every try it gets."""
+
+
 class UserPaywalledError(Exception):
     """User has no entitlement to run a paywalled feature (NO_TIER tier
     + ``ENABLE_PLATFORM_PAYMENT`` on).

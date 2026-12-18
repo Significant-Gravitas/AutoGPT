@@ -5,22 +5,33 @@ executor runs a block: the test's own database connection belongs to the
 test's thread (`backend.data.db._ThreadBoundPrisma`), so there every read
 goes to the database manager.
 
-A stop is tried once. The database manager's client sends each of its calls
-again as far as that is any use (`backend.util.service`); a retry around the
-stop would send every one of them, and the run's cancel, that many times
-more. A stop that fails raises its failure to the block's caller."""
+A stop is tried again only when the broker refused its cancel, which is safe
+to publish again. The database manager's client sends each of its calls again
+as far as that is any use (`backend.util.service`); a retry around the stop
+for any error would send every one of them, and the run's cancel, that many
+times more. A stop that fails raises its failure to the block's caller."""
 
 import asyncio
 import contextlib
 import logging
+import re
 import threading
 from collections.abc import Callable, Coroutine
 from typing import Any, cast
 from uuid import uuid4
 
+import pytest
 from prometheus_client import REGISTRY
 
+from backend.api.model import CreateGraph
 from backend.blocks.agent import AgentExecutorBlock
+from backend.blocks.basic import StoreValueBlock
+from backend.data import graph, redis_client
+from backend.data.execution import (
+    ExecutionStatus,
+    create_graph_execution,
+    get_graph_execution_meta,
+)
 from backend.data.rabbitmq import SyncRabbitMQ, declare_broadcast_queue
 from backend.executor.utils import (
     GRAPH_EXECUTION_CANCEL_EXCHANGE,
@@ -28,11 +39,14 @@ from backend.executor.utils import (
     LogMetadata,
     create_execution_queue_config,
 )
+from backend.usecases.sample import create_test_user
+from backend.util import retry as retry_module
 from backend.util.clients import (
     get_async_execution_queue,
     get_database_manager_async_client,
 )
 from backend.util.service_e2e_test_support import HANG_SECONDS, until
+from backend.util.test import SpinTestServer
 
 _USER_ID = "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
 
@@ -80,6 +94,95 @@ async def test_a_stop_that_fails_is_tried_once_and_raises_its_failure(server):
     }
 
 
+async def test_a_stop_whose_cancel_the_broker_refuses_is_tried_again_once_it_takes_it(
+    server: SpinTestServer, caplog: pytest.LogCaptureFixture
+):
+    """The broker refuses the cancel of a run no executor has started: a full
+    queue bound to the cancel exchange makes it answer each publish with a
+    nack, every try the broker's own client makes. Once the stop has raised
+    that and is about to be tried again, the queue goes, the broker takes the
+    cancel, and the run is stopped. Only a broker error is tried again: a stop
+    that fails on a database read raises from its one try
+    (`test_a_stop_that_fails_is_tried_once_and_raises_its_failure`)."""
+    user_id, run_id = await _a_run_no_executor_started(server)
+    listener = SyncRabbitMQ(create_execution_queue_config())
+    listener.connect()
+    refusing = f"stop-test-refusing-{uuid4()}"
+    try:
+        channel = listener.get_channel()
+        channel.queue_declare(
+            queue=refusing,
+            arguments={"x-max-length": 0, "x-overflow": "reject-publish"},
+        )
+        channel.queue_bind(
+            queue=refusing, exchange=GRAPH_EXECUTION_CANCEL_EXCHANGE.name
+        )
+        with caplog.at_level(logging.WARNING, logger=retry_module.logger.name):
+            stop = asyncio.create_task(
+                _on_a_worker_thread(lambda: _stopped(run_id, user_id))
+            )
+
+            async def tried_again() -> bool:
+                return bool(_stop_retries(caplog.records))
+
+            await until(tried_again, "the stop raising the broker's refusal")
+            channel.queue_delete(queue=refusing)
+            failure = await stop
+        run = await get_graph_execution_meta(user_id, run_id)
+    finally:
+        listener.get_channel().queue_delete(queue=refusing)
+        listener.disconnect()
+
+    assert {
+        "the stop raised": failure,
+        "it was tried again, after": _stop_retries(caplog.records)[:1],
+        "the run": run.status if run else None,
+    } == {
+        "the stop raised": None,
+        "it was tried again, after": ["DeliveryError"],
+        "the run": ExecutionStatus.TERMINATED,
+    }
+
+
+async def _a_run_no_executor_started(server: SpinTestServer) -> tuple[str, str]:
+    """A run of one node, as no executor has started it yet: its user's id
+    and its own."""
+    user = await create_test_user()
+    workflow = await server.agent_server.test_create_graph(
+        CreateGraph(
+            graph=graph.Graph(
+                name="Stopped while the broker is out",
+                description="One node, stopped before any executor starts it",
+                nodes=[
+                    graph.Node(
+                        block_id=StoreValueBlock().id, input_default={"input": "x"}
+                    )
+                ],
+                links=[],
+            )
+        ),
+        user.id,
+    )
+    run = await create_graph_execution(
+        graph_id=workflow.id,
+        graph_version=workflow.version,
+        starting_nodes_input=[(node.id, node.input_default) for node in workflow.nodes],
+        inputs={},
+        user_id=user.id,
+    )
+    return user.id, run.id
+
+
+def _stop_retries(records: list[logging.LogRecord]) -> list[str]:
+    """The errors *records* say a sub-run's stop was tried again after, by
+    their class, one for each time."""
+    retried = (
+        re.search(r"Retry attempt \d+ for '_stop': (\w+)", record.getMessage())
+        for record in records
+    )
+    return [found[1] for found in retried if found is not None]
+
+
 def _each_call(
     sent: dict[tuple[str, str, str], float],
 ) -> dict[str, dict[str, float]]:
@@ -100,12 +203,12 @@ def _each_call(
     return calls
 
 
-async def _stopped(run_id: str) -> BaseException | None:
+async def _stopped(run_id: str, user_id: str = _USER_ID) -> BaseException | None:
     """Stop *run_id* as the block does when its sub-run fails; what the stop
     raised. The clients this thread opened are closed after."""
     log = LogMetadata(
         logging.getLogger(__name__),
-        user_id=_USER_ID,
+        user_id=user_id,
         graph_eid=run_id,
         graph_id="graph-1",
         node_eid="node-exec-1",
@@ -114,13 +217,15 @@ async def _stopped(run_id: str) -> BaseException | None:
     )
     try:
         await AgentExecutorBlock()._stop(
-            graph_exec_id=run_id, user_id=_USER_ID, logger=log
+            graph_exec_id=run_id, user_id=user_id, logger=log
         )
     except Exception as error:
         return error
     finally:
         await cast(Any, get_database_manager_async_client()).aclose()
         await (await get_async_execution_queue()).disconnect()
+        # The event a stop publishes once the run is stopped goes out on Redis.
+        await redis_client.disconnect_async()
     return None
 
 

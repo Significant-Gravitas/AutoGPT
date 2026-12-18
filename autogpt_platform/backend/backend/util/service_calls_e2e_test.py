@@ -655,6 +655,48 @@ async def test_a_condition_that_doesnt_pass_is_asked_again_until_the_calls_deadl
 
 
 @pytest.mark.parametrize("calling", ["async", "sync"])
+async def test_how_long_a_call_is_asked_again_is_a_setting(
+    calls_service: None,
+    calling: str,
+    fake_clock: _FakeClock,
+    alerts: list[str],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A stack sets how long a call is asked again
+    (``rpc_call_deadline_seconds``), as one without some service does so that
+    a call to it fails fast. Set to 30 s, a condition that never passes is
+    asked five times, the last before 30 s have passed, and the call then
+    gives up at its deadline."""
+    monkeypatch.setattr(service_module.config, "rpc_call_deadline_seconds", 30)
+    token = uuid4().hex
+    async with _client(_caller(calling), request_retry=True) as client:
+        with caplog.at_level(logging.ERROR, logger=service_module.logger.name):
+            started = fake_clock.now
+            result = await _call(
+                client, "answer_after", calling, token, 10**6, "RedisError"
+            )
+            took = fake_clock.now - started
+
+    assert {
+        "came to": _came_to(result),
+        "sends": await _sends(token),
+        "within the deadline": took < 30,
+        "reports": [
+            (r["call"], r["limit"], r["attempts"])
+            for r in gave_up_reports(caplog.records)
+        ],
+        "alerts": len(alerts),
+    } == {
+        "came to": "raised RedisError",
+        "sends": 5,
+        "within the deadline": True,
+        "reports": [("_CallsService.answer_after", "deadline", "5")],
+        "alerts": 1,
+    }
+
+
+@pytest.mark.parametrize("calling", ["async", "sync"])
 async def test_a_pool_that_stays_busy_is_asked_three_times_then_answered_busy(
     calls_service: None,
     calling: str,
@@ -722,7 +764,7 @@ async def test_a_third_busy_answer_as_the_deadline_comes_is_the_busy_limit(
     busy pool turned away three times."""
     # The second wait ends a second short of the deadline: the third send
     # goes, and the wait after it would cross the deadline.
-    fake_clock.ends_at = {2: service_module.RPC_CALL_DEADLINE_SECONDS - 1}
+    fake_clock.ends_at = {2: service_module.config.rpc_call_deadline_seconds - 1}
     token = uuid4().hex
     async with _client(_caller(calling), request_retry=True) as client:
         with caplog.at_level(logging.WARNING, logger=service_module.logger.name):
@@ -758,7 +800,7 @@ async def test_a_wait_that_ends_past_the_deadline_sends_nothing_more(
     paused while it waited wakes late. One that ends past the call's
     deadline sends nothing more: the call raises the error its last attempt
     ended in, and is reported, and alerted, as given up at its deadline."""
-    fake_clock.ends_at = {2: service_module.RPC_CALL_DEADLINE_SECONDS + 1}
+    fake_clock.ends_at = {2: service_module.config.rpc_call_deadline_seconds + 1}
     token = uuid4().hex
     async with _client(_caller(calling), request_retry=True) as client:
         with caplog.at_level(logging.ERROR, logger=service_module.logger.name):

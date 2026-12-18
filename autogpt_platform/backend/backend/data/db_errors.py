@@ -38,6 +38,7 @@ from typing import Any
 
 import httpx
 from prisma import Prisma
+from prisma.client import Batch
 from prisma.engine import AsyncAbstractEngine, AsyncQueryEngine
 from prisma.errors import DataError
 from prisma.http_abstract import AbstractResponse
@@ -92,6 +93,17 @@ class DatabaseConnectionError(DataError):
 class DatabasePoolBusyError(DatabaseConnectionError):
     """Every connection in the pool stayed taken for the pool's timeout: the
     query never ran, so it can run when it is asked again."""
+
+
+def database_out_of_reach(error: BaseException) -> bool:
+    """Whether *error* says the database was out of reach for its query: the
+    connection lost, refused or timed out (`DatabaseConnectionError`), or no
+    pooled connection free in time (P2024), whether answered busy or, once
+    its call had written, as Prisma's own ``DataError``. Only a query that is
+    safe to repeat is to be tried again on it."""
+    return isinstance(error, DatabaseConnectionError) or (
+        isinstance(error, DataError) and error.code == POOL_TIMEOUT
+    )
 
 
 class _Wrote:
@@ -153,10 +165,24 @@ class RetryablePrisma(Prisma):
         where it is told by its method (`_WRITE_METHODS`) whether it can
         write: one that can counts as the call's write before it is sent.
         Prisma keeps this private: `db_errors_test` pins its form. A batch
-        (``batch_``) sends its writes without it: nothing here uses one."""
+        sends its writes without it (`batch_`)."""
         if query["method"] in _WRITE_METHODS:
             _wrote()
         return await super()._execute(**query)
+
+    def batch_(self) -> Batch:
+        """A batch of writes, which Prisma sends in one request of its own,
+        without `_execute`: they count as the call's write as the batch is
+        sent (`_NotedBatch`)."""
+        return _NotedBatch(client=self)
+
+
+class _NotedBatch(Batch):
+    """A batch whose writes count as the call's write as it is sent."""
+
+    async def commit(self) -> None:
+        _wrote()
+        await super().commit()
 
 
 class _QueryEngine(AsyncQueryEngine):
