@@ -37,8 +37,6 @@ public class TaskActivityModule: Module {
       where activity.attributes.sessionId == options.sessionId {
         await activity.end(nil, dismissalPolicy: .immediate)
       }
-      // A sign-out came while the old one ended.
-      guard self.generation.current == started else { return nil }
       // Requested at once, while the app is still in front, which ActivityKit
       // requires: the picture downloads beside it and shows once it is saved.
       let attributes = TaskActivityAttributes(
@@ -50,14 +48,20 @@ public class TaskActivityModule: Module {
         startedAt: Date()
       )
       Task.detached { await AvatarStore.save(options.avatarUrl) }
-      let activity = try Activity.request(
-        attributes: attributes,
-        content: ActivityContent(
-          state: TaskActivityAttributes.ContentState(phase: "working"),
-          staleDate: nil
-        ),
-        pushType: .token
-      )
+      // Under the same lock a sign-out takes, so it either comes first and
+      // this start gives up, or waits and then finds this activity to end.
+      guard
+        let activity = try self.generation.ifCurrent(started, {
+          try Activity.request(
+            attributes: attributes,
+            content: ActivityContent(
+              state: TaskActivityAttributes.ContentState(phase: "working"),
+              staleDate: nil
+            ),
+            pushType: .token
+          )
+        })
+      else { return nil }
       self.watch(activity, resend: false)
       return activity.id
     }
@@ -71,8 +75,10 @@ public class TaskActivityModule: Module {
     }
 
     Function("isRunning") { (sessionId: String) -> Bool in
+      // A stale one is still on the lock screen, only out of date.
       Activity<TaskActivityAttributes>.activities.contains {
-        $0.attributes.sessionId == sessionId && $0.activityState == .active
+        $0.attributes.sessionId == sessionId
+          && ($0.activityState == .active || $0.activityState == .stale)
       }
     }
 
@@ -141,6 +147,14 @@ private final class Generation {
     lock.lock()
     defer { lock.unlock() }
     value += 1
+  }
+
+  /// Runs `body` while no `advance` can, and only if none has since `seen`.
+  func ifCurrent<T>(_ seen: Int, _ body: () throws -> T) rethrows -> T? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard value == seen else { return nil }
+    return try body()
   }
 }
 

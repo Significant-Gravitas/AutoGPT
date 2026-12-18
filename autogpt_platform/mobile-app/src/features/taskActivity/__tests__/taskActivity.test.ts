@@ -142,8 +142,35 @@ test("tells the server when an activity ends", async () => {
   await emit("onEnd", { activityId: "activity-1", sessionId: "chat-1" });
 
   expect(removeLiveActivity).toHaveBeenCalledWith("activity-1");
+  // A token for an activity that ended is never registered again.
   await emit("onPushToken", TOKEN);
-  expect(registerLiveActivity).toHaveBeenCalledTimes(2);
+  expect(registerLiveActivity).toHaveBeenCalledTimes(1);
+});
+
+test("an activity ended mid-registration is removed after it", async () => {
+  const order: string[] = [];
+  let finishRegistration: () => void = () => undefined;
+  jest.mocked(registerLiveActivity).mockImplementationOnce(
+    () =>
+      new Promise<undefined>((resolve) => {
+        finishRegistration = () => {
+          order.push("register");
+          resolve(undefined);
+        };
+      }),
+  );
+  jest.mocked(removeLiveActivity).mockImplementationOnce(async () => {
+    order.push("remove");
+    return undefined;
+  });
+
+  await emit("onPushToken", TOKEN);
+  await emit("onEnd", { activityId: "activity-1", sessionId: "chat-1" });
+  expect(removeLiveActivity).not.toHaveBeenCalled();
+  finishRegistration();
+  await settle();
+
+  expect(order).toEqual(["register", "remove"]);
 });
 
 test("an end waits for the start it follows", async () => {
@@ -257,6 +284,24 @@ test.each([
   arrange();
 
   await endSeenTaskActivity("chat-1");
+
+  expect(mockNative.end).not.toHaveBeenCalled();
+});
+
+test("a seen reply's check never ends the chat's next task", async () => {
+  let answer: (reviews: PendingReview[]) => void = () => undefined;
+  jest.mocked(listChatReviews).mockReturnValueOnce(
+    new Promise<PendingReview[]>((resolve) => {
+      answer = resolve;
+    }),
+  );
+
+  const check = endSeenTaskActivity("chat-1");
+  await settle();
+  // The person sends the next task before the server answers.
+  await startTaskActivity({ sessionID: "chat-1", expertID: null, experts: undefined });
+  answer([]);
+  await check;
 
   expect(mockNative.end).not.toHaveBeenCalled();
 });

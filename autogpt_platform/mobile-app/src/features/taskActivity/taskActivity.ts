@@ -60,6 +60,11 @@ const registered = new Map<string, string>();
 // Each activity's registrations still under way, so they reach the server in
 // the order they were made and an older one never lands last.
 const sending = new Map<string, Promise<void>>();
+// Activities that ended: a registration still queued for one is dropped.
+const ended = new Set<string>();
+// How many tasks each chat has started, so a check that began for one task
+// never ends the next one's activity.
+const starts = new Map<string, number>();
 // Starts still under way, so an end can't overtake the start it should end.
 const starting = new Map<string, Promise<void>>();
 
@@ -73,6 +78,7 @@ interface StartArgs {
 /** Shows the task on the lock screen. Never throws: the message is sent either way. */
 export function startTaskActivity(args: StartArgs) {
   if (!native) return Promise.resolve();
+  starts.set(args.sessionID, (starts.get(args.sessionID) ?? 0) + 1);
   const start = requestActivity(native, args).finally(() => {
     if (starting.get(args.sessionID) === start) starting.delete(args.sessionID);
   });
@@ -139,11 +145,14 @@ export async function endTaskActivity(sessionID: string) {
  */
 export async function endSeenTaskActivity(sessionID: string) {
   if (!native?.isRunning(sessionID)) return;
+  const task = starts.get(sessionID);
   try {
     if (await waitsOnPerson(sessionID)) return;
   } catch {
     return;
   }
+  // A new task started in the chat while the server was asked.
+  if (starts.get(sessionID) !== task) return;
   await endTaskActivity(sessionID);
 }
 
@@ -151,6 +160,7 @@ export async function endSeenTaskActivity(sessionID: string) {
  * drops its tokens with the session. */
 export function endTaskActivities() {
   registered.clear();
+  ended.clear();
   native?.endAll().catch(() => undefined);
 }
 
@@ -179,6 +189,7 @@ function sendToken(event: TokenEvent) {
 
 async function register({ activityId, sessionId, token, startedAt }: TokenEvent) {
   // Read as it goes out, so the newest previews choice is the one sent.
+  if (ended.has(activityId)) return;
   const previews = showPreviews();
   const key = registrationKey(activityId, token, previews);
   if (registered.get(activityId) === key) return;
@@ -198,7 +209,10 @@ async function register({ activityId, sessionId, token, startedAt }: TokenEvent)
 }
 
 async function forget(activityID: string) {
+  ended.add(activityID);
   registered.delete(activityID);
+  // After any registration still under way, so none can land after the removal.
+  await sending.get(activityID);
   try {
     await removeLiveActivity(activityID);
   } catch {
