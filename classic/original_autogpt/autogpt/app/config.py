@@ -167,7 +167,8 @@ async def assert_config_has_required_llm_api_keys(config: AppConfig) -> None:
         try:
             credentials = AnthropicCredentials.from_env()
         except ValidationError as e:
-            if "api_key" in str(e):
+            # "missing": neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set.
+            if any(error["type"] == "missing" for error in e.errors()):
                 logger.error(
                     "Set your Anthropic API key in .env or as an environment variable"
                 )
@@ -179,9 +180,11 @@ async def assert_config_has_required_llm_api_keys(config: AppConfig) -> None:
             raise ValueError("Anthropic is unavailable: can't load credentials") from e
 
         key_pattern = r"^sk-ant-api03-[\w\-]{95}"
+        api_key = credentials.api_key.get_secret_value() if credentials.api_key else ""
 
-        # If key is set, but it looks invalid
-        if not re.search(key_pattern, credentials.api_key.get_secret_value()):
+        # If a key is set, but it looks invalid. A token (ANTHROPIC_AUTH_TOKEN, which
+        # CI uses) has no fixed shape to check.
+        if api_key and not re.search(key_pattern, api_key):
             logger.warning(
                 "Possibly invalid Anthropic API key! "
                 f"Configured Anthropic API key does not match pattern '{key_pattern}'. "

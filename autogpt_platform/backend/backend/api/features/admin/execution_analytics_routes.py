@@ -7,7 +7,6 @@ from autogpt_libs.auth import get_user_id, requires_admin_user
 from fastapi import APIRouter, HTTPException, Query, Security
 from pydantic import BaseModel, Field
 
-from backend.blocks.llm import DEFAULT_LLM_MODEL, LLMModel
 from backend.data.analytics import (
     AccuracyTrendsResponse,
     get_accuracy_trends_and_alerts,
@@ -18,6 +17,7 @@ from backend.data.execution import (
     get_graph_executions,
     update_graph_execution_stats,
 )
+from backend.data.llm_registry.llm_models import DEFAULT_LLM_MODEL, LLMModel
 from backend.data.model import GraphExecutionStats
 from backend.executor.activity_status_generator import (
     DEFAULT_SYSTEM_PROMPT,
@@ -86,18 +86,6 @@ class ExecutionAnalyticsConfig(BaseModel):
     default_system_prompt: str
     default_user_prompt: str
     recommended_model: str
-
-
-class AccuracyTrendsRequest(BaseModel):
-    graph_id: str = Field(..., description="Graph ID to analyze", min_length=1)
-    user_id: Optional[str] = Field(None, description="Optional user ID filter")
-    days_back: int = Field(30, description="Number of days to look back", ge=7, le=90)
-    drop_threshold: float = Field(
-        10.0, description="Alert threshold percentage", ge=1.0, le=50.0
-    )
-    include_historical: bool = Field(
-        False, description="Include historical data for charts"
-    )
 
 
 router = APIRouter(

@@ -1,3 +1,10 @@
+---
+description: Search Google's developer docs for Android, Firebase, Google Cloud and more, get answers from them and read whole pages with the Developer Knowledge API.
+layout:
+  description:
+    visible: false
+---
+
 # Google Developer Docs
 <!-- MANUAL: file_description -->
 Blocks for searching and reading Google's official developer documentation (Android, Firebase, Google Cloud, Maps, Chrome, Flutter, Go, Google AI and more) through Google's Developer Knowledge API. They need a Google Cloud API key with the Developer Knowledge API enabled, added as a Google Developer Docs credential. Search and Ask return document names that Get Google Developer Docs turns into whole pages.

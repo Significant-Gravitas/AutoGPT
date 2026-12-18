@@ -38,6 +38,10 @@ class Flag(str, Enum):
     (docs/engineering/feature-flags.md, "Adding a flag").
     """
 
+    # Organizations: creating a team organization, or converting a personal
+    # one, is refused unless this is on for the account
+    # (``api/features/orgs/rollout.py``).
+    SHOW_ORG_SETTINGS = "SHOW_ORG_SETTINGS"
     AUTOMOD = "AutoMod"
     CHAT_MODE_OPTION = "chat-mode-option"
     COPILOT_BACKGROUND_SUBTASKS = "copilot-background-subtasks"
@@ -99,10 +103,6 @@ class Flag(str, Enum):
     # interview's flag is off, so a stale frontend cannot start a call; a call
     # under way can still be read, ended and finished. Fail-closed.
     ONBOARDING_INTERVIEW_VOICE = "onboarding-interview-voice"
-
-    # Offers Otto the render_ui tool. The chat draws stored cards either way,
-    # so turning this off never breaks an old conversation.
-    COPILOT_VISUAL_ANSWERS = "copilot-visual-answers"
 
     # --- Dream-system gates (P0) ---
     #

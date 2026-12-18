@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from prisma.enums import ReviewStatus
 
-from backend.copilot.gate import action_shadow, held
+from backend.copilot.gate import action_shadow, held, shadow_arms
 from backend.copilot.gate.card_approval import record_card_decisions
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.gate.headline import Headline
@@ -114,8 +114,14 @@ async def test_in_shadow_only_the_cards_approve_applies_the_change(
     monkeypatch: pytest.MonkeyPatch, preview: BaseTool, args, applies
 ):
     """Shadow reads every call before it runs, and must leave the card's answer
-    for the confirm to take."""
+    for the confirm to take; the judges beside it judge neither call."""
     monkeypatch.setattr(action_shadow.config, "gate_shadow_sample_rate", 1.0)
+    monkeypatch.setattr(shadow_arms, "rates", lambda: {"tuned": 1.0, "sonnet": 1.0})
+    judges = {name: AsyncMock() for name in ("tuned", "sonnet")}
+    for name, judge in judges.items():
+        arm = shadow_arms.Arm(name=name, judge=judge, max_in_flight=8, deadline_s=30)
+        monkeypatch.setitem(shadow_arms.ARMS, name, arm)
+        monkeypatch.setitem(shadow_arms._in_flight, name, set())
     capture = MagicMock(return_value=True)
     session = _session("ask_first")
     with (
@@ -129,6 +135,7 @@ async def test_in_shadow_only_the_cards_approve_applies_the_change(
         first = await _confirm(session, "call-3")
         second = await _confirm(session, "call-4")
         await asyncio.gather(*list(action_shadow._in_flight))
+        await asyncio.gather(*[t for ts in shadow_arms._in_flight.values() for t in ts])
 
     assert [_output(r)["type"] for r in (unanswered, first, second)] == [
         "error",
@@ -144,6 +151,12 @@ async def test_in_shadow_only_the_cards_approve_applies_the_change(
         if call.args[1] == PostHogEvent.CHAT_GATE_SHADOW_DECISION
     }
     assert recorded == {(preview.name, "not_gated"), (_CONFIRM, "not_gated")}
+    assert [judge.await_count for judge in judges.values()] == [0, 0]
+    assert not [
+        call
+        for call in capture.call_args_list
+        if call.args[1] == PostHogEvent.CHAT_GATE_SHADOW_ARM_DECISION
+    ]
 
 
 @pytest.mark.parametrize("mode", MODES)

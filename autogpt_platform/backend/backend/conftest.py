@@ -97,6 +97,28 @@ async def server():
             yield server
 
 
+@pytest.fixture(autouse=True)
+def no_org_access_grants(request: pytest.FixtureRequest, monkeypatch):
+    """No account holds an admin's organization grant unless a test asks.
+
+    The grant is a database read on the organization gate's path; a unit
+    test without a database would wait on the DatabaseManager for it. A
+    test marked ``real_org_access`` reads the real grants.
+    """
+    if request.node.get_closest_marker("real_org_access"):
+        return
+    # Imported here, like SpinTestServer above: the gate's modules read
+    # DATABASE_URL on import, before load_dotenv has run at the top.
+    from backend.api.features.orgs import rollout
+
+    async def no_grant(_user_id: str) -> bool:
+        return False
+
+    monkeypatch.setattr(rollout, "org_access_granted", no_grant)
+    monkeypatch.setattr(rollout, "org_access_granted_now", no_grant)
+    monkeypatch.setattr(rollout, "own_org_access_granted", no_grant)
+
+
 async def _require_test_stack() -> None:
     """Fail every test that needs the server at once, naming the service that
     is down, instead of leaving the server's clients retrying it forever. A
@@ -196,13 +218,7 @@ def patient_shared_cache(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 _HTTPX_CLIENTS = HttpxClientGuard()
-# A test fails for leaving the shared cache's client open. One made through
-# backend.data.redis_client is reported instead: closing a loop without
-# shutdown_asyncgens() still leaks those (#17087), and its fix makes the guard
-# enforce for them too.
-_REDIS_CLIENTS = RedisClientGuard(
-    enforced=lambda client: isinstance(client, cache_redis._AsyncRedisCluster)
-)
+_REDIS_CLIENTS = RedisClientGuard()
 _TOLERATED_REDIS_LEAKS: list[str] = []
 
 

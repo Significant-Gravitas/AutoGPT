@@ -9,7 +9,7 @@
 #   [{ "window": "work:0", "action": "kick|approve|none", "state": "...",
 #      "worktree": "...", "objective": "...", "reason": "..." }]
 #
-# The state file is updated in-place (atomic write via .tmp).
+# The state file is updated atomically via write_state_file in state-file.sh.
 
 set -euo pipefail
 
@@ -26,8 +26,9 @@ md5_hash() {
   fi
 }
 
-# Clean up temp file on any exit (avoids stale .tmp if jq write fails)
-trap 'rm -f "${STATE_FILE}.tmp"' EXIT
+# write_state_file stages each write in its own temp file; never trap-delete a shared temp path here.
+# shellcheck source=state-file.sh
+. "$SCRIPTS_DIR/state-file.sh"
 
 # Ensure state file exists
 if [ ! -f "$STATE_FILE" ]; then
@@ -249,9 +250,9 @@ while IFS= read -r agent; do
 done <<< "$AGENTS_JSON"
 
 # Atomic state file update
-jq --argjson agents "$UPDATED_AGENTS" \
+write_state_file jq --argjson agents "$UPDATED_AGENTS" \
    --argjson now "$NOW" \
    '.agents = $agents | .last_poll_at = $now' \
-   "$STATE_FILE" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "$STATE_FILE"
+   "$STATE_FILE"
 
 echo "$ACTIONS"
