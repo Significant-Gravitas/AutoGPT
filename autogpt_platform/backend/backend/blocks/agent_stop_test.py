@@ -22,7 +22,7 @@ from uuid import uuid4
 
 import pytest
 
-from backend.blocks.agent_stop_e2e_test_support import (
+from backend.blocks.test.agent_stop_e2e_test_support import (
     a_run_no_executor_started,
     cancels_for,
     database_manager_attempts,
