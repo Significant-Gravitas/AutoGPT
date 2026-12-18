@@ -93,9 +93,9 @@ class SchemaChange(BaseModel):
         )
 
     def adds_back(self) -> bool:
-        """Whether a removed field is added again by name, with its cells empty."""
-        removed = {name.strip().casefold() for name in self.remove_fields}
-        return any(s.name.strip().casefold() in removed for s in self.add_fields)
+        """Whether a removed field can come back with its cells empty: by any name
+        it had, so any change that both removes and adds fields."""
+        return bool(self.remove_fields and self.add_fields)
 
 
 async def apply_schema_change(
