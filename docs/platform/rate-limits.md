@@ -74,6 +74,14 @@ Each Expert you hire has a weekly budget for the work it runs on its own: its sc
 
 **Self-hosting:** `EXPERT_WEEKLY_CREDIT_BUDGET_DEFAULT` sets the default budget, in credits (100 credits = $1; default `500`; `0` turns it off).
 
+### Daily and 5-hour limits per Expert
+
+You can also give an Expert a daily limit, a 5-hour limit, or both. Neither is set unless you set it, and both count the same spend as the weekly budget.
+
+- When one is used up, the Expert says so in its chat, and its new runs are skipped until that limit resets; starting one of its runs by hand is refused with `409 Conflict`. Its schedules aren't paused, so they carry on by themselves after the reset.
+- The daily limit resets at 00:00 UTC. The 5-hour limit resets every five hours, counted from 00:00 UTC on 1 January 1970, so its reset times move through the day. The Expert's page shows when each one resets.
+- The Expert's page shows what each limit has used, with a Reset button that starts its count over at once.
+
 ### Approving further spending
 
 Where spending approval is enabled, an Expert that has spent $2.50 in a week asks for your approval before it starts more work. Its new runs wait for review until you approve; one approval covers the rest of the week, and a declined run is stopped.
