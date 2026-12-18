@@ -20,6 +20,7 @@ from backend.data.execution import (
 )
 from backend.util.exceptions import NotFoundError
 
+from . import base
 from ._test_data import make_session
 from .agent_output import AgentOutputTool, Miss, _finished_runs, check_back_seconds
 from .models import AgentOutputResponse, ErrorResponse, NoResultsResponse
@@ -521,3 +522,22 @@ def test_a_workflows_results_read_is_recorded_as_a_read_of_that_library_workflow
     assert (
         AgentOutputTool().activity_event(session, ErrorResponse(message="No")) is None
     )
+
+
+@pytest.mark.asyncio
+async def test_a_workflows_results_read_is_recorded_in_the_chats_organization():
+    session = ChatSession.new(user_id="user-1", dry_run=False)
+    session.organization_id = "chat-org"
+    found = AgentOutputResponse(
+        message="Found",
+        agent_name="Invoice intake",
+        agent_id="g-1",
+        library_agent_id="lib-1",
+    )
+    events = MagicMock(create_activity_event=AsyncMock())
+
+    with patch.object(base, "activity_event_db", return_value=events):
+        await base._record_activity(AgentOutputTool(), "user-1", session, found, {})
+
+    draft = events.create_activity_event.await_args.kwargs["draft"]
+    assert (draft.category, draft.organization_id) == ("READ", "chat-org")
