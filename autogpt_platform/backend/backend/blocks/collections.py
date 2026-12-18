@@ -148,6 +148,7 @@ class AddToCollectionBlock(CollectionBlockBase):
             run=execution_context.root_execution_id,
             # Otto running the block itself has its chat and no run.
             session=execution_context.session_id,
+            expert=execution_context.expert_id,
         )
         (row,) = result.rows
         yield "row", _row(row)
@@ -167,6 +168,7 @@ class AddToCollectionBlock(CollectionBlockBase):
         create_missing_links: bool,
         run: str | None,
         session: str | None,
+        expert: str | None,
     ) -> WriteResult:
         return await collections_db().write_rows(
             user_id,
@@ -178,6 +180,7 @@ class AddToCollectionBlock(CollectionBlockBase):
             create_missing_links=create_missing_links,
             run=run,
             session=session,
+            expert=expert,
         )
 
 
@@ -242,6 +245,7 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
             writer=_writer(graph_id, execution_context),
             run=execution_context.root_execution_id,
             session=execution_context.session_id,
+            expert=execution_context.expert_id,
         )
         yield "row", _row(row)
         yield "row_id", row.id
@@ -254,6 +258,7 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
         writer: Writer,
         run: str | None,
         session: str | None,
+        expert: str | None,
     ) -> CollectionRowRecord:
         return await collections_db().update_row(
             user_id,
@@ -264,6 +269,7 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
             row_id=input_data.row_id,
             run=run,
             session=session,
+            expert=expert,
         )
 
 

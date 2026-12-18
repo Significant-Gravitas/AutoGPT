@@ -18,10 +18,11 @@ from prisma.models import Collection, CollectionRow
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.db_errors import DEADLOCK_DETECTED, sqlstate_of
 from backend.data.user import get_user_by_id
+from backend.data.workspace_scope import WorkspaceScope, resolve_expert_workspace_scope
 from backend.util.json import SafeJson
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
-from . import computed, history, links, notes, rules, titles
+from . import computed, files, history, links, notes, rules, titles
 from .fields import (
     FieldSet,
     check_field_name,
@@ -71,6 +72,7 @@ from .model import (
     StaleRowError,
     Writer,
     WriteResult,
+    expert_of,
 )
 from .query import (
     RELATIVE_OPS,
@@ -143,14 +145,17 @@ async def write_rows(
     create_missing_links: bool = False,
     run: str | None = None,
     session: str | None = None,
+    expert: str | None = None,
 ) -> WriteResult:
     """Add *rows*, or with *match_on_key* update the row each key names and
     add the rest. A field no row had before is added with an inferred type;
     *write_id* makes a retried add of a keyless row a no-op. A link names a
     row by key or id; with *create_missing_links* a key no row has is added.
     *run* is the workflow run writing, so a rule's run is known by its writes;
-    *session* is the chat writing, for Otto and experts."""
+    *session* is the chat writing, for Otto and experts, and *expert* the expert
+    whose workflow writes, whose file scope a new file is checked against."""
     zone = await owner_zone(user_id)
+    scope = await _file_scope(user_id, expert or expert_of(writer), session)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=create, writer=writer)
         cause = await rules.cause_of_write(tx, user_id, run, session)
@@ -193,6 +198,14 @@ async def write_rows(
                 count = await CollectionRow.prisma(tx).count(
                     where={"collectionId": locked.id}
                 )
+            values = await files.resolve(
+                tx,
+                user_id,
+                fields,
+                values,
+                _as_dict(existing.data) if existing else None,
+                scope,
+            )
             if existing is not None:
                 if not match_on_key:
                     raise CollectionError(
@@ -254,9 +267,12 @@ async def update_row(
     row_id: str | None = None,
     run: str | None = None,
     session: str | None = None,
+    expert: str | None = None,
 ) -> CollectionRowRecord:
-    """An automated change to the named fields of one row, found by key or id."""
+    """An automated change to the named fields of one row, found by key or id;
+    *expert* as for write_rows."""
     zone = await owner_zone(user_id)
+    scope = await _file_scope(user_id, expert or expert_of(writer), session)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=False)
         cause = await rules.cause_of_write(tx, user_id, run, session)
@@ -272,6 +288,9 @@ async def update_row(
             writer=writer,
             row_id=row.id,
             cause=cause,
+        )
+        coerced = await files.resolve(
+            tx, user_id, fields, coerced, _as_dict(row.data), scope
         )
         merged = automated_write(_state(row), coerced, _by(writer, cause))
         saved = row
@@ -548,6 +567,7 @@ async def add_row(
             writer=OWNER,
             row_id=None,
         )
+        coerced = await files.resolve(tx, user_id, fields, coerced)
         key = key_text(coerced.get(key_field)) if key_field else None
         await _refuse_duplicate_key(tx, locked, key, None)
         count = await CollectionRow.prisma(tx).count(where={"collectionId": locked.id})
@@ -599,6 +619,7 @@ async def edit_row(
             writer=OWNER,
             row_id=row.id,
         )
+        typed = await files.resolve(tx, user_id, fields, typed, _as_dict(row.data))
         merged = person_edit(_state(row), typed)
         key = key_text(merged.state.data.get(key_field)) if key_field else None
         await _refuse_duplicate_key(tx, locked, key, row.id)
@@ -627,10 +648,11 @@ async def accept_pending_values(
         fields = FieldSet(_fields(locked))
         saved = row
         if merged.changed:
-            # A held link was checked when it was held; since then its row may
-            # be gone, or the ownership tree may have moved under it.
+            # A held link or file was checked when it was held; since then its row
+            # or file may be gone, or the ownership tree may have moved under it.
             held = {n: v for n, v in _state(row).pending.items() if n in names}
             await links.resolve(tx, locked, fields, held, writer=OWNER, row_id=row.id)
+            await files.resolve(tx, user_id, fields, held, _as_dict(row.data))
             key_field = _key_field(fields, locked.keyField)
             key = key_text(merged.state.data.get(key_field)) if key_field else None
             await _refuse_duplicate_key(tx, locked, key, row.id)
@@ -1125,6 +1147,7 @@ async def _with_links(
         )
         for row in rows
     ]
+    await files.mark_removed(user_id, records, FieldSet(fields))
     for record in records:
         for name, linked in held.get(record.id, {}).items():
             if name in record.pending_from:
@@ -1279,6 +1302,16 @@ def _by(writer: Writer, cause: RuleCause) -> HeldBy:
         run_id=cause.run_id,
         session_id=cause.session_id,
     )
+
+
+async def _file_scope(
+    user_id: str, expert: str | None, session: str | None
+) -> WorkspaceScope | None:
+    # As for a block's files: an expert's write from its chat keeps to its scope,
+    # one with no chat (a schedule) keeps the owner's files, as the block does.
+    if expert is None or session is None:
+        return None
+    return (await resolve_expert_workspace_scope(user_id, expert)).with_session(session)
 
 
 def _as_dict(value: Any) -> dict[str, Any]:

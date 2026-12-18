@@ -204,7 +204,8 @@ async def _board(
             for option in options
         )
     )
-    names = {group.name, title.name, *(f.name for f in fields)} | keep
+    image = _image(section.image_field, by_name)
+    names = {group.name, title.name, *(f.name for f in fields), *image} | keep
     columns = [
         BoardColumn(
             option=option,
@@ -221,6 +222,7 @@ async def _board(
         group_by=group.name,
         card_title=_column(title, zone),
         card_fields=[_column(f, zone) for f in fields],
+        image_field=next(iter(image), None),
         columns=columns,
         read_only=not (section.editable and source.writable),
         buttons=buttons,
@@ -250,13 +252,15 @@ async def _cards(
             hops=_hops(keep, by_name),
         ),
     )
-    names = {title.name, *(f.name for f in fields)} | keep
+    image = _image(section.image_field, by_name)
+    names = {title.name, *(f.name for f in fields), *image} | keep
     return PageCollectionCards(
         kind="collection_cards",
         **base,
         title=section.title,
         card_title=_column(title, zone),
         card_fields=[_column(f, zone) for f in fields],
+        image_field=next(iter(image), None),
         rows=[_only(row, names) for row in page.rows],
         total=page.total,
         buttons=buttons,
@@ -372,6 +376,11 @@ def _column(field: CollectionField, zone: str) -> PageTableColumn:
         many=field.many,
         formula=field.formula,
     )
+
+
+def _image(name: str | None, by_name: dict[str, CollectionField]) -> set[str]:
+    field = by_name.get(name.casefold()) if name else None
+    return {field.name} if field is not None else set()
 
 
 def _by_name(fields: list[CollectionField]) -> dict[str, CollectionField]:

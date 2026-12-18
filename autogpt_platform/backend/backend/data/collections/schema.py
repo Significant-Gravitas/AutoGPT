@@ -275,9 +275,10 @@ async def _retype(
         )
     if field.type is to:
         return
-    if FieldType.LINK in (field.type, to):
+    if FieldType.LINK in (field.type, to) or FieldType.FILE in (field.type, to):
+        kind = "a link" if FieldType.LINK in (field.type, to) else "files"
         raise CollectionError(
-            f"'{field.name}' can't change to or from a link; add a new field instead"
+            f"'{field.name}' can't change to or from {kind}; add a new field instead"
         )
     # A select and a multi-select keep every option, used or not, in its order.
     options = list(field.options) if {field.type, to} <= _CHOICES else []
