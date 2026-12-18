@@ -616,7 +616,7 @@ def _resource_access_for_permissions(
     return None
 
 
-def require_resource_permission(
+def require_permission_in_organization(
     *permissions: APIKeyPermission, hold_until_return: bool = True
 ):
     """`require_permission`, for routes that create, run or read workflows and

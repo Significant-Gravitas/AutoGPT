@@ -72,7 +72,6 @@ async def get_credit_history(
         user_id,
         view.organization_id if view is not None else viewer_organization_id,
         names_everywhere=view is not None and view.details_everywhere,
-        opens_workflows=view is None or view.opens_workflows,
     )
     if view is not None:
         transactions = await name_people_and_teams(
@@ -125,7 +124,6 @@ async def _detailed(
     user_id: str,
     organization_id: str | None,
     names_everywhere: bool,
-    opens_workflows: bool,
 ) -> list[CreditTransactionItem]:
     """Each row as an item, enriched with what it was for where its reader
     sees that, and without it where they don't."""
@@ -135,7 +133,6 @@ async def _detailed(
         user_id=user_id,
         organization_id=organization_id,
         names_everywhere=names_everywhere,
-        opens_workflows=opens_workflows,
     )
     # Each enriched item back to its own row, by id: enrichment answers for the
     # charges it was given, in whatever order.

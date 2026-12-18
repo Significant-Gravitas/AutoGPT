@@ -1,5 +1,5 @@
 """v1's routes on the organization's workflows and runs, and the dependency
-they share, `require_resource_permission`.
+they share, `require_permission_in_organization`.
 
 Every member's role in the organization and its teams covers these, a billing
 manager's included (`../resource_roles_db_test.py` checks it against
@@ -18,11 +18,11 @@ from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from prisma.enums import APIKeyPermission
 
-from backend.api.external.middleware import require_resource_permission
+from backend.api.external.middleware import require_permission_in_organization
 from backend.api.external.v1.app import v1_app
 from backend.data.auth.base import APIAuthorizationInfo
 
-RESOURCE_CHECK = require_resource_permission().__code__
+RESOURCE_CHECK = require_permission_in_organization().__code__
 
 # The v1 routes that run or change the organization's workflows and runs, a
 # single block's run included.
@@ -63,7 +63,7 @@ async def test_a_credential_in_an_organization_acts_there(
     )
     auth = _auth("org-1", team_id)
 
-    assert await require_resource_permission()(auth=auth) is auth
+    assert await require_permission_in_organization()(auth=auth) is auth
     default_team.assert_not_awaited()
 
 
@@ -76,7 +76,7 @@ async def test_a_credential_without_an_organization_acts_in_the_personal_one(
         return_value=("personal-org", "personal-team"),
     )
 
-    bound = await require_resource_permission()(auth=_auth(None))
+    bound = await require_permission_in_organization()(auth=_auth(None))
 
     assert (bound.organization_id, bound.team_id_restriction) == ("personal-org", None)
 
@@ -91,7 +91,7 @@ async def test_a_credential_without_an_organization_is_refused_without_a_persona
     )
 
     with pytest.raises(HTTPException) as raised:
-        await require_resource_permission()(auth=_auth(None))
+        await require_permission_in_organization()(auth=_auth(None))
 
     assert raised.value.status_code == 403
 

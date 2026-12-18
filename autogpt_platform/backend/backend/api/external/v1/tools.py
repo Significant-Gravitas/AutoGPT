@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from backend.api.external.middleware import (
     require_permission,
-    require_resource_permission,
+    require_permission_in_organization,
 )
 from backend.api.external.rate_limit import EXECUTION_LIMIT
 from backend.copilot.model import ChatSession
@@ -128,7 +128,7 @@ async def find_agent(
 async def run_agent(
     request: RunAgentRequest,
     auth: APIAuthorizationInfo = Security(
-        require_resource_permission(APIKeyPermission.USE_TOOLS)
+        require_permission_in_organization(APIKeyPermission.USE_TOOLS)
     ),
 ) -> dict[str, Any]:
     """

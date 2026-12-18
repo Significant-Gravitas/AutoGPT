@@ -53,8 +53,6 @@ class SpendView(BaseModel):
     kind: SpendViewKind
     every_charge: bool = False
     details_everywhere: bool = False
-    # Whether their role opens the organization's workflows, runs and chats.
-    opens_workflows: bool = False
     # The teams whose charges they see, everyone's, beside their own...
     team_ids: list[str] = []
     # ...and of those, the teams whose charges they see in full.
@@ -87,7 +85,6 @@ def spend_view_for(ctx: RequestContext, memberships: list[TeamMember]) -> SpendV
     home and *memberships* in its teams."""
     every_charge = check_org_permission(ctx, OrgAction.VIEW_SPEND)
     details_everywhere = check_org_permission(ctx, OrgAction.VIEW_CHARGE_DETAILS)
-    opens_workflows = check_org_permission(ctx, OrgAction.VIEW_RESOURCES)
     teams = (
         []
         if every_charge
@@ -109,7 +106,6 @@ def spend_view_for(ctx: RequestContext, memberships: list[TeamMember]) -> SpendV
         kind=_kind(details_everywhere, every_charge, bool(managed)),
         every_charge=every_charge,
         details_everywhere=details_everywhere,
-        opens_workflows=opens_workflows,
         team_ids=sorted(team.team_id for team in managed if team.team_id),
         detail_team_ids=sorted(
             team.team_id

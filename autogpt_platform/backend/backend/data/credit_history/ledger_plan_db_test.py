@@ -120,7 +120,6 @@ def _view(org: str, teams: list[str]) -> SpendView:
         user_id="person-7",
         organization_id=org,
         kind="teams" if teams else "own",
-        opens_workflows=True,
         team_ids=[f"{org}-{team}" for team in teams],
         detail_team_ids=[f"{org}-{team}" for team in teams],
     )
