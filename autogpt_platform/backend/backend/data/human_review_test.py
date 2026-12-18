@@ -8,13 +8,36 @@ from prisma.enums import ReviewStatus
 from backend.api.features.experts.spend_approval import spend_review_id
 from backend.copilot.constants import step_card_id
 from backend.data.human_review import (
+    _CardChat,
+    _WaitingReviewID,
+    cancel_pending_reviews_for_execution,
+    create_auto_approval_record,
     get_or_create_human_review,
     get_pending_reviews_for_execution,
     get_pending_reviews_for_user,
     get_reviews,
+    get_waiting_card_chat,
     has_pending_reviews_for_graph_exec,
     process_all_reviews_for_execution,
 )
+
+
+@pytest.fixture(autouse=True)
+def no_alert_sync(mocker: pytest_mock.MockFixture):
+    """The real alert sync opens a transaction on the session's client, from these
+    tests' own loops; `notifications/review_alerts_test.py` covers it."""
+    return mocker.patch(
+        "backend.data.human_review.sync_awaiting_review", new=AsyncMock()
+    )
+
+
+@pytest.fixture(autouse=True)
+def _personal_org(mocker: pytest_mock.MockerFixture):
+    """A review written without an org takes the user's personal one."""
+    mocker.patch(
+        "backend.data.tenancy.personal_org_tenancy",
+        AsyncMock(return_value=("org-personal", "team-default")),
+    )
 
 
 @pytest.fixture
@@ -46,11 +69,12 @@ async def test_get_or_create_human_review_new(
     sample_db_review,
 ):
     """Test creating a new human review"""
-    # Mock the upsert to return a new review (created_at == updated_at)
+    # No review yet, so the upsert writes one
     sample_db_review.status = ReviewStatus.WAITING
     sample_db_review.processed = False
 
     mock_prisma = mocker.patch("backend.data.human_review.PendingHumanReview.prisma")
+    mock_prisma.return_value.find_unique = AsyncMock(return_value=None)
     mock_prisma.return_value.upsert = AsyncMock(return_value=sample_db_review)
 
     result = await get_or_create_human_review(
@@ -80,7 +104,7 @@ async def test_get_or_create_human_review_approved(
     sample_db_review.reviewMessage = "Looks good"
 
     mock_prisma = mocker.patch("backend.data.human_review.PendingHumanReview.prisma")
-    mock_prisma.return_value.upsert = AsyncMock(return_value=sample_db_review)
+    mock_prisma.return_value.find_unique = AsyncMock(return_value=sample_db_review)
 
     result = await get_or_create_human_review(
         user_id="test-user-123",
@@ -98,6 +122,54 @@ async def test_get_or_create_human_review_approved(
     assert result.status == ReviewStatus.APPROVED
     assert result.data == {"data": "test payload"}
     assert result.message == "Looks good"
+
+
+_REVIEW_WRITES = {
+    "review": lambda: get_or_create_human_review(
+        user_id="test-user-123",
+        node_exec_id="test_node_123",
+        graph_exec_id="test_graph_exec_456",
+        graph_id="test_graph_789",
+        graph_version=1,
+        input_data={"data": "test payload"},
+        message="Please review",
+        editable=True,
+        alert=False,
+    ),
+    "auto-approval record": lambda: create_auto_approval_record(
+        user_id="test-user-123",
+        node_id="node-1",
+        payload={"data": "test payload"},
+        graph_exec_id="test_graph_exec_456",
+        graph_id="test_graph_789",
+        graph_version=1,
+    ),
+}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("write", list(_REVIEW_WRITES))
+async def test_a_review_found_again_looks_up_no_org(
+    mocker: pytest_mock.MockFixture, sample_db_review, write: str
+):
+    """A resumed run finds its review as it stands: the org and team a review
+    is written to are looked up only for a new one."""
+    tenancy = mocker.patch(
+        "backend.data.human_review.tenancy_for_new_row",
+        AsyncMock(return_value=("org-personal", "team-default")),
+    )
+    mocker.patch(
+        "backend.data.human_review.get_graph_execution_meta",
+        AsyncMock(return_value=Mock(organization_id=None, team_id=None)),
+    )
+    mock_prisma = mocker.patch("backend.data.human_review.PendingHumanReview.prisma")
+    mock_prisma.return_value.find_unique = AsyncMock(return_value=sample_db_review)
+    mock_prisma.return_value.upsert = AsyncMock(return_value=sample_db_review)
+
+    await _REVIEW_WRITES[write]()
+
+    tenancy.assert_not_awaited()
+    mock_prisma.return_value.upsert.assert_not_awaited()
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -574,3 +646,69 @@ async def test_a_chat_with_legacy_and_new_rows_syncs_one_alert(
     calls = [c.args for c in sync.await_args_list]
     assert len(calls) == 2
     assert set(calls) == {("u1", None, "s1"), ("u1", "g1", None)}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_stopped_run_reads_its_waiting_reviews_by_id_alone(
+    mocker: pytest_mock.MockFixture,
+):
+    mocker.patch(
+        "backend.data.human_review.get_graph_execution_meta",
+        new=AsyncMock(return_value=Mock(graph_id="g1")),
+    )
+    # Each client offers only what the cancel may call: the full rows, which
+    # hold the payloads, are updated and deleted but never read.
+    ids = Mock(spec_set=["find_many"])
+    ids.find_many = AsyncMock(return_value=[Mock(nodeExecId="node-exec-1")])
+    mocker.patch.object(_WaitingReviewID, "prisma", return_value=ids)
+    rows = Mock(spec_set=["update_many", "delete_many"])
+    rows.update_many = AsyncMock(return_value=1)
+    rows.delete_many = AsyncMock(return_value=1)
+    mocker.patch(
+        "backend.data.human_review.PendingHumanReview.prisma", return_value=rows
+    )
+    sync = mocker.patch(
+        "backend.data.human_review.sync_awaiting_review", new=AsyncMock()
+    )
+
+    assert await cancel_pending_reviews_for_execution("ge-1", "u1") == 1
+
+    assert set(_WaitingReviewID.model_fields) == {"nodeExecId"}
+    assert ids.find_many.await_args.kwargs["where"] == {
+        "graphExecId": "ge-1",
+        "userId": "u1",
+        "status": ReviewStatus.WAITING,
+    }
+    assert rows.delete_many.await_args.kwargs["where"] == {
+        "nodeExecId": {"in": [step_card_id("u1", "node-exec-1")]},
+        "userId": "u1",
+    }
+    sync.assert_awaited_once_with("u1", "g1")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_waiting_cards_chat_is_read_from_its_chat_columns_alone(
+    mocker: pytest_mock.MockFixture,
+):
+    cards = Mock(spec_set=["find_many"])
+    cards.find_many = AsyncMock(
+        return_value=[
+            Mock(chatSessionId=None, graphExecId="run-1"),
+            # A card an older deploy wrote in the synthetic-graph shape.
+            Mock(chatSessionId=None, graphExecId="copilot-session-s9"),
+        ]
+    )
+    mocker.patch.object(_CardChat, "prisma", return_value=cards)
+    mocker.patch(
+        "backend.data.human_review.PendingHumanReview.prisma",
+        return_value=Mock(spec_set=[]),
+    )
+
+    assert await get_waiting_card_chat(["card-1", "card-2"], "u1") == "s9"
+
+    assert set(_CardChat.model_fields) == {"chatSessionId", "graphExecId"}
+    assert cards.find_many.await_args.kwargs["where"] == {
+        "nodeExecId": {"in": ["card-1", "card-2"]},
+        "userId": "u1",
+        "status": ReviewStatus.WAITING,
+    }

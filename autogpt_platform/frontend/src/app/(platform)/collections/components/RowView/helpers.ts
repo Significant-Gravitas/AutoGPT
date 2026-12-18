@@ -8,6 +8,7 @@ import {
   type TableColumn,
   type TableRow,
 } from "../CollectionTable/helpers";
+import { isStoredTime } from "../CollectionTable/times";
 
 // History keeps whole values; a line shows the start of a long one.
 const SHOWN_CHARS = 200;
@@ -16,7 +17,11 @@ export function rowHref(collectionID: string, rowID: string) {
   return `/collections/${collectionID}/rows/${rowID}`;
 }
 
-export function columnsOf(fields: CollectionField[]): TableColumn[] {
+/** The table's columns; a date column carries *zone*, the owner's, to show times in. */
+export function columnsOf(
+  fields: CollectionField[],
+  zone: string | null,
+): TableColumn[] {
   return fields.map((field) => ({
     field: field.name,
     type: field.type,
@@ -25,6 +30,7 @@ export function columnsOf(fields: CollectionField[]): TableColumn[] {
     target: field.target,
     many: field.many,
     formula: field.formula,
+    zone: field.type === "date" ? zone : null,
   }));
 }
 
@@ -89,22 +95,24 @@ export function changeLines(
     if (change.kind === "accepted")
       return `You used the newer ${field}: ${now}`;
     if (change.kind === "link_cleared") {
-      const gone = removedLinks(values.old, values.new);
+      const gone = linksOnlyIn(values.old, values.new);
       const verb = gone.length === 1 ? "was" : "were";
       return `${field} no longer links to ${shown(column, gone)}, which ${verb} deleted`;
     }
     if (change.kind === "relinked") {
-      return `${field} links to ${now} again, which was restored`;
+      const back = linksOnlyIn(values.new, values.old);
+      const verb = back.length === 1 ? "was" : "were";
+      return `${field} links to ${shown(column, back)} again, which ${verb} restored`;
     }
     if (change.kind === "put_back") return `${who} put ${field} back to ${now}`;
     return `${who} changed ${field} from ${was} to ${now}`;
   });
 }
 
-/** The linked rows in *old* that *now* no longer has, each counted once. */
-function removedLinks(old: unknown, now: unknown) {
-  const kept = asList(now);
-  return asList(old).filter((title) => {
+/** The linked rows in *links* that *other* doesn't have, each counted once. */
+function linksOnlyIn(links: unknown, other: unknown) {
+  const kept = asList(other);
+  return asList(links).filter((title) => {
     const at = kept.indexOf(title);
     if (at === -1) return true;
     kept.splice(at, 1);
@@ -119,16 +127,21 @@ function asList(value: unknown): unknown[] {
 
 function shown(column: TableColumn | undefined, value: unknown) {
   if (value === null || value === undefined || value === "") return "nothing";
-  // History keeps a value as written: "no", from before the field was a
-  // checkbox, and a whole address, where a table cell shows only its host.
+  // History keeps values as written: "no" from before a checkbox, a whole address
+  // where a cell shows its host, and text from before a date that is no time.
   const text =
     column?.type === "link" || column?.type === "file"
       ? asList(value).map(String).join(", ")
       : column &&
-          column.type !== "url" &&
-          (column.type !== "checkbox" || typeof value === "boolean")
+          column.type !== "text.url" &&
+          (column.type !== "checkbox" || typeof value === "boolean") &&
+          !isInvalidTime(value)
         ? cellText(column, value)
         : String(value);
   if (text.length > SHOWN_CHARS) return `${text.slice(0, SHOWN_CHARS)}\u2026`;
   return text || "nothing";
+}
+
+function isInvalidTime(value: unknown) {
+  return isStoredTime(value) && Number.isNaN(Date.parse(value));
 }

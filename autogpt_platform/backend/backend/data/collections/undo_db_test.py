@@ -20,6 +20,7 @@ from backend.util.test import SpinTestServer
 from . import db, history, undo
 from .model import (
     OTTO,
+    OWNER,
     CollectionError,
     FieldSpec,
     FieldType,
@@ -65,6 +66,7 @@ async def deals(user_id: str, graph: str) -> str:
         "Companies",
         [FieldSpec(name="domain", type=TEXT)],
         key_field="domain",
+        writer=OWNER,
     )
     created = await db.create_collection(
         user_id,
@@ -77,6 +79,7 @@ async def deals(user_id: str, graph: str) -> str:
             FieldSpec(name="weighted", type=NUMBER, formula="amount * 2"),
         ],
         key_field="deal",
+        writer=OWNER,
     )
     await db.write_rows(
         user_id,
@@ -314,6 +317,7 @@ async def test_a_change_to_a_field_renamed_since_is_put_back_under_its_new_name(
         user_id,
         "Deals",
         SchemaChange(rename_fields=[FieldRename(field="memo", to="note")]),
+        writer=OWNER,
     )
 
     put = await db.put_back_change(user_id, deals, change.id)
@@ -335,6 +339,7 @@ async def test_a_put_back_refuses_a_value_its_field_no_longer_takes(
         user_id,
         "Deals",
         SchemaChange(change_types=[TypeChange(field="memo", type=NUMBER)]),
+        writer=OWNER,
     )
 
     with pytest.raises(CollectionError, match="no longer fits"):
@@ -430,7 +435,11 @@ async def test_undo_leaves_a_row_it_added_once_the_owner_adds_rows_under_it(
     user_id: str, graph: str
 ):
     await db.create_collection(
-        user_id, "Invoices", [FieldSpec(name="invoice", type=TEXT)], key_field="invoice"
+        user_id,
+        "Invoices",
+        [FieldSpec(name="invoice", type=TEXT)],
+        key_field="invoice",
+        writer=OWNER,
     )
     await db.create_collection(
         user_id,
@@ -440,6 +449,7 @@ async def test_undo_leaves_a_row_it_added_once_the_owner_adds_rows_under_it(
             FieldSpec(name="invoice", type=LINK, target="Invoices", owns=True),
         ],
         key_field="line",
+        writer=OWNER,
     )
     run = await _run(user_id, graph)
     writer = workflow_writer(graph)
@@ -531,6 +541,7 @@ async def test_undo_puts_back_under_a_field_renamed_since_and_skips_one_removed(
             remove_fields=["memo"],
             rename_fields=[FieldRename(field="amount", to="total")],
         ),
+        writer=OWNER,
     )
 
     undone = await db.undo_run(user_id, run)

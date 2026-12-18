@@ -11,6 +11,7 @@ import {
   changeSource,
   rowHref,
 } from "../../../components/RowView/helpers";
+import { LookedUpNote } from "../../../components/RowView/components/LookedUpNote";
 import { EVERYONE, useHistoryPanel } from "./useHistoryPanel";
 
 interface Props {
@@ -136,6 +137,7 @@ function HistoryItem({
           {line}
         </Text>
       ))}
+      {change.looked_up ? <LookedUpNote /> : null}
       <div className="flex flex-wrap items-center gap-3">
         <Text variant="small" tone="secondary">
           <RelativeTime date={change.at} />

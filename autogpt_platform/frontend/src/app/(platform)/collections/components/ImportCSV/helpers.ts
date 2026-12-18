@@ -8,8 +8,8 @@ export const IMPORT_TYPES: FieldType[] = [
   FieldType.date,
   FieldType.select,
   FieldType.checkbox,
-  FieldType.url,
-  FieldType.email,
+  FieldType.texturl,
+  FieldType.textemail,
 ];
 
 export const NO_KEY = "__none__";

@@ -16,7 +16,7 @@ from backend.api.features.pages import db as pages_db
 from backend.api.features.pages import sources as page_sources
 from backend.api.rest_api import app as rest_app
 from backend.data.collections import db
-from backend.data.collections.model import FieldSpec, FieldType, workflow_writer
+from backend.data.collections.model import OWNER, FieldSpec, FieldType, workflow_writer
 from backend.data.collections.schema import SchemaChange
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
@@ -47,6 +47,7 @@ async def deals(server: SpinTestServer) -> tuple[str, str, list[str]]:
             FieldSpec(name="amount", type=FieldType.NUMBER),
         ],
         key_field="deal",
+        writer=OWNER,
     )
     written = await db.write_rows(
         user.id,
@@ -137,6 +138,7 @@ async def test_a_collection_with_no_fields_left_answers_400_not_500(
         user_id,
         collection_id,
         SchemaChange(remove_fields=["deal", "stage", "amount"]),
+        writer=OWNER,
     )
     base = f"/api/collections/{collection_id}/views"
     cards = {"name": "Cards", "kind": "cards"}
@@ -198,7 +200,10 @@ async def test_another_users_collection_answers_404(
         }
     )
     theirs = await db.create_collection(
-        stranger.id, "Secrets", [FieldSpec(name="note", type=FieldType.TEXT)]
+        stranger.id,
+        "Secrets",
+        [FieldSpec(name="note", type=FieldType.TEXT)],
+        writer=OWNER,
     )
 
     listed = await client.get(f"/api/collections/{theirs.id}/views")

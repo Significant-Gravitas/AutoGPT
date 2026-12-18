@@ -127,7 +127,11 @@ function serve(writes: { method: string; url: string; body: unknown }[]) {
   }
   server.use(
     http.get(BASE, () =>
-      HttpResponse.json({ collection: COLLECTION, limits: LIMITS }),
+      HttpResponse.json({
+        collection: COLLECTION,
+        limits: LIMITS,
+        zone: "UTC",
+      }),
     ),
     http.get(`${BASE}/rows`, async ({ request }) => {
       if (new URL(request.url).searchParams.get("waiting") === "true") {
@@ -172,7 +176,9 @@ test("the plain view shows the fields, the limits and every row", async () => {
     await screen.findByRole("heading", { name: "Follow-ups" }),
   ).toBeDefined();
   expect(
-    screen.getByText("Holds up to 5,000 rows and 30 fields, 8 KB a row."),
+    screen.getByText(
+      "Holds up to 5,000 rows and 30 fields, 8 KB a row, not counting formulas.",
+    ),
   ).toBeDefined();
   expect(
     await screen.findByText("Send Brightline the revised quote"),
@@ -205,6 +211,48 @@ test("editing a cell sends the value and the version it was edited on", async ()
           values: { what: "Send Brightline the final quote" },
           based_on: 3,
         },
+      },
+    ]),
+  );
+});
+
+test("a time shows and edits in the zone the collection carries, naming it", async () => {
+  const writes: { method: string; url: string; body: unknown }[] = [];
+  serve(writes);
+  const standup = row("r3", { what: "Standup", due: "2026-11-18T02:00:00Z" });
+  server.use(
+    http.get(BASE, () =>
+      HttpResponse.json({
+        collection: COLLECTION,
+        limits: LIMITS,
+        zone: "America/New_York",
+      }),
+    ),
+    http.get(`${BASE}/rows`, () =>
+      HttpResponse.json({ rows: [standup], total: 1, waiting: 0 }),
+    ),
+    // Not the zone to show: edits are read in the one the collection carries.
+    http.get("/api/proxy/api/auth/user/timezone", () =>
+      HttpResponse.json({ timezone: "Asia/Tokyo" }),
+    ),
+  );
+  render(<CollectionViewPage />);
+
+  expect(await screen.findByText("2026-11-17 21:00 EST")).toBeDefined();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Edit due of Standup" }),
+  );
+  const box = screen.getByLabelText("due of Standup") as HTMLInputElement;
+  expect([box.type, box.value]).toEqual(["datetime-local", "2026-11-17T21:00"]);
+  fireEvent.change(box, { target: { value: "2026-11-17T22:30" } });
+  fireEvent.blur(box);
+
+  await waitFor(() =>
+    expect(writes).toEqual([
+      {
+        method: "PATCH",
+        url: expect.stringContaining("/rows/r3"),
+        body: { values: { due: "2026-11-17T22:30" }, based_on: 3 },
       },
     ]),
   );
@@ -685,8 +733,11 @@ test("the plain view renames a field and exports its rows", async () => {
   );
   // The download navigates away; stubbed last, since requests read the location.
   vi.stubGlobal("location", { ...window.location, assign });
-  await userEvent.click(screen.getByRole("button", { name: "Export CSV" }));
-  vi.unstubAllGlobals();
+  try {
+    await userEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+  } finally {
+    vi.unstubAllGlobals();
+  }
 
   expect(assign).toHaveBeenCalledWith(
     "/api/proxy/api/collections/col-1/export",
@@ -754,4 +805,203 @@ test("a value Otto holds links the chat it came from", async () => {
   expect(
     within(popover).queryByRole("link", { name: "See the run" }),
   ).toBeNull();
+});
+
+test("Enter and then Tab before the save lands saves the edit once", async () => {
+  mockToast.mockClear();
+  const sent: number[] = [];
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let revision = 3;
+  server.use(
+    http.patch(`${BASE}/rows/:rowID`, async ({ request }) => {
+      const body = (await request.json()) as { based_on: number };
+      sent.push(body.based_on);
+      await held;
+      if (body.based_on !== revision) {
+        return HttpResponse.json(
+          { detail: "This row changed since you opened it" },
+          { status: 409 },
+        );
+      }
+      revision += 1;
+      return HttpResponse.json({ ...QUOTE, revision });
+    }),
+  );
+  render(
+    <CollectionTable
+      collectionID="col-1"
+      columns={[
+        { field: "label", type: "text" },
+        { field: "what", type: "text" },
+      ]}
+      rows={[row("r6", { label: "Oko", what: "Call" })]}
+      total={1}
+      readOnly={false}
+    />,
+  );
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Edit what of Oko" }),
+  );
+  const box = screen.getByLabelText("what of Oko");
+  await userEvent.clear(box);
+  await userEvent.type(box, "Call back{Enter}");
+  await waitFor(() => expect(sent).toHaveLength(1));
+  await userEvent.tab();
+  release();
+
+  expect(
+    await screen.findByRole("button", { name: "Edit what of Oko" }),
+  ).toBeDefined();
+  expect(sent).toEqual([3]);
+  expect(mockToast).not.toHaveBeenCalled();
+});
+
+test("saves in one row before the table refreshes each start from the last one's version", async () => {
+  mockToast.mockClear();
+  const sent: number[] = [];
+  let revision = 3;
+  let rowReads = 0;
+  let releaseRows = () => {};
+  const rowsHeld = new Promise<void>((resolve) => (releaseRows = resolve));
+  const fields = [...COLLECTION.fields, { name: "paid", type: "checkbox" }];
+  const kickoff = { ...KICKOFF, values: { ...KICKOFF.values, paid: false } };
+  async function save(request: Request) {
+    const body = (await request.json()) as { based_on: number };
+    sent.push(body.based_on);
+    if (body.based_on !== revision) {
+      return HttpResponse.json(
+        { detail: "This row changed since you opened it" },
+        { status: 409 },
+      );
+    }
+    revision += 1;
+    return HttpResponse.json({ ...kickoff, revision });
+  }
+  server.use(
+    http.get(BASE, () =>
+      HttpResponse.json({
+        collection: { ...COLLECTION, fields },
+        limits: LIMITS,
+      }),
+    ),
+    // Only the first read answers until the end: the table keeps version 3.
+    http.get(`${BASE}/rows`, async () => {
+      rowReads += 1;
+      if (rowReads > 1) await rowsHeld;
+      return HttpResponse.json({ rows: [kickoff], total: 1, waiting: 1 });
+    }),
+    http.patch(`${BASE}/rows/:rowID`, ({ request }) => save(request)),
+    http.post(`${BASE}/rows/:rowID/accept`, ({ request }) => save(request)),
+  );
+  render(<CollectionViewPage />);
+  const label = "Book Oko Studio's kickoff";
+
+  await userEvent.click(
+    await screen.findByRole("checkbox", { name: `done of ${label}` }),
+  );
+  // The refetch a save asks for is how its answer shows it has been read.
+  await waitFor(() => expect(rowReads).toBeGreaterThanOrEqual(2));
+  await userEvent.click(
+    screen.getByRole("checkbox", { name: `paid of ${label}` }),
+  );
+  await waitFor(() => expect(rowReads).toBeGreaterThanOrEqual(3));
+  await userEvent.click(
+    screen.getByRole("button", {
+      name: `Kickoff planner wrote a newer due of ${label}`,
+    }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Use 2026-12-04" }),
+  );
+  await waitFor(() => expect(sent).toHaveLength(3));
+  releaseRows();
+
+  expect(sent).toEqual([3, 4, 5]);
+  await waitFor(() => expect(rowReads).toBeGreaterThanOrEqual(4));
+  expect(mockToast).not.toHaveBeenCalled();
+});
+
+test("a date cell holding a timestamp opens with it and keeps the time when saved", async () => {
+  const writes: { method: string; url: string; body: unknown }[] = [];
+  serve(writes);
+  render(
+    <CollectionTable
+      collectionID="col-1"
+      columns={[
+        { field: "label", type: "text" },
+        { field: "due", type: "date", zone: "America/New_York" },
+      ]}
+      rows={[row("r8", { label: "Oko", due: "2026-11-22T14:00:00Z" })]}
+      total={1}
+      readOnly={false}
+    />,
+  );
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Edit due of Oko" }),
+  );
+  const box = screen.getByLabelText("due of Oko") as HTMLInputElement;
+  expect(box.type).toBe("datetime-local");
+  expect(box.value).toBe("2026-11-22T09:00");
+  fireEvent.change(box, { target: { value: "2026-11-23T09:30" } });
+  await userEvent.type(box, "{Enter}");
+
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0].body).toEqual({
+    values: { due: "2026-11-23T09:30" },
+    based_on: 3,
+  });
+});
+
+test("a collection that fails to load offers a retry instead of reading as gone", async () => {
+  serve([]);
+  let failing = true;
+  server.use(
+    http.get(BASE, () =>
+      failing
+        ? HttpResponse.json({ detail: "Database busy" }, { status: 500 })
+        : HttpResponse.json({ collection: COLLECTION, limits: LIMITS }),
+    ),
+  );
+  render(<CollectionViewPage />);
+
+  expect(
+    await screen.findByText(/error when retrieving this collection:/),
+  ).toBeDefined();
+  expect(
+    screen.queryByText("This collection is no longer available"),
+  ).toBeNull();
+  failing = false;
+  await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
+
+  expect(
+    await screen.findByRole("heading", { name: "Follow-ups" }),
+  ).toBeDefined();
+});
+
+test("a phone cell shows the number as typed and offers to call it", async () => {
+  render(
+    <CollectionTable
+      collectionID="col-1"
+      columns={[
+        { field: "what", type: "text" },
+        { field: "phone", type: "text.phone" },
+      ]}
+      rows={[
+        row("r7", { what: "Ring Nordkai back", phone: "+31 20 555 0134" }),
+      ]}
+      total={1}
+      readOnly={false}
+    />,
+  );
+
+  const call = await screen.findByRole("link", { name: "Call" });
+  expect(call.getAttribute("href")).toBe("tel:+31205550134");
+  expect(call.getAttribute("target")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Edit phone of Ring Nordkai back" })
+      .textContent,
+  ).toBe("+31 20 555 0134");
 });

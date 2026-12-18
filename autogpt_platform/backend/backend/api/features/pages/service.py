@@ -5,6 +5,7 @@ the database is local, and in the copilot executor, where it is an RPC.
 """
 
 import asyncio
+import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -29,6 +30,8 @@ from .design import (
 from .resolve import resolve_page
 from .resolved import ResolvedPage
 from .sources import PageSources, load_sources
+
+logger = logging.getLogger(__name__)
 
 _MAX_FOLLOWED = 6
 
@@ -263,13 +266,24 @@ async def _followed_runs(
 ) -> list[GraphExecution]:
     """The runs a page follows, kept only where they belong to one of its workflows."""
     graph_ids = {agent.graph_id for agent in sources.workflows.values() if agent}
-    runs = await asyncio.gather(
+    followed = list(dict.fromkeys(run_ids))[:_MAX_FOLLOWED]
+    # One run that can't be read only loses its in-progress state, not the page.
+    results = await asyncio.gather(
         *(
             execution_db().get_graph_execution(user_id=user_id, execution_id=run_id)
-            for run_id in list(dict.fromkeys(run_ids))[:_MAX_FOLLOWED]
-        )
+            for run_id in followed
+        ),
+        return_exceptions=True,
     )
-    return [run for run in runs if run is not None and run.graph_id in graph_ids]
+    runs: list[GraphExecution] = []
+    for run_id, result in zip(followed, results):
+        if isinstance(result, asyncio.CancelledError):
+            raise result
+        if isinstance(result, BaseException):
+            logger.warning(f"Followed run {run_id} could not be read: {result!r}")
+        elif result is not None and result.graph_id in graph_ids:
+            runs.append(result)
+    return runs
 
 
 def _list_item(record: PageRecord) -> PageListItem:

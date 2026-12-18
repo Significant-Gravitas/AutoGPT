@@ -11,6 +11,7 @@ from backend.data.model import CredentialsMetaInput
 from backend.executor import utils as execution_utils
 from backend.util.clients import get_database_manager_async_client
 from backend.util.exceptions import (
+    ExpertRunPausedError,
     GraphNotFoundError,
     GraphNotInLibraryError,
     GraphValidationError,
@@ -24,6 +25,7 @@ logger = logging.getLogger(__name__)
 RULE_DISPATCH_SECONDS = 15
 # The pass looks for runs whose start was lost this often, not every 15 seconds.
 LOST_START_SWEEP_SECONDS = 300
+EXPERT_PAUSED = "Its expert was paused or archived, so it didn't run"
 _next_sweep = 0.0
 
 
@@ -74,7 +76,15 @@ async def _start(start: RuleStart) -> None:
             },
             trigger=ExecutionTrigger.COLLECTION,
             trigger_ref=start.fire_id,
+            expert_id=start.expert_id,
+            organization_id=start.organization_id,
+            team_id=start.team_id,
         )
+    except ExpertRunPausedError as e:
+        # Skipped as the expert's schedules are, and no failure of the rule's own.
+        logger.info(f"Rule {start.rule_id} skipped a run, its expert paused: {e}")
+        await db.rule_start_failed(start.fire_id, EXPERT_PAUSED, counted=False)
+        return
     # One rule's failed start must not hold up the rest of the batch.
     except Exception as e:
         logger.warning(f"Rule {start.rule_id} could not start its run: {e!r}")
@@ -84,8 +94,8 @@ async def _start(start: RuleStart) -> None:
 
 
 def _reason(error: Exception) -> str:
-    """What the owner reads on a paused rule; an unknown error says nothing of
-    the backend's internals."""
+    """What the owner reads on a paused rule, in our own words: an error's text
+    can quote the row, and an unknown one the backend's internals."""
     if isinstance(error, (GraphNotFoundError, GraphNotInLibraryError)):
         return "The workflow is no longer in your library"
     if isinstance(error, InsufficientBalanceError):
@@ -93,5 +103,5 @@ def _reason(error: Exception) -> str:
     if isinstance(error, (UserPaywalledError, UserBannedError)):
         return "Your account can't run workflows right now"
     if isinstance(error, GraphValidationError):
-        return f"The workflow refused the row: {error}"
+        return "The workflow refused the row"
     return "The run couldn't start"

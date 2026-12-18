@@ -4,10 +4,11 @@ concurrently, and one that fails comes back as a notice, never as empty."""
 import asyncio
 import json
 import logging
+import math
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
@@ -28,6 +29,7 @@ from backend.copilot.tools.render_ui_models import (
     TimelineItem,
 )
 from backend.data.db_accessors import (
+    execution_cost_db,
     execution_db,
     experts_db,
     library_db,
@@ -35,6 +37,7 @@ from backend.data.db_accessors import (
     user_db,
 )
 from backend.data.execution import ExecutionStatus, GraphExecution, GraphExecutionMeta
+from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from .collection_design import section_collection
 from .collection_resolve import resolve_collection
@@ -223,6 +226,7 @@ async def _resolve(
             sources,
             reader.user_id,
             await reader.today(),
+            await reader.zone(),
         )
     workflow, expert = section_workflow(section), section_expert(section)
     if workflow:
@@ -253,6 +257,10 @@ class _Reader:
         """The owner's date where they are, for filters like "due today"."""
         return self._once(("today", ""), lambda: owner_today(self.user_id))
 
+    def zone(self) -> Awaitable[str]:
+        """The owner's time zone, which a collection's times are shown in."""
+        return self._once(("zone", ""), lambda: owner_zone(self.user_id))
+
     def recent(self, graph_id: str) -> Awaitable[list[GraphExecutionMeta]]:
         return self._once(("recent", graph_id), lambda: self._recent(graph_id))
 
@@ -273,10 +281,17 @@ class _Reader:
         return self._tasks[key]
 
     async def _recent(self, graph_id: str) -> list[GraphExecutionMeta]:
-        runs = await execution_db().get_graph_executions(
-            graph_id=graph_id, user_id=self.user_id, limit=_RECENT_FETCHED
-        )
-        return [run for run in runs if not run.is_dry_run]
+        # Paged past dry runs the way _newest_finished is, within the same scan.
+        kept: list[GraphExecutionMeta] = []
+        for offset in range(0, _LATEST_SCANNED, _RECENT_FETCHED):
+            limit = min(_RECENT_FETCHED, _LATEST_SCANNED - offset)
+            runs = await execution_db().get_graph_executions(
+                graph_id=graph_id, user_id=self.user_id, limit=limit, offset=offset
+            )
+            kept += [run for run in runs if not run.is_dry_run]
+            if len(kept) >= _RECENT_FETCHED or len(runs) < limit:
+                break
+        return kept[:_RECENT_FETCHED]
 
     async def _latest(self, graph_id: str) -> GraphExecution | None:
         followed = self._followed.get(graph_id)
@@ -632,25 +647,22 @@ _WORKFLOW_KINDS: dict[type, Callable[..., Awaitable[PageSection]]] = {
 async def _expert_status(
     index: int, _section: ExpertStatusSection, expert: Expert, reader: _Reader
 ) -> PageExpertStatus:
-    running, week = await asyncio.gather(
+    running, spend = await asyncio.gather(
         execution_db().get_graph_executions(
             user_id=reader.user_id,
             expert_id=expert.id,
             statuses=[ExecutionStatus.RUNNING, ExecutionStatus.QUEUED],
             limit=1,
         ),
-        execution_db().get_graph_executions(
-            user_id=reader.user_id,
-            expert_id=expert.id,
-            created_time_gte=datetime.now(UTC) - timedelta(days=7),
-            limit=500,
+        execution_cost_db().get_expert_spend_cents(
+            reader.user_id, expert.id, datetime.now(UTC) - timedelta(days=7)
         ),
     )
     (status,) = compose_agent_statuses(
         experts=[expert],
         running_expert_ids={expert.id} if running else set(),
         next_run_by_expert={},
-        spend_by_expert={expert.id: sum(r.stats.cost for r in week if r.stats)},
+        spend_by_expert={expert.id: spend},
     )
     return PageExpertStatus(
         kind="expert_status",
@@ -807,7 +819,7 @@ async def _bound_value(
         return None
     run = await reader.latest(target.graph_id)
     values = run.outputs.get(ref.output) if run else None
-    if not values:
+    if not values or values[-1] is None:
         return None
     return _as_input(values[-1], schema)
 
@@ -922,7 +934,7 @@ def _table(card: TableCard, latest: dict[str, Any]) -> tuple[TableBlock, list[An
     rows = _as_list(latest[card.output])
     shown = rows[:_MAX_TABLE_ROWS]
     cells = [
-        [_clip(_format(_cell(row, column.key)), 200) for column in card.columns]
+        [_clip(_cell_text(_cell(row, column.key)), 200) for column in card.columns]
         for row in shown
     ]
     block = TableBlock(
@@ -932,6 +944,13 @@ def _table(card: TableCard, latest: dict[str, Any]) -> tuple[TableBlock, list[An
         rows=cells,
     )
     return block, shown
+
+
+def _cell_text(value: Any) -> str:
+    # One blank cell would otherwise drop its whole table, row buttons included.
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return "—"
+    return _format(value)
 
 
 def _chart(card: ChartCard, latest: dict[str, Any]) -> ChartBlock:
@@ -998,7 +1017,10 @@ def _cell(row: Any, key: str | None) -> Any:
 def _number(value: Any) -> float:
     if isinstance(value, bool):
         raise TypeError("not a number")
-    return float(value)
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("not a finite number")
+    return number
 
 
 def _format(value: Any) -> str:
@@ -1024,7 +1046,8 @@ def _with_count(title: str | None, shown: int, total: int, noun: str) -> str | N
     if shown == total:
         return title
     note = f"{shown} of {total} {noun}"
-    return _clip(f"{title} · {note}" if title else note, 120)
+    # Only the title is shortened: the note is all that says rows were left out.
+    return f"{_clip(title, 120 - len(note) - 3)} · {note}" if title else note
 
 
 def _when(moment: datetime | None) -> str:
@@ -1042,9 +1065,9 @@ def _later(run: GraphExecutionMeta, than: GraphExecutionMeta) -> bool:
 
 async def owner_today(user_id: str) -> date:
     """The owner's date where they are; UTC's when their time zone is unknown."""
-    user = await user_db().get_user_by_id(user_id)
-    try:
-        zone = ZoneInfo(user.timezone)
-    except (ValueError, ZoneInfoNotFoundError):
-        zone = ZoneInfo("UTC")
-    return datetime.now(zone).date()
+    return datetime.now(ZoneInfo(await owner_zone(user_id))).date()
+
+
+async def owner_zone(user_id: str) -> str:
+    """The owner's time zone, which their times are shown and their days read in."""
+    return get_user_timezone_or_utc((await user_db().get_user_by_id(user_id)).timezone)

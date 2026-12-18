@@ -9,6 +9,7 @@ from backend.util.test import SpinTestServer
 
 from . import db
 from .model import (
+    OWNER,
     CollectionError,
     CollectionRowRecord,
     FieldSpec,
@@ -41,6 +42,7 @@ async def invoices(server: SpinTestServer) -> tuple[str, str, dict[str, str]]:
             FieldSpec(name="with_vat", type=FieldType.NUMBER, formula="amount * 1.21"),
         ],
         key_field="invoice",
+        writer=OWNER,
     )
     rows = [
         {"invoice": f"INV-{n}", "status": "Open", "amount": 100 * n} for n in (1, 2, 3)

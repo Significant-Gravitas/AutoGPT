@@ -3,13 +3,15 @@ why, how a value is worked out, and that no accepted formula takes more steps
 than it has parts."""
 
 import random
+from decimal import Decimal
 from typing import Any
 
 import pytest
 
+from .computed import _rollup_value
 from .fields import FieldSet
 from .formula import MAX_FORMULA_PARTS
-from .formula_check import Checked, Scope, check_formulas
+from .formula_check import Checked, Rollup, Scope, check_formulas
 from .formula_eval import Evaluator, stored, work_out
 from .model import CollectionError, CollectionField, FieldType
 
@@ -27,6 +29,7 @@ def _deals(*formulas: tuple[str, str]) -> FieldSet:
                 name="Stage", type=FieldType.SELECT, options=["Lead", "Won"]
             ),
             CollectionField(name="won", type=C),
+            CollectionField(name="phone", type=FieldType.PHONE),
             CollectionField(name="opened", type=D),
             CollectionField(name="closed", type=D),
             CollectionField(name="tags", type=FieldType.MULTI_SELECT),
@@ -94,6 +97,7 @@ def _check(expression: str) -> Checked:
         ("{amount} - 1", N),
         ('{Stage} = "won"', C),
         ('Deal & " (" & amount & ")"', T),
+        ('"Call " & phone', T),
         ("if(won, amount, 0)", N),
         ("days_between(opened, closed)", N),
         ("round(amount / 3, 2)", N),
@@ -267,6 +271,13 @@ def test_a_link_and_a_rollup_are_read_from_what_the_store_found():
     total = _check("sum(Lines.amount) + count(Lines)")
     keys = [r.key for r in total.rollups]
     assert work_out(total, {}, {}, {keys[0]: 30.0, keys[1]: 2}) == 32
+    # A field name may hold ":", so two roll-ups can't share a key built with it.
+    split = Rollup(fn="sum", source=LINES, link="a", field="b:c", type=N)
+    assert split.key != split.model_copy(update={"link": "a:b", "field": "c"}).key
+    places = _check("round(1, sum(Lines.amount))")
+    (summed,) = places.rollups
+    past = _rollup_value(summed, Decimal("2e308"))
+    assert work_out(places, {}, {}, {summed.key: past}) is None
 
 
 def test_no_accepted_formula_takes_more_steps_than_its_parts():

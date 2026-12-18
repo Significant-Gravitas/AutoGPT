@@ -25,6 +25,7 @@ from backend.api.model import CreateGraph
 from backend.api.rest_api import app as rest_app
 from backend.data.collections import db as collections_db
 from backend.data.collections.model import (
+    OWNER,
     CollectionInfo,
     FieldSpec,
     FieldType,
@@ -74,6 +75,7 @@ async def desk(server: SpinTestServer) -> dict[str, str]:
             FieldSpec(name="posted_on", type=FieldType.DATE),
         ],
         key_field="keyword",
+        writer=OWNER,
     )
     await collections_db.write_rows(
         user_id,
@@ -246,6 +248,57 @@ async def test_cards_and_a_chart_read_the_same_rows(desk):
     assert by_week.block.x_labels == ["Week of 2026-11-02", "Week of 2026-11-09"]
 
 
+@pytest.mark.parametrize("by_workflow", [True, False], ids=["a workflow's", "owner's"])
+async def test_a_board_cards_and_a_chart_say_whose_names_they_show(desk, by_workflow):
+    made = await collections_db.create_collection(
+        desk["user_id"],
+        "Pipeline",
+        [
+            FieldSpec(name="stage", type=FieldType.SELECT, options=["New", "Won"]),
+            FieldSpec(name="deal", type=FieldType.TEXT),
+            FieldSpec(name="photo", type=FieldType.FILE),
+        ],
+        writer=workflow_writer(desk["graph"]) if by_workflow else OWNER,
+    )
+    source = {"type": "collection", "id": made.id}
+
+    page, problems = await _resolve(
+        desk,
+        _design(
+            desk,
+            {
+                "kind": "collection_board",
+                "source": source,
+                "group_by": "stage",
+                "card_title": "deal",
+                "image_field": "Photo",
+            },
+            {
+                "kind": "collection_cards",
+                "source": source,
+                "card_title": "deal",
+                "card_fields": ["stage"],
+                "image_field": "Photo",
+            },
+            {"kind": "collection_chart", "source": source, "group_by": "stage"},
+        ),
+    )
+
+    board, cards, chart = page.sections[:3]
+    assert problems == []
+    assert isinstance(board, PageCollectionBoard)
+    assert isinstance(cards, PageCollectionCards)
+    assert isinstance(chart, PageCollectionChart)
+    assert [
+        board.collection_named_from_outside,
+        board.card_title.named_from_outside,
+        cards.collection_named_from_outside,
+        cards.card_fields[0].named_from_outside,
+        chart.collection_named_from_outside,
+    ] == [by_workflow] * 5
+    assert (board.image_field, cards.image_field) == ("photo", "photo")
+
+
 async def test_a_chart_draws_its_latest_50_groups_and_clips_a_long_label(desk):
     long_status = "Waiting on the client's legal team to sign the revised statement"
     days = [
@@ -267,21 +320,32 @@ async def test_a_chart_draws_its_latest_50_groups_and_clips_a_long_label(desk):
             {
                 "kind": "collection_chart",
                 "source": source,
+                "title": "T" * 120,
                 "group_by": "posted_on",
                 "bucket": "day",
                 "filter": [{"field": "posted_on", "op": "not_empty"}],
             },
             {"kind": "collection_chart", "source": source, "group_by": "status"},
+            # "held up" has a status and no volume: nothing to average.
+            {
+                "kind": "collection_chart",
+                "source": source,
+                "group_by": "status",
+                "value": "average",
+                "value_field": "volume",
+            },
         ),
     )
 
-    by_day, by_status = page.sections[:2]
+    by_day, by_status, average = page.sections[:3]
     assert problems == []
     assert isinstance(by_day, PageCollectionChart) and by_day.block
-    assert by_day.block.title == "50 of 52 points"
+    assert by_day.block.title == "T" * 101 + "… · 50 of 52 points"
     assert by_day.block.x_labels[-1] == "2026-11-12"
     assert isinstance(by_status, PageCollectionChart) and by_status.block
     assert by_status.block.x_labels[-2] == long_status[:59] + "…"
+    assert isinstance(average, PageCollectionChart) and average.block
+    assert long_status[:59] + "…" not in average.block.x_labels
 
 
 @pytest.mark.parametrize(
@@ -298,6 +362,23 @@ async def test_a_chart_draws_its_latest_50_groups_and_clips_a_long_label(desk):
         (
             {"kind": "collection_chart", "group_by": "volume"},
             "a chart groups by a select or a date field",
+        ),
+        (
+            {
+                "kind": "collection_cards",
+                "card_title": "keyword",
+                "image_field": "keyword",
+            },
+            "a card's picture comes from a file field",
+        ),
+        (
+            {
+                "kind": "collection_board",
+                "group_by": "status",
+                "card_title": "keyword",
+                "image_field": "keyword",
+            },
+            "a card's picture comes from a file field",
         ),
         (
             {
@@ -345,6 +426,8 @@ async def test_a_chart_draws_its_latest_50_groups_and_clips_a_long_label(desk):
     ids=[
         "board on text",
         "chart on number",
+        "cards pictured by text",
+        "board pictured by text",
         "missing input",
         "workflow off the page",
         "required input left out",

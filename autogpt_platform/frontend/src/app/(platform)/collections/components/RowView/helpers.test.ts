@@ -32,6 +32,23 @@ test("a cleared link names only the rows that were deleted", () => {
   ]);
 });
 
+test("a link that came back names only the rows that were restored", () => {
+  const change = {
+    kind: "relinked",
+    writer: "user",
+    changes: {
+      partners: {
+        old: ["Acme", "Beta", "Cora"],
+        new: ["Acme", "Beta", "Cora", "Dune"],
+      },
+    },
+  } as unknown as RowChange;
+
+  expect(changeLines(change, [PARTNERS])).toEqual([
+    "partners links to Dune again, which was restored",
+  ]);
+});
+
 test("a long list of linked rows is shortened like any long value", () => {
   const titles = ["a".repeat(150), "b".repeat(150)];
   const change = {
@@ -66,9 +83,24 @@ test("a changed address shows in full, not only its host", () => {
       site: { old: "https://example.com/old", new: "https://example.com/new" },
     },
   } as unknown as RowChange;
-  const site = { field: "site", type: "url" } as TableColumn;
+  const site = { field: "site", type: "text.url" } as TableColumn;
 
   expect(changeLines(change, [site])).toEqual([
     "You changed site from https://example.com/old to https://example.com/new",
+  ]);
+});
+
+test("text kept from before its field became a date reads as it was written", () => {
+  const change = {
+    kind: "changed",
+    writer: "workflow:g1",
+    changes: {
+      due: { old: "2026-99-99T99:99:99Z", new: "2026-11-17T21:00:00Z" },
+    },
+  } as unknown as RowChange;
+  const due = { field: "due", type: "date", zone: "UTC" } as TableColumn;
+
+  expect(changeLines(change, [due])).toEqual([
+    "A workflow changed due from 2026-99-99T99:99:99Z to 2026-11-17 21:00",
   ]);
 });

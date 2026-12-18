@@ -66,6 +66,7 @@ poetry run pytest path/to/test.py --snapshot-update
 - **Pydantic models** over dataclass/namedtuple/dict for structured data
 - **Field descriptions** — one or two lines; anything longer belongs in a doc, not a schema
 - **No linter suppressors** — no `# type: ignore`, `# noqa`, `# pyright: ignore`; fix the type/code
+- **No code nothing uses** — `poetry run dead-code` (in CI's lint job) fails on a function, method or class that vulture finds unused and `dead-code-baseline.txt` does not list: delete it, give `[tool.vulture]` in `pyproject.toml` the name or decorator of a hook something calls at run time, or, when its caller lands in a later PR of your stack, run `poetry run dead-code --update` and commit the baseline
 - **List comprehensions** over manual loop-and-append
 - **Early return** — guard clauses first, avoid deep nesting
 - **No functions that exist only to hold a block** — a helper whose only job is wrapping one statement (e.g. a `try` inside a `with`) adds a signature and a call site without removing complexity; inline it

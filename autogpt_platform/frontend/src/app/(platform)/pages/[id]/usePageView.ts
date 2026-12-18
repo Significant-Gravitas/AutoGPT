@@ -7,7 +7,7 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { trackPageOpened } from "@/services/pages/pages-analytics";
 import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { pagePollInterval } from "../components/Page/helpers";
 import type { PageLive } from "../components/Page/Page";
 import {
@@ -36,7 +36,14 @@ export function usePageView(pageID: string) {
       },
     },
   );
-  const page = query.data;
+  // A 404 is a page that is gone, deleted elsewhere included, so the cached copy
+  // goes too; any other failure keeps it and is worth a retry.
+  const gone = query.error instanceof ApiError && query.error.status === 404;
+  // A failed read under a new run's key drops the placeholder; keep the last copy.
+  const [last, setLast] = useState(query.data);
+  if (query.data && query.data !== last) setLast(query.data);
+  const kept = last?.id === pageID ? last : undefined;
+  const page = gone ? undefined : (query.data ?? kept);
   const queryKey = getGetPageQueryKey(pageID);
   const actions = usePageActions({
     page,
@@ -60,12 +67,7 @@ export function usePageView(pageID: string) {
     page,
     isLoading: query.isLoading,
     isMissing: !query.isLoading && !page,
-    // A 404 is a page that is gone; any other failure is worth a retry.
-    loadError:
-      query.isError &&
-      !(query.error instanceof ApiError && query.error.status === 404)
-        ? query.error
-        : null,
+    loadError: query.isError && !gone ? query.error : null,
     retry: () => void query.refetch(),
     live,
     actions,

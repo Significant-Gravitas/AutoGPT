@@ -40,7 +40,10 @@ export function useRowView({ collectionID, rowID, hops, onOpenRow }: Args) {
   const missing = [collection.error, detail.error].some(
     (error) => error instanceof ApiError && error.status === 404,
   );
-  const columns = info ? columnsOf(info.fields) : [];
+  // Times show in the zone the server reads the owner's edits in.
+  const columns = collection.data
+    ? columnsOf(collection.data.collection.fields, collection.data.zone)
+    : [];
 
   // A new row in the collection that links here, with the link to this row filled in.
   async function addRelated(related: RelatedRows) {

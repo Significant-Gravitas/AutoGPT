@@ -77,7 +77,6 @@ export function buildGraph(userID: string, nodeCount = 50) {
     output_schema: { type: "object", properties: {}, required: [] },
     has_external_trigger: false,
     has_human_in_the_loop: false,
-    has_sensitive_action: false,
     trigger_setup_info: null,
     credentials_input_schema: {
       type: "object",

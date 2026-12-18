@@ -37,6 +37,8 @@ CONNECTION_ERROR_CODES = frozenset({"P1001", "P1002", "P1017"})
 # it: the message is in the server's language (lc_messages), and an error's
 # message can quote the query's own values.
 BACKEND_TERMINATED = "57P01"
+# Postgres aborted the transaction to break a deadlock; a fresh one can succeed.
+DEADLOCK_DETECTED = "40P01"
 # A raw query reports a Postgres error as P2010, with the SQLSTATE in its meta.
 # Any other query reports it as an error with no code, whose message embeds the
 # error as Rust prints it. Every string in it is quoted, with its own quotes
@@ -83,6 +85,14 @@ class _QueryEngine(AsyncQueryEngine):
             if _cured_by_a_retry(user_facing):
                 raise DatabaseConnectionError(error)
         return super()._process_response_data(data=data, response=response)
+
+
+def sqlstate_of(error: DataError) -> str | None:
+    """The SQLSTATE of the Postgres error that failed *error*'s query, from a raw
+    query's code or the message a model query quotes."""
+    data: Any = error.data
+    user_facing: Any = data.get("user_facing_error") if is_dict(data) else None
+    return _sqlstate(user_facing) if user_facing else None
 
 
 def _cured_by_a_retry(user_facing: dict[str, Any]) -> bool:

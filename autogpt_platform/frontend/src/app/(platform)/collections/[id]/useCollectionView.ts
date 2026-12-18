@@ -7,12 +7,14 @@ import {
 import type { ViewSpec } from "@/app/api/__generated__/models/viewSpec";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { whereParam } from "../components/CollectionTable/helpers";
 
 export const COLLECTIONS_LIST_HREF = "/pages?tab=collections";
+export const RECOMPUTE_POLL_MS = 3000;
 
 export function useCollectionView(collectionID: string, spec: ViewSpec) {
   const router = useRouter();
@@ -21,7 +23,15 @@ export function useCollectionView(collectionID: string, spec: ViewSpec) {
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   const collection = useGetCollection(collectionID, {
-    query: { retry: false, select: okData },
+    query: {
+      retry: false,
+      select: okData,
+      // A changed formula is worked out in the background, for this page or another.
+      refetchInterval: (query) =>
+        okData(query.state.data)?.collection?.recomputing
+          ? RECOMPUTE_POLL_MS
+          : false,
+    },
   });
   const rows = useListCollectionRows(
     collectionID,
@@ -40,6 +50,16 @@ export function useCollectionView(collectionID: string, spec: ViewSpec) {
       },
     },
   );
+  const recomputing = collection.data?.collection?.recomputing;
+  const refetchRows = rows.refetch;
+  const wasRecomputing = useRef(recomputing);
+  useEffect(() => {
+    if (wasRecomputing.current && !recomputing) refetchRows();
+    wasRecomputing.current = recomputing;
+  }, [recomputing, refetchRows]);
+  // Only a 404 is a collection that is gone; any other failure is worth a retry.
+  const gone =
+    collection.error instanceof ApiError && collection.error.status === 404;
   const remove = useDeleteCollection({
     mutation: {
       onSuccess: async () => {
@@ -59,6 +79,7 @@ export function useCollectionView(collectionID: string, spec: ViewSpec) {
   return {
     collection: collection.data?.collection,
     limits: collection.data?.limits,
+    zone: collection.data?.zone,
     rows: rows.data?.rows ?? [],
     total: rows.data?.total ?? 0,
     nextCursor: rows.data?.next_cursor ?? null,
@@ -66,7 +87,9 @@ export function useCollectionView(collectionID: string, spec: ViewSpec) {
     rowsError: rows.error,
     retryRows: () => rows.refetch(),
     isLoading: collection.isLoading || rows.isLoading,
-    isMissing: collection.isError,
+    isMissing: gone,
+    collectionError: collection.isError && !gone ? collection.error : null,
+    retryCollection: () => collection.refetch(),
     confirmingDelete,
     setConfirmingDelete,
     isDeleting: remove.isPending,
