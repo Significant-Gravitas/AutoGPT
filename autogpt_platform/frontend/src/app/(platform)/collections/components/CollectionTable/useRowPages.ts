@@ -61,7 +61,9 @@ export function useRowPages({
   });
 
   const fetched = (pages.data?.pages ?? []).flatMap((page) => page?.rows ?? []);
-  const shown = custom ? fetched : [...rows, ...(loaded ? fetched : [])];
+  // Placeholder pages are the last query's, a search say, never these rows' next ones.
+  const continued = loaded && !pages.isPlaceholderData ? fetched : [];
+  const shown = custom ? fetched : [...rows, ...continued];
   const hasMore = custom || loaded ? pages.hasNextPage : nextCursor !== null;
 
   function loadMore() {
@@ -76,5 +78,7 @@ export function useRowPages({
     hasMore,
     loadMore,
     isLoading: pages.isFetching,
+    failed: pages.isError,
+    retry: () => pages.refetch(),
   };
 }

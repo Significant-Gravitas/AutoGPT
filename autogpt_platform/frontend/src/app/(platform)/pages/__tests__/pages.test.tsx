@@ -1,7 +1,20 @@
+import {
+  getGetV1GetSpecificGraphMockHandler,
+  getGetV1GetSpecificGraphMockHandler422,
+  getGetV1GetSpecificGraphResponseMock,
+} from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
+import { getGetV2GetLibraryAgentResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
+import { getGetPageQueryKey } from "@/app/api/__generated__/endpoints/pages/pages";
+import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import type { ResolvedPage } from "@/app/api/__generated__/models/resolvedPage";
 import { server } from "@/mocks/mock-server";
+import {
+  CredentialsProvidersContext,
+  type CredentialsProvidersContextType,
+} from "@/providers/agent-credentials/credentials-provider";
 import { COPILOT_PROMPT_KEYS } from "@/services/copilot/prompt-handoff";
 import {
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -95,12 +108,13 @@ function page(overrides: Partial<ResolvedPage> = {}): ResolvedPage {
             instructions: "Approve this invoice",
             editable: false,
             status: "WAITING",
+            created_at: new Date("2026-11-21T12:00:00Z"),
           },
         ],
       },
     ],
     ...overrides,
-  } as ResolvedPage;
+  };
 }
 
 test("the list says how to get a first page, and asking opens a chat to fill in", async () => {
@@ -253,6 +267,28 @@ test("renaming and undoing a change reach their routes", async () => {
   await waitFor(() => expect(restored).toHaveBeenCalledTimes(1));
 });
 
+test("a page deleted elsewhere reads as unavailable at its next read", async () => {
+  let deleted = false;
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      deleted
+        ? HttpResponse.json({ detail: "Not found" }, { status: 404 })
+        : HttpResponse.json(page()),
+    ),
+  );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+  });
+  render(<PageViewPage />, { queryClient });
+  expect(await screen.findByText("Running Competitor watch")).toBeDefined();
+
+  deleted = true;
+  window.dispatchEvent(new Event("visibilitychange"));
+
+  expect(await screen.findByText(/This page isn.t available/)).toBeDefined();
+  expect(screen.queryByText("Running Competitor watch")).toBeNull();
+});
+
 test("another account's page reads as unavailable", async () => {
   server.use(
     http.get("/api/proxy/api/pages/:pageID", () =>
@@ -280,9 +316,21 @@ function historyRows() {
 
 test("run history sorts by a column, and a saved template starts a run the page follows", async () => {
   const executed: string[] = [];
+  const sent: string[][] = [];
+  // Seven workflows' runs, a swap's leftover among them: a read sends the newest six.
+  const followed = [1, 2, 3, 4, 5, 6, 7].map((n) => `lib-${n}`);
+  useFollowedRunStore.setState({
+    runs: {
+      "page-1": Object.fromEntries(followed.map((id) => [id, `old-${id}`])),
+    },
+  });
   server.use(
-    http.get("/api/proxy/api/pages/:pageID", () =>
-      HttpResponse.json(
+    http.get("/api/proxy/api/pages/:pageID", ({ request }) => {
+      const runIDs = new URL(request.url).searchParams.getAll("run_id");
+      sent.push(runIDs);
+      // The read that follows the new run fails; the page stays as it was.
+      if (runIDs.includes("run-9")) return SERVER_ERROR();
+      return HttpResponse.json(
         page({
           sections: [
             {
@@ -319,8 +367,8 @@ test("run history sorts by a column, and a saved template starts a run the page 
             },
           ],
         }),
-      ),
-    ),
+      );
+    }),
     http.post(
       "/api/proxy/api/library/presets/:presetID/execute",
       ({ params }) => {
@@ -329,8 +377,9 @@ test("run history sorts by a column, and a saved template starts a run the page 
       },
     ),
   );
+  const queryClient = new QueryClient();
 
-  render(<PageViewPage />);
+  render(<PageViewPage />, { queryClient });
 
   expect(await screen.findByText("Acme")).toBeDefined();
   expect(historyRows()).toEqual(["Brightline", "Acme", "Oko"]);
@@ -345,10 +394,20 @@ test("run history sorts by a column, and a saved template starts a run the page 
   await userEvent.click(screen.getByRole("button", { name: "Weekly sweep" }));
   await waitFor(() => expect(executed).toEqual(["preset-1"]));
   await waitFor(() =>
-    expect(useFollowedRunStore.getState().runs["page-1"]).toEqual({
-      "lib-1": "run-9",
-    }),
+    expect(sent.at(-1)).toEqual([
+      ...followed.slice(2).map((id) => `old-${id}`),
+      "run-9",
+    ]),
   );
+  await waitFor(() =>
+    expect(
+      queryClient
+        .getQueryCache()
+        .findAll({ queryKey: getGetPageQueryKey("page-1") })
+        .some((query) => query.state.status === "error"),
+    ).toBe(true),
+  );
+  expect(screen.getByText("Acme")).toBeDefined();
 });
 
 test("a run that won't start says so, and empty sections say what they wait for", async () => {
@@ -394,4 +453,436 @@ test("a run that won't start says so, and empty sections say what they wait for"
     }),
   );
   expect(useFollowedRunStore.getState().runs["page-1"]).toBeUndefined();
+});
+
+const SERVER_ERROR = () =>
+  HttpResponse.json({ detail: "Database unavailable" }, { status: 500 });
+
+test("a list that can't be read says so, not that there are no pages", async () => {
+  server.use(http.get("/api/proxy/api/pages", SERVER_ERROR));
+
+  render(<PagesListPage />);
+
+  expect(await screen.findByText(/retrieving your pages/)).toBeDefined();
+  expect(screen.queryByText("No pages yet")).toBeNull();
+});
+
+test("a page that fails to load offers a retry instead of calling it deleted", async () => {
+  let fail = true;
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      fail ? SERVER_ERROR() : HttpResponse.json(page()),
+    ),
+  );
+
+  render(<PageViewPage />);
+
+  expect(await screen.findByText(/retrieving this page/)).toBeDefined();
+  expect(screen.queryByText(/This page isn.t available/)).toBeNull();
+  fail = false;
+  await userEvent.click(screen.getByRole("button", { name: /Try Again/ }));
+  expect(await screen.findByText("Running Competitor watch")).toBeDefined();
+});
+
+test("a deleted page is gone from the list it returns to", async () => {
+  const listed = {
+    id: "page-1",
+    title: "Competitors",
+    revision: 2,
+    workflow_count: 0,
+    expert_count: 1,
+    updated_at: "2026-11-21T12:00:00Z",
+  };
+  let deleted = false;
+  server.use(
+    http.get("/api/proxy/api/pages", () =>
+      HttpResponse.json({ pages: deleted ? [] : [listed] }),
+    ),
+    http.get("/api/proxy/api/pages/:pageID", () => HttpResponse.json(page())),
+    http.delete("/api/proxy/api/pages/:pageID", () => {
+      deleted = true;
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+  // The app's staleTime: a list read a moment ago is not read again by itself.
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+  });
+  const list = render(<PagesListPage />, { queryClient });
+  expect(
+    await screen.findByRole("link", { name: /Competitors/ }),
+  ).toBeDefined();
+  list.unmount();
+
+  const view = render(<PageViewPage />, { queryClient });
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Page actions" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Delete page" }),
+  );
+  await waitFor(() => expect(router.push).toHaveBeenCalledWith("/pages"));
+  view.unmount();
+
+  render(<PagesListPage />, { queryClient });
+  expect(await screen.findByText("No pages yet")).toBeDefined();
+});
+
+test("a form whose workflow can't be read says so and offers a retry", async () => {
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json(
+        page({
+          sections: [
+            {
+              kind: "run_form",
+              index: 0,
+              ...WORKFLOW,
+              fields: [],
+              button_label: "Check rivals",
+            },
+          ],
+        }),
+      ),
+    ),
+    http.get("/api/proxy/api/library/agents/:libraryAgentID", SERVER_ERROR),
+  );
+
+  render(<PageViewPage />);
+
+  expect(await screen.findByText(/retrieving this workflow/)).toBeDefined();
+  expect(screen.getByRole("button", { name: /Try Again/ })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Check rivals" })).toBeNull();
+});
+
+test("a column mixing numbers and text sorts one way, whatever order the runs came in", async () => {
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json(
+        page({
+          sections: [
+            {
+              kind: "run_history",
+              index: 0,
+              ...WORKFLOW,
+              columns: ["Score"],
+              rows: ["2", "1a", "10"].map((score, i) => ({
+                run_id: `run-${i}`,
+                status: "COMPLETED" as const,
+                started_at: new Date(`2026-11-0${i + 1}T09:00:00Z`),
+                cells: [score],
+              })),
+            },
+          ],
+        }),
+      ),
+    ),
+  );
+
+  render(<PageViewPage />);
+
+  expect(await screen.findByText("1a")).toBeDefined();
+  await userEvent.click(screen.getByRole("button", { name: "Score" }));
+  expect(historyRows()).toEqual(["2", "10", "1a"]);
+});
+
+test("an edit to a waiting approval survives another one arriving", async () => {
+  let reads = 0;
+  function approval(id: string, to: string): PendingHumanReviewModel {
+    return {
+      node_exec_id: id,
+      node_id: "node-1",
+      user_id: "user-1",
+      graph_exec_id: `exec-${id}`,
+      graph_id: "graph-1",
+      graph_version: 1,
+      payload: { to },
+      editable: true,
+      status: "WAITING",
+      created_at: new Date("2026-11-21T12:00:00Z"),
+    };
+  }
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () => {
+      reads += 1;
+      const reviews = [approval("a", "first@example.com")];
+      if (reads > 1) reviews.push(approval("b", "second@example.com"));
+      const sections: ResolvedPage["sections"] = [
+        { kind: "waiting", index: 0, scope_name: null, reviews },
+      ];
+      return HttpResponse.json(page({ sections }));
+    }),
+  );
+
+  render(<PageViewPage />);
+  const draft = await screen.findByDisplayValue(/first@example.com/);
+  fireEvent.change(draft, {
+    target: { value: '{"to": "edited@example.com"}' },
+  });
+  window.dispatchEvent(new Event("visibilitychange"));
+
+  expect(await screen.findByDisplayValue(/second@example.com/)).toBeDefined();
+  expect(screen.getByDisplayValue(/edited@example.com/)).toBeDefined();
+});
+
+function agentWithTopic(id: string, topic: string) {
+  return getGetV2GetLibraryAgentResponseMock({
+    id,
+    graph_id: `graph-${id}`,
+    graph_version: 1,
+    name: id,
+    input_schema: {
+      type: "object",
+      properties: { topic: { type: "string", title: "Topic", default: topic } },
+      required: [],
+    },
+    credentials_input_schema: { type: "object", properties: {}, required: [] },
+    has_external_trigger: false,
+    trigger_setup_info: null,
+    has_human_in_the_loop: false,
+    recommended_schedule_cron: null,
+  });
+}
+
+function topicForm(index: number, libraryAgentID: string, topic: string) {
+  return {
+    kind: "run_form" as const,
+    index,
+    library_agent_id: libraryAgentID,
+    workflow_name: libraryAgentID,
+    fields: [
+      {
+        input: "topic",
+        label: "Topic",
+        default: topic,
+        input_schema: { type: "string" },
+      },
+    ],
+    button_label: `Run ${libraryAgentID}`,
+  };
+}
+
+function topics() {
+  return screen
+    .getAllByTestId("page-input-topic")
+    .map((input) => (input as HTMLInputElement).value);
+}
+
+test("a form that moves to another workflow's place starts from that workflow's values", async () => {
+  const agents: Record<string, ReturnType<typeof agentWithTopic>> = {
+    "lib-a": agentWithTopic("lib-a", "old"),
+    "lib-b": agentWithTopic("lib-b", "new"),
+  };
+  let swapped = false;
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json(
+        page({
+          sections: swapped
+            ? [topicForm(0, "lib-b", "new"), topicForm(1, "lib-a", "old")]
+            : [topicForm(0, "lib-a", "old"), topicForm(1, "lib-b", "new")],
+        }),
+      ),
+    ),
+    http.get("/api/proxy/api/library/agents/:libraryAgentID", ({ params }) =>
+      HttpResponse.json(agents[String(params.libraryAgentID)]),
+    ),
+  );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+  });
+  render(<PageViewPage />, { queryClient });
+  expect(
+    await screen.findByRole("button", { name: "Run lib-b" }),
+  ).toBeDefined();
+  await waitFor(() => expect(topics()).toEqual(["old", "new"]));
+
+  swapped = true;
+  window.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() =>
+    expect(
+      screen
+        .getAllByRole("button", { name: /^Run lib-/ })
+        .map((button) => button.textContent),
+    ).toEqual(["Run lib-b", "Run lib-a"]),
+  );
+
+  expect(topics()).toEqual(["new", "old"]);
+});
+
+const FIRECRAWL = "firecrawl_api_key_credentials";
+const FIRECRAWL_PICKER = "Select Firecrawl credential";
+const PLATFORM_FIRECRAWL_KEY = {
+  id: "firecrawl-default",
+  provider: "firecrawl",
+  type: "api_key" as const,
+  title: "Firecrawl API Key",
+  is_system: true,
+};
+const USER_FIRECRAWL_KEY = {
+  id: "user-firecrawl-key",
+  provider: "firecrawl",
+  type: "api_key" as const,
+  title: "My Firecrawl key",
+  is_system: false,
+};
+
+function firecrawlProviders(): CredentialsProvidersContextType {
+  return {
+    firecrawl: {
+      provider: "firecrawl",
+      providerName: "Firecrawl",
+      savedCredentials: [PLATFORM_FIRECRAWL_KEY, USER_FIRECRAWL_KEY],
+      isSystemProvider: true,
+      oAuthCallback: vi.fn(),
+      mcpOAuthCallback: vi.fn(),
+      mcpStoreToken: vi.fn(),
+      createAPIKeyCredentials: vi.fn(),
+      createUserPasswordCredentials: vi.fn(),
+      createHostScopedCredentials: vi.fn(),
+      deleteCredentials: vi.fn(),
+    },
+  };
+}
+
+function scrapeAgent(required: string[] = []) {
+  return getGetV2GetLibraryAgentResponseMock({
+    id: "lib-1",
+    graph_id: "graph-1",
+    graph_version: 1,
+    name: "Scrape",
+    can_access_graph: true,
+    input_schema: { type: "object", properties: {}, required: [] },
+    credentials_input_schema: {
+      type: "object",
+      properties: {
+        [FIRECRAWL]: {
+          credentials_provider: ["firecrawl"],
+          credentials_types: ["api_key"],
+          title: "Credentials",
+          type: "object",
+          properties: {
+            id: { title: "Id", type: "string" },
+            provider: { const: "firecrawl", type: "string" },
+            type: { const: "api_key", type: "string" },
+          },
+          required: ["id", "provider", "type"],
+        },
+      },
+      required,
+    },
+    has_external_trigger: false,
+    trigger_setup_info: null,
+    has_human_in_the_loop: false,
+    recommended_schedule_cron: null,
+  });
+}
+
+const SCRAPE_FORM = page({
+  sections: [{ ...topicForm(0, "lib-1", "x"), fields: [] }],
+});
+
+test("a page's run form waits for the steps' saved keys and starts on the user's", async () => {
+  let release = () => {};
+  const graphReady = new Promise<void>((resolve) => (release = resolve));
+  const { id, title } = USER_FIRECRAWL_KEY;
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json(SCRAPE_FORM),
+    ),
+    // A required key, which the form would otherwise start on the platform's.
+    http.get("/api/proxy/api/library/agents/:libraryAgentID", () =>
+      HttpResponse.json(scrapeAgent([FIRECRAWL])),
+    ),
+    // The step's own key arrives after the form shows.
+    getGetV1GetSpecificGraphMockHandler(async () => {
+      await graphReady;
+      return getGetV1GetSpecificGraphResponseMock({
+        id: "graph-1",
+        version: 1,
+        links: [],
+        sub_graphs: [],
+        nodes: [
+          {
+            id: "scrape-step",
+            block_id: "firecrawl-scrape",
+            graph_id: "graph-1",
+            graph_version: 1,
+            input_default: {
+              credentials: {
+                id,
+                provider: "firecrawl",
+                type: "api_key",
+                title,
+              },
+            },
+            metadata: {},
+            input_links: [],
+            output_links: [],
+          },
+        ],
+      });
+    }),
+  );
+  // The saved keys load after the form mounts, as they do in the app.
+  const view = render(
+    <CredentialsProvidersContext.Provider value={null}>
+      <PageViewPage />
+    </CredentialsProvidersContext.Provider>,
+  );
+  expect(
+    await screen.findByRole("button", { name: "Run lib-1" }),
+  ).toBeDefined();
+  view.rerender(
+    <CredentialsProvidersContext.Provider value={firecrawlProviders()}>
+      <PageViewPage />
+    </CredentialsProvidersContext.Provider>,
+  );
+  release();
+
+  const picker = (await screen.findByRole("combobox", {
+    name: FIRECRAWL_PICKER,
+  })) as HTMLSelectElement;
+  await waitFor(() => expect(picker.value).toBe(id));
+});
+
+test("an optional credential cleared on a page's form stays cleared when the keys change", async () => {
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json(SCRAPE_FORM),
+    ),
+    http.get("/api/proxy/api/library/agents/:libraryAgentID", () =>
+      HttpResponse.json(scrapeAgent()),
+    ),
+    // The steps' saved keys can't be read, so the form never settles on them.
+    getGetV1GetSpecificGraphMockHandler422(),
+  );
+  const view = render(
+    <CredentialsProvidersContext.Provider value={firecrawlProviders()}>
+      <PageViewPage />
+    </CredentialsProvidersContext.Provider>,
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: /^System credentials/ }),
+  );
+  const picker = (await screen.findByRole("combobox", {
+    name: FIRECRAWL_PICKER,
+  })) as HTMLSelectElement;
+  await waitFor(() => expect(picker.value).toBe(PLATFORM_FIRECRAWL_KEY.id));
+  await userEvent.selectOptions(picker, "__none__");
+
+  // A key added elsewhere hands the form a new set of keys.
+  view.rerender(
+    <CredentialsProvidersContext.Provider value={firecrawlProviders()}>
+      <PageViewPage />
+    </CredentialsProvidersContext.Provider>,
+  );
+
+  expect(
+    (
+      screen.getByRole("combobox", {
+        name: FIRECRAWL_PICKER,
+      }) as HTMLSelectElement
+    ).value,
+  ).toBe("__none__");
 });

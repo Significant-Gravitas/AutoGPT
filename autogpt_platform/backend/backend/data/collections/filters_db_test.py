@@ -41,6 +41,7 @@ async def invoices(server: SpinTestServer) -> tuple[str, str]:
         "Invoices",
         [FieldSpec(name="invoice", type=FieldType.TEXT)],
         key_field="invoice",
+        writer=OWNER,
     )
     for invoice, writer in [
         ("INV-1", OWNER),

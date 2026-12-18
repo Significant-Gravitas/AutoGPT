@@ -7,6 +7,7 @@ import {
   getGetV2GetLibraryAgentMockHandler,
   getGetV2GetLibraryAgentResponseMock,
 } from "@/app/api/__generated__/endpoints/library/library.msw";
+import { getGetPinnedPageQueryKey } from "@/app/api/__generated__/endpoints/pages/pages";
 import { getGetV2ListPresetsMockHandler } from "@/app/api/__generated__/endpoints/presets/presets.msw";
 import { getGetV1ListExecutionSchedulesForAGraphMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
@@ -14,6 +15,7 @@ import type { ResolvedPage } from "@/app/api/__generated__/models/resolvedPage";
 import { server } from "@/mocks/mock-server";
 import { COPILOT_PROMPT_KEYS } from "@/services/copilot/prompt-handoff";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
@@ -22,6 +24,15 @@ import { useFollowedRunStore } from "@/app/(platform)/pages/components/Page/stor
 import { NewAgentLibraryView } from "../components/NewAgentLibraryView/NewAgentLibraryView";
 
 const router = vi.hoisted(() => ({ push: vi.fn() }));
+const flags = vi.hoisted(() => ({ pages: true }));
+const trackPageOpened = vi.hoisted(() => vi.fn());
+
+vi.mock("@/services/pages/pages-analytics", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/services/pages/pages-analytics")
+  >()),
+  trackPageOpened,
+}));
 
 vi.mock("next/navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/navigation")>()),
@@ -43,12 +54,14 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/services/feature-flags/use-get-flag")
   >()),
-  useGetFlag: (flag: string) => flag === "pages",
+  useGetFlag: (flag: string) => flag === "pages" && flags.pages,
   useFlagStatus: () => ({ enabled: false, ready: true }),
 }));
 
 beforeEach(() => {
   useFollowedRunStore.setState({ runs: {} });
+  flags.pages = true;
+  trackPageOpened.mockClear();
 });
 
 const PINNED_URL = "/api/proxy/api/pages/pinned/:libraryAgentId";
@@ -135,7 +148,6 @@ function serveLibrary(executions: unknown[] = []) {
         credentials_input_schema: { type: "object", properties: {} },
         has_external_trigger: false,
         trigger_setup_info: null,
-        has_sensitive_action: false,
         has_human_in_the_loop: false,
         recommended_schedule_cron: null,
       }),
@@ -176,17 +188,25 @@ function startedRun(id: string, graphID: string) {
   });
 }
 
-function renderView() {
+function renderView(queryClient?: QueryClient) {
   render(
     <NuqsTestingAdapter hasMemory>
       <NewAgentLibraryView />
     </NuqsTestingAdapter>,
+    { queryClient },
   );
 }
 
-test("opens on the pinned page, in its order, where the empty state was", async () => {
+test("opens on the pinned page, in its order, where the empty state was, until it is unpinned elsewhere", async () => {
+  let unpinned = false;
   serveLibrary();
-  server.use(http.get(PINNED_URL, () => HttpResponse.json(page())));
+  server.use(
+    http.get(PINNED_URL, () =>
+      unpinned
+        ? HttpResponse.json({ detail: "Not found" }, { status: 404 })
+        : HttpResponse.json(page()),
+    ),
+  );
 
   renderView();
 
@@ -202,11 +222,19 @@ test("opens on the pinned page, in its order, where the empty state was", async 
   expect(positions.every((position) => position >= 0)).toBe(true);
   expect(positions).toEqual([...positions].sort((a, b) => a - b));
   expect(screen.queryByRole("button", { name: "Setup your task" })).toBeNull();
+
+  unpinned = true;
+  window.dispatchEvent(new Event("visibilitychange"));
+  expect(
+    await screen.findByRole("button", { name: "Setup your task" }),
+  ).toBeDefined();
+  expect(screen.queryByTestId("page")).toBeNull();
 });
 
-test("starts a run from the form and follows it until it finishes", async () => {
+test("starts a run from the form and follows it, keeping the page while a read fails", async () => {
   const executions = vi.fn();
   const followed: string[][] = [];
+  let failed = false;
   serveLibrary();
   server.use(
     http.post(
@@ -220,13 +248,19 @@ test("starts a run from the form and follows it until it finishes", async () => 
       const runIDs = new URL(request.url).searchParams.getAll("run_id");
       followed.push(runIDs);
       if (!runIDs.includes("new-run")) return HttpResponse.json(page());
+      // The first read that follows the run fails; the page stays as it was.
+      if (!failed) {
+        failed = true;
+        return HttpResponse.json({ detail: "Unavailable" }, { status: 500 });
+      }
       return HttpResponse.json(
         page({ sections: withSection(2, { ...LEADS_TABLE, row_runs: [] }) }),
       );
     }),
   );
+  const queryClient = new QueryClient();
 
-  renderView();
+  renderView(queryClient);
 
   await userEvent.type(await screen.findByLabelText(/Company name/), "Acme");
   await userEvent.click(screen.getByRole("button", { name: "Find leads" }));
@@ -235,8 +269,72 @@ test("starts a run from the form and follows it until it finishes", async () => 
   expect(executions.mock.calls[0][0]).toMatchObject({
     inputs: { company: "Acme" },
   });
+  await waitFor(() =>
+    expect(
+      queryClient
+        .getQueryCache()
+        .findAll({ queryKey: getGetPinnedPageQueryKey("library-agent") })
+        .some((query) => query.state.status === "error"),
+    ).toBe(true),
+  );
+  expect(screen.getByTestId("page")).toBeDefined();
+  window.dispatchEvent(new Event("visibilitychange"));
   expect(await screen.findByText("Globex")).toBeDefined();
   expect(followed).toContainEqual(["new-run"]);
+});
+
+test("a refreshed default fills only the fields the user has not typed in", async () => {
+  const regionField = {
+    ...COMPANY_FIELD,
+    input: "region",
+    label: "Region",
+    required: false,
+    input_schema: { type: "string", title: "region" },
+  };
+  function formPage(company: string, region: string) {
+    return page({
+      sections: withSection(1, {
+        kind: "run_form",
+        index: 1,
+        ...SOURCE,
+        fields: [
+          { ...COMPANY_FIELD, default: company },
+          { ...regionField, default: region },
+        ],
+        button_label: "Find leads",
+      }),
+    });
+  }
+  let refreshed = false;
+  serveLibrary();
+  server.use(
+    http.get(PINNED_URL, () =>
+      HttpResponse.json(
+        refreshed ? formPage("Globex", "US") : formPage("Acme", "EU"),
+      ),
+    ),
+  );
+
+  renderView();
+
+  const company = (await screen.findByLabelText(
+    /Company name/,
+  )) as HTMLInputElement;
+  await waitFor(() => expect(company.value).toBe("Acme"));
+  await userEvent.clear(company);
+  await userEvent.type(company, "Initech");
+  // A bound source finished a run: the next read brings new defaults.
+  refreshed = true;
+  window.dispatchEvent(new Event("visibilitychange"));
+
+  await waitFor(() =>
+    expect((screen.getByLabelText(/Region/) as HTMLInputElement).value).toBe(
+      "US",
+    ),
+  );
+  expect(
+    (screen.getByLabelText(/Company name/) as HTMLInputElement).value,
+  ).toBe("Initech");
 });
 
 test("a row button runs its workflow with that row's value and follows it", async () => {
@@ -303,21 +401,37 @@ test("a stale section says so, and asking Otto reopens the page's chat", async (
   expect(sessionStorage.getItem(COPILOT_PROMPT_KEYS.autosubmit)).toBeNull();
 });
 
-test("keeps the standard view when no page is pinned to the workflow", async () => {
-  serveLibrary();
-  server.use(
-    http.get(PINNED_URL, () =>
-      HttpResponse.json({ detail: "Not found" }, { status: 404 }),
-    ),
-  );
+test.each([
+  { when: "no page is pinned to the workflow", cached: false },
+  { when: "the pages flag went off after a page was read", cached: true },
+])(
+  "keeps the standard view, and counts no page opened, when $when",
+  async ({ cached }) => {
+    serveLibrary();
+    server.use(
+      http.get(PINNED_URL, () =>
+        HttpResponse.json({ detail: "Not found" }, { status: 404 }),
+      ),
+    );
+    const queryClient = new QueryClient();
+    if (cached) {
+      flags.pages = false;
+      queryClient.setQueryData(getGetPinnedPageQueryKey("library-agent"), {
+        status: 200,
+        data: page(),
+        headers: new Headers(),
+      });
+    }
 
-  renderView();
+    renderView(queryClient);
 
-  expect(
-    await screen.findByRole("button", { name: "Setup your task" }),
-  ).toBeDefined();
-  expect(screen.queryByTestId("page")).toBeNull();
-});
+    expect(
+      await screen.findByRole("button", { name: "Setup your task" }),
+    ).toBeDefined();
+    expect(screen.queryByTestId("page")).toBeNull();
+    expect(trackPageOpened).not.toHaveBeenCalled();
+  },
+);
 
 test("opens on the page, with no run picked, when the workflow has run before", async () => {
   const details = vi.fn();
@@ -351,10 +465,11 @@ test("moving and removing sections and unpinning reach their routes", async () =
   let pinned = true;
   serveLibrary();
   server.use(
+    // The read after the unpin fails; the standard view still comes back.
     http.get(PINNED_URL, () =>
       pinned
         ? HttpResponse.json(page())
-        : HttpResponse.json({ detail: "Not found" }, { status: 404 }),
+        : HttpResponse.json({ detail: "Unavailable" }, { status: 500 }),
     ),
     http.patch("/api/proxy/api/pages/:pageID", async ({ request }) => {
       const body = (await request.json()) as { unpin?: boolean };
@@ -364,8 +479,9 @@ test("moving and removing sections and unpinning reach their routes", async () =
     }),
     http.delete(
       "/api/proxy/api/pages/:pageID/sections/:index",
-      ({ params }) => {
-        removed.push(String(params.index));
+      ({ params, request }) => {
+        const basedOn = new URL(request.url).searchParams.get("based_on");
+        removed.push(`${params.index} at revision ${basedOn}`);
         return HttpResponse.json(page());
       },
     ),
@@ -378,13 +494,15 @@ test("moving and removing sections and unpinning reach their routes", async () =
       name: "Move the Recent runs · Leads section up",
     }),
   );
-  await waitFor(() => expect(edits).toEqual([{ order: [0, 1, 3, 2] }]));
+  await waitFor(() =>
+    expect(edits).toEqual([{ order: [0, 1, 3, 2], based_on: 1 }]),
+  );
   await userEvent.click(
     screen.getByRole("button", {
       name: "Remove the Recent runs · Leads section",
     }),
   );
-  await waitFor(() => expect(removed).toEqual(["3"]));
+  await waitFor(() => expect(removed).toEqual(["3 at revision 1"]));
   await userEvent.click(
     screen.getByRole("button", { name: "Use the standard view" }),
   );

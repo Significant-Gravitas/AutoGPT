@@ -5,7 +5,8 @@ or deleted meanwhile never repeat a row or skip one that was already there."""
 import base64
 import binascii
 import json
-from datetime import datetime
+import re
+from datetime import date, datetime
 
 from pydantic import BaseModel, ValidationError
 
@@ -20,6 +21,8 @@ class Mark(BaseModel):
     value: str | None
     created: str
     id: str
+    # The date "today" was read as, so every page matches the same rows.
+    today: date | None = None
 
 
 def encode(mark: Mark) -> str:
@@ -69,6 +72,7 @@ def after(
 ) -> str:
     """The rows after *mark* in the order rows are listed: by the sort value
     with empty values last, then newest first, then by id."""
+    _refuse_unreadable(mark, sortable[1] if sortable else None)
     created = f"{params.add(mark.created)}::timestamp"
     row_id = params.add(mark.id)
     tie = f'(r."createdAt" < {created} OR (r."createdAt" = {created} AND r."id" > {row_id}))'
@@ -82,3 +86,22 @@ def after(
     return (
         f"({expr} {beyond} {value} OR {expr} IS NULL OR ({expr} = {value} AND {tie}))"
     )
+
+
+def _refuse_unreadable(mark: Mark, cast: str | None) -> None:
+    """A mark whose time or sort value the database could not read as its type."""
+    try:
+        datetime.fromisoformat(mark.created)
+        if mark.value is not None and cast == "numeric":
+            # Only the plain decimal form a page writes.
+            readable = re.fullmatch(r"-?[0-9]+(\.[0-9]+)?", mark.value) is not None
+        else:
+            readable = (
+                mark.value is None
+                or cast != "boolean"
+                or mark.value in ("true", "false")
+            )
+    except ValueError:
+        readable = False
+    if not readable:
+        raise CollectionError("That cursor isn't one this list gave")

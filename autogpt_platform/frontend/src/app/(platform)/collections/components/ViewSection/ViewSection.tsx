@@ -8,7 +8,7 @@ import type { PageCollectionChart } from "@/app/api/__generated__/models/pageCol
 import type { ViewSpec } from "@/app/api/__generated__/models/viewSpec";
 import { okData } from "@/app/api/helpers";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
-import { Text } from "@/components/atoms/Text/Text";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
 interface Props {
@@ -31,9 +31,11 @@ export function ViewSection({ collectionID, spec }: Props) {
   });
   if (drawn.isError) {
     return (
-      <Text variant="body" tone="secondary">
-        This view can&rsquo;t be drawn right now.
-      </Text>
+      <ErrorCard
+        context="this view"
+        responseError={{ message: drawn.error.message }}
+        onRetry={() => void drawn.refetch()}
+      />
     );
   }
   if (!drawn.data) return <Skeleton className="h-64 w-full rounded-2xl" />;

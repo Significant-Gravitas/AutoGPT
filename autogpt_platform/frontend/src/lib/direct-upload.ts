@@ -1,6 +1,9 @@
-import type { FileRef } from "@/app/api/__generated__/models/fileRef";
+import type { CollectionFileUpload } from "@/app/api/__generated__/models/collectionFileUpload";
 import { getWebSocketToken } from "@/lib/auth/actions";
-import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import {
+  ApiError,
+  AuthTokenUnavailableError,
+} from "@/lib/autogpt-server-api/helpers";
 import { environment } from "@/services/environment";
 
 interface WorkspaceUploadResponse {
@@ -75,7 +78,8 @@ async function postFileToBackend({
   file,
   searchParams,
 }: DirectUploadArgs): Promise<Response> {
-  const { token, error: tokenError } = await getWebSocketToken();
+  const { token, error: tokenError, retryable } = await getWebSocketToken();
+  if (tokenError && retryable) throw new AuthTokenUnavailableError();
   if (tokenError || !token) {
     throw new Error("Authentication error — please sign in again.");
   }
@@ -163,12 +167,12 @@ export async function uploadFileDirect(
   return res.json();
 }
 
-/** A file for a collection's file field, stored in the owner's files under a
- *  folder named for the collection; a same-named file is kept beside it. */
+/** A file for a collection's file field, stored in the owner's files in the
+ *  collection's folder; a same-named file is kept beside it. */
 export async function uploadCollectionFileDirect(
   collectionID: string,
   file: File,
-): Promise<FileRef> {
+): Promise<CollectionFileUpload> {
   const res = await postFileToBackend({
     path: `/api/collections/${encodeURIComponent(collectionID)}/files`,
     file,

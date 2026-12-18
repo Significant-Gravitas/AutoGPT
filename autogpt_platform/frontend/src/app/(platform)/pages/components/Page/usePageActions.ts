@@ -39,18 +39,30 @@ export function usePageActions({
 
   const mutation = {
     onSuccess: refresh,
-    onError: () =>
-      toast({ title: "Couldn't change the page", variant: "destructive" }),
+    onError: () => {
+      toast({ title: "Couldn't change the page", variant: "destructive" });
+      // Refused because the page moved on: show it as it is now.
+      void refresh();
+    },
   };
   const edit = useEditPage({ mutation });
   const remove = useRemovePageSection({ mutation });
   const restore = useRestorePage({ mutation });
   const destroy = useDeletePage({
-    mutation: { ...mutation, onSuccess: () => onDeleted?.() },
+    mutation: {
+      ...mutation,
+      onSuccess: () => {
+        void queryClient.invalidateQueries({
+          queryKey: getListPagesQueryKey(),
+        });
+        onDeleted?.();
+      },
+    },
   });
 
   if (!page?.id) return { editing: undefined };
   const pageID = page.id;
+  const revision = page.revision;
 
   function move(index: number, by: -1 | 1) {
     const order = page!.sections.map((s) => s.index);
@@ -58,7 +70,7 @@ export function usePageActions({
     const to = at + by;
     if (at < 0 || to < 0 || to >= order.length) return;
     [order[at], order[to]] = [order[to], order[at]];
-    edit.mutate({ pageId: pageID, data: { order } });
+    edit.mutate({ pageId: pageID, data: { order, based_on: revision } });
   }
 
   function changeWithOtto(index: number, title: string | null) {
@@ -76,7 +88,8 @@ export function usePageActions({
 
   const editing: PageEditing = {
     onMove: move,
-    onRemove: (index) => remove.mutate({ pageId: pageID, index }),
+    onRemove: (index) =>
+      remove.mutate({ pageId: pageID, index, params: { based_on: revision } }),
     onChangeWithOtto: changeWithOtto,
   };
 

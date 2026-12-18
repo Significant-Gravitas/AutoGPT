@@ -11,6 +11,7 @@ import fastapi
 import pytest
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from httpx import ASGITransport, AsyncClient
+from prisma.models import Expert
 
 from backend.api.features.library import db as library_db
 from backend.api.model import CreateGraph
@@ -18,7 +19,13 @@ from backend.api.rest_api import app as rest_app
 from backend.copilot.model import ChatSession, create_chat_session
 from backend.copilot.tools.design_page import DesignPageTool
 from backend.data.activity_event import ActivityEventDraft, create_activity_event
-from backend.data.execution import ExecutionTrigger, create_graph_execution
+from backend.data.execution import (
+    ExecutionTrigger,
+    create_graph_execution,
+    get_graph_execution,
+    update_graph_execution_stats,
+)
+from backend.data.model import GraphExecutionStats
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
 from backend.util.exceptions import NotFoundError
@@ -26,6 +33,8 @@ from backend.util.test import SpinTestServer
 
 from . import db as pages_db
 from . import routes
+from . import service as pages_service
+from .service import read_page
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -121,6 +130,45 @@ async def test_a_save_based_on_an_older_revision_is_refused(
         )
     stored = await pages_db.get_page(user_id, page.id)
     assert stored is not None and stored.design["title"] == "B"
+
+
+async def test_a_save_whose_read_missed_a_newer_revision_is_refused(
+    owned: tuple[str, str],
+) -> None:
+    user_id, workflow = owned
+    page = await pages_db.create_page(user_id, "First", _design("First", workflow))
+    stale = await pages_db.get_page(user_id, page.id)
+    await pages_db.save_page_design(
+        user_id, page.id, "B", _design("B", workflow), based_on=1
+    )
+
+    # The save names revision 2, but its own read of the page still saw revision 1.
+    with patch.object(pages_db, "get_page", AsyncMock(return_value=stale)):
+        with pytest.raises(pages_db.StaleRevisionError):
+            await pages_db.save_page_design(
+                user_id, page.id, "C", _design("C", workflow), based_on=2
+            )
+
+    stored = await pages_db.get_page(user_id, page.id)
+    assert stored is not None
+    assert (stored.design["title"], stored.previous_design) == (
+        "B",
+        _design("First", workflow),
+    )
+
+
+async def test_a_save_returns_the_revision_it_wrote(owned: tuple[str, str]) -> None:
+    user_id, workflow = owned
+    page = await pages_db.create_page(user_id, "First", _design("First", workflow))
+    # A read made after the save commits would see whatever saved next.
+    later = page.model_copy(update={"revision": 99, "title": "Later"})
+
+    with patch.object(pages_db, "get_page", AsyncMock(side_effect=[page, later])):
+        saved = await pages_db.save_page_design(
+            user_id, page.id, "Second", _design("Second", workflow), based_on=1
+        )
+
+    assert (saved.revision, saved.title) == (2, "Second")
 
 
 async def test_one_user_keeps_at_most_the_page_limit(owned: tuple[str, str]) -> None:
@@ -265,6 +313,31 @@ async def test_the_edit_routes_reorder_remove_rename_restore_and_delete(
     assert (await http.get(f"/api/pages/{page.id}")).status_code == 404
 
 
+async def test_a_move_or_removal_read_from_an_older_revision_is_refused(
+    owned: tuple[str, str], client: tuple[AsyncClient, dict]
+) -> None:
+    user_id, workflow = owned
+    http, _ = client
+    page = await pages_db.create_page(user_id, "Page", _design("Page", workflow))
+    # Another tab, or Otto, reorders the page after this one read revision 1.
+    design = _design("Page", workflow)
+    design["sections"].reverse()
+    await pages_db.save_page_design(user_id, page.id, "Page", design, based_on=1)
+
+    stale_remove = await http.delete(
+        f"/api/pages/{page.id}/sections/0", params={"based_on": 1}
+    )
+    stale_move = await http.patch(
+        f"/api/pages/{page.id}", json={"order": [1, 0, 2], "based_on": 1}
+    )
+    removed = await http.delete(
+        f"/api/pages/{page.id}/sections/0", params={"based_on": 2}
+    )
+
+    assert (stale_remove.status_code, stale_move.status_code) == (400, 400)
+    assert [s["kind"] for s in removed.json()["sections"]] == ["run_form", "text"]
+
+
 async def test_the_tool_previews_saves_updates_reads_and_refuses_a_stale_save(
     owned: tuple[str, str],
 ) -> None:
@@ -373,3 +446,92 @@ async def test_reads_and_started_runs_count_until_a_page_names_the_workflow(
     )
     await pages_db.create_page(user_id, "Numbers", _design("Numbers", workflow))
     assert await pages_db.repeated_workflows(user_id, since, 2) == []
+
+
+async def test_five_workflows_pages_show_leave_room_for_one_they_do_not(
+    server: SpinTestServer, owned: tuple[str, str]
+) -> None:
+    user_id, unshown = owned
+    shown = [await _workflow(server, user_id) for _ in range(5)]
+    # The shown five are read more, so they rank above it.
+    for workflow, reads in [*((w, 3) for w in shown), (unshown, 2)]:
+        for _ in range(reads):
+            await create_activity_event(
+                user_id,
+                ActivityEventDraft(
+                    category="READ",
+                    event_type="workflow.results_read",
+                    title="Read",
+                    object_id=workflow,
+                ),
+            )
+    sections = [{"kind": "recent_runs", "workflow": w} for w in shown]
+    await pages_db.create_page(user_id, "All", {"title": "All", "sections": sections})
+    since = datetime.now(timezone.utc) - timedelta(days=14)
+
+    found = await pages_db.repeated_workflows(user_id, since, 2)
+
+    assert [w.library_agent_id for w in found] == [unshown]
+
+
+async def test_an_experts_weekly_spend_counts_every_run_and_no_dry_run(
+    owned: tuple[str, str],
+) -> None:
+    user_id, workflow = owned
+    agent = await library_db.get_library_agent(workflow, user_id)
+    expert = await Expert.prisma().create(
+        data={
+            "ownerUserId": user_id,
+            "name": "Scout",
+            "role": "Research",
+            "identity": "Finds things out.",
+        }
+    )
+    for cost, dry_run in ((120, False), (50, True)):
+        execution = await create_graph_execution(
+            agent.graph_id,
+            agent.graph_version,
+            [],
+            {},
+            user_id,
+            is_dry_run=dry_run,
+            expert_id=expert.id,
+        )
+        await update_graph_execution_stats(
+            execution.id, stats=GraphExecutionStats(cost=cost, is_dry_run=dry_run)
+        )
+    design = {
+        "title": "Scout",
+        "sections": [{"kind": "expert_status", "expert": expert.id}],
+    }
+    page = await pages_db.create_page(user_id, "Scout", design)
+
+    (status,) = (await read_page(user_id, page.id)).sections
+
+    assert (status.kind, status.spend_cents) == ("expert_status", 120)
+
+
+async def test_a_followed_run_that_cannot_be_read_leaves_the_page_readable(
+    owned: tuple[str, str],
+) -> None:
+    user_id, workflow = owned
+    agent = await library_db.get_library_agent(workflow, user_id)
+    started = await create_graph_execution(
+        agent.graph_id, agent.graph_version, [], {}, user_id
+    )
+    page = await pages_db.create_page(user_id, "Page", _design("Page", workflow))
+
+    async def read_run(user_id: str, execution_id: str) -> Any:
+        if execution_id == "unreadable":
+            raise ConnectionError("the database manager did not answer")
+        return await get_graph_execution(user_id=user_id, execution_id=execution_id)
+
+    reads = AsyncMock(side_effect=read_run)
+    with patch.object(
+        pages_service, "execution_db", return_value=AsyncMock(get_graph_execution=reads)
+    ):
+        resolved = await read_page(user_id, page.id, run_ids=["unreadable", started.id])
+
+    # Unfollowed, the section would show only a finished run, and there is none.
+    latest = next(s for s in resolved.sections if s.kind == "latest_result")
+    assert latest.run_id == started.id

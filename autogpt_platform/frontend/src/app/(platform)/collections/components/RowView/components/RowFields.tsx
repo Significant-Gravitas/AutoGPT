@@ -77,7 +77,9 @@ export function RowFields({
                   multiline
                   hideHeld
                   collectionID={collectionID}
-                  onSave={(value) => writes.saveCell(row, column.field, value)}
+                  onSave={(value, basedOn) =>
+                    writes.saveCell(row, column.field, value, basedOn)
+                  }
                   onAccept={() => choose(column, true)}
                   onKeep={() => choose(column, false)}
                 />

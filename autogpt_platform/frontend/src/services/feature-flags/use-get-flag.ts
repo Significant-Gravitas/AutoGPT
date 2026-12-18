@@ -16,6 +16,7 @@ export { Flag };
 const isPwMockEnabled = process.env.NEXT_PUBLIC_PW_TEST === "true";
 
 const defaultFlags = {
+  [Flag.SHOW_ORG_SETTINGS]: false,
   [Flag.MARKETPLACE_SEARCH_TERMS]: DEFAULT_SEARCH_TERMS,
   [Flag.CHAT_MODE_OPTION]: false,
   [Flag.LOCAL_PC_EXECUTOR]: false,
@@ -64,6 +65,8 @@ type FlagValues = typeof defaultFlags;
  */
 function readEnvOverride(flag: Flag): string | undefined {
   switch (flag) {
+    case Flag.SHOW_ORG_SETTINGS:
+      return process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
     case Flag.MARKETPLACE_SEARCH_TERMS:
       return process.env.NEXT_PUBLIC_FORCE_FLAG_MARKETPLACE_SEARCH_TERMS;
     case Flag.CHAT_MODE_OPTION:
@@ -189,8 +192,14 @@ const FLAG_RESOLUTION_TIMEOUT_MS = 5000;
  */
 export function useFlagStatus<T extends Flag>(
   flag: T,
-): { enabled: FlagValues[T]; ready: boolean; answered: boolean } {
-  const { value, resolved } = useFlagSource(flag);
+): {
+  enabled: FlagValues[T];
+  ready: boolean;
+  answered: boolean;
+  /** The answer arrived without this flag; its default stands until a later one. */
+  leftOut: boolean;
+} {
+  const { value, resolved, arrived = false } = useFlagSource(flag);
   const pwOverrides = usePwFlagOverrides();
   const override = pwFlagOverride(pwOverrides, flag) ?? envFlagOverride(flag);
 
@@ -211,15 +220,16 @@ export function useFlagStatus<T extends Flag>(
   // Until hydration ends a Playwright override can't be read yet, so a route
   // gate must not act on the default it would replace.
   if (isPwMockEnabled && pwOverrides === null) {
-    return { enabled: served, ready: false, answered: false };
+    return { enabled: served, ready: false, answered: false, leftOut: false };
   }
   if (override !== undefined || isPwMockEnabled) {
-    return { enabled: served, ready: true, answered: true };
+    return { enabled: served, ready: true, answered: true, leftOut: false };
   }
   return {
     enabled: served,
     ready: resolved || timedOut,
     answered: resolved,
+    leftOut: arrived && !resolved,
   };
 }
 

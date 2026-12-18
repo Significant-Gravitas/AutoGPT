@@ -82,6 +82,21 @@ def test_conditions_past_the_limit_are_left_out() -> None:
     assert got.left_out == ["amount gt 4"]
 
 
+@pytest.mark.parametrize(
+    "condition, named",
+    [
+        ({"field": "invoice", "op": "gt", "value": 0}, "invoice gt 0"),
+        ({"field": "invoice", "op": "gt", "value": False}, "invoice gt False"),
+    ],
+)
+def test_a_left_out_condition_keeps_a_zero_or_false_value(
+    condition: dict[str, Any], named: str
+) -> None:
+    got = checked_answer(_answer([condition]), INVOICES)
+
+    assert got.left_out == [named]
+
+
 def test_what_the_model_could_not_express_is_named() -> None:
     answer = json.dumps(
         {
