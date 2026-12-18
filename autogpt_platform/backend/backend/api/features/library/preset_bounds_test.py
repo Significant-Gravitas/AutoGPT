@@ -46,9 +46,12 @@ _SECRET_TEXT = "the-users-own-essay"
         ({"essay": "x" * (MAX_PRESET_INPUT_BYTES + 1)}, "bytes"),
         ({"config": [[]] * MAX_PRESET_INPUT_VALUES}, "values"),
         ({"config": [0] * MAX_PRESET_INPUT_VALUES}, "values"),
-        # An input name is not checked against the graph's, and the encoder
-        # json_dumps runs drops a mapping key starting with _sa.
-        ({"_sample": [0] * MAX_PRESET_INPUT_VALUES}, "values"),
+        # A name is not checked against the graph's, and an encoder drops a key
+        # starting with _sa; the wide integer is what reaches such an encoder.
+        (
+            {"config": {"_sa_padding": [0] * MAX_PRESET_INPUT_VALUES, "n": 2**64 + 1}},
+            "values",
+        ),
         # Exactly one value over: the list the check measures, the input's own
         # list, and its items. An off-by-one bound would take this.
         ({"config": [[]] * (MAX_PRESET_INPUT_VALUES - 1)}, "values"),
@@ -57,7 +60,7 @@ _SECRET_TEXT = "the-users-own-essay"
         "bytes",
         "values",
         "plain values",
-        "a name the encoder drops as a key",
+        "a name the encoder drops, past what dumps can write",
         "one value over",
     ],
 )
@@ -119,7 +122,9 @@ def sentry(monkeypatch: pytest.MonkeyPatch):
     transport = CapturingTransport()
     client = sentry_sdk.Client(**options, transport=transport)
     monkeypatch.setattr(sentry_sdk.get_global_scope(), "client", client)
-    with sentry_sdk.isolation_scope():
+    with sentry_sdk.isolation_scope() as scope:
+        # Breadcrumbs left by earlier tests would otherwise ride along.
+        scope.clear_breadcrumbs()
         yield transport
     client.close()
 
@@ -137,14 +142,14 @@ def test_a_refusal_inside_a_request_carries_no_request_content(sentry, caplog):
         library_db.check_preset_inputs({**stored, **body}, user_id="user-1")
 
     with caplog.at_level(logging.DEBUG, logger=library_db.__name__):
-        with pytest.raises(InvalidInputError):
-            TestClient(app, raise_server_exceptions=True).patch(
-                "/presets/p-1", json={"note": _SECRET_TEXT}
-            )
+        with TestClient(app, raise_server_exceptions=True) as client:
+            with pytest.raises(InvalidInputError):
+                client.patch("/presets/p-1", json={"note": _SECRET_TEXT})
 
     [event] = [e for e in sentry.events if e.get("logentry")]
     assert "over the values bound" in event["logentry"]["message"]
     assert event["extra"]["json_fields"]["user_id"] == "user-1"
+    assert event["user"] == {"id": "user-1"}
     assert set(event.get("request", {})) <= {"headers", "method", "url"}
     assert _SECRET_TEXT not in str(event)
 
@@ -154,6 +159,14 @@ def test_inputs_at_the_value_bound_are_accepted():
     rows = preset_input_rows(
         {"config": [[]] * (MAX_PRESET_INPUT_VALUES - 2)}, user_id="user-1"
     )
+
+    assert len(rows) == 1
+
+
+def test_an_integer_wider_than_the_encoder_writes_is_stored():
+    """`SafeJson` writes an integer of any width, so the bound reads it too
+    rather than refusing the save with an error of its own."""
+    rows = preset_input_rows({"config": {"n": 2**64 + 1}}, user_id="user-1")
 
     assert len(rows) == 1
 

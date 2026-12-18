@@ -1,5 +1,6 @@
 import asyncio
 import itertools
+import json
 import logging
 from collections.abc import Mapping
 from typing import Any, Literal, LiteralString, NoReturn, Optional, cast
@@ -57,9 +58,7 @@ from backend.util.exceptions import (
     NotAuthorizedError,
     NotFoundError,
 )
-from backend.util.json import SafeJson
-from backend.util.json import dumps as json_dumps
-from backend.util.json import loads as json_loads
+from backend.util.json import SafeJson, sanitize_json
 from backend.util.models import Pagination
 from backend.util.product_analytics import track_listing_added_to_library
 from backend.util.settings import Config
@@ -2991,10 +2990,12 @@ def check_preset_inputs(entries: Mapping[str, object], *, user_id: str) -> None:
     """The bounds on what one preset's inputs may be: how many, how big, and how
     many JSON values they hold."""
     check_preset_input_count(entries)
-    # A list of values with the names beside it: the encoder json_dumps falls
-    # back to drops an _sa key. Less the byte two arrays hold over the object.
-    payload = json_dumps(list(entries.values()))
-    payload_bytes = len(payload.encode()) + len(json_dumps(list(entries)).encode()) - 1
+    # Measured on the serialization the rows store, which `SafeJson` builds with
+    # `sanitize_json`, so no key, depth or type can be bounded and stored apart.
+    stored = sanitize_json(dict(entries))
+    payload_bytes = len(
+        json.dumps(stored, ensure_ascii=False, separators=(",", ":")).encode()
+    )
     if payload_bytes > MAX_PRESET_INPUT_BYTES:
         _refuse_preset_inputs(
             "bytes",
@@ -3002,9 +3003,7 @@ def check_preset_inputs(entries: Mapping[str, object], *, user_id: str) -> None:
             measured=payload_bytes,
             limit=MAX_PRESET_INPUT_BYTES,
         )
-    # Counted from the serialized payload, so a model counts as the JSON the
-    # row stores rather than as the one object it is here.
-    values = _json_value_count(json_loads(payload))
+    values = _json_value_count(stored)
     if values > MAX_PRESET_INPUT_VALUES:
         _refuse_preset_inputs(
             "values",
@@ -3054,8 +3053,11 @@ def _refuse_preset_inputs(
     event at ERROR and above. The inputs are the user's, so only sizes go."""
     with sentry_sdk.isolation_scope() as scope:
         # A request-scoped integration has attached the request body to this
-        # event already, and `send_default_pii` does not gate it.
+        # event already, and `send_default_pii` does not gate it. Earlier log
+        # lines ride along as breadcrumbs, which are the request's too.
+        scope.clear_breadcrumbs()
         scope.add_event_processor(_without_request_content)
+        scope.set_user({"id": user_id})
         logger.error(
             f"Refused a preset's inputs: over the {unit} bound",
             extra={
