@@ -1295,10 +1295,12 @@ async def _put_back(
 async def _put_back_key(
     tx: Any, locked: Collection, row: CollectionRow, state: RowState, fields: FieldSet
 ) -> str | None:
-    """The row's key with *state* back; refused when another row has it now."""
+    """The row's key with *state* back; refused when another row has it now, or
+    when a parent link would make the row belong to itself, as an edit is."""
     key_field = _key_field(fields, locked.keyField)
     key = key_text(state.data.get(key_field)) if key_field else None
     await _refuse_duplicate_key(tx, locked, key, row.id)
+    await links.refuse_ownership_cycles(tx, fields, row.id, state.data)
     return key
 
 

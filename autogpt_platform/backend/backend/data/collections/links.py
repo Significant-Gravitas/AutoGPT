@@ -91,6 +91,15 @@ async def resolve(
     return resolved
 
 
+async def refuse_ownership_cycles(
+    tx: Any, fields: FieldSet, row_id: str, data: dict[str, Any]
+) -> None:
+    """Refused when a parent link in *data* would make the row belong to itself."""
+    for field in fields.links():
+        if field.owns and (ids := _as_list(data.get(field.name))):
+            await _refuse_ownership_cycle(tx, field, row_id, ids)
+
+
 async def sync(tx: Any, row: CollectionRow, fields: list[CollectionField]) -> None:
     """The link table for *row* brought in line with its cells. Only a new link is
     written: its insert share-locks the target, which two rows linking to each
