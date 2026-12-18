@@ -363,6 +363,8 @@ jobs:
           - api-4
           - api-5
           - api-6
+          - api-7
+          - api-8
           - remainder-1
           - remainder-2
           - remainder-3

@@ -41,7 +41,7 @@ PARTS = {
     "copilot-sdk": 2,
     "util": 2,
     "executor": 5,
-    "api": 6,
+    "api": 8,
     REMAINDER: 4,
 }
 

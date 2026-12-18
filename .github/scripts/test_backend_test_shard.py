@@ -41,7 +41,7 @@ SAMPLE_PATHS = [
     "backend/util/nested/architecture_nested_unit_test.py",
     "backend/util/architecture_folder/sample_unit_test.py",
     *(f"backend/executor/sample_{i}_unit_test.py" for i in range(5)),
-    *(f"backend/api/sample_{i}_unit_test.py" for i in range(5)),
+    *(f"backend/api/sample_{i}_unit_test.py" for i in range(7)),
     "backend/api/features/sample_unit_test.py",
     "backend/blocks/sample_unit_test.py",
     "backend/new_folder/sample_unit_test.py",
