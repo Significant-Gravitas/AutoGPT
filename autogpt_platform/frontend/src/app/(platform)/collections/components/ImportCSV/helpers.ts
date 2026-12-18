@@ -45,7 +45,7 @@ export function importToast(result: ImportResult, into: string) {
   const held = result.held ?? 0;
   if (held) {
     parts.push(
-      `${counted(held, "value", "values")} kept your own edit and wait for your review`,
+      `${counted(held, "imported value waits", "imported values wait")} for your review; your own ${held === 1 ? "edit stays" : "edits stay"} until then`,
     );
   }
   const skipped = result.skipped ?? 0;

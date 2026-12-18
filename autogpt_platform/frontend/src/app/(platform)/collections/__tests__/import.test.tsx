@@ -79,7 +79,10 @@ function previewOf(collectionID: string | null) {
   };
 }
 
-function serveImport(sent: { previewFor?: string | null; settings?: unknown }) {
+function serveImport(
+  sent: { previewFor?: string | null; settings?: unknown },
+  result: { held?: number } = {},
+) {
   server.use(
     http.post(`${API}/collections/import/preview`, async ({ request }) => {
       const form = await request.formData();
@@ -96,6 +99,7 @@ function serveImport(sent: { previewFor?: string | null; settings?: unknown }) {
         held: 0,
         skipped: 1,
         skipped_rows: [{ line: 4, reason: "It has no invoice" }],
+        ...result,
       });
     }),
   );
@@ -152,7 +156,7 @@ test("a file becomes a new collection with the types and key the person picked",
 
 test("into an existing collection, its own fields keep their types, a new one takes the type picked, and no key is asked", async () => {
   const sent: { previewFor?: string | null; settings?: unknown } = {};
-  serveImport(sent);
+  serveImport(sent, { held: 1 });
   render(<ImportCSV collectionID="invoices" collectionName="Invoices" />);
 
   const dialog = await chooseFile();
@@ -171,6 +175,13 @@ test("into an existing collection, its own fields keep their types, a new one ta
     expect(sent.settings).toEqual({
       collection_id: "invoices",
       columns: [{ name: "amount", type: "text" }],
+    }),
+  );
+  await waitFor(() =>
+    expect(toast).toHaveBeenCalledWith({
+      title: "Imported into Invoices",
+      description:
+        "1 row added, 1 row updated, 1 imported value waits for your review; your own edit stays until then, 1 row skipped (line 4: It has no invoice).",
     }),
   );
   expect(push).not.toHaveBeenCalled();
