@@ -588,11 +588,19 @@ class _FakeScheduler:
 
 
 async def _switch(
-    action, stored: dict, scheduler: _FakeScheduler, **kwargs
+    action,
+    stored: dict,
+    scheduler: _FakeScheduler,
+    *,
+    fail_on: str | None = None,
+    **kwargs,
 ) -> SimpleNamespace:
-    """Run *action* against one routine row held in *stored*."""
+    """Run *action* against one routine row held in *stored*; a row update
+    that writes *fail_on* raises instead."""
 
     async def update(*, where, data):
+        if fail_on in data:
+            raise RuntimeError("database unavailable")
         stored.update(
             {k: v.data if isinstance(v, prisma.Json) else v for k, v in data.items()}
         )
@@ -676,6 +684,26 @@ async def test_a_routine_switched_on_before_its_row_kept_a_filter_keeps_it():
     await _switch(disable_routine, stored, scheduler)
     assert CopilotPermissions.model_validate(stored["permissions"]) == _LIMITS
 
+    await _switch(enable_routine, stored, scheduler)
+
+    (job,) = scheduler.jobs.values()
+    assert job.permissions == _LIMITS
+
+
+async def test_a_switch_off_that_fails_after_deleting_the_jobs_keeps_the_filter():
+    """The jobs hold the only copy of an older routine's filter, so it reaches
+    the row before they go. A switch-off that fails after deleting them, then
+    is tried again, still leaves a switch back on from the app under it."""
+    stored = _stored_row()
+    scheduler = _FakeScheduler()
+    await _switch(enable_routine, stored, scheduler, permissions=_LIMITS)
+    stored["permissions"] = None
+
+    with pytest.raises(RuntimeError):
+        await _switch(disable_routine, stored, scheduler, fail_on="scheduleIds")
+    assert scheduler.jobs == {}
+
+    await _switch(disable_routine, stored, scheduler)
     await _switch(enable_routine, stored, scheduler)
 
     (job,) = scheduler.jobs.values()

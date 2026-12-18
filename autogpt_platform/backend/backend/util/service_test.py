@@ -1757,6 +1757,7 @@ _ANSWERED_AT_ONCE_SHARED_ERRORS = {
     "RoutineChangingError",
     "RoutineNotFoundError",
     "RoutineUnansweredAsksError",
+    "RoutineUnreadableLimitsError",
     "ScheduleLimitError",
     "SchedulerUnavailableError",
     "SharedCredentialsRefusedError",

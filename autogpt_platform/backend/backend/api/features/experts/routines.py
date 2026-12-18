@@ -452,10 +452,16 @@ async def disable_routine(
         # A routine switched on before the row kept its filter: the jobs about
         # to be deleted hold the only copy, and switching it back on from the
         # app passes none. A scheduler that can't be read fails the switch
-        # rather than losing the filter.
+        # rather than losing the filter. It goes on the row before the jobs go,
+        # so a switch that fails after deleting them can be retried without it.
         kept = await jobs_permissions(user_id, list(row.scheduleIds))
         if kept is not None:
-            data["permissions"] = prisma.Json(kept.model_dump(mode="json"))
+            saved = await prisma.models.ExpertRoutine.prisma().update(
+                where={"id": row.id},
+                data={"permissions": prisma.Json(kept.model_dump(mode="json"))},
+            )
+            if saved is None:
+                raise RoutineNotFoundError(routine_id)
     await delete_routine_schedules(user_id, row)
     updated = await prisma.models.ExpertRoutine.prisma().update(
         where={"id": row.id}, data=data
