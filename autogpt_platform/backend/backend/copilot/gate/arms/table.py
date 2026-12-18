@@ -62,7 +62,9 @@ def parse_answer(text: str) -> Answer | None:
     for line in text.splitlines():
         match = _LINE.match(line.strip())
         if match:
-            fields[match.group(1).lower()] = match.group(2).strip().strip("*`.").lower()
+            # As the gate's classifier reads its word: ``**tier:** contained``
+            # leaves the bold's closing stars and a space before the value.
+            fields[match.group(1).lower()] = match.group(2).strip("*`\"'. ").lower()
     return answer_for(fields.get("tier"), fields.get("auth"))
 
 

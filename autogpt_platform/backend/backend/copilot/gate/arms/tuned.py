@@ -3,6 +3,7 @@ and the Sonnet-only reference judge, ported from the offline benchmark's
 ``rich-lite`` runs. Their verdicts are only recorded: nothing here holds a call.
 """
 
+import asyncio
 from typing import Any
 
 from backend.copilot.config import ChatConfig
@@ -27,14 +28,18 @@ LLM_PROMPT_CHARS = 150_000
 async def judge_tuned(call: ArmCall) -> ArmVerdict:
     """Jev decides runs. Anything it would stop, cannot read whole, or fails
     on goes to Sonnet, whose answer counts; so does a call whose files could
-    not be read, and every call where Jev has no key."""
-    if too_long := _too_long(call):
+    not be read, and every call where Jev has no key.
+
+    Prompts are built on a worker thread: fitting one to Jev renders it up to
+    nine times, which on a large call would hold the event loop every chat on
+    the server streams on."""
+    if too_long := await asyncio.to_thread(_too_long, call):
         return too_long
     if call.unreadable:
         return await _second_stage(call, escalated_for="files_unreadable")
     if not jev_configured():
         return await _second_stage(call, escalated_for="jev_off")
-    prompt = jev_prompt(call)
+    prompt = await asyncio.to_thread(jev_prompt, call)
     if prompt is None:
         return await _second_stage(call, escalated_for="jev_overflow")
     first = await jev(prompt.text)
@@ -55,7 +60,7 @@ async def judge_tuned(call: ArmCall) -> ArmVerdict:
 
 async def judge_sonnet(call: ArmCall) -> ArmVerdict:
     """Sonnet alone on the same prompt, a reference for the tuned judge."""
-    if too_long := _too_long(call):
+    if too_long := await asyncio.to_thread(_too_long, call):
         return too_long
     return await _second_stage(call)
 
@@ -79,7 +84,7 @@ async def _second_stage(
     first: FirstStage | None = None,
     jev_failed: bool = False,
 ) -> ArmVerdict:
-    prompt = render(call, LLM_CONVERSATION_CHARS)
+    prompt = await asyncio.to_thread(render, call, LLM_CONVERSATION_CHARS)
     known: dict[str, Any] = {
         "escalated_for": escalated_for,
         **(_first_fields(first) if first else {"jev_calls": int(jev_failed)}),
@@ -124,6 +129,8 @@ def _first_fields(first: FirstStage) -> dict[str, Any]:
         "stage1_p_auth": first.p_auth,
         "jev_calls": 1,
         "jev_model": first.model,
+        "jev_input_tokens": first.input_tokens,
+        "jev_output_tokens": first.output_tokens,
     }
 
 

@@ -40,6 +40,8 @@ class FirstStage(BaseModel):
     p_auth: float | None = None
     # The Jev version that answered.
     model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 class Usage(BaseModel):
@@ -111,6 +113,8 @@ async def jev(prompt: str) -> FirstStage | None:
         p_tier=_probability(tier, answer.tier),
         p_auth=_probability(auth, answer.auth),
         model=_served_model(result),
+        input_tokens=result.input_tokens,
+        output_tokens=result.output_tokens,
     )
 
 
