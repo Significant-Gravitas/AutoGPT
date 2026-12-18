@@ -153,7 +153,7 @@ def parse_csv(raw: bytes) -> ParsedCsv:
         raise CollectionError(
             f"That file has {len(body):,} rows; an import takes {MAX_IMPORT_ROWS:,} at a time"
         )
-    columns = _names(header)
+    columns = _names([_unguarded(name) for name in header])
     rows = [_padded([_unguarded(c) for c in row], len(columns)) for _, row in body]
     return ParsedCsv(columns=columns, rows=rows, lines=[n for n, _ in body])
 

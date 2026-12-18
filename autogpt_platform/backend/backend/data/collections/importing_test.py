@@ -47,6 +47,7 @@ def test_the_exports_formula_guard_comes_off_again() -> None:
     parsed = importing.parse_csv(b"note,plain\n'=SUM(A1),'quoted\n")
 
     assert parsed.rows == [["=SUM(A1)", "'quoted"]]
+    assert importing.parse_csv(b"'@handle,note\nx,y\n").columns == ["@handle", "note"]
 
 
 @pytest.mark.parametrize(
