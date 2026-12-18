@@ -51,9 +51,10 @@ GRACE_MINUTES = 10
 # An inactive transaction older than this is left alone: a declined card's
 # stays inactive for good, and every run would ask Stripe about it again.
 WINDOW_DAYS = 30
-# Customers left when a run has taken this long wait for the next run; the
-# scheduler stops a run at 600 s.
-RUN_BUDGET_SECONDS = 480
+# Customers left when a run has taken this long wait for the next run. It is
+# inside the database manager client's read timeout (300 s), past which the
+# scheduler's call is sent again while this run is still going.
+RUN_BUDGET_SECONDS = 240
 # A customer's payments are listed from this long before their oldest
 # candidate's transaction, which is written just before its charge.
 _LISTED_BEFORE_OLDEST = timedelta(hours=1)
