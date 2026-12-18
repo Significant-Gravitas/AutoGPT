@@ -75,12 +75,13 @@ async def resolve_inputs(
     return await resolve(inputs, schema, "")
 
 
-async def save_output(url: str, context: ExecutionContext) -> str:
+async def save_output(url: str, context: ExecutionContext, output_key: str) -> str:
     return str(
         await store_media_file(
             file=MediaFileType(url),
             execution_context=context,
             return_format="for_block_output",
+            output_key=output_key,
         )
     )
 

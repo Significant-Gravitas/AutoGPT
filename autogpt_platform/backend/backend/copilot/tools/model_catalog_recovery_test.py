@@ -315,3 +315,57 @@ async def test_no_version_no_replicate_submission(service, monkeypatch):
         action="prepare", model_id="test/images", inputs={"num_outputs": 1}
     )
     assert "error" in result and not service.submissions and not service.wallet.debits
+
+
+async def test_workspace_write_survives_lost_checkpoint(service, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from backend.blocks.model_catalog import media
+    from backend.util import file, workspace
+
+    files = {}
+
+    async def write(*, content, filename, metadata, **kwargs):
+        assert filename not in files
+        files[filename] = SimpleNamespace(
+            id=str(len(files)), mime_type="video/mp4", metadata=metadata
+        )
+        return files[filename]
+
+    manager = SimpleNamespace(
+        get_file_info_by_path=AsyncMock(side_effect=files.get), write_file=write
+    )
+    download = AsyncMock(return_value=SimpleNamespace(content=b"video"))
+    monkeypatch.setattr(workspace, "WorkspaceManager", lambda *a, **kw: manager)
+    monkeypatch.setattr(file, "_expert_workspace_scope", AsyncMock(return_value=None))
+    monkeypatch.setattr(file, "Requests", lambda: SimpleNamespace(get=download))
+    monkeypatch.setattr(file, "scan_content_safe", AsyncMock())
+    monkeypatch.setattr(media, "store_media_file", file.store_media_file)
+    store = service.store.set
+
+    async def fail_checkpoint(key, *args, **kwargs):
+        if ":file:" in key:
+            raise ConnectionError("lost checkpoint after workspace commit")
+        return await store(key, *args, **kwargs)
+
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state = "COMPLETED"
+    with monkeypatch.context() as failure:
+        failure.setattr(service.store, "set", fail_checkpoint)
+        await service.reconcile()
+    assert len(files) == 1 and await service.store.zcard(jobs.PENDING) == 1
+    await service.reconcile()
+    result = await service.run(action="status", request_id=token)
+    assert result["files"] == ["workspace://0#video/mp4"]
+    download.assert_awaited_once()
+    assert len(files) == 1 and service.wallet.debits == [21, -6]
+
+    # A separate job returning the same source must own its own file.
+    second = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=second)
+    assert (await service.run(action="status", request_id=second))["files"] == [
+        "workspace://1#video/mp4"
+    ]
+    assert len(files) == 2

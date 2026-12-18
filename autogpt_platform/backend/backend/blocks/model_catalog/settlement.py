@@ -147,7 +147,7 @@ async def _deliver(
         checkpoint = key + ":file:" + digest(url)
         if await redis.exists(checkpoint):
             return (await read_record(checkpoint))["file"]
-        saved = await save_output(url, context)
+        saved = await save_output(url, context, digest(checkpoint))
         await redis.set(checkpoint, JSONCryptor().encrypt({"file": saved}), ex=JOB_TTL)
         return saved
 
