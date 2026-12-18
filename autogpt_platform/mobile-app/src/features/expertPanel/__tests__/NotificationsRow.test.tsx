@@ -1,8 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 
 import { ApiError } from "@/lib/api/client";
-import { getExpertNotifications, setExpertNotifications } from "@/lib/api/expertNotifications";
+import {
+  expertNotificationKeys,
+  getExpertNotifications,
+  setExpertNotifications,
+  type ExpertNotificationSettings,
+} from "@/lib/api/expertNotifications";
 
 import { NotificationsRow } from "../components/NotificationsRow";
 
@@ -44,6 +49,30 @@ test("turning the switch off stops this expert's notifications", async () => {
 
   expect(setExpertNotifications).toHaveBeenCalledWith("expert-1", false);
   await waitFor(() => expect(screen.getByRole("switch", { name: LABEL })).not.toBeChecked());
+});
+
+test("a load already on its way when the switch moves can't put it back", async () => {
+  jest.mocked(getExpertNotifications).mockResolvedValueOnce({ enabled: true });
+  jest.mocked(setExpertNotifications).mockResolvedValue({ enabled: false });
+  await renderRow();
+  const toggle = await screen.findByRole("switch", { name: LABEL });
+  let finishLoad: (settings: ExpertNotificationSettings) => void = () => undefined;
+  jest.mocked(getExpertNotifications).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishLoad = resolve;
+    }),
+  );
+  await act(async () => {
+    void client.refetchQueries({ queryKey: expertNotificationKeys.settings("expert-1") });
+  });
+
+  await fireEvent.press(toggle);
+  await waitFor(() => expect(screen.getByRole("switch", { name: LABEL })).not.toBeChecked());
+  await act(async () => {
+    finishLoad({ enabled: true });
+  });
+
+  expect(screen.getByRole("switch", { name: LABEL })).not.toBeChecked();
 });
 
 test("a switch the server refuses goes back and says so", async () => {

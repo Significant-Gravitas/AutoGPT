@@ -26,10 +26,13 @@ const RESULTS_STALE_MS = 30_000;
 interface Args {
   groups: ChatGroup[];
   experts: Expert[];
+  /** The team itself is still loading, or failed with nothing to show. */
+  isExpertsLoading: boolean;
+  isExpertsError: boolean;
 }
 
 /** The drawer's search: the typed text, its scope and what each scope found. */
-export function useDrawerSearch({ groups, experts }: Args) {
+export function useDrawerSearch({ groups, experts, isExpertsLoading, isExpertsError }: Args) {
   const [query, setQueryText] = useState("");
   const [settledQuery, setSettledQuery] = useState("");
   const [scope, setScope] = useState<SearchScope>("all");
@@ -100,7 +103,12 @@ export function useDrawerSearch({ groups, experts }: Args) {
     needle !== "" &&
     (needle !== settledQuery || (files.isFetching && !files.data));
   const isRoutinesPending = wantsRoutines && routines.some((routine) => routine.isPending);
+  // Experts and routines are both read from the team, so neither can say
+  // "no match" before it has loaded.
+  const readsTeam =
+    needle !== "" && (includesScope(scope, "experts") || includesScope(scope, "routines"));
   const failures = [
+    readsTeam && isExpertsError ? "Couldn't load your team." : null,
     wantsFiles && files.isError ? "Couldn't search your files." : null,
     wantsRoutines && routines.some((routine) => routine.isError)
       ? "Couldn't load every routine."
@@ -113,7 +121,7 @@ export function useDrawerSearch({ groups, experts }: Args) {
     scope,
     setScope,
     sections,
-    isPending: isFilesPending || isRoutinesPending,
+    isPending: isFilesPending || isRoutinesPending || (readsTeam && isExpertsLoading),
     failures,
     refetch,
     reset,

@@ -29,7 +29,12 @@ export function useAppDrawer(
   });
   const experts = useQuery({ queryKey: expertKeys.list, queryFn: listExperts });
   const groups = groupChatsByExpert(data?.sessions ?? [], experts.data ?? []);
-  const search = useDrawerSearch({ groups, experts: experts.data ?? [] });
+  const search = useDrawerSearch({
+    groups,
+    experts: experts.data ?? [],
+    isExpertsLoading: experts.isLoading,
+    isExpertsError: experts.isError && !experts.data,
+  });
 
   const activeSessionID = pathname.startsWith(CHAT_PATH_PREFIX)
     ? pathname.slice(CHAT_PATH_PREFIX.length)

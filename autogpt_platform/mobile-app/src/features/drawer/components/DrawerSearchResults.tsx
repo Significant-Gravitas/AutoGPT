@@ -58,27 +58,26 @@ export function DrawerSearchResults({
   const styles = useStyles();
   const colors = useColors();
   const readsChats = scope === "all" || scope === "chats";
+  // Shown under whatever else was found, once each, so a failed source never
+  // reads as "no match".
+  const notices =
+    readsChats && isChatListError ? ["Couldn't load your chats.", ...failures] : failures;
 
   function renderEmpty() {
     if (isPending || (readsChats && isChatListLoading)) {
       return <ActivityIndicator color={colors.textTertiary} />;
     }
-    if (failures.length > 0) return null;
-    if (readsChats && isChatListError) {
-      return (
-        <Text style={styles.notice}>Couldn&apos;t load your chats. Pull down to try again.</Text>
-      );
-    }
+    if (notices.length > 0) return null;
     return <Text style={styles.notice}>{noMatchText(scope)}</Text>;
   }
 
   function renderFooter() {
     const hasRows = sections.length > 0;
-    if (!failures.length && !(isPending && hasRows)) return null;
+    if (!notices.length && !(isPending && hasRows)) return null;
     return (
       <View style={styles.footer}>
         {isPending && hasRows ? <ActivityIndicator color={colors.textTertiary} /> : null}
-        {failures.map((failure) => (
+        {notices.map((failure) => (
           <Text key={failure} style={styles.notice}>
             {`${failure} Pull down to try again.`}
           </Text>

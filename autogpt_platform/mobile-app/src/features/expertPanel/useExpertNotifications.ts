@@ -19,7 +19,9 @@ export function useExpertNotifications(expertID: string, isOpen: boolean) {
 
   const toggle = useMutation({
     mutationFn: (enabled: boolean) => setExpertNotifications(expertID, enabled),
-    onMutate(enabled) {
+    async onMutate(enabled) {
+      // A load already on its way would land after this and undo the switch.
+      await queryClient.cancelQueries({ queryKey: key });
       const previous = queryClient.getQueryData<ExpertNotificationSettings>(key);
       queryClient.setQueryData<ExpertNotificationSettings>(key, { enabled });
       return { previous };
