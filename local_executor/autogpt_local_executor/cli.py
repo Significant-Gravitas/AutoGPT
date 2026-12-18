@@ -665,7 +665,7 @@ def _status_options(args) -> tuple[Any, Path | None]:
 
 
 def _cmd_status(config, args, taken_from: Path | None = None) -> None:
-    from . import local_state
+    from . import connect, local_state
 
     where = local_state.folder(config)
     state = local_state.read(where)
@@ -709,7 +709,12 @@ def _cmd_status(config, args, taken_from: Path | None = None) -> None:
             for line in local_state.on_or_off(state):
                 print(f"  {line}")
         if local_state.is_paused(where):
-            print("  Paused: no connection is made until `autogpt-shim resume`.")
+            # Typed with the options this run went by, which may be the
+            # entry's (_status_options): a bare `resume` takes away the
+            # pause of the AutoGPT a bare command names, which can be
+            # another, and says "Resumed." all the same.
+            resume = connect.typed_with(args)("resume")
+            print(f"  Paused: no connection is made until `{resume}`.")
     print(f"Configured platform: {config.platform_url}")
     if "platform_url" not in config.model_fields_set:
         # Whatever was taken from the entry: one that names only the sign-in

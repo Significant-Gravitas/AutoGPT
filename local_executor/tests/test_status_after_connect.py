@@ -8,6 +8,7 @@ person to `auth`, which is one part of what `connect` does.
 from __future__ import annotations
 
 import dataclasses
+import shlex
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -385,6 +386,34 @@ def test_a_status_that_names_another_autogpt_answers_for_that_one(
     assert f"Configured platform: {OTHER}\n" in out
     assert "starts it with" not in out
     assert "hosted default" not in out
+
+
+def test_a_status_that_reports_a_pause_names_the_resume_that_takes_it_away(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    started: Callable[..., None],
+) -> None:
+    """A bare `status` that answers for the entry's AutoGPT says how to
+    resume that one. It said `autogpt-shim resume`, which takes away the
+    hosted AutoGPT's pause: that said "Resumed." and the computer stayed
+    paused."""
+    world = _a_world(home, "linux", monkeypatch)
+    world.options = ("--platform-url", SELF_HOSTED)
+    world.connected_before()
+    started(*world.options)
+    _the_command(monkeypatch, *world.options, "pause")
+
+    out = _the_whole_of_status(world, tmp_path, monkeypatch, capsys)
+
+    (paused,) = (line for line in out.splitlines() if line.startswith("  Paused: "))
+    typed = paused.removeprefix("  Paused: no connection is made until `").removesuffix("`.")
+    words = shlex.split(typed)[1:]
+    assert words == [*world.options, "resume"]
+    # Typed as it stands, it takes the pause away.
+    _the_command(monkeypatch, *words)
+    assert "Paused" not in _the_whole_of_status(world, tmp_path, monkeypatch, capsys)
 
 
 def _an_entry_in_place(home: Path, config: Path | None, *before: str) -> None:
