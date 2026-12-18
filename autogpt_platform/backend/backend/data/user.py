@@ -1,10 +1,9 @@
 import asyncio
 import base64
-import contextvars
 import hashlib
 import hmac
 import logging
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from time import time
 from typing import TYPE_CHECKING, Literal, Optional, cast
@@ -47,6 +46,10 @@ from backend.notifications.posthog_audience import set_account_properties
 from backend.notifications.queue import queue_audience_change
 from backend.notifications.subscriber_fields import audience_event
 from backend.util.cache import cached
+from backend.util.cache_invalidation import (
+    run_cache_invalidation,
+    run_cache_invalidation_in,
+)
 from backend.util.encryption import JSONCryptor
 from backend.util.exceptions import DatabaseError, NotFoundError
 from backend.util.json import SafeJson
@@ -154,7 +157,7 @@ async def _get_or_create_user(user_data: dict) -> UserCreationResult:
         # reset link ends in. Better Auth marks the identity verified in the
         # frontend, which can't reach this cache, so drop it here.
         try:
-            forget_user_email_verification(user.id)
+            await run_cache_invalidation(forget_user_email_verification, user.id)
         except Exception:
             # Mail eligibility only, and the entry expires on its own.
             logger.warning(
@@ -529,7 +532,7 @@ async def update_user_integrations(user_id: str, data: UserIntegrations):
         data={"integrations": encrypted_data},
     )
     # Invalidate cache for this user
-    get_user_by_id.cache_delete(user_id)
+    await run_cache_invalidation(get_user_by_id.cache_delete, user_id)
 
 
 async def get_user_credentials(user_id: str) -> list[Credentials]:
@@ -801,7 +804,7 @@ async def update_user_notification_preference(
 
         # Invalidate cache for this user since notification preferences are
         # part of user data
-        get_user_by_id.cache_delete(user_id)
+        await run_cache_invalidation(get_user_by_id.cache_delete, user_id)
         return _preference_from_user(user)
     except NotFoundError:
         raise
@@ -833,7 +836,7 @@ async def set_user_email_verification(user_id: str, verified: bool) -> None:
             data={"emailVerified": verified},
         )
         # Invalidate cache for this user
-        get_user_by_id.cache_delete(user_id)
+        await run_cache_invalidation(get_user_by_id.cache_delete, user_id)
     except Exception as e:
         raise DatabaseError(
             f"Failed to set email verification status for user {user_id}: {e}"
@@ -860,7 +863,7 @@ async def disable_all_user_notifications(
     try:
         await PrismaUser.prisma().update(where={"id": user_id}, data=data)
         # Invalidate cache for this user
-        get_user_by_id.cache_delete(user_id)
+        await run_cache_invalidation(get_user_by_id.cache_delete, user_id)
         logger.info(f"Disabled all notification preferences for user {user_id}")
     except Exception as e:
         raise DatabaseError(
@@ -1286,43 +1289,33 @@ async def record_excluded_country(user_id: str, country: str) -> None:
     )
 
 
-async def _invalidate_user_caches(user_id: str, email: str | None) -> None:
-    # get_user_by_id and get_user_by_email are keyed by a single value and can
-    # be deleted surgically; get_or_create_user is keyed by the JWT-payload
-    # dict, so it can only be cleared whole. That clear SCANs every shard with
-    # the shared cache's synchronous Redis client, seconds on prod's keyspace,
-    # so it runs in a thread rather than stalling every request on this
-    # event loop.
+def _delete_user_cache_keys(user_id: str, email: str | None) -> None:
     get_user_by_id.cache_delete(user_id)
     if email:
         get_user_by_email.cache_delete(email)
-    await _clear_get_or_create_user_cache()
 
 
-async def _clear_get_or_create_user_cache() -> None:
-    """Serialize whole-cache clears without retaining cancelled callers."""
-    context = contextvars.copy_context()
-    clear = _USER_CACHE_CLEAR_EXECUTOR.submit(
-        context.run, get_or_create_user.cache_clear
-    )
-    awaiting_clear = asyncio.wrap_future(clear)
+async def _invalidate_user_caches(user_id: str, email: str | None) -> None:
+    """Delete the keyed entries at once, then queue the whole-cache scan.
+
+    The keyed deletes go through the shared pool so they never wait behind
+    other users' `get_or_create_user` SCANs on the serial executor. Both
+    steps run to completion even if the caller cancels.
+    """
+    # get_or_create_user is keyed by the full JWT payload: cleared whole.
     try:
-        await asyncio.shield(awaiting_clear)
+        await run_cache_invalidation(_delete_user_cache_keys, user_id, email)
     except asyncio.CancelledError:
-        awaiting_clear.add_done_callback(
-            lambda done: None if done.cancelled() else done.exception()
-        )
-        clear.add_done_callback(
-            lambda done: context.run(_log_cancelled_cache_clear_error, done)
+        # Still queue the scan; run_cache_invalidation_in logs its failure.
+        asyncio.ensure_future(
+            run_cache_invalidation_in(
+                _USER_CACHE_CLEAR_EXECUTOR, get_or_create_user.cache_clear
+            )
         )
         raise
-
-
-def _log_cancelled_cache_clear_error(clear: Future[None]) -> None:
-    try:
-        clear.result()
-    except Exception:
-        logger.exception("User cache clear failed after request cancellation")
+    await run_cache_invalidation_in(
+        _USER_CACHE_CLEAR_EXECUTOR, get_or_create_user.cache_clear
+    )
 
 
 class BriefingCandidate(BaseModel):
