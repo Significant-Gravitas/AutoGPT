@@ -360,6 +360,7 @@ export const APP_TITLE = "AutoGPT Platform";
  */
 export const PAGE_TITLES: Record<string, string | RegExp> = {
   "/artifacts": "Files – AutoGPT Platform",
+  "/desktop-screen-off": "Desktop view ended – AutoGPT Platform",
   "/library": "Library – AutoGPT Platform",
   "/library/agents/[id]": /^.+ - Library - AutoGPT Platform$/,
   "/library/followups": "Scheduled – AutoGPT Platform",

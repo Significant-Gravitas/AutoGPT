@@ -2180,3 +2180,37 @@ def test_every_shared_error_is_classed_as_asked_again_or_answered():
         if issubclass(cls, service_module.ASKED_AGAIN_ERRORS)
     }
     assert asked_again == _ASKED_AGAIN_SHARED_ERRORS
+
+
+def test_shared_event_loop_runs_shutdown_asyncgens_before_close(caplog):
+    from unittest.mock import MagicMock
+
+    loop = MagicMock()
+    loop.shutdown_asyncgens.return_value = "coro"
+    service = MagicMock(shared_event_loop=loop)
+
+    AppService._run_shared_event_loop(service)
+
+    loop.run_forever.assert_called_once()
+    loop.run_until_complete.assert_called_once_with("coro")
+    loop.close.assert_called_once()
+    assert [c[0] for c in loop.mock_calls] == [
+        "run_forever",
+        "shutdown_asyncgens",
+        "run_until_complete",
+        "close",
+    ]
+
+
+def test_shared_event_loop_logs_and_closes_when_shutdown_asyncgens_fails(caplog):
+    from unittest.mock import MagicMock
+
+    loop = MagicMock()
+    loop.shutdown_asyncgens.return_value = "coro"
+    loop.run_until_complete.side_effect = RuntimeError("boom")
+    service = MagicMock(shared_event_loop=loop)
+
+    AppService._run_shared_event_loop(service)
+
+    assert "shutdown_asyncgens failed during teardown" in caplog.text
+    loop.close.assert_called_once()

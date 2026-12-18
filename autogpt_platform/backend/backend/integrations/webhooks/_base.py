@@ -63,32 +63,24 @@ class BaseWebhooksManager(ABC, Generic[WT]):
                 return webhook
 
         # A legacy row predating tenancy stamping carries NULL org/team and
-        # is invisible to the tenancy-filtered lookup above. Only an unattached
-        # row can be adopted: moving an attached row would silently change the
-        # tenant used when its existing graph or preset fires.
-        legacy = await integrations.find_webhook_by_credentials_and_props_any_tenant(
-            user_id=user_id,
-            credentials_id=credentials.id,
-            webhook_type=webhook_type,
-            resource=resource,
-        )
-        if (
-            legacy is not None
-            and legacy.organization_id is None
-            and legacy.team_id is None
-            # Adoption must be event-compatible: the tenancy-scoped lookup
-            # above enforces has_every on events, so mirror it here — a
-            # legacy row subscribed to a different set must not be claimed
-            # (its provider registration wouldn't fire the requested events).
-            and set(events).issubset(set(legacy.events))
-        ):
-            if organization_id is None:
-                # A team never exists outside an organization, so an unscoped
-                # request reuses the legacy row and a team without one adopts
-                # nothing.
-                if team_id is None:
-                    return legacy
-            else:
+        # is invisible to the tenancy-filtered lookup above; re-registering
+        # would duplicate the provider-side webhook. It is looked up by its
+        # NULL tenancy, so the user's row for the same resource in another
+        # tenancy can't hide it, and by the same events (has_every), as a row
+        # subscribed to other events wouldn't fire the requested ones. Only an
+        # unattached row can be adopted: moving an attached row would silently
+        # change the tenant used when its existing graph or preset fires. A row
+        # in a DIFFERENT concrete tenancy still gets its own webhook below.
+        if organization_id is not None:
+            if legacy := await integrations.find_webhook_by_credentials_and_props(
+                user_id=user_id,
+                credentials_id=credentials.id,
+                webhook_type=webhook_type,
+                resource=resource,
+                organization_id=None,
+                team_id=None,
+                events=events,
+            ):
                 adopted = await integrations.adopt_dangling_legacy_webhook(
                     legacy.id,
                     user_id=user_id,

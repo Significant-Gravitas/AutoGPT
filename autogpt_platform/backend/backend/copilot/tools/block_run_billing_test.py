@@ -201,7 +201,7 @@ _RUNS: dict[type, tuple[dict[str, Any], APIKeyCredentials]] = {
     ),
     ExecuteCodeBlock: ({"code": "print(1)"}, e2b_credentials),
     InstantiateCodeSandboxBlock: ({"setup_code": ""}, e2b_credentials),
-    # Irreversible, so its saved review is read before it runs; 30 a run.
+    # 30 a run.
     BaasBotJoinMeetingBlock: (
         {"meeting_url": "https://meet.example.com/standup", "bot_name": "Notes"},
         APIKeyCredentials(
@@ -625,31 +625,6 @@ async def test_a_runs_debit_acts_for_the_user_and_what_closes_it_out_does_not(
         ).model_dump_json()
     }
     assert wallet.scopes == [scope, {}]
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_run_whose_saved_review_cannot_be_read_costs_nothing():
-    """The step stops before its provider is called when its saved review
-    can't be read, so the debit is given back whole and nothing is settled on
-    top: the balance ends where it started."""
-    block = BaasBotJoinMeetingBlock()
-    wallet = _Wallet(balance=100)
-    reviews = MagicMock(
-        get_reviews_by_node_exec_ids=AsyncMock(side_effect=ConnectionError("down"))
-    )
-    run = AsyncMock()
-
-    with (
-        patch("backend.blocks.helpers.review.review_db", return_value=reviews),
-        patch.object(block, "run", run),
-    ):
-        response = await _run_block(block, wallet)
-
-    assert isinstance(response, ErrorResponse)
-    assert "review saved for step" in response.message
-    assert wallet.debits == [30, -30]
-    assert wallet.balance == 100
-    run.assert_not_called()
 
 
 @pytest.mark.asyncio(loop_scope="session")

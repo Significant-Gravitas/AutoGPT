@@ -15,18 +15,18 @@ required permissions are satisfied by the caller's API key / OAuth token.
 import logging
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
-from typing import Any, AsyncIterator, Optional, Sequence
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Sequence
 
+import anyio
 import pydantic
 from autogpt_libs.auth.closed_accounts import AccountState, get_account_state
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.settings import AuthSettings
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
-from mcp.server.fastmcp.server import Context
-from mcp.server.fastmcp.tools.base import Tool as MCPTool
-from mcp.server.fastmcp.utilities.func_metadata import ArgModelBase, FuncMetadata
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.tools.base import Tool as MCPTool
+from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase, FuncMetadata
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.auth import ProtectedResourceMetadata
 from mcp.types import CallToolResult, TextContent
@@ -41,6 +41,7 @@ from backend.api.external.middleware import (
     owner_is_banned,
     verified_credential,
 )
+from backend.api.external.v2.body_limit import MAX_BODY_BYTES
 from backend.api.external.v2.errors import error_response
 from backend.api.external.v2.mcp_analytics import instrument as instrument_analytics
 from backend.api.external.v2.mcp_calls import (
@@ -215,8 +216,12 @@ SERVER_INSTRUCTIONS = (
 )
 
 
-def create_mcp_server() -> FastMCP:
-    """Create the MCP server with all eligible Copilot tools registered."""
+def create_mcp_server() -> MCPServer:
+    """Create the MCP server with all eligible Copilot tools registered.
+
+    It answers both protocol eras: a 2026-07-28 client's `server/discover`
+    and an older client's `initialize` handshake.
+    """
     tools = []
     for tool in TOOL_REGISTRY.values():
         allowed, required_perms = tool.allow_external_use
@@ -238,11 +243,32 @@ def create_mcp_server() -> FastMCP:
             # On the MCP server's own host the 401 names that host's URL
             # instead; see `mcp_host.py`.
             resource_server_url=AnyHttpUrl(mcp_resource_url()),
+            # The platform's own authorization server issues tokens for the
+            # whole platform, with no RFC 8707 resource in them, and API keys
+            # have none either; `ExternalAPITokenVerifier` checks every token
+            # against the platform's own records instead.
+            validate_token_resource=False,
         ),
         tools=tools,
+        # Nothing here publishes list or resource changes, and the default bus
+        # is one process's: a `subscriptions/listen` stream on one pod would
+        # never hear another's. Off, so no client holds a stream open for it.
+        subscriptions=False,
+    )
+
+
+def streamable_http_app(server: MCPServer) -> Starlette:
+    """The server's Streamable HTTP app, mounted at `MCP_PATH`.
+
+    Stateless: each request is served on its own, so any pod can answer it.
+    """
+    return server.streamable_http_app(
         stateless_http=True,
         streamable_http_path="/",
-        # FastMCP's default only admits localhost Host headers: DNS-rebinding
+        # The v2 app already holds an MCP call to this; the SDK's own default,
+        # 4 MiB, is lower and would refuse calls the v2 limit allows.
+        max_request_body_size=MAX_BODY_BYTES,
+        # The SDK's default only admits localhost Host headers: DNS-rebinding
         # protection for an unauthenticated server on a developer's machine.
         # This one answers on the platform's public hosts and needs a bearer
         # credential on every request, which a rebinding page cannot supply.
@@ -268,7 +294,7 @@ def create_mcp_app(stack: AsyncExitStack) -> Starlette:
         server, analytics = create_mcp_server(), None
     if analytics:
         stack.push_async_callback(analytics.close)
-    return server.streamable_http_app()
+    return streamable_http_app(server)
 
 
 def protected_resource_metadata(
@@ -277,9 +303,9 @@ def protected_resource_metadata(
     """RFC 9728 metadata for the MCP server at `resource`, by default its URL
     on the platform's host, to be served at the ORIGIN root.
 
-    FastMCP registers this document inside the `/mcp` sub-app, so it lands at
+    The SDK registers this document inside the `/mcp` sub-app, so it lands at
     `/api/v2/mcp/.well-known/oauth-protected-resource/api/v2/mcp`
-    while a client — following the `resource_metadata` FastMCP itself puts in
+    while a client — following the `resource_metadata` the SDK itself puts in
     `WWW-Authenticate` — asks the origin root for it and gets a 404. The root
     app serves this instead; see `WELL_KNOWN_PROTECTED_RESOURCE_PATH`.
     """
@@ -304,8 +330,8 @@ def _platform_base_url() -> str:
 class MCPMount:
     """The `/mcp` mount: serves the MCP app the host app's lifespan runs.
 
-    Starlette never runs a mounted app's lifespan, and FastMCP's is what starts
-    the session manager every request goes through; mounted directly, every
+    Starlette never runs a mounted app's lifespan, and the MCP app's is what
+    starts the session manager every request goes through; mounted directly, every
     request was a 500 ("Task group is not initialized"). The host app enters
     `running()` from its own lifespan instead. Each entry builds a new server,
     because a session manager can only be run once.
@@ -350,7 +376,7 @@ class MCPMount:
             await response(scope, receive, send)
             return
         # The v2 rate limiter in front of this mount has verified the
-        # credential already; FastMCP verifies it again by token alone.
+        # credential already; the MCP SDK verifies it again by token alone.
         verified = _request_credential.set(verified_credential(scope))
         try:
             await self._app(scope, receive, send)
@@ -361,7 +387,7 @@ class MCPMount:
 def _ambiguous_credentials(scope: Scope) -> bool:
     """Whether the request names more than one credential.
 
-    FastMCP authenticates the first Authorization header, while the v2 rate
+    The MCP SDK authenticates the first Authorization header, while the v2 rate
     limiter reads X-API-Key first; with both, or two Authorization headers,
     the limit would be charged to one credential and the call made as another.
     """
@@ -386,12 +412,12 @@ def _request_user_id() -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# Scope-aware FastMCP subclass
+# Scope-aware MCPServer subclass
 # ---------------------------------------------------------------------------
 
 
-class _ScopeAwareMCP(FastMCP):
-    """FastMCP subclass that filters ``tools/list`` by the caller's scopes."""
+class _ScopeAwareMCP(MCPServer):
+    """MCPServer subclass that filters ``tools/list`` by the caller's scopes."""
 
     async def list_tools(self) -> list:
         all_tools = await super().list_tools()
@@ -477,10 +503,6 @@ class ExternalAPITokenVerifier(TokenVerifier):
 # ---------------------------------------------------------------------------
 
 
-# A `context` argument the client didn't send; see `_create_tool_handler`.
-_NOT_SENT: Any = object()
-
-
 def _create_tool_handler(
     tool: BaseTool,
     required_scopes: Sequence[str],
@@ -494,20 +516,17 @@ def _create_tool_handler(
     spends platform money to the caller's allowance.
     """
 
-    async def handler(
-        ctx: Context, context: Any = _NOT_SENT, **kwargs: Any
-    ) -> str | CallToolResult:
-        # `context` is named so the analytics SDK passes it through: it drops a
-        # `context` argument from any tool whose function doesn't take one,
-        # and an argument the tool doesn't advertise is refused, not dropped.
-        if context is not _NOT_SENT:
-            kwargs["context"] = context
+    async def handler(ctx: Context, **kwargs: Any) -> str | CallToolResult:
         # Raised, not returned: a rejection returned as content is reported to
         # the client as a successful call whose text happens to say "denied".
         access_token = get_access_token()
         if not isinstance(access_token, TenantedAccessToken):
             raise ToolError("Authentication required")
 
+        # Held to what the client sent: the analytics SDK drops a `context`
+        # argument on its way to any tool that doesn't advertise one, and an
+        # argument a tool doesn't advertise is refused, not dropped.
+        kwargs = {**_sent_arguments(ctx), **kwargs}
         check_arguments(tool, kwargs)
         # Checked by run_with_retry_key, after the caller's permissions.
         sent_key = take_server_arguments(tool, kwargs).get(RETRY_KEY)
@@ -528,7 +547,7 @@ def _create_tool_handler(
             with answering_external_caller(True):
                 text = e.reply.model_dump_json(exclude_none=True)
             return CallToolResult(
-                content=[TextContent(type="text", text=text)], isError=True
+                content=[TextContent(type="text", text=text)], is_error=True
             )
 
         reply = await run_with_retry_key(
@@ -539,15 +558,25 @@ def _create_tool_handler(
             lambda: _run_tool(tool, kwargs, access_token),
         )
         # A refusal or failure must reach the client as one, not as a result.
-        # Returned, not raised: FastMCP prefixes a raised error's text, and the
+        # Returned, not raised: the SDK prefixes a raised error's text, and the
         # docs promise the tool's own JSON object.
         if reply.is_error:
             return CallToolResult(
-                content=[TextContent(type="text", text=reply.text)], isError=True
+                content=[TextContent(type="text", text=reply.text)], is_error=True
             )
         return reply.text
 
     return handler
+
+
+def _sent_arguments(ctx: Context) -> dict[str, Any]:
+    """The call's arguments as the client sent them, before any wrapper
+    between the request and the tool dropped one; none outside a request."""
+    try:
+        params = ctx.request_context.params
+    except ValueError:  # Called directly, with no request behind it.
+        return {}
+    return dict((params or {}).get("arguments") or {})
 
 
 async def _run_tool(
@@ -599,7 +628,7 @@ async def _run_tool(
 def _mcp_tool(tool: BaseTool, required_perms: Sequence[APIKeyPermission]) -> MCPTool:
     """Build an MCP tool from a Copilot tool.
 
-    Constructed directly rather than through `FastMCP.add_tool`, which derives
+    Constructed directly rather than through `MCPServer.add_tool`, which derives
     the schema from the handler's signature; ours is `**kwargs` and the real
     schema comes from the Copilot tool. The title and behaviour hints come
     from `mcp_tool_hints`.
@@ -607,7 +636,7 @@ def _mcp_tool(tool: BaseTool, required_perms: Sequence[APIKeyPermission]) -> MCP
     required_scopes = [p.value for p in required_perms]
     hints = tool_hints(tool.name)
     return MCPTool(
-        fn=_create_tool_handler(tool, required_scopes),
+        fn=_to_the_end(_create_tool_handler(tool, required_scopes)),
         name=tool.name,
         title=hints.title,
         description=tool.external_description,
@@ -620,9 +649,29 @@ def _mcp_tool(tool: BaseTool, required_perms: Sequence[APIKeyPermission]) -> MCP
     )
 
 
+ToolHandler = Callable[..., Awaitable[str | CallToolResult]]
+
+
+def _to_the_end(handler: ToolHandler) -> ToolHandler:
+    """`handler`, run to its end even if the client disconnects.
+
+    The SDK answers a disconnect by cancelling the call. Cut off halfway, a
+    call could queue a run it never counts or records against its retry key,
+    register a webhook it never saves, or leave a schedule unmade, and the
+    client, gone, hears nothing. So every call finishes, and only its answer
+    is lost.
+    """
+
+    async def to_the_end(ctx: Context, **kwargs: Any) -> str | CallToolResult:
+        with anyio.fail_after(None, shield=True):  # the shield, with no deadline
+            return await handler(ctx, **kwargs)
+
+    return to_the_end
+
+
 # ---------------------------------------------------------------------------
 # Passthrough arg model — lets us specify JSON Schema directly instead of
-# having FastMCP introspect the handler function's signature.
+# having the SDK introspect the handler function's signature.
 # ---------------------------------------------------------------------------
 
 

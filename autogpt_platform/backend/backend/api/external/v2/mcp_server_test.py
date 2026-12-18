@@ -13,14 +13,18 @@ from urllib.parse import urlparse
 import pytest
 import pytest_mock
 from fastapi import HTTPException
+from mcp import MCPError
+from mcp.client import Client
 from mcp.server.auth.provider import AccessToken
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
-from mcp.types import CallToolRequest, CallToolRequestParams, ListToolsRequest
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import CallToolResult, ListToolsResult
+from mcp.types.jsonrpc import METHOD_NOT_FOUND
 from prisma.enums import APIKeyPermission
 from starlette.routing import Match
 
 from backend.api.external.v2.mcp_calls import TOOL_LIMITERS, starts_a_paid_run
+from backend.api.external.v2.mcp_idempotency import ToolReply
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_server import (
     EXTERNAL_USE_EXCLUSIONS,
@@ -70,15 +74,16 @@ def _tool_scopes(tool_name: str) -> list[APIKeyPermission]:
     return list(TOOL_REGISTRY[tool_name].allow_external_use[1] or [])
 
 
-async def _call(tool_name: str, arguments: dict[str, Any]):
-    server = create_mcp_server()
-    result = await server._mcp_server.request_handlers[CallToolRequest](
-        CallToolRequest(
-            method="tools/call",
-            params=CallToolRequestParams(name=tool_name, arguments=arguments),
-        )
-    )
-    return result.root
+async def _call(tool_name: str, arguments: dict[str, Any]) -> CallToolResult:
+    """One `tools/call` from an in-process client, on protocol 2026-07-28."""
+    async with Client(create_mcp_server()) as client:
+        return await client.call_tool(tool_name, arguments)
+
+
+async def _list_tools() -> ListToolsResult:
+    """One `tools/list` from an in-process client, on protocol 2026-07-28."""
+    async with Client(create_mcp_server()) as client:
+        return await client.list_tools()
 
 
 @pytest.fixture(autouse=True)
@@ -108,7 +113,7 @@ setup_test_data = setup_test_data
 
 
 async def test_the_server_carries_every_opted_in_tool_with_its_scopes():
-    """Registration goes through FastMCP's own constructor, not its internals.
+    """Registration goes through MCPServer's own constructor, not its internals.
 
     Writing into `_tool_manager._tools` worked by accident of mcp 1.26.0's
     layout; this fails the moment the supported path stops carrying the tools.
@@ -117,7 +122,7 @@ async def test_the_server_carries_every_opted_in_tool_with_its_scopes():
 
     exposed = {name for name, t in TOOL_REGISTRY.items() if t.allow_external_use[0]}
     # The base listing: the subclass's own filters by the caller's scopes.
-    registered = {t.name: t for t in await FastMCP.list_tools(server)}
+    registered = {t.name: t for t in await MCPServer.list_tools(server)}
     assert set(registered) == exposed
 
     for name, tool in registered.items():
@@ -130,7 +135,7 @@ async def test_the_instructions_name_only_tools_the_server_exposes():
     call sends its model looking for one. Every snake_case word in them is
     read as a tool name, so a renamed, removed or misspelled tool fails here."""
     server = create_mcp_server()
-    exposed = {t.name for t in await FastMCP.list_tools(server)}
+    exposed = {t.name for t in await MCPServer.list_tools(server)}
     instructions = server.instructions or ""
 
     named = set(re.findall(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", instructions))
@@ -140,34 +145,34 @@ async def test_the_instructions_name_only_tools_the_server_exposes():
 
 
 async def test_the_advertised_schema_names_required_arguments_and_nothing_extra():
-    registered = {t.name: t for t in await FastMCP.list_tools(create_mcp_server())}
+    registered = {t.name: t for t in await MCPServer.list_tools(create_mcp_server())}
 
-    move = registered["move_agents_to_folder"].inputSchema
+    move = registered["move_agents_to_folder"].input_schema
     assert move["additionalProperties"] is False
     assert move["required"] == ["agent_ids"]
 
     # Presets have no v2 permission, and the sandbox paths no sandbox.
-    assert "preset_id" not in registered["run_agent"].inputSchema["properties"]
+    assert "preset_id" not in registered["run_agent"].input_schema["properties"]
     # A blocking wait holds a request and an event-bus connection; poll instead.
-    assert "wait_for_result" not in registered["run_agent"].inputSchema["properties"]
+    assert "wait_for_result" not in registered["run_agent"].input_schema["properties"]
     # A dry run runs models on the platform's key the allowance doesn't meter.
-    assert "dry_run" not in registered["run_agent"].inputSchema["properties"]
+    assert "dry_run" not in registered["run_agent"].input_schema["properties"]
     assert "wait_if_running" not in (
-        registered["view_agent_output"].inputSchema["properties"]
+        registered["view_agent_output"].input_schema["properties"]
     )
     assert "save_to_path" not in (
-        registered["read_workspace_file"].inputSchema["properties"]
+        registered["read_workspace_file"].input_schema["properties"]
     )
     assert "source_path" not in (
-        registered["write_workspace_file"].inputSchema["properties"]
+        registered["write_workspace_file"].input_schema["properties"]
     )
 
 
 async def test_the_advertised_schema_carries_none_of_the_approval_cards_hints():
     """The card's label and entity hints are for the web app, and `"entity":
     null` is not JSON Schema a client must accept."""
-    for tool in await FastMCP.list_tools(create_mcp_server()):
-        for name, spec in tool.inputSchema["properties"].items():
+    for tool in await MCPServer.list_tools(create_mcp_server()):
+        for name, spec in tool.input_schema["properties"].items():
             assert not CARD_HINTS & set(spec), f"{tool.name}.{name}"
 
 
@@ -187,7 +192,7 @@ async def test_a_tool_left_off_the_external_surface_is_neither_listed_nor_run(
     """Otto keeps these; a client has its own, or another tool does the job."""
     assert not TOOL_REGISTRY[tool_name].allow_external_use[0]
     assert tool_name in EXTERNAL_USE_EXCLUSIONS
-    listed = {t.name for t in await FastMCP.list_tools(create_mcp_server())}
+    listed = {t.name for t in await MCPServer.list_tools(create_mcp_server())}
     assert tool_name not in listed
 
     mocker.patch(
@@ -199,14 +204,26 @@ async def test_a_tool_left_off_the_external_surface_is_neither_listed_nor_run(
     result = await _call(tool_name, arguments)
 
     run.assert_not_called()
-    assert result.isError
+    assert result.is_error
     assert tool_name in result.content[0].text
+
+
+async def test_no_client_can_hold_a_change_stream_open():
+    """Nothing here publishes tool-list or resource changes, and the SDK's
+    default bus is one process's, so a stream opened on one pod would never
+    hear another's: `subscriptions/listen` isn't served at all."""
+    async with Client(create_mcp_server()) as client:
+        with pytest.raises(MCPError) as refused:
+            async with client.listen(tools_list_changed=True):
+                pass
+
+    assert refused.value.code == METHOD_NOT_FOUND
 
 
 def test_the_protected_resource_document_answers_where_clients_look():
     """RFC 9728 discovery, at the URL the `WWW-Authenticate` header names.
 
-    FastMCP registers its own copy inside the `/mcp` mount, so the derived URL
+    The SDK registers its own copy inside the `/mcp` mount, so the derived URL
     — well-known segment first, resource path after — 404s unless the root app
     serves it. This asserts against the real app, not a stand-in.
     """
@@ -251,14 +268,40 @@ async def test_a_rejected_tool_call_is_an_error_not_a_successful_denial(
         "backend.api.external.v2.mcp_server.get_access_token", return_value=None
     )
     with pytest.raises(ToolError, match="Authentication required"):
-        await handler(ctx=mock.Mock())
+        await handler(ctx=Context())
 
     mocker.patch(
         "backend.api.external.v2.mcp_server.get_access_token",
         return_value=_token(APIKeyPermission.READ_RUN),
     )
     with pytest.raises(ToolError, match="READ_GRAPH"):
-        await handler(ctx=mock.Mock())
+        await handler(ctx=Context())
+
+
+async def test_arguments_read_from_the_request_never_override_those_passed_on(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """The arguments the client sent only add back what a wrapper dropped:
+    where the handler was passed a value too, that value is what runs."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token", return_value=_token()
+    )
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.check_ids_in_tenant",
+        new_callable=mock.AsyncMock,
+    )
+    run_tool = mocker.patch(
+        "backend.api.external.v2.mcp_server._run_tool",
+        new_callable=mock.AsyncMock,
+        return_value=ToolReply(text="checked"),
+    )
+    ctx = mock.Mock()
+    ctx.request_context.params = {"arguments": {"agent_json": {"nodes": ["sent"]}}}
+    handler = _create_tool_handler(TOOL_REGISTRY["validate_agent_graph"], [])
+
+    await handler(ctx, agent_json={"nodes": ["passed on"]})
+
+    assert run_tool.await_args.args[1] == {"agent_json": {"nodes": ["passed on"]}}
 
 
 def test_every_tool_is_either_exposed_or_explicitly_excluded():
@@ -299,13 +342,9 @@ async def test_tools_list_leaves_out_tools_the_caller_has_no_scope_for(
         for allowed, perms in [t.allow_external_use]
         if allowed
     }
-    server = create_mcp_server()
+    result = await _list_tools()
 
-    result = await server._mcp_server.request_handlers[ListToolsRequest](
-        ListToolsRequest(method="tools/list")
-    )
-
-    listed = {t.name for t in result.root.tools}
+    listed = {t.name for t in result.tools}
     assert listed == {name for name, perms in exposed.items() if perms <= granted}
     assert listed < set(exposed)
 
@@ -319,11 +358,7 @@ async def test_tools_list_states_every_tools_title_and_hints(
         "backend.api.external.v2.mcp_server.get_access_token",
         return_value=SimpleNamespace(scopes=[p.value for p in APIKeyPermission]),
     )
-    server = create_mcp_server()
-
-    result = await server._mcp_server.request_handlers[ListToolsRequest](
-        ListToolsRequest(method="tools/list")
-    )
+    result = await _list_tools()
 
     wire = result.model_dump(by_alias=True, mode="json", exclude_none=True)
     listed = {tool["name"]: tool for tool in wire["tools"]}
@@ -331,7 +366,7 @@ async def test_tools_list_states_every_tools_title_and_hints(
     for name, tool in listed.items():
         hints = MCP_TOOL_HINTS[name]
         assert tool["title"] == hints.title
-        assert tool["annotations"] == hints.model_dump(exclude_none=True)
+        assert tool["annotations"] == hints.model_dump(by_alias=True, exclude_none=True)
         assert set(tool["annotations"]) >= {
             "readOnlyHint",
             "destructiveHint",
@@ -349,13 +384,9 @@ async def test_tools_list_gives_each_tool_the_description_written_for_clients(
         "backend.api.external.v2.mcp_server.get_access_token",
         return_value=SimpleNamespace(scopes=[p.value for p in APIKeyPermission]),
     )
-    server = create_mcp_server()
+    result = await _list_tools()
 
-    result = await server._mcp_server.request_handlers[ListToolsRequest](
-        ListToolsRequest(method="tools/list")
-    )
-
-    listed = {tool.name: tool.description for tool in result.root.tools}
+    listed = {tool.name: tool.description for tool in result.tools}
     assert listed == {name: TOOL_REGISTRY[name].external_description for name in listed}
     assert "card" in TOOL_REGISTRY["setup_agent_webhook_trigger"].description
     assert "card" not in listed["setup_agent_webhook_trigger"]
@@ -370,13 +401,9 @@ async def test_no_listed_description_names_a_tool_the_client_lacks(
         "backend.api.external.v2.mcp_server.get_access_token",
         return_value=SimpleNamespace(scopes=[p.value for p in APIKeyPermission]),
     )
-    server = create_mcp_server()
+    result = await _list_tools()
 
-    result = await server._mcp_server.request_handlers[ListToolsRequest](
-        ListToolsRequest(method="tools/list")
-    )
-
-    listed = {tool.name: tool.description or "" for tool in result.root.tools}
+    listed = {tool.name: tool.description or "" for tool in result.tools}
     missing = sorted(
         f"{name} names {named}"
         for name, description in listed.items()
@@ -445,7 +472,7 @@ async def test_a_call_without_the_right_credentials_reaches_the_client_as_an_err
     result = await _call("delete_folder", {"folder_id": "folder-1"})
 
     run.assert_not_called()
-    assert result.isError
+    assert result.is_error
     assert refusal in result.content[0].text
 
 
@@ -465,7 +492,7 @@ async def test_an_account_without_a_plan_cannot_call_a_tool(
     result = await _call("delete_folder", {"folder_id": "folder-1"})
 
     run.assert_not_called()
-    assert result.isError
+    assert result.is_error
     assert "needs an active subscription" in result.content[0].text
 
 
@@ -497,7 +524,7 @@ async def test_an_argument_the_tool_does_not_advertise_is_refused(
     result = await _call("run_agent", arguments)
 
     run.assert_not_called()
-    assert result.isError
+    assert result.is_error
     assert f"Unknown argument(s): {unknown}" in result.content[0].text
 
 
@@ -524,7 +551,7 @@ async def test_a_branch_needs_the_permission_for_what_it_does(
     result = await _call("run_agent", arguments)
 
     run.assert_not_called()
-    assert result.isError
+    assert result.is_error
     assert f"Missing required permission(s): {missing}" in result.content[0].text
 
 
@@ -566,7 +593,7 @@ async def test_pausing_and_resuming_a_schedule_need_the_permissions_for_it(
         run.assert_awaited_once()
     else:
         run.assert_not_called()
-        assert result.isError
+        assert result.is_error
         assert f"Missing required permission(s): {missing}" in result.content[0].text
 
 
@@ -584,7 +611,7 @@ async def test_an_id_in_another_organization_stops_the_call_before_the_tool(
     result = await _call("delete_folder", {"folder_id": "folder-1"})
 
     run.assert_not_called()
-    assert result.isError
+    assert result.is_error
     # The answer to an id that names nothing, worded as the library's own
     # folder lookup words it, so it doesn't reveal the folder exists in
     # another organization.
@@ -610,7 +637,7 @@ async def test_a_list_longer_than_the_tool_takes_stops_the_call_unread(
 
     run.assert_not_called()
     library.assert_not_called()
-    assert result.isError
+    assert result.is_error
     assert "agent_ids takes at most 100 ids" in result.content[0].text
 
 
@@ -661,7 +688,7 @@ async def test_only_a_tool_that_spends_platform_money_checks_the_allowance(
 
     if spends:
         run.assert_not_called()
-        assert result.isError
+        assert result.is_error
         assert "Usage limits are unavailable" in result.content[0].text
     else:
         run.assert_awaited_once()
@@ -694,7 +721,7 @@ async def test_an_ended_plans_refusal_on_a_tool_call_names_nobody(
         result = await _call("get_platform_info", {"topic": "subscription"})
 
     run.assert_not_called()
-    assert result.isError
+    assert result.is_error
     assert result.content[0].text.endswith("Ask its owner to renew it.")
     members.query_owner_display_name.assert_not_awaited()
     assert "Dana" not in caplog.text
@@ -754,7 +781,7 @@ async def test_a_refusal_reaches_the_client_as_an_error_and_a_result_does_not(
 
     result = await _call("delete_folder", {"folder_id": "folder-1"})
 
-    assert result.isError is is_error
+    assert result.is_error is is_error
     reply = json.loads(result.content[0].text)
     assert (reply["type"], reply["message"]) == (response.type, response.message)
 
@@ -956,7 +983,7 @@ async def test_platform_info_reaches_a_client_without_ottos_instructions(
 
     result = await _call("get_platform_info", {"topic": "subscription"})
 
-    assert not result.isError
+    assert not result.is_error
     reply = json.loads(result.content[0].text)
     assert reply["type"] == "platform_info", reply
     assert ("Pro plan" if billing else "Billing is not enabled") in reply["message"]
@@ -1010,15 +1037,15 @@ async def test_a_file_one_mcp_call_saves_is_found_by_name_in_the_next(
     removed = await _call("delete_workspace_file", {"path": path})
     gone = await _call("read_workspace_file", {"path": path})
 
-    assert not saved.isError, saved.content[0].text
+    assert not saved.is_error, saved.content[0].text
     written = json.loads(saved.content[0].text)
     assert written["path"] == path
-    assert not read.isError, read.content[0].text
+    assert not read.is_error, read.content[0].text
     assert json.loads(read.content[0].text)["content"] == "kept"
     files = json.loads(listed.content[0].text)["files"]
     assert written["file_id"] in [f["file_id"] for f in files]
-    assert not removed.isError, removed.content[0].text
-    assert gone.isError, gone.content[0].text
+    assert not removed.is_error, removed.content[0].text
+    assert gone.is_error, gone.content[0].text
 
 
 async def test_a_tool_called_over_mcp_runs_without_waiting_for_an_approval(
@@ -1145,7 +1172,7 @@ async def test_a_missing_credential_comes_back_as_an_error_not_a_setup_card(
 
     result = await _call("run_agent", {"library_agent_id": "agent-1"})
 
-    assert result.isError
+    assert result.is_error
     reply = json.loads(result.content[0].text)
     assert reply["type"] == "error"
     assert "firecrawl" in reply["message"]
@@ -1170,7 +1197,7 @@ async def test_a_tool_is_held_to_the_cap_of_the_rest_route_it_mirrors(
     result = await _call("run_agent", {"library_agent_id": "agent-1"})
 
     run.assert_not_called()
-    assert result.isError
+    assert result.is_error
     assert "Rate limit exceeded" in result.content[0].text
 
 
@@ -1197,7 +1224,7 @@ async def test_an_argument_that_writes_a_file_is_held_to_the_upload_cap(
     result = await _call(tool_name, {"query": "mail", "write_graph_to": "graph.json"})
 
     run.assert_not_called()
-    assert result.isError
+    assert result.is_error
     assert "Rate limit exceeded" in result.content[0].text
 
 
@@ -1278,7 +1305,7 @@ async def test_a_malformed_graph_is_refused_as_such_not_as_an_internal_error(
     ],
 )
 def test_a_request_naming_two_credentials_is_refused(headers: list) -> None:
-    """The limiter and FastMCP would each pick a different one."""
+    """The limiter and the MCP SDK would each pick a different one."""
     assert _ambiguous_credentials({"type": "http", "headers": headers})
 
 
@@ -1312,6 +1339,6 @@ async def test_a_tool_that_fails_unexpectedly_returns_no_internal_text(
     with caplog.at_level(logging.ERROR):
         result = await _call("get_agent_building_guide", {})
 
-    assert result.isError
+    assert result.is_error
     assert "internal.sql" not in result.content[0].text
     assert "internal.sql" in caplog.text

@@ -2,6 +2,7 @@
 
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import { Badge } from "@/components/atoms/Badge/Badge";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { IconWrapper } from "./IconWrapper";
 import { ScheduleActionsDropdown } from "./ScheduleActionsDropdown";
@@ -40,7 +41,14 @@ export function ScheduleListItem({
         readOnlyReason ? (
           "Paused"
         ) : (
-          <RelativeTime date={schedule.next_run_time} />
+          <span className="flex flex-wrap items-center gap-1">
+            {schedule.skipped_runs && (
+              <Badge variant="warning" size="small">
+                Skipping runs
+              </Badge>
+            )}
+            <RelativeTime date={schedule.next_run_time} />
+          </span>
         )
       }
       descriptionTitle={

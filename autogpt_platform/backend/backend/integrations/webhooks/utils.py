@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Optional, cast
 
 from pydantic import JsonValue
 
+from backend.data.tenancy import tenancy_for_new_row
 from backend.integrations.credential_lease import run_with_credential_lease_guard
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.util.settings import Config
@@ -63,7 +64,8 @@ async def setup_webhook_for_block(
 
     ``organization_id``/``team_id`` should be the tenant of the graph/preset
     the webhook will trigger (resource-follows-parent), not the caller's
-    active org.
+    active org. Without an org it is the user's personal org, as for the
+    preset, and the webhook is looked up, registered and stored with that.
 
     Returns:
         Webhook: The created or found webhook object, if successful.
@@ -144,6 +146,9 @@ async def setup_webhook_for_block(
         resource = ""
         credentials = None
 
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     webhooks_manager = get_webhook_manager(provider)
 
     # Find/make and attach a suitable webhook to the node

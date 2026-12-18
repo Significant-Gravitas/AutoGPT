@@ -64,6 +64,7 @@ from backend.data.tenancy import (
     agent_graph_attachment_mutation_barrier,
     get_user_team_ids,
     live_resource_access_barrier,
+    tenancy_for_new_row,
     visibility_filter,
 )
 from backend.data.workspace import WorkspaceFile as WorkspaceFileModel
@@ -126,7 +127,6 @@ class ExecutionContext(BaseModel):
 
     # Safety settings
     human_in_the_loop_safe_mode: bool = True
-    sensitive_action_safe_mode: bool = False
     dry_run: bool = False  # When True, blocks are LLM-simulated, no real execution
 
     # User settings
@@ -153,13 +153,6 @@ class ExecutionContext(BaseModel):
     # Expert attribution: carried at runtime so billing can meter per-expert
     # spend and the executor can post run results into the expert's thread.
     expert_id: Optional[str] = None
-
-    # The chat that started this run, whose approval gate answers its review
-    # pauses; None for any run no chat started.
-    approval_chat_id: Optional[str] = None
-    # The workflow's own sensitive_action_safe_mode, before a chat forced the
-    # pause on; None on a context that predates it.
-    graph_sensitive_action_safe_mode: Optional[bool] = None
 
 
 # -------------------------- Models -------------------------- #
@@ -1286,6 +1279,9 @@ async def _create_graph_execution_locked(
         if expert is None:
             raise ValueError(f"Expert #{expert_id} is unavailable")
 
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     result = await AgentGraphExecution.prisma().create(
         data={
             **({"id": graph_exec_id} if graph_exec_id else {}),
@@ -1324,8 +1320,7 @@ async def _create_graph_execution_locked(
             **({"scheduleId": schedule_id} if schedule_id else {}),
             **({"webhookId": webhook_id} if webhook_id else {}),
             **({"stats": Json({"is_dry_run": True})} if is_dry_run else {}),
-            # Tenancy dual-write fields
-            **({"organizationId": organization_id} if organization_id else {}),
+            "organizationId": organization_id,
             **({"teamId": team_id} if team_id else {}),
         },
         include=GRAPH_EXECUTION_INCLUDE_WITH_NODES,

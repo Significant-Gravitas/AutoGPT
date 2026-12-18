@@ -44,7 +44,7 @@ async def test_a_save_refuses_metadata_over_the_bound(field_name: str):
     # `tx=None` is enough: the check runs before the first query, which is the
     # point — no oversized row reaches the database on any save path.
     with pytest.raises(ValueError, match=f"Graph {field_name} is too long"):
-        await _create_graph(None, graph, "user-1")
+        await _create_graph(None, graph, "user-1", organization_id="org-1")
 
 
 class _ReachedTheFirstQuery(Exception):
@@ -74,7 +74,7 @@ async def test_a_save_accepts_metadata_at_the_bound(field_name: str, mocker):
     _stop_at_the_first_query(mocker)
 
     with pytest.raises(_ReachedTheFirstQuery):
-        await _create_graph(None, graph, "user-1")
+        await _create_graph(None, graph, "user-1", organization_id="org-1")
 
 
 @pytest.mark.asyncio
@@ -82,7 +82,7 @@ async def test_a_workflow_named_at_the_bound_can_be_forked(mocker):
     source = _stored(mocker, name="x" * GRAPH_TEXT_MAX_LENGTHS["name"])
 
     with pytest.raises(_ReachedTheFirstQuery):
-        await graph_db.fork_graph("graph-1", 1, "user-1")
+        await graph_db.fork_graph("graph-1", 1, "user-1", organization_id="org-1")
     assert source.name.endswith(" (copy)")
 
 
@@ -97,7 +97,7 @@ async def test_a_stored_name_over_the_bound_is_cut_to_fit(copy_with, mocker):
     source = _stored(mocker, name=over, sub_graphs=[sub])
 
     with pytest.raises(_ReachedTheFirstQuery):
-        await copy_with("graph-1", 1, "user-1")
+        await copy_with("graph-1", 1, "user-1", organization_id="org-1")
     assert source.sub_graphs[0].name == "x" * (limit - 1) + "…"
     assert len(source.name) <= limit
 
@@ -129,7 +129,7 @@ async def test_a_sub_graph_is_bounded_too():
     graph = _graph(sub_graphs=[sub])
 
     with pytest.raises(ValueError, match="Graph name is too long"):
-        await _create_graph(None, graph, "user-1")
+        await _create_graph(None, graph, "user-1", organization_id="org-1")
 
 
 @pytest.mark.asyncio
@@ -137,7 +137,7 @@ async def test_a_save_refuses_more_sub_graphs_than_the_bound():
     graph = _graph(sub_graphs=[_graph() for _ in range(MAX_SUB_GRAPHS_PER_SAVE + 1)])
 
     with pytest.raises(ValueError, match="too many sub-workflows"):
-        await _create_graph(None, graph, "user-1")
+        await _create_graph(None, graph, "user-1", organization_id="org-1")
 
 
 @pytest.mark.asyncio
@@ -146,7 +146,7 @@ async def test_a_save_accepts_sub_graphs_at_the_bound(mocker):
     _stop_at_the_first_query(mocker)
 
     with pytest.raises(_ReachedTheFirstQuery):
-        await _create_graph(None, graph, "user-1")
+        await _create_graph(None, graph, "user-1", organization_id="org-1")
 
 
 @pytest.mark.asyncio
@@ -164,7 +164,7 @@ async def test_a_save_over_both_bounds_names_the_first_it_breaks(sub_graphs, ref
     graph = _graph(sub_graphs=subs)
 
     with pytest.raises(ValueError, match=refusal):
-        await _create_graph(None, graph, "user-1")
+        await _create_graph(None, graph, "user-1", organization_id="org-1")
 
 
 def _stored_schedules(mocker) -> list[str | None]:
@@ -204,7 +204,7 @@ async def test_a_save_drops_an_invalid_recommended_schedule(cron: str, mocker):
     graph = _graph(recommended_schedule_cron=cron)
 
     with pytest.raises(_ReachedTheFirstQuery):
-        await _create_graph(None, graph, "user-1")
+        await _create_graph(None, graph, "user-1", organization_id="org-1")
     assert written == [None]
 
 
@@ -215,7 +215,7 @@ async def test_a_sub_graph_invalid_recommended_schedule_is_dropped_too(mocker):
     graph = _graph(recommended_schedule_cron="0 9 * * 1", sub_graphs=[sub])
 
     with pytest.raises(_ReachedTheFirstQuery):
-        await _create_graph(None, graph, "user-1")
+        await _create_graph(None, graph, "user-1", organization_id="org-1")
     assert written == ["0 9 * * 1", None]
 
 
@@ -229,7 +229,7 @@ async def test_a_save_keeps_a_valid_recommended_schedule(cron: str, mocker):
     graph = _graph(recommended_schedule_cron=cron)
 
     with pytest.raises(_ReachedTheFirstQuery):
-        await _create_graph(None, graph, "user-1")
+        await _create_graph(None, graph, "user-1", organization_id="org-1")
     assert written == [cron]
 
 
@@ -248,5 +248,5 @@ async def test_a_stored_invalid_schedule_does_not_block_a_fork_or_copy(
     source = _stored(mocker, name="a workflow", recommended_schedule_cron=cron)
 
     with pytest.raises(_ReachedTheFirstQuery):
-        await copy_with("graph-1", 1, "user-1")
+        await copy_with("graph-1", 1, "user-1", organization_id="org-1")
     assert source.recommended_schedule_cron is None

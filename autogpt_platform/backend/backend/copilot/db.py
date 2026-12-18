@@ -27,7 +27,7 @@ from backend.data import db
 from backend.data.expert_attribution import resolve_attributable_expert
 from backend.data.keyed_writes import answering_a_resend, created_once
 from backend.data.personal_scope import canonical_personal_scope
-from backend.data.tenancy import live_resource_access_barrier
+from backend.data.tenancy import live_resource_access_barrier, tenancy_for_new_row
 from backend.util.exceptions import (
     ExpertNotFoundError,
     NotAuthorizedError,
@@ -365,7 +365,11 @@ async def create_chat_session(
     named without a team is its default team), for its expert, and with the
     metadata and title it writes. A chat under the id that differs in any of
     them was made by another create, which this one is refused against on the
-    id (`UniqueViolationError`), as before."""
+    id (`UniqueViolationError`), as before. Without an org the chat is the
+    user's personal org's, in its default team (`tenancy_for_new_row`)."""
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
 
     async def made() -> ChatSessionInfo | None:
         # By id first: a first send, nearly every create, finds nothing and
@@ -416,7 +420,7 @@ async def _create_chat_session_locked(
     session_id: str,
     user_id: str,
     *,
-    organization_id: str | None = None,
+    organization_id: str,
     team_id: str | None = None,
     metadata: ChatSessionMetadata | None = None,
     expert_id: str | None = None,
@@ -469,7 +473,7 @@ def _chat_session_create_input(
     *,
     session_id: str,
     user_id: str,
-    organization_id: str | None,
+    organization_id: str,
     team_id: str | None,
     metadata: ChatSessionMetadata | None,
     expert_id: str | None,
@@ -481,8 +485,7 @@ def _chat_session_create_input(
         credentials=SafeJson({}),
         successfulAgentRuns=SafeJson({}),
         successfulAgentSchedules=SafeJson({}),
-        # Tenancy dual-write fields
-        **({"organizationId": organization_id} if organization_id else {}),
+        organizationId=organization_id,
         **({"teamId": team_id} if team_id else {}),
         **({"expertId": expert_id} if expert_id else {}),
         **({"title": title} if title else {}),
@@ -2491,15 +2494,18 @@ async def append_plain_session_message(
     """Deliver an assistant message in a new, non-expert Otto chat.
 
     Each distinct message gets its own chat, in the organization and team
-    scope given (none by default). Deduplicates on *message_id* so retries
-    and double-fires create neither duplicate posts nor empty chats.
-    Returns the new session id, or None when deduped.
+    scope given (the personal org's default team by default). Deduplicates on
+    *message_id* so retries and double-fires create neither duplicate posts nor
+    empty chats. Returns the new session id, or None when deduped.
     """
     existing = await PrismaChatMessage.prisma().find_unique(where={"id": message_id})
     if existing is not None:
         return None
 
     session_id = str(uuid.uuid4())
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     data = _chat_session_create_input(
         session_id=session_id,
         user_id=user_id,

@@ -37,7 +37,11 @@ export function useGraphScheduleListItem({ schedule }: Args) {
   const nextRunLabel = nextRunRelative
     ? `Next ${nextRunRelative}`
     : nextRunValue;
-  const nextRunTitle = nextRunDate ? nextRunDate.toString() : undefined;
+  const nextRunTitle = nextRunDate
+    ? nextRunDate.toString()
+    : schedule.cron
+      ? "Ask Otto to resume this schedule in chat."
+      : undefined;
 
   const recurrenceLabel = schedule.cron
     ? safeHumanizeCronExpression(schedule.cron)

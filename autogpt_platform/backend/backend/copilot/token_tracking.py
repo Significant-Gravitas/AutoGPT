@@ -26,12 +26,13 @@ from backend.copilot.trial_cost_context import (
     restore_cost_context,
 )
 from backend.data.db_accessors import platform_cost_db
+from backend.data.expert_spend import add_weekly_spend
 from backend.data.platform_cost import PlatformCostEntry, usd_to_microdollars
 
 from .context import get_current_envelope
 from .model import ChatSession, Usage
 from .rate_limit import record_cost_usage
-from .tree import charge_turn
+from .tree import MICRODOLLARS_PER_CREDIT, charge_turn
 
 logger = logging.getLogger(__name__)
 
@@ -267,6 +268,22 @@ async def persist_and_record_usage(
                 cost_float = val
 
     cost_microdollars = usd_to_microdollars(cost_float)
+
+    # With no expert named, the chat's own expert is charged.
+    if expert_id is None and session is not None:
+        expert_id = session.expert_id
+
+    if (
+        charge_plan
+        and expert_id
+        and cost_microdollars is not None
+        and cost_microdollars > 0
+    ):
+        # The expert's spend counters track what its work costs, not what the
+        # user's plan allows: they are fed whether the global limits are
+        # on, off (-1) or the install has no credits at all. add_weekly_spend
+        # never raises.
+        await add_weekly_spend(expert_id, cost_microdollars / MICRODOLLARS_PER_CREDIT)
 
     if charge_plan and cost_microdollars is not None and cost_microdollars > 0:
         # A turn billed to credits is charged to the credit balance as its cost

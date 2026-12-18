@@ -49,9 +49,11 @@ def allow_security_barriers(mocker):
     mocker.patch.object(db, "refuse_without_access", AsyncMock())
     mocker.patch.object(db, "agent_graph_attachment_barrier", allow)
     mocker.patch.object(db, "agent_graph_view_barrier", allow)
+    # Where a row written without an org goes: the user's personal org and
+    # its default team, read here without a database.
     mocker.patch(
-        "backend.api.features.library._add_to_library.resolve_default_tenancy",
-        new=AsyncMock(return_value=(None, None)),
+        "backend.data.tenancy.personal_org_tenancy",
+        new=AsyncMock(return_value=("org-personal", "team-default")),
     )
 
 
@@ -515,7 +517,7 @@ async def test_list_library_agents_store_version_lookup_fails_soft(mocker):
 @pytest.mark.asyncio(loop_scope="session")
 async def test_add_agent_to_library(mocker):
     mocker.patch(
-        "backend.api.features.library._add_to_library.resolve_default_tenancy",
+        "backend.data.tenancy.personal_org_tenancy",
         AsyncMock(return_value=("org-fallback", "team-fallback")),
     )
     # Mock data
@@ -678,8 +680,8 @@ async def test_add_agent_to_library_reuses_existing_without_loading_graph(mocker
         new=mocker.AsyncMock(return_value={}),
     )
     mocker.patch(
-        "backend.api.features.library._add_to_library.resolve_default_tenancy",
-        new=mocker.AsyncMock(return_value=(None, None)),
+        "backend.data.tenancy.personal_org_tenancy",
+        new=mocker.AsyncMock(return_value=("org-personal", "team-default")),
     )
     from_db = mocker.patch(
         "backend.api.features.library.model.LibraryAgent.from_db",
@@ -697,7 +699,7 @@ async def test_add_agent_to_library_reuses_existing_without_loading_graph(mocker
             "userId": "test-user",
             "agentGraphId": "agent1",
             "agentGraphVersion": 1,
-            "scopeKey": "__personal__:__org__",
+            "scopeKey": "org-personal:team-default",
         }
     }
     assert update_call.kwargs["data"] == {
@@ -818,7 +820,7 @@ async def test_restore_existing_library_agent_handles_deleted_update(mocker):
 @pytest.mark.asyncio
 async def test_add_agent_to_library_not_found(mocker):
     mocker.patch(
-        "backend.api.features.library._add_to_library.resolve_default_tenancy",
+        "backend.data.tenancy.personal_org_tenancy",
         AsyncMock(return_value=("org-fallback", "team-fallback")),
     )
     # Mock prisma calls
@@ -1271,15 +1273,18 @@ async def test_get_library_agent_by_graph_id_conceals_ungranted_source_row(mocke
 @pytest.mark.asyncio
 async def test_update_graph_in_library_allows_archived_library_agent(mocker):
     mocker.patch(
-        "backend.api.features.orgs.db.get_user_default_team",
+        "backend.data.tenancy.personal_org_tenancy",
         AsyncMock(return_value=("org-fallback", "team-fallback")),
     )
     graph = mocker.Mock(id="graph-id")
-    existing_version = mocker.Mock(version=1, is_active=True)
+    existing_version = mocker.Mock(
+        version=1, is_active=True, organization_id=None, team_id=None
+    )
     graph_model = mocker.Mock(id="graph-id", is_active=False, nodes=[])
-    created_graph = mocker.Mock(id="graph-id", version=2, is_active=False)
+    tenancy = {"organization_id": "org-fallback", "team_id": "team-fallback"}
+    created_graph = mocker.Mock(id="graph-id", version=2, is_active=False, **tenancy)
     current_library_agent = mocker.Mock()
-    updated_library_agent = mocker.Mock()
+    updated_library_agent = mocker.Mock(**tenancy)
 
     mocker.patch(
         "backend.api.features.library.db.graph_db.is_others_graph",
@@ -1381,7 +1386,7 @@ async def test_update_graph_in_library_moves_webhook_presets_only_when_asked(
     mocker, move: bool
 ):
     mocker.patch(
-        "backend.api.features.orgs.db.get_user_default_team",
+        "backend.data.tenancy.personal_org_tenancy",
         AsyncMock(return_value=("org-fallback", "team-fallback")),
     )
     graph_model = mocker.Mock(id="graph-id", is_active=True, nodes=[])
@@ -1391,7 +1396,13 @@ async def test_update_graph_in_library_moves_webhook_presets_only_when_asked(
     )
     mocker.patch(
         "backend.api.features.library.db.graph_db.get_graph_all_versions",
-        new=mocker.AsyncMock(return_value=[mocker.Mock(version=1, is_active=True)]),
+        new=mocker.AsyncMock(
+            return_value=[
+                mocker.Mock(
+                    version=1, is_active=True, organization_id=None, team_id=None
+                )
+            ]
+        ),
     )
     mocker.patch(
         "backend.api.features.library.db.graph_db.make_graph_model",
@@ -1401,11 +1412,16 @@ async def test_update_graph_in_library_moves_webhook_presets_only_when_asked(
         "backend.api.features.library.db.before_graph_activate",
         new=mocker.AsyncMock(return_value=graph_model),
     )
+    tenancy = {"organization_id": "org-fallback", "team_id": "team-fallback"}
     mocker.patch(
         "backend.api.features.library.db.graph_db.create_graph",
         new=mocker.AsyncMock(
             return_value=mocker.Mock(
-                id="graph-id", version=2, is_active=True, webhook_input_node=object()
+                id="graph-id",
+                version=2,
+                is_active=True,
+                webhook_input_node=object(),
+                **tenancy,
             )
         ),
     )
@@ -1415,7 +1431,7 @@ async def test_update_graph_in_library_moves_webhook_presets_only_when_asked(
     )
     mocker.patch(
         "backend.api.features.library.db.update_agent_version_in_library",
-        new=mocker.AsyncMock(),
+        new=mocker.AsyncMock(return_value=mocker.Mock(**tenancy)),
     )
     mocker.patch(
         "backend.api.features.library.db.graph_db.set_graph_active_version",
@@ -1563,7 +1579,7 @@ async def test_create_library_agent_uses_upsert():
             return_value=MagicMock(),
         ),
         patch(
-            "backend.api.features.orgs.db.get_user_default_team",
+            "backend.data.tenancy.personal_org_tenancy",
             new=AsyncMock(return_value=("org-personal", "team-default")),
         ),
     ):
@@ -1618,7 +1634,7 @@ async def test_create_library_agent_preserves_is_hidden_in_upsert(is_hidden):
             return_value=MagicMock(),
         ),
         patch(
-            "backend.api.features.orgs.db.get_user_default_team",
+            "backend.data.tenancy.personal_org_tenancy",
             new=AsyncMock(return_value=("org-personal", "team-default")),
         ),
     ):
@@ -1980,7 +1996,6 @@ async def test_list_trigger_agents_filters_by_parent_graph_id(mocker):
         credentials_input_schema={"type": "object", "properties": {}},
         has_external_trigger=False,
         has_human_in_the_loop=False,
-        has_sensitive_action=False,
         status=library_model.LibraryAgentStatus.COMPLETED,
         new_output=False,
         can_access_graph=True,
@@ -2105,7 +2120,6 @@ async def test_list_trigger_agents_propagates_schedule_info(mocker):
         credentials_input_schema={"type": "object", "properties": {}},
         has_external_trigger=False,
         has_human_in_the_loop=False,
-        has_sensitive_action=False,
         status=library_model.LibraryAgentStatus.COMPLETED,
         new_output=False,
         can_access_graph=True,
@@ -2188,7 +2202,6 @@ async def test_list_trigger_agents_returns_empty_when_no_triggers(mocker):
         credentials_input_schema={"type": "object", "properties": {}},
         has_external_trigger=False,
         has_human_in_the_loop=False,
-        has_sensitive_action=False,
         status=library_model.LibraryAgentStatus.COMPLETED,
         new_output=False,
         can_access_graph=True,
@@ -2415,9 +2428,9 @@ async def test_a_preset_on_someone_elses_workflow_stays_in_the_users_org(mocker)
 
 
 @pytest.mark.asyncio
-async def test_create_preset_tenantless_graph_creates_untagged(mocker):
-    """Graphs predating org tagging have no org — the preset create must
-    not write organizationId/teamId keys at all (backfill sweep owns them)."""
+async def test_create_preset_from_a_tenantless_graph_goes_to_the_personal_org(mocker):
+    """A graph with no org gives its preset none to inherit: the preset goes to
+    the user's personal org and its default team."""
     created_row = prisma.models.AgentPreset(
         deactivatedByExpertArchive=False,
         id="preset-2",
@@ -2439,6 +2452,10 @@ async def test_create_preset_tenantless_graph_creates_untagged(mocker):
         "get_graph",
         new=AsyncMock(return_value=MagicMock(organization_id=None, team_id=None)),
     )
+    mocker.patch(
+        "backend.data.tenancy.personal_org_tenancy",
+        AsyncMock(return_value=("org-personal", "team-default")),
+    )
     mock_preset_client = AsyncMock()
     mock_preset_client.create.return_value = created_row
     mocker.patch.object(
@@ -2458,8 +2475,8 @@ async def test_create_preset_tenantless_graph_creates_untagged(mocker):
     )
 
     create_data = mock_preset_client.create.call_args.kwargs["data"]
-    assert "organizationId" not in create_data
-    assert "teamId" not in create_data
+    assert create_data["organizationId"] == "org-personal"
+    assert create_data["teamId"] == "team-default"
 
 
 @pytest.mark.asyncio
@@ -2602,6 +2619,10 @@ async def test_create_preset_accepts_own_webhook(mocker):
         db.graph_db,
         "get_graph",
         new=AsyncMock(return_value=MagicMock(organization_id=None, team_id=None)),
+    )
+    mocker.patch(
+        "backend.data.tenancy.personal_org_tenancy",
+        AsyncMock(return_value=("org-personal", "team-default")),
     )
     mocker.patch.object(
         db.integrations_db,
@@ -3435,7 +3456,7 @@ async def test_create_library_agent_tags_adders_org():
             return_value=MagicMock(),
         ),
         patch(
-            "backend.api.features.orgs.db.get_user_default_team",
+            "backend.data.tenancy.personal_org_tenancy",
             new=default_team,
         ),
     ):
@@ -3812,8 +3833,8 @@ async def test_create_folder_stamps_ctx_tenancy(mocker):
 
 
 @pytest.mark.asyncio
-async def test_create_folder_without_context_leaves_tenancy_unset(mocker):
-    """No org context -> folder stays untagged (prior behavior unchanged)."""
+async def test_create_folder_without_context_goes_to_the_personal_org(mocker):
+    """No org context -> the user's personal org and its default team."""
     prisma_folder = mocker.patch("prisma.models.LibraryFolder.prisma")
     create_mock = AsyncMock(return_value=_folder_row())
     prisma_folder.return_value.create = create_mock
@@ -3823,8 +3844,8 @@ async def test_create_folder_without_context_leaves_tenancy_unset(mocker):
     await db.create_folder(user_id="u1", name="F")
 
     data = create_mock.call_args.kwargs["data"]
-    assert "organizationId" not in data
-    assert "Team" not in data
+    assert data["organizationId"] == "org-personal"
+    assert data["Team"] == {"connect": {"id": "team-default"}}
 
 
 @pytest.mark.asyncio

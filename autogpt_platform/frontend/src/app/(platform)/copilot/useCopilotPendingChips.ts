@@ -24,6 +24,7 @@ const MID_TURN_BACKSTOP_POLL_MS = 10_000;
 type ChatStatus = "submitted" | "streaming" | "ready" | "error";
 
 interface QueuedMessage {
+  drainedBefore?: number;
   id: string;
   text: string;
 }
@@ -111,6 +112,7 @@ export function useCopilotPendingChips({
 
   usePeekOnBoundary({
     scopeRef,
+    drainedCount,
     sessionId,
     status,
     queueRef,
@@ -145,7 +147,7 @@ export function useCopilotPendingChips({
     // Options force uuid's getRandomValues path: crypto.randomUUID does not
     // exist on a plain-HTTP LAN origin.
     const id = uuidv4({});
-    setQueue((prev) => [...prev, { id, text }]);
+    setQueue((prev) => [...prev, { id, text, drainedBefore: drainedCount }]);
     return id;
   }
 
@@ -195,6 +197,7 @@ function withoutTexts(queue: QueuedMessage[], texts: readonly string[]) {
 
 function usePeekOnBoundary({
   scopeRef,
+  drainedCount,
   sessionId,
   status,
   queueRef,
@@ -206,6 +209,7 @@ function usePeekOnBoundary({
   scopeRef: ScopeRef;
   sessionId: string | null;
   status: ChatStatus;
+  drainedCount?: number;
   queueRef: { current: QueuedMessage[] };
   latestPeekSeqRef: { current: number };
   stopsInFlightRef: { current: number };
@@ -213,8 +217,10 @@ function usePeekOnBoundary({
   setQueue: (updater: QueueUpdater) => void;
 }) {
   const promoteRef = useRef(promote);
+  const drainedCountRef = useRef(drainedCount);
   useInsertionEffect(() => {
     promoteRef.current = promote;
+    drainedCountRef.current = drainedCount;
   });
   const prevSessionIdRef = useRef<string | null>(sessionId);
   const prevStatusRef = useRef<ChatStatus>(status);
@@ -250,6 +256,7 @@ function usePeekOnBoundary({
     // peek's result.
     const requestSessionId = sessionId;
     const peekSeq = ++latestPeekSeqRef.current;
+    const drainedBefore = drainedCountRef.current;
     // Snapshot of chip ids known to be in-flight to the server at the
     // moment this GET is issued.  Anything NOT in this set when it
     // resolves was appended after the request — preserve it so a
@@ -300,7 +307,7 @@ function usePeekOnBoundary({
         if (unknownCount > 0) {
           const restored = res.data.messages
             .slice(0, unknownCount)
-            .map((text) => ({ id: uuidv4({}), text }));
+            .map((text) => ({ id: uuidv4({}), text, drainedBefore }));
           setQueue((current) => [...restored, ...current]);
         }
         return;
@@ -315,6 +322,7 @@ function usePeekOnBoundary({
         const fromServer = res.data.messages.map((text) => ({
           id: uuidv4({}),
           text,
+          drainedBefore,
         }));
         const queuedDuringWindow = current.filter(
           (entry) => !inFlightIds.has(entry.id),

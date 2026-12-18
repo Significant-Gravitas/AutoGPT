@@ -20,7 +20,11 @@ from backend.blocks._base import (
     BlockType,
 )
 from backend.data.llm_registry.llm_models import LLMModel
-from backend.data.tenancy import get_user_team_ids, visibility_filter
+from backend.data.tenancy import (
+    get_user_team_ids,
+    tenancy_for_new_row,
+    visibility_filter,
+)
 from backend.integrations.providers import ProviderName
 from backend.util.cache import cached
 from backend.util.models import Pagination
@@ -229,14 +233,17 @@ async def update_search(
         )
         if updated:
             return search.search_id
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id_restriction
+    )
     new_search = await prisma.models.BuilderSearchHistory.prisma().create(
         data={
             "userId": user_id,
             "searchQuery": search.search_query or "",
             "filter": search.filter or [],  # type: ignore
             "byCreator": search.by_creator or [],
-            **({"organizationId": organization_id} if organization_id else {}),
-            **({"teamId": team_id_restriction} if team_id_restriction else {}),
+            "organizationId": organization_id,
+            **({"teamId": team_id} if team_id else {}),
         }
     )
     return new_search.id

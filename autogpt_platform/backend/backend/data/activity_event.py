@@ -13,6 +13,7 @@ import prisma.models
 from pydantic import BaseModel, Field
 
 from backend.data.keyed_writes import inserted_once
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.json import SafeJson
 
 ActivityEventCategory = Literal["FILE", "INTEGRATION", "RUN", "SCHEDULE"]
@@ -74,12 +75,14 @@ class ActivityEvent(ActivityEventDraft):
 async def create_activity_event(
     user_id: str, draft: ActivityEventDraft, event_id: str | None = None
 ) -> ActivityEvent:
-    """Record *draft* as *user_id*'s.
+    """Record *draft* as *user_id*'s, in the draft's organization or, without
+    one, the user's personal organization.
 
     *event_id*, minted by the emitter once per event, is the row's id: a
     resend of this call, made when its answer was lost, finds the event its
     first send recorded and answers with it (`inserted_once`). Without one,
     each call records an event."""
+    organization_id, _ = await tenancy_for_new_row(user_id, draft.organization_id)
 
     async def recorded() -> ActivityEvent | None:
         row = await prisma.models.ActivityEvent.prisma().find_first(
@@ -92,7 +95,7 @@ async def create_activity_event(
             data={
                 **({"id": event_id} if event_id else {}),
                 "userId": user_id,
-                "organizationId": draft.organization_id,
+                "organizationId": organization_id,
                 "expertId": draft.expert_id,
                 "sessionId": draft.session_id,
                 "graphExecId": draft.graph_exec_id,

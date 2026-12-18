@@ -7,12 +7,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from mcp.types import (
-    CallToolRequest,
-    CallToolRequestParams,
-    CallToolResult,
-    TextContent,
-)
+from mcp.client import Client
+from mcp.types import CallToolResult, TextContent
 
 from backend.copilot.context import set_execution_context as reset_execution_context
 from backend.copilot.model import (
@@ -254,22 +250,17 @@ async def test_the_end_signal_closes_the_interview_on_this_engine_too() -> None:
                 ),
             ),
         ):
-            result = await server["instance"].request_handlers[CallToolRequest](
-                CallToolRequest(
-                    method="tools/call",
-                    params=CallToolRequestParams(
-                        name="end_interview",
-                        arguments={"first_task": "Answer order emails in Gmail"},
-                    ),
+            async with Client(server["instance"]) as client:
+                called = await client.call_tool(
+                    "end_interview",
+                    {"first_task": "Answer order emails in Gmail"},
                 )
-            )
     finally:
         reset_execution_context(None, None)
 
     close.assert_awaited_once_with(
         session.session_id, "test-user", "Answer order emails in Gmail"
     )
-    called = result.root
     assert isinstance(called, CallToolResult)
     [content] = called.content
     assert isinstance(content, TextContent)

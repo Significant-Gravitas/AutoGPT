@@ -259,7 +259,7 @@ async def _install_marketplace_workflow_once_locked(
                 "isArchived": False,
             }
         )
-        if expert is None:
+        if expert is None or expert.organizationId is None:
             raise ExpertNotFoundError(expert_id)
         library_agent = await library_db.add_store_agent_to_library_in_transaction(
             store_listing_version_id,

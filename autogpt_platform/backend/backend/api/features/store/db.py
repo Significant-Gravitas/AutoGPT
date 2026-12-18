@@ -38,6 +38,7 @@ from backend.data.tenancy import (
     get_user_team_ids,
     live_agent_graph_access_barrier,
     require_role_where_resource_lives,
+    tenancy_for_new_row,
 )
 from backend.notifications.queue import queue_notification_async
 from backend.util.cron import normalize_recommended_schedule
@@ -1331,10 +1332,16 @@ async def create_store_submission(
             c if c.isalpha() or c == "-" or c.isnumeric() else "" for c in slug
         ).lower()
 
+        # A caller naming no org submits from the personal org, where a
+        # workflow saved without one is (`tenancy_for_new_row`).
+        if organization_id is None:
+            organization_id, team_id_restriction = await tenancy_for_new_row(
+                user_id, None
+            )
         # First verify the agent graph belongs to this user, and to exactly the
         # organization and team the submission is made in, as stored: a personal
         # organization's graphs are in its default team.
-        organization_id, team_id_restriction = await canonical_personal_scope(
+        _, team_id_restriction = await canonical_personal_scope(
             organization_id, team_id_restriction
         )
         graph_where: prisma.types.AgentGraphWhereInput = {
@@ -1522,11 +1529,7 @@ async def create_store_submission(
                                 # rejects the whole create when a raw FK
                                 # field is mixed in ("Field does not exist
                                 # in enclosing type").
-                                **(
-                                    {"OwningOrg": {"connect": {"id": organization_id}}}
-                                    if organization_id
-                                    else {}
-                                ),
+                                "OwningOrg": {"connect": {"id": organization_id}},
                             },
                         }
                     },
@@ -2541,7 +2544,11 @@ async def _approve_sub_agent(
     main_agent_graph_version: int,
     main_agent_user_id: str,
 ) -> None:
-    """Approve a single sub-agent by creating/updating store listings as needed"""
+    """Approve a single sub-agent by creating/updating store listings as needed.
+
+    A new listing, and each version, goes to the sub-agent's own workflow's
+    organization and team, as a listing's tenancy must match its graph's.
+    """
     heading = f"Sub-agent of {main_agent_name} v{main_agent_graph_version}"
 
     # Find existing listing for this sub-agent

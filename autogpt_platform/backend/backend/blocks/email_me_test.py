@@ -97,14 +97,11 @@ def platform(monkeypatch, postmark, accounts, counter):
 
 @pytest.fixture(autouse=True)
 def copilot_runtime():
-    reviews = MagicMock()
-    reviews.get_pending_reviews_for_chat_session = AsyncMock(return_value=[])
     workspace = MagicMock()
     workspace.get_or_create_workspace = AsyncMock(return_value=MagicMock(id="ws"))
     users = MagicMock()
     users.get_user_by_id = AsyncMock(side_effect=ValueError)
     with (
-        patch("backend.copilot.tools.helpers.review_db", return_value=reviews),
         patch("backend.copilot.tools.helpers.workspace_db", return_value=workspace),
         patch("backend.copilot.tools.helpers.user_db", return_value=users),
         # An account with nothing connected, so a block that wanted a

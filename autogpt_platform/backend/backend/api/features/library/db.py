@@ -14,7 +14,6 @@ import pydantic
 from prisma.enums import GrantCapability
 from starlette.datastructures import Headers
 
-import backend.api.features.orgs.db as orgs_db
 import backend.api.features.store.image_gen as store_image_gen
 import backend.api.features.store.media as store_media
 import backend.data.graph as graph_db
@@ -25,7 +24,7 @@ from backend.api.features.library.exceptions import (
     FolderValidationError,
     LibraryAgentInAnotherOrganizationError,
 )
-from backend.api.features.orgs.db import resolve_member_tenancy
+from backend.api.features.orgs.db import is_active_member, resolve_member_tenancy
 from backend.api.features.store.store_listing_versions import (
     installable_store_version_where,
 )
@@ -53,6 +52,7 @@ from backend.data.tenancy import (
     get_user_team_ids,
     live_resource_access_barrier,
     organization_filter,
+    tenancy_for_new_row,
     visibility_filter,
     writable_organization_ids,
 )
@@ -1089,7 +1089,6 @@ async def create_library_agent(
     graph: graph_db.GraphModel,
     user_id: str,
     hitl_safe_mode: bool = True,
-    sensitive_action_safe_mode: bool = False,
     create_library_agents_for_sub_graphs: bool = True,
     folder_id: str | None = None,
     is_hidden: bool = False,
@@ -1103,8 +1102,7 @@ async def create_library_agent(
         agent: The agent/Graph to add to the library.
         user_id: The user to whom the agent will be added.
         hitl_safe_mode: Whether HITL blocks require manual review (default True).
-        sensitive_action_safe_mode: Whether sensitive action blocks require review.
-            Both seed a new entry only; an existing entry keeps its settings.
+            It seeds a new entry only; an existing entry keeps its settings.
         create_library_agents_for_sub_graphs: If True, creates LibraryAgent records for sub-graphs as well.
 
     Returns:
@@ -1125,7 +1123,6 @@ async def create_library_agent(
             graph,
             user_id,
             hitl_safe_mode=hitl_safe_mode,
-            sensitive_action_safe_mode=sensitive_action_safe_mode,
             create_library_agents_for_sub_graphs=create_library_agents_for_sub_graphs,
             folder_id=folder_id,
             is_hidden=is_hidden,
@@ -1138,7 +1135,6 @@ async def _create_library_agent_locked(
     graph: graph_db.GraphModel,
     user_id: str,
     hitl_safe_mode: bool = True,
-    sensitive_action_safe_mode: bool = False,
     create_library_agents_for_sub_graphs: bool = True,
     folder_id: str | None = None,
     is_hidden: bool = False,
@@ -1152,13 +1148,17 @@ async def _create_library_agent_locked(
     # Library entries are the ADDING user's bookmarks: their tenancy is the
     # adder's active org (not the graph publisher's org — tagging with the
     # publisher's org would hide a marketplace add from the user's own org
-    # context). Default to the user's personal org, matching the migration
-    # invariant for backfilled rows.
-    if organization_id is None:
-        from backend.api.features.orgs.db import get_user_default_team
-
-        organization_id, team_id = await get_user_default_team(user_id)
-    organization_id, team_id = await canonical_personal_scope(organization_id, team_id)
+    # context). A caller naming no org adds the user's own workflow where it
+    # lives while they still work there, so a restored entry keeps its place,
+    # and anything else in their personal org (`tenancy_for_new_row`).
+    if organization_id is None and graph.user_id == user_id:
+        organization_id, team_id = await resolve_member_tenancy(
+            user_id, graph.organization_id, graph.team_id
+        )
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
+    _, team_id = await canonical_personal_scope(organization_id, team_id)
 
     if folder_id:
         folder = await get_folder(
@@ -1212,7 +1212,6 @@ async def _create_library_agent_locked(
                     )
         settings = GraphSettings(
             human_in_the_loop_safe_mode=hitl_safe_mode,
-            sensitive_action_safe_mode=sensitive_action_safe_mode,
         ).model_dump()
         include = library_agent_include(
             user_id, include_nodes=False, include_executions=False
@@ -1249,11 +1248,7 @@ async def _create_library_agent_locked(
                                 useGraphIsActiveVersion=True,
                                 scopeKey=library_scope_key(organization_id, team_id),
                                 User={"connect": {"id": user_id}},
-                                **(
-                                    {"organizationId": organization_id}
-                                    if organization_id
-                                    else {}
-                                ),
+                                organizationId=organization_id,
                                 **(
                                     {"Team": {"connect": {"id": team_id}}}
                                     if team_id
@@ -1497,8 +1492,8 @@ async def create_graph_in_library(
     new_graph_id: str | None = None,
 ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
     """Without ``organization_id`` the graph goes, with its library entry, to
-    the user's default team, where ``create_library_agent`` puts the entry: an
-    untagged graph would not be in its own entry's workspace.
+    the user's personal org and its default team (`tenancy_for_new_row`),
+    looked up once for both, so they can't land in two workspaces.
 
     The graph is built and its credentials checked, refreshing a token that
     has expired, before its database writes and outside their barrier
@@ -1510,8 +1505,9 @@ async def create_graph_in_library(
     library entry rather than saving a second workflow
     (`_library_entry_of_made_graph`). That is looked up before the graph is
     built, so a resend checks no credential and refreshes no token."""
-    if organization_id is None:
-        organization_id, team_id = await orgs_db.get_user_default_team(user_id)
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
 
     async def answer_with(
         made: graph_db.GraphModel,
@@ -1689,7 +1685,6 @@ async def _library_entry_of_new_graph(
         library_agents = await create_library_agent(
             graph=graph,
             user_id=user_id,
-            sensitive_action_safe_mode=True,
             create_library_agents_for_sub_graphs=False,
             folder_id=folder_id,
             is_hidden=is_hidden,
@@ -1717,7 +1712,10 @@ async def update_graph_in_library(
     """Create a new version of an existing graph and update the library entry.
 
     ``organization_id``/``team_id`` select the exact library installation the
-    version is saved for and tag the new version; None leaves it untagged.
+    version is saved for and tag the new version; without them it joins the
+    org and team of the user's newest version of the graph, if they still
+    belong there, and otherwise their personal org and its default team
+    (`_tenancy_of_graph`), where a graph in another workspace is refused.
     A call acting in ``organization_id`` may only version a graph whose
     versions are all the user's, within the organizations it may change
     (``writable_organization_ids``), and moves only that installation and
@@ -1751,6 +1749,12 @@ async def update_graph_in_library(
             team_id=team_id,
             new_graph_id=save_key,
         )
+
+    if organization_id is None:
+        # A caller naming no org, such as a chat in the web app: the version
+        # stays where the graph lives, which the personal org may not be.
+        # Resolved before the checks below, so they check where it is saved.
+        organization_id, team_id = await _tenancy_of_graph(graph.id, user_id)
 
     saved = await _version_saved_under(
         graph.id, save_key, user_id, organization_id, team_id
@@ -1792,6 +1796,22 @@ async def update_graph_in_library(
                 if saved is None:
                     raise
                 return await save(saved)
+
+
+async def _tenancy_of_graph(
+    graph_id: str, user_id: str
+) -> tuple[str | None, str | None]:
+    """The org and team of *user_id*'s newest version of *graph_id*, where a
+    save naming no org puts its version, while the user is still an active
+    member there, or else their own default (`resolve_member_tenancy`).
+    (None, None) for a graph with no version of theirs, or one from before
+    orgs."""
+    newest = await graph_db.get_graph_all_versions(graph_id, user_id, limit=1)
+    if not newest:
+        return None, None
+    return await resolve_member_tenancy(
+        user_id, newest[0].organization_id, newest[0].team_id
+    )
 
 
 async def _version_saved_under(
@@ -1920,6 +1940,9 @@ async def _update_graph_in_library_locked(
         library_agent_id=target_library_agent.id,
         organization_ids=organization_ids,
     )
+    # Here, not in update_agent_version_in_library: that also moves an entry
+    # onto someone else's marketplace version, whose org it must never take.
+    library_agent = await _move_entry_to_version_tenancy(library_agent, created_graph)
 
     if created_graph.is_active:
         # The active version other than this save's own. A resend whose first
@@ -1954,7 +1977,9 @@ async def _update_graph_in_library_locked(
         # flow, which has no user-facing channel for skipped-preset warnings,
         # so the migration result is intentionally discarded here. Skipped
         # presets are surfaced on the interactive graph-activation endpoints
-        # (update_graph / set_graph_active_version) instead.
+        # (update_graph / set_graph_active_version) instead. A moved preset
+        # keeps its org and team, which its webhook shares; its runs go where
+        # the user may run (resolve_member_tenancy in add_graph_execution).
         if move_webhook_presets and created_graph.webhook_input_node:
             await migrate_webhook_presets_to_new_version(
                 user_id=user_id,
@@ -1990,6 +2015,49 @@ async def _deactivate_replaced_version(
             f"Could not deactivate version {graph.version} of graph {graph.id} "
             "after a newer one was saved"
         )
+
+
+async def _move_entry_to_version_tenancy(
+    entry: library_model.LibraryAgent, version: graph_db.GraphModel
+) -> library_model.LibraryAgent:
+    """Give a library entry the org and team of the version it now runs.
+
+    Moving to another org also takes it out of a folder of the old one, whose
+    folder tree the new org doesn't show. Only while the entry still runs
+    *version*: a newer save that moved it on has tagged it for its own.
+    """
+    organization_id, team_id = version.organization_id, version.team_id
+    if not organization_id or (entry.organization_id, entry.team_id) == (
+        organization_id,
+        team_id,
+    ):
+        return entry
+    leaves_folder = False
+    if entry.folder_id and entry.organization_id != organization_id:
+        folder = await prisma.models.LibraryFolder.prisma().find_unique(
+            where={"id": entry.folder_id}
+        )
+        leaves_folder = folder is None or folder.organizationId not in (
+            None,
+            organization_id,
+        )
+    moved = await prisma.models.LibraryAgent.prisma().update_many(
+        where={"id": entry.id, "agentGraphVersion": version.version},
+        data={
+            "organizationId": organization_id,
+            "teamId": team_id,
+            **({"folderId": None} if leaves_folder else {}),
+        },
+    )
+    if not moved:
+        return entry
+    return entry.model_copy(
+        update={
+            "organization_id": organization_id,
+            "team_id": team_id,
+            **({"folder_id": None, "folder_name": None} if leaves_folder else {}),
+        }
+    )
 
 
 async def fork_graph_in_library(
@@ -2758,14 +2826,14 @@ async def add_store_agent_to_library_in_transaction(
     user_id: str,
     tx: prisma.Prisma,
     *,
-    organization_id: str | None,
+    organization_id: str,
     team_id: str | None,
 ) -> library_model.LibraryAgent:
     """Add a marketplace agent using the caller's transaction.
 
     Sends no ``listing_added_to_library``: the caller may still roll back, and
     the upsert cannot tell a first-time add from a restore. The caller resolves
-    the tenancy (``resolve_default_tenancy``) before opening the transaction.
+    the tenancy (``tenancy_for_new_row``) before opening the transaction.
     """
     return await _add_store_agent_to_library(
         store_listing_version_id,
@@ -3077,8 +3145,11 @@ async def create_folder(
         parent_id: Optional parent folder ID.
         icon: Optional icon identifier.
         color: Optional hex color code.
-        organization_id: Active org to tag the folder with (None = untagged).
-        team_id: Active team to tag the folder with (None = org-home / untagged).
+        organization_id, team_id: Tenancy to tag the folder with; without
+            them the parent's org and team, where the user must still be an
+            active member, or with no parent the user's personal org and its
+            default team (`tenancy_for_new_row`). With them, a parent must be
+            in exactly that org and team.
         folder_id: The new folder's id, minted by the caller once per folder:
             a resend of this call, made when its answer was lost, finds the
             folder its first send made and answers with it (`created_once`),
@@ -3091,8 +3162,26 @@ async def create_folder(
         FolderAlreadyExistsError: If a folder with this name already exists.
         FolderValidationError: If the folder would be nested too deep, or the
             user already has MAX_FOLDERS_PER_USER folders.
-        NotFoundError: If the parent folder doesn't exist.
+        NotFoundError: If the parent folder doesn't exist, or is in another
+            org or team than the one given.
+        NotAuthorizedError: If no org is given and the user isn't an active
+            member of the parent's org or team.
     """
+    # Refused before any query, the tenancy's included.
+    _check_folder_write(
+        library_model.FolderCreateRequest,
+        name=name,
+        icon=icon,
+        color=color,
+        parent_id=parent_id,
+    )
+    if organization_id is None and parent_id:
+        # A caller naming no org nests where the parent is, so the folder
+        # shows under it in that org's folder tree.
+        organization_id, team_id = await _parent_tenancy(user_id, parent_id)
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
 
     async def made() -> library_model.LibraryFolder | None:
         # The scope as the database stores it: a personal organization named
@@ -3131,17 +3220,10 @@ async def _create_folder(
     parent_id: Optional[str],
     icon: Optional[str],
     color: Optional[str],
-    organization_id: str | None,
+    organization_id: str,
     team_id: str | None,
     folder_id: str | None,
 ) -> library_model.LibraryFolder:
-    _check_folder_write(
-        library_model.FolderCreateRequest,
-        name=name,
-        icon=icon,
-        color=color,
-        parent_id=parent_id,
-    )
     logger.debug(f"Creating folder '{name}' for user #{user_id}")
 
     # Authorization: FK only checks existence, not ownership.
@@ -3181,6 +3263,7 @@ async def _create_folder(
     create_data: dict = {
         "name": name,
         "User": {"connect": {"id": user_id}},
+        "organizationId": organization_id,
     }
     if folder_id is not None:
         create_data["id"] = folder_id
@@ -3190,14 +3273,40 @@ async def _create_folder(
         create_data["color"] = color
     if parent_id:
         create_data["Parent"] = {"connect": {"id": parent_id}}
-    if organization_id is not None:
-        create_data["organizationId"] = organization_id
     if team_id is not None:
         create_data["Team"] = {"connect": {"id": team_id}}
 
     # A unique violation, a name already taken here, is answered by the caller.
     folder = await prisma.models.LibraryFolder.prisma().create(data=create_data)
     return library_model.LibraryFolder.from_db(folder)
+
+
+async def _assert_can_act_in(
+    user_id: str, organization_id: str, team_id: str | None
+) -> None:
+    """Refuse unless the user is an active member of *organization_id*, and of
+    team *team_id* in it when one is given: the check a request naming them
+    gets. Every member's role there covers the library."""
+    if not await is_active_member(user_id, organization_id, team_id):
+        where = "team" if team_id else "organization"
+        raise NotAuthorizedError(
+            f"You're no longer a member of the {where} this folder is in"
+        )
+
+
+async def _parent_tenancy(
+    user_id: str, parent_id: str
+) -> tuple[str | None, str | None]:
+    """The org and team of *user_id*'s folder *parent_id*, which a folder
+    made in it by a caller naming no org joins, once the user is checked to
+    still work there (`_assert_can_act_in`)."""
+    scope = await get_folder_scope(parent_id, user_id)
+    if scope is None:
+        raise NotFoundError(f"Folder #{parent_id} not found")
+    organization_id, team_id = scope
+    if organization_id:
+        await _assert_can_act_in(user_id, organization_id, team_id)
+    return organization_id, team_id
 
 
 async def create_folder_with_unique_name(
@@ -4210,6 +4319,9 @@ async def _create_preset_locked(
         organization_id, team_id = await resolve_member_tenancy(
             user_id, graph.organization_id, graph.team_id
         )
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
 
     if webhook is not None and (
         webhook.organization_id,
@@ -4219,6 +4331,7 @@ async def _create_preset_locked(
 
     create_input = prisma.types.AgentPresetCreateInput(
         userId=user_id,
+        organizationId=organization_id,
         name=preset.name,
         description=preset.description,
         agentGraphId=preset.graph_id,
@@ -4231,8 +4344,6 @@ async def _create_preset_locked(
     )
     if preset_id is not None:
         create_input["id"] = preset_id
-    if organization_id:
-        create_input["organizationId"] = organization_id
     if team_id:
         create_input["teamId"] = team_id
     # Locked so two concurrent creates can't both pass check_preset_count and
@@ -4935,9 +5046,9 @@ async def fork_library_agent(
     Args:
         library_agent_id: The ID of the library agent to fork.
         user_id: The ID of the user who owns the library agent.
-        organization_id: Active org to tag the forked library entry with.
-            When None, create_library_agent falls back to the user's default team.
-        team_id: Active team to tag the forked library entry with (None = org-home).
+        organization_id, team_id: Tenancy for the copy, the workflow and its
+            library entry alike; without them the user's personal org and
+            its default team (`tenancy_for_new_row`).
 
     Returns:
         The forked parent (if it has sub-graphs) LibraryAgent.
@@ -5012,6 +5123,10 @@ async def _fork_checked_library_agent(
         raise NotFoundError(f"Library agent #{library_agent_id} not found")
 
     settings = library_model.parse_settings(current.settings)
+    # Resolved once, for the workflow and its library entry alike.
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
 
     try:
         new_graph = await graph_db.fork_graph(
@@ -5038,7 +5153,6 @@ async def _fork_checked_library_agent(
             new_graph,
             user_id,
             hitl_safe_mode=settings.human_in_the_loop_safe_mode,
-            sensitive_action_safe_mode=settings.sensitive_action_safe_mode,
             organization_id=organization_id,
             team_id=team_id,
         )

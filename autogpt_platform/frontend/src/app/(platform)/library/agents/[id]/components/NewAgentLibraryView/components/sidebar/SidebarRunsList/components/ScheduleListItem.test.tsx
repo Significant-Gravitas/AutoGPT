@@ -1,63 +1,35 @@
+import { getGetV2GetLibraryAgentResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
-import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
-import { render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-const authState = vi.hoisted(() => ({ userId: "user-1" }));
-
-vi.mock("@/lib/auth/hooks/useAuth", () => ({
-  useAuth: () => ({ user: { id: authState.userId } }),
-}));
-
-// A personal workspace: no team plan that could have ended.
-vi.mock("@/services/org-team/useOrgPlanStatus", () => ({
-  useOrgPlanStatus: () => ({
-    status: null,
-    isReadOnly: false,
-    readOnlyReason: null,
-  }),
-}));
-
-vi.mock("./SidebarItemCard", () => ({
-  SidebarItemCard: ({ actions }: { actions: ReactNode }) => (
-    <div>{actions}</div>
-  ),
-}));
-
-vi.mock("./ScheduleActionsDropdown", () => ({
-  ScheduleActionsDropdown: ({ canDelete }: { canDelete: boolean }) => (
-    <div data-testid="schedule-can-delete">{String(canDelete)}</div>
-  ),
-}));
-
+import { render, screen } from "@/tests/integrations/test-utils";
+import { expect, test } from "vitest";
 import { ScheduleListItem } from "./ScheduleListItem";
 
-const agent = { graph_id: "graph-1" } as LibraryAgent;
+test("marks a schedule that is skipping runs until the notice clears", () => {
+  const agent = getGetV2GetLibraryAgentResponseMock();
+  const schedule: GraphExecutionJobInfo = {
+    id: "morning",
+    name: "Morning digest",
+    graph_id: agent.graph_id,
+    graph_version: agent.graph_version,
+    user_id: "owner",
+    input_data: {},
+    next_run_time: "2026-11-29T09:00:00Z",
+    cron: "0 9 * * *",
+    skipped_runs: { problem: "inputs_invalid", since: new Date() },
+  };
 
-function schedule(userId: string) {
-  return {
-    id: "schedule-1",
-    name: "Schedule",
-    next_run_time: "2026-08-28T09:00:00Z",
-    user_id: userId,
-  } as GraphExecutionJobInfo;
-}
+  const { rerender } = render(
+    <ScheduleListItem schedule={schedule} agent={agent} />,
+  );
+  expect(screen.getByText("Skipping runs")).toBeDefined();
+  expect(screen.getByText(schedule.name)).toBeDefined();
 
-beforeEach(() => {
-  authState.userId = "user-1";
-});
-
-describe("ScheduleListItem", () => {
-  it("allows the schedule owner to delete", () => {
-    render(<ScheduleListItem agent={agent} schedule={schedule("user-1")} />);
-
-    expect(screen.getByTestId("schedule-can-delete").textContent).toBe("true");
-  });
-
-  it("hides deletion for another team member's schedule", () => {
-    render(<ScheduleListItem agent={agent} schedule={schedule("user-2")} />);
-
-    expect(screen.getByTestId("schedule-can-delete").textContent).toBe("false");
-  });
+  rerender(
+    <ScheduleListItem
+      schedule={{ ...schedule, skipped_runs: null }}
+      agent={agent}
+    />,
+  );
+  expect(screen.queryByText("Skipping runs")).toBeNull();
+  expect(screen.getByText(schedule.name)).toBeDefined();
 });

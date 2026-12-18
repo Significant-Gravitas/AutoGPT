@@ -637,9 +637,10 @@ async def _save_inactive_then_activate(
 async def test_another_organizations_key_cannot_version_a_personal_graph(
     server: SpinTestServer,
 ) -> None:
-    """A graph saved in the personal org is the personal org's. A key in
-    another organization doesn't find it, so no version it saved or activated
-    can move the personal org's library entry or the graph's active version."""
+    """A graph saved without an organization is the personal org's. A key in
+    another organization doesn't find it, so it can't save or activate a version,
+    which would move the personal org's library entry and the graph's active
+    version."""
     user_id = str(uuid4())
     await get_or_create_user({"sub": user_id, "email": f"{user_id}@example.com"})
     v1 = await _saved_version(user_id, str(uuid4()), version=1)
@@ -650,12 +651,12 @@ async def test_another_organizations_key_cannot_version_a_personal_graph(
         update={"user_id": user_id, "organization_id": str(uuid4())}
     )
 
-    with pytest.raises(HTTPException) as saved:
+    with pytest.raises(HTTPException) as not_found:
         await update_graph(v1.id, _REQUEST, auth=elsewhere)
-    assert saved.value.status_code == 404
-    with pytest.raises(HTTPException) as activated:
+    assert not_found.value.status_code == 404
+    with pytest.raises(HTTPException) as not_found:
         await set_active_version(v1.id, activate_v2, auth=elsewhere)
-    assert activated.value.status_code == 404
+    assert not_found.value.status_code == 404
 
     versions = await graph_db.get_graph_all_versions(v1.id, user_id=user_id)
     assert sorted(v.version for v in versions) == [1, 2]

@@ -12,12 +12,12 @@ import prisma.models
 
 import backend.api.features.library.model as library_model
 import backend.data.graph as graph_db
-from backend.api.features.orgs.db import resolve_default_tenancy
 from backend.api.features.store.store_listing_versions import (
     installable_store_version_where,
 )
 from backend.data.graph import GraphModel, GraphSettings
 from backend.data.includes import library_agent_include
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.exceptions import NotFoundError
 from backend.util.json import SafeJson
 
@@ -158,14 +158,15 @@ async def restore_existing_library_agent(
     """Restore and return an existing library entry without loading its graph.
 
     The entry is looked up in the exact organization/team scope the add
-    targets (the user's default team without ``organization_id``), so an
+    targets (the user's personal org and its default team without
+    ``organization_id``, as `add_graph_to_library` adds there), so an
     entry in another scope is never restored or re-tagged. One whose
     organization tag disagrees with that scope is left alone and
     ``LibraryAgentInAnotherOrganizationError`` raised.
     """
     ag = _require_graph(store_listing_version)
     if organization_id is None:
-        organization_id, team_id = await resolve_default_tenancy(user_id)
+        organization_id, team_id = await tenancy_for_new_row(user_id, None)
     scope_key = library_scope_key(organization_id, team_id)
 
     client = prisma.models.LibraryAgent.prisma()
@@ -242,8 +243,15 @@ async def add_graph_to_library(
     # merely picks the scope to add to.
     explicit_tenancy = organization_id is not None
     # A transactional caller resolves the tenancy before its transaction.
-    if tx is None and not explicit_tenancy:
-        organization_id, team_id = await resolve_default_tenancy(user_id)
+    if tx is None:
+        organization_id, team_id = await tenancy_for_new_row(
+            user_id, organization_id, team_id
+        )
+    elif organization_id is None:
+        raise ValueError(
+            "A library entry added in a transaction needs its organization "
+            "resolved before the transaction"
+        )
     create_data, update_data = await _library_agent_payloads(
         graph_model,
         user_id,
@@ -283,7 +291,7 @@ async def _library_agent_payloads(
     settings_json: SafeJson,
     marketplace: dict[str, str | None],
     *,
-    organization_id: str | None = None,
+    organization_id: str,
     team_id: str | None = None,
     retag: bool = False,
 ) -> tuple[dict, dict]:
@@ -311,7 +319,7 @@ async def _library_agent_payloads(
         "description": marketplace["description"],
         "imageUrl": marketplace["imageUrl"],
         "scopeKey": library_scope_key(organization_id, team_id),
-        **({"organizationId": organization_id} if organization_id else {}),
+        "organizationId": organization_id,
         **({"Team": {"connect": {"id": team_id}}} if team_id else {}),
     }
     update_data = {

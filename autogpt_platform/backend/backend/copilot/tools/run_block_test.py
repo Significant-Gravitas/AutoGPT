@@ -10,6 +10,7 @@ import pytest
 from pydantic import SecretStr
 
 from backend.blocks._base import BlockType
+from backend.blocks.basic import StoreValueBlock
 from backend.copilot.context import _current_permissions
 from backend.copilot.permissions import CopilotPermissions
 from backend.data.model import APIKeyCredentials
@@ -49,16 +50,6 @@ def _credentials_manager(acquire_lease: AsyncMock) -> MagicMock:
     return manager
 
 
-@pytest.fixture(autouse=True)
-def _no_pending_reviews():
-    """No test here seeds a review; unstubbed, this lookup is an RPC to a database
-    manager that only an earlier test's ``server`` fixture would have started."""
-    reviews = MagicMock()
-    reviews.get_pending_reviews_for_chat_session = AsyncMock(return_value=[])
-    with patch("backend.copilot.tools.helpers.review_db", return_value=reviews):
-        yield
-
-
 def make_mock_block(
     block_id: str, name: str, block_type: BlockType, disabled: bool = False
 ):
@@ -68,13 +59,10 @@ def make_mock_block(
     mock.name = name
     mock.block_type = block_type
     mock.disabled = disabled
-    mock.is_irreversible_action = False
     mock.input_schema = MagicMock()
     mock.input_schema.jsonschema.return_value = {"properties": {}, "required": []}
     mock.input_schema.get_credentials_fields_info.return_value = {}
     mock.input_schema.get_credentials_fields.return_value = {}
-
-    mock.is_block_exec_need_review = _no_review
     return mock
 
 
@@ -91,7 +79,6 @@ def make_mock_block_with_schema(
     mock.name = name
     mock.block_type = BlockType.STANDARD
     mock.disabled = False
-    mock.is_irreversible_action = False
     mock.description = f"Test block: {name}"
 
     input_schema = {
@@ -110,7 +97,6 @@ def make_mock_block_with_schema(
     mock.output_schema = MagicMock()
     mock.output_schema.jsonschema.return_value = output_schema
 
-    mock.is_block_exec_need_review = _no_review
     return mock
 
 
@@ -641,180 +627,90 @@ class TestRunBlockInputValidation:
         assert names == ["spreadsheet"]
 
 
-class TestRunBlockSensitiveAction:
-    """Tests for sensitive action HITL review in RunBlockTool.
-
-    run_block calls is_block_exec_need_review() explicitly before execution.
-    When review is needed (should_pause=True), ReviewRequiredResponse is returned.
-    """
+class TestRunBlockAsksNothingItself:
+    """run_block runs a block once its own checks pass. The chat's approval
+    gate, outside the tool, is the only thing that asks: no block pauses for a
+    review of its own, a send included, whatever its definition once said."""
 
     @pytest.mark.asyncio(loop_scope="session")
-    async def test_sensitive_block_paused_returns_review_required(self):
-        """When is_block_exec_need_review returns should_pause=True, ReviewRequiredResponse is returned."""
+    @pytest.mark.parametrize("name", ["Gmail Send", "HTTP Request"])
+    async def test_a_block_runs_straight_through_without_a_review(self, name):
         session = make_session(user_id=_TEST_USER_ID)
-
-        input_data = {
-            "repo_url": "https://github.com/test/repo",
-            "branch": "feature-branch",
-        }
+        input_data = {"to": "ada@example.com"}
         mock_block = make_mock_block_with_schema(
-            block_id="delete-branch-id",
-            name="Delete Branch",
-            input_properties={
-                "repo_url": {"type": "string"},
-                "branch": {"type": "string"},
-            },
-            required_fields=["repo_url", "branch"],
+            block_id="send-id",
+            name=name,
+            input_properties={"to": {"type": "string"}},
+            required_fields=["to"],
         )
-        mock_block.is_irreversible_action = True
-        mock_block.is_block_exec_need_review = AsyncMock(
-            return_value=(True, input_data)
-        )
+        # Were run_block to consult the block's own review, the call would park.
+        own_review = AsyncMock(return_value=(True, input_data))
+        mock_block.is_block_exec_need_review = own_review
 
-        with _patched_block(mock_block):
+        async def mock_execute(input_data, **kwargs):
+            yield "result", "sent"
+
+        mock_block.execute = mock_execute
+        open_review = AsyncMock()
+
+        with (
+            _patched_block(mock_block, workspace=_workspace_db("test-workspace-id")),
+            patch(
+                "backend.blocks.helpers.review.HITLReviewHelper.get_or_create_human_review",
+                open_review,
+            ),
+        ):
+            response = await _run_block(session, "send-id", input_data, dry_run=False)
+
+        assert isinstance(response, BlockOutputResponse)
+        assert not isinstance(response, ReviewRequiredResponse)
+        assert response.success is True
+        own_review.assert_not_awaited()
+        open_review.assert_not_awaited()
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_a_real_block_runs_without_reading_a_review(self):
+        """Through the block's own execute path, which reads a stored review
+        for any step marked as resumed: a chat call is never marked, so no
+        review is read or opened."""
+        block = StoreValueBlock()
+        read_review = AsyncMock()
+        open_review = AsyncMock()
+        users = MagicMock()
+        users.get_user_by_id = AsyncMock(return_value=MagicMock(timezone="UTC"))
+        with (
+            _patched_block(block, workspace=_workspace_db("test-workspace-id")),
+            patch("backend.copilot.tools.helpers.user_db", return_value=users),
+            patch(
+                "backend.copilot.tools.helpers.credit_db", return_value=_StubCreditDB()
+            ),
+            patch(
+                "backend.copilot.tools.helpers.block_usage_cost", return_value=(0, {})
+            ),
+            patch(
+                "backend.copilot.tools.helpers.IntegrationCredentialsManager",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "backend.blocks.helpers.review.HITLReviewHelper.handle_review_decision",
+                read_review,
+            ),
+            patch(
+                "backend.blocks.helpers.review.HITLReviewHelper.get_or_create_human_review",
+                open_review,
+            ),
+        ):
             response = await _run_block(
-                session, "delete-branch-id", input_data, dry_run=False
-            )
-
-        assert isinstance(response, ReviewRequiredResponse)
-        assert "requires human review" in response.message
-        assert "resume_capability" in response.message
-        assert response.block_name == "Delete Branch"
-
-    async def _paused(
-        self, input_data: dict, session=None
-    ) -> tuple[ReviewRequiredResponse, AsyncMock]:
-        """Gmail Send run with a review required: its output, and the mock that
-        opened the review with the input it was given."""
-        mock_block = make_mock_block_with_schema(
-            block_id="gmail-send-id",
-            name="Gmail Send",
-            input_properties={key: {"type": "string"} for key in input_data},
-            required_fields=list(input_data),
-        )
-        mock_block.is_irreversible_action = True
-        mock_block.is_block_exec_need_review = AsyncMock(
-            return_value=(True, input_data)
-        )
-        with _patched_block(mock_block):
-            response = await _run_block(
-                session or make_session(user_id=_TEST_USER_ID),
-                "gmail-send-id",
-                input_data,
+                make_session(user_id=_TEST_USER_ID),
+                block.id,
+                {"input": "sent"},
                 dry_run=False,
             )
-        assert isinstance(response, ReviewRequiredResponse)
-        return response, mock_block.is_block_exec_need_review
 
-    @pytest.mark.asyncio(loop_scope="session")
-    async def test_the_review_tells_the_model_where_its_card_is(self):
-        """The reply after a review points to the card in this chat and on
-        Home, never to another chat or a second call to raise it again."""
-        response, _ = await self._paused({"to": "ada@example.com"})
-
-        assert "bottom of this chat" in response.message
-        assert "Needs you on Home" in response.message
-        assert "Never say it is in another chat" in response.message
-        assert "don't repeat this call to raise it again" in response.message
-
-    @pytest.mark.asyncio(loop_scope="session")
-    async def test_on_a_chat_platform_the_review_points_to_home(self):
-        """A chat platform posts no card for a block review, so the reply must
-        not send the user to the bottom of a chat that has none."""
-        session = make_session(user_id=_TEST_USER_ID)
-        session.metadata = session.metadata.model_copy(
-            update={"source_platform": "discord"}
-        )
-
-        response, _ = await self._paused({"to": "ada@example.com"}, session)
-
-        assert "No approval card is posted on this platform" in response.message
-        assert "Needs you on Home" in response.message
-        assert "bottom of this chat" not in response.message
-
-    @pytest.mark.asyncio(loop_scope="session")
-    async def test_the_review_keeps_the_input_the_stream_previews(self):
-        """The card reads the input from the review, so the review is written
-        with all of it while the tool output carries a preview."""
-        body = "<p>" + "Hello. " * 1_400 + "</p>"
-        input_data = {"to": "ada@example.com", "body": body}
-
-        response, opened = await self._paused(input_data)
-
-        assert opened.await_args.args[0] == input_data
-        assert response.input_data == {
-            "to": "ada@example.com",
-            "body": f"<{len(body):,} chars>",
-        }
-        assert response.input_preview is True
-
-    @pytest.mark.asyncio(loop_scope="session")
-    async def test_sensitive_block_executes_after_approval(self):
-        """After approval (should_pause=False), sensitive blocks execute and return outputs."""
-        session = make_session(user_id=_TEST_USER_ID)
-
-        input_data = {
-            "repo_url": "https://github.com/test/repo",
-            "branch": "feature-branch",
-        }
-        mock_block = make_mock_block_with_schema(
-            block_id="delete-branch-id",
-            name="Delete Branch",
-            input_properties={
-                "repo_url": {"type": "string"},
-                "branch": {"type": "string"},
-            },
-            required_fields=["repo_url", "branch"],
-        )
-        mock_block.is_irreversible_action = True
-        mock_block.is_block_exec_need_review = AsyncMock(
-            return_value=(False, input_data)
-        )
-
-        async def mock_execute(input_data, **kwargs):
-            yield "result", "Branch deleted successfully"
-
-        mock_block.execute = mock_execute
-
-        with _patched_block(mock_block, workspace=_workspace_db("test-workspace-id")):
-            response = await _run_block(
-                session, "delete-branch-id", input_data, dry_run=False
-            )
-
-        assert isinstance(response, BlockOutputResponse)
+        assert isinstance(response, BlockOutputResponse), response
         assert response.success is True
-
-    @pytest.mark.asyncio(loop_scope="session")
-    async def test_non_sensitive_block_executes_normally(self):
-        """Non-sensitive blocks skip review and execute directly."""
-        session = make_session(user_id=_TEST_USER_ID)
-
-        input_data = {"url": "https://example.com"}
-        mock_block = make_mock_block_with_schema(
-            block_id="http-request-id",
-            name="HTTP Request",
-            input_properties={
-                "url": {"type": "string"},
-            },
-            required_fields=["url"],
-        )
-        mock_block.is_irreversible_action = False
-        mock_block.is_block_exec_need_review = AsyncMock(
-            return_value=(False, input_data)
-        )
-
-        async def mock_execute(input_data, **kwargs):
-            yield "response", {"status": 200}
-
-        mock_block.execute = mock_execute
-
-        with _patched_block(mock_block, workspace=_workspace_db("test-workspace-id")):
-            response = await _run_block(
-                session, "http-request-id", input_data, dry_run=False
-            )
-
-        assert isinstance(response, BlockOutputResponse)
-        assert response.success is True
+        read_review.assert_not_awaited()
+        open_review.assert_not_awaited()
 
 
 class TestExecuteBlockTimeout:
@@ -1879,13 +1775,10 @@ class TestRunBlockOptionalCredentials:
         creds_manager = _credentials_manager(
             AsyncMock(side_effect=lambda _u, cid, **_: _credential_lease(available[0]))
         )
-        reviews = MagicMock()
-        reviews.get_pending_reviews_for_chat_session = AsyncMock(return_value=[])
         users = MagicMock()
         users.get_user_by_id = AsyncMock(return_value=MagicMock(timezone="UTC"))
         with (
             patch("backend.copilot.tools.helpers.get_block", return_value=block),
-            patch("backend.copilot.tools.helpers.review_db", return_value=reviews),
             patch("backend.copilot.tools.helpers.user_db", return_value=users),
             patch(
                 "backend.copilot.tools.helpers.credit_db", return_value=_StubCreditDB()
@@ -2079,10 +1972,6 @@ def _text_generator_block():
         },
         required_fields=["prompt"],
     )
-
-
-async def _no_review(input_data, **kwargs):
-    return False, input_data
 
 
 def _optional_schemas():

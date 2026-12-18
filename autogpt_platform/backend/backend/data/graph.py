@@ -66,6 +66,7 @@ from backend.data.personal_scope import canonical_personal_scope
 from backend.data.tenancy import (
     agent_graph_attachment_barriers,
     get_user_team_ids,
+    tenancy_for_new_row,
     visibility_filter,
 )
 from backend.integrations.providers import ProviderName
@@ -123,9 +124,6 @@ class GraphSettings(BaseModel):
     human_in_the_loop_safe_mode: Annotated[
         bool, BeforeValidator(lambda v: v if v is not None else True)
     ] = True
-    sensitive_action_safe_mode: Annotated[
-        bool, BeforeValidator(lambda v: v if v is not None else False)
-    ] = False
     builder_chat_session_id: str | None = None
 
 
@@ -264,6 +262,8 @@ class NodeModel(Node):
         # as the model it runs, so the builder shows, and saves, that one.
         if moved := own_model_replacements(node.agentBlockId, input_default):
             input_default = {**input_default, **moved}
+        if block := get_block_definition(node.agentBlockId):
+            input_default = block.input_schema.fill_omitted_input(input_default)
         obj = NodeModel(
             id=node.id,
             block_id=node.agentBlockId,
@@ -426,13 +426,6 @@ class BaseGraph(GraphBaseMeta):
             node.block_id
             for node in self.nodes
             if node.block.block_type == BlockType.HUMAN_IN_THE_LOOP
-        )
-
-    @computed_field
-    @property
-    def has_sensitive_action(self) -> bool:
-        return any(
-            node.block_id for node in self.nodes if node.block.is_irreversible_action
         )
 
     @property
@@ -3292,7 +3285,7 @@ async def get_graph_settings(
     """
     # Archived entries stay eligible -- an archived agent still runs -- but the
     # running version's own entry wins, so a hidden version can never turn the
-    # user's sensitive_action_safe_mode back off.
+    # user's human_in_the_loop_safe_mode back off.
     lib = None
     if graph_version is not None:
         lib = await LibraryAgent.prisma().find_first(
@@ -3651,7 +3644,11 @@ async def create_graph(
     """Save *graph*, numbered after its latest version. *save_key*, when
     given, is stored on the version saved (not its sub-graphs'): one save of
     a version, which a second save under the same key is refused as
-    (`UniqueViolationError`)."""
+    (`UniqueViolationError`). Without an organization it is saved in the
+    user's personal organization and its default team (`tenancy_for_new_row`)."""
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     await _create_graph_with_barriers(
         graph,
         user_id,
@@ -3701,6 +3698,9 @@ async def fork_graph(
     await clear_sub_graph_refs_owned_by(graph, user_id)
     graph.validate_graph(for_run=False)
 
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     await _create_graph_with_barriers(
         graph,
         user_id,
@@ -3708,6 +3708,7 @@ async def fork_graph(
         team_id=team_id,
     )
 
+    graph.organization_id, graph.team_id = organization_id, team_id
     return graph
 
 
@@ -3730,10 +3731,13 @@ async def copy_graph(
     Copies a graph to a (possibly different) team within an org.
 
     Unlike fork_graph, copy_graph preserves the original graph name
-    and accepts a target_team_id for cross-team copying. The source is read
-    in the org and team it is copied from, where the user can see it (their
-    own, or a listing in their library there).
+    and accepts a target_team_id for cross-team copying, which needs the
+    organization the team is in. The source is read in the org and team it is
+    copied from, where the user can see it (their own, or a listing in their
+    library there).
     """
+    if target_team_id and not organization_id:
+        raise ValueError("A copy into a team needs the team's organization")
     graph = await get_graph(
         graph_id,
         graph_version,
@@ -3752,6 +3756,9 @@ async def copy_graph(
     await clear_sub_graph_refs_owned_by(graph, user_id)
     graph.validate_graph(for_run=False)
 
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     dest_team = target_team_id or team_id
 
     await _create_graph_with_barriers(
@@ -3761,6 +3768,7 @@ async def copy_graph(
         team_id=dest_team,
     )
 
+    graph.organization_id, graph.team_id = organization_id, dest_team
     return graph
 
 
@@ -3768,7 +3776,7 @@ async def _create_graph_with_barriers(
     graph: Graph,
     user_id: str,
     *,
-    organization_id: str | None,
+    organization_id: str,
     team_id: str | None,
     save_key: str | None = None,
 ) -> None:
@@ -3805,7 +3813,7 @@ async def __create_graph(
     graph: Graph,
     user_id: str,
     *,
-    organization_id: str | None = None,
+    organization_id: str,
     team_id: str | None = None,
     save_key: str | None = None,
 ):
@@ -3836,9 +3844,7 @@ async def __create_graph(
         )
 
     # As the database stores it, so the exact checks below agree with it.
-    organization_id, team_id = await canonical_personal_scope(
-        organization_id, team_id, tx
-    )
+    _, team_id = await canonical_personal_scope(organization_id, team_id, tx)
 
     # Reject unsafe dynamic pin names before anything is written, so no save
     # path (route, fork, copy, copilot) can persist one. The use-site guards in
@@ -3898,7 +3904,6 @@ async def __create_graph(
                 createdByUserId=user_id,
                 forkedFromId=graph.forked_from_id,
                 forkedFromVersion=graph.forked_from_version,
-                # Tenancy dual-write fields
                 organizationId=organization_id,
                 teamId=team_id,
                 # The save that made it, on the version saved, not its
