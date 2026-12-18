@@ -12,6 +12,7 @@ import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useCopilotUIStore } from "../../../../store";
 import { ArtifactPanel } from "../../../ArtifactPanel/ArtifactPanel";
+import { CopilotChatActionsProvider } from "../../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { MessagePartRenderer } from "../MessagePartRenderer";
 
 type Part = UIMessage<unknown, UIDataTypes, UITools>["parts"][number];
@@ -135,7 +136,7 @@ describe("a link to one of the user's pages in Otto's reply", () => {
 
   it.each([
     ["the Pages flag is off", false, false],
-    ["the chat is a shared, read-only copy", true, true],
+    ["the chat is read-only", true, true],
   ])("leaves the link a plain link when %s", async (_, pagesOn, readOnly) => {
     flags.pages = pagesOn;
     renderReply(`[Competitors](/pages/${PAGE_ID})`, readOnly);
@@ -145,6 +146,25 @@ describe("a link to one of the user's pages in Otto's reply", () => {
       screen.queryByRole("button", { name: "Competitors Page" }),
     ).toBeNull();
     expect(openedArtifact()).toBeNull();
+  });
+
+  it("shows a page link in a shared chat as its text, with no card", async () => {
+    const text = `See [Competitors](/pages/${PAGE_ID}).`;
+    render(
+      <CopilotChatActionsProvider onSend={vi.fn()} chatSurface="share">
+        <MessagePartRenderer
+          part={{ type: "text", text } as Part}
+          messageID="m1"
+          partIndex={0}
+        />
+      </CopilotChatActionsProvider>,
+    );
+
+    expect(await screen.findByText("See Competitors.")).toBeDefined();
+    expect(screen.queryByRole("link", { name: "Competitors" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Competitors Page" }),
+    ).toBeNull();
   });
 
   it("ignores a link to another site's /pages path and a partial page id", async () => {

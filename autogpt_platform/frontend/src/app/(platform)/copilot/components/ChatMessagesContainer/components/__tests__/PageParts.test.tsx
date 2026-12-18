@@ -110,8 +110,15 @@ describe("page preview card", () => {
 
   it("draws a saved page in a shared chat, whose viewer can't open it", () => {
     const page = { ...output.page, id: "page-1", revision: 1 };
+    const reply = {
+      type: "text",
+      text: "See [Competitors](/pages/7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f).",
+    } as unknown as MessagePart;
     renderParts(
-      [pagePart({ output: { ...output, saved: true, clipped: true, page } })],
+      [
+        pagePart({ output: { ...output, saved: true, clipped: true, page } }),
+        reply,
+      ],
       true,
       "share",
     );
@@ -123,6 +130,8 @@ describe("page preview card", () => {
     ).toBeDefined();
     expect(screen.queryByRole("button", { name: "Posts Page" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Open it in Pages" })).toBeNull();
+    expect(screen.getByText("See Competitors.")).toBeDefined();
+    expect(screen.queryByRole("link", { name: "Competitors" })).toBeNull();
   });
 
   it("refuses to apply a preview of a page that has moved on", async () => {

@@ -9,7 +9,10 @@ import { Text } from "@/components/atoms/Text/Text";
 import type { ToolUIPart } from "ai";
 import { useState } from "react";
 import { ArtifactCard } from "../ArtifactCard/ArtifactCard";
-import { pageArtifactRef } from "../ChatMessagesContainer/pageLinks";
+import {
+  pageArtifactRef,
+  pagesOpenIn,
+} from "../ChatMessagesContainer/pageLinks";
 import { useCopilotChatActions } from "../CopilotChatActionsProvider/useCopilotChatActions";
 import { GenericTool } from "../GenericTool/GenericTool";
 import {
@@ -48,7 +51,7 @@ export function DesignPage({ part, canAct, isCurrentlyStreaming }: Props) {
     isOutdated(output.page, output.session_id, stored.data?.pages);
   // A shared chat's viewer can't open the owner's page, so it's drawn here instead.
   const opensInPanel = Boolean(
-    output.saved && output.page.id && chatSurface !== "share",
+    output.saved && output.page.id && pagesOpenIn(chatSurface),
   );
 
   function send(message: string) {
