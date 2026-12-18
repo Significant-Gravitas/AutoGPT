@@ -160,10 +160,31 @@ async def test_weekly_reset_lifts_a_pause_the_weekly_budget_caused(mocker) -> No
 
 
 @pytest.mark.asyncio
+async def test_weekly_reset_finishes_a_resume_that_was_cut_off(mocker) -> None:
+    """A resume that cleared the pause column but died before closing the
+    pause event (and waking the memory crons) is finished by the reset."""
+    _expert_client(mocker, paused_at=None)
+    mocker.patch.object(
+        experts_db, "reset_window_spend", new=AsyncMock(return_value=True)
+    )
+    mocker.patch.object(
+        scheduling, "has_open_weekly_budget_pause", new=AsyncMock(return_value=True)
+    )
+    resume = mocker.patch.object(
+        scheduling, "resume_expert_schedules", new=AsyncMock(return_value=True)
+    )
+    mocker.patch.object(experts_db, "get_expert", new=AsyncMock(return_value="expert"))
+
+    await experts_db.reset_budget_window("owner", "expert-1", "week")
+
+    resume.assert_awaited_once_with("owner", "expert-1", reset_counters=False)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("window", "paused_at", "weekly_pause"),
     [
-        ("week", None, True),  # not paused: nothing to resume
+        ("week", None, False),  # not paused: nothing to resume
         ("week", datetime(2026, 9, 9, tzinfo=UTC), False),  # manual pause stays
         ("day", datetime(2026, 9, 9, tzinfo=UTC), True),  # short windows never resume
     ],

@@ -663,6 +663,9 @@ async def update_expert_budget(
 
 @router.post(
     "/{expert_id}/budget/reset",
+    # A reset lets the expert spend again at once, and the weekly one lifts
+    # the budget pause, as the paywalled Resume does.
+    dependencies=[Depends(enforce_payment_paywall)],
     operation_id="reset_expert_budget_window",
     responses={
         404: {"description": "Expert not found"},
@@ -674,6 +677,8 @@ async def reset_expert_budget_window(
     request: ExpertBudgetReset,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> Expert:
+    """Restart one spend window's counter; the weekly one also lifts a pause
+    the weekly budget caused. Billing is unaffected."""
     try:
         return await experts_db.reset_budget_window(user_id, expert_id, request.window)
     except experts_db.ExpertNotFoundError as e:

@@ -9305,6 +9305,7 @@
       "post": {
         "tags": ["v2", "experts", "experts", "private"],
         "summary": "Reset Expert Budget Window",
+        "description": "Restart one spend window's counter; the weekly one also lifts a pause\nthe weekly budget caused. Billing is unaffected.",
         "operationId": "reset_expert_budget_window",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [

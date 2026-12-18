@@ -26,6 +26,7 @@ from backend.data.expert_spend import (
     get_weekly_spend,
     reset_weekly_spend,
     spend_key,
+    spend_now,
     window_end,
 )
 from backend.data.model import CredentialsMetaInput
@@ -641,7 +642,7 @@ async def _post_window_message(
 ) -> None:
     """Tell the owner a short limit stopped a run. Deduped per expert per
     window bucket via the deterministic message id; never raises."""
-    now = datetime.now(timezone.utc)
+    now = spend_now()
     label = _WINDOW_LABELS[window]
     bucket = spend_key(expert.id, window, now).rsplit(":", 1)[-1]
     message_id = str(

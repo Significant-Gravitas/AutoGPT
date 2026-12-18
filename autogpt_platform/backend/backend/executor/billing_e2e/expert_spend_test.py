@@ -1,9 +1,12 @@
 """Everything an expert's work costs shows on the Team page and counts against
-the expert's weekly budget.
+the expert's weekly budget, and against its daily and 5-hour limits when the
+owner sets them.
 
 A chat with an expert is the expert's work, as are the workflows it runs, so
 both are its spend: the figure the Team page shows for it this week, and the
-one its weekly budget is checked against before each run it starts.
+one its weekly budget is checked against before each run it starts. A daily
+or 5-hour limit that is used up stops the expert's next run without pausing
+its schedules, until the owner resets it or its window ends.
 
 The chat goes the way a user's does on the baseline engine: three turns, one
 of them a tool round, against a fake model provider on localhost that keeps
@@ -21,14 +24,14 @@ shows what was billed rounded up to whole credits (100 credits = $1).
 import math
 import textwrap
 from collections.abc import AsyncIterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import prisma.models
 import pytest
 import pytest_asyncio
 
 from backend.api.features.experts import routes as expert_routes
-from backend.api.features.experts.models import Expert
+from backend.api.features.experts.models import Expert, ExpertBudgetReset
 from backend.api.model import CreateGraph
 from backend.copilot.baseline import service as baseline_service
 from backend.copilot.billing_e2e.baseline_turns import BaselineTurns
@@ -104,10 +107,9 @@ async def experts() -> AsyncIterator[list[str]]:
     await prisma.models.Expert.prisma().delete_many(where={"id": {"in": made}})
     redis = await get_redis_async()
     for expert_id in made:
-        await redis.delete(
-            expert_spend.spend_key(expert_id, "week", SPEND_NOW),
-            expert_spend.spend_key(expert_id, "day", SPEND_NOW),
-        )
+        # Every window's counter, at every time a test set, and its reset time.
+        async for key in redis.scan_iter(match=f"*{expert_id}*"):
+            await redis.delete(key)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -174,14 +176,107 @@ async def test_an_experts_chat_and_workflow_spend_add_up_on_the_team_page(
     assert card.weekly_spend == math.ceil(chat + paid)
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_spent_daily_limit_stops_the_experts_runs_until_the_owner_resets_it(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch, experts: list[str]
+):
+    """One workflow run uses the expert's whole daily limit. Its next run is
+    refused, naming the limit, and its schedules stay on; the Team page shows
+    the day's spend and when it resets. The owner's Reset starts the day's
+    count over and the expert runs again, while the week keeps what it was
+    billed."""
+    _bill_credits_on_the_platform_key(monkeypatch)
+    user_id = await _user_with_credits()
+    expert_id = await _expert_of(
+        user_id, experts, weekly_budget=0, daily_budget=CREDITS_PER_RUN
+    )
+    graph = await server.agent_server.test_create_graph(
+        CreateGraph(graph=_text_nodes(1)), user_id
+    )
+
+    async with FakeOpenRouter() as openrouter:
+        run_entry = await _start_expert_run(graph, user_id, expert_id, monkeypatch)
+        await _run_on_an_executor_pod(
+            run_entry, openrouter.url, EXECUTOR_POD_AT_SPEND_NOW
+        )
+
+    card = await _team_card(user_id, expert_id)
+    assert (card.daily_spend, card.daily_budget) == (CREDITS_PER_RUN, CREDITS_PER_RUN)
+    assert card.daily_resets_at == datetime(2026, 9, 10, tzinfo=timezone.utc)
+    with pytest.raises(ExpertRunPausedError, match="daily credit limit"):
+        await _start_expert_run(graph, user_id, expert_id, monkeypatch)
+    assert (await _team_card(user_id, expert_id)).schedules_paused_at is None
+
+    await expert_routes.reset_expert_budget_window(
+        expert_id, ExpertBudgetReset(window="day"), user_id=user_id
+    )
+
+    card = await _team_card(user_id, expert_id)
+    assert (card.daily_spend, card.weekly_spend) == (0, CREDITS_PER_RUN)
+    await _start_expert_run(graph, user_id, expert_id, monkeypatch)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_spent_five_hour_limit_lifts_when_the_next_window_starts(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch, experts: list[str]
+):
+    """One workflow run uses the expert's whole 5-hour limit, so its next run
+    is refused until the window ends, at the time the Team page shows. Five
+    hours later a new window has started from zero and the expert runs
+    again; the day still counts the first run."""
+    _bill_credits_on_the_platform_key(monkeypatch)
+    user_id = await _user_with_credits()
+    expert_id = await _expert_of(
+        user_id, experts, weekly_budget=0, five_hour_budget=CREDITS_PER_RUN
+    )
+    graph = await server.agent_server.test_create_graph(
+        CreateGraph(graph=_text_nodes(1)), user_id
+    )
+
+    async with FakeOpenRouter() as openrouter:
+        run_entry = await _start_expert_run(graph, user_id, expert_id, monkeypatch)
+        await _run_on_an_executor_pod(
+            run_entry, openrouter.url, EXECUTOR_POD_AT_SPEND_NOW
+        )
+
+    card = await _team_card(user_id, expert_id)
+    assert card.five_hour_spend == CREDITS_PER_RUN
+    window_ends = card.five_hour_resets_at
+    assert window_ends == datetime(2026, 9, 9, 20, tzinfo=timezone.utc)
+    with pytest.raises(ExpertRunPausedError, match="5-hour credit limit"):
+        await _start_expert_run(graph, user_id, expert_id, monkeypatch)
+
+    later = SPEND_NOW + timedelta(hours=5)
+
+    class _FiveHoursLater(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return later
+
+    monkeypatch.setattr(expert_spend, "datetime", _FiveHoursLater)
+
+    card = await _team_card(user_id, expert_id)
+    assert (card.five_hour_spend, card.daily_spend) == (0, CREDITS_PER_RUN)
+    assert card.five_hour_resets_at == window_ends + timedelta(hours=5)
+    await _start_expert_run(graph, user_id, expert_id, monkeypatch)
+
+
 async def _user_with_credits() -> str:
     user_id = await _new_user()
     await UserCredit().grant_credits(user_id, 1_000, "expert spend e2e")
     return user_id
 
 
-async def _expert_of(user_id: str, experts: list[str], *, weekly_budget: int) -> str:
-    """A hired expert of the user's own, with its weekly budget in credits."""
+async def _expert_of(
+    user_id: str,
+    experts: list[str],
+    *,
+    weekly_budget: int,
+    daily_budget: int | None = None,
+    five_hour_budget: int | None = None,
+) -> str:
+    """A hired expert of the user's own, with its weekly budget and optional
+    daily and 5-hour limits in credits."""
     expert = await prisma.models.Expert.prisma().create(
         data={
             "ownerUserId": user_id,
@@ -189,6 +284,8 @@ async def _expert_of(user_id: str, experts: list[str], *, weekly_budget: int) ->
             "role": "Researcher",
             "identity": "Nova looks things up for the user.",
             "weeklyBudget": weekly_budget,
+            "dailyBudget": daily_budget,
+            "fiveHourBudget": five_hour_budget,
         }
     )
     experts.append(expert.id)
