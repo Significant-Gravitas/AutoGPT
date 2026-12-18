@@ -110,7 +110,9 @@ function SectionBody({ section, live }: Props) {
     case "collection_table":
       return (
         <div className="flex flex-col gap-2">
+          {/* Sections are keyed by position, so a moved one must not keep another's draft. */}
           <CollectionTable
+            key={section.collection_id}
             collectionID={section.collection_id}
             columns={section.columns}
             rows={section.rows}

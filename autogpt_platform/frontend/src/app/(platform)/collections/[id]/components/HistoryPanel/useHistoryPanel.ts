@@ -42,6 +42,8 @@ export function useHistoryPanel(collectionID: string) {
     writer,
     setWriter,
     isLoading: pages.isLoading,
+    loadError: pages.error ? pages.error.message : null,
+    retry: () => pages.refetch(),
     hasMore: pages.hasNextPage,
     isLoadingMore: pages.isFetchingNextPage,
     loadMore: () => pages.fetchNextPage(),

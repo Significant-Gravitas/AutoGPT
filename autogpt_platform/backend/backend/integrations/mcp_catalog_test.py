@@ -316,6 +316,154 @@ def test_hubspot_effect_map_names_exactly_the_published_tools():
     assert mcp_tool_effect("https://mcp.hubspot.com", "manage_onboarding") is None
 
 
+def test_mercury_money_movement_and_deletes_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_mercury"]
+    assert sorted(effects.irreversible) == sorted(
+        [
+            "requestSendMoney",
+            "requestTransferMoney",
+            "archiveBudget",
+            "approveReimbursement",
+            "cancelReimbursement",
+            "denyReimbursement",
+            "markReimbursementPaid",
+            "deleteBooksCategorizationRule",
+            "bulkDeleteBooksJournalEntries",
+            "deleteBooksLedgers",
+            "deleteBooksPaymentApplications",
+            "createBooksClose",
+        ]
+    )
+
+
+def test_clickup_posts_deletes_and_merges_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_clickup"]
+    assert sorted(effects.irreversible) == sorted(
+        [
+            "clickup_delete_task",
+            "clickup_merge_tasks",
+            "clickup_attach_task_file",
+            "clickup_create_comment",
+            "clickup_create_task_comment",
+            "clickup_update_comment",
+            "clickup_delete_comment",
+            "clickup_update_document_page",
+            "clickup_send_chat_message",
+            "clickup_update_chat_message",
+        ]
+    )
+    assert "clickup_execute_operator" in effects.external
+
+
+def test_mixpanel_deletes_and_merges_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_mixpanel"]
+    assert sorted(effects.irreversible) == sorted(
+        [
+            "Delete-Dashboard",
+            "Delete-Tag",
+            "Delete-Tracking-Plan",
+            "Delete-Cohort",
+            "Merge-Group",
+        ]
+    )
+    assert "Update-Feature-Flag" in effects.external
+
+
+def test_mixpanel_offers_a_server_for_each_region():
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_mixpanel")
+    urls = {o.label: o.url for o in entry.mcp_server.server_url_options}
+    assert urls == {
+        "US": "https://mcp.mixpanel.com/mcp",
+        "EU": "https://mcp-eu.mixpanel.com/mcp",
+        "IN": "https://mcp-in.mixpanel.com/mcp",
+    }
+    for url in urls.values():
+        found = get_mcp_catalog_entry_for_url(url)
+        assert found is not None and found.name == "mcp_mixpanel"
+
+
+def test_datadog_deletes_cancels_and_outbound_actions_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_datadog"]
+    assert "delete_datadog_dashboard" in effects.irreversible
+    assert "delete_datadog_workflow" in effects.irreversible
+    assert "execute_datadog_workflow" in effects.irreversible
+    assert "send_message_to_chat" in effects.irreversible
+    assert "create_oncall_page" in effects.irreversible
+    assert "cancel_fleet_deployment" in effects.irreversible
+    every_tool = {*effects.read, *effects.external, *effects.irreversible}
+    assert all(
+        t in effects.irreversible
+        for t in every_tool
+        if t.startswith(("delete_", "cancel_"))
+    )
+    assert "create_datadog_monitor" in effects.external
+    assert "search_datadog_logs" in effects.read
+
+
+def test_datadog_offers_a_server_for_each_site():
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_datadog")
+    urls = {o.label: o.url for o in entry.mcp_server.server_url_options}
+    assert urls == {
+        "US1": "https://mcp.datadoghq.com/v1/mcp",
+        "US3": "https://mcp.us3.datadoghq.com/v1/mcp",
+        "US5": "https://mcp.us5.datadoghq.com/v1/mcp",
+        "EU1": "https://mcp.datadoghq.eu/v1/mcp",
+        "AP1": "https://mcp.ap1.datadoghq.com/v1/mcp",
+        "AP2": "https://mcp.ap2.datadoghq.com/v1/mcp",
+        "UK1": "https://mcp.uk1.datadoghq.com/v1/mcp",
+    }
+    for url in urls.values():
+        found = get_mcp_catalog_entry_for_url(url)
+        assert found is not None and found.name == "mcp_datadog"
+
+
+def test_netlify_env_var_form_and_install_changes_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_netlify"]
+    assert sorted(effects.irreversible) == sorted(
+        [
+            "netlify-project-services-updater",
+            "netlify-extension-services-updater",
+            "netlify-project-manage-env-vars",
+            "netlify-project-manage-form-submissions",
+            "netlify-project-update-project-name",
+            "netlify-project-update-visitor-access-controls",
+            "netlify-extension-change-extension-installation",
+        ]
+    )
+    assert "netlify-deploy-services-updater" in effects.external
+    assert "netlify-project-services-reader" in effects.read
+
+
+def test_netlify_previous_server_url_still_finds_the_entry():
+    entry = get_mcp_catalog_entry_for_url("https://netlify-mcp.netlify.app/mcp")
+    assert entry is not None and entry.name == "mcp_netlify"
+    current = get_mcp_catalog_entry_for_url("https://mcp.netlify.com/mcp")
+    assert current is not None and current.name == "mcp_netlify"
+
+
+def test_launchdarkly_deletes_and_experiment_stops_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_launchdarkly"]
+    for tool in (
+        "delete-flag",
+        "delete-segment",
+        "start-experiment-iteration",
+        "stop-experiment-iteration",
+        "copy-flag-config",
+    ):
+        assert tool in effects.irreversible
+    assert "toggle-flag" in effects.external
+    assert "create-flag" in effects.external
+    assert "get-flags" in effects.read
+    assert "invite-members" in effects.read
+
+
+def test_launchdarkly_is_connected_through_its_plain_hosted_url():
+    entry = get_mcp_catalog_entry_for_url("https://mcp.launchdarkly.com/mcp")
+    assert entry is not None and entry.name == "mcp_launchdarkly"
+    assert entry.mcp_server.auth_methods == ["oauth"]
+    assert "?" not in (entry.mcp_server.server_url or "")
+
+
 def test_no_catalogued_server_is_limited_to_read_access():
     for entry in get_mcp_catalog():
         server = entry.mcp_server
@@ -543,6 +691,42 @@ def test_a_tool_cannot_carry_two_effects():
         ("https://mcp.ramp.com/mcp", "ramp_issue_one_off_funds", "irreversible"),
         ("https://mcp.ramp.com/mcp", "ramp_approve_or_reject_bill", "irreversible"),
         ("https://mcp.ramp.com/mcp", "ramp_redeem_statement_credit", "irreversible"),
+        ("https://mcp.mercury.com/mcp", "listTransactions", "read"),
+        ("https://mcp.mercury.com/mcp", "updateTransaction", "external"),
+        ("https://mcp.mercury.com/mcp", "requestSendMoney", "irreversible"),
+        ("https://mcp.mercury.com/mcp", "approveReimbursement", "irreversible"),
+        ("https://mcp.mercury.com/mcp", "cancelReimbursement", "irreversible"),
+        ("https://mcp.mercury.com/mcp", "not_published", None),
+        ("https://mcp.clickup.com/mcp", "clickup_get_task", "read"),
+        ("https://mcp.clickup.com/mcp", "clickup_update_task", "external"),
+        ("https://mcp.clickup.com/mcp", "clickup_send_chat_message", "irreversible"),
+        ("https://mcp.clickup.com/mcp", "clickup_delete_task", "irreversible"),
+        ("https://mcp.clickup.com/mcp", "not_published", None),
+        ("https://mcp.mixpanel.com/mcp", "Run-Query", "read"),
+        ("https://mcp-eu.mixpanel.com/mcp", "Update-Dashboard", "external"),
+        ("https://mcp-in.mixpanel.com/mcp", "Delete-Cohort", "irreversible"),
+        ("https://mcp.mixpanel.com/mcp", "Merge-Group", "irreversible"),
+        ("https://mcp.mixpanel.com/mcp", "not_published", None),
+        ("https://mcp.datadoghq.com/v1/mcp", "search_datadog_logs", "read"),
+        ("https://mcp.datadoghq.eu/v1/mcp", "update_datadog_monitor", None),
+        ("https://mcp.ap1.datadoghq.com/v1/mcp", "create_datadog_monitor", "external"),
+        (
+            "https://mcp.us5.datadoghq.com/v1/mcp",
+            "delete_datadog_dashboard",
+            "irreversible",
+        ),
+        ("https://mcp.netlify.com/mcp", "netlify-deploy-services-reader", "read"),
+        ("https://mcp.netlify.com/mcp", "netlify-deploy-services-updater", "external"),
+        (
+            "https://netlify-mcp.netlify.app/mcp",
+            "netlify-project-manage-env-vars",
+            "irreversible",
+        ),
+        ("https://mcp.netlify.com/mcp", "not_published", None),
+        ("https://mcp.launchdarkly.com/mcp", "get-flags", "read"),
+        ("https://mcp.launchdarkly.com/mcp", "toggle-flag", "external"),
+        ("https://mcp.launchdarkly.com/mcp", "delete-flag", "irreversible"),
+        ("https://mcp.launchdarkly.com/mcp", "not_published", None),
         ("https://mcp.example.com/mcp", "get_things", None),
     ],
 )

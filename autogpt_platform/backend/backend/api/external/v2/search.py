@@ -13,8 +13,11 @@ from starlette import status
 
 from backend.api.features.library import db as library_db
 from backend.api.features.search.hybrid_search import (
+    SEARCH_QUERY_CUT_NOTICE,
     HybridSearchRow,
+    bound_search_query,
     unified_hybrid_search,
+    without_flagged_blocks,
 )
 
 from .models import MarketplaceSearchResult, SearchContentType
@@ -68,17 +71,20 @@ async def search(
     if SearchContentType.LIBRARY_AGENT in requested:
         await assert_resource_role(auth)
 
+    # Below the checks above, so a request they refuse logs no cut.
+    bounded_query, query_was_cut = bound_search_query(query, user_id=auth.user_id)
+
     results, total_count = await unified_hybrid_search(
-        query=query,
+        query=bounded_query,
         content_types=[ContentType(t.value) for t in requested],
         category=category,
         page=page.page,
         page_size=page.limit,
         user_id=auth.user_id,
     )
-    results = await _in_tenant_results(results, auth)
+    results = await _in_tenant_results(without_flagged_blocks(results), auth)
 
-    return page.paged(
+    results_page = page.paged(
         [
             MarketplaceSearchResult(
                 content_type=SearchContentType(r["content_type"]),
@@ -92,6 +98,9 @@ async def search(
         ],
         total_count=total_count,
     )
+    if query_was_cut:
+        results_page.notices = [SEARCH_QUERY_CUT_NOTICE]
+    return results_page
 
 
 async def _in_tenant_results(

@@ -12,6 +12,9 @@ import { RowSheet } from "../RowSheet/RowSheet";
 import { useRowSheet } from "../RowSheet/useRowSheet";
 import { NO_VALUE, useCollectionBoard } from "./useCollectionBoard";
 
+// Radix refuses "" as a choice, so options go by position and "No value" by a word.
+const CLEARED = "none";
+
 interface Props {
   section: PageCollectionBoard;
   canEdit: boolean;
@@ -101,10 +104,20 @@ export function CollectionBoard({
                         hideLabel
                         size="small"
                         wrapperClassName="!mb-0"
-                        value={column.option ?? ""}
-                        placeholder={NO_VALUE}
-                        options={options.map((o) => ({ value: o, label: o }))}
-                        onValueChange={(next) => board.move(row, next)}
+                        value={choiceOf(options, column.option)}
+                        options={[
+                          ...options.map((o, i) => ({
+                            value: String(i),
+                            label: o,
+                          })),
+                          { value: CLEARED, label: NO_VALUE },
+                        ]}
+                        onValueChange={(next) =>
+                          board.move(
+                            row,
+                            next === CLEARED ? null : options[Number(next)],
+                          )
+                        }
                       />
                     )
                   }
@@ -141,4 +154,8 @@ export function CollectionBoard({
       )}
     </div>
   );
+}
+
+function choiceOf(options: string[], option: string | null) {
+  return option === null ? CLEARED : String(options.indexOf(option));
 }

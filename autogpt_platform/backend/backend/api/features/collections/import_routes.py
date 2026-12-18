@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, File, Form, Security, UploadFile
 from pydantic import ValidationError
 
 from backend.api.features.workspace.service import read_within_size_limit
+from backend.api.middleware.body_limit import MULTIPART_OVERHEAD, request_body_limit
 from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data.collections import importing
 from backend.data.collections.import_model import (
@@ -28,6 +29,7 @@ router = APIRouter(
 )
 
 _IMPORT_MB = MAX_IMPORT_BYTES // (1024 * 1024)
+_IMPORT_BODY_BYTES = MAX_IMPORT_BYTES + MULTIPART_OVERHEAD
 
 
 @router.post(
@@ -35,6 +37,7 @@ _IMPORT_MB = MAX_IMPORT_BYTES // (1024 * 1024)
     operation_id="preview_collection_import",
     dependencies=[Depends(enforce_payment_paywall)],
 )
+@request_body_limit(_IMPORT_BODY_BYTES)
 async def preview_import(
     file: Annotated[UploadFile, File()],
     collection_id: Annotated[str | None, Form(max_length=64)] = None,
@@ -51,6 +54,7 @@ async def preview_import(
     operation_id="import_collection_csv",
     dependencies=[Depends(enforce_payment_paywall)],
 )
+@request_body_limit(_IMPORT_BODY_BYTES)
 async def import_csv(
     file: Annotated[UploadFile, File()],
     settings: Annotated[str, Form(max_length=20_000)],

@@ -2,8 +2,10 @@ import { useListCollectionRowRelated } from "@/app/api/__generated__/endpoints/c
 import type { RelatedRows } from "@/app/api/__generated__/models/relatedRows";
 import { okData } from "@/app/api/helpers";
 import { Button } from "@/components/atoms/Button/Button";
+import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
-import type { TableRow } from "../../CollectionTable/helpers";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+import { fieldValue, type TableRow } from "../../CollectionTable/helpers";
 
 interface Props {
   collectionID: string;
@@ -53,19 +55,28 @@ export function RelatedList({
           Add
         </Button>
       </div>
-      <ul className="flex flex-col gap-0.5">
-        {found.map((row) => (
-          <li key={row.id}>
-            <Button
-              size="inline"
-              variant="link"
-              onClick={() => onOpenRow(related.collection_id, row.id)}
-            >
-              {relatedTitle(related, row)}
-            </Button>
-          </li>
-        ))}
-      </ul>
+      {rows.isLoading ? (
+        <Skeleton className="h-5 w-40" />
+      ) : rows.isError ? (
+        <ErrorCard
+          context={`the ${related.collection_name} rows linking here`}
+          onRetry={() => void rows.refetch()}
+        />
+      ) : (
+        <ul className="flex flex-col gap-0.5">
+          {found.map((row) => (
+            <li key={row.id}>
+              <Button
+                size="inline"
+                variant="link"
+                onClick={() => onOpenRow(related.collection_id, row.id)}
+              >
+                {relatedTitle(related, row)}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
       {related.count > found.length && found.length ? (
         <Text variant="small" tone="secondary">
           {related.count - found.length} more
@@ -76,6 +87,8 @@ export function RelatedList({
 }
 
 function relatedTitle(related: RelatedRows, row: TableRow) {
-  const value = related.title_field ? row.values[related.title_field] : null;
+  const value = related.title_field
+    ? fieldValue(row, related.title_field)
+    : null;
   return (typeof value === "string" && value) || row.key || "Untitled";
 }

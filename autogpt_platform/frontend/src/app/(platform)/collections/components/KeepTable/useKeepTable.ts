@@ -86,11 +86,16 @@ function defaultName(title?: string | null) {
 function keptToast(result: ImportResult) {
   const added = result.added ?? 0;
   const skipped = result.skipped ?? 0;
-  return {
-    title: `Kept as ${result.collection.name}`,
-    description:
-      `${added.toLocaleString("en-US")} ${added === 1 ? "row" : "rows"}` +
-      (skipped ? `, ${skipped} skipped` : "") +
-      ". Find it under Pages, in Collections.",
-  };
+  const summary =
+    `${added.toLocaleString("en-US")} ${added === 1 ? "row" : "rows"}` +
+    (skipped ? `, ${skipped} skipped` : "") +
+    ". Find it under Pages, in Collections.";
+  if (result.stopped) {
+    return {
+      title: `Keeping ${result.collection.name} stopped part way`,
+      description: `${result.stopped}. ${summary}`,
+      variant: "destructive" as const,
+    };
+  }
+  return { title: `Kept as ${result.collection.name}`, description: summary };
 }

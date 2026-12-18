@@ -22,8 +22,11 @@ export interface Held {
 
 /** The newer value waiting on a cell, or null; a held empty value counts. */
 export function heldOf(column: TableColumn, row: TableRow): Held | null {
-  if (!(column.field in (row.pending ?? {}))) return null;
-  const from = row.pending_from?.[column.field] ?? null;
+  // Own keys only: a field named "constructor" would find Object's otherwise.
+  if (!Object.hasOwn(row.pending ?? {}, column.field)) return null;
+  const from = Object.hasOwn(row.pending_from ?? {}, column.field)
+    ? (row.pending_from?.[column.field] ?? null)
+    : null;
   const value = row.pending?.[column.field];
   const theirs =
     column.type === "link" ? linkedText(value, from) : cellText(column, value);
@@ -100,11 +103,14 @@ export function sourceLink(source: Source) {
 
 /** After a choice the marker is gone: focus goes to the field's own control. */
 export function focusControl(container: Element | null) {
-  container
-    ?.querySelector<HTMLElement>(
+  // A cell that marks its control is focused there: a link cell's first button
+  // removes a link, and the next Enter would press it.
+  const control =
+    container?.querySelector<HTMLElement>("[data-cell-control]") ??
+    container?.querySelector<HTMLElement>(
       "button, input, textarea, [role=combobox], [role=checkbox]",
-    )
-    ?.focus();
+    );
+  control?.focus();
 }
 
 /** Fields with a newer value waiting that *shown* leaves out. */

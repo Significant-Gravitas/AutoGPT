@@ -1,4 +1,3 @@
-import type { FileRef } from "@/app/api/__generated__/models/fileRef";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Link } from "@/components/atoms/Link/Link";
@@ -14,8 +13,9 @@ import {
   fileRefs,
   hasPicture,
   MAX_FILES_PER_CELL,
-  pictureURL,
+  type FileRef,
 } from "./helpers";
+import { FilePicture } from "./FilePicture";
 import { useFileCell } from "./useFileCell";
 
 interface Props {
@@ -48,6 +48,7 @@ export function FileCell({
           key={ref.file_id}
           fileRef={ref}
           large={large}
+          disabled={cell.isWriting}
           onRemove={
             readOnly ? undefined : () => cell.remove(ref).then(() => undefined)
           }
@@ -74,6 +75,7 @@ export function FileCell({
             variant="ghost"
             leadingIcon={Attachment01Icon}
             loading={cell.uploading}
+            disabled={cell.isWriting}
             aria-label={`Add a file to ${label}`}
             withTooltip={false}
             onClick={() => cell.picker.current?.click()}
@@ -90,22 +92,22 @@ function FileChip({
   fileRef,
   label,
   large,
+  disabled,
   onRemove,
 }: {
   fileRef: FileRef;
   label: string;
   large: boolean;
+  disabled: boolean;
   onRemove?(): void;
 }) {
   const width = large ? 320 : 64;
   return (
     <div className="flex max-w-full flex-col gap-1">
       {hasPicture(fileRef) ? (
-        // eslint-disable-next-line @next/next/no-img-element -- the preview route sizes the picture
-        <img
-          src={pictureURL(fileRef, width)}
-          alt={fileRef.name}
-          loading="lazy"
+        <FilePicture
+          fileRef={fileRef}
+          width={width}
           className={cn(
             "rounded-md object-cover",
             large ? "max-h-64 w-full max-w-80" : "size-10",
@@ -133,6 +135,7 @@ function FileChip({
             shape="sharp"
             variant="ghost"
             aria-label={`Remove ${fileRef.name} from ${label}`}
+            disabled={disabled}
             onClick={onRemove}
           >
             <Icon icon={Cancel01Icon} size={12} />

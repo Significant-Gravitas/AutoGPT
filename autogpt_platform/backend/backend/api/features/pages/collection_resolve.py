@@ -49,6 +49,9 @@ from .sources import PageSources
 
 TABLE_PAGE_ROWS = 50
 BOARD_COLUMN_ROWS = 25
+# ChartBlock's own limits: 50 points, 60-character labels.
+CHART_POINTS = 50
+CHART_LABEL_CHARS = 60
 NO_VALUE = "No value"
 
 
@@ -59,9 +62,10 @@ async def resolve_collection(
     sources: PageSources,
     user_id: str,
     today: date,
+    zone: str,
 ) -> PageSection:
     by_name = _by_name(source.fields)
-    buttons = _buttons(section_buttons(section), sources)
+    buttons = _buttons(section_buttons(section), sources, by_name)
     button_fields = {f for b in section_buttons(section) for f in b.inputs.values()}
     # A button input one link away ("company.domain") is read through the link.
     keep = {
@@ -71,28 +75,29 @@ async def resolve_collection(
         "index": index,
         "collection_id": source.id,
         "collection_name": source.name,
+        "collection_named_from_outside": source.named_from_outside,
         "paused_rules": await source.paused_rules(user_id),
         "recomputing": source.recomputing,
     }
     if isinstance(section, CollectionTableSection):
         return await _table(
-            section, source, user_id, today, by_name, keep, buttons, base
+            section, source, user_id, today, zone, by_name, keep, buttons, base
         )
     if isinstance(section, CollectionNumbersSection):
         return await _numbers(section, source, user_id, today, by_name, base)
     if isinstance(section, CollectionBoardSection):
         return await _board(
-            section, source, user_id, today, by_name, keep, buttons, base
+            section, source, user_id, today, zone, by_name, keep, buttons, base
         )
     if isinstance(section, CollectionCardsSection):
         return await _cards(
-            section, source, user_id, today, by_name, keep, buttons, base
+            section, source, user_id, today, zone, by_name, keep, buttons, base
         )
     if isinstance(section, CollectionActivitySection):
         changes = await source.activity(user_id, section.limit)
         return PageCollectionActivity(
             kind="collection_activity",
-            columns=[_column(f) for f in source.fields],
+            columns=[_column(f, zone) for f in source.fields],
             changes=changes,
             **base,
         )
@@ -105,6 +110,7 @@ async def _table(
     source: RowSource,
     user_id: str,
     today: date,
+    zone: str,
     by_name: dict[str, CollectionField],
     keep: set[str],
     buttons: list[PageButton],
@@ -118,7 +124,7 @@ async def _table(
             sort=section.sort,
             limit=TABLE_PAGE_ROWS,
             today=today,
-            hops=_hops(keep),
+            hops=_hops(keep, by_name),
         ),
     )
     names = {field.name for field in shown} | keep
@@ -126,7 +132,7 @@ async def _table(
         kind="collection_table",
         **base,
         title=section.title,
-        columns=[_column(f) for f in shown],
+        columns=[_column(f, zone) for f in shown],
         dropped_columns=[c for c in section.columns if c.casefold() not in by_name],
         rows=[_only(row, names) for row in page.rows],
         total=page.total,
@@ -178,6 +184,7 @@ async def _board(
     source: RowSource,
     user_id: str,
     today: date,
+    zone: str,
     by_name: dict[str, CollectionField],
     keep: set[str],
     buttons: list[PageButton],
@@ -195,7 +202,7 @@ async def _board(
                     conditions=[*section.filter, _in_column(group, option)],
                     limit=BOARD_COLUMN_ROWS,
                     today=today,
-                    hops=_hops(keep),
+                    hops=_hops(keep, by_name),
                 ),
             )
             for option in options
@@ -218,8 +225,8 @@ async def _board(
         **base,
         title=section.title,
         group_by=group.name,
-        card_title=_column(title),
-        card_fields=[_column(f) for f in fields],
+        card_title=_column(title, zone),
+        card_fields=[_column(f, zone) for f in fields],
         image_field=next(iter(image), None),
         columns=columns,
         read_only=not (section.editable and source.writable),
@@ -232,6 +239,7 @@ async def _cards(
     source: RowSource,
     user_id: str,
     today: date,
+    zone: str,
     by_name: dict[str, CollectionField],
     keep: set[str],
     buttons: list[PageButton],
@@ -246,7 +254,7 @@ async def _cards(
             sort=section.sort,
             limit=section.limit,
             today=today,
-            hops=_hops(keep),
+            hops=_hops(keep, by_name),
         ),
     )
     image = _image(section.image_field, by_name)
@@ -255,8 +263,8 @@ async def _cards(
         kind="collection_cards",
         **base,
         title=section.title,
-        card_title=_column(title),
-        card_fields=[_column(f) for f in fields],
+        card_title=_column(title, zone),
+        card_fields=[_column(f, zone) for f in fields],
         image_field=next(iter(image), None),
         rows=[_only(row, names) for row in page.rows],
         total=page.total,
@@ -282,19 +290,24 @@ async def _chart(
         conditions=section.filter,
         today=today,
     )
+    # An average, min or max of no values has no point to plot; a sum of none is 0.
+    points = [g for g in groups if g.value is not None or section.value == "sum"]
     block, drills = None, []
-    if groups:
+    if points:
+        shown = points[-CHART_POINTS:]
         drills = [
             _drill([*section.filter, *_in_group(group, g.label, section.bucket)])
-            for g in groups
+            for g in shown
         ]
         name = "Rows" if section.value == "count" or measured is None else measured.name
         block = ChartBlock(
             type="chart",
-            title=section.title,
+            title=_with_count(section.title, len(shown), len(points)),
             kind=section.chart,
-            x_labels=[_group_label(g.label, section.bucket, group) for g in groups],
-            series=[ChartSeries(name=name, values=[g.value or 0.0 for g in groups])],
+            x_labels=[
+                _clip(_group_label(g.label, section.bucket, group)) for g in shown
+            ],
+            series=[ChartSeries(name=name, values=[g.value or 0.0 for g in shown])],
             unit=measured.unit if measured and section.value != "count" else None,
         )
     return PageCollectionChart(
@@ -306,19 +319,28 @@ async def _chart(
     )
 
 
-def _buttons(buttons: list[RowButton], sources: PageSources) -> list[PageButton]:
+def _buttons(
+    buttons: list[RowButton],
+    sources: PageSources,
+    by_name: dict[str, CollectionField],
+) -> list[PageButton]:
     resolved = []
     for button in buttons:
         target = sources.workflows.get(button.workflow)
         if target is None:
             continue
+        # Rows carry each field's current name, not a design's alias or casing.
+        inputs: dict[str, str] = {}
+        for name, field in button.inputs.items():
+            found = by_name.get(field.casefold())
+            inputs[name] = found.name if found else field
         resolved.append(
             PageButton(
                 label=button.label,
                 library_agent_id=target.id,
                 graph_id=target.graph_id,
                 graph_version=target.graph_version,
-                inputs=dict(button.inputs),
+                inputs=inputs,
             )
         )
     return resolved
@@ -359,12 +381,31 @@ def _group_label(label: str | None, bucket: str, field: CollectionField) -> str:
     return label
 
 
-def _column(field: CollectionField) -> PageTableColumn:
+def _clip(text: str) -> str:
+    if len(text) <= CHART_LABEL_CHARS:
+        return text
+    return text[: CHART_LABEL_CHARS - 1] + "…"
+
+
+def _with_count(title: str | None, shown: int, total: int) -> str | None:
+    if shown == total:
+        return title
+    note = f"{shown} of {total} points"
+    if not title:
+        return note
+    # Only the title is shortened: the note is all that says points were left out.
+    room = 120 - len(note) - 3
+    return f"{title if len(title) <= room else title[: room - 1] + '…'} · {note}"
+
+
+def _column(field: CollectionField, zone: str) -> PageTableColumn:
     return PageTableColumn(
         field=field.name,
         type=field.type,
+        zone=zone if field.type is FieldType.DATE else None,
         options=field.options,
         unit=field.unit,
+        named_from_outside=field.named_from_outside,
         target=field.target,
         many=field.many,
         formula=field.formula,
@@ -395,8 +436,9 @@ def _only(row: CollectionRowRecord, names: set[str]) -> CollectionRowRecord:
     )
 
 
-def _hops(keep: set[str]) -> list[str]:
-    return sorted(name for name in keep if "." in name)
+def _hops(keep: set[str], by_name: dict[str, CollectionField]) -> list[str]:
+    # A field's own name with a dot in it ("Company.f1") is that field, not a hop.
+    return sorted(n for n in keep if "." in n and n.casefold() not in by_name)
 
 
 def _number_text(value: float | None, field: CollectionField | None, op: str) -> str:

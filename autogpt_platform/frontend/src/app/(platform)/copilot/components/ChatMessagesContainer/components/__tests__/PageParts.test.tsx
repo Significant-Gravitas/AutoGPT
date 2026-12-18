@@ -11,6 +11,7 @@ import output from "../../../DesignPage/__tests__/pageOutput.json";
 import { APPLY_MESSAGE, DISCARD_MESSAGE } from "../../../DesignPage/helpers";
 import { CopilotChatActionsProvider } from "../../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { useCopilotUIStore } from "../../../../store";
+import type { CopilotChatSurface } from "../../../CopilotChatActionsProvider/useCopilotChatActions";
 import type { MessagePart } from "../../helpers";
 import { ChainMessageParts } from "../ChainMessageParts";
 
@@ -29,10 +30,14 @@ function pagePart(overrides: Record<string, unknown> = {}) {
   } as unknown as MessagePart;
 }
 
-function renderParts(parts: MessagePart[], canActOnCards = true) {
+function renderParts(
+  parts: MessagePart[],
+  canActOnCards = true,
+  chatSurface: CopilotChatSurface = "copilot",
+) {
   const onSend = vi.fn();
   render(
-    <CopilotChatActionsProvider onSend={onSend}>
+    <CopilotChatActionsProvider onSend={onSend} chatSurface={chatSurface}>
       <ChainMessageParts
         parts={parts}
         messageID="message-1"
@@ -91,6 +96,33 @@ describe("page preview card", () => {
     expect(
       useCopilotUIStore.getState().artifactPanel.activeArtifact,
     ).toMatchObject({ id: "page-1", page: true });
+  });
+
+  it("says when a long table was shortened, and where every row is", () => {
+    renderParts([pagePart({ output: { ...output, clipped: true } })]);
+
+    expect(
+      screen.getByText(
+        "Long tables are shortened in this card. Apply it to see every row on the page.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("draws a saved page in a shared chat, whose viewer can't open it", () => {
+    const page = { ...output.page, id: "page-1", revision: 1 };
+    renderParts(
+      [pagePart({ output: { ...output, saved: true, clipped: true, page } })],
+      true,
+      "share",
+    );
+
+    expect(screen.getByText("Page saved")).toBeDefined();
+    expect(screen.getByText("Pick a keyword to draft.")).toBeDefined();
+    expect(
+      screen.getByText("Long tables are shortened in this card."),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Posts Page" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open it in Pages" })).toBeNull();
   });
 
   it("refuses to apply a preview of a page that has moved on", async () => {

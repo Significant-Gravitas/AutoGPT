@@ -234,6 +234,31 @@ test("the history names who changed what, puts a change back and restores a dele
   ]);
 });
 
+test("a history that fails to load says so rather than that nothing changed", async () => {
+  serve([]);
+  let failing = true;
+  server.use(
+    http.get(`${API}/invoices/history`, () =>
+      failing
+        ? HttpResponse.json({ detail: "Database unavailable" }, { status: 500 })
+        : HttpResponse.json({ changes: HISTORY, writers: WRITERS }),
+    ),
+  );
+  render(<CollectionViewPage />);
+  const history = within(
+    await screen.findByRole("region", { name: "History" }),
+  );
+
+  expect(
+    await history.findByText(/error when retrieving this collection's history/),
+  ).toBeDefined();
+  expect(history.queryByText("Nothing has changed yet.")).toBeNull();
+  failing = false;
+  await userEvent.click(history.getByRole("button", { name: "Try Again" }));
+
+  expect(await history.findByText("Otto deleted INV-9")).toBeDefined();
+});
+
 test("the history shows one writer's changes when filtered", async () => {
   serve([]);
   render(<CollectionViewPage />);
@@ -247,6 +272,41 @@ test("the history shows one writer's changes when filtered", async () => {
 
   expect(await history.findByText("Ledger sync added INV-7")).toBeDefined();
   expect(history.queryByText("Otto deleted INV-9")).toBeNull();
+});
+
+test("only a change to a value looked up from a linked row says no rule ran on it", async () => {
+  serve([]);
+  const lookedUp = {
+    ...CHANGED,
+    id: "c4",
+    at: "2026-11-21T16:00:00Z",
+    changes: { tier: { old: "Silver", new: "Gold" } },
+    run_id: null,
+    library_agent_id: null,
+    can_put_back: [],
+    looked_up: true,
+  };
+  server.use(
+    http.get(`${API}/invoices/history`, () =>
+      HttpResponse.json({ changes: [lookedUp, CHANGED], writers: WRITERS }),
+    ),
+  );
+  render(<CollectionViewPage />);
+  const history = within(
+    await screen.findByRole("region", { name: "History" }),
+  );
+
+  const notes = await history.findAllByText(
+    "Rules don’t run on values looked up from a linked row.",
+  );
+  expect(
+    history.getByText("Ledger sync changed amount from $3,400 to $340"),
+  ).toBeDefined();
+  expect(notes).toHaveLength(1);
+  const entry = within(notes[0].closest("li") as HTMLElement);
+  expect(
+    entry.getByText("Ledger sync changed tier from Silver to Gold"),
+  ).toBeDefined();
 });
 
 test("a deleted row is restored or deleted for good from the deleted rows", async () => {
@@ -312,6 +372,39 @@ test("a row's own history puts a change back", async () => {
       },
     ]),
   );
+});
+
+test("a row's own history sends one put back at a time", async () => {
+  const writes: Write[] = [];
+  serve(writes);
+  let answer = () => {};
+  server.use(
+    http.post(
+      `${API}/invoices/history/:changeID/put-back`,
+      async ({ request }) => {
+        writes.push({ method: "POST", path: new URL(request.url).pathname });
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        return HttpResponse.json({ row: INV7, put_back: ["amount"] });
+      },
+    ),
+  );
+  render(<CollectionViewPage />);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Open INV-7" }),
+  );
+  const panel = within(await screen.findByRole("dialog"));
+  const putBack = await panel.findByRole("button", { name: "Put it back" });
+
+  await userEvent.click(putBack);
+  await waitFor(() => expect(writes).toHaveLength(1));
+  await waitFor(() => expect(putBack.hasAttribute("disabled")).toBe(true));
+  await userEvent.click(putBack);
+  answer();
+
+  await waitFor(() => expect(putBack.hasAttribute("disabled")).toBe(false));
+  expect(writes).toHaveLength(1);
 });
 
 test("a run's page lists the rows it wrote and undoes them", async () => {
@@ -384,7 +477,7 @@ test("a run's page lists the rows it wrote and undoes them", async () => {
     expect(toast).toHaveBeenCalledWith({
       title: "Undid the run",
       description:
-        "Put back 1 row it changed, restored 1 row it deleted. 1 row changed since the run, so it stays as it is.",
+        "Put back 1 row it changed, restored 1 row it deleted. 1 row couldn't be undone, so it stays as it is.",
     }),
   );
   expect(undone).toEqual(["/api/proxy/api/collections/runs/run-3/undo"]);

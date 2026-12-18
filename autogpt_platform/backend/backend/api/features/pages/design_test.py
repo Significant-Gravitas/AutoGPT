@@ -3,7 +3,9 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+import backend.blocks.io as io
 from backend.api.features.library.model import LibraryAgent
+from backend.data.graph import Graph, Node
 
 from .design import PageDesign, check_design
 from .sources import PageSources
@@ -137,6 +139,31 @@ def test_a_section_that_does_not_fit_its_source_is_reported(
 
 
 @pytest.mark.parametrize(
+    "declared, expected",
+    [
+        ({"type": "array"}, "declared as array"),
+        ({"anyOf": [{"type": "boolean"}, {"type": "null"}]}, "declared as boolean"),
+        ({"type": "number"}, None),
+        ({"type": "string"}, None),
+        ({}, None),
+    ],
+)
+def test_a_trend_on_an_output_declared_as_a_list_is_refused(
+    declared: dict[str, Any], expected: str | None
+) -> None:
+    sources = PageSources(workflows={"stats": agent("stats", outputs={"n": declared})})
+    trend = {"kind": "run_trend", "workflow": "stats", "value": "output", "output": "n"}
+
+    found = problems(page(trend), sources)
+
+    assert found == (
+        [(0, f"a trend plots numbers; the output 'n' is {expected}")]
+        if expected
+        else []
+    )
+
+
+@pytest.mark.parametrize(
     "row_action, sections, expected",
     [
         (
@@ -160,6 +187,25 @@ def test_a_row_button_must_run_a_workflow_on_the_page_with_a_real_input(
     row_action: dict[str, Any], sections: list[dict[str, Any]], expected: str
 ) -> None:
     assert problems(page(table(**row_action), *sections)) == [(0, expected)]
+
+
+def test_a_row_button_cannot_run_a_workflow_that_needs_another_input() -> None:
+    strict = agent(
+        "draft",
+        {"keyword": {"type": "string"}, "language": {"type": "string"}},
+        {},
+        ["keyword", "language"],
+    )
+    form = {
+        "kind": "run_form",
+        "workflow": "draft",
+        "fields": [{"input": "keyword"}, {"input": "language"}],
+    }
+    sources = PageSources(workflows={"ideas": IDEAS, "draft": strict})
+
+    assert problems(page(table(input="keyword", column="keyword"), form), sources) == [
+        (0, "the row button's workflow also needs 'language', which a row can't give")
+    ]
 
 
 def test_a_bound_field_must_read_an_output_of_a_workflow_on_the_page() -> None:
@@ -204,3 +250,37 @@ def test_a_source_that_could_not_be_read_is_not_a_design_problem() -> None:
 def test_the_page_limits_hold(sections: list[dict[str, Any]], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         page(*sections)
+
+
+@pytest.mark.parametrize(
+    "block_name, default, fits",
+    [
+        ("AgentShortTextInputBlock", "AI tools", True),
+        ("AgentShortTextInputBlock", 3, False),
+        ("AgentNumberInputBlock", 3, True),
+        ("AgentNumberInputBlock", "three", False),
+        ("AgentInputBlock", "anything", True),
+        ("AgentDateInputBlock", "2025-03-19", True),
+        ("AgentDateInputBlock", "not-a-date", False),
+        ("AgentDateInputBlock", "20250319", False),
+        ("AgentTimeInputBlock", "09:30:00", True),
+        ("AgentTimeInputBlock", "25:99", False),
+    ],
+)
+def test_a_default_is_checked_against_the_input_a_real_block_declares(
+    block_name: str, default: Any, fits: bool
+):
+    block = getattr(io, block_name)()
+    node = Node(id="n1", block_id=block.id, input_default={"name": "topic"})
+    graph = Graph(id="g", name="g", description="", nodes=[node], links=[])
+    form = {
+        "kind": "run_form",
+        "workflow": "ideas",
+        "fields": [{"input": "topic", "default": default}],
+    }
+    sources = PageSources(
+        workflows={"ideas": agent("ideas", graph.input_schema["properties"])}
+    )
+
+    expected = [] if fits else [(0, "the default for 'topic' does not fit that input")]
+    assert problems(page(form), sources) == expected

@@ -14,6 +14,7 @@ import { useCopilotChatActions } from "../CopilotChatActionsProvider/useCopilotC
 import { GenericTool } from "../GenericTool/GenericTool";
 import {
   APPLY_MESSAGE,
+  clippedNote,
   DISCARD_MESSAGE,
   isOutdated,
   parsePageOutput,
@@ -26,7 +27,7 @@ interface Props {
 }
 
 export function DesignPage({ part, canAct, isCurrentlyStreaming }: Props) {
-  const { onSend } = useCopilotChatActions();
+  const { onSend, chatSurface } = useCopilotChatActions();
   const [isSent, setIsSent] = useState(false);
   const output = parsePageOutput(part);
   const stored = useListPages({
@@ -45,6 +46,10 @@ export function DesignPage({ part, canAct, isCurrentlyStreaming }: Props) {
   const outdated =
     !output.saved &&
     isOutdated(output.page, output.session_id, stored.data?.pages);
+  // A shared chat's viewer can't open the owner's page, so it's drawn here instead.
+  const opensInPanel = Boolean(
+    output.saved && output.page.id && chatSurface !== "share",
+  );
 
   function send(message: string) {
     if (!canAct || isSent || outdated) return;
@@ -66,14 +71,19 @@ export function DesignPage({ part, canAct, isCurrentlyStreaming }: Props) {
       >
         {output.saved ? "Page saved" : "Page preview"}
       </Text>
-      {output.saved ? null : <Page page={output.page} />}
+      {opensInPanel ? null : <Page page={output.page} />}
+      {!opensInPanel && output.clipped ? (
+        <Text variant="body" tone="secondary">
+          {clippedNote(!output.saved && !outdated)}
+        </Text>
+      ) : null}
       {outdated ? (
         <Text variant="body" tone="secondary" role="status">
           A newer version of this page exists, so this preview can&apos;t be
           applied.
         </Text>
       ) : null}
-      {output.saved && output.page.id ? (
+      {opensInPanel && output.page.id ? (
         <ArtifactCard
           artifact={pageArtifactRef(output.page.id, output.page.title)}
         />

@@ -303,7 +303,7 @@ async def test_an_approval_nobody_came_back_for_expires(status, age, expected):
     assert db.delete_review_as_read.await_count == (expected is None)
 
 
-def test_a_block_subject_names_the_card_marks_it_and_labels_its_fields():
+def test_a_block_subject_names_the_card_and_labels_its_fields():
     block = GmailSendBlock()
     payload = review_payload(
         "run_capability",
@@ -317,7 +317,8 @@ def test_a_block_subject_names_the_card_marks_it_and_labels_its_fields():
         "key": f"block:{block.id}",
         "name": "Gmail Send",
         "effect": "external",
-        "irreversible": True,
+        # No block is marked as one that can't be undone any more.
+        "irreversible": False,
         "block_id": block.id,
     }
     assert payload["headline"]["ask"] == "Run"

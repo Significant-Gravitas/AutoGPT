@@ -3,12 +3,14 @@
 import uuid
 
 import pytest
+from prisma.models import User
 
-from backend.data.user import get_or_create_user
+from backend.data.user import get_or_create_user, get_user_by_id
 from backend.util.test import SpinTestServer
 
 from . import db
 from .model import (
+    OWNER,
     CollectionError,
     CollectionRowRecord,
     FieldSpec,
@@ -16,6 +18,7 @@ from .model import (
     RowQuery,
     workflow_writer,
 )
+from .schema import SchemaChange
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -41,6 +44,7 @@ async def invoices(server: SpinTestServer) -> tuple[str, str, dict[str, str]]:
             FieldSpec(name="with_vat", type=FieldType.NUMBER, formula="amount * 1.21"),
         ],
         key_field="invoice",
+        writer=OWNER,
     )
     rows = [
         {"invoice": f"INV-{n}", "status": "Open", "amount": 100 * n} for n in (1, 2, 3)
@@ -63,6 +67,30 @@ async def test_setting_a_field_on_chosen_rows_leaves_the_others(
     status = {r.values["invoice"]: r.values["status"] for r in page.rows}
     assert changed == 2
     assert status == {"INV-1": "Paid", "INV-2": "Open", "INV-3": "Paid"}
+
+
+async def test_a_time_set_on_chosen_rows_is_read_in_the_owners_zone(
+    invoices: tuple[str, str, dict[str, str]],
+) -> None:
+    user_id, collection_id, ids = invoices
+    await db.change_schema(
+        user_id,
+        collection_id,
+        SchemaChange(add_fields=[FieldSpec(name="due", type=FieldType.DATE)]),
+        writer=OWNER,
+    )
+    await User.prisma().update(
+        where={"id": user_id}, data={"timezone": "America/New_York"}
+    )
+    get_user_by_id.cache_delete(user_id)
+
+    await db.edit_rows(
+        user_id, collection_id, [ids["INV-1"]], "due", "2026-11-17T21:00"
+    )
+
+    page = await db.query_rows(user_id, collection_id, RowQuery())
+    due = {r.values["invoice"]: r.values.get("due") for r in page.rows}
+    assert due["INV-1"] == "2026-11-18T02:00:00Z"
 
 
 async def test_a_bulk_set_is_the_owners_edit_and_settles_a_held_value(
