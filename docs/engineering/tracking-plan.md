@@ -709,11 +709,14 @@ user, like every backend event. The event names are PostHog's own.
   tools and results unchanged.
 - **Session.** The server is stateless, so the SDK mints a session at
   `initialize` and returns it in the `Mcp-Session-Id` header, and a client
-  that sends it back keeps one `$session_id` across requests.
+  that sends it back keeps one `$session_id` across requests. A client on
+  protocol 2026-07-28 sends no `initialize`, so its events carry no
+  `$session_id`: the 7.x SDK would give every such caller the same
+  process-wide one (`for_user` drops it).
 
 | Event | Sender | Status | Required properties | Fires when |
 | --- | --- | --- | --- | --- |
-| `$mcp_initialize` | backend (MCP Analytics SDK) | live | `$mcp_client_name`, `$mcp_client_version`, `$mcp_client_user_agent`, `$mcp_protocol_version`, `$mcp_server_name`, `$mcp_duration_ms`, `$session_id`, `$mcp_server_build` (the deployed build's git sha) when set | A client sends `initialize`. A tool call in a session the SDK saw no `initialize` for sends one first. |
+| `$mcp_initialize` | backend (MCP Analytics SDK) | live | `$mcp_client_name`, `$mcp_client_version`, `$mcp_client_user_agent`, `$mcp_protocol_version`, `$mcp_server_name`, `$mcp_duration_ms`, `$session_id`, `$mcp_server_build` (the deployed build's git sha) when set | A client sends `initialize`. A client on protocol 2026-07-28 sends none, so this never fires for one, and its other events carry no `$session_id`: counting clients from this event leaves those out. |
 | `$mcp_tools_list` | backend (MCP Analytics SDK) | live | `$mcp_listed_tool_names` (the tools the credential's permissions allow), `$mcp_is_error`, `$mcp_duration_ms`, client and session as above | A client lists the tools. |
 | `$mcp_tool_call` | backend (MCP Analytics SDK) | live | `$mcp_tool_name`, `$mcp_is_error` (also true for a call the server refused, such as a missing permission), `$mcp_error_type` (the exception's class, never its message) when it failed, `$mcp_input_keys` (the names of the arguments sent, not their values), `$mcp_duration_ms`, client and session as above | A tool call ends. |
 
