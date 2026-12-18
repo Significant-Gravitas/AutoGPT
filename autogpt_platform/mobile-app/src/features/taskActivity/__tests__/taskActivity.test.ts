@@ -20,6 +20,8 @@ jest.mock("expo", () => {
   const native = {
     isEnabled: jest.fn(() => true),
     isRunning: jest.fn((_sessionId: string) => true),
+    generation: jest.fn(() => 7),
+    invalidate: jest.fn(),
     start: jest.fn(async (_options: Record<string, unknown>) => "activity-1"),
     resume: jest.fn(async () => undefined),
     end: jest.fn(async (_sessionId: string) => undefined),
@@ -44,6 +46,7 @@ const { listeners: mockListeners, native: mockNative } = jest.requireMock<{
   native: {
     isEnabled: jest.Mock<boolean, []>;
     isRunning: jest.Mock<boolean, [string]>;
+    invalidate: jest.Mock<void, []>;
     start: jest.Mock<Promise<string>, [Record<string, unknown>]>;
     resume: jest.Mock<Promise<undefined>, []>;
     end: jest.Mock<Promise<undefined>, [string]>;
@@ -92,6 +95,8 @@ test("puts a task started on the phone on the lock screen", async () => {
       sessionId: "chat-1",
       name: "Otto",
       link: "autogpt-app://chat/chat-1",
+      // As read when the start was asked for, so a later sign-out refuses it.
+      generation: 7,
     }),
   );
 });
@@ -197,6 +202,7 @@ test("sign-out ends every activity and forgets what the server had", async () =>
   endTaskActivities();
   await emit("onPushToken", TOKEN);
 
+  expect(mockNative.invalidate).toHaveBeenCalled();
   expect(mockNative.endAll).toHaveBeenCalled();
   expect(registerLiveActivity).toHaveBeenCalledTimes(2);
 });
@@ -302,6 +308,24 @@ test("a seen reply's check never ends the chat's next task", async () => {
   await startTaskActivity({ sessionID: "chat-1", expertID: null, experts: undefined });
   answer([]);
   await check;
+
+  expect(mockNative.end).not.toHaveBeenCalled();
+});
+
+test("an end waiting on a start leaves a task started meanwhile", async () => {
+  let finishStart: (id: string) => void = () => undefined;
+  mockNative.start.mockReturnValueOnce(
+    new Promise<string>((resolve) => {
+      finishStart = resolve;
+    }),
+  );
+  const first = startTaskActivity({ sessionID: "chat-1", expertID: null, experts: undefined });
+  const end = endTaskActivity("chat-1");
+  await settle();
+
+  const second = startTaskActivity({ sessionID: "chat-1", expertID: null, experts: undefined });
+  finishStart("activity-1");
+  await Promise.all([first, second, end]);
 
   expect(mockNative.end).not.toHaveBeenCalled();
 });

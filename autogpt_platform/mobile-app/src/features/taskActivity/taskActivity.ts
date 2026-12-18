@@ -34,12 +34,17 @@ interface NativeTaskActivity {
   isEnabled(): boolean;
   /** Whether the chat has an activity on the lock screen now. */
   isRunning(sessionId: string): boolean;
+  /** Moves on at each sign-out; read when a start is asked for. */
+  generation(): number;
+  /** Refuses every start asked for before now. */
+  invalidate(): void;
   start(options: {
     sessionId: string;
     name: string;
     tint: string;
     avatarUrl: string | null;
     link: string;
+    generation: number;
   }): Promise<string | null>;
   resume(): Promise<void>;
   end(sessionId: string): Promise<void>;
@@ -79,7 +84,9 @@ interface StartArgs {
 export function startTaskActivity(args: StartArgs) {
   if (!native) return Promise.resolve();
   starts.set(args.sessionID, (starts.get(args.sessionID) ?? 0) + 1);
-  const start = requestActivity(native, args).finally(() => {
+  // Read now, so a sign-out after this call refuses the start.
+  const generation = native.generation();
+  const start = requestActivity(native, args, generation).finally(() => {
     if (starting.get(args.sessionID) === start) starting.delete(args.sessionID);
   });
   starting.set(args.sessionID, start);
@@ -89,6 +96,7 @@ export function startTaskActivity(args: StartArgs) {
 async function requestActivity(
   native: NativeTaskActivity,
   { sessionID, expertID, experts }: StartArgs,
+  generation: number,
 ) {
   try {
     if (!native.isEnabled()) return;
@@ -99,6 +107,7 @@ async function requestActivity(
       tint: identity.tint,
       avatarUrl: identity.avatarUrl,
       link: chatLink(sessionID),
+      generation,
     });
   } catch {
     // Live Activities turned off for the app, or too many at once.
@@ -134,7 +143,10 @@ export function resumeTaskActivities() {
 /** The task's send was refused, or its finish was seen in the app. */
 export async function endTaskActivity(sessionID: string) {
   if (!native) return;
+  const task = starts.get(sessionID);
   await starting.get(sessionID);
+  // A new task started in the chat while this waited: that one stays.
+  if (starts.get(sessionID) !== task) return;
   await native.end(sessionID).catch(() => undefined);
 }
 
@@ -159,6 +171,7 @@ export async function endSeenTaskActivity(sessionID: string) {
 /** At sign-out: nothing of this account stays on the lock screen. The server
  * drops its tokens with the session. */
 export function endTaskActivities() {
+  native?.invalidate();
   registered.clear();
   ended.clear();
   native?.endAll().catch(() => undefined);

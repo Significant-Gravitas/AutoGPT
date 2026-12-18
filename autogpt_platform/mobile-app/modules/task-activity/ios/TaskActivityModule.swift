@@ -8,6 +8,8 @@ struct StartOptions: Record {
   @Field var tint: String = ""
   @Field var avatarUrl: String? = nil
   @Field var link: String = ""
+  // `generation()` as JavaScript read it when it asked for the start.
+  @Field var generation: Int = 0
 }
 
 // Starts the lock screen activity for a task begun on this phone, and passes
@@ -29,9 +31,19 @@ public class TaskActivityModule: Module {
       ActivityAuthorizationInfo().areActivitiesEnabled
     }
 
+    // Synchronous, so they run in the order JavaScript calls them: an async
+    // start's body may run after a sign-out that was called later.
+    Function("generation") { () -> Int in
+      self.generation.current
+    }
+
+    Function("invalidate") { () in
+      self.generation.advance()
+    }
+
     AsyncFunction("start") { (options: StartOptions) async throws -> String? in
       guard ActivityAuthorizationInfo().areActivitiesEnabled else { return nil }
-      let started = self.generation.current
+      let started = options.generation
       // One activity per chat: a new task there replaces the last one.
       for activity in Activity<TaskActivityAttributes>.activities
       where activity.attributes.sessionId == options.sessionId {
@@ -91,7 +103,6 @@ public class TaskActivityModule: Module {
     }
 
     AsyncFunction("endAll") { () async in
-      self.generation.advance()
       for activity in Activity<TaskActivityAttributes>.activities {
         await activity.end(nil, dismissalPolicy: .immediate)
       }
