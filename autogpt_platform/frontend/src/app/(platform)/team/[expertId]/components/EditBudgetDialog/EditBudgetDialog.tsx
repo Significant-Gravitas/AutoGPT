@@ -5,6 +5,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { getWeeklySpendLabel } from "../../../helpers";
 import { useEditBudgetDialog } from "./useEditBudgetDialog";
 
 interface Props {
@@ -51,6 +52,9 @@ export function EditBudgetDialog({ expert, open, onClose }: Props) {
             <Text variant="small" tone="muted">
               What {expert.name} may spend each week, in dollars. Leave empty
               for the default, or enter 0 to remove the cap.
+            </Text>
+            <Text variant="small" tone="muted">
+              This week: {getWeeklySpendLabel(expert)}
             </Text>
           </div>
           <div className="flex justify-end gap-2">
