@@ -28,7 +28,7 @@ from backend_test_shard import (
 SAMPLE_PATHS = [
     *(f"backend/data/sample_{i}_unit_test.py" for i in range(2)),
     "backend/data/nested/sample_unit_test.py",
-    *(f"backend/copilot/sample_{i}_unit_test.py" for i in range(2)),
+    *(f"backend/copilot/sample_{i}_unit_test.py" for i in range(3)),
     "backend/copilot/tools/sample_unit_test.py",
     "backend/copilot/sdk_like/sample_unit_test.py",
     "backend/copilot/sdk/sample_unit_test.py",
@@ -40,7 +40,7 @@ SAMPLE_PATHS = [
     # Not source checks: only files directly in backend/util are.
     "backend/util/nested/architecture_nested_unit_test.py",
     "backend/util/architecture_folder/sample_unit_test.py",
-    *(f"backend/executor/sample_{i}_unit_test.py" for i in range(5)),
+    *(f"backend/executor/sample_{i}_unit_test.py" for i in range(6)),
     *(f"backend/api/sample_{i}_unit_test.py" for i in range(7)),
     "backend/api/features/sample_unit_test.py",
     "backend/blocks/sample_unit_test.py",
@@ -137,7 +137,7 @@ class BackendShardTests(unittest.TestCase):
             )
             self.assertEqual(backend_test_split.verify(reports), [])
             # Every part of a group that runs with the server started it, but
-            # api-1 and copilot-4, whose one file each sees only a stand-in.
+            # api-1 and copilot-5, whose one file each sees only a stand-in.
             # The other groups' parts left it alone.
             self.assertCountEqual(
                 starts.read_text().split(),
@@ -145,7 +145,7 @@ class BackendShardTests(unittest.TestCase):
                     f"{group}:{part}/{PARTS[group]}"
                     for group in GROUPS_WITH_THE_SERVER
                     for part in range(1, PARTS[group] + 1)
-                    if (group, part) not in {("api", 1), ("copilot", 4)}
+                    if (group, part) not in {("api", 1), ("copilot", 5)}
                 ],
             )
 

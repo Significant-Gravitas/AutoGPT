@@ -37,10 +37,10 @@ REMAINDER = "remainder"
 # near 4 minutes: under 15 for the job (CI runs of 2026-12-18).
 PARTS = {
     "data": 3,
-    "copilot": 4,
+    "copilot": 5,
     "copilot-sdk": 2,
     "util": 2,
-    "executor": 5,
+    "executor": 6,
     "api": 8,
     REMAINDER: 4,
 }

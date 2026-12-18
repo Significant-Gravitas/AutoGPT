@@ -348,6 +348,7 @@ jobs:
           - copilot-2
           - copilot-3
           - copilot-4
+          - copilot-5
           - copilot-sdk-1
           - copilot-sdk-2
           - util-1
@@ -357,6 +358,7 @@ jobs:
           - executor-3
           - executor-4
           - executor-5
+          - executor-6
           - api-1
           - api-2
           - api-3
