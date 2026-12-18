@@ -146,6 +146,7 @@ from backend.data.execution import (
     get_frequently_executed_graphs,
     get_graph_execution,
     get_graph_execution_meta,
+    get_graph_execution_status,
     get_graph_executions,
     get_graph_executions_count,
     get_latest_node_execution,
@@ -157,6 +158,7 @@ from backend.data.execution import (
     set_execution_kv_data,
     update_graph_execution_start_time,
     update_graph_execution_stats,
+    update_graph_execution_status,
     update_node_execution_status,
     update_node_execution_status_batch,
     upsert_execution_input,
@@ -190,7 +192,6 @@ from backend.data.human_review import (
     get_waiting_review_ids_for_execution,
     has_pending_reviews_for_graph_exec,
     process_all_reviews_for_execution,
-    record_gate_approval,
     release_review_claim,
     reopen_review,
     update_review_processed_status,
@@ -429,6 +430,7 @@ class DatabaseManager(AppService):
     get_schedules_run_since = _(get_schedules_run_since)
     get_graph_execution = _(get_graph_execution)
     get_graph_execution_meta = _(get_graph_execution_meta)
+    get_graph_execution_status = _(get_graph_execution_status)
     create_graph_execution = _(create_graph_execution)
     get_node_execution = _(get_node_execution)
     get_node_executions = _(get_node_executions)
@@ -438,6 +440,7 @@ class DatabaseManager(AppService):
     mark_node_executions_moderated = _(mark_node_executions_moderated)
     update_graph_execution_start_time = _(update_graph_execution_start_time)
     update_graph_execution_stats = _(update_graph_execution_stats)
+    update_graph_execution_status = _(update_graph_execution_status)
     upsert_execution_input = _(upsert_execution_input)
     upsert_execution_output = _(upsert_execution_output)
     get_execution_outputs_by_node_exec_id = _(get_execution_outputs_by_node_exec_id)
@@ -515,7 +518,6 @@ class DatabaseManager(AppService):
     get_waiting_review_ids_for_execution = _(get_waiting_review_ids_for_execution)
     has_pending_reviews_for_graph_exec = _(has_pending_reviews_for_graph_exec)
     process_all_reviews_for_execution = _(process_all_reviews_for_execution)
-    record_gate_approval = _(record_gate_approval)
     release_review_claim = _(release_review_claim)
     reopen_review = _(reopen_review)
     update_review_processed_status = _(update_review_processed_status)
@@ -1081,11 +1083,13 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_latest_node_execution = d.get_latest_node_execution
     get_graph_execution = d.get_graph_execution
     get_graph_execution_meta = d.get_graph_execution_meta
+    get_graph_execution_status = d.get_graph_execution_status
     get_graph_executions = d.get_graph_executions
     get_schedules_run_since = d.get_schedules_run_since
     get_node_execution = d.get_node_execution
     get_node_executions = d.get_node_executions
     update_graph_execution_stats = d.update_graph_execution_stats
+    update_graph_execution_status = d.update_graph_execution_status
     update_node_execution_status = d.update_node_execution_status
     update_node_execution_status_batch = d.update_node_execution_status_batch
     mark_node_executions_moderated = d.mark_node_executions_moderated
@@ -1139,7 +1143,6 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_waiting_card_chat = d.get_waiting_card_chat
     get_waiting_review_ids_for_execution = d.get_waiting_review_ids_for_execution
     process_all_reviews_for_execution = d.process_all_reviews_for_execution
-    record_gate_approval = d.record_gate_approval
     release_review_claim = d.release_review_claim
     reopen_review = d.reopen_review
     update_review_processed_status = d.update_review_processed_status

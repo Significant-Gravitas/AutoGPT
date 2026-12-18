@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
@@ -19,13 +20,28 @@ from backend.data.diagnostics import (
     ScheduleDetail,
     ScheduleHealthMetrics,
 )
-from backend.data.execution import GraphExecutionMeta
+from backend.data.execution import (
+    ExecutionStatus,
+    GraphExecutionMeta,
+    GraphExecutionOwner,
+)
+from backend.executor import utils as executor_utils
 from backend.executor.utils import ExecutionNotRequeuedError
 
 app = fastapi.FastAPI()
 app.include_router(diagnostics_admin_routes.router)
 
 client = fastapi.testclient.TestClient(app)
+# Ends a test that hangs; far longer than any wait a passing test makes.
+_HANG_SECONDS = 10
+
+
+@pytest.fixture(autouse=True)
+def send_cancels(mocker: pytest_mock.MockFixture) -> AsyncMock:
+    return mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.send_graph_execution_cancels",
+        new_callable=AsyncMock,
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -870,28 +886,14 @@ def test_list_orphaned_schedules(mocker: pytest_mock.MockFixture):
 
 
 def test_stop_multiple_executions(mocker: pytest_mock.MockFixture):
-    mock_exec_metas = [
-        GraphExecutionMeta(
-            id=f"exec-{i}",
-            user_id=f"user-{i}",
-            graph_id="graph-123",
-            graph_version=1,
-            inputs=None,
-            credential_inputs=None,
-            nodes_input_masks=None,
-            preset_id=None,
-            status=AgentExecutionStatus.RUNNING,
-            started_at=datetime.now(timezone.utc),
-            ended_at=None,
-            stats=None,
-        )
-        for i in range(2)
-    ]
-    mocker.patch(
-        "backend.api.features.admin.diagnostics_admin_routes.get_graph_executions",
-        return_value=mock_exec_metas,
+    owners = mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.get_graph_execution_owners",
+        return_value={
+            "exec-0": _owner("user-0"),
+            "exec-1": _owner("user-1"),
+        },
     )
-    mocker.patch(
+    stop = mocker.patch(
         "backend.api.features.admin.diagnostics_admin_routes.stop_graph_execution",
         return_value=AsyncMock(),
     )
@@ -905,12 +907,187 @@ def test_stop_multiple_executions(mocker: pytest_mock.MockFixture):
     data = response.json()
     assert data["success"] is True
     assert data["stopped_count"] == 2
+    owners.assert_awaited_once_with(["exec-0", "exec-1"])
+    assert sorted(
+        (call.kwargs["graph_exec_id"], call.kwargs["user_id"])
+        for call in stop.await_args_list
+    ) == [("exec-0", "user-0"), ("exec-1", "user-1")]
+
+
+def test_stop_multiple_executions_stops_a_few_at_a_time(
+    mocker: pytest_mock.MockFixture,
+):
+    ids = [f"exec-{n}" for n in range(3 * diagnostics_admin_routes.STOP_CONCURRENCY)]
+    mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.get_graph_execution_owners",
+        return_value={exec_id: _owner("user-1") for exec_id in ids},
+    )
+    stopping = 0
+    most_at_once = 0
+
+    async def stop(
+        user_id: str, graph_exec_id: str, wait_timeout: float, cascade: bool
+    ) -> None:
+        nonlocal stopping, most_at_once
+        stopping += 1
+        most_at_once = max(most_at_once, stopping)
+        await asyncio.sleep(0)
+        stopping -= 1
+
+    mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.stop_graph_execution",
+        side_effect=stop,
+    )
+
+    response = client.post(
+        "/admin/diagnostics/executions/stop-bulk", json={"execution_ids": ids}
+    )
+
+    assert response.json()["stopped_count"] == len(ids)
+    assert most_at_once == diagnostics_admin_routes.STOP_CONCURRENCY
+
+
+def test_stop_multiple_executions_sends_every_cancel_before_any_stop_waits(
+    mocker: pytest_mock.MockFixture,
+):
+    """A run waiting for one of the few stop slots has already been told to stop."""
+    ids = [f"exec-{n}" for n in range(3 * diagnostics_admin_routes.STOP_CONCURRENCY)]
+    mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.get_graph_execution_owners",
+        return_value={exec_id: _owner("user-1") for exec_id in ids},
+    )
+    order: list[str] = []
+
+    async def cancel(graph_exec_ids: list[str]) -> None:
+        order.extend(f"cancel {exec_id}" for exec_id in graph_exec_ids)
+
+    async def stop(*, graph_exec_id: str, **_: object) -> None:
+        order.append(f"stop {graph_exec_id}")
+
+    mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.send_graph_execution_cancels",
+        side_effect=cancel,
+    )
+    mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.stop_graph_execution",
+        side_effect=stop,
+    )
+
+    response = client.post(
+        "/admin/diagnostics/executions/stop-bulk", json={"execution_ids": ids}
+    )
+
+    assert response.json()["stopped_count"] == len(ids)
+    assert order[: len(ids)] == [f"cancel {exec_id}" for exec_id in ids]
+
+
+def test_stop_multiple_executions_ends_idle_runs_before_its_deadline_starts(
+    mocker: pytest_mock.MockFixture, send_cancels: AsyncMock
+):
+    """A run that isn't running ignores its cancel, so only its stop ends it; that
+    stop comes before the deadline starts, so the deadline can cut off only the
+    running runs, which the response lists as still stopping."""
+    # A deadline that fires at its first wait: nothing inside it gets to run.
+    mocker.patch.object(diagnostics_admin_routes, "STOP_DEADLINE_SECONDS", 0)
+    running = ["running-0", "running-1"]
+    idle = {
+        "queued": ExecutionStatus.QUEUED,
+        "incomplete": ExecutionStatus.INCOMPLETE,
+        "review": ExecutionStatus.REVIEW,
+    }
+    mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.get_graph_execution_owners",
+        return_value={
+            **{r: _owner("user-1") for r in running},
+            **{r: _owner("user-1", status) for r, status in idle.items()},
+        },
+    )
+    stop = mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.stop_graph_execution",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post(
+        "/admin/diagnostics/executions/stop-bulk",
+        json={"execution_ids": [*running, *idle]},
+    )
+
+    data = response.json()
+    assert sorted(c.kwargs["graph_exec_id"] for c in stop.await_args_list) == sorted(
+        idle
+    )
+    # Outside the deadline, so a run that has started since waits only briefly.
+    assert {c.kwargs["wait_timeout"] for c in stop.await_args_list} == {
+        diagnostics_admin_routes.IDLE_STOP_WAIT_SECONDS
+    }
+    assert data["stopped_count"] == len(idle)
+    assert data["still_stopping"] == running
+
+
+def test_stop_multiple_executions_lists_a_run_whose_own_wait_ran_out_as_stopping(
+    mocker: pytest_mock.MockFixture,
+):
+    """Its cancel has gone out, so it's still stopping, not failed."""
+    mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.get_graph_execution_owners",
+        return_value={"slow": _owner("user-1"), "quick": _owner("user-1")},
+    )
+
+    async def stop(*, graph_exec_id: str, **_: object) -> None:
+        if graph_exec_id == "slow":
+            raise TimeoutError("still running")
+
+    mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.stop_graph_execution",
+        side_effect=stop,
+    )
+
+    response = client.post(
+        "/admin/diagnostics/executions/stop-bulk",
+        json={"execution_ids": ["slow", "quick"]},
+    )
+
+    data = response.json()
+    assert (data["stopped_count"], data["still_stopping"]) == (1, ["slow"])
+
+
+def test_stop_multiple_executions_still_stops_every_run_when_the_broker_is_down(
+    mocker: pytest_mock.MockFixture,
+):
+    mocker.patch.object(
+        diagnostics_admin_routes,
+        "send_graph_execution_cancels",
+        executor_utils.send_graph_execution_cancels,
+    )
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_queue",
+        side_effect=ConnectionError("broker down"),
+    )
+    mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.get_graph_execution_owners",
+        return_value={"run-1": _owner("user-1"), "run-2": _owner("user-1")},
+    )
+    stop = mocker.patch(
+        "backend.api.features.admin.diagnostics_admin_routes.stop_graph_execution",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post(
+        "/admin/diagnostics/executions/stop-bulk",
+        json={"execution_ids": ["run-1", "run-2"]},
+    )
+
+    assert response.status_code == 200
+    assert sorted(c.kwargs["graph_exec_id"] for c in stop.await_args_list) == [
+        "run-1",
+        "run-2",
+    ]
 
 
 def test_stop_multiple_executions_none_found(mocker: pytest_mock.MockFixture):
     mocker.patch(
-        "backend.api.features.admin.diagnostics_admin_routes.get_graph_executions",
-        return_value=[],
+        "backend.api.features.admin.diagnostics_admin_routes.get_graph_execution_owners",
+        return_value={},
     )
 
     response = client.post(
@@ -1103,3 +1280,9 @@ def test_stop_single_execution_not_found(mocker: pytest_mock.MockFixture):
 
     assert response.status_code == 404
     assert "not found" in response.json()["detail"]
+
+
+def _owner(
+    user_id: str, status: ExecutionStatus = ExecutionStatus.RUNNING
+) -> GraphExecutionOwner:
+    return GraphExecutionOwner(user_id=user_id, status=status)
