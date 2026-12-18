@@ -1874,5 +1874,7 @@ class TestGithubReplyToComment:
         ],
     )
     def test_parse_issue_or_pr_url_rejects_invalid_origin_or_path_form(self, bad_url):
-        with pytest.raises(ValueError, match="Invalid GitHub issue or pull request URL"):
+        with pytest.raises(
+            ValueError, match="Invalid GitHub issue or pull request URL"
+        ):
             issues.GithubCommentBlock._parse_issue_or_pr_url(bad_url)
