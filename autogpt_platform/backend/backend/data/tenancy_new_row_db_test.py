@@ -202,7 +202,9 @@ async def test_a_folder_made_in_a_parent_joins_the_parents_org_and_team(user_id)
 
     row = await prisma.libraryfolder.find_unique_or_raise(where={"id": child.id})
     assert (row.organizationId, row.teamId) == (team_org_id, team_id)
-    [root] = await library_db.get_folder_tree(user_id, organization_id=team_org_id)
+    [root] = await library_db.get_folder_tree(
+        user_id, organization_id=team_org_id, team_id_restriction=team_id
+    )
     assert [folder.id for folder in root.children] == [child.id]
 
 
@@ -394,11 +396,13 @@ async def test_a_fork_or_copy_returns_the_org_it_was_written_to(user_id):
     graph = await _graph(user_id)
     team_org_id = await _team_org(user_id)
     team_id = await _team(team_org_id, user_id)
+    # A copy is made from a workflow in the org it goes to.
+    source = await _graph(user_id, team_org_id)
 
     fork = await graph_db.fork_graph(graph.id, graph.version, user_id)
     copy = await graph_db.copy_graph(
-        graph.id,
-        graph.version,
+        source.id,
+        source.version,
         user_id,
         organization_id=team_org_id,
         target_team_id=team_id,
@@ -425,7 +429,7 @@ async def test_a_library_entry_restored_without_an_org_keeps_its_org(user_id):
     before organizations, restores its entry where it was, team and all."""
     team_org_id = await _team_org(user_id)
     team_id = await _team(team_org_id, user_id)
-    graph = await _graph(user_id, team_org_id)
+    graph = await _graph(user_id, team_org_id, team_id)
 
     with _no_library_background_work():
         [entry] = await library_db.create_library_agent(
@@ -522,23 +526,19 @@ async def test_a_version_of_a_workflow_from_before_orgs_goes_to_the_personal_org
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("left", ["team", "org"])
-async def test_a_version_saved_after_leaving_the_team_takes_its_entry_along(
+async def test_a_version_saved_after_leaving_the_team_is_the_users_own_copy(
     user_id, left
 ):
     """Saved without an org by someone who has left the workflow's team, or
-    its whole org, the new version goes to their personal org, and the
-    library entry with it, out of the old org's folder, so their library
-    there lists it."""
+    its whole org: new work in a team is the team's, so the team keeps its
+    workflow and its library entry, and the edit is saved as the user's own
+    copy in their personal org, which their library there lists."""
     team_org_id = await _team_org(user_id)
     team_id = await _team(team_org_id, user_id)
-    folder = await library_db.create_folder(
-        user_id, "Clients", organization_id=team_org_id, team_id=team_id
-    )
     with _no_library_background_work():
         graph, entry = await library_db.create_graph_in_library(
             graph_db.Graph(name="Briefing", description="Summarises the week"),
             user_id,
-            folder_id=folder.id,
             organization_id=team_org_id,
             team_id=team_id,
         )
@@ -551,7 +551,7 @@ async def test_a_version_saved_after_leaving_the_team_takes_its_entry_along(
                 data={"status": "REMOVED"},
             )
 
-        edited, moved = await library_db.update_graph_in_library(
+        edited, copied = await library_db.update_graph_in_library(
             graph_db.Graph(
                 id=graph.id, name="Briefing", description="Summarises the month"
             ),
@@ -561,23 +561,24 @@ async def test_a_version_saved_after_leaving_the_team_takes_its_entry_along(
     personal_org_id, default_team_id = await _personal_tenancy(user_id)
     row = await prisma.libraryagent.find_unique_or_raise(where={"id": entry.id})
     listed = await library_db.list_library_agents(
-        user_id, organization_id=personal_org_id, include_root_only=True
+        user_id,
+        organization_id=personal_org_id,
+        team_id_restriction=default_team_id,
+        include_root_only=True,
     )
+    assert edited.id != graph.id
     assert (edited.organization_id, edited.team_id) == (
         personal_org_id,
         default_team_id,
     )
-    assert (row.organizationId, row.teamId, row.folderId) == (
+    assert (row.agentGraphId, row.agentGraphVersion) == (graph.id, graph.version)
+    assert (row.organizationId, row.teamId) == (team_org_id, team_id)
+    assert (copied.organization_id, copied.team_id, copied.folder_id) == (
         personal_org_id,
         default_team_id,
         None,
     )
-    assert (moved.organization_id, moved.team_id, moved.folder_id) == (
-        personal_org_id,
-        default_team_id,
-        None,
-    )
-    assert [agent.id for agent in listed.agents] == [entry.id]
+    assert [agent.id for agent in listed.agents] == [copied.id]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -726,7 +727,7 @@ async def _personal_tenancy(user_id: str) -> tuple[str, str]:
 
 
 async def _graph(
-    user_id: str, organization_id: str | None = None
+    user_id: str, organization_id: str | None = None, team_id: str | None = None
 ) -> graph_db.GraphModel:
     return await graph_db.create_graph(
         graph_db.make_graph_model(
@@ -735,6 +736,7 @@ async def _graph(
         ),
         user_id,
         organization_id=organization_id,
+        team_id=team_id,
     )
 
 
