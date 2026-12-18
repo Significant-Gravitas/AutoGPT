@@ -8,7 +8,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from prisma.errors import DataError
+from prisma.errors import DataError, RawQueryError
 from prisma.models import CollectionRow, CollectionRowLink
 
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema
@@ -289,7 +289,10 @@ async def test_deleting_a_linked_row_clears_its_links_and_keeps_the_rows(
         },
     )
 
-    assert await db.delete_rows(user_id, "Companies", keys=["tidewell.com"]) == 1
+    assert (
+        await db.delete_rows(user_id, "Companies", keys=["tidewell.com"], writer=SYNC)
+        == 1
+    )
 
     after = await db.get_row(user_id, "Deals", row_id=annual.id)
     assert after is not None
@@ -316,7 +319,7 @@ async def test_an_edit_committed_while_a_linked_row_is_deleted_is_kept(
         (me,) = await query_raw_with_schema("SELECT pg_backend_pid() AS pid", client=tx)
         deleting.append(
             asyncio.create_task(
-                db.delete_rows(user_id, "Companies", keys=["tidewell.com"])
+                db.delete_rows(user_id, "Companies", keys=["tidewell.com"], writer=SYNC)
             )
         )
         await asyncio.wait_for(_blocked_by(me["pid"], deleting[0]), timeout=10)
@@ -344,12 +347,14 @@ async def test_a_parent_goes_with_the_rows_it_owns_only_when_asked_and_nothing_e
     await _invoices_with_lines(user_id)
 
     with pytest.raises(OwnedRowsError) as refused:
-        await db.delete_rows(user_id, "Invoices", keys=["INV-1"])
+        await db.delete_rows(user_id, "Invoices", keys=["INV-1"], writer=SYNC)
     assert refused.value.children == 2
     assert len(await _rows(user_id, "Lines")) == 3
 
     assert (
-        await db.delete_rows(user_id, "Invoices", keys=["INV-1"], with_children=True)
+        await db.delete_rows(
+            user_id, "Invoices", keys=["INV-1"], with_children=True, writer=SYNC
+        )
         == 3
     )
     assert [r.key for r in await _rows(user_id, "Invoices")] == ["INV-2"]
@@ -389,7 +394,10 @@ async def test_a_row_can_belong_to_neither_itself_nor_a_row_below_it(user_id: st
     assert related.values["related"] == [launch.id]
 
     assert (
-        await db.delete_rows(user_id, "Tasks", keys=["Launch"], with_children=True) == 3
+        await db.delete_rows(
+            user_id, "Tasks", keys=["Launch"], with_children=True, writer=SYNC
+        )
+        == 3
     )
 
 
@@ -413,7 +421,12 @@ async def test_an_ownership_chain_deeper_than_fifty_rows_is_walked_to_its_end(
 
     with pytest.raises(CollectionError, match="can't belong to itself"):
         await db.update_row(user_id, "Steps", {"after": "s51"}, writer=SYNC, key="s0")
-    assert await db.delete_rows(user_id, "Steps", keys=["s0"], with_children=True) == 52
+    assert (
+        await db.delete_rows(
+            user_id, "Steps", keys=["s0"], with_children=True, writer=SYNC
+        )
+        == 52
+    )
     assert await _rows(user_id, "Steps") == []
 
 
@@ -682,7 +695,7 @@ async def test_a_held_link_to_a_row_deleted_since_is_refused_and_can_be_declined
         based_on=deal.revision,
     )
     held = await _deal(user_id, {"deal": "Renewal", "company": "brightline.io"})
-    await db.delete_rows(user_id, "Companies", keys=["brightline.io"])
+    await db.delete_rows(user_id, "Companies", keys=["brightline.io"], writer=SYNC)
 
     with pytest.raises(CollectionError, match="has no row with the key or id"):
         await db.accept_pending_values(
@@ -723,7 +736,12 @@ async def test_an_edit_started_after_a_linked_row_is_cleared_says_the_row_change
 
     monkeypatch.setattr(links, "_clear_links_to", edit_while_the_delete_holds_the_row)
     try:
-        assert await db.delete_rows(user_id, "Companies", keys=["tidewell.com"]) == 1
+        assert (
+            await db.delete_rows(
+                user_id, "Companies", keys=["tidewell.com"], writer=SYNC
+            )
+            == 1
+        )
         with pytest.raises(StaleRowError):
             await asyncio.wait_for(editing[0], timeout=10)
     finally:
@@ -746,7 +764,9 @@ async def test_a_child_moved_to_another_parent_while_its_old_parent_is_deleted_i
         (me,) = await query_raw_with_schema("SELECT pg_backend_pid() AS pid", client=tx)
         deleting.append(
             asyncio.create_task(
-                db.delete_rows(user_id, "Invoices", keys=["INV-1"], with_children=True)
+                db.delete_rows(
+                    user_id, "Invoices", keys=["INV-1"], with_children=True, writer=SYNC
+                )
             )
         )
         await asyncio.wait_for(_blocked_by(me["pid"], deleting[0]), timeout=10)
@@ -764,6 +784,8 @@ async def test_a_child_moved_to_another_parent_while_its_old_parent_is_deleted_i
     lines = {r.key: r.values["invoice"] for r in await _rows(user_id, "Lines")}
     assert lines == {"1a": invoices["INV-2"], "2a": invoices["INV-2"]}
     assert [r.key for r in await _rows(user_id, "Invoices")] == ["INV-2"]
+    activity = await db.collection_activity(user_id, "Lines")
+    assert [c.row_title for c in activity if c.kind == "deleted"] == ["1b"]
 
 
 async def test_a_child_that_joins_then_leaves_while_its_parent_is_deleted_is_kept(
@@ -806,7 +828,7 @@ async def test_a_child_that_joins_then_leaves_while_its_parent_is_deleted_is_kep
     monkeypatch.setattr(db, "_store_fields", hold_the_line_until_the_delete_waits)
     try:
         deleted = db.delete_rows(
-            user_id, "Invoices", keys=["INV-1"], with_children=True
+            user_id, "Invoices", keys=["INV-1"], with_children=True, writer=SYNC
         )
         assert await asyncio.wait_for(deleted, timeout=30) == 3
         await asyncio.wait_for(moving[0], timeout=10)
@@ -844,7 +866,12 @@ async def test_a_link_written_while_its_row_is_deleted_is_refused(
 
     monkeypatch.setattr(links, "_lock_rows", write_once_the_company_is_locked)
     try:
-        assert await db.delete_rows(user_id, "Companies", keys=["tidewell.com"]) == 1
+        assert (
+            await db.delete_rows(
+                user_id, "Companies", keys=["tidewell.com"], writer=SYNC
+            )
+            == 1
+        )
         with pytest.raises(CollectionError, match="was deleted while"):
             await asyncio.wait_for(writing[0], timeout=10)
     finally:
@@ -922,7 +949,9 @@ async def test_a_delete_deadlocked_by_a_row_that_starts_linking_in_is_tried_agai
     monkeypatch.setattr(db, "_one", take_the_deal_and_go_on)
     monkeypatch.setattr(links, "delete_rows", delete_noting_tries)
     try:
-        deleted = db.delete_rows(user_id, "Companies", keys=["tidewell.com"])
+        deleted = db.delete_rows(
+            user_id, "Companies", keys=["tidewell.com"], writer=SYNC
+        )
         assert await asyncio.wait_for(deleted, timeout=30) == 1
         (edited,) = await asyncio.wait_for(
             asyncio.gather(*editing, return_exceptions=True), timeout=10
@@ -938,6 +967,81 @@ async def test_a_delete_deadlocked_by_a_row_that_starts_linking_in_is_tried_agai
     assert after is not None
     # The edit landed while the delete waited to try again, which then cleared it.
     assert (after.values["company"], after.values["partners"]) == (None, [])
+    assert await _link_triples(crm["deals"]) == set()
+
+
+async def test_a_delete_deadlocked_on_its_history_insert_is_tried_again(
+    user_id: str, crm: dict[str, str], monkeypatch: pytest.MonkeyPatch
+):
+    await _deal(user_id, {"deal": "Pilot"})
+    await _deal(user_id, {"deal": "Annual"})
+    real_read, real_one, real_delete = links._links_into, db._one, links.delete_rows
+    deleting = asyncio.current_task()
+    assert deleting is not None
+    editing: list[asyncio.Task[Any]] = []
+    holds_the_deals = asyncio.Event()
+    failed: list[Exception] = []
+
+    async def link_a_deal_after_the_first_read(tx: Any, *args: Any):
+        found = await real_read(tx, *args)
+        if not editing:
+            # Pilot's link commits after the first read; a second edit takes Annual.
+            await db.update_row(
+                user_id, "Deals", {"company": "tidewell.com"}, writer=SYNC, key="Pilot"
+            )
+            editing.append(
+                asyncio.create_task(
+                    db.update_row(
+                        user_id,
+                        "Deals",
+                        {"company": "tidewell.com"},
+                        writer=SYNC,
+                        key="Annual",
+                    )
+                )
+            )
+            await asyncio.wait_for(holds_the_deals.wait(), timeout=10)
+        return found
+
+    async def link_annual_once_the_history_insert_waits_on_deals(
+        tx: Any, *args: Any, **kw: Any
+    ):
+        row = await real_one(tx, *args, **kw)
+        if editing and asyncio.current_task() is editing[0]:
+            (me,) = await query_raw_with_schema(
+                "SELECT pg_backend_pid() AS pid", client=tx
+            )
+            holds_the_deals.set()
+            await asyncio.wait_for(_blocked_by(me["pid"], deleting), timeout=10)
+        return row
+
+    async def delete_noting_failures(*args: Any, **kwargs: Any) -> int:
+        try:
+            return await real_delete(*args, **kwargs)
+        except Exception as e:
+            failed.append(e)
+            raise
+
+    monkeypatch.setattr(links, "_links_into", link_a_deal_after_the_first_read)
+    monkeypatch.setattr(db, "_one", link_annual_once_the_history_insert_waits_on_deals)
+    monkeypatch.setattr(links, "delete_rows", delete_noting_failures)
+    try:
+        deleted = db.delete_rows(
+            user_id, "Companies", keys=["tidewell.com"], writer=SYNC
+        )
+        assert await asyncio.wait_for(deleted, timeout=30) == 1
+        await asyncio.wait_for(editing[0], timeout=10)
+    finally:
+        await _settle(editing)
+
+    # A model query reports the deadlock as a DataError, not as a raw query's error.
+    (deadlocked,) = failed
+    assert isinstance(deadlocked, DataError)
+    assert not isinstance(deadlocked, RawQueryError)
+    assert sqlstate_of(deadlocked) == "40P01"
+    assert await db.get_row(user_id, "Companies", key="tidewell.com") is None
+    deals = {row.key: row.values["company"] for row in await _rows(user_id, "Deals")}
+    assert deals == {"Pilot": None, "Annual": None}
     assert await _link_triples(crm["deals"]) == set()
 
 
@@ -1021,7 +1125,9 @@ async def test_a_line_linking_to_its_invoice_while_the_invoice_is_deleted_does_n
         (me,) = await query_raw_with_schema("SELECT pg_backend_pid() AS pid", client=tx)
         deleting.append(
             asyncio.create_task(
-                db.delete_rows(user_id, "Invoices", keys=["INV-1"], with_children=True)
+                db.delete_rows(
+                    user_id, "Invoices", keys=["INV-1"], with_children=True, writer=SYNC
+                )
             )
         )
         await asyncio.wait_for(_blocked_by(me["pid"], deleting[0]), timeout=10)
@@ -1072,11 +1178,155 @@ async def test_a_link_field_renamed_during_a_delete_is_still_cleared(
         return found
 
     monkeypatch.setattr(links, "_links_into", rename_before_the_first_look_returns)
-    assert await db.delete_rows(user_id, "Companies", keys=["tidewell.com"]) == 1
+    assert (
+        await db.delete_rows(user_id, "Companies", keys=["tidewell.com"], writer=SYNC)
+        == 1
+    )
 
     after = await db.get_row(user_id, "Deals", row_id=deal.id)
     assert after is not None
     assert after.values["account"] is None and "company" not in after.values
+
+
+async def test_an_owned_rows_edit_and_its_parents_delete_do_not_deadlock(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    invoices = await _invoices_with_lines(user_id)
+    real = db._one
+    deleting: list[asyncio.Task[int]] = []
+
+    async def delete_while_the_edit_holds_lines(tx: Any, locked: Any, **kw: Any):
+        # The edit holds Lines' collection, not yet line 1b; INV-1's delete starts now.
+        if not deleting:
+            (me,) = await query_raw_with_schema(
+                "SELECT pg_backend_pid() AS pid", client=tx
+            )
+            deleting.append(
+                asyncio.create_task(
+                    db.delete_rows(
+                        user_id,
+                        "Invoices",
+                        keys=["INV-1"],
+                        with_children=True,
+                        writer=SYNC,
+                    )
+                )
+            )
+            await asyncio.wait_for(_blocked_by(me["pid"], deleting[0]), timeout=10)
+        return await real(tx, locked, **kw)
+
+    monkeypatch.setattr(db, "_one", delete_while_the_edit_holds_lines)
+    try:
+        await db.update_row(
+            user_id, "Lines", {"invoice": "INV-2"}, writer=SYNC, key="1b"
+        )
+        assert await asyncio.wait_for(deleting[0], timeout=10) == 2
+    finally:
+        await _settle(deleting)
+
+    lines = {r.key: r.values["invoice"] for r in await _rows(user_id, "Lines")}
+    assert lines == {"1b": invoices["INV-2"], "2a": invoices["INV-2"]}
+    assert [r.key for r in await _rows(user_id, "Invoices")] == ["INV-2"]
+
+
+async def test_an_edit_of_a_linking_row_and_its_targets_delete_do_not_deadlock(
+    user_id: str, crm: dict[str, str], monkeypatch: pytest.MonkeyPatch
+):
+    deal = await _deal(
+        user_id, {"deal": "Pilot", "company": "tidewell.com", "stage": "Lead"}
+    )
+    real = db._one
+    deleting: list[asyncio.Task[int]] = []
+
+    async def delete_while_the_edit_holds_deals(tx: Any, locked: Any, **kw: Any):
+        # The edit holds Deals' collection, not yet the deal; Tidewell's delete starts.
+        if not deleting:
+            (me,) = await query_raw_with_schema(
+                "SELECT pg_backend_pid() AS pid", client=tx
+            )
+            deleting.append(
+                asyncio.create_task(
+                    db.delete_rows(
+                        user_id, "Companies", keys=["tidewell.com"], writer=SYNC
+                    )
+                )
+            )
+            await asyncio.wait_for(_blocked_by(me["pid"], deleting[0]), timeout=10)
+        return await real(tx, locked, **kw)
+
+    monkeypatch.setattr(db, "_one", delete_while_the_edit_holds_deals)
+    try:
+        await db.update_row(
+            user_id, "Deals", {"stage": "Won"}, writer=SYNC, key="Pilot"
+        )
+        assert await asyncio.wait_for(deleting[0], timeout=10) == 1
+    finally:
+        await _settle(deleting)
+
+    after = await db.get_row(user_id, "Deals", row_id=deal.id)
+    assert after is not None
+    assert (after.values["company"], after.values["stage"]) == (None, "Won")
+
+
+async def test_two_deletes_whose_rows_link_into_each_other_s_collection_both_finish(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    await db.create_collection(
+        user_id, "Alpha", [FieldSpec(name="a", type=TEXT)], "a", writer=OWNER
+    )
+    await db.create_collection(
+        user_id,
+        "Beta",
+        [
+            FieldSpec(name="b", type=TEXT),
+            FieldSpec(name="alpha", type=LINK, target="Alpha"),
+        ],
+        "b",
+        writer=OWNER,
+    )
+    beta = SchemaChange(add_fields=[FieldSpec(name="beta", type=LINK, target="Beta")])
+    await db.change_schema(user_id, "Alpha", beta, writer=OWNER)
+    await db.write_rows(user_id, "Alpha", [{"a": "A1"}, {"a": "A2"}], writer=SYNC)
+    await db.write_rows(
+        user_id, "Beta", [{"b": "B1", "alpha": "A1"}, {"b": "B2"}], writer=SYNC
+    )
+    await db.update_row(user_id, "Alpha", {"beta": "B2"}, writer=SYNC, key="A2")
+    real_share, real_delete = links._share_collections, links.delete_rows
+    both_hold_their_own = asyncio.Barrier(2)
+    shared: list[set[str]] = []
+    failed: list[Exception] = []
+
+    async def share_once_both_hold_their_own(tx: Any, row_ids: set[str]) -> None:
+        # Each delete holds its own collection, then asks for the other's.
+        shared.append(row_ids)
+        if len(shared) <= 2:
+            await asyncio.wait_for(both_hold_their_own.wait(), timeout=10)
+        await real_share(tx, row_ids)
+
+    async def delete_noting_failures(*args: Any, **kwargs: Any) -> int:
+        try:
+            return await real_delete(*args, **kwargs)
+        except Exception as e:
+            failed.append(e)
+            raise
+
+    monkeypatch.setattr(links, "_share_collections", share_once_both_hold_their_own)
+    monkeypatch.setattr(links, "delete_rows", delete_noting_failures)
+    deletes = [
+        asyncio.create_task(db.delete_rows(user_id, name, keys=[key], writer=SYNC))
+        for name, key in (("Alpha", "A1"), ("Beta", "B2"))
+    ]
+    try:
+        assert await asyncio.wait_for(asyncio.gather(*deletes), timeout=30) == [1, 1]
+    finally:
+        await _settle(deletes)
+
+    (deadlocked,) = failed
+    assert isinstance(deadlocked, RawQueryError) and deadlocked.meta["code"] == "40P01"
+    b1 = await db.get_row(user_id, "Beta", key="B1")
+    a2 = await db.get_row(user_id, "Alpha", key="A2")
+    assert b1 is not None and a2 is not None
+    assert (b1.values["alpha"], a2.values["beta"]) == (None, None)
 
 
 async def test_a_hop_whose_collection_is_gone_is_left_out(
@@ -1086,7 +1336,7 @@ async def test_a_hop_whose_collection_is_gone_is_left_out(
     row = await CollectionRow.prisma().find_unique(where={"id": deal.id})
     deals = await db._find(user_id, crm["deals"])
     assert row is not None and deals is not None
-    monkeypatch.setattr(links, "_collections_by_id", AsyncMock(return_value={}))
+    monkeypatch.setattr(links, "collections_by_id", AsyncMock(return_value={}))
 
     hops = await links.hop_values(
         user_id, [row], FieldSet(stored_fields(deals.fields)), ["company.name"]
@@ -1184,7 +1434,8 @@ async def test_an_owned_row_refusal_crosses_the_rpc_with_its_count(user_id: str)
 
     with pytest.raises(OwnedRowsError) as refused:
         await asyncio.wait_for(
-            client.delete_rows(user_id, "Invoices", keys=["INV-1"]), timeout=20
+            client.delete_rows(user_id, "Invoices", keys=["INV-1"], writer=SYNC),
+            timeout=20,
         )
 
     assert refused.value.children == 2

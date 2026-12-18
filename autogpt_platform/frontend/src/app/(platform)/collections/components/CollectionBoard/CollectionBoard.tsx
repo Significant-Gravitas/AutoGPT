@@ -6,6 +6,8 @@ import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
 import { rowText } from "../CollectionTable/helpers";
 import { RowCard } from "../RowCard/RowCard";
+import { RowSheet } from "../RowSheet/RowSheet";
+import { useRowSheet } from "../RowSheet/useRowSheet";
 import { NO_VALUE, useCollectionBoard } from "./useCollectionBoard";
 
 // Radix refuses "" as a choice, so options go by position and "No value" by a word.
@@ -19,6 +21,7 @@ interface Props {
 
 export function CollectionBoard({ section, canEdit, onRunStarted }: Props) {
   const board = useCollectionBoard({ section, canEdit, onRunStarted });
+  const sheet = useRowSheet();
   const options = section.columns
     .map((column) => column.option)
     .filter((option): option is string => option !== null);
@@ -62,6 +65,11 @@ export function CollectionBoard({ section, canEdit, onRunStarted }: Props) {
                   buttons={section.buttons ?? []}
                   actions={board.buttons}
                   canRun={canEdit}
+                  onOpen={
+                    board.readOnly
+                      ? undefined
+                      : () => sheet.open(section.collection_id, row.id)
+                  }
                   footer={
                     board.readOnly ? null : (
                       <Select
@@ -100,6 +108,13 @@ export function CollectionBoard({ section, canEdit, onRunStarted }: Props) {
           </section>
         );
       })}
+      {board.readOnly ? null : (
+        <RowSheet
+          sheet={sheet}
+          buttons={section.buttons ?? []}
+          runs={board.buttons}
+        />
+      )}
     </div>
   );
 }

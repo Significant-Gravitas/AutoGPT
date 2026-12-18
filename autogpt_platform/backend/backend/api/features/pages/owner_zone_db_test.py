@@ -13,7 +13,11 @@ from backend.data.collections.model import OWNER, CollectionInfo, FieldSpec, Fie
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
-from .collection_design import CollectionSource, CollectionTableSection
+from .collection_design import (
+    CollectionActivitySection,
+    CollectionSource,
+    CollectionTableSection,
+)
 from .collection_resolve import resolve_collection
 from .design import PageDesign
 from .resolve import owner_zone
@@ -25,14 +29,18 @@ from .sources import PageSources
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
-async def test_a_page_table_shows_its_date_column_in_the_owners_zone(
-    server: SpinTestServer,
+@pytest.mark.parametrize("kind", ["collection_table", "collection_activity"])
+async def test_a_page_section_shows_its_date_column_in_the_owners_zone(
+    server: SpinTestServer, kind: str
 ):
     user_id, info = await _meetings_in_tokyo()
-    section = CollectionTableSection(
-        kind="collection_table",
-        source=CollectionSource(type="collection", id=info.id),
-        columns=["name", "at"],
+    source = CollectionSource(type="collection", id=info.id)
+    section = (
+        CollectionTableSection(
+            kind="collection_table", source=source, columns=["name", "at"]
+        )
+        if kind == "collection_table"
+        else CollectionActivitySection(kind="collection_activity", source=source)
     )
 
     drawn = await resolve_collection(

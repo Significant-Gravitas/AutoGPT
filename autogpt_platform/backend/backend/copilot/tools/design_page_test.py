@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -7,6 +8,7 @@ import pytest
 
 from backend.api.features.pages.resolved import (
     BoardColumn,
+    PageCollectionActivity,
     PageCollectionBoard,
     PageCollectionCards,
     PageCollectionChart,
@@ -31,12 +33,17 @@ from backend.data.collections.model import (
     MAX_OPTIONS,
     MAX_ROW_BYTES,
     MAX_TEXT_CHARS,
+    OWNER,
+    ChangeKind,
     CollectionField,
     CollectionInfo,
     CollectionRowRecord,
+    FieldChange,
     FieldType,
     HeldFrom,
     LinkRef,
+    RowChange,
+    StoredChange,
 )
 
 from . import flag_disabled_tools, get_available_tools
@@ -514,6 +521,147 @@ def test_cards_a_board_and_a_chart_declare_the_names_someone_else_gave(
     on_board = ["Pipeline", "deal", "stage"]
     expected = [["Pipeline", "deal"], on_board, ["Pipeline"]]
     assert names == (expected if from_outside else [])
+
+
+@pytest.mark.asyncio
+async def test_an_activity_shrinks_and_declares_all_but_what_its_owner_typed() -> None:
+    workflow = "workflow:g1"
+    changes = [
+        _change(OWNER, "created", "Ana's deal", deal="Ana's deal", note="Call Ana"),
+        _change(workflow, "created", "Lumen lead", memo="From the form"),
+        # Its old value is in no other change: the write that set it left the window.
+        _change(
+            OWNER,
+            "changed",
+            "Lumen lead",
+            memo=FieldChange(old="Synced from the CRM", new="Met them"),
+        ),
+        _change(OWNER, "accepted", "Lumen lead", note="Suggested follow-up"),
+        _change(
+            OWNER,
+            "changed",
+            "Ana's deal",
+            company=FieldChange(new="Bolt Logistics", stored=StoredChange(new="c9")),
+        ),
+        _change(workflow, "changed", "Lumen lead", dropped="Old import"),
+    ]
+    activity = PageCollectionActivity(
+        kind="collection_activity",
+        index=0,
+        collection_id="c1",
+        collection_name="Pipeline",
+        columns=[
+            PageTableColumn(field=f, type=FieldType.TEXT)
+            for f in ("deal", "note", "memo", "company")
+        ],
+        changes=changes,
+    )
+
+    # A workflow named "memo"; "dropped" is a removed field's name.
+    pipeline = _pipeline("c1", {"deal": False, "memo": True}, False)
+    parts = _outside_parts(
+        ResolvedPage(title="Deals", sections=[activity]),
+        PageSources(collections={"c1": pipeline}),
+    )
+
+    text = str(parts)
+    # A workflow's title and values, the value an owner's edit replaced, a value
+    # they accepted, a link's title, and a removed field's value.
+    shown = [
+        "Lumen lead",
+        "From the form",
+        "Synced from the CRM",
+        "Suggested follow-up",
+        "Bolt Logistics",
+    ]
+    assert [v for v in (*shown, "Old import") if v not in text] == []
+    assert [v for v in ("Ana's deal", "Call Ana", "Met them") if v in text] == []
+    assert ["memo", "dropped"] in parts
+
+    # Thirty changes of 20 long values each, after a table: the preview cuts the
+    # activity down to fit and leaves the table its rows.
+    values = {f"f{n}": FieldChange(old="o" * 400, new="n" * 400) for n in range(20)}
+    many = [_change(workflow, "changed", f"Row {i}", **values) for i in range(30)]
+    table = _table(1, ["note"], FieldType.TEXT, rows=3)
+    page = ResolvedPage(
+        title="Deals",
+        sections=[table, activity.model_copy(update={"changes": many})],
+    )
+
+    shown = (await _preview(page)).page
+    judged = str(_page_response("", "s1", page, PageSources(), saved=False).outside)
+
+    assert shown is not None
+    rows, shrunk = shown.sections
+    assert isinstance(rows, PageCollectionTable) and len(rows.rows) == 3
+    assert isinstance(shrunk, PageCollectionActivity) and 0 < len(shrunk.changes) < 10
+    new = shrunk.changes[0].changes["f0"].new
+    assert len(new) == _PREVIEW_CELL_CHARS and new in judged
+
+
+@pytest.mark.asyncio
+async def test_a_previewed_activity_keeps_what_its_lines_are_built_from() -> None:
+    # Every field a full select, and a deleted link the card names by diffing.
+    options = [f"{j:02d}" + "o" * 98 for j in range(MAX_OPTIONS)]
+    selects = [
+        PageTableColumn(
+            field=f"{n:02d}" + "s" * 58, type=FieldType.SELECT, options=options
+        )
+        for n in range(MAX_FIELDS - 1)
+    ]
+    titles = [f"Row {i} " + "t" * 300 for i in range(MAX_LINK_TARGETS)]
+    cleared = _change(
+        "workflow:g1",
+        "link_cleared",
+        "Deal",
+        company=FieldChange(old=titles, new=titles[:12] + titles[13:]),
+    )
+    link = PageTableColumn(field="company", type=FieldType.LINK, target="c2", many=True)
+    activity = PageCollectionActivity(
+        kind="collection_activity",
+        index=0,
+        collection_id="c1",
+        collection_name="Pipeline",
+        columns=[*selects, link],
+        changes=[cleared],
+    )
+
+    page = (await _preview(ResolvedPage(title="Deals", sections=[activity]))).page
+
+    assert page is not None
+    (shown,) = page.sections
+    assert isinstance(shown, PageCollectionActivity)
+    value = shown.changes[0].changes["company"]
+    # What old holds and new does not, as RowView's removedLinks reads it.
+    (gone,) = (Counter(value.old) - Counter(value.new)).elements()
+    assert gone[:7] == "Row 12 " and len(gone) == _PREVIEW_CELL_CHARS
+    assert len(value.old) == MAX_LINK_TARGETS
+    # Options dropped are no cut: a short activity on a select is shown whole.
+    status = PageTableColumn(
+        field="status", type=FieldType.SELECT, options=["Open", "Won"]
+    )
+    won = _change(
+        "workflow:g1", "changed", "Deal", status=FieldChange(old="Open", new="Won")
+    )
+    short = activity.model_copy(update={"columns": [status], "changes": [won]})
+    assert not (await _preview(ResolvedPage(title="Deals", sections=[short]))).clipped
+
+
+def _change(
+    writer: str, kind: ChangeKind, title: str, **values: FieldChange | str
+) -> RowChange:
+    return RowChange(
+        id=f"{kind}-{title}",
+        at=datetime.now(UTC),
+        row_id=title,
+        row_title=title,
+        writer=writer,
+        kind=kind,
+        changes={
+            name: v if isinstance(v, FieldChange) else FieldChange(new=v)
+            for name, v in values.items()
+        },
+    )
 
 
 def test_learned_card_options_are_judged_even_when_no_row_matches() -> None:

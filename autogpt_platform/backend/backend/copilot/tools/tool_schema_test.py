@@ -378,9 +378,16 @@ from ._test_data import make_session
 # Re-measured on that branch merged with dev f57cfe2989e (96 tools):
 #     merged tree                                 88,792
 #     + headroom                       +300       89,092
+# Its row view (SECRT-3808) adds notes, history and a row's details. Measured on that
+# branch merged with SECRT-3808 at 0b132651fec (96 tools):
+#     merged tree                                 88,875
+#     + headroom                       +300       89,175
+# Re-measured on that branch merged with dev f57cfe2989e (96 tools):
+#     merged tree                                 88,910
+#     + headroom                       +300       89,210
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_CHAR_BUDGET = 89_092
+_CHAR_BUDGET = 89_210
 
 
 @pytest.fixture(scope="module")
@@ -647,9 +654,13 @@ def test_total_schema_char_budget() -> None:
 # on that branch merged with SECRT-3756 at b3996f1605c:
 #     merged tree                                 79,945
 #     + headroom                       +300       80,245
+# Its row view (SECRT-3808) adds notes, history and a row's details. Measured on that
+# branch merged with SECRT-3808 at 0b132651fec:
+#     merged tree                                 80,056
+#     + headroom                       +300       80,356
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_SESSION_WIRE_BUDGET = 80_245
+_SESSION_WIRE_BUDGET = 80_356
 
 
 def test_largest_declared_session_wire_budget() -> None:

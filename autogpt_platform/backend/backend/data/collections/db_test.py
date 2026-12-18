@@ -634,7 +634,7 @@ async def test_a_row_delete_waits_for_a_write_holding_the_collection(user_id: st
     async with transaction() as tx:
         await db._lock(tx, user_id, "Invoices", create=False)
         delete = asyncio.create_task(
-            db.delete_rows(user_id, "Invoices", keys=["INV-1"])
+            db.delete_rows(user_id, "Invoices", keys=["INV-1"], writer=OWNER)
         )
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(asyncio.shield(delete), 0.5)
@@ -692,7 +692,9 @@ async def test_an_email_key_matches_however_the_address_is_cased(user_id: str):
             conditions=[Condition(field="email", op="is", value="BOB@example.com")]
         ),
     )
-    deleted = await db.delete_rows(user_id, "Contacts", keys=["Bob@EXAMPLE.com"])
+    deleted = await db.delete_rows(
+        user_id, "Contacts", keys=["Bob@EXAMPLE.com"], writer=OWNER
+    )
 
     row_id = first.rows[0].id
     assert first.rows[0].values["email"] == "bob@example.com"

@@ -26,6 +26,7 @@ from backend.data.collections.model import (
     Condition,
     FieldSpec,
     OwnedRowsError,
+    RowNote,
     RowPage,
     RowQuery,
     Sort,
@@ -247,6 +248,76 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
         )
 
 
+class AddNoteToCollectionRowBlock(CollectionBlockBase):
+    """Adds a note to one row of a collection, found by its key or id. Notes are
+    kept with the row, newest first, and are never edited."""
+
+    class Input(BlockSchemaInput):
+        collection: str = SchemaField(description="The collection's name.")
+        key: str | None = SchemaField(
+            description="The row's value in the key field.", default=None
+        )
+        row_id: str | None = SchemaField(description="Or the row's id.", default=None)
+        note: str = SchemaField(description="The note's text, up to 4,000 characters.")
+
+    class Output(BlockSchemaOutput):
+        note_id: str = SchemaField(description="The note's id.")
+        row_id: str = SchemaField(description="The row the note is on.")
+
+    def __init__(self):
+        super().__init__(
+            id="6d677f5f-e278-4ae6-87bb-cc56c853ae87",
+            description=_doc(AddNoteToCollectionRowBlock),
+            categories={BlockCategory.DATA},
+            input_schema=AddNoteToCollectionRowBlock.Input,
+            output_schema=AddNoteToCollectionRowBlock.Output,
+            test_input={
+                "collection": "Content ideas",
+                "key": "cohort retention chart",
+                "note": "Ranks 4th for the keyword; the top three are all vendors.",
+            },
+            test_output=[("note_id", "n1"), ("row_id", "r1")],
+            test_mock={
+                "_guard": lambda *args, **kwargs: None,
+                "_add": lambda *args, **kwargs: _sample_note(),
+            },
+            effect=BlockEffect.WORKSPACE,
+        )
+
+    async def run(
+        self,
+        input_data: Input,
+        *,
+        user_id: str,
+        graph_id: str,
+        execution_context: ExecutionContext,
+        graph_version: int | None = None,
+        **kwargs,
+    ) -> BlockOutput:
+        await self._guard(user_id, graph_id, graph_version)
+        if not (input_data.key or input_data.row_id):
+            raise CollectionError("Name the row by its key or its id")
+        if execution_context.dry_run:
+            yield "note_id", ""
+            yield "row_id", input_data.row_id or ""
+            return
+        note = await self._add(
+            user_id, input_data, author=_writer(graph_id, execution_context)
+        )
+        yield "note_id", note.id
+        yield "row_id", note.row_id
+
+    async def _add(self, user_id: str, input_data: Input, *, author: Writer) -> RowNote:
+        return await collections_db().add_note(
+            user_id,
+            input_data.collection,
+            input_data.note,
+            author=author,
+            key=input_data.key,
+            row_id=input_data.row_id,
+        )
+
+
 class FindCollectionRowsBlock(CollectionBlockBase):
     """Finds rows in a collection that meet up to three conditions, sorted,
     up to a limit; gives the rows as a list, each row on its own, and a count."""
@@ -447,7 +518,9 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
             yield "deleted", False
             return
         try:
-            deleted = await self._delete(user_id, input_data)
+            deleted = await self._delete(
+                user_id, input_data, writer=_writer(graph_id, execution_context)
+            )
         except OwnedRowsError as e:
             them = "it" if e.children == 1 else "them"
             raise CollectionError(
@@ -455,7 +528,7 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
             ) from e
         yield "deleted", deleted > 0
 
-    async def _delete(self, user_id: str, input_data: Input) -> int:
+    async def _delete(self, user_id: str, input_data: Input, *, writer: Writer) -> int:
         # The id wins over the key, as in Get and Update; passing both would
         # delete two rows when they name different ones.
         return await collections_db().delete_rows(
@@ -466,6 +539,7 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
             ),
             row_ids=[input_data.row_id] if input_data.row_id else None,
             with_children=input_data.with_owned_rows,
+            writer=writer,
         )
 
 
@@ -587,6 +661,18 @@ def _sample_row() -> CollectionRowRecord:
             "revision": 1,
             "created_at": "2026-11-22T09:00:00Z",
             "updated_at": "2026-11-22T09:00:00Z",
+        }
+    )
+
+
+def _sample_note() -> RowNote:
+    return RowNote.model_validate(
+        {
+            "id": "n1",
+            "row_id": "r1",
+            "author": "workflow:g1",
+            "body": "Ranks 4th for the keyword; the top three are all vendors.",
+            "created_at": "2026-11-22T09:00:00Z",
         }
     )
 

@@ -1,5 +1,6 @@
 """CollectionTool - Otto and experts read and write the user's collections."""
 
+from collections.abc import Iterable
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
@@ -15,6 +16,7 @@ from backend.data.collections.model import (
     MAX_ROW_BYTES,
     MAX_ROWS,
     OTTO,
+    OWNER,
     CollectionError,
     CollectionInfo,
     CollectionRowRecord,
@@ -22,11 +24,14 @@ from backend.data.collections.model import (
     FieldSpec,
     FieldType,
     OwnedRowsError,
+    RowDetail,
+    RowNote,
     RowQuery,
     Sort,
     expert_writer,
 )
 from backend.data.collections.schema import SchemaChange
+from backend.data.collections.titles import UNTITLED, title_text
 from backend.data.db_accessors import collections_db
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
@@ -36,8 +41,11 @@ from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 COLLECTION_TOOL = "collection"
 MAX_ROWS_PER_CALL = 50
-_READS = frozenset({None, "list", "describe", "find"})
-_ROW_WRITES = frozenset({"create", "add", "update"})
+_READS = frozenset({None, "list", "describe", "find", "describe_row"})
+_ROW_WRITES = frozenset({"create", "add", "update", "add_note"})
+# The newest notes and changes describe_row returns with the row.
+ROW_NOTES_SHOWN = 20
+ROW_CHANGES_SHOWN = 10
 # Deletes and shape changes go through the approval gate as platform edits.
 _OWNER_CHANGES = frozenset({"delete_rows", "change_schema", "delete_collection"})
 ACTIONS = sorted(a for a in _READS | _ROW_WRITES | _OWNER_CHANGES if a is not None)
@@ -63,6 +71,8 @@ class CollectionsResponse(ToolResponseBase):
     rows: list[CollectionRowRecord] | None = None
     total: int | None = None
     catalogue: dict[str, Any] | None = None
+    row: RowDetail | None = None
+    note: RowNote | None = None
 
 
 class _Find(BaseModel):
@@ -122,13 +132,14 @@ class CollectionTool(BaseTool):
                 "key": {"type": "string", "description": "update: the row's key."},
                 "row_id": {
                     "type": "string",
-                    "description": "update: or its id.",
+                    "description": "update, describe_row, add_note: or its id.",
                     "entity": None,
                 },
                 "values": {
                     "type": "object",
                     "description": "update: field name to new value.",
                 },
+                "body": {"type": "string", "description": "add_note: the note."},
                 "find": {
                     "type": "object",
                     "description": "find: conditions, sort, limit (see catalogue).",
@@ -296,6 +307,50 @@ async def _update(
     )
 
 
+async def _describe_row(
+    user_id: str, args: dict, _w: str, session_id: str
+) -> ToolResponseBase:
+    detail = await collections_db().row_detail(
+        user_id,
+        _required(args, "collection"),
+        key=args.get("key") or None,
+        row_id=args.get("row_id") or None,
+        notes_shown=ROW_NOTES_SHOWN,
+        changes_shown=ROW_CHANGES_SHOWN,
+    )
+    if detail is None:
+        raise NotFoundError("No such row")
+    collection = await _collection(user_id, args)
+    wanted = {r.collection_id for r in detail.related}
+    # One read: the list holds every collection the user has (the cap is 50).
+    linking = (
+        [c for c in await collections_db().list_collections(user_id) if c.id in wanted]
+        if wanted
+        else []
+    )
+    return CollectionsResponse(
+        message=f"The row, {len(detail.notes)} notes and its newest changes.",
+        session_id=session_id,
+        row=detail,
+    ).from_outside(*_detail_outside(detail, collection, linking))
+
+
+async def _add_note(
+    user_id: str, args: dict, writer: str, session_id: str
+) -> ToolResponseBase:
+    note = await collections_db().add_note(
+        user_id,
+        _required(args, "collection"),
+        str(_required(args, "body")),
+        author=writer,
+        key=args.get("key") or None,
+        row_id=args.get("row_id") or None,
+    )
+    return CollectionsResponse(
+        message="Added the note.", session_id=session_id, note=note
+    ).from_outside()
+
+
 async def _find(user_id: str, args: dict, _w: str, session_id: str) -> ToolResponseBase:
     find = _Find.model_validate(args.get("find") or {})
     collection = await _collection(user_id, args)
@@ -314,7 +369,7 @@ async def _find(user_id: str, args: dict, _w: str, session_id: str) -> ToolRespo
 
 
 async def _delete_rows(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, writer: str, session_id: str
 ) -> ToolResponseBase:
     ids = [str(i) for i in _list_arg(args, "row_ids")][:MAX_ROWS_PER_CALL]
     try:
@@ -323,6 +378,7 @@ async def _delete_rows(
             _required(args, "collection"),
             row_ids=ids,
             with_children=args.get("with_children") is True,
+            writer=writer,
         )
     except OwnedRowsError as e:
         raise CollectionError(
@@ -364,6 +420,8 @@ _ACTIONS = {
     "add": _add,
     "update": _update,
     "find": _find,
+    "describe_row": _describe_row,
+    "add_note": _add_note,
     "delete_rows": _delete_rows,
     "change_schema": _change_schema,
     "delete_collection": _delete_collection,
@@ -380,6 +438,9 @@ def catalogue() -> dict[str, Any]:
             "add": "collection, rows, match_on_key?, create_missing_links?; makes "
             "the collection and any new field on first use",
             "update": "collection, key or row_id, values",
+            "describe_row": "collection, key or row_id; the row, what links to it, "
+            "its notes and newest changes",
+            "add_note": "collection, key or row_id, body; a note on the row",
             "find": "collection, find {conditions [{field, op, value}], sort "
             "{field, direction}, limit}",
             "delete_rows": "collection, row_ids, with_children?; asks the user "
@@ -462,6 +523,112 @@ def _rows_response(
         rows=rows,
         total=total,
     ).from_outside(*_outside(rows, sent or []), *_outside_names(collection))
+
+
+def _detail_outside(
+    detail: RowDetail, collection: CollectionInfo, linking: list[CollectionInfo]
+) -> list[Any]:
+    """The row as a read declares it, the notes others wrote, its history but
+    what only the owner wrote, and the names the owner didn't give."""
+    parts: list[Any] = [*_outside([detail.row], [])]
+    parts += [note.body for note in detail.notes if note.author != OWNER]
+    history = _history_outside(detail, collection)
+    return parts + history + _detail_names(detail, collection, linking)
+
+
+def _history_outside(detail: RowDetail, collection: CollectionInfo) -> list[Any]:
+    """A row's history but for fields only the owner ever wrote, under any name
+    they had, and the titles those gave it. Typed alone can't tell: a field removed
+    and added again keeps the old one's records, and a link's are other rows' titles."""
+    typed = set(detail.row.typed_fields)
+    names_of = {f.name: {f.name, *f.aliases} for f in collection.fields}
+    mine = {
+        name
+        for names in (names_of.get(field, {field}) for field in typed)
+        if all(
+            change.writer == OWNER
+            and change.kind in ("created", "changed")
+            and change.changes[old].stored is None
+            for change in detail.history
+            for old in names & change.changes.keys()
+        )
+        for name in names
+    }
+    owner_text = {UNTITLED} | _texts(
+        v for f, v in detail.row.values.items() if f in typed
+    )
+    owner_text |= _texts(
+        v
+        for change in detail.history
+        for name, c in change.changes.items()
+        if name in mine
+        for v in (c.old, c.new)
+    )
+    parts: list[Any] = []
+    for change in detail.history:
+        if change.row_title not in owner_text:
+            parts.append(change.row_title)
+        parts += [
+            v
+            for name, c in change.changes.items()
+            if name not in mine
+            for v in (c.old, c.new)
+        ]
+    return parts
+
+
+def _texts(values: Iterable[Any]) -> set[str]:
+    """Each value as text and as the title a history record stores for it."""
+    return {
+        text
+        for v in values
+        if v is not None
+        for text in (str(v), title_text(v))
+        if text
+    }
+
+
+def _detail_names(
+    detail: RowDetail, collection: CollectionInfo, linking: list[CollectionInfo]
+) -> list[Any]:
+    """The field and collection names in a row's detail the owner didn't give;
+    one no field of theirs has now, as a removed field's, counts."""
+    row = detail.row
+    shown = [
+        *row.values,
+        *row.pending,
+        *row.pending_from,
+        *row.links,
+        *row.manual_fields,
+        *row.typed_fields,
+        *(name for change in detail.history for name in change.changes),
+    ]
+    owners = _owner_names(collection)
+    named = {name for name in shown if name not in owners}
+    by_id = {c.id: c for c in linking}
+    for related in detail.related:
+        other = by_id.get(related.collection_id)
+        if other is None or other.named_from_outside:
+            named.add(related.collection_name)
+        owners = _owner_names(other)
+        named |= {
+            name
+            for name in (related.field, related.title_field)
+            if name and name not in owners
+        }
+    return [sorted(named)] if named else []
+
+
+def _owner_names(collection: CollectionInfo | None) -> set[str]:
+    """The names, earlier ones included, of the fields the owner named."""
+    if collection is None:
+        return set()
+    return {
+        name
+        for f in collection.fields
+        if not f.named_from_outside
+        for name in (f.name, *f.aliases)
+    }
 
 
 def _outside(rows: list[CollectionRowRecord], sent: list[Any]) -> list[Any]:
