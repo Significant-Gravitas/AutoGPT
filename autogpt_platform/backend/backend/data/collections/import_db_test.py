@@ -5,6 +5,7 @@ import uuid
 from unittest.mock import patch
 
 import pytest
+from prisma.models import Collection, CollectionRowChange
 
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
@@ -140,12 +141,15 @@ async def test_an_import_updates_matching_rows_adds_the_rest_and_clears_nothing(
     preview = await importing.preview(user_id, file, created.id)
     assert preview.key_field == "invoice"
     assert [c.field for c in preview.columns] == ["invoice", "amount", "note", None]
+    await Collection.prisma().update(where={"id": created.id}, data={"activeRules": 1})
 
     result = await importing.import_csv(
         user_id, file, ImportSettings(collection_id=created.id)
     )
 
     assert (result.added, result.updated, result.held) == (1, 2, 1)
+    flagged = {"collectionId": created.id, "writer": "import", "ruleCheck": True}
+    assert await CollectionRowChange.prisma().count(where=flagged) == 0
     outside = {f.name for f in result.collection.fields if f.named_from_outside}
     assert outside == {"city"}
     assert result.skipped == 1
