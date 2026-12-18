@@ -504,6 +504,49 @@ def merge_execution_input(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def object_attributes_as_keys(
+    data: dict[str, Any], input_schema: dict[str, Any]
+) -> dict[str, Any]:
+    """
+    Rewrite each `_@_` step into an object-typed value as `_#_`, since the run
+    passes an object as a dict and `_@_` would replace it with a bare object.
+    `input_schema` is the block's input schema with its `$ref`s resolved.
+    """
+    properties = input_schema.get("properties") or {}
+    return {_as_dict_key(key, properties): value for key, value in data.items()}
+
+
+def _as_dict_key(pin: str, properties: dict[str, Any]) -> str:
+    if OBJC_SPLIT not in pin:
+        return pin
+    try:
+        parsed = parse_dynamic_field(pin)
+    except ValueError:
+        return pin  # the merge raises on it
+    if not parsed or not parsed[1]:
+        return pin
+
+    base, tokens = parsed
+    schema = properties.get(base)
+    path = base
+    for delim, ident in tokens:
+        if delim == OBJC_SPLIT and schema is not None and _is_object_valued(schema):
+            delim = DICT_SPLIT
+        path += delim + ident
+        schema = _leaf_schema(schema, delim, ident) if schema is not None else None
+    return path
+
+
+def _is_object_valued(schema: dict[str, Any]) -> bool:
+    if schema.get("type") == "object":
+        return True
+    return any(
+        isinstance(member, dict) and _is_object_valued(member)
+        for key in ("anyOf", "oneOf", "allOf")
+        for member in schema.get(key) or []
+    )
+
+
 # An _@_ token is used directly as a setattr/getattr target, so it must be a
 # plain public identifier; a dunder or leading-underscore name would let a
 # flattened pin walk into an object's internals.

@@ -17,6 +17,7 @@ from backend.blocks.autopilot import AutoPilotBlock
 from backend.blocks.basic import StoreValueBlock
 from backend.blocks.github.issues import GithubCommentBlock
 from backend.blocks.google._drive import GoogleDriveFile
+from backend.blocks.google.calendar import GoogleCalendarCreateEventBlock
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
 from backend.blocks.ideogram import IdeogramModelBlock
 from backend.blocks.io import AgentNumberInputBlock
@@ -397,6 +398,50 @@ def test_validate_exec_applies_linked_pin_after_all_defaults(
     data, message = validate_exec(node, {link.sink_name: 42})
     assert data is not None, message
     assert data["input"] == expected
+
+
+@pytest.mark.parametrize(
+    "pin", ["timing_@_duration_minutes", "timing_#_duration_minutes"]
+)
+def test_validate_exec_sets_a_linked_field_of_an_object_input(pin: str):
+    """The builder saves a link into one field of an object as `_@_`; the run passes
+    the object as a dict, so that field is set and the typed-in ones are kept."""
+    link = Link(source_id="source", source_name="output", sink_id="sink", sink_name=pin)
+    timing = {
+        "discriminator": "duration_timing",
+        "start_datetime": "2025-01-01T09:00:00",
+    }
+    node = Node(
+        id=link.sink_id,
+        block_id=GoogleCalendarCreateEventBlock().id,
+        input_default={
+            "event_title": "Coffee",
+            "timing": timing,
+            "credentials": {"id": "cred-id", "provider": "google", "type": "oauth2"},
+        },
+        input_links=[link],
+    )
+
+    data, message = validate_exec(node, {pin: 45})
+
+    assert data is not None, message
+    assert data["timing"] == {**timing, "duration_minutes": 45}
+
+
+def test_validate_exec_keeps_an_attribute_link_into_an_untyped_input():
+    link = Link(
+        source_id="source",
+        source_name="output",
+        sink_id="sink",
+        sink_name="input_@_name",
+    )
+    node = Node(id=link.sink_id, block_id=StoreValueBlock().id, input_links=[link])
+
+    data, message = validate_exec(node, {link.sink_name: "value"})
+
+    assert data is not None, message
+    assert isinstance(data["input"], MockObject)
+    assert data["input"].name == "value"
 
 
 @pytest.mark.asyncio

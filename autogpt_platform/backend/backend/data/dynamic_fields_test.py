@@ -4,6 +4,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
+from backend.blocks._base import BlockSchemaInput
 from backend.data.dynamic_fields import (
     DICT_SPLIT,
     MAX_DYNAMIC_LIST_INDEX,
@@ -14,6 +15,7 @@ from backend.data.dynamic_fields import (
     get_dynamic_field_schema,
     is_safe_object_attribute,
     merge_execution_input,
+    object_attributes_as_keys,
     parse_execution_output,
 )
 from backend.util.mock import MockObject
@@ -392,3 +394,33 @@ def test_dynamic_field_schema_returns_a_copy():
         "description"
         not in _TIMING_SCHEMA["oneOf"][1]["properties"]["duration_minutes"]
     )
+
+
+class _Name(BaseModel):
+    name: str
+
+
+class _Person(BaseModel):
+    name: _Name
+
+
+class _AttributeInput(BlockSchemaInput):
+    person: _Person
+    people: list[_Name]
+    mapping: dict[str, Any]
+    anything: Any
+
+
+@pytest.mark.parametrize(
+    "pin, expected",
+    [
+        ("person_@_name_@_name", "person_#_name_#_name"),
+        ("people_$_0_@_name", "people_$_0_#_name"),
+        ("mapping_@_key", "mapping_#_key"),
+        ("anything_@_name", "anything_@_name"),
+        ("mapping_#_key_@_name", "mapping_#_key_@_name"),
+    ],
+)
+def test_an_attribute_step_into_an_object_becomes_a_key(pin: str, expected: str):
+    schema = _AttributeInput.jsonschema()
+    assert object_attributes_as_keys({pin: 1}, schema) == {expected: 1}
