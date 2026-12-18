@@ -17,6 +17,7 @@ from backend.util.json import SafeJson
 from . import titles
 from .fields import stored_fields
 from .model import (
+    IMPORTED,
     MAX_CHANGES_PER_ROW,
     OWNER,
     ChangeKind,
@@ -196,8 +197,12 @@ async def _record(
     *,
     ran: RuleRan | None = None,
 ) -> None:
+    # An import starts no rule, so its changes don't queue for the dispatcher.
     watched = (
-        collection.activeRules > 0 and cause.depth < MAX_RULE_DEPTH and not cause.quiet
+        collection.activeRules > 0
+        and cause.depth < MAX_RULE_DEPTH
+        and not cause.quiet
+        and writer != IMPORTED
     )
     await CollectionRowChange.prisma(tx).create(
         data={

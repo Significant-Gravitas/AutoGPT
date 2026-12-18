@@ -31,7 +31,7 @@ from backend.util.feature_flag import Flag, evaluate_feature_flag
 
 from . import files, history, links, rules
 from .fields import FieldSet, stored_fields
-from .model import FieldType, RuleRan, rule_writer
+from .model import IMPORTED, FieldType, RuleRan, rule_writer
 from .rule_model import (
     GIVE_UP_AFTER,
     MAX_FAILED_STARTS,
@@ -232,8 +232,11 @@ async def rule_start_failed(fire_id: str, reason: str, *, counted: bool = True) 
 
 def matches(rule: CollectionRule, change: CollectionRowChange) -> bool:
     """Whether *change* is the event *rule* waits for; a rule never fires on a
-    change its own run made. A change too deep to fire is never flagged."""
+    change its own run made, nor on an import's. A change too deep to fire is
+    never flagged."""
     if change.rowId is None or change.causeRuleId == rule.id:
+        return False
+    if change.writer == IMPORTED:
         return False
     if rule.event == "row_added":
         return change.kind == "created"
