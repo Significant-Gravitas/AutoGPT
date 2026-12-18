@@ -48,6 +48,8 @@ interface Args {
   onSent?: () => void;
   /** A reply streamed to its end on this screen. */
   onReplySeen?: () => void;
+  /** The server refused the send on purpose (a usage limit, no plan): no turn runs. */
+  onRefused?: () => void;
 }
 
 export function useChatThread({
@@ -57,6 +59,7 @@ export function useChatThread({
   onFirstSend,
   onSent,
   onReplySeen,
+  onRefused,
 }: Args) {
   const [chat] = useState(
     () =>
@@ -84,6 +87,7 @@ export function useChatThread({
           if (chatError instanceof SignedOutError) void signOut();
           else if (isRecoverableChatError(chatError))
             void recover().catch(() => undefined);
+          else onRefused?.();
         },
       }),
   );

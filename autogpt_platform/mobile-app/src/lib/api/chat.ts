@@ -19,6 +19,8 @@ export interface SessionDetail {
   expert_id: string | null;
   has_more_messages: boolean;
   oldest_sequence: number | null;
+  /** Set while the chat waits on the person to answer a question. */
+  metadata?: { pending_question?: unknown };
 }
 
 export interface SessionList {

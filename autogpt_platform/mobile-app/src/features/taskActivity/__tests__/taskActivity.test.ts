@@ -1,9 +1,13 @@
 import { showPreviews } from "@/features/push/pushState";
+import { getSession } from "@/lib/api/chat";
 import { registerLiveActivity, removeLiveActivity } from "@/lib/api/liveActivities";
+import { listChatReviews, type PendingReview } from "@/lib/api/reviews";
 
 import {
+  endSeenTaskActivity,
   endTaskActivities,
   endTaskActivity,
+  resumeTaskActivities,
   startTaskActivity,
   watchTaskActivities,
 } from "../taskActivity";
@@ -31,12 +35,15 @@ jest.mock("@/lib/api/liveActivities", () => ({
   removeLiveActivity: jest.fn(async () => undefined),
 }));
 jest.mock("@/features/push/pushState", () => ({ showPreviews: jest.fn(() => true) }));
+jest.mock("@/lib/api/reviews", () => ({ listChatReviews: jest.fn(async () => []) }));
+jest.mock("@/lib/api/chat", () => ({ getSession: jest.fn(async () => ({ metadata: {} })) }));
 
 const { listeners: mockListeners, native: mockNative } = jest.requireMock<{
   listeners: Map<string, Listener>;
   native: {
     isEnabled: jest.Mock<boolean, []>;
     start: jest.Mock<Promise<string>, [Record<string, unknown>]>;
+    resume: jest.Mock<Promise<undefined>, []>;
     end: jest.Mock<Promise<undefined>, [string]>;
     endAll: jest.Mock<Promise<undefined>, []>;
   };
@@ -59,8 +66,11 @@ async function emit(event: string, payload: Record<string, unknown>) {
 }
 
 let stopWatching: () => void;
+let clock: jest.SpyInstance<number, []>;
 
 beforeEach(() => {
+  // The phone's clock reads 4.5 s after the activity started.
+  clock = jest.spyOn(Date, "now").mockReturnValue(1705_000);
   stopWatching = watchTaskActivities();
 });
 
@@ -68,6 +78,7 @@ afterEach(() => {
   stopWatching();
   endTaskActivities();
   jest.clearAllMocks();
+  clock.mockRestore();
   jest.mocked(showPreviews).mockReturnValue(true);
 });
 
@@ -104,7 +115,7 @@ test("hands each push token to the server once, with the previews choice", async
     session_id: "chat-1",
     push_token: "ab12",
     show_previews: true,
-    started_at: 1700.5,
+    started_seconds_ago: 4.5,
   });
 
   jest.mocked(showPreviews).mockReturnValue(false);
@@ -159,4 +170,80 @@ test("sign-out ends every activity and forgets what the server had", async () =>
 
   expect(mockNative.endAll).toHaveBeenCalled();
   expect(registerLiveActivity).toHaveBeenCalledTimes(2);
+});
+
+test("going back to an earlier previews choice reaches the server too", async () => {
+  for (const previews of [false, true, false]) {
+    jest.mocked(showPreviews).mockReturnValue(previews);
+    await emit("onPushToken", TOKEN);
+  }
+
+  expect(jest.mocked(registerLiveActivity).mock.calls.map(([body]) => body.show_previews)).toEqual(
+    [false, true, false],
+  );
+});
+
+test("an older registration never lands after a newer one", async () => {
+  let finishFirst: () => void = () => undefined;
+  jest.mocked(registerLiveActivity).mockReturnValueOnce(
+    new Promise<undefined>((resolve) => {
+      finishFirst = () => resolve(undefined);
+    }),
+  );
+  await emit("onPushToken", TOKEN);
+  jest.mocked(showPreviews).mockReturnValue(false);
+  await emit("onPushToken", TOKEN);
+
+  // The second waits for the first.
+  expect(registerLiveActivity).toHaveBeenCalledTimes(1);
+  finishFirst();
+  await settle();
+
+  expect(registerLiveActivity).toHaveBeenCalledTimes(2);
+  expect(registerLiveActivity).toHaveBeenLastCalledWith(
+    expect.objectContaining({ show_previews: false }),
+  );
+});
+
+test("coming back to the app sends every token again", async () => {
+  await emit("onPushToken", TOKEN);
+
+  resumeTaskActivities();
+  await emit("onPushToken", TOKEN);
+
+  expect(mockNative.resume).toHaveBeenCalled();
+  expect(registerLiveActivity).toHaveBeenCalledTimes(2);
+});
+
+const WAITING_REVIEW: PendingReview = {
+  node_exec_id: "exec-1",
+  graph_exec_id: null,
+  session_id: "chat-1",
+  payload: {},
+  status: "WAITING",
+  created_at: "2026-12-17T10:00:00Z",
+};
+
+test("a reply seen in the app ends its task", async () => {
+  await endSeenTaskActivity("chat-1");
+
+  expect(mockNative.end).toHaveBeenCalledWith("chat-1");
+});
+
+test.each([
+  ["an approval waits", () => jest.mocked(listChatReviews).mockResolvedValueOnce([WAITING_REVIEW])],
+  [
+    "a question waits",
+    () =>
+      jest
+        .mocked(getSession)
+        .mockResolvedValueOnce({ metadata: { pending_question: { text: "Which inbox?" } } } as never),
+  ],
+  ["the chat can't be read", () => jest.mocked(getSession).mockRejectedValueOnce(new Error("offline"))],
+])("a seen reply keeps Needs you when %s", async (_case, arrange) => {
+  arrange();
+
+  await endSeenTaskActivity("chat-1");
+
+  expect(mockNative.end).not.toHaveBeenCalled();
 });

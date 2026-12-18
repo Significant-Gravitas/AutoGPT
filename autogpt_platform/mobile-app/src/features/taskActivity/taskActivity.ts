@@ -2,8 +2,10 @@ import { requireOptionalNativeModule } from "expo";
 import { Platform } from "react-native";
 
 import { showPreviews } from "@/features/push/pushState";
+import { getSession } from "@/lib/api/chat";
 import type { Expert } from "@/lib/api/experts";
 import { registerLiveActivity, removeLiveActivity } from "@/lib/api/liveActivities";
+import { listChatReviews } from "@/lib/api/reviews";
 
 import { activityIdentity, chatLink, registrationKey } from "./helpers";
 
@@ -15,7 +17,7 @@ interface TokenEvent {
   activityId: string;
   sessionId: string;
   token: string;
-  /** Unix seconds. */
+  /** Unix seconds, on the phone's clock. */
   startedAt: number;
 }
 
@@ -49,8 +51,13 @@ const native =
     ? requireOptionalNativeModule<NativeTaskActivity>("AutoGPTTaskActivity")
     : null;
 
-// What the server already has, so a token seen again isn't sent again.
-const registered = new Set<string>();
+// What the server last took for each activity, so a token seen again isn't
+// sent again; only the newest counts, so going back to an earlier previews
+// choice is sent too.
+const registered = new Map<string, string>();
+// Each activity's registrations still under way, so they reach the server in
+// the order they were made and an older one never lands last.
+const sending = new Map<string, Promise<void>>();
 // Starts still under way, so an end can't overtake the start it should end.
 const starting = new Map<string, Promise<void>>();
 
@@ -106,16 +113,36 @@ export function watchTaskActivities() {
   };
 }
 
-/** Sends every running activity's token again, e.g. after the previews choice changed. */
+/**
+ * Sends every running activity's token again, e.g. after the previews choice
+ * changed or on coming back to the app. The server then also ends one whose
+ * task finished while its last push could not get through.
+ */
 export function resumeTaskActivities() {
+  registered.clear();
   native?.resume().catch(() => undefined);
 }
 
-/** The task finished while its chat was on screen, so the person saw it. */
+/** The task's send was refused, or its finish was seen in the app. */
 export async function endTaskActivity(sessionID: string) {
   if (!native) return;
   await starting.get(sessionID);
   await native.end(sessionID).catch(() => undefined);
+}
+
+/**
+ * The task finished while its chat was on screen, so the person saw it. A task
+ * that waits on an approval or a question keeps showing "Needs you", and so
+ * does one whose state can't be read: the server's last push decides then.
+ */
+export async function endSeenTaskActivity(sessionID: string) {
+  if (!native) return;
+  try {
+    if (await waitsOnPerson(sessionID)) return;
+  } catch {
+    return;
+  }
+  await endTaskActivity(sessionID);
 }
 
 /** At sign-out: nothing of this account stays on the lock screen. The server
@@ -125,28 +152,50 @@ export function endTaskActivities() {
   native?.endAll().catch(() => undefined);
 }
 
-async function sendToken({ activityId, sessionId, token, startedAt }: TokenEvent) {
+async function waitsOnPerson(sessionID: string) {
+  const [reviews, detail] = await Promise.all([
+    listChatReviews(sessionID),
+    getSession(sessionID),
+  ]);
+  return (
+    reviews.some((review) => review.status === "WAITING") ||
+    detail.metadata?.pending_question != null
+  );
+}
+
+function sendToken(event: TokenEvent) {
+  const sent = (sending.get(event.activityId) ?? Promise.resolve()).then(() =>
+    register(event),
+  );
+  sending.set(event.activityId, sent);
+  void sent.finally(() => {
+    if (sending.get(event.activityId) === sent) sending.delete(event.activityId);
+  });
+  return sent;
+}
+
+async function register({ activityId, sessionId, token, startedAt }: TokenEvent) {
+  // Read as it goes out, so the newest previews choice is the one sent.
   const previews = showPreviews();
   const key = registrationKey(activityId, token, previews);
-  if (registered.has(key)) return;
+  if (registered.get(activityId) === key) return;
   try {
     await registerLiveActivity({
       activity_id: activityId,
       session_id: sessionId,
       push_token: token,
       show_previews: previews,
-      started_at: startedAt,
+      // An age, so the phone's clock never has to match the server's.
+      started_seconds_ago: Math.max(0, Date.now() / 1000 - startedAt),
     });
-    registered.add(key);
+    registered.set(activityId, key);
   } catch {
     // The next resume sends it again.
   }
 }
 
 async function forget(activityID: string) {
-  for (const key of registered) {
-    if (key.startsWith(`${activityID}:`)) registered.delete(key);
-  }
+  registered.delete(activityID);
   try {
     await removeLiveActivity(activityID);
   } catch {

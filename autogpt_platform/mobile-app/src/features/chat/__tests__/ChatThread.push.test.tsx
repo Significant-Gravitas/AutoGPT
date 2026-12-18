@@ -124,6 +124,7 @@ jest.mock("@/features/push/pushState", () => ({
 jest.mock("@/features/taskActivity/taskActivity", () => ({
   startTaskActivity: jest.fn(async () => undefined),
   endTaskActivity: jest.fn(async () => undefined),
+  endSeenTaskActivity: jest.fn(async () => undefined),
 }));
 
 function detailWith(messages: unknown[]): SessionDetail {

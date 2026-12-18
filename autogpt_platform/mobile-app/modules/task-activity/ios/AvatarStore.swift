@@ -13,33 +13,39 @@ enum AvatarStore {
       .appendingPathComponent(TaskActivityAttributes.avatarFolder, isDirectory: true)
   }
 
-  /// The saved file's name, or nil when there is no picture to show.
-  static func save(_ address: String?) async -> String? {
+  /// The file a picture is saved under, whether or not it is saved yet; nil
+  /// when there is no picture to show. The widget draws the initial until
+  /// the file is there.
+  static func fileName(_ address: String?) -> String? {
     guard
       let address,
       let url = URL(string: address),
       let scheme = url.scheme?.lowercased(),
-      scheme == "https" || scheme == "http",
-      let folder = folder()
+      scheme == "https" || scheme == "http"
     else { return nil }
     let digest = SHA256.hash(data: Data(address.utf8))
-    let name = digest.prefix(16).map { String(format: "%02x", $0) }.joined() + ".png"
+    return digest.prefix(16).map { String(format: "%02x", $0) }.joined() + ".png"
+  }
+
+  /// Downloads the picture into `fileName(address)` unless it is there already.
+  static func save(_ address: String?) async {
+    guard
+      let address,
+      let url = URL(string: address),
+      let name = fileName(address),
+      let folder = folder()
+    else { return }
     let file = folder.appendingPathComponent(name)
-    if FileManager.default.fileExists(atPath: file.path) { return name }
+    if FileManager.default.fileExists(atPath: file.path) { return }
     let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 4)
     guard
       let (data, response) = try? await URLSession.shared.data(for: request),
       (response as? HTTPURLResponse)?.statusCode == 200,
       let image = UIImage(data: data),
       let png = shrink(image).pngData()
-    else { return nil }
-    do {
-      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-      try png.write(to: file, options: .atomic)
-    } catch {
-      return nil
-    }
-    return name
+    else { return }
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try? png.write(to: file, options: .atomic)
   }
 
   static func clear() {

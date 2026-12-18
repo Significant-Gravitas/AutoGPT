@@ -6,8 +6,8 @@ export interface LiveActivityRegistration {
   session_id: string;
   push_token: string;
   show_previews: boolean;
-  /** When the phone started the activity, in Unix seconds. */
-  started_at: number;
+  /** How long ago the phone started the activity, in seconds. */
+  started_seconds_ago: number;
 }
 
 export function registerLiveActivity(activity: LiveActivityRegistration) {
@@ -18,7 +18,7 @@ export function registerLiveActivity(activity: LiveActivityRegistration) {
       session_id: activity.session_id,
       push_token: activity.push_token,
       show_previews: activity.show_previews,
-      started_at: activity.started_at,
+      started_seconds_ago: activity.started_seconds_ago,
     },
   });
 }

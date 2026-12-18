@@ -9,7 +9,11 @@ import { useToast } from "@/components/useToast";
 import { PushPrimer } from "@/features/push/PushPrimer";
 import { usePushPrimer } from "@/features/push/usePushPrimer";
 import { liveActivitiesOnNow } from "@/features/taskActivity/liveActivitySwitch";
-import { endTaskActivity, startTaskActivity } from "@/features/taskActivity/taskActivity";
+import {
+  endSeenTaskActivity,
+  endTaskActivity,
+  startTaskActivity,
+} from "@/features/taskActivity/taskActivity";
 import type { SessionDetail } from "@/lib/api/chat";
 import { expertKeys, type Expert } from "@/lib/api/experts";
 import { tapSend, tapStop } from "@/lib/haptics";
@@ -65,6 +69,7 @@ export function ChatThread({
     onFirstSend: handleFirstSend,
     onSent: handleSent,
     onReplySeen: handleReplySeen,
+    onRefused: handleRefused,
   });
   const files = useAttachments(sessionID);
   const { toast, show: showToast } = useToast();
@@ -115,7 +120,12 @@ export function ChatThread({
   }
 
   function handleReplySeen() {
-    if (AppState.currentState === "active") void endTaskActivity(sessionID);
+    if (AppState.currentState === "active") void endSeenTaskActivity(sessionID);
+  }
+
+  // No turn runs, so nothing would ever end it.
+  function handleRefused() {
+    void endTaskActivity(sessionID);
   }
 
   function handleAttach() {

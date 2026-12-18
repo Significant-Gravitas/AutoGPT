@@ -16,6 +16,9 @@ struct StartOptions: Record {
 // the reply in the app, and all of them at sign-out.
 public class TaskActivityModule: Module {
   private let watched = WatchedActivities()
+  // Moves on at each sign-out, so a start that began before it never shows
+  // the signed-out account's task after it.
+  private let generation = Generation()
 
   public func definition() -> ModuleDefinition {
     Name("AutoGPTTaskActivity")
@@ -28,19 +31,25 @@ public class TaskActivityModule: Module {
 
     AsyncFunction("start") { (options: StartOptions) async throws -> String? in
       guard ActivityAuthorizationInfo().areActivitiesEnabled else { return nil }
+      let started = self.generation.current
       // One activity per chat: a new task there replaces the last one.
       for activity in Activity<TaskActivityAttributes>.activities
       where activity.attributes.sessionId == options.sessionId {
         await activity.end(nil, dismissalPolicy: .immediate)
       }
+      // A sign-out came while the old one ended.
+      guard self.generation.current == started else { return nil }
+      // Requested at once, while the app is still in front, which ActivityKit
+      // requires: the picture downloads beside it and shows once it is saved.
       let attributes = TaskActivityAttributes(
         sessionId: options.sessionId,
         name: options.name,
         tint: options.tint,
-        avatarFile: await AvatarStore.save(options.avatarUrl),
+        avatarFile: AvatarStore.fileName(options.avatarUrl),
         link: options.link,
         startedAt: Date()
       )
+      Task.detached { await AvatarStore.save(options.avatarUrl) }
       let activity = try Activity.request(
         attributes: attributes,
         content: ActivityContent(
@@ -70,6 +79,7 @@ public class TaskActivityModule: Module {
     }
 
     AsyncFunction("endAll") { () async in
+      self.generation.advance()
       for activity in Activity<TaskActivityAttributes>.activities {
         await activity.end(nil, dismissalPolicy: .immediate)
       }
@@ -109,6 +119,23 @@ public class TaskActivityModule: Module {
 
 private func hex(_ data: Data) -> String {
   data.map { String(format: "%02x", $0) }.joined()
+}
+
+private final class Generation {
+  private let lock = NSLock()
+  private var value = 0
+
+  var current: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return value
+  }
+
+  func advance() {
+    lock.lock()
+    defer { lock.unlock() }
+    value += 1
+  }
 }
 
 private final class WatchedActivities {
