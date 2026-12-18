@@ -19,6 +19,7 @@ jest.mock("expo", () => {
   const listeners = new Map<string, Listener>();
   const native = {
     isEnabled: jest.fn(() => true),
+    isRunning: jest.fn((_sessionId: string) => true),
     start: jest.fn(async (_options: Record<string, unknown>) => "activity-1"),
     resume: jest.fn(async () => undefined),
     end: jest.fn(async (_sessionId: string) => undefined),
@@ -42,6 +43,7 @@ const { listeners: mockListeners, native: mockNative } = jest.requireMock<{
   listeners: Map<string, Listener>;
   native: {
     isEnabled: jest.Mock<boolean, []>;
+    isRunning: jest.Mock<boolean, [string]>;
     start: jest.Mock<Promise<string>, [Record<string, unknown>]>;
     resume: jest.Mock<Promise<undefined>, []>;
     end: jest.Mock<Promise<undefined>, [string]>;
@@ -227,7 +229,18 @@ const WAITING_REVIEW: PendingReview = {
 test("a reply seen in the app ends its task", async () => {
   await endSeenTaskActivity("chat-1");
 
+  expect(getSession).toHaveBeenCalledWith("chat-1", { limit: 1 });
   expect(mockNative.end).toHaveBeenCalledWith("chat-1");
+});
+
+test("a reply seen in a chat with no task asks the server nothing", async () => {
+  mockNative.isRunning.mockReturnValueOnce(false);
+
+  await endSeenTaskActivity("chat-1");
+
+  expect(listChatReviews).not.toHaveBeenCalled();
+  expect(getSession).not.toHaveBeenCalled();
+  expect(mockNative.end).not.toHaveBeenCalled();
 });
 
 test.each([

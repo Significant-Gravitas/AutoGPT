@@ -101,15 +101,17 @@ export async function listSessions(options: ListSessionsOptions = {}) {
 
 interface GetSessionOptions {
   beforeSequence?: number;
+  /** How many of the newest messages to load. */
+  limit?: number;
 }
 
 export function getSession(
   sessionID: string,
-  { beforeSequence }: GetSessionOptions = {},
+  { beforeSequence, limit = 200 }: GetSessionOptions = {},
 ) {
   return apiRequest<SessionDetail>(
     `/api/chat/sessions/${encodeURIComponent(sessionID)}`,
-    { query: { limit: 200, before_sequence: beforeSequence } },
+    { query: { limit, before_sequence: beforeSequence } },
   );
 }
 

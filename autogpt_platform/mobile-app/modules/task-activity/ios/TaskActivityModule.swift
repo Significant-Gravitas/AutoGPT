@@ -70,6 +70,12 @@ public class TaskActivityModule: Module {
       }
     }
 
+    Function("isRunning") { (sessionId: String) -> Bool in
+      Activity<TaskActivityAttributes>.activities.contains {
+        $0.attributes.sessionId == sessionId && $0.activityState == .active
+      }
+    }
+
     // The task finished in front of the person: nothing to keep on the lock screen.
     AsyncFunction("end") { (sessionId: String) async in
       for activity in Activity<TaskActivityAttributes>.activities

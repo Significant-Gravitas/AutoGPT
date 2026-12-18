@@ -32,6 +32,8 @@ interface Subscription {
 
 interface NativeTaskActivity {
   isEnabled(): boolean;
+  /** Whether the chat has an activity on the lock screen now. */
+  isRunning(sessionId: string): boolean;
   start(options: {
     sessionId: string;
     name: string;
@@ -136,7 +138,7 @@ export async function endTaskActivity(sessionID: string) {
  * does one whose state can't be read: the server's last push decides then.
  */
 export async function endSeenTaskActivity(sessionID: string) {
-  if (!native) return;
+  if (!native?.isRunning(sessionID)) return;
   try {
     if (await waitsOnPerson(sessionID)) return;
   } catch {
@@ -155,7 +157,8 @@ export function endTaskActivities() {
 async function waitsOnPerson(sessionID: string) {
   const [reviews, detail] = await Promise.all([
     listChatReviews(sessionID),
-    getSession(sessionID),
+    // Only the question is read, not the messages.
+    getSession(sessionID, { limit: 1 }),
   ]);
   return (
     reviews.some((review) => review.status === "WAITING") ||
