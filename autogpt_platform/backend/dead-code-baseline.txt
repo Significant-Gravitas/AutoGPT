@@ -50,7 +50,6 @@ backend/backend/data/execution.py: method without_activity_features
 backend/backend/data/graph.py: function owned_graph_exists_exact_scope
 backend/backend/data/org_credit.py: class _BalanceResult
 backend/backend/data/subscription_activation_invoice.py: class TaxAmount
-backend/backend/data/tenancy.py: function live_actor_org_or_team_permission_barrier
 backend/backend/monitoring/instrumentation.py: function record_api_key_usage
 backend/backend/monitoring/instrumentation.py: function record_authentication_attempt
 backend/backend/monitoring/instrumentation.py: function record_database_query

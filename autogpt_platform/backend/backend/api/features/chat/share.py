@@ -30,6 +30,7 @@ from backend.data.db_accessors import (
 )
 from backend.data.sharing.tokens import SHARE_TOKEN_PATTERN
 from backend.data.tenancy import live_resource_permission_barrier
+from backend.util.exceptions import NotAuthorizedError
 from backend.util.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -199,6 +200,10 @@ async def enable_chat_sharing(
                 organization_id=organization_id,
                 team_id=team_id,
             )
+    except NotAuthorizedError:
+        # A refusal by the caller's role: answered 403 like every other, not
+        # as the chat not being theirs.
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
@@ -237,6 +242,10 @@ async def disable_chat_sharing(
                 organization_id=organization_id,
                 team_id=team_id,
             )
+    except NotAuthorizedError:
+        # A refusal by the caller's role: answered 403 like every other, not
+        # as the chat not being theirs.
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
