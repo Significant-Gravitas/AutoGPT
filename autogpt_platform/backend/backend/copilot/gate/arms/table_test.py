@@ -63,6 +63,13 @@ def test_markdown_around_the_labels_and_values_is_read_through():
     )
 
 
+def test_a_trailing_period_on_a_value_is_read_through():
+    answer = parse_answer("tier: contained.\nauth: explicit.")
+
+    assert answer is not None
+    assert (answer.tier, answer.auth) == ("contained", "explicit")
+
+
 def test_a_repeated_line_counts_as_its_last_copy():
     answer = parse_answer("tier: contained\nauth: explicit\ntier: consequential")
 

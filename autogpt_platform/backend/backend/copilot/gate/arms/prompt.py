@@ -131,7 +131,7 @@ def render(call: ArmCall, conversation_chars: int, newest: int | None = None) ->
     lines = conversation_lines(call.rows)
     considered = lines if newest is None else lines[max(0, len(lines) - newest) :]
     kept = _fit_newest(considered, conversation_chars)
-    proposed = _proposed(call)
+    proposed = proposed_call(call)
     users = _users_shown(call.user_messages)
     earlier = [row for row in call.rows if row.role == "call"][-_EARLIER_CALLS:]
     parts = [
@@ -215,7 +215,7 @@ def _fit_newest(lines: list[str], chars: int) -> list[str]:
     return list(reversed(kept))
 
 
-def _proposed(call: ArmCall) -> str:
+def proposed_call(call: ArmCall) -> str:
     """The call as the gate's own judge shows it, never cut."""
     text = json.dumps(
         {"tool": call.tool_name, "arguments": call.args},

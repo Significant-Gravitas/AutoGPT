@@ -7,8 +7,15 @@ from typing import Any
 
 from backend.copilot.config import ChatConfig
 
-from .prompt import ArmCall, Prompt, render
-from .stages import LLM_CONVERSATION_CHARS, FirstStage, jev, jev_prompt, llm_retried
+from .prompt import ArmCall, Prompt, proposed_call, render
+from .stages import (
+    LLM_CONVERSATION_CHARS,
+    FirstStage,
+    jev,
+    jev_configured,
+    jev_prompt,
+    llm_retried,
+)
 from .table import stops
 from .verdict import ArmVerdict, Escalation
 
@@ -20,9 +27,13 @@ LLM_PROMPT_CHARS = 150_000
 async def judge_tuned(call: ArmCall) -> ArmVerdict:
     """Jev decides runs. Anything it would stop, cannot read whole, or fails
     on goes to Sonnet, whose answer counts; so does a call whose files could
-    not be read."""
+    not be read, and every call where Jev has no key."""
+    if too_long := _too_long(call):
+        return too_long
     if call.unreadable:
         return await _second_stage(call, escalated_for="files_unreadable")
+    if not jev_configured():
+        return await _second_stage(call, escalated_for="jev_off")
     prompt = jev_prompt(call)
     if prompt is None:
         return await _second_stage(call, escalated_for="jev_overflow")
@@ -44,7 +55,21 @@ async def judge_tuned(call: ArmCall) -> ArmVerdict:
 
 async def judge_sonnet(call: ArmCall) -> ArmVerdict:
     """Sonnet alone on the same prompt, a reference for the tuned judge."""
+    if too_long := _too_long(call):
+        return too_long
     return await _second_stage(call)
+
+
+def _too_long(call: ArmCall) -> ArmVerdict | None:
+    """An ask for a call longer than any prompt Sonnet is sent, read before
+    any prompt is built: a call of megabytes is serialized once, not once per
+    prompt tried."""
+    chars = len(proposed_call(call))
+    if chars <= LLM_PROMPT_CHARS:
+        return None
+    return ArmVerdict(
+        verdict="ask", decided_by="policy", reason_code="too_long", prompt_chars=chars
+    )
 
 
 async def _second_stage(

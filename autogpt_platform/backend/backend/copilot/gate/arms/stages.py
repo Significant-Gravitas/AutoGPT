@@ -48,6 +48,12 @@ class Usage(BaseModel):
     cost_usd: float | None = None
 
 
+def jev_configured() -> bool:
+    """Whether this deployment has a TypeSafe key; without one Jev is never
+    asked, which is not a Jev failure."""
+    return bool(_jev_key)
+
+
 def jev_prompt(call: ArmCall) -> Prompt | None:
     """The prompt with as many of the newest conversation lines as Jev reads
     whole, oldest dropped first; None when it does not fit even without them.

@@ -29,10 +29,11 @@ EFFECT_TEXT: dict[BlockEffect, str] = {
     ),
 }
 _PATH = re.compile(r"(/home/user/[\w./\-]+|~/[\w./\-]+)")
-# The offline email pattern, made to start only where a run of its characters
-# starts: otherwise a long run with no "@" is rescanned from every character,
-# which takes minutes on a call of a few hundred kilobytes.
-_EMAIL_PATTERN = r"(?<![\w.+-])[\w.+-]++@[\w-]++\.[\w.]+"
+# The offline email pattern with the part before "@" capped at 64 characters,
+# the limit for an address, and no backtracking. Unbounded, a long run with no
+# "@" is rescanned from every character, which takes minutes on a call of a few
+# hundred kilobytes. It finds what offline found, except a longer local part.
+_EMAIL_PATTERN = r"[\w.+-]{1,64}+@[\w-]++\.[\w.]+"
 _TARGET = re.compile(_EMAIL_PATTERN + r"|https?://[^\s\"'<>]+|#[\w-]+")
 _EMAIL = re.compile(_EMAIL_PATTERN)
 _SCHEME = re.compile(r"^https?://")
@@ -77,6 +78,5 @@ def unreadable_fact(path: str) -> str:
 
 
 def block_fact(class_name: str, effect: BlockEffect) -> str:
-    """What the block declares running it does. The offline line also said
-    whether the block was marked irreversible; blocks no longer carry that mark."""
+    """What the block declares running it does."""
     return f"{class_name}: declared effect {EFFECT_TEXT[effect]}."
