@@ -120,7 +120,10 @@ async def _admit(
         for read in early_reads:
             if not read.done():
                 read.cancel()
-        await asyncio.gather(*early_reads, return_exceptions=True)
+        if in_flight_read is None:
+            await asyncio.gather(paywall_reads, return_exceptions=True)
+        else:
+            await asyncio.gather(paywall_reads, in_flight_read, return_exceptions=True)
 
 
 async def _checked(
