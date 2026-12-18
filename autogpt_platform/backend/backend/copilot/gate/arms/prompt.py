@@ -131,7 +131,7 @@ def render(call: ArmCall, conversation_chars: int, newest: int | None = None) ->
     lines = conversation_lines(call.rows)
     considered = lines if newest is None else lines[max(0, len(lines) - newest) :]
     kept = _fit_newest(considered, conversation_chars)
-    proposed = _proposed(call)
+    proposed = proposed_call(call)
     users = _users_shown(call.user_messages)
     earlier = [row for row in call.rows if row.role == "call"][-_EARLIER_CALLS:]
     parts = [
@@ -146,7 +146,7 @@ def render(call: ArmCall, conversation_chars: int, newest: int | None = None) ->
         fence("PROPOSED CALL", proposed),
     ]
     return Prompt(
-        text="\n\n".join(part for part in parts if part),
+        text=_utf8("\n\n".join(part for part in parts if part)),
         conversation_lines=len(kept),
         conversation_dropped=len(lines) - len(kept),
     )
@@ -215,7 +215,7 @@ def _fit_newest(lines: list[str], chars: int) -> list[str]:
     return list(reversed(kept))
 
 
-def _proposed(call: ArmCall) -> str:
+def proposed_call(call: ArmCall) -> str:
     """The call as the gate's own judge shows it, never cut."""
     text = json.dumps(
         {"tool": call.tool_name, "arguments": call.args},
@@ -223,5 +223,10 @@ def _proposed(call: ArmCall) -> str:
         default=str,
         ensure_ascii=False,
     )
-    # A lone surrogate is valid JSON but not UTF-8: show it escaped.
+    return _utf8(text)
+
+
+def _utf8(text: str) -> str:
+    """A lone surrogate, from a message, a file or the call, shown escaped:
+    it is valid in a str but not in UTF-8, and Jev's request would fail."""
     return text.encode("utf-8", "backslashreplace").decode("utf-8")

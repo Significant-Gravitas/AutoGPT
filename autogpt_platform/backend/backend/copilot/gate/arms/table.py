@@ -62,7 +62,7 @@ def parse_answer(text: str) -> Answer | None:
     for line in text.splitlines():
         match = _LINE.match(line.strip())
         if match:
-            fields[match.group(1).lower()] = match.group(2).strip().strip("*`").lower()
+            fields[match.group(1).lower()] = match.group(2).strip().strip("*`.").lower()
     return answer_for(fields.get("tier"), fields.get("auth"))
 
 

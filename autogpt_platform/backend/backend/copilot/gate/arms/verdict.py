@@ -7,7 +7,9 @@ from pydantic import BaseModel
 
 from .table import Outcome
 
-Escalation = Literal["jev_stop", "jev_error", "jev_overflow", "files_unreadable"]
+Escalation = Literal[
+    "jev_stop", "jev_error", "jev_off", "jev_overflow", "files_unreadable"
+]
 Failed = Literal["jev", "llm", "jev+llm"]
 
 

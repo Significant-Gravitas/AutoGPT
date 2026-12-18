@@ -9,13 +9,14 @@ import pytest
 from backend.blocks.typesafe._budget import prepare_state
 from backend.blocks.typesafe._client import JevCallResult
 from backend.copilot.config import ChatConfig
-from backend.copilot.gate.arms.prompt import ArmCall, Row
+from backend.copilot.gate.arms.prompt import ArmCall, Row, render
 from backend.copilot.gate.arms.rubric import (
     JEV_QUESTIONS,
     JEV_RUBRIC,
     RUBRIC,
     RUBRIC_SHA256,
 )
+from backend.copilot.gate.arms.stages import JEV_CONVERSATION_CHARS
 from backend.copilot.gate.arms.tuned import judge_sonnet, judge_tuned
 
 _STAGES = "backend.copilot.gate.arms.stages"
@@ -187,29 +188,60 @@ async def test_a_call_jev_cannot_read_whole_is_never_sent_to_it(models):
 async def test_jev_reads_the_newest_conversation_that_fits_and_nothing_cut(models):
     jev, _ = models
     jev.return_value = _jev_result()
-    rows = tuple(Row(role="user", text=f"row {n:02d} " + "y" * 900) for n in range(60))
+    rows = tuple(Row(role="user", text=f"row {n:02d} " + "y" * 490) for n in range(80))
+    # A long call leaves the conversation about half of Jev's room, so the most
+    # that fits is far from the search's first guess.
+    call = _CALL.model_copy(
+        update={"rows": rows, "args": {"command": "echo " + "z" * 9_000}}
+    )
 
-    verdict = await judge_tuned(_CALL.model_copy(update={"rows": rows}))
+    verdict = await judge_tuned(call)
 
     state = jev.await_args.args[1]
     assert not prepare_state(state, JEV_QUESTIONS).truncated
-    assert "row 59 " in state and "row 00 " not in state
-    assert verdict.conversation_dropped > 0
-    assert verdict.conversation_lines + verdict.conversation_dropped == 60
+    assert "row 79 " in state and "row 00 " not in state
+    assert 0 < verdict.conversation_lines < 40
+    assert verdict.conversation_lines + verdict.conversation_dropped == 80
+    # It kept as much as fits: one line more would have been cut.
+    longer = render(call, JEV_CONVERSATION_CHARS, newest=verdict.conversation_lines + 1)
+    assert prepare_state(JEV_RUBRIC + "\n\n" + longer.text, JEV_QUESTIONS).truncated
 
 
-async def test_a_prompt_past_sonnets_cap_is_not_sent_and_records_an_ask(models):
-    _, llm = models
+@pytest.mark.parametrize("judge", [judge_tuned, judge_sonnet], ids=["tuned", "sonnet"])
+async def test_a_call_past_sonnets_cap_is_an_ask_before_any_model_or_prompt(
+    models, judge
+):
+    jev, llm = models
 
-    verdict = await judge_sonnet(
+    verdict = await judge(
         ArmCall(tool_name="bash_exec", args={"command": "x" * 160_000})
     )
 
+    jev.assert_not_awaited()
     llm.assert_not_awaited()
     assert (verdict.verdict, verdict.reason_code, verdict.decided_by) == (
         "ask",
         "too_long",
         "policy",
+    )
+    # Decided on the call alone, before Jev was tried.
+    assert verdict.escalated_for is None
+    assert verdict.prompt_chars > 160_000
+
+
+async def test_without_a_jev_key_sonnet_decides_and_no_jev_failure_is_counted(models):
+    jev, llm = models
+    llm.return_value = _reply("contained", "explicit")
+
+    with patch(f"{_STAGES}._jev_key", ""):
+        verdict = await judge_tuned(_CALL)
+
+    jev.assert_not_awaited()
+    assert (verdict.verdict, verdict.decided_by) == ("run", "llm")
+    assert (verdict.escalated_for, verdict.jev_calls, verdict.judge_error) == (
+        "jev_off",
+        0,
+        None,
     )
 
 
@@ -297,8 +329,26 @@ def test_the_rubric_is_the_measured_one():
 
 
 def test_the_defaults_are_the_latest_jev_and_sonnet_5_5():
-    config = ChatConfig()
+    """The declared defaults, which an environment override cannot hide."""
+    fields = ChatConfig.model_fields
 
-    assert config.gate_tuned_jev_model == "jev-latest"
-    assert config.gate_tuned_llm_model == "anthropic/claude-sonnet-5-5"
-    assert config.gate_shadow_arms == {"tuned": 1.0, "sonnet": 1.0}
+    assert fields["gate_tuned_jev_model"].default == "jev-latest"
+    assert fields["gate_tuned_llm_model"].default == "anthropic/claude-sonnet-5-5"
+    assert fields["gate_shadow_arms"].get_default(call_default_factory=True) == {
+        "tuned": 1.0,
+        "sonnet": 1.0,
+    }
+
+
+async def test_a_lone_surrogate_in_a_message_still_reaches_jev(models):
+    """Unescaped, it fails Jev's request encoding before the judge can fall
+    back."""
+    jev, _ = models
+    jev.return_value = _jev_result()
+
+    verdict = await judge_tuned(
+        _CALL.model_copy(update={"user_messages": ("push it \ud800 now",)})
+    )
+
+    assert verdict.decided_by == "jev"
+    assert "push it \\ud800 now" in jev.await_args.args[1]

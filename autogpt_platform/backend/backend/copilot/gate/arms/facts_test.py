@@ -86,7 +86,8 @@ def test_the_linear_patterns_find_what_the_offline_one_found():
     offline = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+|https?://[^\s\"'<>]+|#[\w-]+")
     text = (
         '{"to": "ana@example.com", "cc": "bob@ex.co"} a@b@c.com mailto:x@y.com'
-        " foo+bar@x.io https://u@h.com/p #tag x.y-z@a-b.c.d e@f"
+        " foo+bar@x.io https://u@h.com/p #tag x.y-z@a-b.c.d e@f a@b.cx+y@z.com"
+        " q@w.io-r@t.io p.q@e.io.r@t.io"
     )
 
     assert facts_module._TARGET.findall(text) == offline.findall(text)
