@@ -323,9 +323,12 @@ def _xlsx_csv_lines(
             chunk_holds_first_row = False
             for number, cells in enumerate(sheet.iter_rows(max_row=walk_to), 1):
                 # A skipped row is read too: its values set what later ones print as.
-                values = _row_values(cells, width, first_seen)
+                values = _row_values(cells, first_seen)
                 if number in skipped:
                     continue
+                # Padded after the skip, because the padding of a row nothing
+                # returns is the sheet's width for cells no cap counts.
+                values += [""] * (width - len(values))
                 if input_data.has_header and number == 1:
                     # The header carries every cell, because its text is what names
                     # the columns, so the names budget bounds the header itself.
@@ -396,9 +399,9 @@ def _worksheet(workbook: Any, sheet_name: str | None) -> Any:
 
 
 def _row_values(
-    cells: tuple[Any, ...], width: int, first_seen: dict[tuple[int, bool], Any]
+    cells: tuple[Any, ...], first_seen: dict[tuple[int, bool], Any]
 ) -> list[Any]:
-    """A row's values as read_excel trims and pads them.
+    """A row's values as read_excel trims them; the caller pads them to the width.
 
     pandas' parser gives each column's later values that equal an earlier one
     the earlier one, so a 0 below a False reads "False". Among cell values only
@@ -411,7 +414,7 @@ def _row_values(
     for column, value in enumerate(values):
         if isinstance(value, int) and value in (0, 1):
             values[column] = first_seen.setdefault((column, value == 1), value)
-    return values + [""] * (width - len(values))
+    return values
 
 
 def _refuse_a_header_over_its_budget(values: list[Any]) -> None:

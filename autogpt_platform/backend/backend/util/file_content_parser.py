@@ -54,7 +54,12 @@ import yaml
 from backend.util.bounded_yaml import load_bounded_yaml
 from backend.util.csv_delimiter import guess_delimiter
 from backend.util.parquet_rows import read_parquet_rows
-from backend.util.zip_member import ZipMemberTooLarge, check_unpacked_size, iter_member
+from backend.util.zip_member import (
+    ZipMemberError,
+    ZipMemberTooLarge,
+    check_unpacked_size,
+    iter_member,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -79,8 +84,9 @@ MAX_XLSX_SHEET_CELLS_WALKED = 5_000_000
 MAX_XLSX_ROW_CELLS = 16_384
 MAX_XLSX_SHEET_CELLS = 500_000
 MAX_XLSX_SHEET_CHARACTERS = 32 * 1024 * 1024
-# How deep a sheet's XML may nest; a worksheet's elements nest under ten deep.
-MAX_XLSX_SHEET_XML_DEPTH = 64
+# How deep any member's XML may nest, whatever its root element, since openpyxl
+# builds a tree per part it reads. A rich workbook's deepest is its theme, at nine.
+MAX_XLSX_XML_DEPTH = 256
 # The cells a sheet may list, plus a row per cell to carry them: what
 # load_workbook builds an object per for a sheet with no <dimension>.
 MAX_XLSX_SHEET_XML_ELEMENTS = MAX_XLSX_SHEET_CELLS_LISTED + MAX_XLSX_SHEET_ROWS
@@ -564,9 +570,9 @@ def check_xlsx_sheet_xml(
 
     Runs before the workbook is opened, because ``load_workbook`` parses a sheet
     that carries no ``<dimension>`` element through to its end, and builds a tree
-    for every part it reads. Every member is counted, whatever it is named, since
-    openpyxl takes a sheet's path from the workbook's relationships and does not
-    look at its extension.
+    for every part it reads. Every member is counted, whatever it is named or
+    rooted in, since openpyxl takes a sheet's path from the workbook's
+    relationships and does not look at its extension.
     """
     if not zipfile.is_zipfile(file):
         return
@@ -593,9 +599,9 @@ def _scan_xml(archive: zipfile.ZipFile, member: Any) -> None:
     """Check the element, row-cells, listed-cells and depth caps on one member's
     XML, counting cells as openpyxl reads them.
 
-    Only a worksheet's XML is shallow by construction, a theme's is not, so the
-    depth cap stays the sheet's, and a member is a worksheet by its root element
-    rather than by its name. Cells are a sheet's too: the counters key on the
+    The element and depth caps apply whatever the member's root element is, since
+    openpyxl takes a sheet's path from the workbook's relationships and builds a
+    tree for every part it reads. Cells are a sheet's: the counters key on the
     spreadsheet namespace's own row tag.
     """
     from openpyxl.xml.constants import SHEET_MAIN_NS
@@ -608,9 +614,11 @@ def _scan_xml(archive: zipfile.ZipFile, member: Any) -> None:
         for chunk in iter_member(archive, member, max_bytes=MAX_XLSX_MEMBER_BYTES):
             parser.Parse(chunk, False)
         parser.Parse(b"", True)
-    except expat.ExpatError:
-        # A member that is not XML is an image or a binary part; one that is
-        # XML and malformed is openpyxl's to refuse, by the part it needs.
+    except (XlsxSheetTooLarge, ZipMemberError):
+        raise  # the caps' own refusals, from a handler or from the member reader
+    except (expat.ExpatError, ValueError, LookupError):
+        # Not XML, malformed, or declaring an encoding expat refuses (ValueError
+        # multi-byte, LookupError unknown): openpyxl's to refuse, by the part it needs.
         return
 
 
@@ -620,21 +628,18 @@ class _SheetCells:
 
     def __init__(self, namespace: str):
         self.row_tag = f"{namespace} row"
-        self.worksheet_tag = f"{namespace} worksheet"
-        self.is_worksheet = False
         # Per open element: [cells, column] for a row, None for anything else.
         self.open: list[list[int] | None] = []
         self.listed = self.elements = 0
 
     def start(self, tag: str, attributes: dict[str, str]) -> None:
-        if not self.open:
-            self.is_worksheet = tag == self.worksheet_tag
-        if self.is_worksheet and len(self.open) >= MAX_XLSX_SHEET_XML_DEPTH:
+        if len(self.open) >= MAX_XLSX_XML_DEPTH:
             raise XlsxSheetTooLarge(
-                "MAX_XLSX_SHEET_XML_DEPTH",
+                "MAX_XLSX_XML_DEPTH",
                 len(self.open) + 1,
-                MAX_XLSX_SHEET_XML_DEPTH,
-                f"nests its XML more than {MAX_XLSX_SHEET_XML_DEPTH} deep",
+                MAX_XLSX_XML_DEPTH,
+                f"nests its XML more than {MAX_XLSX_XML_DEPTH} deep",
+                subject="workbook",
             )
         self.elements += 1
         if self.elements > MAX_XLSX_SHEET_XML_ELEMENTS:

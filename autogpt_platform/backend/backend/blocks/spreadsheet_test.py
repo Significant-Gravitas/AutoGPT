@@ -509,6 +509,16 @@ async def test_a_skip_past_the_end_of_the_sheet_is_not_walked_row_by_row():
     assert elapsed < 10
 
 
+def test_a_rows_values_come_back_unpadded_for_the_caller_to_pad():
+    """The read pads only the rows it returns, so a row it skips costs that row's
+    own cells rather than the sheet's width, which no cap counts."""
+    sheet = Workbook().active
+    assert sheet is not None
+    sheet["A1"] = "a"
+
+    assert spreadsheet._row_values((sheet["A1"],), {}) == ["a"]
+
+
 @pytest.mark.asyncio
 async def test_a_page_ends_at_a_row_too_large_to_return(monkeypatch):
     # Two small rows, then one over the cap, in one page of a hundred.
@@ -835,8 +845,8 @@ async def test_a_negative_skip_rows_skips_nothing(has_header):
 @pytest.mark.parametrize(
     "cap, at_cap, refusal",
     [
-        ("MAX_XLSX_SHEET_XML_ELEMENTS", 4, "XML elements"),
-        ("MAX_XLSX_SHEET_XML_DEPTH", 3, "nests its XML"),
+        ("MAX_XLSX_SHEET_XML_ELEMENTS", 210, "XML elements"),
+        ("MAX_XLSX_XML_DEPTH", 11, "nests its XML"),
     ],
 )
 async def test_a_sheet_stored_under_any_name_is_refused_before_it_loads(
@@ -850,7 +860,11 @@ async def test_a_sheet_stored_under_any_name_is_refused_before_it_loads(
         '<?xml version="1.0"?>'
         f'<worksheet xmlns="{SHEET_MAIN_NS}"><sheetData>'
         '<row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c></row>'
-        "</sheetData></worksheet>"
+        "</sheetData>"
+        # Deeper and larger than any part openpyxl writes (its theme nests nine
+        # deep and holds 200), so the patched caps refuse this member alone.
+        f"<extLst>{'<ext>' * 10}{'</ext>' * 10}{'<ext/>' * 200}</extLst>"
+        "</worksheet>"
     )
     target = save_workbook_with_raw_sheet(
         "named.xlsx", sheet_xml, member="xl/worksheets/sheet1.bin"

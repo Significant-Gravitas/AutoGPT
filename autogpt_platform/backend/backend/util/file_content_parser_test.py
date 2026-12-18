@@ -15,6 +15,7 @@ from backend.util.file_content_parser import (
     BINARY_FORMATS,
     XlsxSheetTooLarge,
     check_xlsx_sheet_size,
+    check_xlsx_sheet_xml,
     infer_format_from_uri,
     parse_file_content,
 )
@@ -777,8 +778,9 @@ class TestXlsxSheetSize:
             ("MAX_XLSX_SHEET_CELLS_LISTED", 6, {f"{c}{r}": c for c in "ABC" for r in (1, 2)}),
             ("MAX_XLSX_SHEET_CELLS_WALKED", 6, {"A1": "a", "C1": "c", "C2": "d"}),
             ("MAX_XLSX_ROW_CELLS", 3, {"A1": "a", "C1": "c"}),
-            # openpyxl writes worksheet > sheetData > row > c > is > t.
-            ("MAX_XLSX_SHEET_XML_DEPTH", 6, {"A1": "a"}),
+            # The cap covers every member, and the deepest one a workbook
+            # openpyxl writes holds is its theme, at nine.
+            ("MAX_XLSX_XML_DEPTH", 9, {"A1": "a"}),
             ("MAX_XLSX_SHEET_CELLS", 6, {"A1": "a", "C2": "c"}),
             ("MAX_XLSX_SHEET_CHARACTERS", 10, {"A1": "x" * 10}),
             ("MAX_XLSX_SHEET_CHARACTERS", 309, {"A1": 1e308}),
@@ -849,6 +851,56 @@ class TestXlsxSheetSize:
             "xlsx_limit": "MAX_XLSX_SHEET_CELLS",
             "xlsx_source": "file_content_parser",
         }
+
+    @pytest.mark.parametrize(
+        "part, root",
+        [
+            ("xl/styles.xml", "styleSheet"),
+            ("xl/worksheets/sheet1.xml", "x"),
+        ],
+        ids=["a-part-openpyxl-reads", "a-sheet-rooted-elsewhere"],
+    )
+    def test_a_member_past_the_depth_cap_is_refused_whatever_its_root(
+        self, monkeypatch, part, root
+    ):
+        """openpyxl builds a tree for each part it reads and never looks at a
+        part's root element, so the cap cannot be the worksheet root's alone."""
+        monkeypatch.setattr(file_content_parser, "MAX_XLSX_XML_DEPTH", 9)
+        nested = f"<{root}>{'<a>' * 9}{'</a>' * 9}</{root}>".encode()
+        data = _rewrite(_sheet({"A1": "a"}), part, (rb"(?s).*", nested))
+
+        with pytest.raises(XlsxSheetTooLarge, match="nests its XML"):
+            parse_file_content(data, "xlsx", strict=True)
+
+    @pytest.mark.parametrize(
+        "encoding",
+        ["Shift_JIS", "definitely-not-a-codec"],
+        ids=["multi-byte", "unknown"],
+    )
+    def test_a_member_declaring_an_encoding_expat_cannot_read_is_skipped(
+        self, encoding
+    ):
+        """A part openpyxl never reads carries whatever XML wrote it, and expat
+        answers a multi-byte encoding with ValueError and an unknown name with
+        LookupError, neither of which is a reason to refuse the workbook."""
+        declared = f'<?xml version="1.0" encoding="{encoding}"?><items/>'.encode()
+        data = _rewrite(
+            _sheet({"A1": "Name", "A2": "a"}),
+            "docProps/app.xml",
+            (rb"(?s).*", declared),
+        )
+
+        assert parse_file_content(data, "xlsx", strict=True) == [["Name"], ["a"]]
+
+    def test_a_member_over_its_size_cap_is_still_refused_by_the_scan(self, monkeypatch):
+        """The scan skips a member it cannot parse, but never one the member
+        reader refuses."""
+        monkeypatch.setattr(file_content_parser, "MAX_XLSX_MEMBER_BYTES", 32)
+
+        with pytest.raises(ZipMemberError):
+            check_xlsx_sheet_xml(
+                io.BytesIO(_sheet({"A1": "a"})), source="file_content_parser"
+            )
 
     def test_a_zip_that_is_not_a_workbook_is_refused_by_the_check(self):
         buf = io.BytesIO()
