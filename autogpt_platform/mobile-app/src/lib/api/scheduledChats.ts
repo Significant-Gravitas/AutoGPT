@@ -11,12 +11,26 @@ export interface ScheduledChatCadence {
   options: { cron: string; label: string }[];
 }
 
+/** `PausedScheduledChat` in backend/copilot/scheduled_chats/service.py. */
+export interface PausedScheduledChat {
+  /** The routine's id, or the follow-up's schedule id. */
+  schedule_key: string;
+  /** "Paused: can't use Twitter", and so on. */
+  summary: string;
+}
+
 export const scheduledChatKeys = {
+  paused: ["schedules", "followups", "paused"] as const,
   cadence: (scheduleKey: string) => ["schedules", "followups", scheduleKey, "cadence"] as const,
 };
 
 function followupPath(scheduleKey: string, route: string) {
   return `/api/schedules/followups/${encodeURIComponent(scheduleKey)}/${route}`;
+}
+
+/** Scheduled chats and routines that stopped after failing the same way. */
+export function listPausedScheduledChats() {
+  return apiRequest<PausedScheduledChat[]>("/api/schedules/followups/paused");
 }
 
 /** A 404 means it was not paused; a 503 is safe to try again. */
