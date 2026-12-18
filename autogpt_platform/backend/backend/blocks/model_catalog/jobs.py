@@ -207,11 +207,11 @@ class Jobs:
             usd=quote.usd,
             outputs=quote.outputs,
         )
-        dispatch = Dispatch.prepare(key, receipt) if debited else None
-        webhook = dispatch.callback_url() if dispatch else None
+        dispatch = Dispatch.prepare(key, receipt)
+        webhook = dispatch.callback_url() if debited else None
         marker = key + ":submitted"
         claim = f"dispatch:0:{secrets.token_hex(16)}"
-        if dispatch:
+        if debited:
             if not self.reservation:
                 raise ValueError("This reservation expired. Prepare a new request.")
             try:
@@ -249,14 +249,12 @@ class Jobs:
             may_have_run = not (400 <= status < 500 and status != 408)
             if not may_have_run:
                 raise
-            raise ValueError(
-                "Submission is unconfirmed. The quote remains reserved. Do not resubmit."
-            ) from None
+            raise ValueError(self._unconfirmed()) from None
         finally:
             if may_have_run:
                 record(quote.usd)
             else:
-                if dispatch and self.reservation:
+                if debited and self.reservation:
                     await self.reservation.transfer(
                         dispatch.key, dispatch.staged, restore=True
                     )
@@ -265,17 +263,18 @@ class Jobs:
                         redis, marker, expected=claim, new=None
                     )
 
-        if dispatch:
-            await dispatch.register(request_id)
-        else:
-            receipt.request_id = request_id
-            await save_record(job_key(key), receipt, JOB_TTL)
+        await dispatch.register(request_id)
         return {
             "request_id": token,
             "status": "pending",
             "credits_reserved": debited,
             "next": "Call status with this request ID. Never resubmit.",
         }
+
+    def _unconfirmed(self) -> str:
+        if not self.funded:
+            return "Submission is unconfirmed. Check your provider account before trying again. Do not resubmit."
+        return "Submission is unconfirmed. The quote remains reserved. Do not resubmit. Contact support with this request ID."
 
     async def status(self, token: str, refund: Refund) -> Schema:
         key = job_key(self.key(token))
@@ -303,7 +302,7 @@ class Jobs:
                         if marker.startswith("dispatch:")
                         else marker
                     ),
-                    "next": "Submission is unconfirmed. Do not resubmit. Contact support with this request ID.",
+                    "next": self._unconfirmed(),
                 }
         receipt = Receipt.model_validate(await read_record(key))
         if (

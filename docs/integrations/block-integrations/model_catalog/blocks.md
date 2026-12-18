@@ -9,7 +9,7 @@ layout:
 <!-- MANUAL: file_description -->
 Ask Otto or an expert to find and run a model in chat. Both catalogs support platform credits when the price can be calculated in advance. You can also connect your own provider key, in which case the provider bills your account directly.
 
-If `status` reports an unconfirmed submission, contact support with the request ID before trying again. The provider may already have started the job, so any quoted credits stay reserved.
+If `status` reports an unconfirmed submission, avoid submitting again. The provider may already have started the job. For platform credits, the quote stays reserved while support checks the request ID. If you used your own key, check the job history in your provider account. If chat could not save the provider ID, you may need to retrieve the result there.
 
 If you host the platform, set `PLATFORM_BASE_URL` to its public HTTPS address and allow incoming provider webhooks under `/api/integrations/model-catalog/webhooks/`. For platform credit runs, a signed callback can recover the provider request ID if the original response is lost. Without HTTPS, the platform can still poll saved requests, but an unconfirmed submission needs manual reconciliation.
 

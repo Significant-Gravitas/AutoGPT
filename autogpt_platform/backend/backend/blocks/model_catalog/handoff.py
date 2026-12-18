@@ -1,4 +1,4 @@
-"""Keep a funded submission recoverable even if the worker misses the reply."""
+"""Persist accepted model jobs and recover funded submissions from callbacks."""
 
 import asyncio
 import hashlib
@@ -18,7 +18,7 @@ from backend.data.redis_helpers import (
 from backend.util.encryption import JSONCryptor
 from backend.util.settings import Settings
 
-from .settlement import ACCEPTED, PENDING, Receipt
+from .settlement import ACCEPTED, JOB_TTL, PENDING, Receipt
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +77,11 @@ class Dispatch:
         redis = await get_redis_async()
         for attempt in range(2):
             try:
+                if not receipt.usd:
+                    # Only chat polls personal jobs with the caller's own key.
+                    # A lost Redis reply must not overwrite a later status.
+                    await redis.set(self.key, encrypted, nx=True, ex=JOB_TTL)
+                    return
                 if not await hash_compare_and_set(
                     redis, ACCEPTED, self.key, expected=self.staged, new=encrypted
                 ):
@@ -104,6 +109,10 @@ class Dispatch:
             await finish_despite_cancellation(registration)
             raise
         except RedisError:
+            if not self.receipt.usd:
+                raise ValueError(
+                    f"Your provider accepted request {request_id}. Check your provider account for the result. Do not resubmit."
+                ) from None
             # The dispatch stays recoverable by the provider's signed callback.
             logger.exception("Model acceptance awaiting callback for %s", self.key)
             raise ValueError(

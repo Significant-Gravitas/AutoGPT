@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
+from backend.blocks.fal._auth import TEST_CREDENTIALS
 from backend.blocks.model_catalog import handoff, jobs, settlement
 from backend.blocks.model_catalog.blocks import (
     ReplicateModelCatalogBlock,
@@ -282,3 +283,57 @@ async def test_refund_uses_original_buckets_across_iso_week(service, monkeypatch
         key = expert_spend.spend_key("video-expert", window, sunday)
         assert float(await service.store.get(key)) == 15
         assert await expert_spend.get_spend("video-expert", window) == 5
+
+
+@pytest.mark.parametrize("outage", ["transient", "persistent", "cancel"])
+async def test_personal_key_receipt_interruption_never_resubmits(
+    service, monkeypatch, outage
+):
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+
+    service.credential = TEST_CREDENTIALS
+    token = (await service.run(**PREPARE))["request_id"]
+    write = service.store.set
+    attempts = 0
+
+    async def interrupt(key, *args, **kwargs):
+        nonlocal attempts
+        if key.endswith(":job"):
+            attempts += 1
+            if outage == "persistent" or attempts == 1:
+                raise RedisTimeoutError("receipt unavailable")
+        return await write(key, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        if outage == "cancel":
+            task = asyncio.current_task()
+            assert task
+
+            async def cancel_on_write(key, *args, **kwargs):
+                if key.endswith(":job"):
+                    task.cancel()
+                    await asyncio.sleep(0)
+                return await write(key, *args, **kwargs)
+
+            fault.setattr(service.store, "set", cancel_on_write)
+            with pytest.raises(asyncio.CancelledError):
+                await service.run(action="run", request_id=token)
+        else:
+            fault.setattr(service.store, "set", interrupt)
+            result = await service.run(action="run", request_id=token)
+            assert attempts == 2
+            if outage == "persistent":
+                assert "accepted request abc" in result["error"]
+            else:
+                assert result["status"] == "pending"
+
+    service.state = "COMPLETED"
+    status = await service.run(action="status", request_id=token)
+    if outage == "persistent":
+        assert "provider account" in status["next"] and status["credits_reserved"] == 0
+    else:
+        assert status["status"] == "succeeded"
+    assert "error" in await service.run(action="run", request_id=token)
+    assert len(service.submissions) == 1 and not service.wallet.debits
+    assert not await service.store.hlen(jobs.ACCEPTED)
+    assert not await service.store.zcard(jobs.PENDING)
