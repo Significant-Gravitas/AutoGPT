@@ -1227,7 +1227,9 @@ model ChatMessage {
 
   // Who sent a user row, so a chat several people share can say who asked.
   // Null on assistant/tool rows and on rows written before this column, where
-  // the session's creator is the author.
+  // the session's creator is the author. Indexed where set, by a partial index
+  // Prisma can't express ("ChatMessage_authorUserId_partial_idx", migration
+  // 20261218120313_chat_message_author_index).
   authorUserId String?
 
   Feedback ChatMessageFeedback[]
