@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react-native";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react-native";
 
 import HomeScreen from "@/app/(app)/index";
 import { MAX_ATTACHMENT_BYTES } from "@/features/chat/attachmentHelpers";
 import { pickFrom } from "@/features/chat/pickFiles";
+import { holdPrompt, releaseHeldPrompt } from "@/features/promptLink/heldPrompt";
 import { chatKeys } from "@/lib/api/chat";
 import { expertKeys } from "@/lib/api/experts";
 import { homeKeys } from "@/lib/api/home";
@@ -15,6 +16,7 @@ let mockParams: { recipient?: string; at?: string } = {};
 
 jest.mock("expo-router", () => ({
   useLocalSearchParams: () => mockParams,
+  useNavigation: () => ({ isFocused: () => true, addListener: () => () => {} }),
   router: { navigate: jest.fn(), push: jest.fn() },
 }));
 jest.mock("react-native-safe-area-context", () =>
@@ -94,6 +96,7 @@ async function openHome() {
 afterEach(async () => {
   await cleanup();
   clearHomeDraft();
+  releaseHeldPrompt();
   mockParams = {};
 });
 
@@ -177,4 +180,21 @@ it("opens a new chat without text or files from the previous share", async () =>
 
   expect(screen.getByText("Composer: ")).toBeTruthy();
   expect(screen.queryByText("private.pdf (ready)")).toBeNull();
+});
+
+it("lets a prompt link replace a share's draft", async () => {
+  setHomeDraft("47", {
+    text: "Shared report",
+    files: [{ id: "file-4", name: "shared.pdf", isImage: false }],
+  });
+  mockParams = { recipient: "otto", at: "47" };
+  await openHome();
+  expect(screen.getByText("shared.pdf (ready)")).toBeTruthy();
+
+  await act(async () => {
+    holdPrompt({ expertID: null, text: "From Siri" });
+  });
+
+  expect(screen.getByText("Composer: From Siri")).toBeTruthy();
+  expect(screen.queryByText("shared.pdf (ready)")).toBeNull();
 });
