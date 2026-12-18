@@ -157,6 +157,8 @@ async def _claim_again(
         inputs={},
         credentials=rule_dispatch._as_dict(rule.credentials),
         expert_id=rule.expertId,
+        organization_id=agent.organizationId,
+        team_id=agent.teamId,
     )
     return start, row, rule
 
