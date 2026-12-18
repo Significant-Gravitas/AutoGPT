@@ -304,13 +304,16 @@ _OWNER_COLUMN = {"Expert": 'e."ownerUserId"', "UserWorkspaceFile": 'w."userId"'}
 
 
 async def _replay_backfill_for(user_id: str) -> None:
-    """Replay the backfill's UPDATEs on *user_id*'s rows only, the skill files'
-    move with its guard off, as it runs before data step 4 adds the guard. The
+    """Replay the backfill's UPDATEs, the rest of what it moved being schema, on
+    *user_id*'s rows only, the skill files' move with its guard off, as it runs
+    before data step 4 adds the guard. The
     shard's database is shared, so every other row stays as it was. Each
     UPDATE ends in a WHERE without a top-level OR, checked here, so one more
     condition narrows the whole statement."""
     async with prisma.tx() as tx:
         for sql in _BACKFILL:
+            if not sql.startswith("UPDATE"):
+                continue
             target = re.match(r'UPDATE "(\w+)"(?:\s+(\w+))?\s+SET\b', sql)
             assert target is not None, sql
             table, alias = target.groups()

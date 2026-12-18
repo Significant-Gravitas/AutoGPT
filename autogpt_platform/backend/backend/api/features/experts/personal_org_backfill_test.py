@@ -239,10 +239,12 @@ async def _legacy_resources(db: Prisma, user: str) -> str:
 
 
 async def _apply_backfill(db: Prisma) -> None:
-    """Run the backfill's updates. The skill files' move runs before data step
-    4 adds their guard, so the guard is off around it here."""
+    """Run the backfill's updates, the rest of what it moved being schema. The
+    skill files' move runs before data step 4 adds their guard, so the guard is
+    off around it here."""
     for sql in _BACKFILL:
-        assert sql.startswith("UPDATE"), sql
+        if not sql.startswith("UPDATE"):
+            continue
         unguarded = sql.startswith('UPDATE "UserWorkspaceFile"')
         if unguarded:
             await db.execute_raw(_WORKSPACE_FILE_GUARD.format("DISABLE"))

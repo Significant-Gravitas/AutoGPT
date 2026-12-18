@@ -112,6 +112,9 @@ def test_migration_keeps_library_scope_key_in_sync() -> None:
 def test_migration_installs_live_owner_guards_on_durable_resources() -> None:
     sql = _sql(_DATA_STEP_4)
     branch_guards = _sql(_RUN_AND_CHAT_GUARDS)
+    (guarded,) = re.findall(
+        r"FOREACH table_name IN ARRAY ARRAY\[(.*?)\]", sql, flags=re.DOTALL
+    )
 
     for table in (
         "AgentGraph",
@@ -120,9 +123,10 @@ def test_migration_installs_live_owner_guards_on_durable_resources() -> None:
         "AgentPreset",
         "IntegrationWebhook",
     ):
-        assert f"'{table}'" in sql
+        assert f"'{table}'" in guarded
     for table in ("AgentGraphExecution", "ChatSession"):
-        assert f"'{table}'" not in sql
+        assert f"'{table}'" not in guarded
+        assert f'ON "{table}" FOR EACH ROW' not in sql
         assert f'ON "{table}" FOR EACH ROW' in branch_guards
     assert 'ON "Expert" FOR EACH ROW' in sql
     assert 'ON "APIKey" FOR EACH ROW' in sql
