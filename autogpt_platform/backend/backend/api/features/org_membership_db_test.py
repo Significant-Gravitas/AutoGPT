@@ -219,6 +219,40 @@ async def test_a_removal_whose_runs_never_stop_answers_at_the_deadline(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_child_of_a_run_that_never_ends_is_still_sent_its_cancel(
+    server: SpinTestServer, users: list[str], monkeypatch: pytest.MonkeyPatch
+):
+    """The waits for a run that never ends use up the deadline, so the pass
+    that waits for the runs' children never reaches its child, which no lookup
+    by org sees in the member's own org. The cancels after the deadline do."""
+    owner, member = await _user(users), await _user(users)
+    org, own = await _create_org(owner), await _create_org(member)
+    await orgs_db.add_org_member(org.id, member)
+    parent = await _run(member, org.id, ExecutionStatus.RUNNING)
+    child = await _run(member, own.id, ExecutionStatus.RUNNING, parent=parent)
+    never = asyncio.Event()
+
+    async def stop(**_) -> None:
+        await never.wait()
+
+    queue = AsyncMock()
+    monkeypatch.setattr(member_runs, "stop_graph_execution", stop)
+    monkeypatch.setattr(member_runs, "RUN_STOPS_DEADLINE_SECONDS", 0.5)
+    monkeypatch.setattr(
+        "backend.executor.utils.get_async_execution_queue",
+        AsyncMock(return_value=queue),
+    )
+
+    async with _as_owner(owner, org.id) as client:
+        response = await asyncio.wait_for(
+            client.delete(f"/orgs/{org.id}/members/{member}"), timeout=30
+        )
+
+    assert response.status_code == 204, response.text
+    assert _cancelled(queue) == [parent, child]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_run_the_member_deleted_from_their_history_is_sent_its_cancel(
     server: SpinTestServer, users: list[str], monkeypatch: pytest.MonkeyPatch
 ):

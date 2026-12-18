@@ -28,6 +28,9 @@ UNFINISHED_STATUSES = [
 
 # How many of the member's runs are stopped at a time.
 STOP_CONCURRENCY = 4
+# The most the last pass takes, which sends the unfinished children of every
+# listed run their cancels once the waits are over, run out or not.
+CHILD_CANCELS_TIMEOUT_SECONDS = 5.0
 
 
 async def stop_member_runs(
@@ -41,64 +44,100 @@ async def stop_member_runs(
     than left running, billed to the org. That includes runs they deleted
     from their history, as deleting a run doesn't stop it. Nothing here
     fails the removal: a lookup or a stop that fails is logged, and the runs
-    the other lookup found are still stopped. The removal waits for the runs
-    to end for ``RUN_STOPS_DEADLINE_SECONDS`` at most, as account deletion
-    does: every run has been sent its cancel by then, and the runs not yet
-    seen to end are logged.
+    the other lookup found are still stopped.
+
+    Every run is sent its cancel before any wait, and so is each unfinished
+    child of a run once the waits are over, so only the waits are bounded:
+    the removal waits for the runs to end for ``RUN_STOPS_DEADLINE_SECONDS``
+    at most, as account deletion does, and logs the runs not seen to end.
     """
     logger.info(
         f"Stopping the runs of user {user_id}, who was removed from org {org_id}"
     )
-    unconfirmed: set[str] = set()
-    deadline = asyncio.timeout(RUN_STOPS_DEADLINE_SECONDS)
-    try:
-        async with deadline:
-            listed = await _stop_listed_runs(org_id, user_id, team_id, unconfirmed)
-    except TimeoutError:
-        if not deadline.expired():
-            raise
-        logger.warning(
-            f"Stopped waiting after {RUN_STOPS_DEADLINE_SECONDS:.0f}s on the runs "
-            f"of user {user_id}, who was removed from org {org_id}: their cancels "
-            f"went out, but {len(unconfirmed)} weren't seen to end: "
-            f"{', '.join(sorted(unconfirmed)) or 'none listed yet'}"
-        )
-        return
-    logger.info(
-        f"Finished stopping the {listed} listed runs, and their children, of user "
-        f"{user_id}, who was removed from org {org_id}"
-    )
-
-
-async def _stop_listed_runs(
-    org_id: str, user_id: str, team_id: str | None, unconfirmed: set[str]
-) -> int:
-    """List the member's unfinished runs, send each its cancel, then wait, a few
-    at a time, for them and their unfinished children to end. *unconfirmed*
-    holds each run not yet seen to end. Returns how many runs it listed."""
     visible, deleted = await asyncio.gather(
         _unfinished_runs(org_id, user_id, team_id, deleted=False),
         _unfinished_runs(org_id, user_id, team_id, deleted=True),
     )
-    # Every cancel goes out first: the slots below bound only the waits for runs
-    # to end. A deleted run gets its cancel and nothing more: a stop can't read
-    # it to wait for it, and nothing resumes a deleted run.
-    await send_graph_execution_cancels([*visible, *deleted])
-    unconfirmed.update(visible)
+    listed = [*visible, *deleted]
+    # A deleted run gets its cancel and nothing more: a stop can't read it to
+    # wait for it, and nothing resumes a deleted run.
+    await send_graph_execution_cancels(listed)
+    unconfirmed = set(visible)
+    deadline = asyncio.timeout(RUN_STOPS_DEADLINE_SECONDS)
+    try:
+        async with deadline:
+            await _wait_for_runs(org_id, user_id, visible, listed, unconfirmed)
+    except TimeoutError:
+        if not deadline.expired():
+            raise
+    # Run out or not, a child the waits didn't reach, started as its parent
+    # stopped or in no lookup, is sent its cancel.
+    children_cancelled = await _cancel_unfinished_children(org_id, user_id, listed)
+    if deadline.expired():
+        logger.warning(
+            f"Stopped waiting after {RUN_STOPS_DEADLINE_SECONDS:.0f}s on the runs "
+            f"of user {user_id}, who was removed from org {org_id}. Every listed "
+            "run was sent its cancel"
+            + (", and so was each unfinished child" if children_cancelled else "")
+            + f"; {len(unconfirmed)} weren't seen to end: "
+            + ", ".join(sorted(unconfirmed))
+        )
+        return
+    logger.info(
+        f"Finished stopping the {len(listed)} listed runs, and their children, of "
+        f"user {user_id}, who was removed from org {org_id}"
+    )
+
+
+async def _wait_for_runs(
+    org_id: str,
+    user_id: str,
+    visible: list[str],
+    listed: list[str],
+    unconfirmed: set[str],
+) -> None:
+    """Wait, a few at a time, for the *visible* runs to end, then for each
+    listed run's unfinished children: one in no lookup (started as its parent
+    stopped, or given the member's own org once they left) or whose stop
+    failed. *unconfirmed* holds each run not yet seen to end."""
     await gather_bounded(
         (_stop(org_id, user_id, run_id, unconfirmed) for run_id in visible),
         STOP_CONCURRENCY,
     )
-    # Then each run's unfinished children: one in no lookup (started as its parent
-    # stopped, or given the member's own org once they left) or whose stop failed.
     await gather_bounded(
         (
             _stop_unfinished_children(org_id, user_id, run_id, unconfirmed)
-            for run_id in [*visible, *deleted]
+            for run_id in listed
         ),
         STOP_CONCURRENCY,
     )
-    return len(visible) + len(deleted)
+
+
+async def _cancel_unfinished_children(
+    org_id: str, user_id: str, runs: list[str]
+) -> bool:
+    """Send each unfinished child of *runs* its cancel, without waiting for it
+    to end, within ``CHILD_CANCELS_TIMEOUT_SECONDS``; whether every lookup and
+    send was done by then."""
+
+    async def cancel_children_of(run_id: str) -> None:
+        await send_graph_execution_cancels(
+            await _unfinished_children(org_id, user_id, run_id)
+        )
+
+    try:
+        async with asyncio.timeout(CHILD_CANCELS_TIMEOUT_SECONDS):
+            await gather_bounded(
+                (cancel_children_of(run_id) for run_id in runs), STOP_CONCURRENCY
+            )
+    except TimeoutError:
+        logger.warning(
+            f"Couldn't send every unfinished child of the runs of user {user_id}, "
+            f"who was removed from org {org_id}, its cancel within "
+            f"{CHILD_CANCELS_TIMEOUT_SECONDS:.0f}s"
+        )
+        return False
+    return True
 
 
 async def _unfinished_runs(
@@ -121,11 +160,9 @@ async def _unfinished_runs(
         return []
 
 
-async def _stop_unfinished_children(
-    org_id: str, user_id: str, run_id: str, unconfirmed: set[str]
-) -> None:
+async def _unfinished_children(org_id: str, user_id: str, run_id: str) -> list[str]:
     try:
-        children = await execution_db.get_unfinished_child_graph_execution_ids(
+        return await execution_db.get_unfinished_child_graph_execution_ids(
             run_id, user_id=user_id
         )
     except Exception:
@@ -134,7 +171,13 @@ async def _stop_unfinished_children(
             f"who was removed from org {org_id}, to stop them",
             exc_info=True,
         )
-        return
+        return []
+
+
+async def _stop_unfinished_children(
+    org_id: str, user_id: str, run_id: str, unconfirmed: set[str]
+) -> None:
+    children = await _unfinished_children(org_id, user_id, run_id)
     await send_graph_execution_cancels(children)
     unconfirmed.update(children)
     for child_id in children:
