@@ -662,3 +662,21 @@ async def test_a_routine_whose_stored_filter_is_unreadable_does_not_switch_on():
     with pytest.raises(ValueError, match="tool limits"):
         await _switch(enable_routine, stored, scheduler)
     assert scheduler.jobs == {}
+
+
+async def test_a_routine_switched_on_before_its_row_kept_a_filter_keeps_it():
+    """A routine switched on before the row stored a filter has it only on its
+    jobs. Switching it off saves that copy, so the switch back on from the app
+    still runs under it."""
+    stored = _stored_row()
+    scheduler = _FakeScheduler()
+    await _switch(enable_routine, stored, scheduler, permissions=_LIMITS)
+    stored["permissions"] = None
+
+    await _switch(disable_routine, stored, scheduler)
+    assert CopilotPermissions.model_validate(stored["permissions"]) == _LIMITS
+
+    await _switch(enable_routine, stored, scheduler)
+
+    (job,) = scheduler.jobs.values()
+    assert job.permissions == _LIMITS

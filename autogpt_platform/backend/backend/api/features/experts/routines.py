@@ -42,6 +42,7 @@ from backend.api.features.experts.models import MAX_ROUTINE_CRONS, ExpertRoutine
 from backend.api.features.experts.routine_jobs import (
     create_routine_schedules,
     delete_routine_schedules,
+    jobs_permissions,
     spread_cron,
 )
 from backend.copilot.credential_selection import CredentialPin, CredentialPins
@@ -442,14 +443,22 @@ async def disable_routine(
     restores what the owner set up rather than reverting to the proposal.
     """
     row = await _owned_routine(user_id, expert_id, routine_id)
+    data: prisma.types.ExpertRoutineUpdateInput = {
+        "scheduleIds": [],
+        "enabledAt": None,
+        "pausedByExpertArchive": False,
+    }
+    if row.permissions is None and row.scheduleIds:
+        # A routine switched on before the row kept its filter: the jobs about
+        # to be deleted hold the only copy, and switching it back on from the
+        # app passes none. A scheduler that can't be read fails the switch
+        # rather than losing the filter.
+        kept = await jobs_permissions(user_id, list(row.scheduleIds))
+        if kept is not None:
+            data["permissions"] = prisma.Json(kept.model_dump(mode="json"))
     await delete_routine_schedules(user_id, row)
     updated = await prisma.models.ExpertRoutine.prisma().update(
-        where={"id": row.id},
-        data={
-            "scheduleIds": [],
-            "enabledAt": None,
-            "pausedByExpertArchive": False,
-        },
+        where={"id": row.id}, data=data
     )
     if updated is None:
         raise RoutineNotFoundError(routine_id)
