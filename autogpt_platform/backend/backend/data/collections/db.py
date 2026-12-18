@@ -589,20 +589,34 @@ async def undo_run(user_id: str, run_id: str) -> UndoResult:
         tops = [p for p in plans if p.row_id not in went_with]
         result = UndoResult(skipped=sum(not p.undoable for p in tops))
         ours = {p.row_id for p in tops if p.added and p.undoable}
-        # Rows come back first, so a link put back to one of them holds.
+        undoable = [p for p in plans if p.undoable]
+        # A cell the run changed gets its value from before the run, not a relink.
+        changed = {
+            (p.row_id, f.name)
+            for p in undoable
+            for n in p.fields
+            if (f := FieldSet(_fields(locked[p.collection_id])).find(n))
+        }
+        # Every row comes back first, newest delete first, so the links between
+        # them hold; then values go back, then the rows the run added go.
         for plan in sorted(
-            (p for p in tops if p.undoable),
-            key=lambda p: ("deleted", "changed", "added").index(p.did),
+            (p for p in tops if p.undoable and p.did == "deleted"),
+            key=lambda p: p.last_seq,
+            reverse=True,
         ):
             result = await _undo_row(
-                tx, user_id, locked[plan.collection_id], plan, result, ours
+                tx, user_id, locked[plan.collection_id], plan, result, ours, changed
             )
-        # What the run changed in those before the delete goes back once they are.
-        for plan in [p for p in plans if p.row_id in went_with and p.undoable]:
-            if not (plan.fields or plan.held):
-                continue
+        for plan in [p for p in undoable if p.deleted and (p.fields or p.held)]:
             if await CollectionRow.prisma(tx).find_unique(where={"id": plan.row_id}):
                 await _undo_values(tx, locked[plan.collection_id], plan)
+        for plan in sorted(
+            (p for p in tops if p.undoable and p.did != "deleted"),
+            key=lambda p: p.added,
+        ):
+            result = await _undo_row(
+                tx, user_id, locked[plan.collection_id], plan, result, ours, changed
+            )
     return result
 
 
@@ -1311,6 +1325,7 @@ async def _undo_row(
     plan: undo.RowPlan,
     result: UndoResult,
     ours: set[str],
+    changed: set[tuple[str, str]],
 ) -> UndoResult:
     if plan.added:
         # Its delete takes the rows under it, so only while they are the run's too.
@@ -1328,12 +1343,11 @@ async def _undo_row(
         return result.model_copy(update={"deleted": result.deleted + deleted})
     if plan.deleted:
         try:
-            back = await restore.restore(tx, user_id, locked, plan.row_id)
+            back = await restore.restore(
+                tx, user_id, locked, plan.row_id, leave=changed
+            )
         except CollectionError:
             return result.model_copy(update={"skipped": result.skipped + 1})
-        # What the run changed before it deleted the row goes back too.
-        if plan.fields or plan.held:
-            await _undo_values(tx, locked, plan)
         return result.model_copy(update={"restored": result.restored + back.restored})
     if await _undo_values(tx, locked, plan):
         return result.model_copy(update={"put_back": result.put_back + 1})

@@ -568,36 +568,54 @@ async def test_undo_restores_a_row_the_run_changed_then_deleted_as_it_was(
     assert customs is not None and customs.values["amount"] == line_back
 
 
-@pytest.mark.parametrize("by_the_run", [False, True])
+@pytest.mark.parametrize(
+    "steps, back_to",
+    [
+        ([("move", "oko.studio"), ("otto", "tidewell.com")], "oko.studio"),
+        ([("move", "oko.studio"), ("run", "tidewell.com")], "tidewell.com"),
+        ([("move", "oko.studio"), ("run", "oko.studio")], "tidewell.com"),
+        (
+            [("move", "oko.studio"), ("run", "Annual"), ("run", "tidewell.com")],
+            "tidewell.com",
+        ),
+        ([("run", "Annual"), ("run", "tidewell.com")], "tidewell.com"),
+        ([("run", "tidewell.com"), ("run", "Annual")], "tidewell.com"),
+    ],
+)
 async def test_undo_links_back_to_a_row_the_run_deleted_but_not_one_deleted_since(
-    user_id: str, deals: str, graph: str, by_the_run: bool
+    user_id: str,
+    deals: str,
+    graph: str,
+    steps: list[tuple[str, str]],
+    back_to: str,
 ):
     run = await _run(user_id, graph)
-    await db.update_row(
-        user_id,
-        "Deals",
-        {"company": "oko.studio", "amount": 1},
-        writer=workflow_writer(graph),
-        key="Annual",
-        run=run,
-    )
-    await db.delete_rows(
-        user_id,
-        "Companies",
-        keys=["tidewell.com"],
-        writer=workflow_writer(graph) if by_the_run else OTTO,
-        run=run if by_the_run else None,
-    )
+    writer = workflow_writer(graph)
+    for did, key in steps:
+        if did == "move":
+            await db.update_row(
+                user_id,
+                "Deals",
+                {"company": key, "amount": 1},
+                writer=writer,
+                key="Annual",
+                run=run,
+            )
+            continue
+        await db.delete_rows(
+            user_id,
+            "Deals" if key == "Annual" else "Companies",
+            keys=[key],
+            writer=writer if did == "run" else OTTO,
+            run=run if did == "run" else None,
+        )
 
     undone = await db.undo_run(user_id, run)
 
-    oko = await db.get_row(user_id, "Companies", key="oko.studio")
-    tidewell = await db.get_row(user_id, "Companies", key="tidewell.com")
+    company = await db.get_row(user_id, "Companies", key=back_to)
     annual = await db.get_row(user_id, "Deals", key="Annual")
-    assert oko is not None and annual is not None
-    assert undone.put_back == 1 and (tidewell is not None) == by_the_run
-    company = tidewell.id if tidewell else oko.id
-    assert (annual.values["company"], annual.values["amount"]) == (company, 3400)
+    assert company is not None and annual is not None and undone.skipped == 0
+    assert (annual.values["company"], annual.values["amount"]) == (company.id, 3400)
 
 
 async def test_undo_puts_back_under_a_field_renamed_since_and_skips_one_removed(

@@ -17,11 +17,17 @@ from .undo_model import RestoreResult
 
 
 async def restore(
-    tx: Any, user_id: str, locked: Collection, row_id: str
+    tx: Any,
+    user_id: str,
+    locked: Collection,
+    row_id: str,
+    *,
+    leave: set[tuple[str, str]] | None = None,
 ) -> RestoreResult:
     """The batch *row_id* heads, back in place; refused when a key it held is
     another row's now. Values for fields since removed, or that no longer fit,
-    are left out, as are links to rows that are gone."""
+    are left out, as are links to rows that are gone. The (row, field) cells in
+    *leave* get no link back: the caller sets them itself."""
     kept = await trash.batch(tx, user_id, row_id)
     if kept[0].collectionId != locked.id:
         raise RowNotFoundError(f"'{locked.name}' has no deleted row with id '{row_id}'")
@@ -49,7 +55,7 @@ async def restore(
     ]
     for row in restored:
         await links.sync(tx, row, stored_fields(owners[row.collectionId].fields))
-    relinked = await _relink(tx, user_id, kept, alive)
+    relinked = await _relink(tx, user_id, kept, alive, leave or set())
     for collection_id in {r.collectionId for r in restored}:
         await computed.refresh_rows(
             tx,
@@ -180,7 +186,11 @@ def _known(fields: FieldSet, values: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _relink(
-    tx: Any, user_id: str, kept: list[CollectionDeletedRow], alive: dict[str, str]
+    tx: Any,
+    user_id: str,
+    kept: list[CollectionDeletedRow],
+    alive: dict[str, str],
+    leave: set[tuple[str, str]],
 ) -> int:
     """The link cells rows that stayed lost to the delete, put back where the
     cell has only lost links since."""
@@ -213,6 +223,8 @@ async def _relink(
             else None
         )
         if collection is None or field is None or field.type is not FieldType.LINK:
+            continue
+        if (row.id, field.name) in leave:
             continue
         data = _dict(row.data)
         now, was = _ids(data.get(field.name)), _ids(before)
