@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Button } from "@/components/atoms/Button/Button";
-import { canRenderMarkdown } from "@/components/contextual/OutputRenderers/renderers/MarkdownRenderer";
+import { looksLikeMarkdown } from "@/lib/markdown-detection";
 import { cn } from "@/lib/utils";
 import {
   CLAMP_LINES,
@@ -126,8 +126,9 @@ interface LongTextProps {
 
 function LongText({ text, shortened }: LongTextProps) {
   const [open, setOpen] = useState(false);
-  // Plain text looks as it always did; text that holds markdown shows formatted.
-  const markdown = canRenderMarkdown(text);
+  // Markdown-looking text renders formatted; anything else keeps its
+  // whitespace as written.
+  const markdown = looksLikeMarkdown(text);
   return (
     <div
       data-slot="field-value-long-text"
@@ -145,11 +146,19 @@ function LongText({ text, shortened }: LongTextProps) {
         {markdown ? (
           <div
             data-slot="field-value-long-text-content"
-            // line-clamp-3 is CLAMP_LINES.
-            className={cn(!open && "line-clamp-3")}
+            // 3lh is CLAMP_LINES. Capped by height: line-clamp counts no lines
+            // inside the formatted text's blocks, so it would show them all.
+            className={cn(!open && "relative max-h-[3lh] overflow-hidden")}
           >
             <MarkdownText text={text} />
             {shortened}
+            {!open && (
+              <div
+                aria-hidden="true"
+                data-slot="field-value-long-text-fade"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-surface-muted to-transparent"
+              />
+            )}
           </div>
         ) : (
           <p

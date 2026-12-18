@@ -1,6 +1,6 @@
 "use client";
 
-import { Children, isValidElement, type ReactNode } from "react";
+import { Children, isValidElement, type ReactNode, useId } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -10,31 +10,40 @@ interface Props {
 
 // The text is what a model or a third party wrote and a person is about to
 // approve, so this shows what it says and nothing more: no raw HTML (the
-// renderer drops it), no image that loads when the card opens, and no link
-// whose target the reader can't see.
+// renderer shows it as text), no image that loads when the card opens, and no
+// link whose target the reader can't see.
 export function MarkdownText({ text }: Props) {
   return (
     <div
       data-slot="field-value-markdown"
       className="flex flex-col gap-2 [overflow-wrap:anywhere]"
     >
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={COMPONENTS}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={COMPONENTS}
+        urlTransform={keepUrl}
+      >
         {text}
       </ReactMarkdown>
     </div>
   );
 }
 
+// Addresses reach the link and image below as written, so one that can't open
+// still shows where it points; by default the renderer blanks any scheme it
+// doesn't trust (javascript:, ssh:, data:) first.
+function keepUrl(url: string) {
+  return url;
+}
+
 // The words of a node, for telling whether a link's label is its own address.
 function plainText(node: ReactNode): string {
   return Children.toArray(node)
-    .map((child) => {
-      if (typeof child === "string" || typeof child === "number")
-        return String(child);
-      if (isValidElement<{ children?: ReactNode }>(child))
-        return plainText(child.props.children);
-      return "";
-    })
+    .map((child) =>
+      isValidElement<{ children?: ReactNode }>(child)
+        ? plainText(child.props.children)
+        : String(child),
+    )
     .join("");
 }
 
@@ -46,6 +55,7 @@ const LINK_CLASS =
   "text-foreground-strong underline underline-offset-2 hover:text-brand";
 
 function Link({ href, children }: { href?: string; children?: ReactNode }) {
+  const targetID = useId();
   // A link that isn't a web address (mailto:, a script, a relative path)
   // shows its words and where it points, and goes nowhere.
   if (!isWebAddress(href)) {
@@ -64,12 +74,15 @@ function Link({ href, children }: { href?: string; children?: ReactNode }) {
         href={href}
         target="_blank"
         rel="noopener noreferrer nofollow"
+        // A screen reader moving from link to link hears where it goes too.
+        aria-describedby={showsAddress ? undefined : targetID}
         className={LINK_CLASS}
       >
         {children}
       </a>
       {showsAddress ? null : (
         <span
+          id={targetID}
           data-slot="field-value-markdown-link-target"
           className="ml-1 text-foreground-tertiary"
         >
@@ -78,6 +91,14 @@ function Link({ href, children }: { href?: string; children?: ReactNode }) {
       )}
     </>
   );
+}
+
+function Heading({ children }: { children?: ReactNode }) {
+  return <p className="font-semibold text-foreground-emphasis">{children}</p>;
+}
+
+function MinorHeading({ children }: { children?: ReactNode }) {
+  return <p className="font-medium text-foreground-emphasis">{children}</p>;
 }
 
 const COMPONENTS: Components = {
@@ -92,24 +113,12 @@ const COMPONENTS: Components = {
       [image{alt ? `: ${alt}` : ""}]{src ? ` (${src})` : ""}
     </span>
   ),
-  h1: ({ children }) => (
-    <p className="font-semibold text-foreground-emphasis">{children}</p>
-  ),
-  h2: ({ children }) => (
-    <p className="font-semibold text-foreground-emphasis">{children}</p>
-  ),
-  h3: ({ children }) => (
-    <p className="font-semibold text-foreground-emphasis">{children}</p>
-  ),
-  h4: ({ children }) => (
-    <p className="font-medium text-foreground-emphasis">{children}</p>
-  ),
-  h5: ({ children }) => (
-    <p className="font-medium text-foreground-emphasis">{children}</p>
-  ),
-  h6: ({ children }) => (
-    <p className="font-medium text-foreground-emphasis">{children}</p>
-  ),
+  h1: Heading,
+  h2: Heading,
+  h3: Heading,
+  h4: MinorHeading,
+  h5: MinorHeading,
+  h6: MinorHeading,
   p: ({ children }) => <p>{children}</p>,
   ul: ({ children, className }) => (
     <ul
@@ -122,24 +131,28 @@ const COMPONENTS: Components = {
       {children}
     </ul>
   ),
-  ol: ({ children }) => (
-    <ol className="ml-5 flex list-decimal flex-col gap-1">{children}</ol>
+  // A list that starts at 5 keeps its 5.
+  ol: ({ children, start }) => (
+    <ol start={start} className="ml-5 flex list-decimal flex-col gap-1">
+      {children}
+    </ol>
   ),
   li: ({ children, className }) => (
     <li className={className?.includes("task-list-item") ? "flex gap-2" : ""}>
       {children}
     </li>
   ),
-  input: ({ type, checked }) =>
-    type === "checkbox" ? (
-      <input
-        type="checkbox"
-        checked={Boolean(checked)}
-        disabled
-        readOnly
-        className="mt-1 size-4 shrink-0"
-      />
-    ) : null,
+  // Only a task list item has an input: its checkbox, which can't be changed
+  // here.
+  input: ({ checked }) => (
+    <input
+      type="checkbox"
+      checked={Boolean(checked)}
+      disabled
+      readOnly
+      className="mt-1 size-4 shrink-0"
+    />
+  ),
   blockquote: ({ children }) => (
     <blockquote className="border-l-2 border-border-strong pl-3 text-foreground-secondary">
       {children}
@@ -153,8 +166,10 @@ const COMPONENTS: Components = {
       {children}
     </pre>
   ),
+  // A code block's text ends in a line break, which inline code never has;
+  // the <pre> around a block gives it its look.
   code: ({ children, className }) =>
-    className?.includes("language-") ? (
+    String(children).endsWith("\n") ? (
       <code className={className}>{children}</code>
     ) : (
       <code

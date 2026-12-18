@@ -116,7 +116,14 @@ test("a long body opens whole, in a box that scrolls", async () => {
   );
   const body = (card.review.payload as { arguments: { body: string } })
     .arguments.body;
-  fireEvent.click(await screen.findByRole("button", { name: /Show all/ }));
+  const showAll = await screen.findByRole("button", { name: /Show all/ });
+  // Folded, the formatted newsletter is cut to three lines by height.
+  const content = document.querySelector(
+    "[data-slot=field-value-long-text-content]",
+  )!;
+  expect(content.className).toContain("max-h-[3lh]");
+  expect(content.className).toContain("overflow-hidden");
+  fireEvent.click(showAll);
   // The newsletter is markdown, so it reads formatted; none of it is cut.
   const formatted = document.querySelector(
     "[data-slot=field-value-markdown]",

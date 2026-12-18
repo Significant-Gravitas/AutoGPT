@@ -85,22 +85,36 @@ test("a long text with markdown shows formatted, not as syntax", () => {
   expect(markdown.textContent).not.toContain("##");
 });
 
-test("formatted text keeps the clamp and the Show all button", async () => {
+test("formatted text, folded, is cut to three lines by height", () => {
   const { container } = renderBody(LONG_MARKDOWN);
   const content = container.querySelector(
     "[data-slot=field-value-long-text-content]",
   );
-  expect(content?.className).toContain("line-clamp-3");
+  // line-clamp counts no lines inside block elements, so it would show every
+  // block of the text; the cap is a height of three lines.
+  expect(content?.className).toContain("max-h-[3lh]");
+  expect(content?.className).toContain("overflow-hidden");
+  expect(content?.className).not.toContain("line-clamp");
+  expect(
+    container.querySelector("[data-slot=field-value-long-text-fade]"),
+  ).not.toBeNull();
   fireEvent.click(screen.getByText(/Show all/));
-  expect(content?.className).not.toContain("line-clamp-3");
+  expect(content?.className).not.toContain("max-h-[3lh]");
+  expect(content?.className).not.toContain("overflow-hidden");
+  expect(
+    container.querySelector("[data-slot=field-value-long-text-fade]"),
+  ).toBeNull();
   expect(screen.queryByText(/Show all/)).toBeNull();
 });
 
 test("text that was shortened says so after the formatted text", () => {
   const { container } = renderBody(LONG_MARKDOWN, true);
+  const markdown = container.querySelector("[data-slot=field-value-markdown]")!;
+  const marker = container.querySelector("[data-slot=field-value-shortened]")!;
+  expect(marker).not.toBeNull();
   expect(
-    container.querySelector("[data-slot=field-value-shortened]"),
-  ).not.toBeNull();
+    markdown.compareDocumentPosition(marker) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
 });
 
 test("raw HTML in the text is shown as text, not run", () => {
@@ -110,28 +124,42 @@ test("raw HTML in the text is shown as text, not run", () => {
   expect(container.querySelector("script")).toBeNull();
   expect(container.querySelector("img")).toBeNull();
   expect(container.querySelector("[onerror]")).toBeNull();
+  expect(container.textContent).toContain("<script>alert(1)</script>");
 });
 
 test("an image is named, never loaded", () => {
   const { container } = renderBody(
-    "**look**\n\n**here**\n\n![logo](https://tracker.example/pixel.png)",
+    [
+      "**look**",
+      "**here**",
+      "![logo](https://tracker.example/pixel.png)",
+      "![](https://tracker.example/blank.png)",
+      "![inline](data:image/png;base64,AAAA)",
+      "![nothing]()",
+    ].join("\n\n"),
   );
   expect(container.querySelector("img")).toBeNull();
-  const image = container.querySelector(
-    "[data-slot=field-value-markdown-image]",
-  );
-  expect(image?.textContent).toContain("logo");
-  expect(image?.textContent).toContain("https://tracker.example/pixel.png");
+  const images = Array.from(
+    container.querySelectorAll("[data-slot=field-value-markdown-image]"),
+  ).map((image) => image.textContent);
+  expect(images).toEqual([
+    "[image: logo] (https://tracker.example/pixel.png)",
+    "[image] (https://tracker.example/blank.png)",
+    // A source the renderer doesn't trust is still shown as written.
+    "[image: inline] (data:image/png;base64,AAAA)",
+    "[image: nothing]",
+  ]);
 });
 
 test("a link shows where it goes", () => {
   const { container } = renderBody(
-    "**see** [the docs](https://evil.example/login)\n\nand https://ok.example/page\n\n**more**\n\nend",
+    "**see** [the docs](https://evil.example/login)\n\nand https://ok.example/page\n\n**more** [**https://bold.example**](https://bold.example/)\n\nend",
   );
   const links = Array.from(container.querySelectorAll("a"));
   expect(links.map((a) => a.getAttribute("href"))).toEqual([
     "https://evil.example/login",
     "https://ok.example/page",
+    "https://bold.example/",
   ]);
   for (const a of links) {
     expect(a.getAttribute("rel")).toContain("noopener");
@@ -143,17 +171,77 @@ test("a link shows where it goes", () => {
   // A link whose words are its address needs no second copy.
   expect(targets).toHaveLength(1);
   expect(targets[0].textContent).toBe("(https://evil.example/login)");
+  // The address shown beside a link also describes it to a screen reader.
+  expect(targets[0].id).not.toBe("");
+  expect(links.map((a) => a.getAttribute("aria-describedby"))).toEqual([
+    targets[0].id,
+    null,
+    null,
+  ]);
 });
 
-test("a link that is not a web address goes nowhere", () => {
+test("a link that is not a web address goes nowhere and says where it points", () => {
   const { container } = renderBody(
-    "**click** [here](javascript:alert(1))\n\nor [mail](mailto:a@b.example)\n\n**more**\n\nend",
+    [
+      "**click** [here](javascript:alert(1))",
+      "or [mail](mailto:a@b.example)",
+      "[server](ssh://build.example) and [nothing]()",
+      "**more**",
+    ].join("\n\n"),
   );
   expect(
     container.querySelector("[data-slot=field-value-markdown]"),
   ).not.toBeNull();
   expect(container.querySelector("a")).toBeNull();
-  expect(container.textContent).toContain("mail (mailto:a@b.example)");
+  const links = Array.from(
+    container.querySelectorAll("[data-slot=field-value-markdown-link-off]"),
+  ).map((link) => link.textContent);
+  expect(links).toEqual([
+    "here (javascript:alert(1))",
+    "mail (mailto:a@b.example)",
+    "server (ssh://build.example)",
+    "nothing",
+  ]);
+});
+
+test("a numbered list keeps the number it starts at", () => {
+  const { container } = renderBody(
+    "## Steps\n\n5. **Publish**\n6. Verify\n7. Announce",
+  );
+  const list = container.querySelector("[data-slot=field-value-markdown] ol");
+  expect(list?.getAttribute("start")).toBe("5");
+  expect(list?.querySelectorAll("li")).toHaveLength(3);
+});
+
+test("headings, quotes, rules, struck text and code blocks show formatted", () => {
+  const { container } = renderBody(
+    [
+      "# Title",
+      "#### Minor title",
+      "> a quoted line",
+      "---",
+      "This is ~~gone~~ now.",
+      "```\nplain block\n```",
+      "```ts\nconst typed = 1;\n```",
+    ].join("\n\n"),
+  );
+  const markdown = container.querySelector("[data-slot=field-value-markdown]")!;
+  // Headings read as bold lines, not as page titles.
+  expect(markdown.querySelector("h1, h4")).toBeNull();
+  expect(screen.getByText("Title").className).toContain("font-semibold");
+  expect(screen.getByText("Minor title").className).toContain("font-medium");
+  expect(markdown.querySelector("blockquote")?.textContent).toContain(
+    "a quoted line",
+  );
+  expect(markdown.querySelector("hr")).not.toBeNull();
+  expect(markdown.querySelector("del")?.textContent).toBe("gone");
+  const blocks = Array.from(markdown.querySelectorAll("pre > code"));
+  expect(blocks.map((code) => code.textContent)).toEqual([
+    "plain block\n",
+    "const typed = 1;\n",
+  ]);
+  // A block with no language is code in a block, not an inline code chip.
+  expect(blocks.map((code) => code.className)).toEqual(["", "language-ts"]);
 });
 
 test("a code field stays a plain code block", () => {
