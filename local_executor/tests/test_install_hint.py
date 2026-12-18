@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import NoReturn
 
 import pytest
+from packaging.version import InvalidVersion, Version
 
 from autogpt_local_executor import doctor
 from autogpt_local_executor.computer_use import driver
@@ -280,10 +281,10 @@ PIPX_WANTS_A_NEWER_PIP_FROM = (1, 19, 3)
 # nothing. For such a pipx here:
 #   python -m pip download pip --no-deps --dest <folder>
 PIP_WHEELS = "AUTOGPT_SHIM_TEST_PIP_WHEELS"
-# The first uv such a pipx installs with. With an older one on PATH, or one
-# that doesn't run, it installs with pip (`_MIN_UV_VERSION` and
-# `find_uv_binary` in its backends/uv.py).
-UV_AT_LEAST = (0, 9, 17)
+# The first uv such a pipx installs with. With an older one on PATH (a
+# prerelease of this one too), or one that doesn't run, it installs with pip
+# (`_MIN_UV_VERSION` and `find_uv_binary` in its backends/uv.py).
+UV_AT_LEAST = Version("0.9.17")
 
 
 def _pipx_version(said: str) -> tuple[int, ...]:
@@ -291,10 +292,16 @@ def _pipx_version(said: str) -> tuple[int, ...]:
     return tuple(int(number) for number in re.findall(r"\d+", said)[:3])
 
 
-def _uv_version(said: str) -> tuple[int, ...]:
-    """The numbers of what `uv --version` printed, or none."""
-    found = re.search(r"\d+\.\d+\.\d+", said)
-    return tuple(int(number) for number in found.group().split(".")) if found else ()
+def _uv_version(said: str) -> Version | None:
+    """What `uv --version` printed, read as pipx reads it (`_VERSION_RE`
+    and `Version` in its backends/uv.py), or None."""
+    found = re.search(r"uv\s+(\S+)", said)
+    if found is None:
+        return None
+    try:
+        return Version(found.group(1))
+    except InvalidVersion:
+        return None
 
 
 def _pipx_installs_with_uv() -> bool:
@@ -314,7 +321,8 @@ def _pipx_installs_with_uv() -> bool:
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return said.returncode == 0 and _uv_version(said.stdout) >= UV_AT_LEAST
+    version = _uv_version(said.stdout)
+    return said.returncode == 0 and version is not None and version >= UV_AT_LEAST
 
 
 def _left_out(why: str) -> NoReturn:
@@ -449,14 +457,17 @@ def test_a_pipx_that_wants_a_newer_pip_and_is_given_none_is_left_out_not_run(
         ("uv 0.12.5 (210d1f678 2026-08-14 x86_64-pc-windows-msvc)", True),
         ("uv 1.0.0", True),
         ("uv 0.9.16", False),
+        ("uv 0.9.17rc1", False),
         ("uv 0.5.31 (Homebrew 2024-12-01)", False),
+        ("uv not-a-version", False),
         ("", False),
     ],
 )
 def test_a_uv_pipx_installs_with_is_told_from_one_it_passes_over(
     said: str, new_enough: bool
 ) -> None:
-    assert (_uv_version(said) >= UV_AT_LEAST) is new_enough
+    version = _uv_version(said)
+    assert (version is not None and version >= UV_AT_LEAST) is new_enough
 
 
 @pytest.mark.parametrize(
