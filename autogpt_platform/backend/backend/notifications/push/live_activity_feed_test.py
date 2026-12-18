@@ -1,6 +1,7 @@
 """Tests for the per-turn feed: who gets one and how often it pushes."""
 
 import asyncio
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -14,6 +15,8 @@ from backend.data.mobile_live_activity import LiveActivityDTO
 from backend.notifications.push import live_activity_feed
 from backend.notifications.push.apns_sender import ApnsCredentials
 from backend.notifications.push.live_activity_feed import (
+    LOOKUP_RETRY_SECONDS,
+    LOOKUP_WINDOW_SECONDS,
     MIN_INTERVAL_SECONDS,
     LiveActivityFeed,
 )
@@ -27,6 +30,7 @@ ACTIVITY = LiveActivityDTO(
     chat_session_id="chat-a",
     push_token="ab" * 32,
     show_previews=True,
+    registered_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
 )
 
 
@@ -128,18 +132,54 @@ async def test_changes_inside_the_interval_fold_into_one_push(clock, db, pushed)
 
 
 @pytest.mark.asyncio
-async def test_without_a_registered_activity_it_looks_rarely(clock, db, pushed):
+async def test_a_step_waits_for_the_token_then_goes(clock, db, pushed):
+    db.get_live_activities.side_effect = [[], [], [ACTIVITY]]
+    feed = LiveActivityFeed(CREDENTIALS, "user-a", "chat-a", clock=clock)
+
+    # One long step, and no other after it.
+    for chunk in step("c1", "Reading your inbox"):
+        feed.observe(chunk)
+    await settle(feed)
+
+    [call] = pushed.await_args_list
+    assert call.args[3].text == "Reading your inbox"
+    assert clock.now == 1000 + 2 * LOOKUP_RETRY_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_stops_looking_once_no_token_came_in_time(clock, db, pushed):
     db.get_live_activities.return_value = []
     feed = LiveActivityFeed(CREDENTIALS, "user-a", "chat-a", clock=clock)
 
+    for chunk in step("c1", "Reading your inbox"):
+        feed.observe(chunk)
+    await settle(feed)
+    lookups = db.get_live_activities.await_count
     for index in range(5):
-        for chunk in step(f"c{index}", f"Step {index}"):
+        for chunk in step(f"c{index + 2}", f"Step {index}"):
             feed.observe(chunk)
         await settle(feed)
-        clock.now += 1
 
-    assert db.get_live_activities.await_count == 1
+    assert lookups <= LOOKUP_WINDOW_SECONDS / LOOKUP_RETRY_SECONDS + 2
+    assert db.get_live_activities.await_count == lookups
     pushed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stops_once_the_activity_it_followed_ends(clock, db, pushed):
+    feed = LiveActivityFeed(CREDENTIALS, "user-a", "chat-a", clock=clock)
+    for chunk in step("c1", "Reading your inbox"):
+        feed.observe(chunk)
+    await settle(feed)
+    db.get_live_activities.return_value = []
+
+    for index in range(3):
+        for chunk in step(f"c{index + 2}", f"Step {index}"):
+            feed.observe(chunk)
+        await settle(feed)
+
+    assert pushed.await_count == 1
+    assert db.get_live_activities.await_count == 2
 
 
 @pytest.mark.asyncio

@@ -1,14 +1,16 @@
 """Tests for the Live Activity registry: every read and write is one user's."""
 
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
 from backend.data.mobile_live_activity import (
+    LIVE_ACTIVITY_MAX_AGE,
     MAX_LIVE_ACTIVITIES_PER_USER,
     LiveActivityRegistration,
+    delete_gone_live_activities,
     delete_live_activities,
     get_live_activities,
     register_live_activity,
@@ -28,19 +30,27 @@ class FakeActivities:
     def __init__(self) -> None:
         self.rows: dict[str, SimpleNamespace] = {}
         self.wheres: list[dict] = []
+        self.locks: list[str] = []
 
     async def delete_many(self, where):
         self.wheres.append(where)
-        if "AuthSession" in where:
-            return 0
         doomed = [
             key
             for key, row in self.rows.items()
-            if row.userId == where["userId"] and key in where["activityId"]["in"]
+            if row.userId == where["userId"] and self._matches(where, key, row)
         ]
         for key in doomed:
             del self.rows[key]
         return len(doomed)
+
+    @staticmethod
+    def _matches(where: dict, key: str, row: SimpleNamespace) -> bool:
+        if "OR" in where:
+            # Every fake session is live, so only the age can drop a row.
+            return row.updatedAt < where["OR"][1]["updatedAt"]["lt"]
+        if "pushToken" in where:
+            return row.pushToken in where["pushToken"]["in"]
+        return key in where["activityId"]["in"]
 
     async def find_unique(self, where):
         return self.rows.get(where["activityId"])
@@ -50,11 +60,15 @@ class FakeActivities:
 
     async def upsert(self, where, data):
         row = self.rows.get(where["activityId"])
+        now = datetime.now(timezone.utc)
         if row is None:
-            self.rows[where["activityId"]] = SimpleNamespace(**data["create"])
+            self.rows[where["activityId"]] = SimpleNamespace(
+                **data["create"], createdAt=now, updatedAt=now
+            )
             return
         row.pushToken = data["update"]["pushToken"]
         row.authSessionId = data["update"]["AuthSession"]["connect"]["id"]
+        row.updatedAt = now
 
     async def find_many(self, where):
         self.wheres.append(where)
@@ -76,7 +90,12 @@ class FakeChats:
 
 
 class FakeTransaction:
+    def __init__(self, locks: list[str]):
+        self.locks = locks
+
     async def execute_raw(self, query: str, *args):
+        if "pg_advisory_xact_lock" in query:
+            self.locks.extend(args)
         return 1
 
 
@@ -93,7 +112,7 @@ def activities(mocker) -> FakeActivities:
 
     @asynccontextmanager
     async def fake_transaction():
-        yield FakeTransaction()
+        yield FakeTransaction(table.locks)
 
     module = "backend.data.mobile_live_activity"
     mocker.patch(f"{module}.transaction", fake_transaction)
@@ -203,3 +222,41 @@ async def test_delete_leaves_another_users_activity(activities: FakeActivities):
     assert await delete_live_activities(USER_A, ["activity-1"]) == 0
     assert "activity-1" in activities.rows
     assert await delete_live_activities(USER_B, ["activity-1"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_activity_id_is_locked_across_accounts(activities: FakeActivities):
+    await register_live_activity(registration())
+
+    # Both accounts registering one id queue on the same lock.
+    assert activities.locks == [
+        f"mobile-live-activity:{USER_A}",
+        "mobile-live-activity-id:activity-1",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_long_untouched_activity_frees_its_place(activities: FakeActivities):
+    for index in range(MAX_LIVE_ACTIVITIES_PER_USER):
+        await register_live_activity(registration(activity_id=f"activity-{index}"))
+    # A task left on "Needs you" that the phone never came back to.
+    activities.rows["activity-0"].updatedAt -= LIVE_ACTIVITY_MAX_AGE + timedelta(
+        minutes=1
+    )
+
+    await register_live_activity(registration(activity_id="activity-new"))
+
+    assert "activity-0" not in activities.rows
+    assert "activity-new" in activities.rows
+
+
+@pytest.mark.asyncio
+async def test_a_gone_token_keeps_the_activitys_newer_one(activities: FakeActivities):
+    await register_live_activity(registration())
+    await register_live_activity(registration(push_token="bb" * 32))
+
+    # Apple's answer for the old token arrives after the new one.
+    assert await delete_gone_live_activities(USER_A, ["aa" * 32]) == 0
+    assert activities.rows["activity-1"].pushToken == "bb" * 32
+    assert await delete_gone_live_activities(USER_B, ["bb" * 32]) == 0
+    assert await delete_gone_live_activities(USER_A, ["bb" * 32]) == 1

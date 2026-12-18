@@ -84,6 +84,18 @@ def test_the_checklist_gives_the_step_count(statuses, step, steps, text):
     assert tracker.content.text == text
 
 
+def test_an_empty_checklist_clears_the_step_count():
+    tracker = StepTracker()
+    tracker.observe(checklist("completed", "in_progress"))
+
+    assert tracker.observe(
+        StreamToolInputAvailable(
+            toolCallId="todo", toolName="TodoWrite", input={"todos": []}
+        )
+    )
+    assert (tracker.content.step, tracker.content.steps) == (None, None)
+
+
 def test_a_malformed_checklist_is_ignored():
     tracker = StepTracker()
     bad = StreamToolInputAvailable(
@@ -135,3 +147,11 @@ def test_end_payload_keeps_the_text_off_the_lock_screen_without_previews():
             "dismissal-date": 100 + DISMISS_AFTER_SECONDS,
         }
     }
+
+
+def test_previews_off_sends_the_phase_alone():
+    content = ActivityContent(text="Reading your inbox", step=2, steps=3)
+
+    payload = apns_payload(content, event="update", show_previews=False, timestamp=100)
+
+    assert payload["aps"]["content-state"] == {"phase": "working"}

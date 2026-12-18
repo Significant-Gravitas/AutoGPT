@@ -1,12 +1,13 @@
 """Tests for the pushes a turn's end sends, and who they reach."""
 
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from backend.data.mobile_live_activity import LiveActivityDTO
 from backend.notifications.push import live_activity_push
-from backend.notifications.push.apns_sender import ApnsCredentials
+from backend.notifications.push.apns_sender import ApnsCredentials, PushOutcome
 from backend.notifications.push.compose import ReplyContext
 from backend.notifications.push.live_activity_content import ActivityContent
 from backend.notifications.push.live_activity_push import (
@@ -19,13 +20,19 @@ CREDENTIALS = ApnsCredentials(
 )
 
 
-def activity(activity_id: str, *, user_id="user-a", previews=True) -> LiveActivityDTO:
+REGISTERED_AT = 1_800_000_000.0
+
+
+def activity(
+    activity_id: str, *, user_id="user-a", previews=True, registered_at=REGISTERED_AT
+) -> LiveActivityDTO:
     return LiveActivityDTO(
         activity_id=activity_id,
         user_id=user_id,
         chat_session_id="chat-a",
         push_token=activity_id * 32,
         show_previews=previews,
+        registered_at=datetime.fromtimestamp(registered_at, timezone.utc),
     )
 
 
@@ -35,6 +42,7 @@ def db(mocker) -> MagicMock:
     client.get_live_activities = AsyncMock(return_value=[activity("aa")])
     client.get_pending_reviews_for_chat_session = AsyncMock(return_value=[])
     client.delete_live_activities = AsyncMock(return_value=1)
+    client.delete_gone_live_activities = AsyncMock(return_value=1)
     mocker.patch.object(
         live_activity_push, "get_database_manager_async_client", return_value=client
     )
@@ -46,8 +54,14 @@ def apns(mocker) -> AsyncMock:
     mocker.patch.object(
         live_activity_push, "apns_credentials", return_value=CREDENTIALS
     )
+
+    async def deliver_all(credentials, pushes, *, retry=False) -> PushOutcome:
+        return PushOutcome(delivered=[push.push_token for push in pushes])
+
     return mocker.patch.object(
-        live_activity_push, "send_live_activity_pushes", AsyncMock(return_value=[])
+        live_activity_push,
+        "send_live_activity_pushes",
+        AsyncMock(side_effect=deliver_all),
     )
 
 
@@ -87,6 +101,38 @@ async def test_a_finished_turn_ends_with_the_first_line(db, apns, reply):
     assert aps["content-state"]["phase"] == "done"
     assert aps["content-state"]["text"] == "Sent the draft"
     assert "endedAt" in aps["content-state"]
+    # The end is worth retrying: nothing else would take the activity off.
+    call = apns.await_args
+    assert call is not None and call.kwargs["retry"] is True
+    db.delete_live_activities.assert_awaited_once_with("user-a", ["aa"])
+
+
+@pytest.mark.asyncio
+async def test_an_end_apple_did_not_take_keeps_its_activity(db, apns, reply):
+    db.get_live_activities.return_value = [activity("aa"), activity("bb")]
+    apns.side_effect = None
+    apns.return_value = PushOutcome(delivered=["bb" * 32])
+
+    await finish_live_activities("user-a", "chat-a", "completed", False, "chat")
+
+    db.delete_live_activities.assert_awaited_once_with("user-a", ["bb"])
+
+
+@pytest.mark.asyncio
+async def test_an_activity_registered_after_the_turn_ended_is_left_alone(
+    db, apns, reply
+):
+    # The chat's next task, sent while this turn's end was on its way.
+    db.get_live_activities.return_value = [
+        activity("aa"),
+        activity("bb", registered_at=REGISTERED_AT + 20),
+    ]
+
+    await finish_live_activities(
+        "user-a", "chat-a", "completed", False, "chat", ended_at=REGISTERED_AT + 10
+    )
+
+    assert [push.push_token for push in last_pushes(apns)] == ["aa" * 32]
     db.delete_live_activities.assert_awaited_once_with("user-a", ["aa"])
 
 
@@ -179,7 +225,8 @@ async def test_never_pushes_to_another_users_activity(db, apns):
 
 @pytest.mark.asyncio
 async def test_gone_tokens_are_forgotten_for_that_user(db, apns):
-    apns.return_value = ["aa" * 32]
+    apns.side_effect = None
+    apns.return_value = PushOutcome(delivered=["cc" * 32], gone=["aa" * 32])
 
     await push_content(
         CREDENTIALS,
@@ -190,4 +237,6 @@ async def test_gone_tokens_are_forgotten_for_that_user(db, apns):
     )
 
     assert last_pushes(apns)[0].priority == 10
-    db.delete_live_activities.assert_awaited_once_with("user-a", ["aa"])
+    # By token: an activity that sent a new one since keeps it.
+    db.delete_gone_live_activities.assert_awaited_once_with("user-a", ["aa" * 32])
+    db.delete_live_activities.assert_not_awaited()

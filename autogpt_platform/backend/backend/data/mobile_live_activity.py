@@ -5,6 +5,8 @@ the user who registered it, so one account's turn never reaches another's
 lock screen.
 """
 
+from datetime import datetime, timedelta, timezone
+
 from prisma import Prisma
 from prisma.models import ChatSession, MobileLiveActivity
 from pydantic import BaseModel
@@ -15,6 +17,9 @@ from backend.data.mobile_push_device import check_push_session, deliverable_sess
 # iOS shows a handful of activities per app at once; this only bounds what one
 # account can make the backend push to.
 MAX_LIVE_ACTIVITIES_PER_USER = 20
+# iOS ends an activity after at most 12 hours on screen; a row the phone has
+# not touched for that long follows nothing.
+LIVE_ACTIVITY_MAX_AGE = timedelta(hours=12)
 
 
 class LiveActivityDTO(BaseModel):
@@ -25,6 +30,7 @@ class LiveActivityDTO(BaseModel):
     chat_session_id: str
     push_token: str
     show_previews: bool
+    registered_at: datetime
 
     @staticmethod
     def from_db(model: MobileLiveActivity) -> "LiveActivityDTO":
@@ -34,6 +40,7 @@ class LiveActivityDTO(BaseModel):
             chat_session_id=model.chatSessionId,
             push_token=model.pushToken,
             show_previews=model.showPreviews,
+            registered_at=model.createdAt,
         )
 
 
@@ -58,11 +65,16 @@ async def register_live_activity(registration: LiveActivityRegistration) -> None
         await check_push_session(tx, r.user_id, r.auth_session_id)
         await _check_chat(tx, r.user_id, r.chat_session_id)
         # Registrations for one account queue here, so parallel ones cannot
-        # each count below the cap.
-        await tx.execute_raw(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        # each count below the cap; and those for one activity id queue here
+        # whichever account sends them, so two accounts cannot both find the
+        # id free and the second take over the first one's row.
+        for key in (
             f"mobile-live-activity:{r.user_id}",
-        )
+            f"mobile-live-activity-id:{r.activity_id}",
+        ):
+            await tx.execute_raw(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key
+            )
         await _make_room(tx, r.user_id, r.activity_id)
         await MobileLiveActivity.prisma(tx).upsert(
             where={"activityId": r.activity_id},
@@ -93,11 +105,19 @@ async def _check_chat(tx: Prisma, user_id: str, chat_session_id: str) -> None:
 
 
 async def _make_room(tx: Prisma, user_id: str, activity_id: str) -> None:
-    """Drop the user's activities whose session ended, then refuse an
-    activity id another user holds, or one past the cap."""
+    """Drop the user's activities whose session ended or that iOS has long
+    ended, then refuse an activity id another user holds, or one past the
+    cap."""
     activities = MobileLiveActivity.prisma(tx)
+    stale_before = datetime.now(timezone.utc) - LIVE_ACTIVITY_MAX_AGE
     await activities.delete_many(
-        where={"userId": user_id, "AuthSession": {"is_not": deliverable_session()}}
+        where={
+            "userId": user_id,
+            "OR": [
+                {"AuthSession": {"is_not": deliverable_session()}},
+                {"updatedAt": {"lt": stale_before}},
+            ],
+        }
     )
     current = await activities.find_unique(where={"activityId": activity_id})
     if current is not None and current.userId != user_id:
@@ -132,4 +152,14 @@ async def delete_live_activities(user_id: str, activity_ids: list[str]) -> int:
         return 0
     return await MobileLiveActivity.prisma().delete_many(
         where={"userId": user_id, "activityId": {"in": activity_ids}}
+    )
+
+
+async def delete_gone_live_activities(user_id: str, push_tokens: list[str]) -> int:
+    """Forget the user's activities whose push token Apple says is gone. By
+    token, not id: an activity that has since sent a new token keeps it."""
+    if not push_tokens:
+        return 0
+    return await MobileLiveActivity.prisma().delete_many(
+        where={"userId": user_id, "pushToken": {"in": push_tokens}}
     )

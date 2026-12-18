@@ -39,7 +39,8 @@ _FENCED_CODE = re.compile(r"(```|~~~).*?(\1|\Z)", re.DOTALL)
 
 class ActivityContent(BaseModel):
     phase: ActivityPhase = "working"
-    # A step, a question or the result's first line; private when previews are off.
+    # A step, a question or the result's first line. With previews off the
+    # push carries none of it, nor the step count: the phase alone.
     text: str | None = None
     step: int | None = None
     steps: int | None = None
@@ -50,7 +51,7 @@ class ActivityContent(BaseModel):
         state: dict[str, Any] = {"phase": self.phase}
         if show_previews and self.text:
             state["text"] = self.text
-        if self.step is not None and self.steps:
+        if show_previews and self.step is not None and self.steps:
             state["step"] = self.step
             state["steps"] = self.steps
         if self.ended_at is not None:
@@ -126,6 +127,8 @@ class StepTracker:
         except ValidationError:
             return
         if not todos:
+            # An empty list replaces the checklist: no count to show.
+            self.content = self.content.model_copy(update={"step": None, "steps": None})
             return
         done = sum(1 for todo in todos if todo.status == "completed")
         running = next((t for t in todos if t.status == "in_progress"), None)

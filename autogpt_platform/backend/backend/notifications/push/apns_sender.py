@@ -5,10 +5,12 @@ these go to Apple directly. With any APNs setting blank the feature is off:
 nothing is sent, and the first attempt says so once in the log.
 """
 
+import asyncio
 import logging
 import time
 from functools import cache
 from typing import Any, Literal
+from weakref import WeakKeyDictionary
 
 import httpx
 import jwt
@@ -26,6 +28,8 @@ HTTP_TIMEOUT_SECONDS = 10.0
 # Apple takes a provider token for an hour and refuses a new one more often
 # than every 20 minutes, so one is kept for 50.
 TOKEN_LIFETIME_SECONDS = 50 * 60
+# A push Apple could not take just now goes again after each of these.
+RETRY_DELAYS_SECONDS = (1.0, 4.0)
 # Answers that mean the token will never reach a phone again.
 _GONE_REASONS = frozenset({"BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic"})
 
@@ -85,28 +89,48 @@ def _log_off_once() -> None:
     logger.info("APNs settings are blank: Live Activity pushes are off")
 
 
-async def send_live_activity_pushes(
-    credentials: ApnsCredentials, pushes: list[LiveActivityPush]
-) -> list[str]:
-    """Send each push; returns the push tokens APNs says are gone. Logs only
-    statuses and Apple's reasons: tokens and text stay out of the log."""
-    if not pushes:
-        return []
-    host = APNS_SANDBOX_HOST if credentials.sandbox else APNS_HOST
-    headers = {
-        "authorization": f"bearer {_provider_token(credentials)}",
-        "apns-topic": f"{credentials.topic}.push-type.liveactivity",
-        "apns-push-type": "liveactivity",
-    }
+class PushOutcome(BaseModel):
+    """What became of a batch of pushes, by push token."""
+
+    # Apple took these.
+    delivered: list[str] = []
+    # These will never reach a phone again.
     gone: list[str] = []
-    async with _new_client() as client:
-        for push in pushes:
-            reason = await _send_one(client, host, headers, push)
-            if reason in _GONE_REASONS:
-                gone.append(push.push_token)
-            elif reason == "ExpiredProviderToken":
-                _provider_tokens.pop(credentials.key_id, None)
-    return gone
+
+
+async def send_live_activity_pushes(
+    credentials: ApnsCredentials,
+    pushes: list[LiveActivityPush],
+    *,
+    retry: bool = False,
+) -> PushOutcome:
+    """Send each push. With ``retry``, a push Apple could not take just now
+    (a dropped connection, 429 or 5xx) goes again after each of
+    ``RETRY_DELAYS_SECONDS``. Logs only statuses and Apple's reasons: tokens
+    and text stay out of the log."""
+    outcome = PushOutcome()
+    host = APNS_SANDBOX_HOST if credentials.sandbox else APNS_HOST
+    delays = iter(RETRY_DELAYS_SECONDS if retry else ())
+    pending = pushes
+    while pending:
+        failed: list[LiveActivityPush] = []
+        for push in pending:
+            result = await _send_one(credentials, host, push)
+            if result == "expired":
+                # Signed again, and sent again at once.
+                result = await _send_one(credentials, host, push)
+            if result == "delivered":
+                outcome.delivered.append(push.push_token)
+            elif result == "gone":
+                outcome.gone.append(push.push_token)
+            elif result == "busy":
+                failed.append(push)
+        delay = next(delays, None) if failed else None
+        if delay is None:
+            break
+        await asyncio.sleep(delay)
+        pending = failed
+    return outcome
 
 
 def _new_client() -> httpx.AsyncClient:
@@ -114,29 +138,56 @@ def _new_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(http2=True, timeout=HTTP_TIMEOUT_SECONDS)
 
 
+_clients: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
+    WeakKeyDictionary()
+)
+
+
+def _client() -> httpx.AsyncClient:
+    """One client per event loop, kept open: Apple asks providers to hold
+    their connections rather than open one for each push."""
+    loop = asyncio.get_running_loop()
+    client = _clients.get(loop)
+    if client is None or client.is_closed:
+        client = _new_client()
+        _clients[loop] = client
+    return client
+
+
+_SendResult = Literal["delivered", "gone", "busy", "expired", "refused"]
+
+
 async def _send_one(
-    client: httpx.AsyncClient,
-    host: str,
-    headers: dict[str, str],
-    push: LiveActivityPush,
-) -> str | None:
-    """Apple's reason for refusing the push, or None when it took it."""
+    credentials: ApnsCredentials, host: str, push: LiveActivityPush
+) -> _SendResult:
     try:
-        response = await client.post(
+        response = await _client().post(
             f"{host}/3/device/{push.push_token}",
             json=push.payload,
-            headers={**headers, "apns-priority": str(push.priority)},
+            headers={
+                "authorization": f"bearer {_provider_token(credentials)}",
+                "apns-topic": f"{credentials.topic}.push-type.liveactivity",
+                "apns-push-type": "liveactivity",
+                "apns-priority": str(push.priority),
+            },
         )
     except httpx.HTTPError as e:
         logger.warning(f"APNs request failed: {type(e).__name__}")
-        return None
+        return "busy"
     if response.is_success:
-        return None
+        return "delivered"
     reason = _reason(response)
     logger.warning(
         f"APNs refused a Live Activity push: {response.status_code} {reason}"
     )
-    return reason
+    if reason in _GONE_REASONS:
+        return "gone"
+    if reason == "ExpiredProviderToken":
+        _provider_tokens.pop(credentials.key_id, None)
+        return "expired"
+    if response.status_code == 429 or response.status_code >= 500:
+        return "busy"
+    return "refused"
 
 
 def _reason(response: httpx.Response) -> str:

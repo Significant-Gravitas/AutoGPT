@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 MIN_INTERVAL_SECONDS = 5.0
 # A phone sends its token a moment after the message; until a lookup finds
-# one, look again at most this often, and only this long into the turn.
+# one, look again this often, and only this long into the turn.
 LOOKUP_RETRY_SECONDS = 10.0
 LOOKUP_WINDOW_SECONDS = 120.0
 
@@ -51,7 +51,8 @@ class LiveActivityFeed:
         self._sent = ActivityContent()
         self._started_at = clock()
         self._last_push_at: float | None = None
-        self._last_empty_lookup_at: float | None = None
+        self._followed = False
+        self._stopped_looking = False
         self._task: asyncio.Task | None = None
 
     @classmethod
@@ -87,11 +88,17 @@ class LiveActivityFeed:
                     wait = self._last_push_at + MIN_INTERVAL_SECONDS - self._clock()
                     if wait > 0:
                         await sleep(wait)
-                content = self._tracker.content
                 activities = await self._activities()
-                self._sent = content
+                if activities is None:
+                    self._sent = self._tracker.content
+                    return
                 if not activities:
+                    # The phone's token is on its way: the step stays pending
+                    # and goes once it lands, even if no other step follows.
+                    await sleep(LOOKUP_RETRY_SECONDS)
                     continue
+                content = self._tracker.content
+                self._sent = content
                 self._last_push_at = self._clock()
                 await push_content(
                     self._credentials, self._user_id, activities, content, "update"
@@ -99,14 +106,18 @@ class LiveActivityFeed:
         except Exception:
             logger.exception(f"Live Activity update failed for {self._session_id}")
 
-    async def _activities(self) -> list[LiveActivityDTO]:
-        now = self._clock()
-        if self._last_empty_lookup_at is not None and (
-            now - self._last_empty_lookup_at < LOOKUP_RETRY_SECONDS
-            or now - self._started_at > LOOKUP_WINDOW_SECONDS
-        ):
-            return []
+    async def _activities(self) -> list[LiveActivityDTO] | None:
+        """The activities to push to: empty while one may still register,
+        None once none will, after which nothing is looked up again."""
+        if self._stopped_looking:
+            return None
         db = get_database_manager_async_client()
         activities = await db.get_live_activities(self._user_id, self._session_id)
-        self._last_empty_lookup_at = None if activities else now
-        return activities
+        if activities:
+            self._followed = True
+            return activities
+        # Followed until now and ended since, or never registered in time.
+        if self._followed or self._clock() - self._started_at > LOOKUP_WINDOW_SECONDS:
+            self._stopped_looking = True
+            return None
+        return []

@@ -52,8 +52,11 @@ class LiveActivityRequest(pydantic.BaseModel):
     session_id: str = pydantic.Field(min_length=1, max_length=64)
     push_token: ApnsPushToken
     show_previews: bool = True
-    # When the phone started the activity, in Unix seconds.
-    started_at: float | None = None
+    # How long ago the phone started the activity. An age, not a time, so a
+    # phone whose clock runs fast or slow still lines up with the server's.
+    started_seconds_ago: float | None = pydantic.Field(
+        default=None, ge=0, le=24 * 60 * 60
+    )
 
 
 class LiveActivityRemoveRequest(pydantic.BaseModel):

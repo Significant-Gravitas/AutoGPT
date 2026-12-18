@@ -17,6 +17,7 @@ def turn(
     *,
     created_at: float = STARTED_AT + 1,
     user_id: str = "user-1",
+    cancelled: bool = False,
 ) -> ActiveSession:
     return ActiveSession(
         session_id="chat-1",
@@ -25,6 +26,7 @@ def turn(
         tool_name="chat",
         status=status,
         created_at=datetime.fromtimestamp(created_at, timezone.utc),
+        cancelled=cancelled,
     )
 
 
@@ -50,8 +52,8 @@ def read_turn(mocker, meta: ActiveSession | None) -> None:
     [
         ("completed", STARTED_AT + 1),
         ("failed", STARTED_AT + 1),
-        # The phone's clock runs a little ahead of the server's.
-        ("completed", STARTED_AT - 3),
+        # The turn started a moment before the phone started the activity.
+        ("completed", STARTED_AT - 1.5),
     ],
 )
 async def test_finishes_a_turn_that_ended_before_the_token(
@@ -72,6 +74,8 @@ async def test_finishes_a_turn_that_ended_before_the_token(
         turn("running"),
         # The turn on record is an older one; the phone's turn is still queued.
         turn("completed", created_at=STARTED_AT - 60),
+        # A short turn just before: the phone's own has not started yet.
+        turn("completed", created_at=STARTED_AT - 3),
         # Never another user's turn.
         turn("completed", user_id="user-2"),
     ],
@@ -82,6 +86,15 @@ async def test_leaves_the_activity_alone(mocker, finish, meta):
     await live_activity_catchup.catch_up("user-1", "chat-1", STARTED_AT)
 
     finish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_turn_ends_as_stopped(mocker, finish):
+    read_turn(mocker, turn("failed", cancelled=True))
+
+    await live_activity_catchup.catch_up("user-1", "chat-1", STARTED_AT)
+
+    finish.assert_awaited_once_with("user-1", "chat-1", "failed", True, "chat")
 
 
 @pytest.mark.asyncio

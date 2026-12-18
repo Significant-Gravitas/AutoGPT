@@ -3,6 +3,7 @@
 import json
 import logging
 from collections.abc import Callable
+from unittest.mock import AsyncMock
 
 import httpx
 import jwt
@@ -14,6 +15,7 @@ from backend.notifications.push import apns_sender
 from backend.notifications.push.apns_sender import (
     ApnsCredentials,
     LiveActivityPush,
+    PushOutcome,
     apns_credentials,
     live_activities_enabled,
     send_live_activity_pushes,
@@ -35,9 +37,11 @@ def p8_key() -> str:
 @pytest.fixture(autouse=True)
 def fresh_state():
     apns_sender._provider_tokens.clear()
+    apns_sender._clients.clear()
     apns_sender._log_off_once.cache_clear()
     yield
     apns_sender._provider_tokens.clear()
+    apns_sender._clients.clear()
 
 
 def credentials(p8_key: str, sandbox: bool = False) -> ApnsCredentials:
@@ -109,12 +113,12 @@ async def test_sends_a_liveactivity_push(apns, p8_key, sandbox, host):
     requests = apns(lambda request: httpx.Response(200))
     payload = {"aps": {"event": "update", "timestamp": 1, "content-state": {}}}
 
-    gone = await send_live_activity_pushes(
+    outcome = await send_live_activity_pushes(
         credentials(p8_key, sandbox),
         [LiveActivityPush(push_token=TOKEN, payload=payload, priority=5)],
     )
 
-    assert gone == []
+    assert outcome == PushOutcome(delivered=[TOKEN])
     [request] = requests
     assert request.url == f"https://{host}/3/device/{TOKEN}"
     assert request.headers["apns-push-type"] == "liveactivity"
@@ -147,9 +151,84 @@ async def test_reports_gone_tokens_and_keeps_the_rest(apns, p8_key):
         for token in ("aa", "bb", "cc")
     ]
 
-    gone = await send_live_activity_pushes(credentials(p8_key), pushes)
+    outcome = await send_live_activity_pushes(credentials(p8_key), pushes)
 
-    assert gone == ["aa" * 32]
+    assert outcome == PushOutcome(delivered=["bb" * 32], gone=["aa" * 32])
+
+
+@pytest.mark.asyncio
+async def test_keeps_one_connection_for_many_pushes(mocker, p8_key):
+    opened: list[httpx.AsyncClient] = []
+
+    def new_client() -> httpx.AsyncClient:
+        client = httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200))
+        )
+        opened.append(client)
+        return client
+
+    mocker.patch.object(apns_sender, "_new_client", new_client)
+    push = LiveActivityPush(push_token=TOKEN, payload={}, priority=5)
+
+    await send_live_activity_pushes(credentials(p8_key), [push, push])
+    await send_live_activity_pushes(credentials(p8_key), [push])
+
+    assert len(opened) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "busy",
+    [
+        lambda: httpx.Response(429, json={"reason": "TooManyRequests"}),
+        lambda: httpx.Response(503, json={"reason": "ServiceUnavailable"}),
+        lambda: httpx.ConnectError("dropped"),
+    ],
+)
+async def test_retries_a_push_apple_could_not_take(mocker, apns, p8_key, busy):
+    sleep = mocker.patch.object(apns_sender.asyncio, "sleep", new_callable=AsyncMock)
+    answers = iter([busy, busy, lambda: httpx.Response(200)])
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        found = next(answers)()
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    requests = apns(answer)
+    push = LiveActivityPush(push_token=TOKEN, payload={}, priority=10)
+
+    outcome = await send_live_activity_pushes(credentials(p8_key), [push], retry=True)
+
+    assert outcome == PushOutcome(delivered=[TOKEN])
+    assert len(requests) == 3
+    assert [call.args[0] for call in sleep.await_args_list] == list(
+        apns_sender.RETRY_DELAYS_SECONDS
+    )
+
+
+@pytest.mark.asyncio
+async def test_gives_up_on_a_busy_push_after_the_retries(mocker, apns, p8_key):
+    mocker.patch.object(apns_sender.asyncio, "sleep", new_callable=AsyncMock)
+    requests = apns(lambda request: httpx.Response(500, json={"reason": "Internal"}))
+    push = LiveActivityPush(push_token=TOKEN, payload={}, priority=10)
+
+    outcome = await send_live_activity_pushes(credentials(p8_key), [push], retry=True)
+
+    # Neither taken nor gone: the caller keeps the activity.
+    assert outcome == PushOutcome()
+    assert len(requests) == 1 + len(apns_sender.RETRY_DELAYS_SECONDS)
+
+
+@pytest.mark.asyncio
+async def test_sends_once_without_retry(apns, p8_key):
+    requests = apns(lambda request: httpx.Response(429, json={"reason": "Busy"}))
+    push = LiveActivityPush(push_token=TOKEN, payload={}, priority=5)
+
+    outcome = await send_live_activity_pushes(credentials(p8_key), [push])
+
+    assert outcome == PushOutcome()
+    assert len(requests) == 1
 
 
 @pytest.mark.asyncio
@@ -161,11 +240,13 @@ async def test_signs_once_and_signs_again_after_apple_expires_it(apns, p8_key):
     requests = apns(lambda request: next(answers))
     push = LiveActivityPush(push_token=TOKEN, payload={}, priority=5)
 
-    await send_live_activity_pushes(credentials(p8_key), [push])
-    first = dict(apns_sender._provider_tokens)
+    first = await send_live_activity_pushes(credentials(p8_key), [push])
     await send_live_activity_pushes(credentials(p8_key), [push])
     await send_live_activity_pushes(credentials(p8_key), [push])
 
-    assert first == {}
-    assert len(requests) == 3
-    assert "KEY123" in apns_sender._provider_tokens
+    # The refused push went again at once, under a new signature.
+    assert first == PushOutcome(delivered=[TOKEN])
+    assert len(requests) == 4
+    signatures = [request.headers["authorization"] for request in requests]
+    assert signatures[0] != signatures[1]
+    assert signatures[1] == signatures[2] == signatures[3]

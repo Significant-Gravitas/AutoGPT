@@ -195,6 +195,7 @@ from backend.data.human_review import (
     update_review_processed_status,
 )
 from backend.data.mobile_live_activity import (
+    delete_gone_live_activities,
     delete_live_activities,
     get_live_activities,
 )
@@ -658,6 +659,7 @@ class DatabaseManager(AppService):
     delete_mobile_push_devices_by_token = _(delete_mobile_push_devices_by_token)
     get_live_activities = _(get_live_activities)
     delete_live_activities = _(delete_live_activities)
+    delete_gone_live_activities = _(delete_gone_live_activities)
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = _(reconcile_all_stripe_tiers)
@@ -1309,6 +1311,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     delete_mobile_push_devices_by_token = d.delete_mobile_push_devices_by_token
     get_live_activities = d.get_live_activities
     delete_live_activities = d.delete_live_activities
+    delete_gone_live_activities = d.delete_gone_live_activities
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = d.reconcile_all_stripe_tiers

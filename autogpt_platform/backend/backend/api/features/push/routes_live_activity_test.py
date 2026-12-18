@@ -83,10 +83,14 @@ def test_register_live_activity_checks_a_turn_that_may_be_over(mocker, test_user
         new_callable=AsyncMock,
     )
     catch_up = mocker.patch("backend.api.features.push.routes.catch_up_later")
+    mocker.patch("backend.api.features.push.routes.time.time", return_value=1705.0)
 
-    response = client.post("/live-activities", json={**BODY, "started_at": 1700.5})
+    response = client.post(
+        "/live-activities", json={**BODY, "started_seconds_ago": 4.5}
+    )
 
     assert response.status_code == 204
+    # The phone sends an age, so its own clock never matters.
     catch_up.assert_called_once_with(test_user_id, "chat-1", 1700.5)
 
 
@@ -98,7 +102,7 @@ def test_register_live_activity_skips_the_check(mocker, refused):
         side_effect=ValueError("Chat not found") if refused else None,
     )
     catch_up = mocker.patch("backend.api.features.push.routes.catch_up_later")
-    body = {**BODY, "started_at": 1700.5} if refused else BODY
+    body = {**BODY, "started_seconds_ago": 4.5} if refused else BODY
 
     client.post("/live-activities", json=body)
 
@@ -115,7 +119,9 @@ def test_register_live_activity_is_refused_while_apns_is_off(
     )
     catch_up = mocker.patch("backend.api.features.push.routes.catch_up_later")
 
-    response = client.post("/live-activities", json={**BODY, "started_at": 1700.5})
+    response = client.post(
+        "/live-activities", json={**BODY, "started_seconds_ago": 4.5}
+    )
 
     assert response.status_code == 409
     assert response.json()["detail"] == "Live Activities are off on this server"

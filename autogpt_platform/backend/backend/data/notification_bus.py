@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import AsyncGenerator
 
 from pydantic import BaseModel, field_serializer
@@ -65,10 +66,9 @@ class AsyncRedisNotificationEventBus(AsyncRedisEventBus[NotificationEvent]):
         # publishers never wait on the push service; held in _push_tasks so
         # the task survives until completion.
         _hold(asyncio.create_task(_safe_send_push(event.user_id, event.payload)))
-        # The phone push runs beside it, so neither Web Push's debounce nor
-        # its failures hold it back. A turn the person stopped is not news.
         if payload.get("type") == "copilot_completion":
-            # A stopped turn ends the lock screen's activity too.
+            # A stopped turn ends the lock screen's activity too. The end time
+            # is read now, before the task waits on anything.
             _hold(
                 asyncio.create_task(
                     finish_live_activities(
@@ -77,9 +77,12 @@ class AsyncRedisNotificationEventBus(AsyncRedisEventBus[NotificationEvent]):
                         payload["status"],
                         bool(payload.get("cancelled")),
                         payload.get("turn_origin"),
+                        ended_at=time.time(),
                     )
                 )
             )
+        # The phone push runs beside it, so neither Web Push's debounce nor
+        # its failures hold it back. A turn the person stopped is not news.
         if payload.get("type") == "copilot_completion" and not payload.get("cancelled"):
             _hold(
                 asyncio.create_task(
