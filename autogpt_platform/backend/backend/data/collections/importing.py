@@ -194,7 +194,10 @@ def typed(column: ImportColumn, text: str) -> Any:
         digits = m["n"].replace(",", "")
         # Through a float, an integer past 2**53 comes back rounded.
         if "." not in digits:
-            return int(digits)
+            try:
+                return int(digits)
+            except ValueError:  # past Python's digit limit; the field refuses it
+                return clean
         number = float(digits)
         return int(number) if number.is_integer() else number
     if column.type is FieldType.CHECKBOX and clean.casefold() in _TRUE | _FALSE:

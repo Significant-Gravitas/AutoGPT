@@ -104,6 +104,7 @@ def test_few_repeated_values_make_a_choice_and_many_make_text() -> None:
         (FieldType.NUMBER, "$1,200", 1200),
         (FieldType.NUMBER, "7.5%", 7.5),
         (FieldType.NUMBER, "9007199254740993", 9007199254740993),
+        pytest.param(FieldType.NUMBER, "1" * 4301, "1" * 4301, id="past-digit-limit"),
         (FieldType.NUMBER, "-12.0", -12),
         (FieldType.CHECKBOX, "Yes", True),
         (FieldType.CHECKBOX, "no", False),
