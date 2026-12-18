@@ -38,9 +38,11 @@ _USER_ID = "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
 
 async def test_a_stop_that_fails_is_tried_once_and_raises_its_failure(server):
     """The stop of a run the database doesn't have: the run's cancel goes
-    out once, each read the stop makes is sent once and answered, and the
-    stop raises `NotFoundError` to the block's caller. Tried again around its
-    calls, a stop sent all of them five times."""
+    out once, the stop makes each of its reads once, and each is answered,
+    and the stop raises `NotFoundError` to the block's caller. A read whose
+    answer was lost is sent again by the client, as any call is: the
+    database manager may still be starting, its connections refused. Tried
+    again around its calls, a stop made every one of them five times."""
     run_id = f"gone-{uuid4()}"
     listener = SyncRabbitMQ(create_execution_queue_config())
     listener.connect()
@@ -61,18 +63,40 @@ async def test_a_stop_that_fails_is_tried_once_and_raises_its_failure(server):
     finally:
         listener.disconnect()
 
-    methods = sorted({method for method, _, _ in sent})
+    calls = _each_call(sent)
     assert {
         "the stop raised": type(failure).__name__,
         "its cancel went out": cancelled,
-        "it reached the database manager": bool(methods),
-        "each call sent": sent,
+        "it reached the database manager": bool(calls),
+        "each call": calls,
     } == {
         "the stop raised": "NotFoundError",
         "its cancel went out": 1,
         "it reached the database manager": True,
-        "each call sent": {(method, "first", "answered"): 1 for method in methods},
+        "each call": {
+            method: {"made": 1, "answered": 1, "ended otherwise": 0} for method in calls
+        },
     }
+
+
+def _each_call(
+    sent: dict[tuple[str, str, str], float],
+) -> dict[str, dict[str, float]]:
+    """Each method the stop called, from its client's attempts: how many times
+    the stop made the call (its first attempts), how many attempts were
+    answered, and how many ended other than answered or lost."""
+    calls: dict[str, dict[str, float]] = {}
+    for (method, attempt, outcome), n in sent.items():
+        call = calls.setdefault(
+            method, {"made": 0, "answered": 0, "ended otherwise": 0}
+        )
+        if attempt == "first":
+            call["made"] += n
+        if outcome == "answered":
+            call["answered"] += n
+        elif outcome != "lost":
+            call["ended otherwise"] += n
+    return calls
 
 
 async def _stopped(run_id: str) -> BaseException | None:
