@@ -31,6 +31,8 @@ jest.mock("@/lib/api/liveActivities", () => ({
   removeLiveActivity: jest.fn(async () => undefined),
 }));
 jest.mock("@/features/push/pushState", () => ({ showPreviews: () => true }));
+jest.mock("@/lib/api/chat", () => ({ getSession: jest.fn() }));
+jest.mock("@/lib/api/reviews", () => ({ listChatReviews: jest.fn() }));
 
 const { listeners, native } = jest.requireMock<{
   listeners: Map<string, Listener>;
