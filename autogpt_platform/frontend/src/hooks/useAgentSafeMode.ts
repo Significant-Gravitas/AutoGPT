@@ -23,15 +23,6 @@ function hasHITLBlocks(graph: GraphModel | LibraryAgent | Graph): boolean {
   return false;
 }
 
-function hasSensitiveActionBlocks(
-  graph: GraphModel | LibraryAgent | Graph,
-): boolean {
-  if ("has_sensitive_action" in graph) {
-    return !!graph.has_sensitive_action;
-  }
-  return false;
-}
-
 function isLibraryAgent(
   graph: GraphModel | LibraryAgent | Graph,
 ): graph is LibraryAgent {
@@ -45,8 +36,7 @@ export function useAgentSafeMode(graph: GraphModel | LibraryAgent | Graph) {
   const graphId = getGraphId(graph);
   const isAgent = isLibraryAgent(graph);
   const showHITLToggle = hasHITLBlocks(graph);
-  const showSensitiveActionToggle = hasSensitiveActionBlocks(graph);
-  const shouldShowToggle = showHITLToggle || showSensitiveActionToggle;
+  const shouldShowToggle = showHITLToggle;
 
   const { mutateAsync: updateGraphSettings, isPending } =
     usePatchV1UpdateGraphSettings();
@@ -63,17 +53,12 @@ export function useAgentSafeMode(graph: GraphModel | LibraryAgent | Graph) {
   );
 
   const [localHITLSafeMode, setLocalHITLSafeMode] = useState<boolean>(true);
-  const [localSensitiveActionSafeMode, setLocalSensitiveActionSafeMode] =
-    useState<boolean>(false);
   const [isLocalStateLoaded, setIsLocalStateLoaded] = useState<boolean>(false);
 
   useEffect(() => {
     if (!isAgent && libraryAgent) {
       setLocalHITLSafeMode(
         libraryAgent.settings?.human_in_the_loop_safe_mode ?? true,
-      );
-      setLocalSensitiveActionSafeMode(
-        libraryAgent.settings?.sensitive_action_safe_mode ?? false,
       );
       setIsLocalStateLoaded(true);
     }
@@ -82,10 +67,6 @@ export function useAgentSafeMode(graph: GraphModel | LibraryAgent | Graph) {
   const currentHITLSafeMode = isAgent
     ? (graph.settings?.human_in_the_loop_safe_mode ?? true)
     : localHITLSafeMode;
-
-  const currentSensitiveActionSafeMode = isAgent
-    ? (graph.settings?.sensitive_action_safe_mode ?? false)
-    : localSensitiveActionSafeMode;
 
   const isHITLStateUndetermined = isAgent
     ? false
@@ -136,62 +117,12 @@ export function useAgentSafeMode(graph: GraphModel | LibraryAgent | Graph) {
     toast,
   ]);
 
-  const handleSensitiveActionToggle = useCallback(async () => {
-    const newSafeMode = !currentSensitiveActionSafeMode;
-
-    try {
-      await updateGraphSettings({
-        graphId,
-        data: { sensitive_action_safe_mode: newSafeMode },
-      });
-
-      if (!isAgent) {
-        setLocalSensitiveActionSafeMode(newSafeMode);
-      }
-
-      if (isAgent) {
-        queryClient.invalidateQueries({
-          queryKey: getGetV2GetLibraryAgentQueryOptions(graph.id.toString())
-            .queryKey,
-        });
-      }
-
-      queryClient.invalidateQueries({
-        queryKey: ["v1", "graphs", graphId, "executions"],
-      });
-      queryClient.invalidateQueries({ queryKey: ["v2", "executions"] });
-
-      toast({
-        title: `Sensitive action safe mode ${newSafeMode ? "enabled" : "disabled"}`,
-        description: newSafeMode
-          ? "Sensitive action blocks will require manual review"
-          : "Sensitive action blocks will proceed automatically",
-        duration: 2000,
-      });
-    } catch (error) {
-      handleToggleError(error, isAgent, toast);
-    }
-  }, [
-    currentSensitiveActionSafeMode,
-    graphId,
-    isAgent,
-    graph.id,
-    updateGraphSettings,
-    queryClient,
-    toast,
-  ]);
-
   return {
     // HITL safe mode
     currentHITLSafeMode,
     showHITLToggle,
     isHITLStateUndetermined,
     handleHITLToggle,
-
-    // Sensitive action safe mode
-    currentSensitiveActionSafeMode,
-    showSensitiveActionToggle,
-    handleSensitiveActionToggle,
 
     // General
     isPending,

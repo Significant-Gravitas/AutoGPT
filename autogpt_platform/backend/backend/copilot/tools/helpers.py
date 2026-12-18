@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import uuid
 from collections import defaultdict
 from dataclasses import dataclass
 from time import perf_counter
@@ -18,7 +17,6 @@ from backend.blocks.helpers.review import ReviewReadError
 from backend.copilot.capabilities import block_meta
 from backend.copilot.capabilities.block_meta import get_block_provider
 from backend.copilot.constants import (
-    COPILOT_NODE_EXEC_ID_SEPARATOR,
     COPILOT_NODE_PREFIX,
     COPILOT_SESSION_PREFIX,
     MAX_TOOL_WAIT_SECONDS,
@@ -28,7 +26,7 @@ from backend.copilot.credential_selection import (
     host_selection_key,
     turn_credential_pins,
 )
-from backend.copilot.model import ChatSession, ChatSessionMetadata
+from backend.copilot.model import ChatSession
 from backend.copilot.pending_messages import finish_despite_cancellation
 from backend.copilot.permissions import denied_block_providers
 from backend.copilot.providers import SUPPORTED_PROVIDERS
@@ -39,7 +37,6 @@ from backend.copilot.tree import charge_credits
 from backend.data.credit import UsageTransactionMetadata
 from backend.data.db_accessors import (
     credit_db,
-    review_db,
     spend_approval_db,
     user_db,
     workspace_db,
@@ -73,7 +70,7 @@ from backend.util.exceptions import (
     InsufficientBalanceError,
 )
 from backend.util.file import separate_exec_files
-from backend.util.json import same_json, to_dict
+from backend.util.json import to_dict
 from backend.util.request import HTTPClientError
 from backend.util.settings import Settings
 from backend.util.timezone_utils import get_user_timezone_or_utc
@@ -337,7 +334,6 @@ async def execute_block(
     session_id: str,
     node_exec_id: str,
     matched_credentials: dict[str, CredentialsMetaInput],
-    sensitive_action_safe_mode: bool = False,
     dry_run: bool,
     organization_id: str | None = None,
     team_id: str | None = None,
@@ -348,14 +344,13 @@ async def execute_block(
     ``expert_id`` is the session's expert; it attributes the run so
     ``workspace://`` inputs resolve inside that expert's file scope.
 
-    This is the shared execution path used by both ``run_capability`` (after
-    review check) and ``resume_capability`` (after approval).
+    This is the shared execution path used by both ``run_capability`` and
+    ``resume_capability`` (after an approval).
 
     Returns:
         BlockOutputResponse on success, ErrorResponse on failure.
     """
     # Dry-run path: simulate the block with an LLM, no real execution.
-    # HITL review is intentionally skipped — no real execution occurs.
     if dry_run:
         try:
             # Coerce types to match the block's input schema, same as real execution.
@@ -423,7 +418,6 @@ async def execute_block(
             node_exec_id=node_exec_id,
             workspace_id=workspace.id,
             session_id=session_id,
-            sensitive_action_safe_mode=sensitive_action_safe_mode,
             user_timezone=user_timezone,
             organization_id=organization_id,
             team_id=team_id,
@@ -1422,8 +1416,7 @@ async def prepare_block_for_execution(
     unrecognized-field validation.
 
     Does NOT check for missing required fields (tools differ: run_capability shows a
-    schema preview) and does NOT run the HITL review check (use check_hitl_review
-    separately).
+    schema preview).
 
     Args:
         block_id: Block UUID to prepare.
@@ -1732,97 +1725,6 @@ def required_input_keys(block: AnyBlockSchema) -> set[str]:
     with the schema and runs nothing. Credentials resolve on their own."""
     credentials = set(block.input_schema.get_credentials_fields())
     return set(block.input_schema.jsonschema().get("required", [])) - credentials
-
-
-async def check_hitl_review(
-    prep: BlockPreparation,
-    user_id: str,
-    session_id: str,
-    organization_id: str | None = None,
-    team_id: str | None = None,
-    metadata: ChatSessionMetadata | None = None,
-) -> "tuple[str, dict[str, Any]] | ToolResponseBase":
-    """Check for an existing or new HITL review requirement.
-
-    If a review is needed, stores the review record and returns a
-    ReviewRequiredResponse.  Otherwise returns
-    ``(synthetic_node_exec_id, input_data)`` ready for execute_block.
-    *metadata* is the session's, which decides where the reply says the card is.
-    """
-    block = prep.block
-    block_id = prep.block_id
-    synthetic_node_id = prep.synthetic_node_id
-    input_data = prep.input_data
-
-    # Reuse an existing WAITING review for identical input (LLM retry guard)
-    existing_reviews = await review_db().get_pending_reviews_for_chat_session(
-        session_id, user_id
-    )
-    existing_review = next(
-        (
-            r
-            for r in existing_reviews
-            if r.node_id == synthetic_node_id
-            and r.status.value == "WAITING"
-            and same_json(r.payload, input_data)
-        ),
-        None,
-    )
-    if existing_review:
-        return ReviewRequiredResponse(
-            message=(
-                f"Block '{block.name}' requires human review. "
-                f"After the user approves, call resume_capability with "
-                f"review_id='{existing_review.node_exec_id}' to execute. "
-                f"{review_card_location(metadata)}"
-            ),
-            session_id=session_id,
-            block_id=block_id,
-            block_name=block.name,
-            review_id=existing_review.node_exec_id,
-            input_data=input_data,
-        ).from_outside()
-
-    synthetic_node_exec_id = (
-        f"{synthetic_node_id}{COPILOT_NODE_EXEC_ID_SEPARATOR}{uuid.uuid4().hex[:8]}"
-    )
-
-    review_context = ExecutionContext(
-        user_id=user_id,
-        node_id=synthetic_node_id,
-        node_exec_id=synthetic_node_exec_id,
-        session_id=session_id,
-        sensitive_action_safe_mode=True,
-        organization_id=organization_id,
-        team_id=team_id,
-    )
-    should_pause, input_data = await block.is_block_exec_need_review(
-        input_data,
-        user_id=user_id,
-        node_id=synthetic_node_id,
-        node_exec_id=synthetic_node_exec_id,
-        graph_exec_id=None,
-        graph_id=None,
-        graph_version=None,
-        execution_context=review_context,
-        is_graph_execution=False,
-    )
-    if should_pause:
-        return ReviewRequiredResponse(
-            message=(
-                f"Block '{block.name}' requires human review. "
-                f"After the user approves, call resume_capability with "
-                f"review_id='{synthetic_node_exec_id}' to execute. "
-                f"{review_card_location(metadata)}"
-            ),
-            session_id=session_id,
-            block_id=block_id,
-            block_name=block.name,
-            review_id=synthetic_node_exec_id,
-            input_data=input_data,
-        ).from_outside()
-
-    return synthetic_node_exec_id, input_data
 
 
 async def check_spend_approval(
