@@ -45,8 +45,9 @@ flags:
     paths:
       - autogpt_platform/backend/
     carryforward: true
-    # One upload per backend test shard (3 Pythons x 7 shards); a verdict from fewer is partial.
-    after_n_builds: 21
+    # One upload per backend test shard (3 Pythons x 26 shards, the parts of
+    # PARTS in .github/scripts/backend_test_shard.py); a verdict from fewer is partial.
+    after_n_builds: 78
   platform-frontend:
     paths:
       - autogpt_platform/frontend/src/
