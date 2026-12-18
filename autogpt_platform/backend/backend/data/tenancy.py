@@ -1786,7 +1786,7 @@ async def require_role_where_resource_lives(
     if not check_org_permission(ctx, org_action):
         raise NotAuthorizedError(ORG_ROLE_REFUSAL)
     if team_member is not None and not check_team_permission(ctx, team_action):
-        raise NotAuthorizedError(TEAM_ROLE_REFUSAL)
+        raise NotAuthorizedError("Your role in this workspace doesn't allow this.")
 
 
 async def _active_team_membership(
