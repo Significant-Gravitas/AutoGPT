@@ -571,11 +571,13 @@ def _create_tool_handler(
 
 def _sent_arguments(ctx: Context) -> dict[str, Any]:
     """The call's arguments as the client sent them, before any wrapper
-    between the request and the tool dropped one; none outside a request."""
-    try:
-        params = ctx.request_context.params
-    except ValueError:  # Called directly, with no request behind it.
+    between the request and the tool dropped one; none outside a request,
+    as when the tool is called directly."""
+    # Every request has negotiated its protocol version; outside one, the
+    # context has none.
+    if ctx.protocol_version is None:
         return {}
+    params = ctx.request_context.params
     return dict((params or {}).get("arguments") or {})
 
 

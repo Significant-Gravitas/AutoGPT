@@ -2605,7 +2605,7 @@ async def _keep_nesting_safe_modes(
             graph_id=parent.graph_id,
             graph_version=parent.graph_version,
         )
-        hitl = settings.human_in_the_loop_safe_mode
+        hitl = hitl or settings.human_in_the_loop_safe_mode
     return execution_context.model_copy(update={"human_in_the_loop_safe_mode": hitl})
 
 
