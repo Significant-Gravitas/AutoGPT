@@ -51,7 +51,7 @@ from .model import (
 from .schema import SchemaChange
 
 # The export puts a ' before a cell a spreadsheet would run as a formula.
-_GUARDED = ("=", "+", "-", "@", "\t", "\r")
+FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
 _NUMBER = re.compile(
     r"(?P<unit>[$€£])?\s*(?P<n>-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|-?\.\d+)\s*(?P<pct>%)?"
 )
@@ -448,7 +448,7 @@ def _padded(row: list[str], width: int) -> list[str]:
 
 
 def _unguarded(cell: str) -> str:
-    return cell[1:] if cell[:1] == "'" and cell[1:2] in _GUARDED else cell
+    return cell[1:] if cell[:1] == "'" and cell[1:2] in FORMULA_STARTS else cell
 
 
 def _text(value: Any) -> str:
