@@ -22,8 +22,10 @@ from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from prisma.enums import CreditTransactionType, OwnerType
 from pydantic import BaseModel
 
+from backend.api.features.blocks.routes import _get_cached_blocks
 from backend.api.features.experts import experts_db
 from backend.api.features.library._add_to_library import library_scope_key
+from backend.api.features.store.cache import clear_all_caches as clear_store_caches
 from backend.api.request_path.conftest import USER_HEADER, Account, Accounts
 from backend.api.request_path.route_requests import BODY, QUERY, TEXT
 from backend.api.rest_api import app
@@ -199,7 +201,9 @@ async def remove_what_sweeps_made(worlds: list[World]) -> None:
     """What a sweep made in *worlds* that ``accounts`` won't remove, removed
     before it removes the people and their organizations: their presets and
     marketplace listings, which hold their workflows; the ledger, which keeps
-    its organization; and organizations a sweep created."""
+    its organization; organizations a sweep created; and what the routes it
+    called kept in this process's caches, which a later test stubbing what
+    they read would be answered from."""
     people = [person.user_id for world in worlds for person in world.people()]
     known = {org for world in worlds for org in world.orgs()}
     memberships = await prisma.orgmember.find_many(where={"userId": {"in": people}})
@@ -212,6 +216,8 @@ async def remove_what_sweeps_made(worlds: list[World]) -> None:
     await prisma.libraryagent.delete_many(where={"organizationId": {"in": created}})
     await prisma.agentgraph.delete_many(where={"organizationId": {"in": created}})
     await prisma.organization.delete_many(where={"id": {"in": created}})
+    clear_store_caches()
+    _get_cached_blocks.cache_clear()
 
 
 @contextmanager
