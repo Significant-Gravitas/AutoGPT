@@ -26,7 +26,7 @@ import signal
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
@@ -75,6 +75,9 @@ def main() -> None:
 
         sys.exit(supervise.run_supervised(sys.argv[1:]))
 
+    taken_from = None
+    if args.command == "status":
+        args, taken_from = _status_options(args)
     config = _config_or_exit(lambda: _build_config(args))
 
     if args.command == "auth":
@@ -86,7 +89,7 @@ def main() -> None:
         if exit_code:
             sys.exit(exit_code)
     elif args.command == "status":
-        _cmd_status(config, args)
+        _cmd_status(config, args, taken_from=taken_from)
     elif args.command in ("pause", "resume"):
         exit_code = _cmd_pause(config, paused=args.command == "pause")
         if exit_code:
@@ -626,7 +629,41 @@ def _already_running(pid: int | None) -> int:
     return 78
 
 
-def _cmd_status(config, args) -> None:
+def _status_options(args) -> tuple[Any, Path | None]:
+    """`status`'s options, and the start-at-login entry whose AutoGPT address
+    they now hold, or None.
+
+    A bare `status` asks about the hosted AutoGPT, while the computer may be
+    set up for a self-hosted one: its entry starts the daemon with
+    `--platform-url`, and `status` said "Not running" of a daemon that was
+    running. So where the run gives no address (by option, environment or the
+    config file it names), the entry's is taken, as `connect` takes it. Where
+    there is no entry, or it can't be taken over, nothing changes.
+    """
+    from . import connect, install
+    from .config import ConfigFileError, environment_settings
+
+    if args.platform_url is not None or args.platform_oauth_url is not None:
+        return args, None
+    plat = install._current_platform_for_install()
+    if plat not in ("linux", "wsl2", "darwin"):
+        return args, None
+    try:
+        said = {*environment_settings(), *connect._said_in_its_file(args)}
+        if "platform_url" in said or "platform_oauth_url" in said:
+            return args, None
+        in_place = connect.entry_in_place(plat)
+        if in_place is None:
+            return args, None
+        taken = connect.taking_what_it_holds(args, in_place, said)
+    except (ConfigFileError, connect.EntryNotRead, connect.NotTakenOver):
+        return args, None
+    if taken.platform_url is None and taken.platform_oauth_url is None:
+        return args, None
+    return taken, in_place.where
+
+
+def _cmd_status(config, args, taken_from: Path | None = None) -> None:
     from . import local_state
 
     where = local_state.folder(config)
@@ -673,6 +710,10 @@ def _cmd_status(config, args) -> None:
         if local_state.is_paused(where):
             print("  Paused: no connection is made until `autogpt-shim resume`.")
     print(f"Configured platform: {config.platform_url}")
+    if taken_from is not None:
+        print(f"  No --platform-url given: the address is the one {taken_from} starts it with.")
+    elif "platform_url" not in config.model_fields_set:
+        print("  No --platform-url given: this is the hosted default.")
     if config.session_id and config.session_id.strip():
         print(f"Legacy session: {config.session_id.strip()}")
         print(f"Configured allowed_root: {config.allowed_root}")

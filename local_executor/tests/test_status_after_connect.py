@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from autogpt_local_executor import audit, cli, connect, daemon, install
+from autogpt_local_executor.config import HOSTED_PLATFORM_URL
 from tests.connect_world import LABEL, UID, World
 
 
@@ -166,7 +167,11 @@ def test_on_a_mac_status_offers_the_step_where_launchd_does_not_answer_for_the_b
 
 
 def _the_whole_of_status(
-    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+    world: World,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: Any,
+    given: tuple[str, ...] = (),
 ) -> str:
     """`autogpt-shim status`, all of it, with the stand-in as its service
     manager and whatever state is on the disk."""
@@ -174,9 +179,11 @@ def _the_whole_of_status(
     monkeypatch.setattr(install, "run_command", world.manager)
     monkeypatch.setattr(cli.os, "getuid", lambda: UID, raising=False)
     monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "own"))
-    args = cli._build_parser().parse_args(["status"])
+    args = cli._build_parser().parse_args([*given, "status"])
     capsys.readouterr()
-    cli._cmd_status(cli._build_config(args), args)
+    # As main() goes about it.
+    args, taken_from = cli._status_options(args)
+    cli._cmd_status(cli._build_config(args), args, taken_from=taken_from)
     return str(capsys.readouterr().out)
 
 
@@ -212,6 +219,87 @@ def test_status_does_not_say_not_running_of_a_service_that_runs_and_has_said_not
     assert _the_whole_of_status(world, tmp_path, monkeypatch, capsys).startswith(
         "This computer: Not running.\n"
     )
+
+
+SELF_HOSTED = "http://localhost:8006"
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_a_bare_status_reports_the_self_hosted_daemon_the_entry_starts(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    platform: str,
+) -> None:
+    """The entry starts the daemon with --platform-url, and a bare `status`
+    asked about the hosted AutoGPT instead: "Not running for
+    https://backend.agpt.co" of a daemon that was connected."""
+    world = World(home, platform)
+    monkeypatch.setattr(install, "_monotonic", world.clock)
+    monkeypatch.setattr(install, "_sleep", world.clock.sleep)
+    world.options = ("--platform-url", SELF_HOSTED)
+    world.connected_before()
+
+    out = _the_whole_of_status(world, tmp_path, monkeypatch, capsys)
+
+    assert "Not running" not in out
+    assert f"Configured platform: {SELF_HOSTED}\n" in out
+    assert "No --platform-url given: the address is the one " in out
+    assert "starts it with" in out
+    assert "hosted default" not in out
+
+
+def test_status_with_an_address_of_its_own_does_not_take_the_entrys(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Asked about another AutoGPT, `status` answers for that one."""
+    world = World(home, "linux")
+    monkeypatch.setattr(install, "_monotonic", world.clock)
+    monkeypatch.setattr(install, "_sleep", world.clock.sleep)
+    world.options = ("--platform-url", SELF_HOSTED)
+    world.connected_before()
+
+    out = _the_whole_of_status(
+        world, tmp_path, monkeypatch, capsys, given=("--platform-url", "https://other.example")
+    )
+
+    assert "Configured platform: https://other.example\n" in out
+    assert "starts it with" not in out
+
+
+def test_status_says_when_the_address_is_the_hosted_default(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """With no entry and no address, the hosted AutoGPT is asked about, and
+    the output says that it was not named."""
+    world = World(home, "linux")
+
+    out = _the_whole_of_status(world, tmp_path, monkeypatch, capsys)
+
+    assert f"Configured platform: {HOSTED_PLATFORM_URL}\n" in out
+    assert "No --platform-url given: this is the hosted default." in out
+
+
+def test_a_status_whose_address_is_given_does_not_call_it_the_default(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    world = World(home, "linux")
+
+    out = _the_whole_of_status(
+        world, tmp_path, monkeypatch, capsys, given=("--platform-url", SELF_HOSTED)
+    )
+
+    assert "hosted default" not in out
 
 
 def _the_removal_steps() -> str:
