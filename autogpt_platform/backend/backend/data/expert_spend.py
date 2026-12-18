@@ -99,8 +99,10 @@ async def refund_expert_spend(
     buckets: list[str], amount: int, *, refund_key: str
 ) -> None:
     redis = await get_redis_async()
-    for key in buckets:
-        await meter_contribution(redis, key, -amount, operation_id=refund_key)
+    for window, key in zip(("week", "day"), buckets, strict=True):
+        await meter_contribution(
+            redis, key, -amount, operation_id=refund_key, ttl=_KEY_TTL_SECONDS[window]
+        )
 
 
 def add_weekly_spend_sync(expert_id: str, amount: float) -> None:

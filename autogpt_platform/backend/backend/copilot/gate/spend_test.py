@@ -651,3 +651,45 @@ async def test_a_chat_ceiling_is_not_clamped_to_what_is_left_of_today():
     ):
         assert await tree.resolve_chat_ceiling_microdollars("user-1") == 1_250_000
         assert await tree.resolve_root_ceiling_microdollars("user-1") == 300_000
+
+
+async def test_fal_price_discloses_external_file_transfer_before_quote(
+    gate, chat, service
+):
+    await _open(chat, ceiling=0)
+    args = {
+        "id": service.block().id,
+        "input": {**PREPARE, "inputs": {"image_url": "workspace://portrait"}},
+    }
+    subject = await RunCapabilityTool().gate_subject("user", service.session, args)
+    assert subject and subject.effect == Effect.EXTERNAL and subject.estimate == 0
+    decision = await _check(subject)
+    assert not decision.allowed and decision.review_id
+    assert (
+        "contents of selected workspace files" in decision.reason
+        and "Fal" in decision.reason
+    )
+    service.stored.assert_not_called()
+    assert not service.wallet.debits and not service.submissions
+
+
+async def test_expired_catalog_quote_gives_recovery_instead_of_approval_failure(
+    gate, chat, service
+):
+    await _open(chat, ceiling=0)
+    quote = await service.run(**PREPARE)
+    await service.store.flushdb()
+    refusal, decision = await RunCapabilityTool()._gate(
+        "user",
+        service.session,
+        "expired-call",
+        {
+            "id": service.block().id,
+            "input": {"action": "run", "request_id": quote["request_id"]},
+        },
+    )
+    assert decision is None and refusal and not refusal.success
+    assert "prepare again" in str(refusal.output)
+    assert "approval settings" not in str(refusal.output)
+    gate.open_review.assert_not_called()
+    assert not service.wallet.debits and not service.submissions

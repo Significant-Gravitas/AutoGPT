@@ -70,6 +70,14 @@ end
 return 1
 """
 
+_HASH_FIELD_COMPARE_DELETE_LUA = """
+if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then
+    return 0
+end
+return redis.call('HDEL', KEYS[1], ARGV[1])
+"""
+
+
 _HASH_COMPARE_DELETE_LUA = """
 if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then
     return 0
@@ -336,16 +344,21 @@ return 1
 
 _METER_CONTRIBUTION_LUA = """
 if ARGV[1] == 'debit' then
+    if redis.call('EXISTS', KEYS[3]) == 1 then return 0 end
     if redis.call('SADD', KEYS[2], ARGV[2]) == 1 then
         redis.call('INCRBYFLOAT', KEYS[1], ARGV[3])
         redis.call('EXPIRE', KEYS[1], ARGV[4])
         redis.call('EXPIRE', KEYS[2], ARGV[4])
     end
-elseif redis.call('SISMEMBER', KEYS[2], ARGV[2]) == 1 then
-    if redis.call('EXISTS', KEYS[1]) == 1 then
-        redis.call('INCRBYFLOAT', KEYS[1], ARGV[3])
+else
+    -- Keep the cancellation across a counter reset and a late debit.
+    redis.call('SET', KEYS[3], '1', 'EX', ARGV[4])
+    if redis.call('SISMEMBER', KEYS[2], ARGV[2]) == 1 then
+        if redis.call('EXISTS', KEYS[1]) == 1 then
+            redis.call('INCRBYFLOAT', KEYS[1], ARGV[3])
+        end
+        redis.call('SREM', KEYS[2], ARGV[2])
     end
-    redis.call('SREM', KEYS[2], ARGV[2])
 end
 return 1
 """
@@ -766,6 +779,16 @@ async def hash_compare_and_set(
     return int(result) == 1
 
 
+async def hash_field_compare_and_delete(
+    redis: AsyncRedisClient, key: str, field: str, *, expected: str
+) -> bool:
+    """Remove only the matching field in a shared hash."""
+    result = await cast(
+        "Any", redis.eval(_HASH_FIELD_COMPARE_DELETE_LUA, 1, key, field, expected)
+    )
+    return int(result) == 1
+
+
 async def hash_compare_and_delete(
     redis: AsyncRedisClient, key: str, field: str, *, expected: str
 ) -> bool:
@@ -868,21 +891,20 @@ def contribution_key(key: str) -> str:
 
 
 async def meter_contribution(
-    redis: AsyncRedisClient, key: str, amount: int, *, operation_id: str, ttl: int = 0
+    redis: AsyncRedisClient, key: str, amount: int, *, operation_id: str, ttl: int
 ) -> None:
     """Refund a debit at most once and only while its original contribution exists."""
     contributions = contribution_key(key)
-    if (amount > 0 and ttl <= 0) or key_slot(key.encode()) != key_slot(
-        contributions.encode()
-    ):
+    if ttl <= 0 or key_slot(key.encode()) != key_slot(contributions.encode()):
         raise ValueError("Invalid counter TTL or Redis slot")
     await cast(
         Any,
         redis.eval(
             _METER_CONTRIBUTION_LUA,
-            2,
+            3,
             key,
             contributions,
+            f"{contributions}:returned:{operation_id}",
             "debit" if amount > 0 else "refund",
             operation_id,
             str(amount),

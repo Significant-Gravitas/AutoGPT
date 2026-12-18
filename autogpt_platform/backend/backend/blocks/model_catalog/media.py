@@ -2,8 +2,6 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urlsplit
 
-from jsonschema import Draft7Validator
-
 from backend.data.execution import ExecutionContext
 from backend.util.file import MediaFileType, check_total_file_size, store_media_file
 
@@ -19,22 +17,40 @@ def _media_format(field: Schema, formats: tuple[str, ...]) -> bool:
     )
 
 
-def _child_schema(
-    field: Schema, container: dict | list, name: str | None = None
-) -> Schema:
-    direct = (
-        field.get("items") if name is None else field.get("properties", {}).get(name)
-    )
-    parts = [direct] if isinstance(direct, dict) else []
-    for keyword in ("allOf", "anyOf", "oneOf"):
-        for branch in field.get(keyword, []):
-            if isinstance(branch, dict) and Draft7Validator(branch).is_valid(container):
-                child = _child_schema(branch, container, name)
-                if child:
-                    parts.append(child)
-    if len(parts) == 1:
-        return parts[0]
-    return {"allOf": parts} if parts else {}
+def _children(field: Schema, container: dict | list) -> dict[str, Schema]:
+    """Select branches by shape before media references become data URIs."""
+    parts: dict[str, list[Schema]] = {}
+    kind = "array" if isinstance(container, list) else "object"
+
+    def collect(branch: Schema) -> None:
+        types = branch.get("type", kind)
+        if kind != types and not (isinstance(types, list) and kind in types):
+            return
+        if isinstance(container, dict):
+            if any(name not in container for name in branch.get("required", [])):
+                return
+            fields = branch.get("properties", {})
+            for name, child in fields.items():
+                if name in container and isinstance(child, dict):
+                    if "const" in child and child["const"] != container[name]:
+                        return
+                    if "enum" in child and container[name] not in child["enum"]:
+                        return
+        else:
+            fields = {"items": branch.get("items")}
+        for name, child in fields.items():
+            if isinstance(child, dict):
+                parts.setdefault(name, []).append(child)
+        for keyword in ("allOf", "anyOf", "oneOf"):
+            for nested in branch.get(keyword, []):
+                if isinstance(nested, dict):
+                    collect(nested)
+
+    collect(field)
+    return {
+        name: group[0] if len(group) == 1 else {"allOf": group}
+        for name, group in parts.items()
+    }
 
 
 async def resolve_inputs(
@@ -45,12 +61,12 @@ async def resolve_inputs(
     async def resolve(value: Any, field: Schema, name: str) -> Any:
         nonlocal total
         if isinstance(value, dict):
+            children = _children(field, value)
             return {
-                k: await resolve(v, _child_schema(field, value, k), k)
-                for k, v in value.items()
+                k: await resolve(v, children.get(k, {}), k) for k, v in value.items()
             }
         if isinstance(value, list):
-            item = _child_schema(field, value)
+            item = _children(field, value).get("items", {})
             return [await resolve(v, item, name) for v in value]
         if isinstance(value, str) and value.startswith("workspace://"):
             if (
@@ -93,12 +109,13 @@ async def normalize_output(
 
     async def visit(value: Any, field: Schema) -> Any:
         if isinstance(value, dict):
+            children = _children(field, value)
             return {
-                key: await visit(item, _child_schema(field, value, key))
+                key: await visit(item, children.get(key, {}))
                 for key, item in value.items()
             }
         if isinstance(value, list):
-            item_schema = _child_schema(field, value)
+            item_schema = _children(field, value).get("items", {})
             return [await visit(item, item_schema) for item in value]
         if not isinstance(value, str):
             return value

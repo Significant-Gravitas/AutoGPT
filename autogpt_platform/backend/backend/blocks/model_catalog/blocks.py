@@ -32,6 +32,11 @@ from .reservations import Reservation
 from .schema import Schema
 from .settlement import Refund
 
+FAL_QUOTE_NOTICE = (
+    "Getting a price sends the full inputs, including the contents of selected workspace files, "
+    "to Fal even if you decide against running the model."
+)
+
 
 class CatalogInput(BlockSchemaInput):
     action: Literal["search", "describe", "prepare", "run", "status"] = SchemaField(
@@ -159,7 +164,10 @@ class ModelCatalogBase(Block):
         if data.action == "search":
             return {"models": await self.search(jobs.catalog, data.query)}
         if data.action == "describe":
-            return (await jobs.catalog.describe(data.model_id)).describe()
+            description = (await jobs.catalog.describe(data.model_id)).describe()
+            if self.provider == "fal" and jobs.funded:
+                description["pricing_notice"] = FAL_QUOTE_NOTICE
+            return description
         if debit is None or refund is None or not jobs.context.session_id:
             raise ValueError("Prepare and run models from a chat.")
         if data.action == "prepare":

@@ -198,7 +198,7 @@ class Catalog:
         events = data.get("billing_events")
         if (
             not isinstance(events, list)
-            or data.get("has_more")
+            or data.get("has_more") is not False
             or any(
                 not isinstance(event, dict)
                 or event.get("request_id") != request_id

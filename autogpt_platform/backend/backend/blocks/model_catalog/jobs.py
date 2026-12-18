@@ -125,18 +125,20 @@ class Jobs:
             raise
 
     async def _validate(
-        self, model: str, inputs: Schema
+        self, model: str, inputs: Schema, *, expected: str | None = None
     ) -> tuple[ModelSpec, Schema, Quote]:
         if len(json.dumps(inputs, allow_nan=False)) > 256000:
             raise ValueError("Use workspace files instead of large inline inputs.")
         spec = await self.catalog.describe(model)
         data = await resolve_inputs(inputs, self.context, spec.resolve(spec.inputs))
-        spec.validate_inputs(data)
+        await asyncio.to_thread(spec.validate_inputs, data)
         outputs = spec.resolve(spec.outputs)
+        fingerprint = digest([spec.model_dump(), spec.definitions, data])
+        if expected is not None and fingerprint != expected:
+            raise ValueError("Model or file changed. Prepare a new request.")
         usd = await self.catalog.price(spec, data) if self.funded else Decimal(0)
         if self.funded and credits(usd) <= 0:
             raise ValueError("The model did not return a positive price.")
-        fingerprint = digest([spec.model_dump(), spec.definitions, data])
         return (
             spec,
             data,
@@ -169,8 +171,10 @@ class Jobs:
         quote = Quote.model_validate(await read_record(key))
         if debited != credits(quote.usd):
             raise ValueError("The reserved credits do not match the quote.")
-        spec, inputs, current = await self._validate(quote.model, quote.inputs)
-        if current.fingerprint != quote.fingerprint or current.usd != quote.usd:
+        spec, inputs, current = await self._validate(
+            quote.model, quote.inputs, expected=quote.fingerprint
+        )
+        if current.usd != quote.usd:
             raise ValueError("Model, file or price changed. Prepare a new request.")
         redis = await get_redis_async()
         if (

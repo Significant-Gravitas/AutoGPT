@@ -11,8 +11,8 @@ from pydantic import BaseModel, Field, PrivateAttr
 from backend.data.redis_client import get_redis_async
 from backend.data.redis_helpers import (
     as_str,
-    hash_compare_and_delete,
     hash_compare_and_set,
+    hash_field_compare_and_delete,
     transfer_hash_item,
 )
 from backend.util.encryption import JSONCryptor
@@ -59,7 +59,7 @@ class Reservation(BaseModel):
 
     async def release(self) -> bool:
         """Remove an unused reservation after refusal or refund."""
-        return await hash_compare_and_delete(
+        return await hash_field_compare_and_delete(
             await get_redis_async(), RESERVATIONS, self.key, expected=self._record
         )
 
@@ -90,6 +90,11 @@ async def recover_reservations(
                 ):
                     continue
             await refund(item, item.amount)
-            await redis.hdel(RESERVATIONS, key)
+            await hash_field_compare_and_delete(
+                redis,
+                RESERVATIONS,
+                item.key,
+                expected=record if record.startswith("cancel:") else "cancel:" + record,
+            )
         except Exception:
             logger.exception("Could not recover abandoned model reservation %s", key)

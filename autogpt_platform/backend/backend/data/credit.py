@@ -804,6 +804,46 @@ class UserCreditBase(ABC):
         raise ValueError(f"Transaction failed for user {user_id}, amount {amount}")
 
 
+async def _model_debit_committed(
+    user_id: str, transaction_key: str, cost: int, *, fence_missing: bool = False
+) -> bool:
+    ledger = CreditTransaction.prisma()
+
+    async def find_debit() -> bool:
+        return (
+            await ledger.find_first(
+                where={
+                    "userId": user_id,
+                    "transactionKey": transaction_key,
+                    "amount": -cost,
+                    "type": CreditTransactionType.USAGE,
+                    "isActive": True,
+                }
+            )
+            is not None
+        )
+
+    if await find_debit():
+        return True
+    if fence_missing:
+        # Recovery may race a delayed debit. Claim the same unique key with
+        # an inactive zero row. A concurrent wallet update must win this key
+        # or roll back together with its ledger insert.
+        try:
+            await ledger.create(
+                data={
+                    "userId": user_id,
+                    "transactionKey": transaction_key,
+                    "type": CreditTransactionType.USAGE,
+                    "amount": 0,
+                    "isActive": False,
+                }
+            )
+        except UniqueViolationError:
+            return await find_debit()
+    return False
+
+
 class UserCredit(UserCreditBase):
     async def _send_refund_notification(
         self,
@@ -859,7 +899,7 @@ class UserCredit(UserCreditBase):
         if cost == 0:
             return 0
 
-        transaction_key = None
+        catalog_key = None
         if metadata.node_exec_id and metadata.reason in (
             "copilot_model_reservation",
             "copilot_model_recovery",
@@ -870,24 +910,20 @@ class UserCredit(UserCreditBase):
             )
             debit_key = f"reservation:{refund_key}"
             if metadata.reason == "copilot_model_reservation" and cost > 0:
-                transaction_key = debit_key
+                catalog_key = debit_key
             elif cost < 0 and metadata.reason in (
                 "copilot_model_recovery",
                 "copilot_model_refund",
             ):
-                if metadata.reason == "copilot_model_recovery":
-                    # The worker may have stopped before committing its debit.
-                    debit = await CreditTransaction.prisma().find_first(
-                        where={
-                            "userId": user_id,
-                            "transactionKey": debit_key,
-                            "amount": cost,
-                        }
+                if (
+                    metadata.reason == "copilot_model_recovery"
+                    and not await _model_debit_committed(
+                        user_id, debit_key, -cost, fence_missing=True
                     )
-                    if debit is None:
-                        balance, _ = await self._get_credits(user_id)
-                        return balance
-                transaction_key = refund_key
+                ):
+                    balance, _ = await self._get_credits(user_id)
+                    return balance
+                catalog_key = refund_key
         try:
             balance, _ = await self._add_transaction(
                 user_id=user_id,
@@ -895,12 +931,23 @@ class UserCredit(UserCreditBase):
                 transaction_type=CreditTransactionType.USAGE,
                 metadata=SafeJson(metadata.model_dump()),
                 fail_insufficient_credits=fail_insufficient_credits,
-                transaction_key=transaction_key,
+                transaction_key=catalog_key,
             )
-        except UniqueViolationError:
-            if not transaction_key:
+        except (UniqueViolationError, InsufficientBalanceError) as exc:
+            if not catalog_key:
+                raise
+            if cost > 0:
+                # A retried debit can fail the balance guard before the
+                # unique constraint runs. Only the exact active debit counts.
+                if not await _model_debit_committed(user_id, catalog_key, cost):
+                    raise
+            elif isinstance(exc, InsufficientBalanceError):
                 raise
             balance, _ = await self._get_credits(user_id)
+            return balance
+
+        # Model reservations and credit returns must never initiate a purchase.
+        if catalog_key:
             return balance
 
         # The debit is committed, so nothing after it may fail the call: the

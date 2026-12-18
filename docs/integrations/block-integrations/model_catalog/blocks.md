@@ -23,6 +23,8 @@ Discover and run Fal models in chat for images, video, audio, speech, music, tra
 
 ### How it works
 <!-- MANUAL: how_it_works -->
+**Before requesting a Fal quote with platform credits**, check that you want to share the inputs with Fal. The `prepare` step sends your prompt, settings and the contents of selected workspace files to Fal for pricing, even if you never start generation. Replicate quotes use public pricing and compute the cost locally. Preparing with a personal Fal key skips the pricing request.
+
 Use `search` with a task such as `image to video`, then `describe` with the returned `model_id` to see the supported inputs and outputs. Pass the model ID and your chosen settings to `prepare`. For a credit quote, Fal must return a complete, exact account estimate for those inputs. Changing settings such as duration or resolution requires a new quote.
 
 The quote lasts 10 minutes. Use `run` once with its `request_id`, then use `status` with that same ID in the same chat. The quoted credits are reserved when the run starts. A lower confirmed charge returns the difference.

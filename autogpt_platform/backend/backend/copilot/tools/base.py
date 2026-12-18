@@ -396,6 +396,10 @@ def _awaits_the_user(output: StreamToolOutputAvailable) -> bool:
     return isinstance(raw, dict) and raw.get("type") in _AWAITING_THE_USER
 
 
+class GateInputError(ValueError):
+    """An actionable input problem found while resolving an approval subject."""
+
+
 class BaseTool:
     """Base class for all chat tools."""
 
@@ -836,6 +840,18 @@ class BaseTool:
                 subject_of=subject_of if self.has_gate_subject else None,
                 context_of=lambda: self.gate_context(kwargs),
                 args_bound=args_bound,
+            )
+        except GateInputError as exc:
+            return (
+                StreamToolOutputAvailable(
+                    toolCallId=tool_call_id,
+                    toolName=self.name,
+                    output=ErrorResponse(
+                        message=str(exc), session_id=session.session_id
+                    ).model_dump_json(),
+                    success=False,
+                ),
+                None,
             )
         except Exception:
             logger.warning(f"Action gate failed for {self.name}", exc_info=True)

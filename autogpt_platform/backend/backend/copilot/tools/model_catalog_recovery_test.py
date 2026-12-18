@@ -64,7 +64,15 @@ async def test_status_rechecks_a_concurrently_published_receipt(service, monkeyp
     assert not stale
 
 
-@pytest.mark.parametrize("failure", [503, {"billing_events": [], "has_more": True}, {}])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        503,
+        {},
+        {"billing_events": []},
+        *({"billing_events": [], "has_more": value} for value in (True, None, 0, "")),
+    ],
+)
 async def test_incomplete_billing_stays_pending_after_grace(
     service, monkeypatch, failure
 ):

@@ -14,7 +14,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from backend.blocks import get_block
-from backend.blocks.model_catalog.blocks import ModelCatalogBase
+from backend.blocks._platform_credentials import is_platform_credential
+from backend.blocks.model_catalog.blocks import FAL_QUOTE_NOTICE, ModelCatalogBase
 from backend.blocks.model_catalog.jobs import Jobs
 from backend.copilot.capabilities.block_meta import get_block_provider
 from backend.copilot.capabilities.mcp_review import (
@@ -29,6 +30,7 @@ from backend.copilot.capabilities.sources import skill_name
 from backend.copilot.capabilities.sources.mcp_catalog import setup_hint
 from backend.copilot.context import get_current_permissions
 from backend.copilot.gate import METERED, gate_active
+from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import NO_OP, Subject, block_subject, mcp_subject
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import BLOCK_GATE, MCP_GATE
@@ -44,7 +46,7 @@ from backend.data.execution import ExecutionContext
 
 from .ayrshare_managed import connect_for_block as ayrshare_connect_for_block
 from .ayrshare_managed import is_ayrshare
-from .base import ARGS_BOUND, GATE_APPROVED, GATE_DECIDED, BaseTool
+from .base import ARGS_BOUND, GATE_APPROVED, GATE_DECIDED, BaseTool, GateInputError
 from .capability_gates import gate_denied, gate_denied_error
 from .describe_capability import (
     MCP_RUN_PARAMETERS,
@@ -166,11 +168,17 @@ class RunCapabilityTool(BaseTool):
         if (
             isinstance(block, ModelCatalogBase)
             and payload
-            and payload.get("action") == "run"
+            and payload.get("action") in ("prepare", "run")
         ):
             credential = matched.get("credentials")
             if credential is None:
                 return subject  # The tool asks for the missing credential before it can run.
+            if payload["action"] == "prepare":
+                if block.provider == "fal" and is_platform_credential(credential.id):
+                    return subject.model_copy(
+                        update={"effect": Effect.EXTERNAL, "reason": FAL_QUOTE_NOTICE}
+                    )
+                return subject
             context = ExecutionContext(
                 user_id=user_id,
                 organization_id=session.organization_id,
@@ -178,9 +186,14 @@ class RunCapabilityTool(BaseTool):
                 session_id=session.session_id,
                 expert_id=session.expert_id,
             )
-            quote = await Jobs.quote_price(
-                context, credential.id, block.provider, payload.get("request_id")
-            )
+            try:
+                quote = await Jobs.quote_price(
+                    context, credential.id, block.provider, payload.get("request_id")
+                )
+            except ValueError as exc:
+                raise GateInputError(
+                    "This quote is invalid or expired. Use prepare again in this chat with the same connection before running the model."
+                ) from exc
             return subject.model_copy(
                 update={"estimate": quote * MICRODOLLARS_PER_CREDIT}
             )

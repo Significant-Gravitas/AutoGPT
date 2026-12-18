@@ -1,12 +1,41 @@
 """Read one model's local OpenAPI schemas. Never resolve arbitrary remote refs."""
 
 import json
+from functools import lru_cache
+from time import monotonic
 from typing import Any
 
-from jsonschema import Draft7Validator
+import regex
+from jsonschema import Draft7Validator, ValidationError, validators
 from pydantic import BaseModel, Field
 
+from backend.util.user_regex import compile_user_regex
+
 Schema = dict[str, Any]
+
+
+def _input_validator(schema: Schema):
+    # Validation runs on a worker thread. Share a deadline across all nested
+    # matches so a list of strings cannot multiply the pattern time budget.
+    deadline = monotonic() + 1.0
+    compile_pattern = lru_cache(maxsize=64)(compile_user_regex)
+
+    def pattern(_validator: Any, expression: str, value: Any, _schema: Schema):
+        if not isinstance(value, str):
+            return
+        try:
+            compiled = compile_pattern(expression)
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            if not compiled.search(
+                value, timeout=min(0.05, remaining), concurrent=True
+            ):
+                yield ValidationError("Input does not match the model's pattern.")
+        except (regex.error, TimeoutError, ValueError, TypeError) as exc:
+            raise ValueError("This model's pattern cannot be checked safely.") from exc
+
+    return validators.extend(Draft7Validator, {"pattern": pattern})(schema)
 
 
 class ModelSpec(BaseModel):
@@ -39,6 +68,10 @@ class ModelSpec(BaseModel):
                 return value
             if property_map:
                 return {k: expand(v, depth + 1) for k, v in value.items()}
+            # Draft 7 also evaluates patternProperties inside additionalProperties
+            # with Python re. Reject it and prevent nested dialect switches.
+            if "patternProperties" in value:
+                raise ValueError("This model uses unsupported pattern properties.")
             if "$ref" in value:
                 ref = value["$ref"]
                 name = ref.removeprefix("#/components/schemas/")
@@ -50,10 +83,10 @@ class ModelSpec(BaseModel):
                     v,
                     depth + 1,
                     property_map=k
-                    in ("properties", "patternProperties", "definitions", "$defs"),
+                    in ("properties", "definitions", "$defs", "dependencies"),
                 )
                 for k, v in value.items()
-                if k not in ("example", "examples", "x-fal-order-properties")
+                if k not in ("$schema", "example", "examples", "x-fal-order-properties")
             }
             if expanded.get("nullable") is True and isinstance(
                 expanded.get("type"), str
@@ -71,7 +104,7 @@ class ModelSpec(BaseModel):
         if not schema.get("properties"):
             raise ValueError("This model does not publish a usable input schema.")
         schema["additionalProperties"] = False
-        error = next(Draft7Validator(schema).iter_errors(inputs), None)
+        error = next(_input_validator(schema).iter_errors(inputs), None)
         if error:
             path = ".".join(map(str, error.path)) or "inputs"
             detail = (

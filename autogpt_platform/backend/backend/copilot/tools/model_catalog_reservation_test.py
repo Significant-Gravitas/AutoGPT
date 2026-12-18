@@ -9,7 +9,14 @@ import pytest
 from backend.blocks.model_catalog import jobs, reservations
 from backend.copilot import model_billing
 from backend.data import expert_spend
-from backend.data.credit import CreditTransaction, UsageTransactionMetadata, UserCredit
+from backend.data.credit import (
+    CreditTransaction,
+    CreditTransactionType,
+    UsageTransactionMetadata,
+    UserCredit,
+    model_refund_key,
+)
+from backend.util.exceptions import InsufficientBalanceError
 
 from . import helpers
 from ._model_catalog_fixtures import MODEL, PREPARE
@@ -97,11 +104,13 @@ async def test_recovery_requires_original_user_and_exact_debit(monkeypatch):
     wallet = UserCredit()
     transactions = AsyncMock(return_value=(1000, "tx"))
     monkeypatch.setattr(wallet, "_add_transaction", transactions)
-    monkeypatch.setattr(wallet, "_auto_top_up_after_spend", AsyncMock())
+    top_up = AsyncMock()
+    monkeypatch.setattr(wallet, "_auto_top_up_after_spend", top_up)
     monkeypatch.setattr(wallet, "_get_credits", AsyncMock(return_value=(1000, None)))
     lookup = AsyncMock(return_value=None)
+    fence = AsyncMock()
     monkeypatch.setattr(
-        CreditTransaction, "prisma", lambda: MagicMock(find_first=lookup)
+        CreditTransaction, "prisma", lambda: MagicMock(find_first=lookup, create=fence)
     )
     meta = UsageTransactionMetadata(
         reason="copilot_model_reservation", chat_session_id="chat", node_exec_id="run"
@@ -111,14 +120,33 @@ async def test_recovery_requires_original_user_and_exact_debit(monkeypatch):
     meta.reason = "copilot_model_recovery"
     await wallet.spend_credits("user", -21, meta)
     lookup.assert_awaited_once_with(
-        where={"userId": "user", "transactionKey": debit, "amount": -21}
+        where={
+            "userId": "user",
+            "transactionKey": debit,
+            "amount": -21,
+            "isActive": True,
+            "type": CreditTransactionType.USAGE,
+        }
     )
     assert transactions.await_count == 1
+    fence.assert_awaited_once_with(
+        data={
+            "userId": "user",
+            "transactionKey": debit,
+            "type": CreditTransactionType.USAGE,
+            "amount": 0,
+            "isActive": False,
+        }
+    )
     lookup.return_value = object()
     await wallet.spend_credits("user", -21, meta)
     assert transactions.await_count == 2
     assert transactions.await_args.kwargs["amount"] == 21
     assert transactions.await_args.kwargs["transaction_key"] != debit
+    meta.reason = "copilot_model_refund"
+    meta.node_exec_id = "completed"
+    await wallet.spend_credits("user", -5, meta)
+    top_up.assert_not_awaited()
 
 
 async def test_paid_status_bypasses_busy_save_lock_once_complete(service):
@@ -149,3 +177,119 @@ async def test_drain_keeps_status_and_settlement_available(service, monkeypatch)
         "credits_charged"
     ] == 15
     assert len(service.submissions) == 1 and service.wallet.debits == [21, -6]
+
+
+async def test_refusing_one_reservation_keeps_the_other_recoverable(
+    service, monkeypatch
+):
+    first = (await service.run(**PREPARE))["request_id"]
+    second = (await service.run(**PREPARE))["request_id"]
+    with monkeypatch.context() as outage:
+        outage.setattr(
+            helpers, "_collect_block_outputs", AsyncMock(side_effect=ConnectionError)
+        )
+        outage.setattr(
+            helpers, "refund_model_run", AsyncMock(side_effect=ConnectionError)
+        )
+        assert "error" in await service.run(action="run", request_id=first)
+    with monkeypatch.context() as refusal:
+        refusal.setattr(
+            service.wallet,
+            "spend_credits",
+            AsyncMock(
+                side_effect=InsufficientBalanceError("Insufficient", "user", 0, -21)
+            ),
+        )
+        assert (
+            "Insufficient"
+            in (await service.run(action="run", request_id=second))["error"]
+        )
+    assert service.wallet.debits == [21]
+    monkeypatch.setattr(reservations, "RESERVATION_TIMEOUT", 0)
+    await service.reconcile()
+    assert service.wallet.debits == [21, -21]
+    assert not service.submissions
+
+
+async def test_recovery_before_metering_fences_the_delayed_contribution(
+    service, monkeypatch
+):
+    token = (await service.run(**PREPARE))["request_id"]
+    reserve = helpers.reserve_expert_spend
+
+    async def delayed(buckets, amount, operation_id):
+        await service.reconcile()
+        await expert_spend.reset_weekly_spend("video-expert")
+        await expert_spend.add_weekly_spend("video-expert", 5)
+        await reserve(buckets, amount, operation_id)
+
+    monkeypatch.setattr(reservations, "RESERVATION_TIMEOUT", 0)
+    monkeypatch.setattr(helpers, "reserve_expert_spend", delayed)
+    monkeypatch.setattr(
+        helpers, "refund_model_run", AsyncMock(side_effect=ConnectionError)
+    )
+    assert "error" in await service.run(action="run", request_id=token)
+    assert service.wallet.debits == [21, -21] and not service.submissions
+    for window in ("day", "week"):
+        assert await expert_spend.get_spend("video-expert", window) == 5
+
+
+async def test_last_credit_debit_can_be_retried_after_a_lost_response(monkeypatch):
+    wallet = UserCredit()
+    meta = UsageTransactionMetadata(
+        reason="copilot_model_reservation", chat_session_id="chat", node_exec_id="run"
+    )
+    transactions = AsyncMock(
+        side_effect=[
+            (0, "tx"),
+            InsufficientBalanceError("Insufficient", "user", 0, -21),
+            InsufficientBalanceError("Insufficient", "user", 0, -21),
+        ]
+    )
+    monkeypatch.setattr(wallet, "_add_transaction", transactions)
+    monkeypatch.setattr(wallet, "_get_credits", AsyncMock(return_value=(0, None)))
+    top_up = AsyncMock()
+    monkeypatch.setattr(wallet, "_auto_top_up_after_spend", top_up)
+    lookup = AsyncMock(side_effect=[object(), None])
+    monkeypatch.setattr(
+        CreditTransaction, "prisma", lambda: MagicMock(find_first=lookup)
+    )
+    assert await wallet.spend_credits("user", 21, meta) == 0
+    assert await wallet.spend_credits("user", 21, meta) == 0
+    lookup.assert_awaited_once_with(
+        where={
+            "userId": "user",
+            "amount": -21,
+            "type": CreditTransactionType.USAGE,
+            "isActive": True,
+            "transactionKey": "reservation:" + model_refund_key("user", "chat", "run"),
+        }
+    )
+    top_up.assert_not_awaited()
+    meta.node_exec_id = "unpaid"
+    with pytest.raises(InsufficientBalanceError):
+        await wallet.spend_credits("user", 21, meta)
+
+
+async def test_cancelled_wallet_key_cannot_count_as_a_late_debit(monkeypatch):
+    from prisma.errors import UniqueViolationError
+
+    wallet = UserCredit()
+    meta = UsageTransactionMetadata(
+        reason="copilot_model_recovery", chat_session_id="chat", node_exec_id="run"
+    )
+    duplicate = UniqueViolationError({"error": "duplicate", "user_facing_error": {}})
+    ledger = MagicMock(find_first=AsyncMock(return_value=None), create=AsyncMock())
+    monkeypatch.setattr(CreditTransaction, "prisma", lambda: ledger)
+    monkeypatch.setattr(wallet, "_get_credits", AsyncMock(return_value=(21, None)))
+    post = AsyncMock(side_effect=duplicate)
+    monkeypatch.setattr(wallet, "_add_transaction", post)
+    assert await wallet.spend_credits("user", -21, meta) == 21
+    post.assert_not_called()
+    meta.reason = "copilot_model_reservation"
+    with pytest.raises(UniqueViolationError):
+        await wallet.spend_credits("user", 21, meta)
+    assert (
+        post.await_args.kwargs["transaction_key"]
+        == ledger.create.await_args.kwargs["data"]["transactionKey"]
+    )

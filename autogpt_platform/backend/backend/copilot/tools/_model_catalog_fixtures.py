@@ -153,6 +153,7 @@ class Service:
             return {"video": {"url": "https://cdn.fal.media/movie.mp4"}, "seed": 123}
         if path == "/v1/models/billing-events":
             return {
+                "has_more": False,
                 "billing_events": (
                     [
                         {
@@ -163,7 +164,7 @@ class Service:
                     ]
                     if self.billed is not None
                     else []
-                )
+                ),
             }
         model = {
             "owner": "test",
