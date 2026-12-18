@@ -643,6 +643,77 @@ test("waits for the step's provider before offering a personal fallback", async 
   );
 });
 
+test("starting with distinct step keys sends no shared override until the user picks one", async () => {
+  const { render, key, executions } = setupStepTemplate({ withOpenAI: true });
+  server.use(
+    http.get("*/api/graphs/graph-1", () =>
+      HttpResponse.json({
+        version: 1,
+        nodes: [
+          { input_default: { model_credentials: key } },
+          {
+            input_default: {
+              model_credentials: { ...key, provider: "openai", id: "personal" },
+            },
+          },
+        ],
+      }),
+    ),
+  );
+  const { result } = render();
+  await waitFor(() => expect(result.current.name).toBe("With step"));
+  await waitFor(() =>
+    expect(result.current.isLoadingNodeCredentials).toBe(false),
+  );
+  expect(result.current.canStart).toBe(true);
+  expect(result.current.initialProviderFor("llm")).toBeUndefined();
+  act(() => result.current.handleStartTask());
+  await waitFor(() => expect(executions).toEqual([{}]));
+  act(() => result.current.setCredentialValue("llm", undefined));
+  expect(result.current.canStart).toBe(false);
+  act(() => result.current.setCredentialValue("llm", key));
+  act(() => result.current.handleStartTask());
+  await waitFor(() =>
+    expect(executions).toEqual([{}, { credential_inputs: { llm: key } }]),
+  );
+});
+
+test("a late save cannot undo a provider change in the same template", async () => {
+  const { render, key } = setupStepTemplate({ storedOpenAI: true });
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.patch(PRESET_PATH, async () => {
+      await pending;
+      return HttpResponse.json({
+        id: "preset-1",
+        graph_id: "graph-1",
+        graph_version: 1,
+        name: "Saved",
+        inputs: {},
+        credentials: { llm: { ...key, provider: "openai", id: "stored" } },
+      });
+    }),
+  );
+  const { result } = render();
+  await waitFor(() =>
+    expect(result.current.credentials.llm?.id).toBe("stored"),
+  );
+  act(() => result.current.setName("Saved"));
+  act(() => result.current.handleSaveChanges());
+  try {
+    await waitFor(() => expect(result.current.isSaving).toBe(true));
+    act(() => result.current.setCredentialValue("llm", undefined));
+  } finally {
+    release();
+  }
+  await waitFor(() => expect(result.current.isSaving).toBe(false));
+  expect(result.current.credentials).toStrictEqual({ llm: undefined });
+  expect(result.current.canStart).toBe(false);
+});
+
 test("a step key covers the run but stays out of preset saves", async () => {
   const { render, executions, saves, key } = setupStepTemplate();
   const { result } = render();

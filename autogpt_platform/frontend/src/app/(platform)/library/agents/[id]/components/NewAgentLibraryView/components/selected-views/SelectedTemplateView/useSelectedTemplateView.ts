@@ -16,11 +16,11 @@ import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { useQueryClient } from "@tanstack/react-query";
-import { useContext, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
 import {
   type CredentialFieldSchema,
-  findNodeCredential,
+  getStepCredentialChoice,
   findOwnCredentialProvider,
   toCredentialsInput,
 } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/node-credentials";
@@ -82,6 +82,7 @@ export function useSelectedTemplateView({
   const [credentialDraft, setCredentials] = useState<
     Record<string, CredentialsMetaInput | undefined>
   >({});
+  const submittedCredentials = useRef(credentialDraft);
   // Preserve an explicit clear in the form so a schema default does not
   // reappear, but only send actual credentials to the API.
   const credentials = Object.fromEntries(
@@ -125,26 +126,31 @@ export function useSelectedTemplateView({
     !!query.data && missing.length > 0,
   );
 
+  const runCredentials = { ...credentials };
+  const usesStepKeys = new Set<string>();
+  for (const key of missing) {
+    const field = fields?.[key];
+    const saved =
+      field && getStepCredentialChoice(field, nodeCredentials, providers);
+    // A field override replaces every step's key. Leave distinct keys on
+    // their steps until the user explicitly picks a shared replacement.
+    if (saved === "per-step") usesStepKeys.add(key);
+    else if (saved) runCredentials[key] = toCredentialsInput(saved);
+  }
+  const displayedCredentials = { ...runCredentials, ...credentialDraft };
+
   function initialProviderFor(key: string) {
     // Mounting a picker can select its only key before the saved one arrives.
     if (
-      missing.includes(key) &&
-      (isLoadingNodeCredentials || hasNodeCredentialsError)
+      usesStepKeys.has(key) ||
+      (missing.includes(key) &&
+        (isLoadingNodeCredentials || hasNodeCredentialsError))
     ) {
       return undefined;
     }
     const field = fields?.[key];
     return field && findOwnCredentialProvider(field, providers);
   }
-
-  const runCredentials = { ...credentials };
-  for (const key of missing) {
-    const field = fields?.[key];
-    const saved =
-      field && findNodeCredential(field, nodeCredentials, providers);
-    if (saved) runCredentials[key] = toCredentialsInput(saved);
-  }
-  const displayedCredentials = { ...runCredentials, ...credentialDraft };
 
   // Execution merges overrides into the stored preset. Omitting a cleared
   // optional key would silently reuse it until the clear is saved.
@@ -158,6 +164,7 @@ export function useSelectedTemplateView({
     (!agent || !!version.versionAgent) &&
     !needsCredentialSave &&
     required.filter(hasProviderChoice).every((key) => {
+      if (usesStepKeys.has(key)) return true;
       const field = fields?.[key];
       const keyValue = Object.hasOwn(displayedCredentials, key)
         ? displayedCredentials[key]
@@ -187,7 +194,13 @@ export function useSelectedTemplateView({
             ),
           )
         : {};
-    setCredentials({ ...cleared, ...preset.credentials });
+    // A provider change or clear made during the request belongs to the next save.
+    const submitted = submittedCredentials.current;
+    setCredentials((current) =>
+      source === "save" && current !== submitted
+        ? current
+        : { ...cleared, ...preset.credentials },
+    );
   }
 
   const applySaved = useSeedPresetForm({
@@ -299,6 +312,7 @@ export function useSelectedTemplateView({
       updateData.credentials = credentials;
     }
 
+    submittedCredentials.current = credentialDraft;
     updateMutation.mutate({
       presetId: templateId,
       data: updateData,
@@ -366,6 +380,7 @@ export function useSelectedTemplateView({
     template: query.data,
     versionAgent: version.versionAgent,
     requiredCredentials: required,
+    usesStepKeys,
     needsCredentialSave,
     hasNodeCredentialsError,
     retryNodeCredentials,

@@ -6,6 +6,7 @@ import { ProviderKeyNotice } from "./ProviderKeyNotice";
 
 type Props = ComponentProps<typeof CredentialsInput> & {
   providerLabel?: string;
+  usesStepKeys?: boolean;
   clearOnProviderChange: "always" | "if-selected";
   initialProvider?: string;
   onProviderChange?: (provider: string) => void;
@@ -13,6 +14,7 @@ type Props = ComponentProps<typeof CredentialsInput> & {
 
 export function RunCredentialField({
   providerLabel,
+  usesStepKeys,
   clearOnProviderChange,
   initialProvider,
   onProviderChange,
@@ -34,7 +36,7 @@ export function RunCredentialField({
         id={id}
         label="Provider"
         aria-label={providerLabel}
-        placeholder="Choose a provider"
+        placeholder={usesStepKeys ? "Use saved step keys" : "Choose a provider"}
         options={providers.map((value) => ({
           value,
           label: toDisplayName(value),
@@ -55,7 +57,7 @@ export function RunCredentialField({
           key={provider}
           schema={{ ...props.schema, credentials_provider: [provider] }}
         />
-      ) : (
+      ) : usesStepKeys ? null : (
         <ProviderKeyNotice
           providers={providers}
           isOptional={!!props.isOptional}

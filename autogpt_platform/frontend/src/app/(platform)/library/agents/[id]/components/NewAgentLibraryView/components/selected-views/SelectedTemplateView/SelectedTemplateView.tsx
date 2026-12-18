@@ -58,6 +58,7 @@ export function SelectedTemplateView({
     canStart,
     versionAgent,
     requiredCredentials,
+    usesStepKeys,
     needsCredentialSave,
     hasNodeCredentialsError,
     retryNodeCredentials,
@@ -228,6 +229,7 @@ export function SelectedTemplateView({
                     <RunCredentialField
                       key={key}
                       isOptional={!requiredCredentials.includes(key)}
+                      usesStepKeys={usesStepKeys.has(key)}
                       autoSelect={
                         !Object.hasOwn(credentials, key) || !!credentials[key]
                       }
