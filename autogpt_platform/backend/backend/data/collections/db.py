@@ -818,9 +818,10 @@ async def edit_rows(
 ) -> int:
     """The owner setting one field on many rows; no version check, since that
     is the point. A formula, file or key field is refused."""
+    zone = await owner_zone(user_id)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection_id, create=False)
-        fields = FieldSet(_fields(locked))
+        fields = FieldSet(_fields(locked), zone=zone)
         target = fields.require(field)
         if (
             target.formula
