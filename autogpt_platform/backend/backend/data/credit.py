@@ -859,17 +859,35 @@ class UserCredit(UserCreditBase):
         if cost == 0:
             return 0
 
-        # A chat status check and the scheduler can both recover the same
-        # accepted job if a worker stops after a refund commits.
-        refund_key = None
-        if (
-            cost < 0
-            and metadata.reason == "copilot_model_refund"
-            and metadata.node_exec_id
+        transaction_key = None
+        if metadata.node_exec_id and metadata.reason in (
+            "copilot_model_reservation",
+            "copilot_model_recovery",
+            "copilot_model_refund",
         ):
             refund_key = model_refund_key(
                 user_id, metadata.chat_session_id, metadata.node_exec_id
             )
+            debit_key = f"reservation:{refund_key}"
+            if metadata.reason == "copilot_model_reservation" and cost > 0:
+                transaction_key = debit_key
+            elif cost < 0 and metadata.reason in (
+                "copilot_model_recovery",
+                "copilot_model_refund",
+            ):
+                if metadata.reason == "copilot_model_recovery":
+                    # The worker may have stopped before committing its debit.
+                    debit = await CreditTransaction.prisma().find_first(
+                        where={
+                            "userId": user_id,
+                            "transactionKey": debit_key,
+                            "amount": cost,
+                        }
+                    )
+                    if debit is None:
+                        balance, _ = await self._get_credits(user_id)
+                        return balance
+                transaction_key = refund_key
         try:
             balance, _ = await self._add_transaction(
                 user_id=user_id,
@@ -877,10 +895,10 @@ class UserCredit(UserCreditBase):
                 transaction_type=CreditTransactionType.USAGE,
                 metadata=SafeJson(metadata.model_dump()),
                 fail_insufficient_credits=fail_insufficient_credits,
-                transaction_key=refund_key,
+                transaction_key=transaction_key,
             )
         except UniqueViolationError:
-            if not refund_key:
+            if not transaction_key:
                 raise
             balance, _ = await self._get_credits(user_id)
             return balance

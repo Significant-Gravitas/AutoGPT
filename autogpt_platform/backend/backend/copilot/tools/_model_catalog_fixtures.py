@@ -1,6 +1,7 @@
 """Exercise discovery through settlement via the same block runner as an expert."""
 
 import json
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -8,7 +9,13 @@ import pytest
 from cryptography.fernet import Fernet
 from fakeredis.aioredis import FakeRedis
 
-from backend.blocks.model_catalog import jobs, media, settlement
+from backend.blocks.model_catalog import (
+    jobs,
+    media,
+    providers,
+    reservations,
+    settlement,
+)
 from backend.blocks.model_catalog.blocks import (
     FalModelCatalogBlock,
 )
@@ -18,6 +25,7 @@ from backend.integrations.credentials_store import (
     fal_credentials,
 )
 from backend.util import encryption
+from backend.util.request import Requests, Response
 
 from . import helpers
 from ._test_data import make_session
@@ -220,7 +228,7 @@ class Service:
                 + json.dumps(props)
                 + "</script>",
             )
-        if path == "/v1/models/test/images/predictions":
+        if path == "/v1/predictions":
             self.submissions.append(json.loads(request.content))
             return {"id": "xyz"}
         if path == "/v1/predictions/xyz":
@@ -282,20 +290,43 @@ async def catalog_service(monkeypatch):
         lambda: MagicMock(config=MagicMock(enable_credit=True)),
     )
     monkeypatch.setattr(model_billing, "credit_db", lambda: service.wallet)
-    for module in (jobs, settlement):
+    for module in (jobs, reservations, settlement):
         monkeypatch.setattr(
             module, "get_redis_async", AsyncMock(return_value=service.store)
         )
     monkeypatch.setattr(encryption, "ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setattr(media, "store_media_file", service.stored)
 
-    async def handle(self, request):
-        data = service.respond(request)
-        return (
-            data if isinstance(data, httpx.Response) else httpx.Response(200, json=data)
-        )
+    clock = MagicMock()
+    clock.now.return_value = datetime(2026, 1, 7, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr(expert_spend, "datetime", clock)
 
-    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    class CatalogRequests(Requests):
+        async def request(self, method, url, **kwargs):
+            assert (
+                kwargs.pop("allow_redirects") is False and self.retry_max_attempts == 1
+            )
+            kwargs.pop("timeout")
+            request = httpx.Request(method, url, **kwargs)
+            data = service.respond(request)
+            response = (
+                data
+                if isinstance(data, httpx.Response)
+                else httpx.Response(200, json=data)
+            )
+            wrapped = Response(
+                response=MagicMock(
+                    status=response.status_code,
+                    headers=response.headers,
+                    reason=response.reason_phrase,
+                ),
+                url=url,
+                body=response.content,
+            )
+            wrapped.raise_for_status()
+            return wrapped
+
+    monkeypatch.setattr(providers, "Requests", CatalogRequests)
     try:
         yield service
     finally:

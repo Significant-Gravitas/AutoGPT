@@ -26,7 +26,7 @@ class ModelSpec(BaseModel):
     def resolve(self, schema: Schema) -> Schema:
         budget = 1200
 
-        def expand(value: Any, depth: int) -> Any:
+        def expand(value: Any, depth: int, *, property_map: bool = False) -> Any:
             nonlocal budget
             budget -= 1
             if depth > 32 or budget < 0:
@@ -37,6 +37,8 @@ class ModelSpec(BaseModel):
                 return [expand(v, depth + 1) for v in value]
             if not isinstance(value, dict):
                 return value
+            if property_map:
+                return {k: expand(v, depth + 1) for k, v in value.items()}
             if "$ref" in value:
                 ref = value["$ref"]
                 name = ref.removeprefix("#/components/schemas/")
@@ -44,7 +46,12 @@ class ModelSpec(BaseModel):
                     raise ValueError("Unsupported model schema reference.")
                 return expand(self.definitions[name], depth + 1)
             expanded = {
-                k: expand(v, depth + 1)
+                k: expand(
+                    v,
+                    depth + 1,
+                    property_map=k
+                    in ("properties", "patternProperties", "definitions", "$defs"),
+                )
                 for k, v in value.items()
                 if k not in ("example", "examples", "x-fal-order-properties")
             }
@@ -99,6 +106,8 @@ def replicate_spec(model: str, data: Schema) -> ModelSpec:
         raise ValueError("Choose a public Replicate model.")
     version = data.get("latest_version") or {}
     schemas = version.get("openapi_schema", {}).get("components", {}).get("schemas", {})
+    if not version.get("id"):
+        raise ValueError("Replicate did not publish a model version.")
     if "Input" not in schemas or "Output" not in schemas:
         raise ValueError("Replicate has no published schema for this version.")
     return ModelSpec(

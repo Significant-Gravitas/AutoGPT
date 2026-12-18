@@ -310,6 +310,7 @@ return 1
 
 _REGISTER_PENDING_ITEM_LUA = """
 local record = redis.call('HGET', KEYS[3], KEYS[2])
+if not record and ARGV[2] ~= '' then record = ARGV[2] end
 if record then
     if redis.call('EXISTS', KEYS[2]) == 0 then
         redis.call('ZADD', KEYS[1], ARGV[1], KEYS[2])
@@ -808,7 +809,13 @@ async def string_compare_and_set(
 
 
 async def register_pending_item(
-    redis: AsyncRedisClient, index: str, key: str, staging: str, *, due: float
+    redis: AsyncRedisClient,
+    index: str,
+    key: str,
+    staging: str,
+    *,
+    due: float,
+    fallback: str = "",
 ) -> None:
     """Move an encrypted acceptance into the scheduler without expiring outstanding work."""
     if len({key_slot(k.encode()) for k in (key, index, staging)}) != 1:
@@ -816,7 +823,9 @@ async def register_pending_item(
     try:
         await cast(
             Any,
-            redis.eval(_REGISTER_PENDING_ITEM_LUA, 3, index, key, staging, str(due)),
+            redis.eval(
+                _REGISTER_PENDING_ITEM_LUA, 3, index, key, staging, str(due), fallback
+            ),
         )
     except (RedisTimeoutError, RedisConnectionError):
         if not await redis.exists(key):

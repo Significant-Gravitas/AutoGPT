@@ -764,6 +764,19 @@ def _graph_of(*nodes: Node, sub_graph_nodes: list[Node] | None = None) -> GraphM
     return make_graph_model(graph, user_id="test-user")
 
 
+def test_chat_only_catalog_cannot_be_saved_in_a_workflow():
+    from backend.blocks.model_catalog.blocks import FalModelCatalogBlock
+    from backend.util.exceptions import BlockDisabledError
+
+    node = Node(
+        id="catalog",
+        block_id=FalModelCatalogBlock().id,
+        input_default={"action": "prepare"},
+    )
+    with pytest.raises(BlockDisabledError, match="only run in chat"):
+        _graph_of(node).validate_graph(for_run=False)
+
+
 def test_reassign_ids_keeps_picked_files():
     """
     [SECRT-1772] Creating and updating a graph both go through reassign_ids,

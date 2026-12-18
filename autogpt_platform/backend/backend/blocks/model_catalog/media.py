@@ -2,6 +2,8 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urlsplit
 
+from jsonschema import Draft7Validator
+
 from backend.data.execution import ExecutionContext
 from backend.util.file import MediaFileType, check_total_file_size, store_media_file
 
@@ -17,6 +19,24 @@ def _media_format(field: Schema, formats: tuple[str, ...]) -> bool:
     )
 
 
+def _child_schema(
+    field: Schema, container: dict | list, name: str | None = None
+) -> Schema:
+    direct = (
+        field.get("items") if name is None else field.get("properties", {}).get(name)
+    )
+    parts = [direct] if isinstance(direct, dict) else []
+    for keyword in ("allOf", "anyOf", "oneOf"):
+        for branch in field.get(keyword, []):
+            if isinstance(branch, dict) and Draft7Validator(branch).is_valid(container):
+                child = _child_schema(branch, container, name)
+                if child:
+                    parts.append(child)
+    if len(parts) == 1:
+        return parts[0]
+    return {"allOf": parts} if parts else {}
+
+
 async def resolve_inputs(
     inputs: Schema, context: ExecutionContext, schema: Schema
 ) -> Schema:
@@ -26,11 +46,12 @@ async def resolve_inputs(
         nonlocal total
         if isinstance(value, dict):
             return {
-                k: await resolve(v, field.get("properties", {}).get(k, {}), k)
+                k: await resolve(v, _child_schema(field, value, k), k)
                 for k, v in value.items()
             }
         if isinstance(value, list):
-            return [await resolve(v, field.get("items", {}), name) for v in value]
+            item = _child_schema(field, value)
+            return [await resolve(v, item, name) for v in value]
         if isinstance(value, str) and value.startswith("workspace://"):
             if (
                 not _media_format(field, ("uri", "url", "binary", "data-uri"))
@@ -71,13 +92,13 @@ async def normalize_output(
 
     async def visit(value: Any, field: Schema) -> Any:
         if isinstance(value, dict):
-            properties = field.get("properties", {})
             return {
-                key: await visit(item, properties.get(key, {}))
+                key: await visit(item, _child_schema(field, value, key))
                 for key, item in value.items()
             }
         if isinstance(value, list):
-            return [await visit(item, field.get("items", {})) for item in value]
+            item_schema = _child_schema(field, value)
+            return [await visit(item, item_schema) for item in value]
         if not isinstance(value, str):
             return value
         inline = (

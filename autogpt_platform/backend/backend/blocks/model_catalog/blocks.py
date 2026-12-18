@@ -1,7 +1,7 @@
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
-import httpx
+from aiohttp import ClientError
 from pydantic import ValidationError
 from redis.asyncio.lock import Lock as AsyncRedisLock
 
@@ -24,9 +24,11 @@ from backend.data.model import (
     SchemaField,
 )
 from backend.util.exceptions import BlockInputError
+from backend.util.request import HTTPClientError, HTTPServerError
 
 from .jobs import Jobs
 from .providers import Catalog, Provider
+from .reservations import Reservation
 from .schema import Schema
 from .settlement import Refund
 
@@ -72,7 +74,7 @@ class ModelCatalogBase(Block):
         test_input: Schema,
     ):
         self.provider = provider
-        self.spend_buckets: list[str] = []
+        self.reservation: Reservation | None = None
         self.submitted = False
         super().__init__(
             id=block_id,
@@ -128,15 +130,15 @@ class ModelCatalogBase(Block):
             execution_context,
             credentials.id,
             is_platform_credential(credentials.id),
-            self.spend_buckets,
+            self.reservation,
         )
         try:
             result = await self._dispatch(input_data, jobs, model_debit, model_refund)
-        except httpx.HTTPStatusError as exc:
+        except (HTTPClientError, HTTPServerError) as exc:
             raise self._invalid(
-                f"{self.provider} rejected {input_data.action} (HTTP {exc.response.status_code}). Check the model and its inputs."
+                f"{self.provider} rejected {input_data.action} (HTTP {exc.status_code}). Check the model and its inputs."
             ) from None
-        except (httpx.HTTPError, TimeoutError):
+        except (ClientError, TimeoutError):
             raise self._invalid(
                 "The provider could not be reached. For a submitted request, check status using the original ID. Do not resubmit."
             ) from None

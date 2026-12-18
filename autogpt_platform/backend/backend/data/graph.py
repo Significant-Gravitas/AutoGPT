@@ -1180,6 +1180,11 @@ class GraphModel(Graph, GraphMeta):
                 # For invalid blocks, we still raise immediately as this is a structural issue
                 raise ValueError(f"Invalid block {node.block_id} for node #{node.id}")
 
+            if block.chat_only:
+                raise BlockDisabledError(
+                    f"{block.name} can only run in chat. Remove it from this workflow.",
+                    block_id=node.block_id,
+                )
             if block.disabled:
                 raise BlockDisabledError(
                     block.disabled_message(), block_id=node.block_id

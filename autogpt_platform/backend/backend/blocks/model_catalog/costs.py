@@ -66,9 +66,13 @@ def replicate_price(page: str, spec: ModelSpec, inputs: Schema) -> Decimal:
         for line in prices
     ):
         output = spec.resolve(spec.outputs)
-        if output.get("type") == "array" and not any(k in values for k in COUNT_FIELDS):
+        kind = output.get("type")
+        if isinstance(kind, list):
+            kinds = [value for value in kind if value != "null"]
+            kind = kinds[0] if len(kinds) == 1 else None
+        if kind == "array" and not any(k in values for k in COUNT_FIELDS):
             raise ValueError(UNPRICED)
-        if output.get("type") not in ("string", "array"):
+        if kind not in ("string", "array"):
             raise ValueError(UNPRICED)
     return sum((_line(item, values) for item in prices), Decimal(0))
 

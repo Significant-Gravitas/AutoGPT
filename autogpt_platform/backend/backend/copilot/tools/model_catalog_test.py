@@ -3,7 +3,6 @@
 import asyncio
 from unittest.mock import AsyncMock
 
-import httpx
 import pytest
 
 from backend.blocks import get_block
@@ -112,7 +111,7 @@ async def test_replicate_prices_output_count_and_rejects_unknown_units(service):
     result = await service.run(action="status", request_id=quote["request_id"])
     assert len(result["files"]) == 3
     assert service.wallet.debits == [2]
-    assert service.submissions == [{"input": {"num_outputs": 3}}]
+    assert service.submissions == [{"version": "version", "input": {"num_outputs": 3}}]
 
 
 async def test_background_refund_survives_interrupted_chat(service):
@@ -219,7 +218,7 @@ async def test_lost_submission_response_is_never_retried(service, monkeypatch):
     def lost(request):
         result = respond(request)
         if request.url.path == "/" + MODEL:
-            raise httpx.ReadTimeout("Lost response", request=request)
+            raise TimeoutError("Lost response")
         return result
 
     monkeypatch.setattr(service, "respond", lost)
@@ -270,3 +269,47 @@ async def test_model_refund_retries_use_the_same_wallet_transaction(monkeypatch)
     first, second = transactions.await_args_list
     assert first.kwargs["transaction_key"]
     assert first.kwargs["transaction_key"] == second.kwargs["transaction_key"]
+
+
+async def test_schema_property_names_and_composed_media_containers(
+    service, monkeypatch
+):
+    service.credential = TEST_CREDENTIALS
+    container = {
+        "anyOf": [
+            {"type": "array", "items": {"type": "string", "format": "uri"}},
+            {"type": "null"},
+        ]
+    }
+    props = INPUT_SCHEMA["properties"]
+    monkeypatch.setitem(props, "references", container)
+    monkeypatch.setitem(props, "examples", {"type": "string", "example": "annotation"})
+    monkeypatch.setitem(
+        INPUT_SCHEMA, "required", [*INPUT_SCHEMA["required"], "examples"]
+    )
+    monkeypatch.setitem(
+        OUTPUT_SCHEMA,
+        "allOf",
+        [{"type": "object", "properties": {"attachments": container}}],
+    )
+    assert "error" in await service.run(**PREPARE)
+    inputs = {**INPUTS, "examples": "real input", "references": ["workspace://source"]}
+    service.stored.side_effect = [
+        "https://example.org/in",
+        "https://example.org/in",
+        "workspace://result",
+    ]
+    token = (await service.run(**{**PREPARE, "inputs": inputs}))["request_id"]
+    await service.run(action="run", request_id=token)
+    assert service.submissions == [{**inputs, "references": ["https://example.org/in"]}]
+    service.state = "COMPLETED"
+    respond = service.respond
+
+    def external(request):
+        if request.url.path.endswith("/requests/abc"):
+            return {"attachments": ["https://example.org/out"]}
+        return respond(request)
+
+    monkeypatch.setattr(service, "respond", external)
+    result = await service.run(action="status", request_id=token)
+    assert result["data"] == {"attachments": ["workspace://result"]}

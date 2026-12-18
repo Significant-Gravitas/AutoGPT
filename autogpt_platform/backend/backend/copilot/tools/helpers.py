@@ -15,6 +15,7 @@ from backend.blocks import BlockType, get_block
 from backend.blocks._base import AnyBlockSchema
 from backend.blocks.helpers.review import ReviewReadError
 from backend.blocks.model_catalog.blocks import ModelCatalogBase
+from backend.blocks.model_catalog.reservations import Reservation
 from backend.copilot.capabilities import block_meta
 from backend.copilot.capabilities.block_meta import get_block_provider
 from backend.copilot.constants import (
@@ -46,7 +47,7 @@ from backend.data.db_accessors import (
 from backend.data.execution import ExecutionContext
 from backend.data.expert_spend import (
     add_weekly_spend,
-    refund_expert_spend,
+    current_spend_buckets,
     reserve_expert_spend,
 )
 from backend.data.model import (
@@ -294,6 +295,16 @@ async def _charge_block_credits(
     the caller never runs a block it could not charge for. ``expert_id`` also
     meters the charge on the expert's spend counters.
     """
+    if catalog is not None:
+        catalog.reservation = Reservation(
+            provider=catalog.provider,
+            user_id=user_id,
+            session_id=session_id,
+            node_exec_id=node_exec_id,
+            amount=cost,
+            spend_buckets=current_spend_buckets(expert_id) if expert_id else [],
+        )
+        await catalog.reservation.register()
     await _credit_db.spend_credits(
         user_id=user_id,
         cost=cost,
@@ -303,15 +314,22 @@ async def _charge_block_credits(
             block_id=block_id,
             block=block_name,
             input=cost_filter,
-            reason="copilot_block_execution",
+            reason=(
+                "copilot_model_reservation"
+                if catalog is not None
+                else "copilot_block_execution"
+            ),
         ),
     )
     try:
         # Before the expert metering, which can fail after the debit landed.
         await charge_credits(user_id, lambda: cost)
         if expert_id and catalog is not None:
-            catalog.spend_buckets = await reserve_expert_spend(
-                expert_id, cost, model_refund_key(user_id, session_id, node_exec_id)
+            assert catalog.reservation
+            await reserve_expert_spend(
+                catalog.reservation.spend_buckets,
+                cost,
+                model_refund_key(user_id, session_id, node_exec_id),
             )
         elif expert_id:
             await add_weekly_spend(expert_id, cost)
@@ -672,6 +690,7 @@ async def execute_block(
                 # no work, so it stays free.
                 if (
                     cost > 0
+                    and not isinstance(block, ModelCatalogBase)
                     and not outputs
                     and (
                         _is_setup_card_failure(block, e, matched_credentials)
@@ -810,6 +829,13 @@ def _encode_model(model: BaseModel) -> Any:
     return json.loads(model.model_dump_json(by_alias=True, exclude_none=True))
 
 
+async def _return_model_reservation(block: ModelCatalogBase) -> None:
+    reservation = block.reservation
+    if reservation is not None:
+        await refund_model_run(reservation, reservation.amount)
+        await reservation.release()
+
+
 async def _debit_block_run(
     *,
     block: AnyBlockSchema,
@@ -843,7 +869,7 @@ async def _debit_block_run(
             block_id=block.id,
         )
     try:
-        await _charge_block_credits(
+        charge = _charge_block_credits(
             credit_db(),
             user_id=user_id,
             block_name=block.name,
@@ -855,7 +881,21 @@ async def _debit_block_run(
             expert_id=await metered_expert_id(user_id, expert_id),
             catalog=block if isinstance(block, ModelCatalogBase) else None,
         )
+        if isinstance(block, ModelCatalogBase):
+            task = asyncio.create_task(charge)
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                await finish_despite_cancellation(task)
+                await finish_despite_cancellation(
+                    asyncio.create_task(_return_model_reservation(block))
+                )
+                raise
+        else:
+            await charge
     except InsufficientBalanceError:
+        if isinstance(block, ModelCatalogBase) and block.reservation:
+            await block.reservation.release()
         return ErrorResponse(
             message=(
                 f"Insufficient credits to run '{block.name}'. "
@@ -901,15 +941,14 @@ async def _settle_block_run(
     below zero, since the provider has already been paid. A failure is
     logged, never raised, so the run's result still reaches the user."""
     try:
-        stats = block.execution_stats.model_copy(update={"walltime": walltime})
         if isinstance(block, ModelCatalogBase):
-            if block.submitted:
-                return  # The receipt owns the exact integer debit until reconciliation.
-            cost, cost_filter = 0, {}
-        else:
-            cost, cost_filter = block_usage_cost(block, input_data, stats=stats)
-            if stopped:
-                cost = _with_stop_estimate(block, input_data, stats, cost, debited)
+            if not block.submitted:
+                await _return_model_reservation(block)
+            return
+        stats = block.execution_stats.model_copy(update={"walltime": walltime})
+        cost, cost_filter = block_usage_cost(block, input_data, stats=stats)
+        if stopped:
+            cost = _with_stop_estimate(block, input_data, stats, cost, debited)
         delta = cost - debited
         if delta == 0:
             return
@@ -943,14 +982,7 @@ async def _settle_block_run(
         # ``_refund_block_run`` does.
         if delta > 0:
             await charge_credits(user_id, lambda: delta)
-        if isinstance(block, ModelCatalogBase):
-            if block.spend_buckets:
-                await refund_expert_spend(
-                    block.spend_buckets,
-                    -delta,
-                    refund_key=model_refund_key(user_id, session_id, node_exec_id),
-                )
-        elif metered := await metered_expert_id(user_id, expert_id):
+        if metered := await metered_expert_id(user_id, expert_id):
             await add_weekly_spend(metered, delta)
     except Exception as e:
         logger.error(

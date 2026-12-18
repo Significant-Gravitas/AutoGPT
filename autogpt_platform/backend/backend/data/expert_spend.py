@@ -73,15 +73,16 @@ async def add_weekly_spend(expert_id: str, amount: float) -> None:
         )
 
 
-async def reserve_expert_spend(
-    expert_id: str, amount: int, operation_id: str
-) -> list[str]:
-    """Capture both original buckets so delayed refunds survive calendar changes."""
-    redis = await get_redis_async()
+def current_spend_buckets(expert_id: str) -> list[str]:
     now = datetime.now(timezone.utc)
-    buckets = []
-    for window in ("week", "day"):
-        key = spend_key(expert_id, window, now)
+    return [spend_key(expert_id, window, now) for window in ("week", "day")]
+
+
+async def reserve_expert_spend(
+    buckets: list[str], amount: int, operation_id: str
+) -> None:
+    redis = await get_redis_async()
+    for window, key in zip(("week", "day"), buckets, strict=True):
         try:
             await meter_contribution(
                 redis,
@@ -92,8 +93,6 @@ async def reserve_expert_spend(
             )
         except Exception:
             logger.exception("Could not confirm model spend for %s", key)
-        buckets.append(key)
-    return buckets
 
 
 async def refund_expert_spend(

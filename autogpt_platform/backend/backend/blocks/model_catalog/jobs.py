@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable
 from decimal import Decimal
 
-import httpx
+from aiohttp import ClientConnectorError
 from pydantic import BaseModel
 from redis.asyncio.lock import Lock as AsyncRedisLock
 from redis.exceptions import RedisError
@@ -21,10 +21,13 @@ from backend.data.redis_helpers import (
     string_compare_and_set,
 )
 from backend.util.encryption import JSONCryptor
+from backend.util.request import HTTPClientError, HTTPServerError, UnresolvableHostError
+from backend.util.settings import Settings
 
 from .costs import credits
 from .media import resolve_inputs
 from .providers import Catalog
+from .reservations import Reservation
 from .schema import ModelSpec, Schema
 from .settlement import (
     ACCEPTED,
@@ -80,26 +83,38 @@ class Jobs:
         context: ExecutionContext,
         credential_id: str,
         funded: bool,
-        spend_buckets: list[str],
+        reservation: Reservation | None,
     ):
         self.catalog = catalog
         self.context = context
         self.credential_id = credential_id
         self.funded = funded
-        self.spend_buckets = spend_buckets
+        self.reservation = reservation
 
     def key(self, token: str) -> str:
         return _key(self.context, self.credential_id, self.catalog.provider, token)
 
     @staticmethod
-    async def verified_quote(
+    async def quote_price(
         context: ExecutionContext, credential_id: str, provider: str, token: object
-    ) -> tuple[int, AsyncRedisLock]:
+    ) -> int:
         if not context.session_id or not isinstance(token, str) or len(token) != 32:
             raise ValueError("Use the request ID returned by prepare in this chat.")
         key = _key(context, credential_id, provider, token)
+        return credits(Quote.model_validate(await read_record(key)).usd)
+
+    @staticmethod
+    async def verified_quote(
+        context: ExecutionContext, credential_id: str, provider: str, token: object
+    ) -> tuple[int, AsyncRedisLock]:
+        if not Settings().config.model_catalog_runs_enabled:
+            raise ValueError(
+                "New model runs are paused. You can still check an existing request."
+            )
+        price = await Jobs.quote_price(context, credential_id, provider, token)
+        assert isinstance(token, str)
+        key = _key(context, credential_id, provider, token)
         redis = await get_redis_async()
-        price = credits(Quote.model_validate(await read_record(key)).usd)
         lock = redis.lock(key + ":debit", timeout=300, blocking=False)
         if not await lock.acquire():
             raise ValueError("Already running. Check status with the same request ID.")
@@ -171,9 +186,15 @@ class Jobs:
         ):
             raise ValueError("Run models from a chat.")
         marker = key + ":submitted"
-        claim = "claim:" + secrets.token_hex(16)
+        claim = f"dispatch:{debited}:{secrets.token_hex(16)}"
         try:
             claimed = await redis.set(marker, claim, ex=JOB_TTL, nx=True)
+            if (
+                claimed
+                and debited
+                and (not self.reservation or not await self.reservation.release())
+            ):
+                raise ValueError("This reservation expired. Prepare a new request.")
         except BaseException:
             await string_compare_and_set(redis, marker, expected=claim, new=None)
             raise
@@ -183,14 +204,13 @@ class Jobs:
         # A lost response or an interruption after dispatch does not prove
         # the provider rejected the work. Keep the debit through registration.
         may_have_run = True
-        request_id = None
         try:
             request_id = await self.catalog.submit(spec, inputs)
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+        except (ClientConnectorError, UnresolvableHostError):
             may_have_run = False
             raise
-        except httpx.HTTPStatusError as exc:
-            status = exc.response.status_code
+        except (HTTPClientError, HTTPServerError) as exc:
+            status = exc.status_code
             may_have_run = not (400 <= status < 500 and status != 408)
             if not may_have_run:
                 raise
@@ -200,18 +220,11 @@ class Jobs:
         finally:
             if may_have_run:
                 record(quote.usd)
-                if request_id is None:
-                    await string_compare_and_set(
-                        redis,
-                        marker,
-                        expected=claim,
-                        new=str(debited),
-                        ttl_seconds=JOB_TTL,
-                    )
             else:
+                if self.reservation:
+                    await self.reservation.register()
                 await string_compare_and_set(redis, marker, expected=claim, new=None)
 
-        assert request_id is not None
         receipt = Receipt(
             provider=self.catalog.provider,
             user_id=self.context.user_id,
@@ -221,7 +234,7 @@ class Jobs:
             graph_exec_id=self.context.graph_exec_id,
             organization_id=self.context.organization_id,
             team_id=self.context.team_id,
-            spend_buckets=self.spend_buckets,
+            spend_buckets=self.reservation.spend_buckets if self.reservation else [],
             submitted_at=submitted_at,
             model=quote.model,
             request_id=request_id,
@@ -235,14 +248,27 @@ class Jobs:
 
             async def register() -> None:
                 encrypted = JSONCryptor().encrypt(receipt.model_dump(mode="json"))
+                due = receipt.submitted_at + 60
                 try:
                     await redis.hset(ACCEPTED, job_key, encrypted)
                 except RedisError:
-                    # A lost acknowledgement may already have reached the scheduler.
-                    await redis.hsetnx(ACCEPTED, job_key, encrypted)
+                    # The scheduler may have moved the receipt after a lost ACK.
+                    # Never overwrite a job that it already settled.
+                    try:
+                        await register_pending_item(
+                            redis,
+                            PENDING,
+                            job_key,
+                            ACCEPTED,
+                            due=due,
+                            fallback=encrypted,
+                        )
+                    except RedisError:
+                        await redis.hsetnx(ACCEPTED, job_key, encrypted)
+                    return
                 try:
                     await register_pending_item(
-                        redis, PENDING, job_key, ACCEPTED, due=receipt.submitted_at + 60
+                        redis, PENDING, job_key, ACCEPTED, due=due
                     )
                 except Exception:
                     logger.exception(
@@ -282,14 +308,23 @@ class Jobs:
                     redis, PENDING, key, ACCEPTED, due=time.time()
                 )
             if marker is not None and not await redis.exists(key):
-                if marker.startswith("claim:"):
-                    return pending
                 return {
                     "status": "unconfirmed",
                     "request_id": token,
-                    "credits_reserved": int(marker),
+                    "credits_reserved": int(
+                        marker.split(":")[1]
+                        if marker.startswith("dispatch:")
+                        else marker
+                    ),
                     "next": "Submission is unconfirmed. Do not resubmit. Contact support with this request ID.",
                 }
+        receipt = Receipt.model_validate(await read_record(key))
+        if (
+            receipt.result is not None
+            and receipt.charged is not None
+            and not receipt.delivery_pending
+        ):
+            return {**receipt.result, "request_id": token}
         lock = redis.lock(key + ":saving", timeout=300, blocking=False)
         if not await lock.acquire():
             return pending

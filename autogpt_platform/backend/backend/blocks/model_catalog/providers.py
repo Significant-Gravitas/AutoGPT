@@ -2,9 +2,9 @@ import re
 from decimal import Decimal
 from typing import Literal
 
-import httpx
 from pydantic import BaseModel, SecretStr
 
+from backend.util.request import Requests
 from backend.util.settings import Settings
 
 from .costs import fal_price, replicate_price
@@ -37,12 +37,21 @@ class Catalog:
     ) -> Schema:
         prefix = "Key" if self.provider == "fal" else "Bearer"
         headers = {"Authorization": f"{prefix} {self.key.get_secret_value()}"}
-        async with httpx.AsyncClient(timeout=30, follow_redirects=False) as http:
-            response = await http.request(
-                method, url, headers=headers, params=params, json=payload
-            )
-        response.raise_for_status()
-        return response.json()
+        response = await Requests(retry_max_attempts=1).request(
+            method,
+            url,
+            headers=headers,
+            params=params,
+            json=payload,
+            timeout=30,
+            allow_redirects=False,
+        )
+        if not response.ok:
+            raise ValueError("Unexpected model provider redirect.")
+        data = response.json()
+        if not isinstance(data, dict):
+            raise ValueError("Incomplete provider response.")
+        return data
 
     async def search(self, query: str) -> list[Schema]:
         if not query.strip():
@@ -112,10 +121,12 @@ class Catalog:
                 payload={"items": [{"endpoint_id": spec.model, "input": inputs}]},
             )
             return fal_price(response, spec.model)
-        async with httpx.AsyncClient(timeout=15, follow_redirects=False) as http:
-            page = await http.get(f"https://replicate.com/{spec.model}")
-        page.raise_for_status()
-        return replicate_price(page.text, spec, inputs)
+        page = await Requests(retry_max_attempts=1).get(
+            f"https://replicate.com/{spec.model}", timeout=15, allow_redirects=False
+        )
+        if not page.ok:
+            raise ValueError("Unexpected pricing redirect.")
+        return replicate_price(page.text(), spec, inputs)
 
     async def submit(self, spec: ModelSpec, inputs: Schema) -> str:
         if self.provider == "fal":
@@ -124,20 +135,13 @@ class Catalog:
             )
             request_id = response["request_id"]
         else:
-            try:
-                response = await self.request(
-                    "POST",
-                    f"{REPLICATE}/models/{spec.model}/predictions",
-                    payload={"input": inputs},
-                )
-            except httpx.HTTPStatusError as exc:
-                if exc.response.status_code != 404 or not spec.version:
-                    raise
-                response = await self.request(
-                    "POST",
-                    REPLICATE + "/predictions",
-                    payload={"version": spec.version, "input": inputs},
-                )
+            if not spec.version:
+                raise ValueError("Replicate did not publish a model version.")
+            response = await self.request(
+                "POST",
+                REPLICATE + "/predictions",
+                payload={"version": spec.version, "input": inputs},
+            )
             request_id = response["id"]
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", request_id):
             raise ValueError("Unexpected provider request identifier.")
@@ -151,7 +155,8 @@ class Catalog:
                 result.status = "failed"
             elif data["status"] == "succeeded":
                 result.status = "succeeded"
-                result.output = data["output"]
+                if "output" in data:
+                    result.output = data["output"]
             return result
         app = "/".join(model.split("/")[:2])
         url = f"{QUEUE}/{app}/requests/{request_id}"
@@ -171,7 +176,10 @@ class Catalog:
             app = "/".join(model.split("/")[:2])
             return await self.request("GET", f"{QUEUE}/{app}/requests/{request_id}")
         prediction = prediction or await self.poll(model, request_id)
-        if prediction.status != "succeeded" or prediction.output is None:
+        if (
+            prediction.status != "succeeded"
+            or "output" not in prediction.model_fields_set
+        ):
             raise ValueError("Prediction output unavailable.")
         return prediction.output
 

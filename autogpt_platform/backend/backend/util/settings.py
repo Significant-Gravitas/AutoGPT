@@ -343,6 +343,10 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
             " per environment intentionally if/when product wants that UX."
         ),
     )
+    model_catalog_runs_enabled: bool = Field(
+        default=True,
+        description="Allow new model catalog submissions. Existing jobs can still settle when disabled.",
+    )
     enable_credit: bool = Field(
         default=False,
         description="If user credit system is enabled or not",

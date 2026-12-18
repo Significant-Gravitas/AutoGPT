@@ -189,6 +189,23 @@ async def test_required_nullable_and_composed_media(service, monkeypatch):
     ]
 
 
+async def test_failed_acceptance_write_keeps_provider_id(service, monkeypatch):
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+
+    token = (await service.run(**PREPARE))["request_id"]
+
+    async def unavailable(*args, **kwargs):
+        raise RedisTimeoutError("acceptance write failed before staging")
+
+    monkeypatch.setattr(service.store, "hset", unavailable)
+    assert (await service.run(action="run", request_id=token))["status"] == "pending"
+    service.state = "COMPLETED"
+    await service.reconcile()
+    result = await service.run(action="status", request_id=token)
+    assert result["status"] == "succeeded" and result["credits_charged"] == 15
+    assert len(service.submissions) == 1 and service.wallet.debits == [21, -6]
+
+
 async def test_status_recovers_after_interrupted_acceptance(service, monkeypatch):
     from redis.exceptions import TimeoutError as RedisTimeoutError
 
@@ -209,3 +226,92 @@ async def test_status_recovers_after_interrupted_acceptance(service, monkeypatch
     ] == 15
     assert not await service.store.hlen(jobs.ACCEPTED)
     assert len(service.submissions) == 1
+
+
+@pytest.mark.parametrize("malformed", [True, False])
+async def test_delivery_continues_when_billing_or_refund_fails(
+    service, monkeypatch, malformed
+):
+    from backend.copilot.tools import helpers
+
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state = "COMPLETED"
+    respond = service.respond
+
+    def incomplete(request):
+        return [] if request.url.path.endswith("billing-events") else respond(request)
+
+    async def unavailable(*args):
+        raise ConnectionError("wallet unavailable")
+
+    with monkeypatch.context() as failure:
+        if malformed:
+            failure.setattr(service, "respond", incomplete)
+        else:
+            failure.setattr(helpers, "refund_model_run", unavailable)
+        result = await service.run(action="status", request_id=token)
+    assert result["files"] == ["workspace://movie.mp4"]
+    assert result["credits_reserved"] == 21 and service.wallet.paid == 21
+    assert await service.store.zcard(jobs.PENDING) == 1
+    if not malformed:
+        service.billed = "0.06"
+    await service.reconcile()
+    assert service.wallet.paid == 15
+    service.stored.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("missing", "allows_null"), [(True, True), (False, True), (False, False)]
+)
+async def test_replicate_nullable_output_is_distinct_from_missing(
+    service, monkeypatch, missing, allows_null
+):
+    service.block = ReplicateModelCatalogBlock
+    service.credential = replicate_credentials
+    respond = service.respond
+
+    def nullable(request):
+        if request.url.path == "/v1/predictions/xyz":
+            return (
+                {"status": "succeeded"}
+                if missing
+                else {"status": "succeeded", "output": None}
+            )
+        data = respond(request)
+        if request.url.path == "/v1/models/test/images":
+            data["latest_version"]["openapi_schema"]["components"]["schemas"]["Output"][
+                "nullable"
+            ] = allows_null
+        return data
+
+    monkeypatch.setattr(service, "respond", nullable)
+    token = (
+        await service.run(
+            action="prepare", model_id="test/images", inputs={"num_outputs": 1}
+        )
+    )["request_id"]
+    await service.run(action="run", request_id=token)
+    result = await service.run(action="status", request_id=token)
+    if missing or not allows_null:
+        assert result["delivery_error"]
+    else:
+        assert result["data"] is None and result["files"] == []
+
+
+async def test_no_version_no_replicate_submission(service, monkeypatch):
+    service.block = ReplicateModelCatalogBlock
+    service.credential = replicate_credentials
+    respond = service.respond
+
+    def no_version(request):
+        data = respond(request)
+        if request.url.path == "/v1/models/test/images":
+            del data["latest_version"]["id"]
+        return data
+
+    monkeypatch.setattr(service, "respond", no_version)
+    result = await service.run(
+        action="prepare", model_id="test/images", inputs={"num_outputs": 1}
+    )
+    assert "error" in result and not service.submissions and not service.wallet.debits

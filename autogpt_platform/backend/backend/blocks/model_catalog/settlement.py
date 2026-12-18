@@ -8,7 +8,8 @@ import time
 from collections.abc import Awaitable, Callable
 from decimal import Decimal
 
-import httpx
+from aiohttp import ClientError
+from jsonschema import Draft7Validator
 from pydantic import BaseModel
 
 from backend.data.execution import ExecutionContext
@@ -19,6 +20,7 @@ from backend.data.redis_helpers import (
 )
 from backend.util.encryption import JSONCryptor
 from backend.util.file import separate_exec_files
+from backend.util.request import HTTPClientError, HTTPServerError
 
 from .costs import credits
 from .media import normalize_output, save_output
@@ -84,14 +86,21 @@ async def read_record(key: str) -> Schema:
 async def _settle(key: str, receipt: Receipt, catalog: Catalog, refund: Refund) -> None:
     assert receipt.result is not None
     held = credits(receipt.usd)
-    if receipt.charged is not None:
-        return
     if receipt.settlement is None:
         actual = Decimal(0) if receipt.result["status"] == "failed" else receipt.usd
         if held and catalog.provider == "fal":
             try:
                 billed = await catalog.billed(receipt.model, receipt.request_id)
-            except (httpx.HTTPError, ValueError, ArithmeticError, TypeError, KeyError):
+            except (
+                ClientError,
+                HTTPClientError,
+                HTTPServerError,
+                TimeoutError,
+                ValueError,
+                ArithmeticError,
+                TypeError,
+                KeyError,
+            ):
                 logger.warning("Fal billing lookup unavailable for %s", key)
                 return
             if billed is not None:
@@ -106,7 +115,12 @@ async def _settle(key: str, receipt: Receipt, catalog: Catalog, refund: Refund) 
             # The wallet transaction is idempotent by execution, not amount.
             await save_record(key, receipt, None)
     if receipt.settlement < held:
-        await refund(receipt, held - receipt.settlement)
+        try:
+            await refund(receipt, held - receipt.settlement)
+        except Exception:
+            logger.exception("Could not apply model refund for %s", key)
+            receipt.result["billing"] = "Refund pending. Check status again."
+            return
     receipt.charged = receipt.settlement
     receipt.result.pop("credits_reserved", None)
     receipt.result.pop("billing", None)
@@ -140,6 +154,8 @@ async def _deliver(
     try:
         async with asyncio.timeout(45):
             output = await catalog.output(receipt.model, receipt.request_id, prediction)
+            if output is None and not Draft7Validator(receipt.outputs).is_valid(None):
+                raise ValueError("The model requires a non-null output.")
             with separate_exec_files(receipt.graph_exec_id):
                 receipt.result.update(
                     await normalize_output(output, receipt.outputs, save)

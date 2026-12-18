@@ -29,6 +29,12 @@ from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.review import open_review, review_id_for, review_payload
 from backend.copilot.gate.subject import Subject, block_subject
 from backend.copilot.model import AutopilotMode, ChatSession, ChatSessionMetadata
+from backend.copilot.tools._model_catalog_fixtures import (
+    PREPARE,
+)
+from backend.copilot.tools._model_catalog_fixtures import (
+    catalog_service as catalog_service,
+)
 from backend.copilot.tools.gate_subject_test import _graph, _node, _sub
 from backend.copilot.tools.helpers import _charge_block_credits
 from backend.copilot.tools.run_agent import RunAgentTool
@@ -200,6 +206,26 @@ async def test_over_the_ceiling_a_paid_workspace_block_asks(gate, chat):
     assert not decision.allowed and decision.review_id
     _, kwargs = gate.open_review.await_args
     assert kwargs["spend"]["estimate"] == 1_000_000
+
+
+async def test_catalog_gate_holds_the_exact_prepared_quote(gate, chat, service):
+    await _open(chat, ceiling=0)
+    quote = await service.run(**PREPARE)
+    subject = await RunCapabilityTool().gate_subject(
+        "user",
+        service.session,
+        {
+            "id": service.block().id,
+            "input": {"action": "run", "request_id": quote["request_id"]},
+        },
+    )
+    assert (
+        subject and subject.estimate == quote["credits"] * tree.MICRODOLLARS_PER_CREDIT
+    )
+    decision = await _check(subject)
+    assert not decision.allowed and decision.review_id
+    assert gate.open_review.await_args.kwargs["spend"]["estimate"] == subject.estimate
+    assert not service.wallet.debits and not service.submissions
 
 
 async def test_consulting_a_teammate_is_a_paid_read(gate, chat):
