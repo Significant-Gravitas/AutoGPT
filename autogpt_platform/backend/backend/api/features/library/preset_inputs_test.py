@@ -153,7 +153,8 @@ def test_every_preset_input_row_is_built_by_the_bounded_builder():
 
 def test_every_bound_check_names_the_user_it_refuses():
     """A refusal is logged for Sentry, and the user id is what identifies the
-    hit, so a call that omits it leaves a nameless event behind."""
+    hit, so a call that omits it, or passes a literal, leaves a nameless event
+    behind. Whatever expression names the user is the caller's to choose."""
     nameless = set()
     for path in sorted(_BACKEND_ROOT.rglob("*.py")):
         if path.name.endswith("_test.py") or path.name.startswith("test_"):
@@ -163,7 +164,7 @@ def test_every_bound_check_names_the_user_it_refuses():
             if not _is_bound_check_call(node):
                 continue
             named = [kw for kw in cast(ast.Call, node).keywords if kw.arg == "user_id"]
-            if len(named) != 1 or not _is_name(named[0].value, "user_id"):
+            if len(named) != 1 or isinstance(named[0].value, ast.Constant):
                 nameless.add((path.relative_to(_BACKEND_ROOT).as_posix(), node.lineno))
 
     assert nameless == set()
@@ -177,10 +178,6 @@ def _is_bound_check_call(node: ast.AST) -> bool:
     if isinstance(called, ast.Name):
         name = called.id
     return name in (_BUILDER, _CHECK)
-
-
-def _is_name(node: ast.expr, name: str) -> bool:
-    return isinstance(node, ast.Name) and node.id == name
 
 
 def test_from_db_warns_when_the_stored_rows_hit_the_read_cap(caplog):

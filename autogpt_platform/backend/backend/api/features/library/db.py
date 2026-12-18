@@ -2,13 +2,14 @@ import asyncio
 import itertools
 import logging
 from collections.abc import Mapping
-from typing import Literal, LiteralString, NoReturn, Optional, cast
+from typing import Any, Literal, LiteralString, NoReturn, Optional, cast
 
 import fastapi
 import prisma.enums
 import prisma.errors
 import prisma.models
 import prisma.types
+import sentry_sdk
 from starlette.datastructures import Headers
 
 import backend.api.features.store.image_gen as store_image_gen
@@ -2684,6 +2685,8 @@ def check_preset_inputs(entries: Mapping[str, object], *, user_id: str) -> None:
             measured=payload_bytes,
             limit=MAX_PRESET_INPUT_BYTES,
         )
+    # Counted from the serialized payload, so a model counts as the JSON the
+    # row stores rather than as the one object it is here.
     values = _json_value_count(json_loads(payload))
     if values > MAX_PRESET_INPUT_VALUES:
         _refuse_preset_inputs(
@@ -2732,15 +2735,33 @@ def _refuse_preset_inputs(
 ) -> NoReturn:
     """Log the hit before refusing it: Sentry's logging integration raises an
     event at ERROR and above. The inputs are the user's, so only sizes go."""
-    logger.error(
-        f"Refused a preset's inputs: over the {unit} bound",
-        extra={
-            "json_fields": {"user_id": user_id, "measured": measured, "limit": limit}
-        },
-    )
+    with sentry_sdk.isolation_scope() as scope:
+        # A request-scoped integration has attached the request body to this
+        # event already, and `send_default_pii` does not gate it.
+        scope.add_event_processor(_without_request_content)
+        logger.error(
+            f"Refused a preset's inputs: over the {unit} bound",
+            extra={
+                "json_fields": {
+                    "user_id": user_id,
+                    "measured": measured,
+                    "limit": limit,
+                }
+            },
+        )
     raise InvalidInputError(
-        f"A preset's inputs hold at most {limit} {unit}, got {measured}"
+        f"A preset's inputs hold at most {limit:,} {unit}, got {measured:,}"
     )
+
+
+def _without_request_content(event: Any, hint: Any) -> Any:
+    """Drop what a request-scoped integration put on the event, so a refusal
+    carries its sizes and the user's id alone. Runs after it, being added later."""
+    request = event.get("request")
+    if request:
+        for key in ("data", "query_string", "cookies"):
+            request.pop(key, None)
+    return event
 
 
 async def check_preset_count(user_id: str, tx: prisma.Prisma | None = None) -> None:

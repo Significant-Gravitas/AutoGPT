@@ -115,6 +115,8 @@ async def setup_triggered_preset(
 
     # What create_preset stores, checked before any webhook is registered. `payload`
     # is not a row: delivery adds it to the trigger node's mask, counted below.
+    # Setup counts the credential models themselves, because create_preset stores
+    # them whole; an update counts stored_credential_inputs, the shape it writes.
     db.check_preset_text(name, description)
     db.check_preset_inputs({**preset_inputs, **agent_credentials}, user_id=user_id)
     await db.check_preset_count(user_id)

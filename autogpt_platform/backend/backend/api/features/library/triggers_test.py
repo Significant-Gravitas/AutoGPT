@@ -945,12 +945,15 @@ async def test_an_update_at_the_bound_counts_a_credential_as_stored():
         "github": CredentialsMetaInput(id="c-1", provider="github", type="api_key")
     }
     inputs: dict = {"_node_input_mask_trigger": {"repo": "owner/repo"}}
+    # Eight values besides the filler's items: four containers (the measured
+    # list, the mask, the filler, the credential) and four of their values.
+    inputs["filler"] = [0] * (db.MAX_PRESET_INPUT_VALUES - 8)
     stored = {**inputs, **db.stored_credential_inputs(credentials)}
-    # Pad until the stored form sits exactly on the bound. The model carries one
-    # value more, the title the write drops, so counting it would refuse this.
-    inputs["filler"] = [0] * (
-        db.MAX_PRESET_INPUT_VALUES - db._json_value_count(stored) - 1
-    )
+    # The premise, through the check rather than its own counter: the stored
+    # form sits on the bound, so the model's one extra value would refuse this.
+    db.check_preset_inputs(stored, user_id=_USER)
+    with pytest.raises(InvalidInputError, match="inputs hold at most"):
+        db.check_preset_inputs({**stored, "one_more": 0}, user_id=_USER)
 
     with _update_patches(current=_preset(webhook_id="wh-old")) as m:
         await update_triggered_preset(
