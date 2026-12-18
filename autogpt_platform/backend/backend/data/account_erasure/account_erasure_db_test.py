@@ -752,40 +752,47 @@ async def test_the_longest_standing_teammate_takes_the_workflow_whatever_else_th
     member there like any other: they take it, as a plain member would, and
     the member who joined after them doesn't."""
     leaving, owner, heir, newer = [await _account() for _ in range(4)]
-    org = await _org(owner, (leaving, "ACTIVE"), (heir, "ACTIVE"), (newer, "ACTIVE"))
-    team = await _team(org, leaving, heir, newer)
-    await prisma.models.TeamMember.prisma().update(
-        where={"teamId_userId": {"teamId": team, "userId": newer}},
-        data={"joinedAt": datetime.now(UTC) + timedelta(minutes=1)},
-    )
-    if heirs_role == "org billing manager":
-        await prisma.models.OrgMember.prisma().update(
-            where={"orgId_userId": {"orgId": org, "userId": heir}},
-            data={"isBillingManager": True},
+    erased: list[str] = []
+    try:
+        org = await _org(
+            owner, (leaving, "ACTIVE"), (heir, "ACTIVE"), (newer, "ACTIVE")
         )
-    if heirs_role == "team billing manager":
+        team = await _team(org, leaving, heir, newer)
         await prisma.models.TeamMember.prisma().update(
-            where={"teamId_userId": {"teamId": team, "userId": heir}},
-            data={"isBillingManager": True},
+            where={"teamId_userId": {"teamId": team, "userId": newer}},
+            data={"joinedAt": datetime.now(UTC) + timedelta(minutes=1)},
         )
-    workflow = await _agent(leaving, org, team)
+        if heirs_role == "org billing manager":
+            await prisma.models.OrgMember.prisma().update(
+                where={"orgId_userId": {"orgId": org, "userId": heir}},
+                data={"isBillingManager": True},
+            )
+        if heirs_role == "team billing manager":
+            await prisma.models.TeamMember.prisma().update(
+                where={"teamId_userId": {"teamId": team, "userId": heir}},
+                data={"isBillingManager": True},
+            )
+        workflow = await _agent(leaving, org, team)
 
-    assert await close_account(leaving, prisma.enums.AccountDeletionSource.EMAIL)
-    await _erase_rows(leaving)
+        assert await close_account(leaving, prisma.enums.AccountDeletionSource.EMAIL)
+        await _erase_rows(leaving)
+        erased.append(leaving)
 
-    kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
-        where={"id": workflow.id}
-    )
-    who = {heir: "the heir", newer: "the newer member", owner: "the org's owner"}
-    assert who.get(kept.userId, kept.userId) == "the heir"
-    assert (kept.organizationId, kept.teamId) == (org, team)
-    assert await get_graph(
-        workflow.id, None, heir, organization_id=org, team_id=team
-    ), "the heir opens it in the team"
-
-    # The others, the org last with its owner.
-    for user_id in (newer, heir, owner):
-        await _erase_rows(user_id)
+        kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+            where={"id": workflow.id}
+        )
+        who = {heir: "the heir", newer: "the newer member", owner: "the org's owner"}
+        assert who.get(kept.userId, kept.userId) == "the heir"
+        assert (kept.organizationId, kept.teamId) == (org, team)
+        assert await get_graph(
+            workflow.id, None, heir, organization_id=org, team_id=team
+        ), "the heir opens it in the team"
+    finally:
+        # Everyone the test didn't erase, the org last with its owner, so a
+        # failure leaves no account or organization behind either.
+        for user_id in (leaving, newer, heir, owner):
+            if user_id not in erased:
+                await _erase_rows(user_id)
 
 
 async def _team(organization_id: str, *member_ids: str) -> str:

@@ -984,6 +984,18 @@ async def lock_live_org_or_team_permission_scope(
     team_action: TeamAction,
     related_user_ids: list[str] | None = None,
 ) -> RequestContext | None:
+    """Lock the membership scopes of *user_id* and *related_user_ids* in
+    *organization_id*, and *team_id*'s, and read *user_id*'s live context
+    there: their organization's when their role there allows *org_action*,
+    else their team's when their role in *team_id* allows *team_action*. None
+    when they are no longer an active member of the live organization.
+
+    Raises:
+        NotAuthorizedError: they are, but neither role allows it, which is
+            not access they lost: their role in the team when they are in it
+            (`TEAM_ROLE_REFUSAL`), else their role in the organization
+            (`ORG_ROLE_REFUSAL`).
+    """
     await lock_live_org_membership_scopes(
         client,
         organization_id,
@@ -996,11 +1008,11 @@ async def lock_live_org_or_team_permission_scope(
     if check_org_permission(org_ctx, org_action):
         return org_ctx
     team_ctx = await _get_live_context(user_id, organization_id, team_id, client)
-    return (
-        team_ctx
-        if team_ctx is not None and check_team_permission(team_ctx, team_action)
-        else None
-    )
+    if team_ctx is None:
+        raise NotAuthorizedError(ORG_ROLE_REFUSAL)
+    if not check_team_permission(team_ctx, team_action):
+        raise NotAuthorizedError(TEAM_ROLE_REFUSAL)
+    return team_ctx
 
 
 def _unlocked_context(
@@ -1250,6 +1262,17 @@ async def live_resource_access_barrier(
     request_limited: bool = True,
     client: Prisma | None = None,
 ) -> AsyncIterator[bool]:
+    """Whether *user_id* may still have *access* in *organization_id*, and in
+    *team_id* when one is given, read under the scope's locks, which stay
+    held inside. Always for a row in no organization.
+
+    Unlike the permission barriers, False doesn't tell a role refusal from
+    access that is gone, and callers word it as access gone, a row not
+    found, or a row left out. Every live member may view, create and run in
+    their organization and in each team they are in, so for those False is
+    access gone. Only a delete in a team, by someone who isn't its admin, is
+    refused here by role; the routes that delete check that role first, in
+    the team the request names (`requires_resource_permission`)."""
     if organization_id is None:
         yield True
         return
@@ -1337,28 +1360,6 @@ async def live_actor_org_permission_barrier(
 
 
 @asynccontextmanager
-async def live_actor_org_or_team_permission_barrier(
-    user_id: str,
-    organization_id: str,
-    team_id: str,
-    org_action: OrgAction,
-    team_action: TeamAction,
-) -> AsyncIterator[bool]:
-    async with _live_actor_context(user_id, organization_id) as client:
-        async with _one_at_a_time(client):
-            org_ctx = await _get_live_context(user_id, organization_id, None, client)
-            allowed = org_ctx is not None and check_org_permission(org_ctx, org_action)
-            if org_ctx is not None and not allowed:
-                team_ctx = await _get_live_context(
-                    user_id, organization_id, team_id, client
-                )
-                allowed = team_ctx is not None and check_team_permission(
-                    team_ctx, team_action
-                )
-        yield allowed
-
-
-@asynccontextmanager
 async def live_resource_permission_barrier(
     user_id: str,
     organization_id: str | None,
@@ -1389,7 +1390,7 @@ async def live_resource_permission_barrier(
         for_view=only_views(org_action, team_action),
     ) as ctx:
         if ctx is not None:
-            _require_role(ctx, org_action, team_action if team_id else None)
+            _require_role(ctx, org_action, team_action if team_id is not None else None)
         yield ctx is not None
 
 

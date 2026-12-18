@@ -21,6 +21,11 @@ each in the one way listed: the member refused and the billing manager not,
 or the billing manager also seeing everyone's charges, the balance, or that
 they may renew the plan. ``route_sweep.NOT_CALLED`` lists the routes these
 worlds can't call meaningfully, with why; every other route is called.
+
+Being treated alike is not enough where a member is let in: on the routes
+every member uses (``route_sweep.ANCHORS``) both people must get their
+answer, and where billing lets the billing manager in, they must get an
+answer, never a crash. A route that crashes for either fails the sweep.
 """
 
 import json
@@ -35,10 +40,18 @@ from backend.api.request_path.conftest import Accounts
 from backend.api.request_path.member_world import (
     World,
     build_world,
+    deployed_frontend,
     remove_what_sweeps_made,
     token_read_everywhere,
 )
-from backend.api.request_path.route_sweep import Answer, answer, sweep_order
+from backend.api.request_path.route_sweep import (
+    ANCHORS,
+    Answer,
+    answer,
+    crashed,
+    succeeded,
+    sweep_order,
+)
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -76,10 +89,12 @@ ROLE_FLAGS = frozenset({"is_billing_manager"})
 
 @pytest.fixture(autouse=True)
 def deployed_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Organizations on, and the scheduler and every other service the
-    ``server`` fixture runs answering for real, rather than this folder's
-    stand-in for the scheduler."""
+    """Organizations on, the frontend's address a deployment sets (a chat's
+    share link is built from it), and the scheduler and every other service
+    the ``server`` fixture runs answering for real, rather than this
+    folder's stand-in for the scheduler."""
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    deployed_frontend(monkeypatch)
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -145,14 +160,25 @@ async def _sweep(
     billing: dict[str, Billing],
 ) -> list[str]:
     """Every route called as the member and as the billing manager, each in
-    their own world: each route that answers them otherwise than alike, or
-    than *billing* says."""
+    their own world: each route that crashes for either, or answers them
+    otherwise than alike, or than *billing* says, and each route every member
+    uses that doesn't answer both."""
     differences: list[str] = []
     for route in sweep_order():
         as_member = await answer(api, route, member, ROLE_FLAGS)
         as_manager = await answer(api, route, manager, ROLE_FLAGS)
         expected = billing.get(route.key)
-        if not _as_expected(expected, as_member, as_manager):
+        crash = crashed(route, as_member, as_manager)
+        if crash:
+            differences.append(crash)
+        elif route.key in ANCHORS and not (
+            succeeded(as_member) and succeeded(as_manager)
+        ):
+            differences.append(
+                f"{route.key}: every member's answer expected; member "
+                f"{_brief(as_member)}, billing manager {_brief(as_manager)}"
+            )
+        elif not _as_expected(expected, as_member, as_manager):
             differences.append(
                 f"{route.key}: {expected or 'alike'} expected; member "
                 f"{_brief(as_member)}, billing manager {_brief(as_manager)}"
@@ -164,7 +190,13 @@ def _as_expected(expected: Billing | None, member: Answer, manager: Answer) -> b
     if expected is None:
         return member == manager
     if expected == "refused to the member":
-        return member.status == 403 and manager.status not in (401, 403)
+        # The billing manager gets the route's own answer: anything a
+        # request can be told but a refusal of who they are, or a crash.
+        return (
+            member.status == 403
+            and 200 <= manager.status < 500
+            and manager.status not in (401, 403)
+        )
     if member.status != 200 or manager.status != 200:
         return False
     if expected == "everyone's charges":
@@ -211,6 +243,8 @@ def _without(got: Answer, path: tuple[str, ...]) -> Answer:
 
 
 def _brief(got: Answer) -> str:
-    if got.status >= 400 or got.status < 0:
+    if got.crash:
+        return got.crash
+    if got.status >= 400:
         return f"{got.status} {got.detail!r}"
     return f"{got.status} names={got.names} shape={json.dumps(got.shape)[:300]}"
