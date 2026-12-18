@@ -27,6 +27,7 @@ from .local_pc_relay_presence import (
 from .local_pc_relay_protocol import (
     MAX_REAUTH_BYTES,
     REAUTH,
+    REAUTH_CHECK_SECONDS,
     SHIM_RESPONSE_TYPES,
     TOKEN_RECHECK,
     ReauthHandler,
@@ -193,57 +194,52 @@ class RedisShimRelay:
                 response_router.remove_request(message["id"])
                 raise
 
-        async def answer_reauth(raw: str) -> bool:
-            """Handle a REAUTH frame, and say whether *raw* was one.
+        async def answer_reauth(
+            message_id: str, token: str | None
+        ) -> ReauthRejected | None:
+            """Answer a REAUTH with ACK, or with ERROR and return the refusal.
 
             It is answered here and goes no further: it is no response to a
             request, and its token is a secret that must not be routed,
             stored or logged."""
-            if len(raw) > MAX_REAUTH_BYTES or f'"{REAUTH}"' not in raw:
-                return False
             try:
-                message = json.loads(raw)
-            except ValueError:
-                return False
-            if not isinstance(message, dict) or message.get("type") != REAUTH:
-                return False
-            message_id = message.get("id")
-            payload = message.get("payload")
-            token = payload.get("access_token") if isinstance(payload, dict) else None
-            if not isinstance(message_id, str) or not message_id:
-                raise ValueError(
-                    "Local executor envelope must have a non-empty string id"
+                if on_reauth is None or token is None:
+                    raise ReauthRejected("Re-authentication is not supported here.")
+                expires_at = await asyncio.wait_for(
+                    on_reauth(token), REAUTH_CHECK_SECONDS
                 )
-            if on_reauth is None or not isinstance(token, str) or not token:
-                reply = _reauth_error(
-                    message_id, "Re-authentication is not supported here."
+            except ReauthRejected as rejected:
+                refusal = rejected
+            except Exception:
+                # A check that failed or ran out of time says nothing about
+                # the token, so the companion sends it again shortly.
+                logger.warning(
+                    "[LocalPC] Could not check a re-authentication token",
+                    exc_info=True,
+                )
+                refusal = ReauthRejected(
+                    "The platform could not check the new token; try again shortly.",
+                    retryable=True,
                 )
             else:
-                try:
-                    expires_at = await on_reauth(token)
-                except ReauthRejected as exc:
-                    reply = _reauth_error(message_id, str(exc))
-                else:
-                    reply = json.dumps(
-                        {
-                            "type": "ACK",
-                            "id": message_id,
-                            "ts": time.time(),
-                            "payload": {
-                                "ok": True,
-                                "access_token_expires_at": expires_at,
-                            },
-                        }
-                    )
-            await send_to_shim(reply)
-            return True
+                await send_to_shim(_reauth_ack(message_id, expires_at))
+                return None
+            await send_to_shim(_reauth_error(message_id, refusal))
+            return refusal
 
         async def pump_responses() -> None:
             async for raw in websocket.iter_text():
-                if await answer_reauth(raw):
+                reauth = _reauth_request(raw)
+                if reauth is None:
+                    message = validate_envelope(raw, SHIM_RESPONSE_TYPES)
+                    await response_router.route(raw, message)
                     continue
-                message = validate_envelope(raw, SHIM_RESPONSE_TYPES)
-                await response_router.route(raw, message)
+                refusal = await answer_reauth(*reauth)
+                if refusal is not None and refusal.close_code is not None:
+                    # Held to what a new connection would be, this one may
+                    # not go on: closed the way such a connection is refused.
+                    await websocket.close(code=refusal.close_code, reason=str(refusal))
+                    return
 
         async def pump_control() -> None:
             key = stream_key(session_id, presence.connection_id, "control")
@@ -350,14 +346,51 @@ def get_local_pc_relay() -> RedisShimRelay:
     return _relay
 
 
-def _reauth_error(message_id: str, message: str) -> str:
-    """The ERROR answering a REAUTH that was refused. Not fatal: the
-    connection stays up on its old token until that expires."""
+def _reauth_request(raw: str) -> tuple[str, str | None] | None:
+    """The id and token of a REAUTH frame, or None for any other frame. The
+    token is None when the frame carries none that could be one."""
+    if len(raw) > MAX_REAUTH_BYTES or f'"{REAUTH}"' not in raw:
+        return None
+    try:
+        message = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(message, dict) or message.get("type") != REAUTH:
+        return None
+    message_id = message.get("id")
+    if not isinstance(message_id, str) or not message_id:
+        raise ValueError("Local executor envelope must have a non-empty string id")
+    payload = message.get("payload")
+    token = payload.get("access_token") if isinstance(payload, dict) else None
+    return message_id, token if isinstance(token, str) and token else None
+
+
+def _reauth_ack(message_id: str, expires_at: int) -> str:
+    """The ACK taking a REAUTH's token, with when that token runs out."""
+    return json.dumps(
+        {
+            "type": "ACK",
+            "id": message_id,
+            "ts": time.time(),
+            "payload": {"ok": True, "access_token_expires_at": expires_at},
+        }
+    )
+
+
+def _reauth_error(message_id: str, refusal: ReauthRejected) -> str:
+    """The ERROR answering a REAUTH that was refused. ``INTERNAL_ERROR`` when
+    the token could not be checked, so the companion sends it again shortly;
+    ``AUTH_FAILED`` otherwise. Fatal when the connection is closed next; if
+    not, it stays up on its old token until that expires."""
     return json.dumps(
         {
             "type": "ERROR",
             "id": message_id,
             "ts": time.time(),
-            "payload": {"code": "AUTH_FAILED", "message": message, "fatal": False},
+            "payload": {
+                "code": "INTERNAL_ERROR" if refusal.retryable else "AUTH_FAILED",
+                "message": str(refusal),
+                "fatal": refusal.close_code is not None,
+            },
         }
     )

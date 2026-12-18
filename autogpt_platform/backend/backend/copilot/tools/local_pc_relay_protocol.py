@@ -96,17 +96,32 @@ NONTERMINAL_RESPONSE_TYPES = frozenset({"LOCAL_LLM_COMPLETION_CHUNK"})
 # owner's tokens was revoked, so the connection rechecks its own token now.
 TOKEN_RECHECK = "TOKEN_RECHECK"
 # The companion's frame carrying a fresh access token for the connection it is
-# on (PROTOCOL.md, Re-authentication). The relay hands the token to the
+# on (PROTOCOL.md, Token renewal). The relay hands the token to the
 # connection's owner, who decides, and answers ACK or ERROR; it is never
 # forwarded or stored, and the token never reaches a log.
 REAUTH = "REAUTH"
 # A REAUTH frame is a short token in an envelope; a frame this size that names
-# the type is looked at, so the common large frame is not parsed twice.
-MAX_REAUTH_BYTES = 8 * 1024
+# the type is looked at, so the common large frame is not parsed twice. Twice
+# the longest token the companion sends (8 KiB), so every REAUTH it can send
+# is looked at, envelope and all.
+MAX_REAUTH_BYTES = 16 * 1024
+# How long checking a REAUTH's token may hold the connection's replies.
+REAUTH_CHECK_SECONDS = 10.0
 
 
 class ReauthRejected(Exception):
-    """The new token was refused; the message says why, for the companion."""
+    """The new token was refused; the message says why, for the companion.
+
+    ``retryable``: the token could not be checked, so the companion may send
+    it again shortly. ``close_code``: the connection may not go on at all,
+    and is closed with this code once the companion is told."""
+
+    def __init__(
+        self, message: str, *, retryable: bool = False, close_code: int | None = None
+    ) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+        self.close_code = close_code
 
 
 # Takes the new token and returns when it expires (epoch seconds), or raises

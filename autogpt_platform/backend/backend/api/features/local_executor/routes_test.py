@@ -27,9 +27,11 @@ real OAuth + PKCE flow is exercised in oauth_test.py.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock, patch
 
@@ -45,6 +47,7 @@ from backend.api.features.local_executor.websocket import _deny, _receive_hello
 from backend.copilot.model import (
     ChatSessionInfo,
     ChatSessionMetadata,
+    CloudExecutionTargetMetadata,
     LocalExecutionTargetMetadata,
 )
 from backend.copilot.tools import local_pc_shim as shim_module
@@ -58,15 +61,18 @@ def _envelope(msg_type: str, payload: dict, msg_id: str = "test-msg") -> str:
     return json.dumps({"type": msg_type, "id": msg_id, "ts": 0.0, "payload": payload})
 
 
-def _reauth_hello(capabilities: list[str]) -> str:
+def _reauth_hello(capabilities: list[str], *, machine: bool = False) -> str:
+    """A HELLO for sess-1's connection, or with *machine* the machine's own."""
     return _envelope(
         "HELLO",
         {
             "machine_id": "m-uuid",
             "platform": "darwin",
             "arch": "arm64",
-            "allowed_root": "/Users/test/ws",
-            "capabilities": capabilities,
+            "allowed_root": None if machine else "/Users/test/ws",
+            "capabilities": (
+                [*capabilities, "directory_browse"] if machine else capabilities
+            ),
             "protocol_version": "2.0",
         },
     )
@@ -83,6 +89,7 @@ def _make_app() -> FastAPI:
     return app
 
 
+_WEBSOCKET = "backend.api.features.local_executor.websocket"
 _FAKE_TOKEN_INFO = TokenIntrospectionResult(
     active=True,
     client_id="autogpt-local-executor",
@@ -115,6 +122,17 @@ def _owned_session(session_id: str, user_id: str) -> ChatSessionInfo:
                 root_grant="root-grant",
             )
         ),
+    )
+
+
+def _cloud_session(session_id: str, user_id: str) -> ChatSessionInfo:
+    """The chat, moved off the Local PC to run in the cloud."""
+    return _owned_session(session_id, user_id).model_copy(
+        update={
+            "metadata": ChatSessionMetadata(
+                execution_target=CloudExecutionTargetMetadata()
+            )
+        }
     )
 
 
@@ -424,17 +442,26 @@ class TestHandshake:
     ):
         """The hourly drop: the platform closed the connection when the token it
         opened with ran out. A fresh token sent on the open connection moves
-        that expiry, so the connection stays up."""
+        that expiry, so the connection stays up. The clock is the test's, and
+        passes the first token's end only once the fresh one is taken."""
         client = TestClient(_make_app())
-        first = _FAKE_TOKEN_INFO.model_copy(update={"exp": int(time.time()) + 2})
-        fresh = _FAKE_TOKEN_INFO.model_copy(update={"exp": int(time.time()) + 3600})
+        clock = SimpleNamespace(now=1_000_000.0)
+        first = _FAKE_TOKEN_INFO.model_copy(update={"exp": 1_000_030})
+        fresh = _FAKE_TOKEN_INFO.model_copy(update={"exp": 1_003_600})
+        checked_past_the_first_end = threading.Event()
 
         def introspect(token: str, **_kwargs: object) -> TokenIntrospectionResult:
-            return fresh if token == "fresh-token" else first
+            if token != "fresh-token":
+                return first
+            if clock.now > first.exp:
+                checked_past_the_first_end.set()
+            return fresh
 
-        with patch(
-            "backend.api.features.local_executor.websocket.introspect_token",
-            side_effect=introspect,
+        with (
+            patch(f"{_WEBSOCKET}.wall_clock", lambda: clock.now),
+            patch(f"{_WEBSOCKET}._TOKEN_RECHECK_SECONDS", 0.05),
+            patch(f"{_WEBSOCKET}.introspect_token", side_effect=introspect),
+            patch(f"{_WEBSOCKET}.local_executor_turned_off", return_value=False),
         ):
             with client.websocket_connect(
                 "/ws/local-executor/sess-1", headers=_AUTH_HEADERS
@@ -451,12 +478,61 @@ class TestHandshake:
                     "ok": True,
                     "access_token_expires_at": fresh.exp,
                 }
-                # Past the first token's expiry, still connected: asked again.
-                time.sleep(3)
+                clock.now = first.exp + 1.0
+                # The watch has looked at the connection since, past the first
+                # token's end, and it is still up: it answers another frame.
+                assert checked_past_the_first_end.wait(10)
                 ws.send_text(
                     _envelope("REAUTH", {"access_token": "fresh-token"}, "r-2")
                 )
                 assert json.loads(ws.receive_text())["id"] == "r-2"
+
+    @pytest.mark.parametrize(
+        ("path", "what_changed"),
+        [
+            ("/ws/local-executor/sess-1", "Local PC turned off"),
+            ("/ws/local-executor/sess-1", "the chat moved to the cloud"),
+            ("/ws/local-executor", "Local PC turned off"),
+        ],
+    )
+    def test_reauth_ends_a_connection_that_may_no_longer_be_held(
+        self, _patched_introspect, _fresh_manager, path: str, what_changed: str
+    ):
+        """Renewed on the open connection every hour, a connection used to
+        outlive the rollout switch, and the chat binding, that the handshake
+        holds a new one to. A REAUTH runs the handshake's checks, and ends the
+        connection with the refusal a new one gets."""
+        client = TestClient(_make_app())
+        machine = path == "/ws/local-executor"
+        with (
+            patch(f"{_WEBSOCKET}.is_local_executor_enabled", return_value=True) as on,
+            patch(
+                f"{_WEBSOCKET}.get_chat_session_metadata", side_effect=_owned_session
+            ) as chats,
+            patch(f"{_WEBSOCKET}.local_executor_turned_off", return_value=False),
+            patch(
+                f"{_WEBSOCKET}.get_local_pc_relay",
+                return_value=RedisShimRelay(FakeRedis()),
+            ),
+        ):
+            with client.websocket_connect(path, headers=_AUTH_HEADERS) as ws:
+                ws.send_text(_reauth_hello(["files", "token_refresh"], machine=machine))
+                assert json.loads(ws.receive_text())["type"] == "HELLO_ACK"
+                if what_changed == "Local PC turned off":
+                    on.return_value = False
+                else:
+                    chats.side_effect = _cloud_session
+                ws.send_text(_envelope("REAUTH", {"access_token": "test-token"}, "r-1"))
+                reply = json.loads(ws.receive_text())
+                assert reply["type"] == "ERROR" and reply["id"] == "r-1"
+                assert reply["payload"]["code"] == "AUTH_FAILED"
+                assert reply["payload"]["fatal"] is True
+                # Closed after it: a frame sent now gets no answer, only the
+                # close, where an open connection would answer it.
+                ws.send_text(_envelope("REAUTH", {"access_token": "test-token"}, "r-2"))
+                with pytest.raises(WebSocketDisconnect) as closed:
+                    ws.receive_text()
+        assert closed.value.code == 4403
 
     def test_reauth_with_another_users_token_is_refused_and_changes_nothing(
         self, _patched_introspect, _fresh_manager

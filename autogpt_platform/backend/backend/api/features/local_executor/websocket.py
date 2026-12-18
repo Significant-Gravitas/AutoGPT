@@ -9,11 +9,10 @@ import logging
 import time
 import uuid
 from asyncio import sleep
-from dataclasses import dataclass
 from time import time as wall_clock
 
 from fastapi import APIRouter, WebSocket
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from backend.api.features.local_executor.gating import (
     is_local_executor_enabled,
@@ -76,65 +75,77 @@ class ShimIdentity(BaseModel):
     user_id: str
     client_id: str
     expires_at: int
-    token: str | None = None
+    token: str = Field(repr=False)
     execution_target: LocalExecutionTargetMetadata | None = None
 
-    def access_watch(self) -> AccessWatch:
+    def access_watch(self, session_id: str | None) -> AccessWatch:
         return AccessWatch(
             user_id=self.user_id,
             client_id=self.client_id,
             expires_at=self.expires_at,
             token=self.token,
+            session_id=session_id,
         )
 
 
-@dataclass
-class AccessWatch:
+class AccessWatch(BaseModel):
     """The access token one connection is held to, and when it runs out.
 
     A connection starts with the token it opened with. REAUTH swaps in a
     fresh one for the same owner, so the connection outlives its first
     token instead of being closed at its expiry for a reconnect.
-    ``token`` is None where the token is read from the handshake header.
+    ``session_id`` is the chat a chat's connection is for, None for the
+    machine's own.
     """
 
     user_id: str
     client_id: str
     expires_at: int
-    token: str | None = None
+    token: str = Field(repr=False)
+    session_id: str | None = None
 
     async def accept_reauth(self, token: str) -> int:
         """Switch to *token*, and return when it expires.
 
-        The new token must belong to the same owner and companion, carry the
-        Local PC scope and still be live; the connection keeps its old token
-        otherwise, and the refusal says why in words the companion logs.
+        The new token goes through the handshake's own checks, for the same
+        owner and companion. One that fails them is refused, and the
+        connection keeps its old token. A token that passes them while the
+        connection itself may no longer be held (Local PC turned off for its
+        owner, the chat no longer bound to a Local PC) ends the connection,
+        as a new one would be refused. A refusal says why in words the
+        companion logs; a check that could not be made raises what it raised.
         """
         try:
-            info = await introspect_token(token, token_type_hint="access_token")
-        except Exception:
-            logger.warning(
-                "[LocalPC] Could not introspect a re-authentication token",
-                exc_info=True,
-            )
-            raise ReauthRejected(
-                "The platform could not check the new token; try again shortly."
-            ) from None
-        if (
-            not info.active
-            or info.token_type != "access_token"
-            or info.exp is None
-            or info.exp <= int(wall_clock())
-        ):
-            raise ReauthRejected("The new token is not active.")
-        if info.user_id != self.user_id or info.client_id != self.client_id:
+            owner = await _check_token(token)
+        except AccessRefused as refusal:
+            raise ReauthRejected(refusal.detail) from None
+        if owner.user_id != self.user_id or owner.client_id != self.client_id:
             # Never another account's token on this account's connection.
             raise ReauthRejected("The new token belongs to another sign-in.")
-        if LOCAL_EXECUTOR_SCOPE not in (info.scopes or []):
-            raise ReauthRejected("The new token lacks the Local PC permission.")
+        try:
+            await _check_connection_allowed(self.user_id, self.session_id)
+        except AccessRefused as refusal:
+            raise ReauthRejected(
+                refusal.detail, close_code=refusal.close_code
+            ) from None
         self.token = token
-        self.expires_at = info.exp
-        return info.exp
+        self.expires_at = owner.expires_at
+        return owner.expires_at
+
+
+class AccessRefused(Exception):
+    """A token or connection the handshake refuses: the handshake-failure
+    metric's label, the HTTP status and WebSocket close code it is refused
+    with, and the detail the companion is told."""
+
+    def __init__(
+        self, failure: str, status_code: int, close_code: int, detail: str
+    ) -> None:
+        super().__init__(detail)
+        self.failure = failure
+        self.status_code = status_code
+        self.close_code = close_code
+        self.detail = detail
 
 
 @router.websocket("/ws/local-executor")
@@ -161,7 +172,7 @@ async def local_executor_machine_ws(websocket: WebSocket) -> None:
     relay_hello["allowed_root"] = None
     relay_hello["connection_kind"] = "machine"
     token_recheck = asyncio.Event()
-    watch = identity.access_watch()
+    watch = identity.access_watch(None)
     relay_task = asyncio.create_task(
         get_local_pc_relay().serve_websocket(
             scope_id,
@@ -223,7 +234,7 @@ async def local_executor_ws(
     )
 
     token_recheck = asyncio.Event()
-    watch = identity.access_watch()
+    watch = identity.access_watch(session_id)
     relay_task = asyncio.create_task(
         manager.serve_websocket(
             session_id,
@@ -308,57 +319,17 @@ async def _authenticate_connection(
         return None
 
     try:
-        token_info = await introspect_token(token, token_type_hint="access_token")
-        allowed_client_id = ChatConfig().local_pc_executor_oauth_client_id
-        now = int(time.time())
-        if (
-            not token_info.active
-            or token_info.token_type != "access_token"
-            or not token_info.user_id
-            or token_info.client_id != allowed_client_id
-            or token_info.exp is None
-            or token_info.exp <= now
-        ):
-            record_handshake_failure("invalid_token")
-            await _deny(websocket, 401, "Invalid or expired token", close_code=4401)
-            return None
-        if LOCAL_EXECUTOR_SCOPE not in (token_info.scopes or []):
-            # A valid token without the scope: refreshing it keeps its scopes,
-            # so 403, which the companion does not retry.
-            record_handshake_failure("missing_scope")
-            await _deny(
-                websocket,
-                403,
-                "This computer's sign-in does not include the Local PC permission. "
-                "Run `autogpt-shim auth` again.",
-                close_code=4403,
-            )
-            return None
-        user_id = token_info.user_id
-        client_id = token_info.client_id
-        assert client_id is not None
-        execution_target = None
-        if session_id is not None:
-            session = await get_chat_session_metadata(session_id, user_id)
-            if session is None or session.metadata.execution_target.kind != "local":
-                record_handshake_failure("session_access_denied")
-                await _deny(
-                    websocket,
-                    403,
-                    "Session is not bound to this Local PC executor",
-                    close_code=4403,
-                )
-                return None
-            execution_target = session.metadata.execution_target
-        if not await is_local_executor_enabled(user_id):
-            record_handshake_failure("feature_disabled")
-            await _deny(
-                websocket,
-                403,
-                "Local PC executor is not enabled",
-                close_code=4403,
-            )
-            return None
+        identity = await _check_token(token)
+        execution_target = await _check_connection_allowed(identity.user_id, session_id)
+    except AccessRefused as refusal:
+        record_handshake_failure(refusal.failure)
+        await _deny(
+            websocket,
+            refusal.status_code,
+            refusal.detail,
+            close_code=refusal.close_code,
+        )
+        return None
     except Exception:
         record_handshake_failure("auth_error")
         logger.exception(
@@ -368,13 +339,66 @@ async def _authenticate_connection(
         await _deny(websocket, 503, "Authentication unavailable", close_code=4500)
         return None
 
+    return identity.model_copy(update={"execution_target": execution_target})
+
+
+async def _check_token(token: str) -> ShimIdentity:
+    """Who *token* lets hold a Local PC connection, and until when: an
+    active, unexpired access token for a user, issued to the companion's
+    OAuth client, with the Local PC scope. The handshake's check, and a
+    REAUTH's for the token that replaces it; raises AccessRefused."""
+    info = await introspect_token(token, token_type_hint="access_token")
+    allowed_client_id = ChatConfig().local_pc_executor_oauth_client_id
+    if (
+        not info.active
+        or info.token_type != "access_token"
+        or not info.user_id
+        or info.client_id != allowed_client_id
+        or info.exp is None
+        or info.exp <= int(wall_clock())
+    ):
+        raise AccessRefused("invalid_token", 401, 4401, "Invalid or expired token")
+    if LOCAL_EXECUTOR_SCOPE not in (info.scopes or []):
+        # A valid token without the scope: refreshing it keeps its scopes,
+        # so 403, which the companion does not retry.
+        raise AccessRefused(
+            "missing_scope",
+            403,
+            4403,
+            "This computer's sign-in does not include the Local PC permission. "
+            "Run `autogpt-shim auth` again.",
+        )
     return ShimIdentity(
-        user_id=user_id,
-        client_id=client_id,
-        expires_at=token_info.exp,
+        user_id=info.user_id,
+        client_id=allowed_client_id,  # the token's, as checked above
+        expires_at=info.exp,
         token=token,
-        execution_target=execution_target,
     )
+
+
+async def _check_connection_allowed(
+    user_id: str, session_id: str | None
+) -> LocalExecutionTargetMetadata | None:
+    """Whether *user_id* may hold a Local PC connection: for a chat's, the
+    chat is theirs and bound to a Local PC, and that binding is returned;
+    and the Local PC executor is on for them. The handshake's check, and a
+    REAUTH's for a connection already open; raises AccessRefused."""
+    execution_target = None
+    if session_id is not None:
+        session = await get_chat_session_metadata(session_id, user_id)
+        if session is None or session.metadata.execution_target.kind != "local":
+            raise AccessRefused(
+                "session_access_denied",
+                403,
+                4403,
+                "Session is not bound to this Local PC executor",
+            )
+        execution_target = session.metadata.execution_target
+    if not await is_local_executor_enabled(user_id):
+        raise AccessRefused(
+            "feature_disabled", 403, 4403, "Local PC executor is not enabled"
+        )
+    return execution_target
 
 
 async def _deny(
@@ -407,7 +431,7 @@ async def _deny(
 
 async def _close_when_access_ends(
     websocket: WebSocket,
-    access: AccessWatch | int,
+    watch: AccessWatch,
     recheck: asyncio.Event | None = None,
     *,
     user_id: str | None = None,
@@ -424,20 +448,21 @@ async def _close_when_access_ends(
     A token that has expired closes with 4401 however that is noticed: the
     companion renews it and reconnects, where 4428 ends its sign-in.
 
-    ``access`` is the connection's AccessWatch, or just an expiry for a
-    connection that holds its handshake token. A REAUTH moves the watch's
-    expiry on, so the connection runs past the token it opened with; the
-    expiry is read afresh at each step for that."""
-    watch = (
-        access
-        if isinstance(access, AccessWatch)
-        else AccessWatch(user_id="", client_id="", expires_at=access)
-    )
+    A REAUTH moves the watch to a new token and its expiry, so the
+    connection runs past the token it opened with: both are read afresh at
+    each step, and a lookup the swap overtook says nothing about the token
+    the connection now holds."""
     while (remaining := watch.expires_at - wall_clock()) > 0:
         await _wait_for_recheck(recheck, min(remaining, _TOKEN_RECHECK_SECONDS))
         if watch.expires_at - wall_clock() <= 0:
             break
-        if not await _token_still_active(websocket, watch):
+        token = watch.token
+        active = await _token_still_active(token)
+        if watch.token != token:
+            # Swapped during the lookup. The new token was checked as it
+            # came in; the next step looks it up again.
+            continue
+        if not active:
             if watch.expires_at - wall_clock() <= 0:
                 # It ran out while it was looked up, and the lookup calls an
                 # expired token inactive too.
@@ -462,13 +487,7 @@ async def _wait_for_recheck(recheck: asyncio.Event | None, timeout: float) -> No
     recheck.clear()
 
 
-async def _token_still_active(
-    websocket: WebSocket, watch: AccessWatch | None = None
-) -> bool:
-    token = watch.token if watch is not None and watch.token else None
-    token = token or _bearer_token(websocket)
-    if token is None:
-        return False
+async def _token_still_active(token: str) -> bool:
     try:
         info = await introspect_token(token, token_type_hint="access_token")
     except Exception:
