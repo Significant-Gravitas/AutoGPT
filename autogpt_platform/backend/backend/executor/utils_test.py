@@ -483,6 +483,40 @@ def test_validate_exec_sets_a_linked_field_of_a_node_defined_object_input(
     assert data["payload"] == {"title": "linked", "body": "typed"}
 
 
+@pytest.mark.parametrize(
+    "tool_input_schema",
+    [
+        True,
+        "not a schema",
+        {"properties": ["payload"]},
+        {"properties": {"payload": True}},
+        {"properties": {"payload": False}},
+        {"properties": {"payload": {"$ref": "#/$defs/P"}}, "$defs": {"P": True}},
+        {"properties": {"payload": {"type": "object"}}, "$defs": ["P"]},
+    ],
+)
+def test_validate_exec_takes_a_link_into_a_node_schema_that_is_not_an_object(
+    tool_input_schema: object,
+):
+    """JSON Schema allows `true` and `false`, and a node's schema is outside input."""
+    link = Link(
+        source_id="source",
+        source_name="output",
+        sink_id="sink",
+        sink_name="payload_@_x",
+    )
+    node = Node(
+        id=link.sink_id,
+        block_id=MCPToolBlock().id,
+        input_default={"tool_input_schema": tool_input_schema},
+        input_links=[link],
+    )
+
+    data, message = validate_exec(node, {link.sink_name: "linked"})
+
+    assert data is not None, message
+
+
 def test_validate_exec_keeps_an_attribute_link_into_an_untyped_input():
     link = Link(
         source_id="source",

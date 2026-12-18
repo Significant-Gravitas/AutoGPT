@@ -506,12 +506,6 @@ class BlockSchema(BaseModel):
         return result
 
     @classmethod
-    def get_input_schema(cls, data: BlockInput) -> dict[str, Any]:
-        """The schema of the inputs a node of this block takes: the block's own, by
-        default; a sub-agent's or an MCP tool's comes from the node."""
-        return cls.jsonschema()
-
-    @classmethod
     def get_input_defaults(cls, data: BlockInput) -> BlockInput:
         return data  # Return as is, by default.
 

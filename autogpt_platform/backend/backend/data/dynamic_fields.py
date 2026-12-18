@@ -504,6 +504,31 @@ def merge_execution_input(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+# Block ID → the node field holding the schema of the inputs its nodes define for
+# themselves: a sub-agent's workflow inputs and an MCP tool's arguments.
+NODE_INPUT_SCHEMA_FIELDS = {
+    "e189baac-8c20-45a1-94a7-55177ea42565": "input_schema",  # AgentExecutorBlock
+    "a0a4b1c2-d3e4-4f56-a7b8-c9d0e1f2a3b4": "tool_input_schema",  # MCPToolBlock
+}
+
+
+def node_input_schema(
+    block_id: str, block_input_schema: dict[str, Any], input_default: dict[str, Any]
+) -> dict[str, Any]:
+    """
+    The schema of a node's inputs: its block's, with the fields a sub-agent or MCP
+    tool node defines for itself, and their `$defs`, on top.
+    """
+    field = NODE_INPUT_SCHEMA_FIELDS.get(block_id)
+    own = input_default.get(field) if field else None
+    if not isinstance(own, dict):
+        return block_input_schema
+    return {
+        **own,
+        "properties": {**_properties(block_input_schema), **_properties(own)},
+    }
+
+
 def object_attributes_as_keys(
     data: dict[str, Any], input_schema: dict[str, Any]
 ) -> dict[str, Any]:
@@ -514,15 +539,21 @@ def object_attributes_as_keys(
     """
     if not any(OBJC_SPLIT in key for key in data):
         return data
-    properties = input_schema.get("properties") or {}
+    properties = _properties(input_schema)
     targets = {
         f"#/{section}/{name}": schema
         for section in ("$defs", "definitions")
-        for name, schema in (input_schema.get(section) or {}).items()
+        if isinstance(defs := input_schema.get(section), dict)
+        for name, schema in defs.items()
     }
     return {
         _as_dict_key(key, properties, targets): value for key, value in data.items()
     }
+
+
+def _properties(schema: dict[str, Any]) -> dict[str, Any]:
+    properties = schema.get("properties")
+    return properties if isinstance(properties, dict) else {}
 
 
 def _as_dict_key(pin: str, properties: dict[str, Any], targets: dict[str, Any]) -> str:
@@ -539,8 +570,7 @@ def _as_dict_key(pin: str, properties: dict[str, Any], targets: dict[str, Any]) 
     schema = properties.get(base)
     path = base
     for delim, ident in tokens:
-        if schema is not None:
-            schema = _with_refs_followed(schema, targets)
+        schema = _with_refs_followed(schema, targets)
         if delim == OBJC_SPLIT and schema is not None and _is_object_valued(schema):
             delim = DICT_SPLIT
         path += delim + ident
@@ -550,10 +580,10 @@ def _as_dict_key(pin: str, properties: dict[str, Any], targets: dict[str, Any]) 
 
 # Refs are followed one level below the step the walk is on, so nested and recursive
 # models are followed as deep as the pin goes; a remote ref is never fetched.
-def _with_refs_followed(
-    schema: dict[str, Any], targets: dict[str, Any]
-) -> dict[str, Any]:
+def _with_refs_followed(schema: Any, targets: dict[str, Any]) -> dict[str, Any] | None:
     schema = _children_followed(schema, targets)
+    if not isinstance(schema, dict):
+        return None  # JSON Schema allows `true` and `false`; neither types the value
     for key in ("anyOf", "oneOf", "allOf"):
         if isinstance(members := schema.get(key), list):
             schema[key] = [_children_followed(m, targets) for m in members]

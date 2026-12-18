@@ -4,12 +4,14 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
+from backend.blocks import get_blocks
 from backend.blocks._base import BlockSchemaInput
 from backend.data.dynamic_fields import (
     DICT_SPLIT,
     MAX_DYNAMIC_LIST_INDEX,
     MAX_DYNAMIC_PATH_LENGTH,
     MAX_DYNAMIC_PATH_TOKENS,
+    NODE_INPUT_SCHEMA_FIELDS,
     assert_safe_pin_name,
     get_dynamic_field_description,
     get_dynamic_field_schema,
@@ -429,6 +431,23 @@ def test_an_attribute_step_follows_local_refs(pin: str, expected: str):
         "$defs": {"Node": node},
     }
     assert object_attributes_as_keys({pin: 1}, schema) == {expected: 1}
+
+
+def test_node_input_schema_fields_name_every_block_that_defines_its_own_inputs():
+    """A block whose nodes define their own inputs overrides `get_input_schema`;
+    the map must name each such block and the node field its override reads."""
+    schemas = {
+        block_id: block().input_schema for block_id, block in get_blocks().items()
+    }
+    overriding = {
+        block_id: schema
+        for block_id, schema in schemas.items()
+        if "get_input_schema" in vars(schema)
+    }
+    assert set(overriding) == set(NODE_INPUT_SCHEMA_FIELDS)
+    for block_id, schema in overriding.items():
+        field = NODE_INPUT_SCHEMA_FIELDS[block_id]
+        assert schema.get_input_schema({field: {"marker": 1}}) == {"marker": 1}
 
 
 class _Name(BaseModel):

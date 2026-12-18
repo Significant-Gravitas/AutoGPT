@@ -48,6 +48,7 @@ from backend.data.db_accessors import spend_approval_db
 from backend.data.dynamic_fields import (
     apply_input_defaults,
     merge_execution_input,
+    node_input_schema,
     object_attributes_as_keys,
 )
 from backend.data.execution import (
@@ -519,9 +520,10 @@ def validate_exec(
     input_default = schema.get_input_defaults(node.input_default)
     data = apply_input_defaults(data, input_default)
     if resolve_input:
-        data = merge_execution_input(
-            object_attributes_as_keys(data, schema.get_input_schema(node.input_default))
+        input_schema = node_input_schema(
+            node.block_id, schema.jsonschema(), node.input_default
         )
+        data = merge_execution_input(object_attributes_as_keys(data, input_schema))
 
     # An optional credentials field holding an id-less object (e.g. `{}`) means
     # "not configured". Treat it like an unset field so it doesn't fail the

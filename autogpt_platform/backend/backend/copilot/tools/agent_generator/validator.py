@@ -14,6 +14,7 @@ from backend.data.dynamic_fields import (
     assert_safe_pin_name,
     extract_base_field_name,
     is_dynamic_field,
+    node_input_schema,
     parse_dynamic_field,
 )
 
@@ -510,22 +511,13 @@ class AgentValidator:
 
         def get_input_props(node: dict[str, Any]) -> dict[str, Any]:
             block_id = node.get("block_id", "")
-            if block_id in (AGENT_EXECUTOR_BLOCK_ID, MCP_TOOL_BLOCK_ID):
-                input_default = node.get("input_default", {})
-                dynamic_input_schema_field = (
-                    "input_schema"
-                    if block_id == AGENT_EXECUTOR_BLOCK_ID
-                    else "tool_input_schema"  # MCPToolBlock
-                )
-                dynamic_input_schema = input_default.get(dynamic_input_schema_field, {})
-                if not isinstance(dynamic_input_schema, dict):
-                    dynamic_input_schema = {}
-                dynamic_props = dynamic_input_schema.get("properties", {})
-                if not isinstance(dynamic_props, dict):
-                    dynamic_props = {}
-                static_props = block_input_schemas.get(block_id, {})
-                return {**static_props, **dynamic_props}
-            return block_input_schemas.get(block_id, {})
+            input_default = node.get("input_default")
+            schema = node_input_schema(
+                block_id,
+                {"properties": block_input_schemas.get(block_id, {})},
+                input_default if isinstance(input_default, dict) else {},
+            )
+            return schema["properties"]
 
         def check_nested_input(
             input_props: dict[str, Any],
