@@ -18,6 +18,7 @@ from backend.api.features.store import exceptions as store_exceptions
 from backend.api.features.store import media as store_media
 from backend.api.features.store import submission_media
 from backend.api.live_auth import (
+    require_live_org_role,
     requires_live_org_permission,
     requires_live_spend_view,
 )
@@ -25,11 +26,7 @@ from backend.api.org_rollout import org_rollout_cleanup
 from backend.data import org_spend
 from backend.data.entitlement import covering_org_to_open
 from backend.data.spend_view import SpendView
-from backend.data.tenancy import (
-    ORG_ROLE_REFUSAL,
-    live_org_context_barrier,
-    live_org_permission_barrier,
-)
+from backend.data.tenancy import live_org_context_barrier, live_org_permission_barrier
 from backend.util.settings import Settings
 
 from . import db as org_db
@@ -251,10 +248,7 @@ async def upload_org_avatar(
     await require_org_collaboration(ctx.user_id)
     _verify_org_path(ctx, org_id)
     async with live_org_context_barrier(ctx.user_id, org_id) as live_ctx:
-        if live_ctx is None:
-            raise HTTPException(403, detail="Organization access was revoked")
-        if not check_org_permission(live_ctx, OrgAction.RENAME_ORG):
-            raise HTTPException(403, detail=ORG_ROLE_REFUSAL)
+        require_live_org_role(live_ctx, OrgAction.RENAME_ORG)
         if file.content_type not in store_media.ALLOWED_IMAGE_TYPES:
             raise HTTPException(
                 400,

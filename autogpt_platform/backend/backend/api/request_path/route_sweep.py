@@ -12,6 +12,12 @@ answers from two worlds built alike compare: the status, and for a JSON body
 its shape (keys, list lengths, the type of each text and the value of each
 flag and number), which of the world's rows it names, by their part in the
 world, and its error message with those ids in it named the same way.
+
+A route that raised, hung or answered 5xx gave no answer to compare, so a
+sweep fails on it (`crashed`), whoever it gave it to, unless it needs a
+service the test stack doesn't run (`NEEDS_A_SERVICE`). On the routes every
+member uses (`ANCHORS`) a sweep also asks that the member got their answer,
+so a change that refuses everyone can't pass as treating them alike.
 """
 
 import asyncio
@@ -40,7 +46,45 @@ NOT_CALLED: dict[str, str] = {
         "starts a turn in the copilot executor, which no test here runs; the "
         "chat's deletion then waits for that turn to stop"
     ),
+    "GET /api/chat/schema/tool-responses": (
+        "exists only to put the tool responses' types in the OpenAPI schema, "
+        "and answers 501 to every call"
+    ),
+    "POST /api/experts/avatars/generations": (
+        "generates an image with the deployment's paid model key, which CI "
+        "sets, and the request waits for it to finish"
+    ),
 }
+
+# Routes whose answer needs a service the test stack doesn't run, each with
+# which. They are called like every other route, and checked as every other
+# is, but the error their call ends in for whoever gets that far, an
+# exception or a 5xx, is that service missing rather than a crash.
+NEEDS_A_SERVICE: dict[str, str] = {
+    "POST /api/chat/sessions": (
+        "a chat model provider: an Anthropic, OpenRouter or local model's key"
+    ),
+    "PUT /api/chat/sessions/{session_id}/connection": (
+        "a chat model provider: an Anthropic, OpenRouter or local model's key"
+    ),
+    "POST /api/chat/sessions/{session_id}/desktop": "E2B, which runs the desktop",
+    "POST /api/experts/{expert_id}/computer/desktop": "E2B, which runs the desktop",
+    "POST /api/otto/ask": "the Otto service it forwards to (OTTO_API_URL)",
+    "GET /api/integrations/ayrshare/sso_url": "Ayrshare, with the platform's key",
+    "POST /api/credits/stripe_webhook": "Stripe, which signs the webhook",
+    "POST /api/email/mailerlite/webhook": "MailerLite, which signs the webhook",
+}
+
+# Routes every member gets an answer from, about their own rows: the
+# workflows and the library they see, their chat and their run.
+ANCHORS = frozenset(
+    {
+        "GET /api/graphs",
+        "GET /api/library/agents",
+        "GET /api/chat/sessions/{session_id}",
+        "GET /api/graphs/{graph_id}/executions/{graph_exec_id}",
+    }
+)
 
 # Called after every other route: each ends the caller's access to the
 # organization or team the other calls are made in.
@@ -68,6 +112,8 @@ class Answer(BaseModel):
     shape: Any = None
     names: list[str] = []
     detail: str = ""
+    # Why there was no response at all: the route raised, or hung.
+    crash: str = ""
 
 
 class Caller(Protocol):
@@ -102,8 +148,9 @@ def sweep_order() -> list[Route]:
     then changes, then deletions, then what ends the caller's access, so
     that nothing a call changes takes away what a later one is about."""
     keys = {route.key for route in web_routes()}
-    listed = NOT_CALLED.keys() | ENDS_ACCESS
+    listed = NOT_CALLED.keys() | NEEDS_A_SERVICE.keys() | ENDS_ACCESS | ANCHORS
     assert listed <= keys, f"listed routes the app doesn't have: {listed - keys}"
+    assert not NOT_CALLED.keys() & (NEEDS_A_SERVICE.keys() | ANCHORS)
     return sorted(
         (route for route in web_routes() if route.key not in NOT_CALLED),
         key=_phase,
@@ -117,14 +164,35 @@ async def answer(
     unread: frozenset[str] = frozenset(),
 ) -> Answer:
     """*route* called as *caller*, its answer read with the fields named in
-    *unread* left unread. A route that hangs or raises answers that."""
+    *unread* left unread. A route that hangs or raises gives no response:
+    its answer says which (`Answer.crash`)."""
+    deadline = asyncio.timeout(CALL_TIMEOUT)
     try:
-        async with asyncio.timeout(CALL_TIMEOUT):
+        async with deadline:
             return await _call(api, route, caller, unread)
-    except TimeoutError:
-        return Answer(status=-1, detail="no answer")
     except Exception as error:
-        return Answer(status=500, detail=f"raised {type(error).__name__}")
+        if deadline.expired():
+            return Answer(status=0, crash=f"no answer in {CALL_TIMEOUT}s")
+        return Answer(status=0, crash=f"raised {type(error).__name__}")
+
+
+def crashed(route: Route, *answers: Answer) -> str | None:
+    """What says *route* crashed for one of *answers*: it raised, hung or
+    answered 5xx. None when none did, or when it needs a service the test
+    stack doesn't run (`NEEDS_A_SERVICE`)."""
+    if route.key in NEEDS_A_SERVICE:
+        return None
+    broken = [
+        got.crash or f"{got.status} {got.detail!r}"
+        for got in answers
+        if got.crash or got.status >= 500
+    ]
+    return f"{route.key}: crashed: {'; '.join(broken)}" if broken else None
+
+
+def succeeded(got: Answer) -> bool:
+    """Whether *got* is the route's success: a 2xx response."""
+    return 200 <= got.status < 300
 
 
 def _phase(route: Route) -> int:

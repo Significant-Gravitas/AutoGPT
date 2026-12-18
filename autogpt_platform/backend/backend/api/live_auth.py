@@ -10,6 +10,7 @@ from backend.api.org_rollout import require_personal_scope_without_collaboration
 from backend.data.request_scopes import answer_views_from_checks
 from backend.data.spend_view import SpendView, live_spend_view
 from backend.data.tenancy import (
+    ORG_ROLE_REFUSAL,
     get_user_team_ids,
     live_actor_org_permission_barrier,
     live_org_permission_barrier,
@@ -72,8 +73,8 @@ def requires_live_resource_permission(
             org_action,
             team_action,
             bounded_wait=True,
-        ) as allowed:
-            if not allowed:
+        ) as still_member:
+            if not still_member:
                 raise HTTPException(403, detail="Resource scope is inactive")
             if hold:
                 with credential_scope(ctx.org_id):
@@ -97,8 +98,8 @@ def requires_live_org_permission(
             raise HTTPException(403, detail=INACTIVE_ORGANIZATION_ACCESS)
         async with live_org_permission_barrier(
             ctx.user_id, ctx.org_id, action, bounded_wait=True
-        ) as allowed:
-            if not allowed:
+        ) as still_member:
+            if not still_member:
                 raise HTTPException(403, detail=INACTIVE_ORGANIZATION_ACCESS)
             with credential_scope(ctx.org_id):
                 yield ctx
@@ -155,13 +156,28 @@ def requires_live_actor_org_permission(
             raise HTTPException(403, detail=INACTIVE_ORGANIZATION_ACCESS)
         async with live_actor_org_permission_barrier(
             ctx.user_id, ctx.org_id, action, bounded_wait=True
-        ) as allowed:
-            if not allowed:
+        ) as still_member:
+            if not still_member:
                 raise HTTPException(403, detail=INACTIVE_ORGANIZATION_ACCESS)
             with credential_scope(ctx.org_id):
                 yield ctx
 
     return cast(autogpt_auth_lib.RequestContext, live_dependency(dependency))
+
+
+def require_live_org_role(
+    live_ctx: autogpt_auth_lib.RequestContext | None,
+    action: autogpt_auth_lib.OrgAction,
+) -> autogpt_auth_lib.RequestContext:
+    """*live_ctx*, the caller's membership an organization route read under
+    the organization's locks (`live_org_context_barrier`), once it allows
+    *action*. Refused with 403: their access was revoked when the membership
+    is gone, and their role doesn't allow it when it doesn't."""
+    if live_ctx is None:
+        raise HTTPException(403, detail="Organization access was revoked")
+    if not autogpt_auth_lib.check_org_permission(live_ctx, action):
+        raise HTTPException(403, detail=ORG_ROLE_REFUSAL)
+    return live_ctx
 
 
 async def resolve_write_team_id(

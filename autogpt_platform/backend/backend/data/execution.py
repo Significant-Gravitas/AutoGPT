@@ -1258,18 +1258,14 @@ async def create_graph_execution(
     *graph_exec_id*, minted by the caller once per run it starts, is the new
     run's id: a resend of this call, made when its answer was lost, finds the
     run its first send started and answers with it, rather than starting a
-    second (`created_once`). That is looked up before the access check and
-    the graph's checks, any of which could refuse the resend of a run that
-    started. Without one, each call starts a run.
+    second (`created_once`). That is looked up before the run's scope, the
+    access check and the graph's checks, any of which could refuse the resend
+    of a run that started. Without one, each call starts a run.
 
     A run naming no org starts where its workflow lives
-    (`_scope_of_workflow_run`), so its access check and the graph's checks are
-    made where its row goes.
+    (`_scope_of_workflow_run`). The user's own workflow from before orgs is
+    checked with no org, and its row is written to their personal org.
     """
-    if organization_id is None:
-        organization_id, team_id = await _scope_of_workflow_run(
-            user_id, graph_id, graph_version
-        )
 
     async def started() -> GraphExecutionWithNodes | None:
         # By id, user and graph only, with no scope and deleted runs
@@ -1288,8 +1284,13 @@ async def create_graph_execution(
         return GraphExecutionWithNodes.from_db(run) if run else None
 
     async def start() -> GraphExecutionWithNodes:
+        run_organization_id, run_team_id = organization_id, team_id
+        if run_organization_id is None:
+            run_organization_id, run_team_id = await _scope_of_workflow_run(
+                user_id, graph_id, graph_version
+            )
         async with live_resource_access_barrier(
-            user_id, organization_id, team_id, "execute"
+            user_id, run_organization_id, run_team_id, "execute"
         ) as allowed:
             if not allowed:
                 raise NotAuthorizedError("Execution access was revoked")
@@ -1302,8 +1303,8 @@ async def create_graph_execution(
                     graph_version=graph_version,
                     is_sub_graph=parent_graph_exec_id is not None,
                     parent_graph_exec_id=parent_graph_exec_id,
-                    organization_id=organization_id,
-                    team_id_restriction=team_id,
+                    organization_id=run_organization_id,
+                    team_id_restriction=run_team_id,
                 )
                 return await _create_graph_execution_locked(
                     graph_id=graph_id,
@@ -1316,8 +1317,8 @@ async def create_graph_execution(
                     nodes_input_masks=nodes_input_masks,
                     parent_graph_exec_id=parent_graph_exec_id,
                     is_dry_run=is_dry_run,
-                    organization_id=organization_id,
-                    team_id=team_id,
+                    organization_id=run_organization_id,
+                    team_id=run_team_id,
                     expert_id=expert_id,
                     trigger_source=trigger_source,
                     trigger_ref=trigger_ref,

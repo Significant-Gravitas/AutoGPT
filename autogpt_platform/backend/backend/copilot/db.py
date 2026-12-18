@@ -2191,10 +2191,9 @@ async def get_chat_session_status(session_id: str) -> str | None:
 
 
 async def claim_chat_session(session_id: str, user_id: str) -> ChatSessionInfo:
-    await PrismaChatSession.prisma().update_many(
-        where={"id": session_id, "userId": None},
-        data={"userId": user_id, "updatedAt": datetime.now(UTC)},
-    )
+    """*session_id*, once it is *user_id*'s. Every chat has its user
+    (`ChatSession.userId` is required), so none is left to claim: a chat of
+    the caller's own is theirs already, and anyone else's is refused."""
     row = await PrismaChatSession.prisma().find_unique(where={"id": session_id})
     if row is None:
         raise NotFoundError(f"Session {session_id} not found")

@@ -304,7 +304,8 @@ def test_execute_graph_block_refuses_someone_who_only_views_the_team(
 ) -> None:
     """Running one block is running something in the team, so it takes the
     same role as a workflow run: someone who only views the team is refused
-    and the block never runs. A billing manager is a member like any other there (`resource_roles_db_test.py`).
+    and the block never runs. A billing manager is a member like any other
+    there (`api/request_path/billing_manager_parity_test.py`).
     """
     from autogpt_libs.auth.dependencies import get_request_context
 
