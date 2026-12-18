@@ -55,6 +55,7 @@ import {
 } from "@/app/api/__generated__/endpoints/store/store.msw";
 import { server } from "@/mocks/mock-server";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -1452,6 +1453,63 @@ describe("ExpertDetailPage", () => {
       await screen.findByRole("progressbar", { name: "Daily spend" }),
     ).toBeDefined();
     expect(screen.queryByText(/paused until/)).toBeNull();
+  });
+
+  test("a full 5-hour meter starts its next window when this one ends", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const endsAt = Date.now() + 10_000;
+      // The next window shows only once the clock has passed the reset, so
+      // only a read after it can bring it in.
+      server.use(
+        getGetExpertMockHandler(() => {
+          const rolledOver = Date.now() >= endsAt;
+          return {
+            ...maria,
+            five_hour_budget: 500,
+            five_hour_spend: rolledOver ? 0 : 500,
+            five_hour_resets_at: new Date(
+              rolledOver ? endsAt + 5 * 60 * 60 * 1000 : endsAt,
+            ).toISOString() as unknown as Date,
+          };
+        }),
+      );
+      render(<ExpertDetailPage />);
+      expect(await screen.findByText(/5-hour · paused until/)).toBeDefined();
+
+      // No reload, focus or click: the page reads the expert again once the
+      // window has ended.
+      await act(() => vi.advanceTimersByTimeAsync(12_000));
+
+      expect(await screen.findByText(/5-hour · resets at/)).toBeDefined();
+      expect(screen.getByText("$0 / $5")).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("the budget dialog says when the current 5-hour window ends", async () => {
+    server.use(
+      getGetExpertMockHandler(() => ({
+        ...maria,
+        five_hour_resets_at: new Date(
+          Date.now() + 2 * 60 * 60 * 1000,
+        ).toISOString() as unknown as Date,
+      })),
+    );
+    const user = userEvent.setup();
+    render(<ExpertDetailPage />);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Edit budget" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Budget limits" });
+
+    expect(
+      within(dialog).getByText(
+        /until the 5-hour window ends; this one ends at \d/,
+      ),
+    ).toBeDefined();
   });
 
   test("clearing the daily limit sends null for it alone", async () => {

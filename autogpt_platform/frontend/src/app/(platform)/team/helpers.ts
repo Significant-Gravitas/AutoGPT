@@ -194,6 +194,46 @@ export function getShortWindowSpend(expert: Expert, window: ShortSpendWindow) {
   };
 }
 
+/** A window's reset time as the owner's clock shows it. The generated client
+ *  types the timestamp as `Date`, but the JSON body keeps it as an ISO string;
+ *  `new Date()` accepts either. Null once the time has passed: the page is
+ *  then showing a window that rolled over since it loaded, and says nothing
+ *  rather than something stale. */
+export function formatResetTime(
+  resetsAt: Date | string | null | undefined,
+  now = Date.now(),
+) {
+  if (!resetsAt) return null;
+  const at = new Date(resetsAt).getTime();
+  if (Number.isNaN(at) || at <= now) return null;
+  return new Date(at).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+// Read the expert again this long after a window rolls over, so the server's
+// clock has passed the reset too.
+const LIMIT_RESET_REFETCH_DELAY_MS = 1_000;
+
+/** How long until the soonest reset of a daily or 5-hour limit the expert has
+ *  set, plus a moment, so its page reads the expert again then and the meter
+ *  starts the new window without a reload. False when no such limit is set. */
+export function msUntilLimitReset(
+  expert: Expert | null | undefined,
+  now = Date.now(),
+) {
+  if (!expert) return false;
+  const waits = (["day", "fivehour"] as const).flatMap((window) => {
+    const resetsAt = getShortWindowSpend(expert, window)?.resetsAt;
+    if (!resetsAt) return [];
+    const wait = new Date(resetsAt).getTime() - now;
+    return wait > 0 ? [wait] : [];
+  });
+  if (waits.length === 0) return false;
+  return Math.min(...waits) + LIMIT_RESET_REFETCH_DELAY_MS;
+}
+
 export type ExpertRosterStatus = "idle" | "working" | "needs-you";
 
 // Missing setup is not a card status: the Setup needed card above the

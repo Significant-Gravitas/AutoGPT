@@ -26,6 +26,7 @@ export function EditBudgetDialog({ expert, open, onClose }: Props) {
     weeklyInvalid,
     dailyInvalid,
     fiveHourInvalid,
+    fiveHourEndsAt,
     isInvalid,
     isPending,
     save,
@@ -75,8 +76,8 @@ export function EditBudgetDialog({ expert, open, onClose }: Props) {
               wrapperClassName="!mb-0"
             />
             <Text variant="small" tone="muted">
-              Pauses new runs for the rest of the day (UTC). Leave empty for no
-              limit.
+              Once it&apos;s used up, new runs wait until midnight UTC. Leave
+              empty for no limit.
             </Text>
           </div>
           <div className="flex flex-col gap-1.5">
@@ -92,8 +93,9 @@ export function EditBudgetDialog({ expert, open, onClose }: Props) {
               wrapperClassName="!mb-0"
             />
             <Text variant="small" tone="muted">
-              Pauses new runs until the next 5-hour block starts (00, 05, 10, 15
-              and 20 UTC). Leave empty for no limit.
+              Once it&apos;s used up, new runs wait until the 5-hour window ends
+              {fiveHourEndsAt ? `; this one ends at ${fiveHourEndsAt}` : ""}.
+              Leave empty for no limit.
             </Text>
           </div>
           <div className="flex justify-end gap-2">

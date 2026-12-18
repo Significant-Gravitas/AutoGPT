@@ -6,12 +6,14 @@ import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecu
 import {
   filterExpertSchedules,
   filterExpertWorkflows,
+  formatResetTime,
   getAssignToastTitle,
   getExpertCover,
   getExpertRosterStatus,
   getShortWindowSpend,
   groupExpertsByPods,
   getWeeklySpendLabel,
+  msUntilLimitReset,
 } from "./helpers";
 
 function makeExpert(id: string, podId: string | null = null): Expert {
@@ -342,6 +344,42 @@ describe("getShortWindowSpend", () => {
       budget: 500,
       resetsAt: null,
     });
+  });
+});
+
+describe("limit reset times", () => {
+  const NOW = Date.parse("2026-12-18T12:00:00Z");
+  const inMs = (ms: number) =>
+    new Date(NOW + ms).toISOString() as unknown as Date;
+
+  test("the page reads the expert again just after the soonest reset of a limit it has set", () => {
+    const expert = {
+      ...makeExpert("a"),
+      daily_budget: 1000,
+      daily_resets_at: inMs(60 * 60 * 1000),
+      five_hour_budget: 300,
+      five_hour_resets_at: inMs(60 * 1000),
+    };
+    expect(msUntilLimitReset(expert, NOW)).toBe(61 * 1000);
+  });
+
+  test("nothing to wait for without a limit, or once its reset has passed", () => {
+    const unset = { ...makeExpert("a"), daily_resets_at: inMs(60 * 1000) };
+    const passed = {
+      ...makeExpert("a"),
+      five_hour_budget: 300,
+      five_hour_resets_at: inMs(-1),
+    };
+    expect(msUntilLimitReset(unset, NOW)).toBe(false);
+    expect(msUntilLimitReset(passed, NOW)).toBe(false);
+    expect(msUntilLimitReset(null, NOW)).toBe(false);
+  });
+
+  test("a reset time shows only while it is still ahead", () => {
+    expect(formatResetTime(inMs(60 * 1000), NOW)).toMatch(/\d/);
+    expect(formatResetTime(inMs(0), NOW)).toBeNull();
+    expect(formatResetTime(null, NOW)).toBeNull();
+    expect(formatResetTime("not a time", NOW)).toBeNull();
   });
 });
 

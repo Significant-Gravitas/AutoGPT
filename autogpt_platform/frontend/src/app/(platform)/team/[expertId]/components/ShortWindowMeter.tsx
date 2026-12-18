@@ -5,7 +5,11 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { creditsToUsdLabel } from "@/lib/credits";
 import { SpendMeter } from "../../components/ExpertTeamCard/components/SpendMeter";
-import { getShortWindowSpend, ShortSpendWindow } from "../../helpers";
+import {
+  formatResetTime,
+  getShortWindowSpend,
+  ShortSpendWindow,
+} from "../../helpers";
 import { useResetBudgetWindow } from "./useResetBudgetWindow";
 
 const COPY: Record<
@@ -16,21 +20,9 @@ const COPY: Record<
   fivehour: {
     title: "5-hour",
     label: "5-hour spend",
-    period: "in this 5-hour block",
+    period: "in this 5-hour window",
   },
 };
-
-/** The generated client types the timestamp as `Date`, but the JSON body keeps
- *  it as an ISO string; `new Date()` accepts either. */
-function formatResetTime(resetsAt: Date | string | null) {
-  if (!resetsAt) return null;
-  const date = new Date(resetsAt);
-  if (Number.isNaN(date.getTime())) return null;
-  // A reset time already in the past means the page is showing a window that
-  // has rolled over since it loaded; say nothing rather than something stale.
-  if (date.getTime() <= Date.now()) return null;
-  return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-}
 
 interface Props {
   expert: Expert;
