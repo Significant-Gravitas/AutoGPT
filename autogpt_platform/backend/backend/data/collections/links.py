@@ -16,7 +16,7 @@ from prisma.models import Collection, CollectionRow, CollectionRowLink
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.util.json import SafeJson
 
-from . import history
+from . import computed, history
 from .fields import FieldSet, coerce, key_text, name_key, stored_fields
 from .model import (
     MAX_ROWS,
@@ -38,6 +38,8 @@ async def link_field(
     """The field *spec* declares, its link target resolved to a collection of
     the same owner; a collection may link to itself."""
     field = CollectionField(**spec.model_dump(exclude={"target", "many", "owns"}))
+    if spec.formula and spec.type is FieldType.LINK:
+        raise CollectionError(f"Formula field '{spec.name}' can't be a link")
     if spec.type is not FieldType.LINK:
         if spec.target or spec.many or spec.owns:
             raise CollectionError(
@@ -180,6 +182,7 @@ async def delete_rows(
             len(children),
         )
     doomed = ids | children
+    readers = await _readers_of_doomed(tx, user_id, doomed)
     # Read again under the locks: a link written since is here, and a field
     # renamed since goes by its new name.
     await _clear_links_to(
@@ -194,9 +197,11 @@ async def delete_rows(
     )
     owners = await collections_by_id(user_id, {r.collectionId for r in going}, tx)
     await history.deleted(tx, going, owners, writer, cause)
-    return await CollectionRow.prisma(tx).delete_many(
+    deleted = await CollectionRow.prisma(tx).delete_many(
         where={"id": {"in": list(doomed)}, "userId": user_id}
     )
+    await _refresh(tx, user_id, readers, writer, cause)
+    return deleted
 
 
 async def linked_from(tx: Any, user_id: str, collection_id: str) -> list[str]:
@@ -409,7 +414,16 @@ async def _add_by_key(
         where={"collectionId": target.id, "key": key}
     )
     assert row is not None
+    # Read again: the row's foreign key now holds the collection, so no schema
+    # change of it commits between this read and the commit.
+    target = await Collection.prisma(tx).find_unique(where={"id": target.id}) or target
+    await computed.refresh_rows(
+        tx, target.userId, target, [row.id], writer=writer, record=False
+    )
     if inserted:
+        # Read again, so the creation holds the formulas just worked out.
+        row = await CollectionRow.prisma(tx).find_unique(where={"id": row.id})
+        assert row is not None
         # The write's own cause, so a rule's run creating a row keeps its loop guard.
         await history.created(tx, row, target, cause)
     return row.id
@@ -450,6 +464,59 @@ async def _descendants(tx: Any, user_id: str, ids: set[str]) -> set[str]:
         client=tx,
     )
     return {row["id"] for row in rows}
+
+
+async def _readers_of_doomed(
+    tx: Any, user_id: str, doomed: set[str]
+) -> dict[str, tuple[set[tuple[str, tuple[str, str]]], set[str]]]:
+    """Per collection, the rows that stay and may read a doomed row: those it
+    links to, with the collection and field linking, which a roll-up may read
+    through, and those linking to it, through a lookup."""
+    either = await CollectionRowLink.prisma(tx).find_many(
+        where={
+            "userId": user_id,
+            "OR": [
+                {"toRowId": {"in": list(doomed)}},
+                {"fromRowId": {"in": list(doomed)}},
+            ],
+        }
+    )
+    readers: dict[str, tuple[set[tuple[str, tuple[str, str]]], set[str]]] = {}
+    for link in either:
+        if link.fromRowId not in doomed:
+            _, looking_up = readers.setdefault(link.fromCollectionId, (set(), set()))
+            looking_up.add(link.fromRowId)
+        if link.toRowId not in doomed:
+            linked, _ = readers.setdefault(link.toCollectionId, (set(), set()))
+            linked.add((link.toRowId, (link.fromCollectionId, link.field)))
+    return readers
+
+
+async def _refresh(
+    tx: Any,
+    user_id: str,
+    readers: dict[str, tuple[set[tuple[str, tuple[str, str]]], set[str]]],
+    writer: Writer,
+    cause: RuleCause,
+) -> None:
+    reading = await collections_by_id(user_id, set(readers), tx)
+    for collection_id, (linked, looking_up) in readers.items():
+        if collection_id in reading:
+            reader = reading[collection_id]
+            fields = FieldSet(stored_fields(reader.fields))
+            plan = await computed.plan_for(tx, user_id, reader, fields)
+            rolled = {(r.source, r.link) for c in plan for r in c.rollups}
+            # Only a link one of its roll-ups reads puts a row on that side.
+            rolling_up = {row for row, via in linked if via in rolled}
+            await computed.refresh_reading(
+                tx,
+                user_id,
+                reader,
+                rolling_up,
+                looking_up,
+                writer=writer,
+                cause=cause,
+            )
 
 
 async def _clear_links_to(

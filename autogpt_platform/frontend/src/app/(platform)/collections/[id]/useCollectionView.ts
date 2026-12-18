@@ -1,4 +1,5 @@
 import {
+  getListCollectionRowsQueryKey,
   getListCollectionsQueryKey,
   useDeleteCollection,
   useGetCollection,
@@ -9,9 +10,10 @@ import { useToast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export const COLLECTIONS_LIST_HREF = "/pages?tab=collections";
+export const RECOMPUTE_POLL_MS = 3000;
 
 export function useCollectionView(collectionID: string) {
   const router = useRouter();
@@ -20,13 +22,35 @@ export function useCollectionView(collectionID: string) {
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   const collection = useGetCollection(collectionID, {
-    query: { retry: false, select: okData },
+    query: {
+      retry: false,
+      select: okData,
+      // A changed formula is worked out in the background, for this page or another.
+      refetchInterval: (query) =>
+        okData(query.state.data)?.collection?.recomputing
+          ? RECOMPUTE_POLL_MS
+          : false,
+    },
   });
   const rows = useListCollectionRows(
     collectionID,
     { limit: 50 },
     { query: { retry: false, select: okData } },
   );
+  const recomputing = collection.data?.collection?.recomputing;
+  const wasRecomputing = useRef(recomputing);
+  useEffect(() => {
+    // Every row list of the collection, a search or filter's included.
+    if (wasRecomputing.current && !recomputing) {
+      const rowsKey = getListCollectionRowsQueryKey(collectionID)[0];
+      queryClient.invalidateQueries({
+        predicate: (query) =>
+          typeof query.queryKey[0] === "string" &&
+          query.queryKey[0].startsWith(rowsKey),
+      });
+    }
+    wasRecomputing.current = recomputing;
+  }, [recomputing, queryClient, collectionID]);
   // Only a 404 is a collection that is gone; any other failure is worth a retry.
   const gone =
     collection.error instanceof ApiError && collection.error.status === 404;

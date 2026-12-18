@@ -14,6 +14,7 @@ import type { PausedRule } from "@/app/api/__generated__/models/pausedRule";
 import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
 import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
+import { RecomputingNote } from "@/app/(platform)/collections/components/RecomputingNote";
 import type { PageLive } from "../Page";
 
 interface Props {
@@ -39,6 +40,7 @@ export function CollectionSection({ section, live }: Props) {
           collectionID={section.collection_id}
         />
       ))}
+      {section.recomputing ? <RecomputingNote /> : null}
       <SectionBody section={section} live={live} />
     </div>
   );

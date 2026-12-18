@@ -123,7 +123,7 @@ export function CollectionTable({
       </div>
       {adding ? (
         <NewRowForm
-          columns={columns}
+          columns={columns.filter((column) => !column.formula)}
           onAdd={table.addRow}
           onCancel={() => setAdding(false)}
         />

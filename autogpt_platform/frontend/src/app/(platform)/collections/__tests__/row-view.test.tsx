@@ -380,6 +380,53 @@ test("a row opens with every field, its held value and who changed what", async 
   expect(panel.getByText("$3,500")).toBeDefined();
 });
 
+test("only a change to a value looked up from a linked row says no rule ran on it", async () => {
+  serve([]);
+  server.use(
+    http.get(`${API}/invoices/rows/r1`, () =>
+      HttpResponse.json({
+        row: INV7,
+        related: [RELATED],
+        notes: [],
+        history: [
+          {
+            id: "h9",
+            at: "2026-11-21T14:11:00Z",
+            row_id: "r1",
+            row_title: "INV-7",
+            writer: "workflow:g1",
+            kind: "changed",
+            changes: { tier: { old: "Silver", new: "Gold" } },
+            looked_up: true,
+          },
+          {
+            id: "h8",
+            at: "2026-11-21T14:10:00Z",
+            row_id: "r1",
+            row_title: "INV-7",
+            writer: "workflow:g1",
+            kind: "changed",
+            changes: { total: { old: 300, new: 340 } },
+          },
+        ],
+      }),
+    ),
+  );
+  const panel = within(await openInvoice());
+
+  const notes = await panel.findAllByText(
+    "Rules don’t run on values looked up from a linked row.",
+  );
+  expect(
+    panel.getByText("A workflow changed total from 300 to 340"),
+  ).toBeDefined();
+  expect(notes).toHaveLength(1);
+  const entry = within(notes[0].closest("li") as HTMLElement);
+  expect(
+    entry.getByText("A workflow changed tier from Silver to Gold"),
+  ).toBeDefined();
+});
+
 test("a time in the row view shows in the zone the collection carries", async () => {
   serve([]);
   const fields = [...INVOICES.fields, { name: "sent", type: "date" }];

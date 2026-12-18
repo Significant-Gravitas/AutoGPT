@@ -21,6 +21,8 @@ MAX_QUERY_LIMIT = 200
 # Fields one link away a query fills in: two row buttons of six inputs each.
 MAX_HOPS = 12
 MAX_LINK_FIELDS = 5
+MAX_FORMULA_CHARS = 300
+MAX_FORMULAS = 10
 # Targets in one cell of a link field that takes many.
 MAX_LINK_TARGETS = 20
 MAX_NOTE_CHARS = 4_000
@@ -80,6 +82,10 @@ class CollectionField(BaseModel):
     target: str | None = None
     many: bool = False
     owns: bool = False
+    # A formula field's expression; its type is the type the expression gives.
+    formula: str | None = None
+    # The collections a formula reads through a link or a roll-up.
+    reads: list[str] = Field(default_factory=list)
 
 
 class FieldSpec(BaseModel):
@@ -100,6 +106,12 @@ class FieldSpec(BaseModel):
     owns: bool = Field(
         default=False,
         description="link: its rows belong to the row they link to and go with it.",
+    )
+    formula: str | None = Field(
+        default=None,
+        max_length=MAX_FORMULA_CHARS,
+        description="Works the field out from others, like amount * probability; "
+        "its type is the type the formula gives.",
     )
 
 
@@ -136,6 +148,8 @@ class CollectionInfo(BaseModel):
     revision: int
     row_count: int = 0
     updated_at: datetime
+    # A changed formula is being worked out again for every row.
+    recomputing: bool = False
     # As on a field: the name came from someone other than the owner.
     named_from_outside: bool = False
 
@@ -238,6 +252,8 @@ class RowChange(BaseModel):
     run_id: str | None = None
     session_id: str | None = None
     library_agent_id: str | None = None
+    # A formula's value looked up from another row changed, which runs no rule.
+    looked_up: bool = False
 
 
 class RowNote(BaseModel):

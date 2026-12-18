@@ -37,6 +37,8 @@ CONNECTION_ERROR_CODES = frozenset({"P1001", "P1002", "P1017"})
 # it: the message is in the server's language (lc_messages), and an error's
 # message can quote the query's own values.
 BACKEND_TERMINATED = "57P01"
+# Postgres aborted the transaction to break a deadlock; a fresh one can succeed.
+DEADLOCK_DETECTED = "40P01"
 # A raw query reports a Postgres error as P2010, with the SQLSTATE in its meta.
 # Any other query reports it as an error with no code, whose message embeds the
 # error as Rust prints it. Every string in it is quoted, with its own quotes

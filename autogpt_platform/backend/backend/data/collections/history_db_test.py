@@ -3,6 +3,7 @@ values each write path records, the cap on both, and what a delete leaves."""
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from prisma.models import CollectionRowChange
@@ -10,7 +11,7 @@ from prisma.models import CollectionRowChange
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
-from . import db, history, notes
+from . import db, history, links, notes
 from .model import (
     OWNER,
     CollectionError,
@@ -279,11 +280,17 @@ async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):
     assert created.changes["company"].stored == StoredChange(old=None, new=company_id)
 
 
-async def test_a_row_a_missing_link_adds_records_its_creation_once(user_id: str):
+@pytest.mark.parametrize("meanwhile", [False, True], ids=["before", "meanwhile"])
+async def test_a_row_a_missing_link_adds_records_its_creation_once_with_its_formulas(
+    user_id: str, monkeypatch: pytest.MonkeyPatch, meanwhile: bool
+):
+    """*meanwhile*, the formula is added after the write read Companies and
+    before it adds the row."""
+    label = FieldSpec(name="label", type=TEXT, formula='domain & "!"')
     companies = await db.create_collection(
         user_id,
         "Companies",
-        [FieldSpec(name="domain", type=TEXT)],
+        [FieldSpec(name="domain", type=TEXT), *([] if meanwhile else [label])],
         key_field="domain",
         writer=OWNER,
     )
@@ -297,6 +304,18 @@ async def test_a_row_a_missing_link_adds_records_its_creation_once(user_id: str)
         key_field="deal",
         writer=OWNER,
     )
+    real = links._collection
+    added: list[bool] = []
+
+    async def label_added_once_read(tx: Any, *args: Any) -> Any:
+        found = await real(tx, *args)
+        if meanwhile and found and found.id == companies.id and not added:
+            added.append(True)
+            add = SchemaChange(add_fields=[label])
+            await db.change_schema(user_id, companies.id, add, writer=OWNER)
+        return found
+
+    monkeypatch.setattr(links, "_collection", label_added_once_read)
     for deal in ("Annual plan", "Pilot"):
         await db.write_rows(
             user_id,
@@ -312,6 +331,7 @@ async def test_a_row_a_missing_link_adds_records_its_creation_once(user_id: str)
     assert [(c.kind, c.writer, c.row_title) for c in changes] == [
         ("created", SYNC, "acme.com")
     ]
+    assert _values(changes[0])["label"] == (None, "acme.com!")
 
 
 async def test_a_row_a_missing_link_adds_carries_the_cause_of_the_write(user_id: str):
