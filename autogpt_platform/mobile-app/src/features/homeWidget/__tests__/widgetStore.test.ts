@@ -1,4 +1,5 @@
 import { Platform } from "react-native";
+import { requestWidgetUpdate } from "react-native-android-widget";
 
 import { loadAndroidSnapshot, saveWidgetSnapshot } from "../widgetStore";
 
@@ -6,6 +7,7 @@ const mockKeyStore = new Map<string, string>();
 let mockDeleteFails = false;
 let mockFinishDelete: () => void = () => undefined;
 let mockHoldDelete = false;
+let mockRefuseNextWrite = false;
 
 jest.mock("@bacons/apple-targets", () => ({
   ExtensionStorage: class {
@@ -21,7 +23,13 @@ jest.mock("../android/HomeWidgets", () => ({
   androidWidget: () => ({}),
 }));
 jest.mock("expo-secure-store", () => ({
-  setItem: (key: string, value: string) => mockKeyStore.set(key, value),
+  setItem: (key: string, value: string) => {
+    if (mockRefuseNextWrite) {
+      mockRefuseNextWrite = false;
+      throw new Error("Key store locked");
+    }
+    mockKeyStore.set(key, value);
+  },
   getItemAsync: async (key: string) => mockKeyStore.get(key) ?? null,
   deleteItemAsync: async (key: string) => {
     if (mockHoldDelete) await new Promise<void>((resolve) => (mockFinishDelete = resolve));
@@ -41,6 +49,7 @@ beforeEach(() => {
   mockKeyStore.clear();
   mockDeleteFails = false;
   mockHoldDelete = false;
+  mockRefuseNextWrite = false;
 });
 
 test("sign-out leaves the Android widget nothing to draw", async () => {
@@ -74,4 +83,20 @@ test("a failed sign-out delete that settles late keeps the next account's snapsh
   await settle();
 
   expect(await loadAndroidSnapshot()).not.toBeNull();
+});
+
+test("a refused write doesn't stop a failed sign-out delete from cleaning up", async () => {
+  saveWidgetSnapshot(SNAPSHOT);
+  mockHoldDelete = true;
+  mockDeleteFails = true;
+  saveWidgetSnapshot(null);
+
+  mockRefuseNextWrite = true;
+  expect(() => saveWidgetSnapshot(SNAPSHOT)).toThrow();
+  jest.mocked(requestWidgetUpdate).mockClear();
+  mockFinishDelete();
+  await settle();
+
+  expect(await loadAndroidSnapshot()).toBeNull();
+  expect(requestWidgetUpdate).toHaveBeenCalled();
 });
