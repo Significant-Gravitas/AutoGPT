@@ -1812,9 +1812,7 @@ async def _tenancy_of_graph(
     )
     if newest is None:
         return None, None
-    return await resolve_member_tenancy(
-        user_id, newest.organizationId, newest.teamId
-    )
+    return await resolve_member_tenancy(user_id, newest.organizationId, newest.teamId)
 
 
 async def _version_saved_under(
