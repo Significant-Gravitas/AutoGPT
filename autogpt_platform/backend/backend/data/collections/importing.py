@@ -13,7 +13,15 @@ from pydantic import BaseModel
 from backend.util.csv_delimiter import guess_delimiter
 
 from . import db
-from .fields import FieldSet, check_row_size, coerce, infer_type, is_email, key_text
+from .fields import (
+    FieldSet,
+    check_key_field,
+    check_row_size,
+    coerce,
+    infer_type,
+    is_email,
+    key_text,
+)
 from .import_model import (
     IMPORT_BATCH,
     IMPORTABLE,
@@ -265,6 +273,10 @@ async def _new(
         if settings.key not in parsed.columns:
             raise CollectionError(f"The file has no column '{settings.key}'")
         index = parsed.columns.index(settings.key)
+        check_key_field(
+            FieldSet([CollectionField(name=settings.key, type=columns[index].type)]),
+            settings.key,
+        )
         keys = _stored_keys(columns[index], [row[index] for row in parsed.rows])
         if not _could_be_key(keys):
             raise CollectionError(
