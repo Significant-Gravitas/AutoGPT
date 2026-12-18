@@ -18,6 +18,7 @@ from backend.data.org_migration import (
     _soft_delete_blocking_orphan,
     create_personal_org,
 )
+from backend.data.organization_access import enable_for_owner_grant, lock_account_orgs
 from backend.data.tenancy import resource_role_refusal
 from backend.util.exceptions import NotFoundError
 
@@ -186,18 +187,17 @@ async def get_user_default_team(
 async def resolve_default_tenancy(user_id: str) -> tuple[str | None, str | None]:
     """Best-effort default org/team for tenanting newly created rows.
 
-    Wraps ``get_user_default_team`` so tenancy resolution can never abort the
-    operation that needs it (an execution, a library add, a notification): a
-    raised lookup — or an unresolvable org — yields ``(None, None)`` and the
-    row is created untenanted. Callers stamp the returned pair only when
-    non-null.
+    Wraps ``get_user_default_team`` so this lookup never aborts the operation
+    that needs it: a raised lookup, or an unresolvable org, yields
+    ``(None, None)``, and the writer then tries the personal org itself
+    (``tenancy_for_new_row``).
     """
     try:
         return await get_user_default_team(user_id)
     except Exception:
         logger.warning(
             f"Default org/team lookup failed for user {user_id}; "
-            "creating the row untenanted",
+            "the writer tries the personal org itself",
             exc_info=True,
         )
         return None, None
@@ -380,6 +380,10 @@ async def create_org(
 
         # Create zero-balance row so credit operations don't need upsert
         await tx.orgbalance.create(data={"orgId": org.id, "balance": 0})
+
+        # A granted creator's organization passes access on to its members
+        # and invitees, whoever owns it later.
+        await enable_for_owner_grant(tx, org.id, user_id)
 
     return OrgResponse.from_db(org, member_count=1)
 
@@ -593,11 +597,7 @@ async def _check_membership_count(
     Bounded at the write, because the listing has no page to truncate. The lock
     makes concurrent adds count one after another, which needs READ COMMITTED.
     """
-    await tx.execute_raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-    await tx.execute_raw(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-        f"org-memberships:{user_id}",
-    )
+    await lock_account_orgs(tx, user_id)
     where: OrgMemberWhereInput = {
         "userId": user_id,
         "status": "ACTIVE",
@@ -713,15 +713,20 @@ async def remove_org_member(org_id: str, user_id: str, requesting_user_id: str) 
 async def transfer_ownership(
     org_id: str, current_owner_id: str, new_owner_id: str
 ) -> None:
-    """Hand ownership to another member. The release only matches while the caller
-    still owns the org, so a concurrent second transfer finds nothing to release."""
+    """Hand ownership to another member, who becomes an admin too; the old
+    owner stays in the organization as an admin. The release only matches
+    while the caller still owns the org, so a concurrent second transfer finds
+    nothing to release."""
     if current_owner_id == new_owner_id:
         raise ValueError("Cannot transfer ownership to the same user")
 
     async with transaction() as tx:
+        # An admin turning either owner's account on or off waits for the
+        # transfer, so it reaches the organization where the transfer leaves it.
+        await lock_account_orgs(tx, current_owner_id, new_owner_id)
         released = await tx.orgmember.update_many(
             where={"orgId": org_id, "userId": current_owner_id, "isOwner": True},
-            data={"isOwner": False},
+            data={"isOwner": False, "isAdmin": True},
         )
         if released != 1:
             raise ValueError("Current user is not the org owner")
