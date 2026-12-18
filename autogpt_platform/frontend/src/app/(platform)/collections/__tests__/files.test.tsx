@@ -197,9 +197,12 @@ test("adding a file uploads it for the collection, and removing one keeps the re
     new File(["%PDF-1.4"], "taxi.pdf", { type: "application/pdf" }),
   );
   await waitFor(() => expect(saved).toHaveLength(1));
-  // The cell still shows the files from before it: a remove now would drop taxi.pdf.
-  expect(removeButton("lunch.png").disabled).toBe(true);
-  refetched();
+  try {
+    // The cell still shows the files from before it: a remove now would drop taxi.pdf.
+    expect(removeButton("lunch.png").disabled).toBe(true);
+  } finally {
+    refetched();
+  }
   await screen.findByRole("link", { name: /taxi\.pdf/ });
   let release = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
@@ -210,9 +213,12 @@ test("adding a file uploads it for the collection, and removing one keeps the re
     }),
   );
   await userEvent.click(removeButton("lunch.png"));
-  // Built from the files still shown, a second removal would put lunch.png back.
-  expect(removeButton("old.pdf").disabled).toBe(true);
-  release();
+  try {
+    // Built from the files still shown, a second removal would put lunch.png back.
+    expect(removeButton("old.pdf").disabled).toBe(true);
+  } finally {
+    release();
+  }
 
   await waitFor(() => expect(saved).toHaveLength(2));
   expect(uploads).toEqual(["taxi.pdf"]);

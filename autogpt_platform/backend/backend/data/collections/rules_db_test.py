@@ -973,6 +973,21 @@ async def test_a_collection_named_like_another_ones_id_does_not_answer_for_it(
     assert [r.name for r in await rule_store.list_rules(user_id, deals)] == ["Welcome"]
 
 
+async def test_a_rule_finds_its_collection_by_a_respaced_name(
+    user_id: str, workflow: RuleWorkflow
+):
+    leads = [FieldSpec(name="lead", type=TEXT)]
+    await db.create_collection(user_id, "Open Leads", leads, writer=OWNER)
+    spec = RuleSpec(
+        name="Welcome", event="row_added", workflow=workflow.library_agent_id
+    )
+
+    await rule_store.set_rule(user_id, "open  leads", spec, workflow)
+
+    named = await rule_store.list_rules(user_id, "Open  Leads")
+    assert [r.name for r in named] == ["Welcome"]
+
+
 @pytest.mark.parametrize("kept", [True, False], ids=["kept", "removed from it"])
 async def test_an_experts_rule_runs_as_the_expert_while_it_has_the_workflow(
     user_id: str, deals: str, workflow: RuleWorkflow, kept: bool
