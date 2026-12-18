@@ -280,11 +280,41 @@ PIPX_WANTS_A_NEWER_PIP_FROM = (1, 19, 3)
 # nothing. For such a pipx here:
 #   python -m pip download pip --no-deps --dest <folder>
 PIP_WHEELS = "AUTOGPT_SHIM_TEST_PIP_WHEELS"
+# The first uv such a pipx installs with. With an older one on PATH, or one
+# that doesn't run, it installs with pip (`_MIN_UV_VERSION` and
+# `find_uv_binary` in its backends/uv.py).
+UV_AT_LEAST = (0, 9, 17)
 
 
 def _pipx_version(said: str) -> tuple[int, ...]:
     """The numbers of what `pipx --version` printed."""
     return tuple(int(number) for number in re.findall(r"\d+", said)[:3])
+
+
+def _uv_version(said: str) -> tuple[int, ...]:
+    """The numbers of what `uv --version` printed, or none."""
+    found = re.search(r"\d+\.\d+\.\d+", said)
+    return tuple(int(number) for number in found.group().split(".")) if found else ()
+
+
+def _pipx_installs_with_uv() -> bool:
+    """Whether pipx would install with the uv on PATH: as pipx itself asks,
+    only one that runs and says it is new enough."""
+    uv = shutil.which("uv")
+    if uv is None:
+        return False
+    try:
+        said = subprocess.run(
+            [uv, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return said.returncode == 0 and _uv_version(said.stdout) >= UV_AT_LEAST
 
 
 def _left_out(why: str) -> NoReturn:
@@ -322,11 +352,12 @@ def _a_newer_pip_for(release: tuple[int, ...], folder: Path) -> list[str]:
     nothing fetched: the pip wheel that was downloaded before the tests, in
     `folder`. Nothing where none was downloaded, which a pipx that takes the
     pip its Python comes with can do without, and so can one that installs
-    with uv (it does when uv is on PATH), which has no pip of its own."""
+    with uv (it does with a uv on PATH that runs and is new enough), which
+    has no pip of its own."""
     downloaded = os.environ.get(PIP_WHEELS, "")
     wheels = sorted(Path(downloaded).glob("pip-*.whl")) if downloaded else []
     if not wheels:
-        if release >= PIPX_WANTS_A_NEWER_PIP_FROM and shutil.which("uv") is None:
+        if release >= PIPX_WANTS_A_NEWER_PIP_FROM and not _pipx_installs_with_uv():
             _left_out(
                 "pipx wants a newer pip than Python comes with, "
                 f"and {PIP_WHEELS} names no folder with a pip wheel in it"
@@ -339,8 +370,9 @@ def _a_newer_pip_for(release: tuple[int, ...], folder: Path) -> list[str]:
         copy = folder / wheel.name
         shutil.copyfile(wheel, copy)
         copy.chmod(0o644)
-    # With forward slashes: pipx splits these words as a shell does.
-    return [f"--pip-args=--find-links={folder.as_posix()}"]
+    # With forward slashes, and quoted: pipx splits these words as a POSIX
+    # shell does, on Windows too (there without backslash escapes).
+    return [f"--pip-args=--find-links={shlex.quote(folder.as_posix())}"]
 
 
 @pytest.mark.parametrize(
@@ -382,7 +414,7 @@ def test_the_pip_wheel_is_handed_to_pipx_from_a_folder_only_this_account_can_cha
     finally:
         os.umask(before)
 
-    assert words == [f"--pip-args=--find-links={(tmp_path / 'p').as_posix()}"]
+    assert words == [f"--pip-args=--find-links={shlex.quote((tmp_path / 'p').as_posix())}"]
     [copy] = (tmp_path / "p").iterdir()
     assert copy.read_bytes() == b"a wheel"
     for path in (tmp_path / "p", copy):
@@ -408,6 +440,81 @@ def test_a_pipx_that_wants_a_newer_pip_and_is_given_none_is_left_out_not_run(
         _a_newer_pip_for(PIPX_WANTS_A_NEWER_PIP_FROM, tmp_path / "p")
 
     assert _a_newer_pip_for((1, 19, 2), tmp_path / "p") == []
+
+
+@pytest.mark.parametrize(
+    ("said", "new_enough"),
+    [
+        ("uv 0.9.17", True),
+        ("uv 0.12.5 (210d1f678 2026-08-14 x86_64-pc-windows-msvc)", True),
+        ("uv 1.0.0", True),
+        ("uv 0.9.16", False),
+        ("uv 0.5.31 (Homebrew 2024-12-01)", False),
+        ("", False),
+    ],
+)
+def test_a_uv_pipx_installs_with_is_told_from_one_it_passes_over(
+    said: str, new_enough: bool
+) -> None:
+    assert (_uv_version(said) >= UV_AT_LEAST) is new_enough
+
+
+@pytest.mark.parametrize(
+    ("answer", "installs_with_uv"),
+    [
+        (subprocess.CompletedProcess(["uv"], 0, "uv 0.9.17\n", ""), True),
+        (subprocess.CompletedProcess(["uv"], 0, "uv 0.9.16\n", ""), False),
+        (subprocess.CompletedProcess(["uv"], 2, "", "error"), False),
+        (OSError("Exec format error"), False),
+    ],
+)
+def test_a_uv_pipx_passes_over_is_no_uv_to_the_test(
+    answer: subprocess.CompletedProcess[str] | OSError,
+    installs_with_uv: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With an old uv on PATH, or one that doesn't run, pipx installs with
+    pip and, given no wheel, fails on its own message. So the test is left
+    out naming the folder, as with no uv at all."""
+    monkeypatch.delenv(PIP_WHEELS, raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name: "uv" if name == "uv" else None)
+
+    def run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if isinstance(answer, OSError):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+    if installs_with_uv:
+        assert _a_newer_pip_for(PIPX_WANTS_A_NEWER_PIP_FROM, tmp_path / "p") == []
+    else:
+        with pytest.raises(pytest.skip.Exception, match=PIP_WHEELS):
+            _a_newer_pip_for(PIPX_WANTS_A_NEWER_PIP_FROM, tmp_path / "p")
+
+
+def test_the_wheel_folder_reaches_pipx_as_one_word_whatever_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pipx splits --pip-args as a POSIX shell does, so a folder with a
+    quote or a space in its name must come out of that whole."""
+    downloaded = tmp_path / "downloaded"
+    downloaded.mkdir()
+    (downloaded / "pip-26.3-py3-none-any.whl").write_bytes(b"a wheel")
+    monkeypatch.setenv(PIP_WHEELS, str(downloaded))
+    folder = tmp_path / "o'brien pip"
+
+    [words] = _a_newer_pip_for(PIPX_WANTS_A_NEWER_PIP_FROM, folder)
+
+    # As pipx's `_split_pip_args` (main.py) splits it.
+    lexer = shlex.shlex(words.removeprefix("--pip-args="), posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if os.name == "nt":
+        lexer.escape = ""
+    assert list(lexer) == [f"--find-links={folder.as_posix()}"]
 
 
 def _normal(name: str) -> str:
