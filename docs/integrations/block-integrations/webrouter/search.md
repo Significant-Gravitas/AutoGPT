@@ -1,3 +1,10 @@
+---
+description: Blocks for web search and page extraction through [WebRouter](https://github.com/Nimbleway/webrouter), an open-source (Apache-2.0) Python library that puts one interface in front of several search and extraction providers.
+layout:
+  description:
+    visible: false
+---
+
 # WebRouter Search
 <!-- MANUAL: file_description -->
 Blocks for web search and page extraction through [WebRouter](https://github.com/Nimbleway/webrouter), an open-source (Apache-2.0) Python library that puts one interface in front of several search and extraction providers. These blocks need no API key and no credential: they use the providers' keyless tiers, and if one fails the next one answers.
