@@ -5,7 +5,11 @@ import logging
 
 from backend.data import execution as execution_db
 from backend.data.execution import ExecutionStatus
-from backend.executor.utils import send_graph_execution_cancels, stop_graph_execution
+from backend.executor.utils import (
+    CHILD_STOP_WAIT_SECONDS,
+    send_graph_execution_cancels,
+    stop_graph_execution,
+)
 from backend.util.concurrency import gather_bounded
 
 logger = logging.getLogger(__name__)
@@ -99,7 +103,13 @@ async def _stop_unfinished_children(org_id: str, user_id: str, run_id: str) -> N
         return
     await send_graph_execution_cancels(children)
     for child_id in children:
-        await _stop(org_id, user_id, child_id, cascade=True)
+        await _stop(
+            org_id,
+            user_id,
+            child_id,
+            wait_timeout=CHILD_STOP_WAIT_SECONDS,
+            cascade=True,
+        )
 
 
 async def _stop(
