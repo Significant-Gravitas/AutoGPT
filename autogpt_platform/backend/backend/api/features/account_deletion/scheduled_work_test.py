@@ -111,6 +111,16 @@ def cancel_queue(mocker: MockerFixture) -> AsyncMock:
 
 
 @pytest.fixture(autouse=True)
+def read_status(mocker: MockerFixture) -> AsyncMock:
+    """A run whose stop timed out has ended by the next read, unless a test says not."""
+    return mocker.patch(
+        f"{MODULE}.get_graph_execution_status",
+        new_callable=AsyncMock,
+        return_value=ExecutionStatus.TERMINATED,
+    )
+
+
+@pytest.fixture(autouse=True)
 def deactivate_presets(mocker: MockerFixture) -> AsyncMock:
     model = mocker.patch(f"{MODULE}.AgentPreset")
     model.prisma.return_value.update_many = AsyncMock(return_value=0)
@@ -258,6 +268,38 @@ async def test_runs_are_stopped_in_parallel(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("listed_as", ["running", "queued"])
+async def test_a_child_a_slow_parent_starts_after_its_stop_timed_out_is_stopped(
+    scheduler: MagicMock,
+    list_runs: AsyncMock,
+    stop_run: AsyncMock,
+    read_status: AsyncMock,
+    listed_as: str,
+):
+    """A parent still running when its stop gives up can start a child after the
+    first lookup; the second lookup waits for the parent to end, so it lists it."""
+    stopped: list[str] = []
+    reads = iter([ExecutionStatus.RUNNING, ExecutionStatus.TERMINATED])
+
+    async def stop(*, graph_exec_id: str, **_: object) -> None:
+        stopped.append(graph_exec_id)
+        if graph_exec_id == "parent":
+            raise TimeoutError("still running")
+
+    stop_run.side_effect = stop
+    read_status.side_effect = lambda **_: next(reads)
+    list_runs.side_effect = lambda *, statuses, **_: (
+        ["parent", "child"]
+        if read_status.await_count == 2
+        else _runs(**{listed_as: ["parent"]})(statuses=statuses)
+    )
+
+    await stop_user_work(USER_ID)
+
+    assert stopped == ["parent", "child"]
+
+
+@pytest.mark.asyncio
 async def test_every_run_is_sent_its_cancel_before_any_stop_waits(
     scheduler: MagicMock,
     list_runs: AsyncMock,
@@ -353,6 +395,25 @@ async def test_a_stop_that_hangs_cannot_carry_the_step_past_its_deadline(
     [warning] = [r.getMessage() for r in caplog.records if USER_ID in r.getMessage()]
     assert f"{len(running)} of its {len(running) + 1} runs" in warning
     assert built == ["queued", *running[:STOP_CONCURRENCY]]
+
+
+@pytest.mark.asyncio
+async def test_the_wait_for_slow_runs_counts_against_the_deadline(
+    scheduler: MagicMock,
+    list_runs: AsyncMock,
+    stop_run: AsyncMock,
+    read_status: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(scheduled_work, "RUN_STOPS_DEADLINE_SECONDS", _DEADLINE_SECONDS)
+    monkeypatch.setattr(scheduled_work, "LATE_CHILD_WAIT_SECONDS", 60.0)
+    list_runs.side_effect = _runs(running=["parent"])
+    stop_run.side_effect = TimeoutError("still running")
+    read_status.return_value = ExecutionStatus.RUNNING
+
+    await asyncio.wait_for(stop_user_work(USER_ID), timeout=_HANG_SECONDS)
+
+    assert list_runs.await_count == 2, "the deadline ends the step before a second pass"
 
 
 @pytest.mark.asyncio
