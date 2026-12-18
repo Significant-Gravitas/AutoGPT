@@ -1,0 +1,234 @@
+"""A browser's Cookiebot marketing answer on the PostHog person, through the
+real app and the real database, with the backend's own PostHog client sending
+over HTTP to the journeys stack's fake PostHog (autogpt_platform/
+scripted_model, run as its container runs it).
+
+The spec: after an entry, the last `marketing_consent` PostHog received for
+the user is the answer's (none without one), `signup_completed` carries it
+itself, a `$set` goes only when the answer changes, and an admin acting as
+the user records nothing. The browser's half (Cookiebot, the hook, the Next
+server contexts) is frontend/src/playwright/journeys/
+marketing-consent-journey.spec.ts.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+import uuid
+from collections.abc import AsyncIterator, Iterator
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import httpx
+import pytest
+from autogpt_libs.auth import get_user_id
+from autogpt_libs.auth.jwt_utils import get_jwt_payload
+from posthog import Posthog
+
+from backend.api.rest_api import app
+from backend.data.cookie_consent import get_cookie_marketing_consent
+from backend.data.user import get_or_create_user
+from backend.util import posthog_client
+from backend.util.test import SpinTestServer
+
+SCRIPTED_MODEL_DIR = Path(__file__).resolve().parents[5] / "scripted_model"
+FAKE_STARTUP_DEADLINE_S = 30
+SERVING_ON = re.compile(rb"serving on [^ ]*:(\d+) ")
+T = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+
+
+class _Account:
+    def __init__(self, role: str = "user") -> None:
+        self.user_id = str(uuid.uuid4())
+        self.email = f"cookie-consent-e2e-{self.user_id}@example.com"
+        self.role = role
+
+    def payload(self) -> dict[str, str]:
+        return {"sub": self.user_id, "role": self.role, "email": self.email}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "report,expected",
+    [
+        (None, None),
+        ({"marketing": True, "answered_at": T.isoformat()}, True),
+        ({"marketing": False, "answered_at": T.isoformat()}, False),
+        # Cookiebot's -1: allowed, never asked, so no time.
+        ({"marketing": True, "answered_at": None}, True),
+    ],
+    ids=["no answer", "accepted", "declined", "-1"],
+)
+async def test_a_sign_up_records_the_answer_and_signup_completed_carries_it(
+    server: SpinTestServer,
+    client: httpx.AsyncClient,
+    fake_posthog: str,
+    report: dict | None,
+    expected: bool | None,
+):
+    account = _Account()
+
+    created = await _as(client, account, "/api/auth/user", report)
+
+    assert created.status_code == 200, created.text
+    assert created.headers["X-AutoGPT-User-Created"] == "true"
+    events = _received(fake_posthog, account.user_id)
+    [signup] = [e for e in events if e["event"] == "signup_completed"]
+    assert signup["properties"].get("$set", {}).get("marketing_consent") == expected
+    assert _last_marketing_consent(events) == expected
+    assert await get_cookie_marketing_consent(account.user_id) == expected
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_sign_in_records_a_changed_answer_and_sends_only_changes(
+    server: SpinTestServer, client: httpx.AsyncClient, fake_posthog: str
+):
+    account = _Account()
+    await get_or_create_user(account.payload())
+    accepted = {"marketing": True, "answered_at": T.isoformat()}
+    declined = {"marketing": False, "answered_at": (T + timedelta(hours=1)).isoformat()}
+
+    for report in (accepted, accepted, declined, declined):
+        signed_in = await _as(client, account, "/api/auth/user", report)
+        assert signed_in.status_code == 200, signed_in.text
+
+    sent = _marketing_consents(_received(fake_posthog, account.user_id))
+    assert sent == [True, False], "one $set per change, in order"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_signed_in_browser_reports_a_change(
+    server: SpinTestServer, client: httpx.AsyncClient, fake_posthog: str
+):
+    account = _Account()
+    await get_or_create_user(account.payload())
+
+    for report, answer in [
+        ({"marketing": True, "answered_at": T.isoformat()}, True),
+        # Cookiebot asking again: false, without a time.
+        ({"marketing": False, "answered_at": None}, False),
+    ]:
+        reported = await _as(client, account, "/api/auth/user/cookie-consent", report)
+        assert reported.status_code == 204, reported.text
+        assert _last_marketing_consent(_received(fake_posthog, account.user_id)) is (
+            answer
+        )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_admin_acting_as_the_user_records_nothing(
+    server: SpinTestServer, client: httpx.AsyncClient, fake_posthog: str
+):
+    user = _Account()
+    admin = _Account(role="admin")
+    await get_or_create_user(user.payload())
+    await get_or_create_user(admin.payload())
+    report = {"marketing": True, "answered_at": datetime.now(timezone.utc).isoformat()}
+    acting = {"X-Act-As-User-Id": user.user_id}
+
+    app.dependency_overrides[get_jwt_payload] = admin.payload
+    app.dependency_overrides[get_user_id] = lambda: user.user_id
+    reported = await client.post(
+        "/api/auth/user/cookie-consent", json=report, headers=acting
+    )
+    app.dependency_overrides[get_user_id] = lambda: admin.user_id
+    signed_in = await client.post("/api/auth/user", json=report, headers=acting)
+
+    assert (reported.status_code, signed_in.status_code) == (204, 200)
+    for account in (user, admin):
+        assert _marketing_consents(_received(fake_posthog, account.user_id)) == []
+        assert await get_cookie_marketing_consent(account.user_id) is None
+
+
+@pytest.fixture
+async def client(
+    fake_posthog: str, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[httpx.AsyncClient]:
+    """The real app, its PostHog client sending each event to the fake as it
+    is captured. Overrides are restored, not cleared: the session's
+    SpinTestServer keeps its own on this app."""
+    analytics = Posthog("phc_cookie_consent_e2e", host=fake_posthog, sync_mode=True)
+    monkeypatch.setattr(posthog_client, "_client", analytics)
+    monkeypatch.setattr(posthog_client, "_initialized", True)
+    previous = dict(app.dependency_overrides)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        yield c
+    app.dependency_overrides.clear()
+    app.dependency_overrides.update(previous)
+
+
+@pytest.fixture
+def fake_posthog(tmp_path: Path) -> Iterator[str]:
+    """The journeys stack's fake PostHog, run as its container runs it
+    (`python -m scripted_model`), at the URL this yields."""
+    log = tmp_path / "scripted_model.log"
+    with log.open("wb") as output:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "scripted_model"],
+            cwd=SCRIPTED_MODEL_DIR,
+            env={
+                **os.environ,
+                "PYTHONPATH": str(SCRIPTED_MODEL_DIR),
+                "PYTHONUNBUFFERED": "1",
+                "SCRIPTED_MODEL_HOST": "127.0.0.1",
+                "SCRIPTED_MODEL_PORT": "0",
+                "SCRIPTED_MODEL_SCRIPTS_DIR": str(tmp_path),
+            },
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            yield _url_once_up(process, log)
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+async def _as(
+    client: httpx.AsyncClient, account: _Account, path: str, report: dict | None
+) -> httpx.Response:
+    app.dependency_overrides[get_jwt_payload] = account.payload
+    app.dependency_overrides[get_user_id] = lambda: account.user_id
+    if report is None:
+        return await client.post(path)
+    return await client.post(path, json=report)
+
+
+def _received(fake: str, distinct_id: str) -> list[dict]:
+    query = urllib.parse.urlencode({"distinct_id": distinct_id})
+    with urllib.request.urlopen(f"{fake}/__posthog__/events?{query}") as response:
+        return json.load(response)["events"]
+
+
+def _marketing_consents(events: list[dict]) -> list[bool]:
+    return [
+        e["properties"]["$set"]["marketing_consent"]
+        for e in events
+        if "marketing_consent" in (e["properties"].get("$set") or {})
+    ]
+
+
+def _last_marketing_consent(events: list[dict]) -> bool | None:
+    sent = _marketing_consents(events)
+    return sent[-1] if sent else None
+
+
+def _url_once_up(process: subprocess.Popen[bytes], log: Path) -> str:
+    deadline = time.monotonic() + FAKE_STARTUP_DEADLINE_S
+    while time.monotonic() < deadline:
+        if match := SERVING_ON.search(log.read_bytes()):
+            return f"http://127.0.0.1:{match.group(1).decode()}"
+        if process.poll() is not None:
+            pytest.fail(f"the fake PostHog exited: {log.read_text()}")
+        time.sleep(0.1)
+    pytest.fail(f"the fake PostHog didn't start: {log.read_text()}")

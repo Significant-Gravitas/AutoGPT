@@ -1,7 +1,7 @@
 import type { CookieConsentReport } from "@/app/api/__generated__/models/cookieConsentReport";
 import { headers } from "next/headers";
 import {
-  isConsentManagerConfigured,
+  getCookiebotCBID,
   NO_CONSENT,
   toConsentState,
   type ConsentCategory,
@@ -26,7 +26,7 @@ export async function requestHasConsentFor(
 export function readConsentFromCookieHeader(
   cookieHeader: string | null | undefined,
 ): ConsentState {
-  if (!isConsentManagerConfigured()) return NO_CONSENT;
+  if (!getCookiebotCBID(cookieHeader)) return NO_CONSENT;
   return toConsentState(parseCookieConsentHeader(cookieHeader));
 }
 
@@ -40,8 +40,8 @@ export function readConsentFromCookieHeader(
  */
 export async function getRequestCookieConsentReport(): Promise<CookieConsentReport | null> {
   try {
-    if (!isConsentManagerConfigured()) return null;
     const cookieHeader = (await headers()).get("cookie");
+    if (!getCookiebotCBID(cookieHeader)) return null;
     const answer = parseCookieConsentHeader(cookieHeader);
     if (!answer) return null;
     return buildMarketingConsentReport(answer.marketing, cookieHeader);
