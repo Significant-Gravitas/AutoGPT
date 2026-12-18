@@ -333,7 +333,7 @@ def test_bundled_cli_hands_prompts_over_as_written():
     bundled = tuple(int(part) for part in __cli_version__.split("."))
     assert bundled >= MIN_CLI_VERSION, (
         f"The bundled Claude Code CLI {__cli_version__} is older than "
-        f"{'.'.join(map(str, MIN_CLI_VERSION))}, which `verbatim_prompts` needs."
+        f"{'.'.join(map(str, MIN_CLI_VERSION))}, the copilot's launch options need."
     )
 
 

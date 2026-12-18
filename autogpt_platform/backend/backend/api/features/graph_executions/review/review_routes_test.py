@@ -15,6 +15,7 @@ from pytest_snapshot.plugin import Snapshot
 from backend.api.rest_api import app
 from backend.blocks.github._auth import TEST_CREDENTIALS
 from backend.blocks.github.issues import GithubMakeIssueBlock
+from backend.blocks.helpers.review import HITLReviewHelper
 from backend.copilot.constants import step_card_id
 from backend.copilot.gate import review as review_store
 from backend.copilot.gate.held import HeldCall
@@ -858,7 +859,6 @@ async def test_process_review_action_auto_approve_creates_auto_approval_records(
     )
     mock_get_settings.return_value = GraphSettings(
         human_in_the_loop_safe_mode=True,
-        sensitive_action_safe_mode=True,
     )
 
     # Mock get_user_by_id to prevent database access
@@ -915,7 +915,6 @@ async def test_process_review_action_auto_approve_creates_auto_approval_records(
 
     assert isinstance(execution_context, ExecutionContext)
     assert execution_context.human_in_the_loop_safe_mode is True
-    assert execution_context.sensitive_action_safe_mode is True
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -974,13 +973,12 @@ async def test_process_review_action_without_auto_approve_still_loads_settings(
     )
     mock_has_pending.return_value = False
 
-    # Mock get_graph_settings with sensitive_action_safe_mode enabled
+    # Mock get_graph_settings with the Human In The Loop safe mode off
     mock_get_settings = mocker.patch(
         "backend.api.features.graph_executions.review.service.get_graph_settings"
     )
     mock_get_settings.return_value = GraphSettings(
         human_in_the_loop_safe_mode=False,
-        sensitive_action_safe_mode=True,
     )
 
     # Mock get_user_by_id to prevent database access
@@ -1028,7 +1026,6 @@ async def test_process_review_action_without_auto_approve_still_loads_settings(
 
     assert isinstance(execution_context, ExecutionContext)
     assert execution_context.human_in_the_loop_safe_mode is False
-    assert execution_context.sensitive_action_safe_mode is True
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1367,9 +1364,7 @@ async def test_process_review_action_per_review_auto_approve_granularity(
     mock_get_settings = mocker.patch(
         "backend.api.features.graph_executions.review.service.get_graph_settings"
     )
-    mock_get_settings.return_value = GraphSettings(
-        human_in_the_loop_safe_mode=False, sensitive_action_safe_mode=False
-    )
+    mock_get_settings.return_value = GraphSettings(human_in_the_loop_safe_mode=False)
 
     mocker.patch(
         "backend.api.features.graph_executions.review.service.add_graph_execution"
@@ -1577,20 +1572,20 @@ async def test_an_approved_chat_card_sets_the_rule_it_asked_for(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_rejected_irreversible_action_never_runs_when_the_run_resumes(
+async def test_a_rejected_step_never_runs_when_the_run_resumes(
     client: httpx.AsyncClient,
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
 ) -> None:
-    """#15300 through the real route, review rows and gate.
+    """#15300 through the real route and review rows.
 
-    The node pauses at the real gate, the user rejects it through
-    ``POST /api/review/action``, and the resume the route publishes is replayed
-    through ``Block.execute`` with that entry's context, as the executor would.
-    Only the queue, the outbound GitHub call and the user's safe-mode setting
-    are stubbed. Without the
-    identity pin the resumed context has no ``graph_exec_id``, the gate is
-    skipped and the issue is created anyway.
+    The node paused for a review before steps stopped asking, the user rejects
+    it through ``POST /api/review/action``, and the resume the route publishes
+    is replayed through ``Block.execute`` with that entry's context, as the
+    executor replays a step it dispatches again from REVIEW. Only the queue,
+    the outbound GitHub call and the user's safe-mode setting are stubbed.
+    Without the identity pin the resumed context has no ``graph_exec_id``, the
+    stored answer is skipped and the issue is created anyway.
     """
     block = GithubMakeIssueBlock()
     create_issue = mocker.patch.object(
@@ -1608,7 +1603,7 @@ async def test_a_rejected_irreversible_action_never_runs_when_the_run_resumes(
 
     graph = make_graph_model(
         Graph(
-            name="Rejected irreversible action",
+            name="Rejected GitHub step",
             description="",
             nodes=[Node(block_id=block.id)],
             links=[],
@@ -1617,12 +1612,9 @@ async def test_a_rejected_irreversible_action_never_runs_when_the_run_resumes(
     )
     graph.reassign_ids(user_id=test_user_id, reassign_graph_id=True)
     await create_graph(graph, user_id=test_user_id)
-    # The user's library setting that asks for irreversible actions to pause.
     mocker.patch(
         "backend.api.features.graph_executions.review.service.get_graph_settings",
-        new=mocker.AsyncMock(
-            return_value=GraphSettings(sensitive_action_safe_mode=True)
-        ),
+        new=mocker.AsyncMock(return_value=GraphSettings()),
     )
 
     node_id = graph.nodes[0].id
@@ -1651,24 +1643,13 @@ async def test_a_rejected_irreversible_action_never_runs_when_the_run_resumes(
                 graph_exec_id=graph_exec.id,
                 graph_id=graph.id,
                 graph_version=graph.version,
+                resumed_from_review=True,
             )
         ]
 
-    # First pass: the gate parks the node for review.
-    assert (
-        await run_node(
-            ExecutionContext(
-                user_id=test_user_id,
-                graph_id=graph.id,
-                graph_exec_id=graph_exec.id,
-                graph_version=graph.version,
-                root_execution_id=graph_exec.id,
-                sensitive_action_safe_mode=True,
-            )
-        )
-        == []
+    await _park_for_review(
+        block, input_data, test_user_id, graph_exec.id, graph, (node_id, node_exec_id)
     )
-    create_issue.assert_not_awaited()
     assert await update_graph_execution_stats(
         graph_exec_id=graph_exec.id, status=ExecutionStatus.REVIEW
     )
@@ -1695,9 +1676,35 @@ async def test_a_rejected_irreversible_action_never_runs_when_the_run_resumes(
     create_issue.assert_not_awaited()
 
 
+async def _park_for_review(
+    block: GithubMakeIssueBlock,
+    input_data: dict,
+    user_id: str,
+    graph_exec_id: str,
+    graph: Graph,
+    step: tuple[str, str],
+) -> None:
+    """The step paused for a review the way steps did before they stopped
+    asking: a waiting review row, and the step's own status REVIEW."""
+    node_id, node_exec_id = step
+    decision = await HITLReviewHelper.handle_review_decision(
+        input_data=input_data,
+        user_id=user_id,
+        node_id=node_id,
+        node_exec_id=node_exec_id,
+        graph_exec_id=graph_exec_id,
+        graph_id=graph.id,
+        graph_version=graph.version,
+        block_name=block.name,
+        editable=True,
+    )
+    assert decision is None
+
+
 async def _paused_issue_run(mocker, test_user_id: str, nodes: int):
-    """A run of ``nodes`` irreversible GitHub steps whose first step is parked
-    for review, as in the test above; returns what the tests below drive."""
+    """A run of ``nodes`` GitHub steps whose first step paused for a review
+    before steps stopped asking, as in the test above; returns what the tests
+    below drive."""
     block = GithubMakeIssueBlock()
     create_issue = mocker.patch.object(
         GithubMakeIssueBlock,
@@ -1713,7 +1720,7 @@ async def _paused_issue_run(mocker, test_user_id: str, nodes: int):
     )
     graph = make_graph_model(
         Graph(
-            name="Reviewed irreversible actions",
+            name="Reviewed GitHub steps",
             description="",
             nodes=[Node(block_id=block.id) for _ in range(nodes)],
             links=[],
@@ -1724,9 +1731,7 @@ async def _paused_issue_run(mocker, test_user_id: str, nodes: int):
     await create_graph(graph, user_id=test_user_id)
     mocker.patch(
         "backend.api.features.graph_executions.review.service.get_graph_settings",
-        new=mocker.AsyncMock(
-            return_value=GraphSettings(sensitive_action_safe_mode=True)
-        ),
+        new=mocker.AsyncMock(return_value=GraphSettings()),
     )
     input_data = dict(block.test_input)
     graph_exec = await create_graph_execution(
@@ -1738,7 +1743,9 @@ async def _paused_issue_run(mocker, test_user_id: str, nodes: int):
     )
     steps = [(ne.node_id, ne.node_exec_id) for ne in graph_exec.node_executions]
 
-    async def run_step(context: ExecutionContext, step: tuple[str, str]) -> list:
+    async def run_step(
+        context: ExecutionContext, step: tuple[str, str], resumed: bool = False
+    ) -> list:
         node_id, node_exec_id = step
         return [
             output
@@ -1754,19 +1761,13 @@ async def _paused_issue_run(mocker, test_user_id: str, nodes: int):
                 graph_exec_id=graph_exec.id,
                 graph_id=graph.id,
                 graph_version=graph.version,
+                resumed_from_review=resumed,
             )
         ]
 
-    first_pass = ExecutionContext(
-        user_id=test_user_id,
-        graph_id=graph.id,
-        graph_exec_id=graph_exec.id,
-        graph_version=graph.version,
-        root_execution_id=graph_exec.id,
-        sensitive_action_safe_mode=True,
+    await _park_for_review(
+        block, input_data, test_user_id, graph_exec.id, graph, steps[0]
     )
-    assert await run_step(first_pass, steps[0]) == []
-    create_issue.assert_not_awaited()
     assert await update_graph_execution_stats(
         graph_exec_id=graph_exec.id, status=ExecutionStatus.REVIEW
     )
@@ -1805,7 +1806,7 @@ async def test_an_edited_card_runs_only_the_edited_input_when_the_run_resumes(
     )
     assert response.status_code == 200
 
-    await run_step(_resumed_context(queue), steps[0])
+    await run_step(_resumed_context(queue), steps[0], resumed=True)
     create_issue.assert_awaited_once()
     sent = create_issue.await_args
     assert "Title the reviewer wrote" in [*sent.args, *sent.kwargs.values()]
@@ -1813,11 +1814,13 @@ async def test_an_edited_card_runs_only_the_edited_input_when_the_run_resumes(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_later_irreversible_step_still_asks_after_the_run_resumes(
+async def test_a_later_step_runs_without_asking_after_the_run_resumes(
     client: httpx.AsyncClient,
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
 ) -> None:
+    """Only the step that paused keeps its review: the send after it, which
+    once paused on its own card, now runs, and nothing new waits."""
     _, steps, run_step, create_issue, queue, graph_exec = await _paused_issue_run(
         mocker, test_user_id, nodes=2
     )
@@ -1830,13 +1833,11 @@ async def test_a_later_irreversible_step_still_asks_after_the_run_resumes(
     resumed = _resumed_context(queue)
     assert resumed.graph_exec_id == graph_exec.id
 
-    await run_step(resumed, steps[0])
+    await run_step(resumed, steps[0], resumed=True)
     create_issue.assert_awaited_once()
-    # The step after it has no answer yet: it parks on its own card.
-    assert await run_step(resumed, steps[1]) == []
-    create_issue.assert_awaited_once()
-    pending = await get_pending_reviews_for_execution(graph_exec.id, test_user_id)
-    assert [review.node_exec_id for review in pending] == [steps[1][1]]
+    assert await run_step(resumed, steps[1]) != []
+    assert create_issue.await_count == 2
+    assert await get_pending_reviews_for_execution(graph_exec.id, test_user_id) == []
 
 
 @pytest.mark.asyncio(loop_scope="session")

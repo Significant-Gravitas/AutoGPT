@@ -143,7 +143,7 @@ async def test_migrate_updates_compatible_presets(mock_prisma, mocker):
         where={
             "id": {"in": ["p1", "p2"]},
             "userId": "user-123",
-            "agentGraphVersion": {"lt": 5},
+            "agentGraphVersion": 1,
             "isDeleted": False,
         },
         data={"agentGraphVersion": 5},
@@ -208,7 +208,7 @@ async def test_migrate_only_updates_compatible_in_mixed_set(mock_prisma, mocker)
         where={
             "id": {"in": ["ok1", "ok2"]},
             "userId": "user-123",
-            "agentGraphVersion": {"lt": 7},
+            "agentGraphVersion": 1,
             "isDeleted": False,
         },
         data={"agentGraphVersion": 7},
@@ -371,6 +371,11 @@ async def test_update_graph_in_library_migrates_when_webhook_node_present(
         return_value=AsyncMock(),
     )
     mocker.patch.object(
+        library_db,
+        "_move_entry_to_version_tenancy",
+        side_effect=lambda entry, version: entry,
+    )
+    mocker.patch.object(
         library_db, "before_graph_activate", side_effect=lambda g, user_id: g
     )
     mocker.patch.object(library_db, "on_graph_deactivate", return_value=None)
@@ -409,6 +414,11 @@ async def test_update_graph_in_library_skips_when_no_webhook_node(mocker):
         library_db,
         "update_agent_version_in_library",
         return_value=AsyncMock(),
+    )
+    mocker.patch.object(
+        library_db,
+        "_move_entry_to_version_tenancy",
+        side_effect=lambda entry, version: entry,
     )
     mocker.patch.object(
         library_db, "before_graph_activate", side_effect=lambda g, user_id: g

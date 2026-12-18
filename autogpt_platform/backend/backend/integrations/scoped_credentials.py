@@ -13,6 +13,7 @@ import logging
 from typing import Optional
 
 from backend.data.db import prisma
+from backend.data.tenancy import org_role_grants_resources
 from backend.util.encryption import JSONCryptor
 
 logger = logging.getLogger(__name__)
@@ -96,8 +97,9 @@ async def get_credential_by_id(
     - USER creds: only the creating user can access
     - TEAM creds: only via the matching active team, or verified team
       membership when the caller's active context is a different team
-    - ORG creds: any org member (``organization_id`` comes from a
-      membership-verified RequestContext)
+    - ORG creds: an org member whose role covers the org's resources,
+      which the role matrix in ``autogpt_libs.auth.permissions`` grants to
+      owners, admins and plain members, never to a billing manager
     """
     cred = await prisma.integrationcredential.find_unique(where={"id": credential_id})
     if cred is None or cred.organizationId != organization_id:
@@ -115,6 +117,19 @@ async def get_credential_by_id(
             where={"teamId_userId": {"teamId": cred.ownerId, "userId": user_id}}
         )
         if membership is None or membership.status != "ACTIVE":
+            return None
+
+    if cred.ownerType == "ORG":
+        # Membership is not the rule: a role that covers only the org's
+        # billing covers its spend, not its secrets.
+        org_membership = await prisma.orgmember.find_unique(
+            where={"orgId_userId": {"orgId": organization_id, "userId": user_id}}
+        )
+        if (
+            org_membership is None
+            or org_membership.status != "ACTIVE"
+            or not org_role_grants_resources(org_membership)
+        ):
             return None
 
     result = _cred_to_metadata(cred, scope=cred.ownerType)

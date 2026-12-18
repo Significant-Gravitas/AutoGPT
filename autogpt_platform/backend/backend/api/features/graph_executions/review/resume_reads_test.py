@@ -28,9 +28,7 @@ async def test_a_resumed_run_reads_its_user_and_settings_side_by_side_then_its_w
     async def read_settings(*_args: object, **_kwargs: object) -> SimpleNamespace:
         await meeting.arrive()
         answered.append("settings")
-        return SimpleNamespace(
-            human_in_the_loop_safe_mode=False, sensitive_action_safe_mode=True
-        )
+        return SimpleNamespace(human_in_the_loop_safe_mode=False)
 
     async def get_or_create_workspace(*_args: object) -> SimpleNamespace:
         answered_before_the_workspace.extend(answered)
@@ -54,7 +52,6 @@ async def test_a_resumed_run_reads_its_user_and_settings_side_by_side_then_its_w
     assert context.user_timezone == "Europe/Paris"
     assert context.workspace_id == "workspace-1"
     assert context.human_in_the_loop_safe_mode is False
-    assert context.sensitive_action_safe_mode is True
     assert add_execution.await_args.kwargs["graph_exec_id"] == "x1"
 
 

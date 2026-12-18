@@ -183,7 +183,6 @@ function graphAt(version: number, fields: Field[]) {
       version === SCHEDULE_VERSION ? credentialsSchema(fields) : NO_FIELDS,
     has_external_trigger: false,
     has_human_in_the_loop: false,
-    has_sensitive_action: false,
     trigger_setup_info: null,
   };
 }
@@ -281,7 +280,6 @@ function setup({
             : NO_FIELDS,
         has_external_trigger: false,
         trigger_setup_info: null,
-        has_sensitive_action: false,
         has_human_in_the_loop: false,
         recommended_schedule_cron: null,
       }),
