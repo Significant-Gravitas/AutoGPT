@@ -68,10 +68,15 @@ export function changeSource(change: RowChange) {
 }
 
 /** One line per field a change touched, or one line for the whole row. */
-export function changeLines(change: RowChange, columns: TableColumn[]) {
-  const who = writerLabel(change.writer);
+export function changeLines(
+  change: RowChange,
+  columns: TableColumn[],
+  who = writerLabel(change.writer),
+) {
   if (change.kind === "deleted") return [`${who} deleted ${change.row_title}`];
   if (change.kind === "created") return [`${who} added ${change.row_title}`];
+  if (change.kind === "restored")
+    return [`${who} restored ${change.row_title}`];
   if (change.ran)
     return [
       `The rule \u201c${change.ran.rule}\u201d ran ${change.ran.workflow}`,
@@ -89,18 +94,24 @@ export function changeLines(change: RowChange, columns: TableColumn[]) {
     if (change.kind === "accepted")
       return `You used the newer ${field}: ${now}`;
     if (change.kind === "link_cleared") {
-      const gone = removedLinks(values.old, values.new);
+      const gone = linksOnlyIn(values.old, values.new);
       const verb = gone.length === 1 ? "was" : "were";
       return `${field} no longer links to ${shown(column, gone)}, which ${verb} deleted`;
     }
+    if (change.kind === "relinked") {
+      const back = linksOnlyIn(values.new, values.old);
+      const verb = back.length === 1 ? "was" : "were";
+      return `${field} links to ${shown(column, back)} again, which ${verb} restored`;
+    }
+    if (change.kind === "put_back") return `${who} put ${field} back to ${now}`;
     return `${who} changed ${field} from ${was} to ${now}`;
   });
 }
 
-/** The linked rows in *old* that *now* no longer has, each counted once. */
-function removedLinks(old: unknown, now: unknown) {
-  const kept = asList(now);
-  return asList(old).filter((title) => {
+/** The linked rows in *links* that *other* doesn't have, each counted once. */
+function linksOnlyIn(links: unknown, other: unknown) {
+  const kept = asList(other);
+  return asList(links).filter((title) => {
     const at = kept.indexOf(title);
     if (at === -1) return true;
     kept.splice(at, 1);

@@ -391,6 +391,18 @@ async def test_a_row_can_belong_to_neither_itself_nor_a_row_below_it(user_id: st
         user_id, "Tasks", {"related": ["Launch"]}, writer=SYNC, key="Launch"
     )
     assert related.values["related"] == [launch.id]
+    # Copy moves under Launch and Brief under Copy, so Copy can't go back under Brief.
+    copy = await db.update_row(
+        user_id, "Tasks", {"parent": "Launch"}, writer=SYNC, key="Copy"
+    )
+    (moved, *_) = await db.row_history(user_id, tasks.id, copy.id)
+    brief = await db.get_row(user_id, tasks.id, key="Brief")
+    assert brief is not None
+    await db.edit_row(
+        user_id, tasks.id, brief.id, {"parent": copy.id}, based_on=brief.revision
+    )
+    with pytest.raises(CollectionError, match="can't belong to itself"):
+        await db.put_back_change(user_id, tasks.id, moved.id)
 
     assert (
         await db.delete_rows(
@@ -727,7 +739,7 @@ async def test_an_edit_started_after_a_linked_row_is_cleared_says_the_row_change
     editing: list[asyncio.Task[Any]] = []
 
     async def edit_while_the_delete_holds_the_row(tx: Any, *args: Any):
-        await real(tx, *args)
+        cleared = await real(tx, *args)
         # The delete has cleared the deal's link and not committed; the edit starts now.
         (me,) = await query_raw_with_schema("SELECT pg_backend_pid() AS pid", client=tx)
         editing.append(
@@ -742,6 +754,7 @@ async def test_an_edit_started_after_a_linked_row_is_cleared_says_the_row_change
             )
         )
         await asyncio.wait_for(_blocked_by(me["pid"], editing[0]), timeout=10)
+        return cleared
 
     monkeypatch.setattr(links, "_clear_links_to", edit_while_the_delete_holds_the_row)
     try:
@@ -1111,7 +1124,7 @@ async def test_a_line_linking_to_its_invoice_while_the_invoice_is_deleted_does_n
         await execute_raw_with_schema(
             'UPDATE {schema_prefix}"CollectionRow" SET "id" = $1 '
             'WHERE "userId" = $2 AND "key" = $3',
-            f"{line_id}-ffff-4fff-bfff-ffffffffffff",
+            f"{line_id}-ffff-4fff-bfff-{uuid.uuid4().hex[:12]}",
             user_id,
             line,
         )

@@ -100,8 +100,8 @@ class RuleCause(BaseModel):
     depth: int = 0
     run_id: str | None = None
     session_id: str | None = None
-    # What it changes is recorded and matched by no rule: a value a row looks up
-    # from the written one.
+    # A write taken back, or a value a row looks up from the written one: what
+    # it changes is recorded and matched by no rule.
     quiet: bool = False
     # Set with quiet on a value a row looks up from the written one, so its
     # history entry says why no rule ran.
@@ -126,3 +126,5 @@ class RuleStart(BaseModel):
 
 
 NO_CAUSE = RuleCause()
+# Put back, restore and undo, which start no rule.
+TAKE_BACK = RuleCause(quiet=True)

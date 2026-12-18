@@ -6,12 +6,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from prisma.models import CollectionRowChange
+from prisma.models import CollectionDeletedRow, CollectionRowChange
 
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
-from . import db, history, links, notes
+from . import db, history, links, notes, trash
 from .model import (
     OWNER,
     CollectionError,
@@ -192,6 +192,22 @@ async def test_a_row_keeps_its_newest_changes_and_drops_the_oldest(
     assert _values(changes[0]) == {"memo": (f"pass {cap - 2}", f"pass {cap - 1}")}
     stored = await CollectionRowChange.prisma().count(where={"rowId": row.id})
     assert stored == cap
+    # Records of one moment, with ids that sort the newest first, go by write order.
+    kept = await CollectionRowChange.prisma().find_many(
+        where={"rowId": row.id}, order={"seq": "asc"}
+    )
+    for rank, record in enumerate(kept):
+        await CollectionRowChange.prisma().update(
+            where={"id": record.id},
+            data={"id": f"{9 - rank}{str(uuid.uuid4())[1:]}", "at": kept[0].at},
+        )
+    await db.update_row(
+        user_id, "Invoices", {"memo": f"pass {cap}"}, writer=SYNC, key="INV-7"
+    )
+    left = await CollectionRowChange.prisma().find_many(
+        where={"rowId": row.id}, order={"seq": "asc"}
+    )
+    assert [r.seq for r in left[:-1]] == [r.seq for r in kept[1:]]
 
 
 async def test_a_record_keeps_long_text_whole(user_id: str, ledger: str):
@@ -205,9 +221,7 @@ async def test_a_record_keeps_long_text_whole(user_id: str, ledger: str):
     assert latest.changes["memo"].stored is None
 
 
-async def test_a_deleted_row_leaves_one_record_on_its_collection_for_30_days(
-    user_id: str, ledger: str
-):
+async def test_a_deleted_row_keeps_its_history_for_30_days(user_id: str, ledger: str):
     await db.write_rows(
         user_id, "Invoices", [{"invoice": "INV-8", "amount": 90}], writer=SYNC
     )
@@ -215,19 +229,25 @@ async def test_a_deleted_row_leaves_one_record_on_its_collection_for_30_days(
     assert row is not None
     assert await db.delete_rows(user_id, "Invoices", keys=["INV-7"], writer=SYNC) == 1
 
-    assert await CollectionRowChange.prisma().count(where={"rowId": row.id}) == 0
+    kept = await CollectionRowChange.prisma().find_many(where={"rowId": row.id})
+    assert sorted(c.kind for c in kept) == ["created", "deleted"]
     activity = await db.collection_activity(user_id, ledger)
-    assert [(c.kind, c.row_title, c.row_id, c.writer) for c in activity][:1] == [
-        ("deleted", "INV-7", None, SYNC)
-    ]
+    assert [(c.kind, c.row_title, c.row_id, c.writer, c.row_gone) for c in activity][
+        :1
+    ] == [("deleted", "INV-7", row.id, SYNC, True)]
+    assert [c.row_gone for c in activity if c.row_title == "INV-8"] == [False]
     assert {c.row_title for c in activity} == {"INV-7", "INV-8"}
 
-    await CollectionRowChange.prisma().update_many(
-        where={"collectionId": ledger, "rowId": None},
-        data={"at": datetime.now(UTC) - timedelta(days=31)},
+    month_ago = datetime.now(UTC) - timedelta(days=31)
+    await CollectionDeletedRow.prisma().update_many(
+        where={"id": row.id}, data={"deletedAt": month_ago}
     )
+    await CollectionRowChange.prisma().update_many(
+        where={"rowId": row.id}, data={"at": month_ago}
+    )
+    await trash.purge_collection_trash()
     activity = await db.collection_activity(user_id, ledger)
-    assert [c.kind for c in activity] == ["created"]
+    assert [(c.kind, c.row_title) for c in activity] == [("created", "INV-8")]
 
 
 async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):
