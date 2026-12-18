@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import uuid
 from collections import defaultdict
 from dataclasses import dataclass
 from time import perf_counter

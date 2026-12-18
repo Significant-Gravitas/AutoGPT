@@ -712,7 +712,6 @@ def _library_agent(agent_id: str = "forked-1") -> library_model.LibraryAgent:
         credentials_input_schema={"type": "object", "properties": {}},
         has_external_trigger=False,
         has_human_in_the_loop=False,
-        has_sensitive_action=False,
         status=library_model.LibraryAgentStatus.COMPLETED,
         new_output=False,
         can_access_graph=True,

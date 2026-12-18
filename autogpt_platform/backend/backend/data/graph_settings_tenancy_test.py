@@ -18,6 +18,7 @@ async def test_graph_settings_use_exact_execution_scope(
             return_value=MagicMock(
                 settings={
                     "human_in_the_loop_safe_mode": False,
+                    # A setting stored before it was retired is ignored.
                     "sensitive_action_safe_mode": True,
                 }
             )
@@ -44,4 +45,3 @@ async def test_graph_settings_use_exact_execution_scope(
         }
     )
     assert settings.human_in_the_loop_safe_mode is False
-    assert settings.sensitive_action_safe_mode is True

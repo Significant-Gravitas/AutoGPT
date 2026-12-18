@@ -26,7 +26,8 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_asyncio
 import pytest_mock
-from mcp.types import CallToolRequest, CallToolRequestParams
+from mcp.client import Client
+from mcp.types import CallToolResult
 from pydantic import BaseModel
 
 from backend.api.external.v2.mcp_server import (
@@ -148,10 +149,10 @@ async def test_a_pinned_key_reaches_nothing_outside_its_team(
         text = _text(reply)
         assert not _leaked(world, text, args), text
         if refusal := _server_refusal(way, args):
-            assert reply.isError, text
+            assert reply.is_error, text
             assert json.loads(text) == refusal, text
         elif WAYS[way].says:
-            assert reply.isError, text
+            assert reply.is_error, text
             assert WAYS[way].says in text, text
         assert await _outside_team_a(world, scheduler) == before, text
 
@@ -168,20 +169,14 @@ async def test_a_pinned_key_lists_its_own_teams_rows_alone(
     reply = await _call(tool_of(listing), args)
 
     text = _text(reply)
-    assert not reply.isError, text
+    assert not reply.is_error, text
     assert LISTINGS[listing].shows(world.places[A]) in text, text
     assert not _leaked(world, text, args), text
 
 
-async def _call(tool: str, args: dict[str, Any]) -> Any:
-    server = create_mcp_server()
-    result = await server._mcp_server.request_handlers[CallToolRequest](
-        CallToolRequest(
-            method="tools/call",
-            params=CallToolRequestParams(name=tool, arguments=args),
-        )
-    )
-    return result.root
+async def _call(tool: str, args: dict[str, Any]) -> CallToolResult:
+    async with Client(create_mcp_server()) as client:
+        return await client.call_tool(tool, args)
 
 
 def _server_refusal(way: str, args: dict[str, Any]) -> dict[str, Any] | None:

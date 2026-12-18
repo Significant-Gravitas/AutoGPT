@@ -429,42 +429,37 @@ async def test_a_team_keys_folder_goes_only_into_its_teams_folders(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_an_org_keys_folder_joins_its_parents_team_only_where_the_user_works(
+async def test_an_org_keys_folder_goes_only_into_the_orgs_home_folders(
     v2: httpx.AsyncClient, world: World
 ):
-    """A key acting in the org's home makes a folder inside one of a team the
-    user works in, and it joins that team; not inside one of a team they
-    aren't on, or whose billing is all they manage."""
+    """A key acting in the org's home makes a folder only inside one of the
+    home's own: to it, a team's folder isn't found, even one of a team the
+    user works in, and a billing manager's key is answered as a member's."""
     member = {"X-API-Key": world.keys["member"]}
     team_billing = {"X-API-Key": world.keys["team_billing"]}
+    home = await _folder(world.member, world.org, None)
     in_team = await _folder(world.member, world.org, world.team)
-    not_on_team = await _folder(world.member, world.org, await _team(world))
-    billing_only = await _folder(world.team_billing, world.org, world.team)
+    billing_managers = await _folder(world.team_billing, world.org, world.team)
+    before = {who: await _folders(who) for who in (world.member, world.team_billing)}
 
     created = await v2.post(
-        "/library/folders",
-        headers=member,
-        json={"name": "Acme", "parent_id": in_team},
+        "/library/folders", headers=member, json={"name": "Acme", "parent_id": home}
     )
-    not_a_member = await v2.post(
-        "/library/folders",
-        headers=member,
-        json={"name": "Acme", "parent_id": not_on_team},
-    )
-    billing = await v2.post(
-        "/library/folders",
-        headers=team_billing,
-        json={"name": "Acme", "parent_id": billing_only},
-    )
+    refused = [
+        await v2.post(
+            "/library/folders",
+            headers=headers,
+            json={"name": "Acme", "parent_id": parent},
+        )
+        for headers, parent in ((member, in_team), (team_billing, billing_managers))
+    ]
 
     assert created.status_code == 201, created.text
-    assert created.json()["team_id"] == world.team
-    assert not_a_member.status_code == 403, not_a_member.text
-    assert "no longer a member of the team this folder is in" in not_a_member.text
-    assert billing.status_code == 403, billing.text
-    assert BILLING_ONLY_TEAM_ROLE.format(team_id=world.team) in billing.text
-    assert await _folders(world.member) == 3
-    assert await _folders(world.team_billing) == 1
+    assert created.json()["team_id"] is None
+    for response in refused:
+        assert response.status_code == 404, response.text
+    assert await _folders(world.member) == before[world.member] + 1
+    assert await _folders(world.team_billing) == before[world.team_billing]
 
 
 async def _team(world: World, *members: str) -> str:
