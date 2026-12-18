@@ -159,7 +159,8 @@ async def test_a_service_told_to_stop_fails_its_health_check_from_that_moment(
                 # The connection closed as the server stopped: no answer,
                 # which fails a health check too.
                 after = "no answer"
-            thawed = await asyncio.wait_for(frozen, HANG_SECONDS)
+            async with asyncio.timeout(HANG_SECONDS):
+                thawed = await frozen
     finally:
         if frozen is not None:
             frozen.cancel()
@@ -217,9 +218,11 @@ async def test_a_service_told_to_stop_answers_its_calls_for_45_s_then_cuts_them(
         )
         told = _told_to_stop(stopping_service)
         await until(refused, "a new connection refused")
-        answered = await asyncio.wait_for(quick, HANG_SECONDS)
+        async with asyncio.timeout(HANG_SECONDS):
+            answered = await quick
         try:
-            cut = await asyncio.wait_for(long, _CUT_BY_SECONDS)
+            async with asyncio.timeout(_CUT_BY_SECONDS):
+                cut = await long
         except (httpx.TransportError, HTTPServerError) as error:
             # Cut: answered 500 by the server, or its connection closed.
             cut = type(error).__name__

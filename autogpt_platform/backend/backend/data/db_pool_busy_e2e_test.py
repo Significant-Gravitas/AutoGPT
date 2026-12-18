@@ -151,7 +151,8 @@ async def test_a_call_that_finds_the_pool_busy_waits_10_s_then_is_asked_again(
             ]
             await until(answered_busy, "a read answered busy", _BUSY_WITHIN_SECONDS)
             busy_after = time.monotonic() - sent
-        answers = await asyncio.wait_for(asyncio.gather(*calls), HANG_SECONDS)
+        async with asyncio.timeout(HANG_SECONDS):
+            answers = await asyncio.gather(*calls)
     finally:
         for call in calls:
             call.cancel()
