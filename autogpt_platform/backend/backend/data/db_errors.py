@@ -11,10 +11,16 @@ dead pooled connection when a query on it fails with P1017, and the next retry
 opens a new one. A backend terminated mid-query takes two retries, because its
 connection's next query gets that P1017.
 
+A query that waited out the connection pool's timeout (P2024) raises
+``DatabasePoolBusyError``, a ``DatabaseConnectionError`` too: nothing ran, and the
+database manager, whose wait for a connection is short
+(`backend.data.db.bound_pool_wait`), answers it as busy, which its clients ask
+again on.
+
 A statement timeout (SQLSTATE 57014) and an operation timeout (P1008) are left
 as they were, on purpose: they mostly mean the database is overloaded, and the
-database manager's client, retrying about a hundred times up to 30 s apart,
-would keep re-running the statement on it.
+database manager's client, asking again for up to five minutes, would keep
+re-running the statement on it.
 """
 
 import json
@@ -28,6 +34,7 @@ from prisma.engine import AsyncAbstractEngine, AsyncQueryEngine
 from prisma.errors import DataError
 from prisma.http_abstract import AbstractResponse
 from prisma.utils import is_dict
+from prometheus_client import Counter
 
 # The server can't be reached (P1001), was reached but timed out (P1002), the
 # server closed the connection (P1017).
@@ -37,6 +44,13 @@ CONNECTION_ERROR_CODES = frozenset({"P1001", "P1002", "P1017"})
 # it: the message is in the server's language (lc_messages), and an error's
 # message can quote the query's own values.
 BACKEND_TERMINATED = "57P01"
+# The query waited out the connection pool's timeout for a connection.
+POOL_TIMEOUT = "P2024"
+
+POOL_TIMEOUTS = Counter(
+    "autogpt_db_pool_timeouts_total",
+    "Queries that waited out the database connection pool's timeout (P2024)",
+)
 # A raw query reports a Postgres error as P2010, with the SQLSTATE in its meta.
 # Any other query reports it as an error with no code, whose message embeds the
 # error as Rust prints it. Every string in it is quoted, with its own quotes
@@ -49,6 +63,11 @@ class DatabaseConnectionError(DataError):
     """The connection to the database was lost, refused or timed out, rather
     than the database rejecting the query, so the same query can succeed when
     it is retried."""
+
+
+class DatabasePoolBusyError(DatabaseConnectionError):
+    """Every connection in the pool stayed taken for the pool's timeout: the
+    query never ran, so it can run when it is asked again."""
 
 
 class RetryablePrisma(Prisma):
@@ -80,6 +99,9 @@ class _QueryEngine(AsyncQueryEngine):
             # AttributeError instead of raising the error's own class.
             if user_facing.get("meta", {}) is None:
                 user_facing["meta"] = {}
+            if user_facing.get("error_code") == POOL_TIMEOUT:
+                POOL_TIMEOUTS.inc()
+                raise DatabasePoolBusyError(error)
             if _cured_by_a_retry(user_facing):
                 raise DatabaseConnectionError(error)
         return super()._process_response_data(data=data, response=response)

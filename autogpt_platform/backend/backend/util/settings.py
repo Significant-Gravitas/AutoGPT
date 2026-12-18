@@ -306,7 +306,9 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     )
     pyro_client_comm_retry: int = Field(
         default=100,
-        description="The default number of retries for Pyro client connections.",
+        description="How many times creating a service client is tried. A "
+        "call's retries are bounded by its deadline "
+        "(RPC_CALL_DEADLINE_SECONDS), not by this.",
     )
     pyro_client_max_wait: float = Field(
         default=30.0,
