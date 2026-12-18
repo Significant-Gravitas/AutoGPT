@@ -106,7 +106,10 @@ async def finish_live_activities(
             user_id, session_id, status, cancelled, turn_origin
         )
         if content.phase == "needs_you":
-            await push_content(credentials, user_id, activities, content, "update")
+            # No later push of this turn would bring it, so it is retried too.
+            await push_content(
+                credentials, user_id, activities, content, "update", retry=True
+            )
             return
         outcome = await push_content(
             credentials, user_id, activities, content, "end", retry=True

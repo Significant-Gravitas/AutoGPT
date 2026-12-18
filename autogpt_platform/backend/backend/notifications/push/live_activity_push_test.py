@@ -147,6 +147,8 @@ async def test_a_waiting_approval_shows_needs_you_and_keeps_the_activity(
     [aps] = sent(apns)
     assert aps["event"] == "update"
     assert aps["content-state"] == {"phase": "needs_you"}
+    call = apns.await_args
+    assert call is not None and call.kwargs["retry"] is True
     db.get_pending_reviews_for_chat_session.assert_awaited_once_with("chat-a", "user-a")
     db.delete_live_activities.assert_not_awaited()
 
