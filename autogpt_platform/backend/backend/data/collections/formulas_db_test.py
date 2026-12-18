@@ -880,6 +880,26 @@ async def test_a_formula_declared_with_a_new_collection_takes_its_type(user_id: 
         )
 
 
+async def test_a_formula_turned_from_a_number_to_a_checkbox_rewrites_its_values(
+    user_id: str,
+):
+    long = [
+        FieldSpec(name="hours", type=NUMBER),
+        _formula("long", "if(hours > 8, 1, 0)"),
+    ]
+    await db.create_collection(user_id, "Tasks", long, writer=OWNER)
+    await db.write_rows(user_id, "Tasks", [{"hours": 10}], writer=SYNC)
+    flag = FormulaChange(field="long", formula="hours > 8")
+
+    await db.change_schema(
+        user_id, "Tasks", SchemaChange(change_formulas=[flag]), writer=OWNER
+    )
+
+    checked = Condition(field="long", op="is", value=True)
+    page = await db.query_rows(user_id, "Tasks", RowQuery(conditions=[checked]))
+    assert [row.values["long"] is True for row in page.rows] == [True]
+
+
 async def test_a_rows_formulas_dont_count_toward_its_size(user_id: str):
     notes = await _grown_past_8_kb(user_id)
 
