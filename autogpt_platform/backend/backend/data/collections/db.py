@@ -1345,12 +1345,13 @@ async def _undo_values(tx: Any, locked: Collection, plan: undo.RowPlan) -> bool:
     row = await _one(tx, locked, row_id=plan.row_id)
     fields = FieldSet(_fields(locked))
     data = _state(row).data
-    # The run's records name fields as they were called then.
-    before = {
-        name: was
-        for name, (was, now) in plan.fields.items()
-        if (field := fields.find(name)) and data.get(field.name) == now
-    }
+    # The run's records name fields as they were called then, so a field renamed
+    # while it ran has an entry per name, the first written first.
+    changed: dict[str, tuple[Any, Any]] = {}
+    for name, (was, now) in plan.fields.items():
+        if field := fields.find(name):
+            changed[field.name] = (changed.get(field.name, (was, now))[0], now)
+    before = {n: was for n, (was, now) in changed.items() if data.get(n) == now}
     values = await undo.without_gone_links(
         tx, locked.userId, fields, undo.fitting(fields, before)
     )
