@@ -16,7 +16,10 @@ const CHANGE_EVENTS = ["focus", "blur"] as const;
 export function startPresenceReports() {
   const tabID = crypto.randomUUID();
   let lastInputAt = Date.now();
+  // The state last sent.
   let reportedInUse = false;
+  // A "left" report failed, so the next check sends it again.
+  let isLeaveUnsent = false;
   // Reports go out at once and can land out of order; each knows its place.
   let sentCount = 0;
 
@@ -30,6 +33,7 @@ export function startPresenceReports() {
 
   function send(active: boolean) {
     reportedInUse = active;
+    isLeaveUnsent = false;
     sentCount += 1;
     const number = sentCount;
     postPushReportWhetherAWebTabIsInUse(
@@ -45,14 +49,14 @@ export function startPresenceReports() {
         // A lost "in use" report only means the phone rings as it would
         // without one. A lost "left" report would keep the phone quiet until
         // the backend forgets the tab, so the next report says it again.
-        if (!active && number === sentCount) reportedInUse = true;
+        if (!active && number === sentCount) isLeaveUnsent = true;
       },
     );
   }
 
   function report() {
     const inUse = isInUse();
-    if (!inUse && !reportedInUse) return;
+    if (!inUse && !reportedInUse && !isLeaveUnsent) return;
     send(inUse);
   }
 
@@ -62,7 +66,7 @@ export function startPresenceReports() {
   }
 
   function handleLeave() {
-    if (reportedInUse) send(false);
+    if (reportedInUse || isLeaveUnsent) send(false);
   }
 
   report();

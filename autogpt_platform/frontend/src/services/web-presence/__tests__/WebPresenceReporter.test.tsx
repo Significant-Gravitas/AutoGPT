@@ -145,6 +145,45 @@ describe("WebPresenceReporter", () => {
     expect(reports[3]).toEqual({ tab_id: reports[0].tab_id, active: true });
   });
 
+  test("a failed repeat of left never turns into an in-use report", async () => {
+    // The first two reports wait until the test lets them land.
+    const landings: (() => void)[] = [];
+    server.use(
+      http.post("*/api/push/web-presence", async ({ request }) => {
+        const report = (await request.json()) as Report;
+        reports.push(report);
+        const number = reports.length;
+        if (number <= 2) {
+          await new Promise<void>((resolve) => {
+            landings[number - 1] = resolve;
+          });
+        }
+        if (number === 3) return new HttpResponse(null, { status: 503 });
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    signIn();
+    render(<WebPresenceReporter />);
+    await waitFor(() => expect(reports).toHaveLength(1));
+    focused = false;
+    window.dispatchEvent(new Event("blur"));
+    await waitFor(() => expect(reports).toHaveLength(2));
+
+    // "In use" lands first, so "left" is said again, and that repeat fails.
+    landings[0]();
+    await waitFor(() => expect(reports).toHaveLength(3));
+    // Then the first "left" lands, after the repeat it was overtaken by.
+    landings[1]();
+    // Give any wrong follow-up the time to go out.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(reports.map((report) => report.active)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+  });
+
   test("a touch on a tab that was left reports it in use again", async () => {
     focused = false;
     signIn();
