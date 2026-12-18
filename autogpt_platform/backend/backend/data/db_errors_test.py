@@ -6,6 +6,7 @@ recorded; the client, the database manager and its RPC client are the real
 ones."""
 
 import asyncio
+import inspect
 import json
 import logging
 from collections.abc import AsyncIterator, Iterator
@@ -14,10 +15,11 @@ from typing import Any, cast
 
 import httpx
 import pytest
+from prisma import Prisma
 from prisma.errors import DataError, PrismaError, RawQueryError, UniqueViolationError
 
 from backend.data import db
-from backend.data.db_errors import DatabaseConnectionError
+from backend.data.db_errors import DatabaseConnectionError, RetryablePrisma
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
 from backend.util import retry as retry_module
 from backend.util import service as service_module
@@ -319,3 +321,34 @@ async def _database_manager_answering(
         finally:
             db.prisma._internal_engine = previous
             await inner.aclose()
+
+
+def test_the_prisma_internals_the_database_layer_builds_on_are_still_there():
+    """Prisma keeps these private, and an upgrade can change them unannounced:
+    this test fails then, where the database layer would quietly stop doing
+    what rests on them.
+
+    - Every query a client sends goes through ``_execute(method=...)``, where
+      `RetryablePrisma` notes the writes of the call being answered.
+    - A client says whether it is a transaction's (``is_transaction``).
+    - A client connects with the datasource in ``_datasource``, which
+      `db.bound_pool_wait` sets before the database manager connects."""
+    client = RetryablePrisma()
+    client._datasource = {"url": "postgresql://pinned/db?pool_timeout=10"}
+    _, datasources = client._prepare_connect_args()
+
+    assert {
+        "_execute's keywords": set(inspect.signature(Prisma._execute).parameters),
+        "a client outside a transaction": client.is_transaction(),
+        "the datasource it connects with": [ds["url"] for ds in datasources or ()],
+    } == {
+        "_execute's keywords": {
+            "self",
+            "method",
+            "arguments",
+            "model",
+            "root_selection",
+        },
+        "a client outside a transaction": False,
+        "the datasource it connects with": ["postgresql://pinned/db?pool_timeout=10"],
+    }

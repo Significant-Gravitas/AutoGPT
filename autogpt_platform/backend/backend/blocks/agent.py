@@ -197,10 +197,9 @@ class AgentExecutorBlock(Block):
         user_id: str,
         logger: "LogMetadata",
     ) -> None:
-        """Stop the run. Tried once: the database manager's client inside
-        sends each of its calls again as far as that is any use
-        (`backend.util.service`), and a retry around them would send every
-        one that many times more."""
+        """Stop the run. Tried once: the database manager's client already
+        sends its calls again where that can help (`backend.util.service`),
+        so this is not to be wrapped in a retry."""
         from backend.executor import utils as execution_utils
 
         log_id = f"Graph exec-id: {graph_exec_id}"

@@ -89,6 +89,9 @@ def send_critical_alert_in_background(message: str) -> threading.Thread:
     def send() -> None:
         notifications = None
         try:
+            # Imported here, as `send_rate_limited_discord_alert` does: the
+            # clients import `backend.util.cache_redis` (through
+            # `backend.util.cache`), which imports this module.
             from backend.util.clients import get_notification_manager_client
             from backend.util.metrics import DiscordChannel
 

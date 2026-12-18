@@ -208,11 +208,13 @@ async def test_a_service_told_to_stop_fails_its_health_check_from_that_moment(
     soon it is asked. The call it had is answered, and was counted as in
     flight when the service was told to stop."""
     client = get_service_client(_StoppingServiceClient)
-    probe = await asyncio.open_connection("localhost", PORT)
+    async with asyncio.timeout(HANG_SECONDS):
+        probe = await asyncio.open_connection("localhost", PORT)
     frozen = None
     try:
         _ask_health(probe)
-        before = await _health_answer(probe)
+        async with asyncio.timeout(HANG_SECONDS):
+            before = await _health_answer(probe)
         frozen = asyncio.create_task(client.freeze("loop"))
         await until(_created(tmp_path / "loop.arrived"), "the call holding the loop")
         _told_to_stop(stopping_service)

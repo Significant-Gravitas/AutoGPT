@@ -252,6 +252,7 @@ class _SyncCallsServiceClient(AppServiceClient):
         return _CallsService
 
     answer_after = endpoint_to_sync(_CallsService.answer_after)
+    answer_after_too = endpoint_to_sync(_CallsService.answer_after_too)
 
 
 class _LinkedCallsService(_CallsService):
@@ -402,6 +403,21 @@ def _ended_by(status: int) -> str:
     if status == 503:
         return "unavailable"
     return "server_error" if status >= 500 else "client_error"
+
+
+def _caller(calling: str) -> type[AppServiceClient]:
+    """The client a caller has: one whose calls are coroutines ("async"),
+    or one whose calls block, made from a thread of their own ("sync")."""
+    return _SyncCallsServiceClient if calling == "sync" else _CallsServiceClient
+
+
+async def _call(client: Any, method: str, calling: str, *args: Any) -> Any:
+    """What *client*'s *method* came to (`_sent`), sent as the *calling*
+    caller sends it (`_caller`)."""
+    send = getattr(client, method)
+    if calling == "sync":
+        return await _sent(asyncio.to_thread(send, *args))
+    return await _sent(send(*args))
 
 
 @pytest.mark.parametrize("calling", ["async", "sync"])
@@ -562,8 +578,10 @@ async def _sent_through_a_faulty_link(
         await link.close()
 
 
+@pytest.mark.parametrize("calling", ["async", "sync"])
 async def test_a_condition_that_doesnt_pass_is_asked_again_until_the_calls_deadline(
     calls_service: None,
+    calling: str,
     fake_clock: _FakeClock,
     alerts: list[str],
     caplog: pytest.LogCaptureFixture,
@@ -577,13 +595,13 @@ async def test_a_condition_that_doesnt_pass_is_asked_again_until_the_calls_deadl
     100 characters."""
     message = "the cache is out of reach " * 10
     calls: list[tuple[str, str, int, bool]] = []
-    async with _client(_CallsServiceClient, request_retry=True) as client:
+    async with _client(_caller(calling), request_retry=True) as client:
         with caplog.at_level(logging.ERROR, logger=service_module.logger.name):
             for method in ("answer_after", "answer_after", "answer_after_too"):
                 token = uuid4().hex
                 started = fake_clock.now
-                result = await _sent(
-                    getattr(client, method)(token, 10**6, "RedisError", message)
+                result = await _call(
+                    client, method, calling, token, 10**6, "RedisError", message
                 )
                 sends = await _sends(token)
                 calls.append(
@@ -635,8 +653,10 @@ async def test_a_condition_that_doesnt_pass_is_asked_again_until_the_calls_deadl
     }
 
 
+@pytest.mark.parametrize("calling", ["async", "sync"])
 async def test_a_pool_that_stays_busy_is_asked_three_times_then_answered_busy(
     calls_service: None,
+    calling: str,
     fake_clock: _FakeClock,
     alerts: list[str],
     caplog: pytest.LogCaptureFixture,
@@ -646,10 +666,10 @@ async def test_a_pool_that_stays_busy_is_asked_three_times_then_answered_busy(
     raises its busy answer: logged as a warning, since a few busy answers are
     contention that passes, and not alerted."""
     token = uuid4().hex
-    async with _client(_CallsServiceClient, request_retry=True) as client:
+    async with _client(_caller(calling), request_retry=True) as client:
         with caplog.at_level(logging.WARNING, logger=service_module.logger.name):
-            result = await _sent(
-                client.answer_after(token, 10**6, "DatabasePoolBusyError")
+            result = await _call(
+                client, "answer_after", calling, token, 10**6, "DatabasePoolBusyError"
             )
 
     assert {
@@ -668,8 +688,10 @@ async def test_a_pool_that_stays_busy_is_asked_three_times_then_answered_busy(
     }
 
 
+@pytest.mark.parametrize("calling", ["async", "sync"])
 async def test_a_third_busy_answer_as_the_deadline_comes_is_the_busy_limit(
     calls_service: None,
+    calling: str,
     fake_clock: _FakeClock,
     alerts: list[str],
     caplog: pytest.LogCaptureFixture,
@@ -682,10 +704,10 @@ async def test_a_third_busy_answer_as_the_deadline_comes_is_the_busy_limit(
     # goes, and the wait after it would cross the deadline.
     fake_clock.ends_at = {2: service_module.RPC_CALL_DEADLINE_SECONDS - 1}
     token = uuid4().hex
-    async with _client(_CallsServiceClient, request_retry=True) as client:
+    async with _client(_caller(calling), request_retry=True) as client:
         with caplog.at_level(logging.WARNING, logger=service_module.logger.name):
-            result = await _sent(
-                client.answer_after(token, 10**6, "DatabasePoolBusyError")
+            result = await _call(
+                client, "answer_after", calling, token, 10**6, "DatabasePoolBusyError"
             )
 
     assert {
@@ -704,8 +726,10 @@ async def test_a_third_busy_answer_as_the_deadline_comes_is_the_busy_limit(
     }
 
 
+@pytest.mark.parametrize("calling", ["async", "sync"])
 async def test_a_wait_that_ends_past_the_deadline_sends_nothing_more(
     calls_service: None,
+    calling: str,
     fake_clock: _FakeClock,
     alerts: list[str],
     caplog: pytest.LogCaptureFixture,
@@ -716,9 +740,11 @@ async def test_a_wait_that_ends_past_the_deadline_sends_nothing_more(
     ended in, and is reported, and alerted, as given up at its deadline."""
     fake_clock.ends_at = {2: service_module.RPC_CALL_DEADLINE_SECONDS + 1}
     token = uuid4().hex
-    async with _client(_CallsServiceClient, request_retry=True) as client:
+    async with _client(_caller(calling), request_retry=True) as client:
         with caplog.at_level(logging.ERROR, logger=service_module.logger.name):
-            result = await _sent(client.answer_after(token, 10**6, "RedisError"))
+            result = await _call(
+                client, "answer_after", calling, token, 10**6, "RedisError"
+            )
 
     assert {
         "came to": _came_to(result),

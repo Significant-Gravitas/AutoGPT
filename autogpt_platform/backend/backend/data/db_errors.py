@@ -15,10 +15,11 @@ A query that waited out the connection pool's timeout (P2024) raises
 ``DatabasePoolBusyError``, a ``DatabaseConnectionError`` too: nothing ran, and the
 database manager, whose wait for a connection is short
 (`backend.data.db.bound_pool_wait`), answers it as busy, which its clients ask
-again on. Only while the call being answered has written nothing, though
-(`tracking_writes`): once a write of that call has landed, asked again it
-would land twice, so its pool timeout raises Prisma's own ``DataError``, which
-the database manager answers 400 and its clients don't send again.
+again on. Only inside a call the database manager answers tracking its writes
+(`tracking_writes`), and only while nothing it wrote has landed: asked again
+then, the call would write it twice. Anywhere else, a pool timeout raises
+Prisma's own ``DataError``, which the database manager answers 400 and its
+clients don't send again.
 
 A statement timeout (SQLSTATE 57014) and an operation timeout (P1008) are left
 as they were, on purpose: they mostly mean the database is overloaded, and the
@@ -28,7 +29,7 @@ re-running the statement on it.
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -92,60 +93,77 @@ class DatabasePoolBusyError(DatabaseConnectionError):
     query never ran, so it can run when it is asked again."""
 
 
-class _WritesOfACall:
-    """What the call being answered has written: whether a write of it has
-    landed, outside a transaction or in one that committed (`landed`), and
-    the transactions it wrote in that haven't committed yet (`pending`)."""
+class _Wrote:
+    """Whether a write has been made, by a call (`tracking_writes`) or in one
+    of its transactions (`transaction_writes`)."""
 
     def __init__(self) -> None:
-        self.landed = False
-        self.pending: set[str] = set()
+        self.wrote = False
 
 
-# The writes of the call this process is answering, for each call
-# (`tracking_writes`); None outside one.
-_writes_of_the_call: ContextVar[_WritesOfACall | None] = ContextVar(
-    "db_writes_of_the_call", default=None
+# Whether a write of the call being answered has landed (`tracking_writes`):
+# outside a transaction, or in one that committed. None outside such a call.
+_landed_in_the_call: ContextVar[_Wrote | None] = ContextVar(
+    "db_landed_in_the_call", default=None
+)
+# Whether the transaction open here has written (`transaction_writes`).
+_written_in_the_transaction: ContextVar[_Wrote | None] = ContextVar(
+    "db_written_in_the_transaction", default=None
 )
 
 
 @contextmanager
 def tracking_writes() -> Iterator[None]:
-    """Track the writes of the one call answered inside, so that a pool
-    timeout after one of them lands is not answered busy: asked again, the
-    call would write it twice. The RPC server answers each call inside one
-    (`backend.util.service.AppService`)."""
-    token = _writes_of_the_call.set(_WritesOfACall())
+    """Track the writes of the one call answered inside: a pool timeout in it
+    is answered busy, and asked again, only while none of them has landed.
+    The database manager answers each call inside one
+    (`backend.data.db_manager.DatabaseManager.answering_a_call`)."""
+    token = _landed_in_the_call.set(_Wrote())
     try:
         yield
     finally:
-        _writes_of_the_call.reset(token)
+        _landed_in_the_call.reset(token)
 
 
-def transaction_committed(tx_id: str | None) -> None:
-    """The transaction *tx_id* committed: whatever the call being answered
-    wrote in it has landed (`backend.data.db.transaction`)."""
-    writes = _writes_of_the_call.get()
-    if writes is not None and tx_id in writes.pending:
-        writes.pending.discard(tx_id)
-        writes.landed = True
+@contextmanager
+def transaction_writes() -> Iterator[Callable[[], None]]:
+    """Note the writes made in one transaction, which land when it commits:
+    the call this yields says it committed (`backend.data.db.transaction`)."""
+    written = _Wrote()
+    token = _written_in_the_transaction.set(written)
+
+    def committed() -> None:
+        if written.wrote:
+            _landed()
+
+    try:
+        yield committed
+    finally:
+        _written_in_the_transaction.reset(token)
 
 
-def _wrote(tx_id: str | None) -> None:
-    """A query that can write ran for the call being answered: it has landed,
-    unless it ran in the transaction *tx_id*, which has yet to commit."""
-    writes = _writes_of_the_call.get()
-    if writes is None:
-        return
-    if tx_id is None:
-        writes.landed = True
+def _landed() -> None:
+    landed = _landed_in_the_call.get()
+    if landed is not None:
+        landed.wrote = True
+
+
+def _wrote(in_a_transaction: bool) -> None:
+    """A query that can write ran: it has landed, unless it ran in a
+    transaction, whose writes land when it commits. One in a transaction
+    opened some other way than `transaction_writes` counts as landed."""
+    written = _written_in_the_transaction.get()
+    if in_a_transaction and written is not None:
+        written.wrote = True
     else:
-        writes.pending.add(tx_id)
+        _landed()
 
 
-def _the_call_wrote() -> bool:
-    writes = _writes_of_the_call.get()
-    return writes is not None and writes.landed
+def _asked_again_on_a_busy_pool() -> bool:
+    """Whether a busy pool can be answered "ask again": inside a call that
+    tracks its writes, while none of them has landed."""
+    landed = _landed_in_the_call.get()
+    return landed is not None and not landed.wrote
 
 
 class RetryablePrisma(Prisma):
@@ -163,10 +181,10 @@ class RetryablePrisma(Prisma):
     async def _execute(self, **query: Any) -> Any:
         """Every query a model or a raw call sends goes through here, which is
         where it is told by its method (`_WRITE_METHODS`) whether it can
-        write."""
+        write. Prisma keeps it private: `db_errors_test` pins its form."""
         answer = await super()._execute(**query)
         if query["method"] in _WRITE_METHODS:
-            _wrote(self._tx_id)
+            _wrote(self.is_transaction())
         return answer
 
 
@@ -189,9 +207,9 @@ class _QueryEngine(AsyncQueryEngine):
                 user_facing["meta"] = {}
             if user_facing.get("error_code") == POOL_TIMEOUT:
                 POOL_TIMEOUTS.inc()
-                if not _the_call_wrote():
+                if _asked_again_on_a_busy_pool():
                     raise DatabasePoolBusyError(error)
-                # After a write: raised below as Prisma raises it.
+                # Raised below as Prisma raises it.
                 continue
             if _cured_by_a_retry(user_facing):
                 raise DatabaseConnectionError(error)

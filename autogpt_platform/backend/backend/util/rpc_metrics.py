@@ -111,6 +111,8 @@ def count_attempt(
 
 
 def count_busy_answer(service: str, method: str, lock: str) -> None:
+    """No caller yet: the organization locks' busy answers count here, with
+    the Organizations work's base (PR 4 of its landing, SECRT-4181)."""
     BUSY_ANSWERS.labels(service, method, lock).inc()
 
 
@@ -168,8 +170,11 @@ def _attempt_of(scope: Scope) -> int:
 
 def report_calls_in_flight_at_shutdown(service: str, in_flight: Tally[str]) -> None:
     """Count and log the calls *service* is still handling as it is told to
-    stop: each loses its answer if the process ends before it does."""
-    calls = +in_flight
+    stop: each loses its answer if the process ends before it does. It runs
+    on the thread the signal reaches, while the event loop's thread may be
+    ending a call, so it reads *in_flight* once, in a single copy, and filters
+    the copy."""
+    calls = Tally({method: n for method, n in dict(in_flight).items() if n > 0})
     total = calls.total()
     if total:
         CALLS_IN_FLIGHT_AT_SHUTDOWN.labels(service).inc(total)

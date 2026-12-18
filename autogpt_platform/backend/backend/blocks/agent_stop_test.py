@@ -11,9 +11,10 @@ stop would send every one of them, and the run's cancel, that many times
 more. A stop that fails raises its failure to the block's caller."""
 
 import asyncio
+import contextlib
 import logging
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 from typing import Any, cast
 from uuid import uuid4
 
@@ -123,21 +124,34 @@ async def _stopped(run_id: str) -> BaseException | None:
     return None
 
 
-async def _on_a_worker_thread(make: Callable[[], Awaitable[Any]]) -> Any:
+async def _on_a_worker_thread(make: Callable[[], Coroutine[Any, Any, Any]]) -> Any:
     """What the coroutine *make* returns comes to, run on a thread and event
-    loop of its own; the thread's cached clients go with it."""
+    loop of its own; the thread's cached clients go with it. One that hasn't
+    ended in time, or whose test is cancelled, is cancelled on its own loop,
+    its cleanup runs, and its thread is joined, before the test goes on."""
     outcome: list[Any] = []
+    loop = asyncio.new_event_loop()
+    running: list[asyncio.Task[Any]] = []
 
     def work() -> None:
-        loop = asyncio.new_event_loop()
         try:
-            outcome.append(loop.run_until_complete(make()))
+            running.append(loop.create_task(make()))
+            outcome.append(loop.run_until_complete(running[0]))
+        except asyncio.CancelledError:
+            pass
         finally:
             loop.close()
 
     worker = threading.Thread(target=work, name="block-worker", daemon=True)
     worker.start()
-    await asyncio.to_thread(worker.join, HANG_SECONDS)
+    try:
+        await asyncio.to_thread(worker.join, HANG_SECONDS)
+    finally:
+        if worker.is_alive():
+            with contextlib.suppress(RuntimeError):  # its loop closed meanwhile
+                for task in running:
+                    loop.call_soon_threadsafe(task.cancel)
+            await asyncio.to_thread(worker.join, HANG_SECONDS)
     assert outcome, "the stop never ended"
     return outcome[0]
 

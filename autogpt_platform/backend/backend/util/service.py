@@ -11,7 +11,12 @@ import typing
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import (
+    AbstractContextManager,
+    asynccontextmanager,
+    contextmanager,
+    nullcontext,
+)
 from functools import update_wrapper
 from time import monotonic
 from typing import (
@@ -43,20 +48,12 @@ from tenacity.stop import stop_base
 import backend.util.exceptions as exceptions
 from backend.api.utils.validation_errors import describe_validation_error
 from backend.data import redis_client
-from backend.data.db_errors import (
-    DatabaseConnectionError,
-    DatabasePoolBusyError,
-    tracking_writes,
-)
+from backend.data.db_errors import DatabaseConnectionError, DatabasePoolBusyError
 from backend.monitoring.instrumentation import instrument_fastapi
 from backend.util import tracing
 from backend.util.json import to_dict
 from backend.util.metrics import sentry_init
-from backend.util.process import (
-    STOP_TIMEOUT_SECONDS,
-    AppProcess,
-    freeze_startup_heap,
-)
+from backend.util.process import AppProcess, freeze_startup_heap
 from backend.util.request import HTTPServerError as RequestHTTPServerError
 from backend.util.request_credentials import remember_request_credentials
 from backend.util.retry import (
@@ -405,11 +402,15 @@ class AppService(BaseAppService, ABC):
     fastapi_app: FastAPI
     http_server: uvicorn.Server | None = None
     log_level: str = "info"
-    # A parent stopping it (`AppProcess.stop`) waits out its drain, then the
-    # time any process gets to finish stopping, before it kills it.
-    stop_timeout_seconds: ClassVar[float] = (
-        RPC_GRACEFUL_SHUTDOWN_SECONDS + STOP_TIMEOUT_SECONDS
-    )
+    # Told to stop, it answers the calls it has for this long; a parent
+    # stopping it (`AppProcess.stop`) waits that out before it kills it.
+    drain_seconds: ClassVar[float] = RPC_GRACEFUL_SHUTDOWN_SECONDS
+
+    def answering_a_call(self) -> AbstractContextManager[None]:
+        """Entered around each call the service answers, inside the call's
+        own context; nothing by default. The database manager tracks the
+        call's writes there (`DatabaseManager.answering_a_call`)."""
+        return nullcontext()
 
     def set_log_level(self, log_level: str):
         """Set the uvicorn log level. Returns self for chaining."""
@@ -516,12 +517,10 @@ class AppService(BaseAppService, ABC):
         RequestBodyModel = create_model("RequestBodyModel", **fields)
         f = func.__get__(self) if is_bound_method else func
 
-        # Each call is answered tracking its writes: a busy pool after one
-        # lands is not answered "ask again" (`db_errors.tracking_writes`).
         if asyncio.iscoroutinefunction(f):
 
             async def async_endpoint(body: RequestBodyModel):  # type: ignore #RequestBodyModel being variable
-                with tracking_writes():
+                with self.answering_a_call():
                     result = await f(
                         **{
                             name: getattr(body, name)
@@ -535,7 +534,7 @@ class AppService(BaseAppService, ABC):
         else:
 
             def sync_endpoint(body: RequestBodyModel):  # type: ignore #RequestBodyModel being variable
-                with tracking_writes():
+                with self.answering_a_call():
                     result = f(
                         **{
                             name: getattr(body, name)
@@ -612,11 +611,18 @@ class AppService(BaseAppService, ABC):
                     f"[{self.service_name}] 🛑 Received {signame} ({signum}) - "
                     "Entering RPC server graceful shutdown"
                 )
-                # Built with the app, before the server that's running.
-                report_calls_in_flight_at_shutdown(
-                    self.service_name, self._calls_in_flight
-                )
                 self.http_server.handle_exit(signum, frame)  # stop accepting requests
+                # After the server is told, so counting can't keep it from
+                # stopping; `_calls_in_flight` is built with the app, before
+                # the server that's running.
+                try:
+                    report_calls_in_flight_at_shutdown(
+                        self.service_name, self._calls_in_flight
+                    )
+                except Exception:
+                    logger.exception(
+                        f"[{self.service_name}] Counting the calls in flight failed"
+                    )
 
                 # NOTE: Actually stopping the process is triggered by:
                 # 1. The call to self.cleanup() at the end of __start_fastapi() 👆🏼
@@ -787,7 +793,8 @@ class AppServiceClient(ABC):
     def call_headers(cls) -> dict[str, str]:
         """Headers a call made now carries besides the internal key, read as it
         is sent: what the caller's context says about the call. A service
-        without a use for one ignores it."""
+        without a use for one ignores it. None yet: the Organizations work's
+        base (PR 4 of its landing, SECRT-4181) sends whom a call acts for."""
         return {}
 
     def health_check(self):
@@ -986,7 +993,7 @@ def get_service_client(
             return create_retry_decorator(
                 max_attempts=None,
                 max_wait=api_comm_max_wait,
-                context="Service communication",
+                context=f"Service communication {service}.{method_name}",
                 retry_if=_sent_again,
                 # Stops are asked in turn until one says stop: the busy count
                 # first, so a busy answer that also meets the deadline is

@@ -17,7 +17,7 @@ from backend.data.db_config import (
 )
 from backend.data.db_config import add_param as add_param
 from backend.data.db_config import build_database_url
-from backend.data.db_errors import RetryablePrisma, transaction_committed
+from backend.data.db_errors import RetryablePrisma, transaction_writes
 from backend.util.retry import conn_retry
 
 load_dotenv()
@@ -178,10 +178,11 @@ async def transaction(timeout: timedelta = TRANSACTION_TIMEOUT):
         timeout: Transaction timeout as a timedelta.
             Defaults to `TRANSACTION_TIMEOUT` (30s).
     """
-    async with prisma.tx(timeout=timeout) as tx:
-        yield tx
-    # Committed: what it wrote for the call being answered has landed.
-    transaction_committed(tx._tx_id)
+    with transaction_writes() as committed:
+        async with prisma.tx(timeout=timeout) as tx:
+            yield tx
+        # Committed: what it wrote for the call being answered has landed.
+        committed()
 
 
 @asynccontextmanager
