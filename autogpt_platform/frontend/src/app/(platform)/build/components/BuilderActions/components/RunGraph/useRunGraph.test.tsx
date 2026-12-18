@@ -159,6 +159,34 @@ describe("useRunGraph", () => {
     expect(graphState.setIsGraphRunning).not.toHaveBeenCalled();
   });
 
+  it("stays busy until the saved graph loads and the dialog opens", async () => {
+    vi.spyOn(graphState, "hasCredentials").mockReturnValue(true);
+    mockSaveGraph.mockResolvedValue({ id: "graph-1", version: 2 });
+    let finishLoading!: () => void;
+    const loading = new Promise<void>((resolve) => {
+      finishLoading = resolve;
+    });
+    graphLoad.waitForLoadedGraph.mockReturnValueOnce(loading);
+    const { result } = renderHook(() => useRunGraph());
+
+    let run!: Promise<void>;
+    await act(async () => {
+      run = result.current.handleRunGraph();
+    });
+    try {
+      expect(graphLoad.waitForLoadedGraph).toHaveBeenCalledWith("graph-1", 2);
+      expect(result.current.isSaving).toBe(true);
+      expect(result.current.openRunInputDialog).toBe(false);
+    } finally {
+      await act(async () => {
+        finishLoading();
+        await run;
+      });
+    }
+    expect(result.current.isSaving).toBe(false);
+    expect(result.current.openRunInputDialog).toBe(true);
+  });
+
   it("reports a load failure and waits for the saved version again on retry", async () => {
     vi.spyOn(graphState, "hasCredentials").mockReturnValue(true);
     mockSaveGraph.mockResolvedValue({ id: "graph-1", version: 2 });

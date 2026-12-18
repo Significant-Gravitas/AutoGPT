@@ -8,7 +8,6 @@ import {
 import { server } from "@/mocks/mock-server";
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
 import { CredentialsInput } from "@/components/contextual/CredentialsInput/CredentialsInput";
-import { RunCredentialField } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/components/RunCredentialField";
 import userEvent from "@testing-library/user-event";
 import {
   act,
@@ -41,7 +40,14 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
   useToastOnFail: () => vi.fn(),
 }));
 
-beforeEach(() => toastMock.mockClear());
+vi.mock("@/lib/autogpt-server-api/context", () => ({
+  useBackendAPI: () => ({}),
+}));
+
+beforeEach(() => {
+  toastMock.mockClear();
+  vi.mocked(CredentialsInput).mockReset();
+});
 
 const PRESET_PATH = "/api/proxy/api/library/presets/:presetId";
 
@@ -471,10 +477,11 @@ function renderStepTemplate({
   credentialsSchema?: LibraryAgent["credentials_input_schema"];
   storedOpenAI?: boolean;
 } = {}) {
-  const { agent, providers, saves, client, key } = setupStepTemplate({
-    withOpenAI: !!pending,
-    storedOpenAI,
-  });
+  const { agent, providers, saves, client, key, executions } =
+    setupStepTemplate({
+      withOpenAI: !!pending,
+      storedOpenAI,
+    });
   server.use(
     http.get("*/api/graphs/graph-1", async () => {
       if (pinned) return new HttpResponse(null, { status: 404 });
@@ -504,11 +511,11 @@ function renderStepTemplate({
       </CredentialsProvidersContext.Provider>
     </QueryClientProvider>,
   );
-  return saves;
+  return { saves, client, key, executions };
 }
 
 test("an unavailable pinned version keeps template edits and deletion available", async () => {
-  const saves = renderStepTemplate({ pinned: true });
+  const { saves } = renderStepTemplate({ pinned: true });
   expect(await screen.findByText("Task Credentials")).toBeDefined();
   expect(
     screen.getByText("Failed to load the template’s workflow version"),
@@ -544,6 +551,33 @@ const modelField = {
   credentials_types: ["api_key"],
   title: "Research",
 };
+
+test("switching an empty field to a provider with one key selects it for the run", async () => {
+  const actual = await vi.importActual<
+    typeof import("@/components/contextual/CredentialsInput/CredentialsInput")
+  >("@/components/contextual/CredentialsInput/CredentialsInput");
+  vi.mocked(CredentialsInput).mockImplementation(actual.CredentialsInput);
+  const { executions, key } = renderStepTemplate();
+  const provider = await screen.findByRole("combobox", { name: "Provider" });
+  const start = screen.getByRole("button", {
+    name: "Start task from template",
+  });
+  await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
+  await userEvent.click(provider);
+  await userEvent.click(
+    await screen.findByRole("option", { name: /^openai$/i }),
+  );
+  expect(start.hasAttribute("disabled")).toBe(true);
+  await userEvent.click(provider);
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Anthropic" }),
+  );
+  await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
+  await userEvent.click(start);
+  await waitFor(() =>
+    expect(executions).toEqual([{ credential_inputs: { llm: key } }]),
+  );
+});
 
 test("clearing a stored key prevents the fallback provider from picking its only key", async () => {
   renderStepTemplate({
@@ -593,37 +627,6 @@ test("distinguishes provider selectors even when the fields have the same title"
   ).toBeDefined();
 });
 
-test.each(["always", "if-selected"] as const)(
-  "a provider change on an empty field respects the %s clear policy",
-  async (clearOnProviderChange) => {
-    const onProviderChange = vi.fn();
-    const onSelectCredentials = vi.fn();
-    renderField(
-      <RunCredentialField
-        schema={{
-          ...modelField,
-          type: "object",
-          properties: {},
-          credentials_types: ["api_key"],
-        }}
-        clearOnProviderChange={clearOnProviderChange}
-        onProviderChange={onProviderChange}
-        onSelectCredentials={onSelectCredentials}
-      />,
-    );
-    await userEvent.click(screen.getByRole("combobox", { name: "Provider" }));
-    await userEvent.click(
-      await screen.findByRole("option", { name: /^openai$/i }),
-    );
-    expect(onProviderChange).toHaveBeenCalledWith("openai");
-    if (clearOnProviderChange === "always") {
-      expect(onSelectCredentials).toHaveBeenCalledWith(undefined);
-    } else {
-      expect(onSelectCredentials).not.toHaveBeenCalled();
-    }
-  },
-);
-
 test("waits for the step's provider before offering a personal fallback", async () => {
   let release!: () => void;
   const pending = new Promise<void>((resolve) => {
@@ -666,7 +669,7 @@ test("starting with distinct step keys sends no shared override until the user p
     expect(result.current.isLoadingNodeCredentials).toBe(false),
   );
   expect(result.current.canStart).toBe(true);
-  expect(result.current.initialProviderFor("llm")).toBeUndefined();
+  expect(result.current.fallbackProviderFor("llm")).toBeUndefined();
   act(() => result.current.handleStartTask());
   await waitFor(() => expect(executions).toEqual([{}]));
   act(() => result.current.setCredentialValue("llm", undefined));
@@ -711,6 +714,25 @@ test("a late save cannot undo a provider change in the same template", async () 
   }
   await waitFor(() => expect(result.current.isSaving).toBe(false));
   expect(result.current.credentials).toStrictEqual({ llm: undefined });
+  expect(result.current.canStart).toBe(false);
+});
+
+test("saving a provider choice without a key keeps the choice local", async () => {
+  const { render, saves } = setupStepTemplate({ storedOpenAI: true });
+  const { result } = render();
+  await waitFor(() =>
+    expect(result.current.credentials.llm?.id).toBe("stored"),
+  );
+  act(() =>
+    result.current.setCredentialValue("llm", { provider: "anthropic" }),
+  );
+  act(() => result.current.handleSaveChanges());
+  await waitFor(() =>
+    expect(saves).toEqual([expect.objectContaining({ credentials: {} })]),
+  );
+  await waitFor(() => expect(result.current.isSaving).toBe(false));
+  expect(result.current.fallbackProviderFor("llm")).toBe("anthropic");
+  expect(result.current.clearedFields.has("llm")).toBe(false);
   expect(result.current.canStart).toBe(false);
 });
 
@@ -759,56 +781,37 @@ test("a failed step lookup can be retried and an empty response is not an error"
   expect(result.current.canStart).toBe(false);
 });
 
-test("a provider edit while a step key loads keeps the field empty", async () => {
-  const { render, key, client } = setupStepTemplate();
-  const graphKey = getGetV1GetSpecificGraphQueryKey("graph-1", { version: 1 });
-  const graph = {
-    version: 1,
-    nodes: [{ input_default: { model_credentials: key } }],
-  };
+test("a late step key cannot replace a provider chosen while loading", async () => {
   let release!: () => void;
   const pending = new Promise<void>((resolve) => {
     release = resolve;
   });
-  server.use(
-    http.get("*/api/graphs/graph-1", async () => {
-      await pending;
-      return HttpResponse.json(graph);
-    }),
-  );
-  const { result, rerender } = render();
+  const { client, key } = renderStepTemplate({ pending });
+  const graphKey = getGetV1GetSpecificGraphQueryKey("graph-1", { version: 1 });
+  const provider = await screen.findByRole("combobox", { name: "Provider" });
   try {
-    await waitFor(() =>
-      expect(result.current.isLoadingNodeCredentials).toBe(true),
-    );
-    renderField(
-      <RunCredentialField
-        clearOnProviderChange="always"
-        schema={{
-          type: "object",
-          properties: {},
-          credentials_provider: ["openai", "anthropic"],
-          credentials_types: ["api_key"],
-        }}
-        onSelectCredentials={(value) =>
-          result.current.setCredentialValue("llm", value)
-        }
-      />,
-    );
-    await userEvent.click(screen.getByRole("combobox", { name: "Provider" }));
+    expect(provider.textContent).toBe("Choose a provider");
+    await userEvent.click(provider);
     await userEvent.click(
       await screen.findByRole("option", { name: /^openai$/i }),
     );
-    expect(Object.hasOwn(result.current.credentials, "llm")).toBe(true);
   } finally {
     release();
   }
-  // The edit disables the lookup before the response arrives. Wait for the
-  // actual graph and render with that cached response before checking the field.
   await waitFor(() =>
-    expect(client.getQueryData(graphKey)).toMatchObject({ data: graph }),
+    expect(client.getQueryData(graphKey)).toMatchObject({
+      data: { nodes: [{ input_default: { model_credentials: key } }] },
+    }),
   );
-  rerender();
-  expect(result.current.credentials.llm).toBeUndefined();
-  expect(result.current.canStart).toBe(false);
+  // Re-render the view with the late result in the query cache.
+  await userEvent.type(screen.getByDisplayValue("With step"), "!");
+  const picker = vi.mocked(CredentialsInput).mock.calls.at(-1)![0];
+  expect(picker.schema.credentials_provider).toEqual(["openai"]);
+  expect(picker.selectedCredentials).toBeUndefined();
+  expect(picker.autoSelect).toBe(true);
+  expect(
+    screen
+      .getByRole("button", { name: "Start task from template" })
+      .hasAttribute("disabled"),
+  ).toBe(true);
 });

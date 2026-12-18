@@ -5,8 +5,8 @@ import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { Text } from "@/components/atoms/Text/Text";
 import { Input } from "@/components/atoms/Input/Input";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
-import { RunCredentialField } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/components/RunCredentialField";
-import { getProviderLabels } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/helpers";
+import { RunCredentialField } from "@/components/contextual/CredentialsInput/components/RunCredentialField/RunCredentialField";
+import { getProviderLabels } from "@/components/contextual/CredentialsInput/components/RunCredentialField/helpers";
 import {
   getAgentCredentialsFields,
   getAgentInputFields,
@@ -63,7 +63,8 @@ export function SelectedTemplateView({
     hasNodeCredentialsError,
     retryNodeCredentials,
     isRetryingNodeCredentials,
-    initialProviderFor,
+    fallbackProviderFor,
+    clearedFields,
     hasVersionError,
     retryVersion,
     isSaving,
@@ -230,12 +231,12 @@ export function SelectedTemplateView({
                       key={key}
                       isOptional={!requiredCredentials.includes(key)}
                       usesStepKeys={usesStepKeys.has(key)}
-                      autoSelect={
-                        !Object.hasOwn(credentials, key) || !!credentials[key]
-                      }
+                      autoSelect={!clearedFields.has(key)}
                       providerLabel={providerLabels.get(key)}
-                      clearOnProviderChange="always"
-                      initialProvider={initialProviderFor(key)}
+                      fallbackProvider={fallbackProviderFor(key)}
+                      onProviderChange={(provider) =>
+                        setCredentialValue(key, { provider })
+                      }
                       schema={
                         { ...inputSubSchema, discriminator: undefined } as any
                       }

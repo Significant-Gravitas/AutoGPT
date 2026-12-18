@@ -6,12 +6,13 @@ import {
   AccordionTrigger,
 } from "@/components/molecules/Accordion/Accordion";
 import { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
-import { CredentialField, getProviderLabels } from "./helpers";
+import type { CredentialField } from "./helpers";
+import { getProviderLabels } from "../RunCredentialField/helpers";
 import {
   PickerField,
   useCredentialsGroupedView,
 } from "./useCredentialsGroupedView";
-import { RunCredentialField } from "./components/RunCredentialField";
+import { RunCredentialField } from "../RunCredentialField/RunCredentialField";
 import { SlidersHorizontalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
@@ -84,14 +85,15 @@ export function CredentialsGroupedView({
       <RunCredentialField
         key={key}
         providerLabel={providerLabels.get(key)}
-        clearOnProviderChange="if-selected"
         schema={{ ...schema, discriminator: undefined }}
-        initialProvider={
+        fallbackProvider={
           providers[key] ?? pickerSchema?.credentials_provider[0]
         }
-        onProviderChange={(provider) =>
-          setProviders((current) => ({ ...current, [key]: provider }))
-        }
+        onProviderChange={(provider) => {
+          setProviders((current) => ({ ...current, [key]: provider }));
+          if (inputCredentials?.[key]?.provider)
+            handleFieldChange(key, undefined);
+        }}
         selectedCredentials={inputCredentials?.[key]}
         onSelectCredentials={(value) => {
           handleFieldChange(key, value);

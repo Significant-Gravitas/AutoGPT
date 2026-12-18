@@ -14,16 +14,15 @@ import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryA
 import type { LibraryAgentPresetUpdatable } from "@/app/api/__generated__/models/libraryAgentPresetUpdatable";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
-import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { useQueryClient } from "@tanstack/react-query";
 import { useContext, useRef, useState } from "react";
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
 import {
-  type CredentialFieldSchema,
-  getStepCredentialChoice,
-  findOwnCredentialProvider,
-  toCredentialsInput,
-} from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/node-credentials";
+  type CredentialDraft,
+  getTemplateCredentials,
+  getTemplateFields,
+} from "./helpers";
+import { findOwnCredentialProvider } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/node-credentials";
 import { useSavedNodeCredentials } from "../../modals/RunAgentModal/useSavedNodeCredentials";
 import { useVersionAgent } from "../shared/useVersionAgent";
 import {
@@ -79,42 +78,20 @@ export function useSelectedTemplateView({
     {},
   );
   const [maskKey, setMaskKey] = useState<string | null>(null);
-  const [credentialDraft, setCredentials] = useState<
-    Record<string, CredentialsMetaInput | undefined>
-  >({});
+  const [credentialDraft, setCredentialDraft] = useState<CredentialDraft>({});
   const submittedCredentials = useRef(credentialDraft);
-  // Preserve an explicit clear in the form so a schema default does not
-  // reappear, but only send actual credentials to the API.
-  const credentials = Object.fromEntries(
-    Object.entries(credentialDraft).filter(
-      (entry): entry is [string, CredentialsMetaInput] =>
-        entry[1] !== undefined,
-    ),
-  );
   // A preset stays on the workflow version it was saved against.
   const version = useVersionAgent({
     agent,
     source: query.data,
     enabled: !!query.data,
   });
-  const credentialsSchema = version.versionAgent?.credentials_input_schema;
-  const fields = credentialsSchema?.properties as
-    | Record<string, CredentialFieldSchema & { default?: CredentialsMetaInput }>
-    | undefined;
-  const required = (credentialsSchema?.required as string[] | undefined) ?? [];
-  // Single-provider fields retain the server's removed-key validation.
-  function hasProviderChoice(key: string) {
-    return (fields?.[key]?.credentials_provider?.length ?? 0) > 1;
-  }
-
-  // Use the same key for display and execution, never for preset saves.
   const providers = useContext(CredentialsProvidersContext);
-  const missing = required.filter(
-    (key) =>
-      hasProviderChoice(key) &&
-      !Object.hasOwn(credentialDraft, key) &&
-      !fields?.[key]?.default,
+  const templateFields = getTemplateFields(
+    version.versionAgent?.credentials_input_schema,
+    credentialDraft,
   );
+  const { fields, required, awaitingStepKeys } = templateFields;
   const {
     nodeCredentials,
     hasNodeCredentialsError,
@@ -123,58 +100,40 @@ export function useSelectedTemplateView({
     isLoadingNodeCredentials,
   } = useSavedNodeCredentials(
     version.versionAgent,
-    !!query.data && missing.length > 0,
+    !!query.data && awaitingStepKeys.length > 0,
   );
 
-  const runCredentials = { ...credentials };
-  const usesStepKeys = new Set<string>();
-  for (const key of missing) {
-    const field = fields?.[key];
-    const saved =
-      field && getStepCredentialChoice(field, nodeCredentials, providers);
-    // A field override replaces every step's key. Leave distinct keys on
-    // their steps until the user explicitly picks a shared replacement.
-    if (saved === "per-step") usesStepKeys.add(key);
-    else if (saved) runCredentials[key] = toCredentialsInput(saved);
-  }
-  const displayedCredentials = { ...runCredentials, ...credentialDraft };
+  const {
+    credentials,
+    runCredentials,
+    displayedCredentials,
+    clearedFields,
+    usesStepKeys,
+    needsCredentialSave,
+    canStart: credentialsReady,
+  } = getTemplateCredentials({
+    ...templateFields,
+    draft: credentialDraft,
+    stored: query.data?.credentials,
+    nodeCredentials,
+    providers,
+  });
+  const canStart = (!agent || !!version.versionAgent) && credentialsReady;
 
-  function initialProviderFor(key: string) {
+  function fallbackProviderFor(key: string) {
+    const choice = credentialDraft[key];
+    if (choice) return choice.provider;
     // Mounting a picker can select its only key before the saved one arrives.
     if (
       usesStepKeys.has(key) ||
-      (missing.includes(key) &&
+      (awaitingStepKeys.includes(key) &&
         (isLoadingNodeCredentials || hasNodeCredentialsError))
     ) {
       return undefined;
     }
-    const field = fields?.[key];
+    const field = fields[key];
     return field && findOwnCredentialProvider(field, providers);
   }
-
-  // Execution merges overrides into the stored preset. Omitting a cleared
-  // optional key would silently reuse it until the clear is saved.
-  const needsCredentialSave = Object.entries(credentialDraft).some(
-    ([key, value]) =>
-      value === undefined &&
-      !!query.data?.credentials?.[key] &&
-      !required.includes(key),
-  );
-  const canStart =
-    (!agent || !!version.versionAgent) &&
-    !needsCredentialSave &&
-    required.filter(hasProviderChoice).every((key) => {
-      if (usesStepKeys.has(key)) return true;
-      const field = fields?.[key];
-      const keyValue = Object.hasOwn(displayedCredentials, key)
-        ? displayedCredentials[key]
-        : field?.default;
-      return (
-        !!keyValue?.id &&
-        (!field?.credentials_provider?.length ||
-          field.credentials_provider.includes(keyValue.provider))
-      );
-    });
 
   function seedForm(preset: LibraryAgentPreset, source: "load" | "save") {
     setName(preset.name || "");
@@ -184,22 +143,22 @@ export function useSelectedTemplateView({
       inputSchema,
       triggerConfigSchema,
     });
-    // The API omits cleared keys. Keep "None" in this form after saving,
-    // without carrying a clear over to a different template.
-    const cleared =
+    // The API omits empty fields. Keep provider choices and deliberate
+    // clears after a save, but never carry them to another template.
+    const unfilled =
       source === "save"
         ? Object.fromEntries(
             Object.entries(credentialDraft).filter(
-              ([, value]) => value === undefined,
+              ([, value]) => !value || !("id" in value),
             ),
           )
         : {};
     // A provider change or clear made during the request belongs to the next save.
     const submitted = submittedCredentials.current;
-    setCredentials((current) =>
+    setCredentialDraft((current) =>
       source === "save" && current !== submitted
         ? current
-        : { ...cleared, ...preset.credentials },
+        : { ...unfilled, ...preset.credentials },
     );
   }
 
@@ -367,8 +326,8 @@ export function useSelectedTemplateView({
     setMaskKey(split.maskKey);
   }
 
-  function setCredentialValue(key: string, value?: CredentialsMetaInput) {
-    setCredentials((prev) => ({ ...prev, [key]: value }));
+  function setCredentialValue(key: string, value?: CredentialDraft[string]) {
+    setCredentialDraft((prev) => ({ ...prev, [key]: value }));
   }
 
   const httpError =
@@ -386,7 +345,8 @@ export function useSelectedTemplateView({
     retryNodeCredentials,
     isRetryingNodeCredentials,
     isLoadingNodeCredentials,
-    initialProviderFor,
+    fallbackProviderFor,
+    clearedFields,
     hasVersionError: version.hasError,
     retryVersion: version.isRetrying ? undefined : version.retry,
     isLoading: query.isLoading || version.isLoading,

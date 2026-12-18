@@ -1,4 +1,7 @@
-import { useGetV1GetSpecificGraph } from "@/app/api/__generated__/endpoints/graphs/graphs";
+import {
+  type getV1GetSpecificGraphResponse,
+  useGetV1GetSpecificGraph,
+} from "@/app/api/__generated__/endpoints/graphs/graphs";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { okData } from "@/app/api/helpers";
 import {
@@ -9,6 +12,12 @@ import { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { retryUnlessClientError } from "../../../helpers";
 
 const NO_NODE_CREDENTIALS: CredentialsMetaInput[] = [];
+
+function selectNodeCredentials(response: getV1GetSpecificGraphResponse) {
+  const graph = okData(response);
+  const graphs = graph ? [graph, ...(graph.sub_graphs ?? [])] : [];
+  return getSavedNodeCredentials(getStepInputs(graphs));
+}
 
 /**
  * The credentials picked on the agent's steps in the builder, its
@@ -27,11 +36,9 @@ export function useSavedNodeCredentials(
         query: {
           enabled: enabled && !!agent,
           retry: retryUnlessClientError,
-          select: (response) => {
-            const graph = okData(response);
-            const graphs = graph ? [graph, ...(graph.sub_graphs ?? [])] : [];
-            return getSavedNodeCredentials(getStepInputs(graphs));
-          },
+          // The query key includes the immutable saved workflow version.
+          staleTime: Infinity,
+          select: selectNodeCredentials,
         },
       },
     );
