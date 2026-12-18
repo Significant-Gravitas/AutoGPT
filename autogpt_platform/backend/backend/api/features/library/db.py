@@ -1148,10 +1148,10 @@ async def _create_library_agent_locked(
     # Library entries are the ADDING user's bookmarks: their tenancy is the
     # adder's active org (not the graph publisher's org — tagging with the
     # publisher's org would hide a marketplace add from the user's own org
-    # context). A caller naming no org adds the user's own workflow where it
-    # lives while they still work there, so a restored entry keeps its place,
-    # and anything else in their personal org (`tenancy_for_new_row`).
-    if organization_id is None and graph.user_id == user_id:
+    # context). A caller naming no org adds the workflow where it lives while
+    # the user works there, so a restored entry keeps its place, and anywhere
+    # else in their personal org (`tenancy_for_new_row`).
+    if organization_id is None:
         organization_id, team_id = await resolve_member_tenancy(
             user_id, graph.organization_id, graph.team_id
         )
@@ -1713,8 +1713,8 @@ async def update_graph_in_library(
 
     ``organization_id``/``team_id`` select the exact library installation the
     version is saved for and tag the new version; without them it joins the
-    org and team of the user's newest version of the graph, if they still
-    belong there, and otherwise their personal org and its default team
+    org and team of the graph's newest version, if the user still belongs
+    there, and otherwise their personal org and its default team
     (`_tenancy_of_graph`), where a graph in another workspace is refused.
     A call acting in ``organization_id`` may only version a graph whose
     versions are all the user's, within the organizations it may change
@@ -1801,16 +1801,19 @@ async def update_graph_in_library(
 async def _tenancy_of_graph(
     graph_id: str, user_id: str
 ) -> tuple[str | None, str | None]:
-    """The org and team of *user_id*'s newest version of *graph_id*, where a
-    save naming no org puts its version, while the user is still an active
-    member there, or else their own default (`resolve_member_tenancy`).
-    (None, None) for a graph with no version of theirs, or one from before
-    orgs."""
-    newest = await graph_db.get_graph_all_versions(graph_id, user_id, limit=1)
-    if not newest:
+    """The org and team of *graph_id*'s newest version, where a save naming
+    no org puts its version, while *user_id* is still an active member
+    there, or else their own default (`resolve_member_tenancy`). Its owner
+    may be its team or organization, so it is read by id; what the user may
+    do there the save checks. (None, None) for a new graph id, or a graph
+    from before orgs."""
+    newest = await prisma.models.AgentGraph.prisma().find_first(
+        where={"id": graph_id}, order={"version": "desc"}
+    )
+    if newest is None:
         return None, None
     return await resolve_member_tenancy(
-        user_id, newest[0].organization_id, newest[0].team_id
+        user_id, newest.organizationId, newest.teamId
     )
 
 
