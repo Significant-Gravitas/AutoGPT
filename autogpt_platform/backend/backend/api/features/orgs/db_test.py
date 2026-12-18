@@ -127,27 +127,6 @@ async def test_a_team_the_user_isnt_on_is_replaced_by_the_users_own(
     default_tenancy.assert_awaited_once_with(USER)
 
 
-@pytest.mark.parametrize("team_id", ["team-1", None], ids=["team", "org-home"])
-@pytest.mark.asyncio
-async def test_a_billing_manager_keeps_the_org_and_their_team(
-    db, default_tenancy, team_id
-):
-    """A billing manager of the org and the team is a member like any other,
-    so a run, preset or trigger they start lands where it came from."""
-    db.orgmember.find_unique.return_value = SimpleNamespace(
-        **vars(_org_member()), isOwner=False, isAdmin=False, isBillingManager=True
-    )
-    db.teammember.find_unique.return_value = SimpleNamespace(
-        **vars(_team_member()), isAdmin=False, isBillingManager=True
-    )
-
-    assert await orgs_db.resolve_member_tenancy(USER, "org-1", team_id) == (
-        "org-1",
-        team_id,
-    )
-    default_tenancy.assert_not_awaited()
-
-
 @pytest.mark.asyncio
 async def test_a_member_given_no_team_keeps_the_org_home(db, default_tenancy):
     db.orgmember.find_unique.return_value = _org_member()

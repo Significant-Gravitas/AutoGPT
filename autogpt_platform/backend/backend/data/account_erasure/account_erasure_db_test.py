@@ -30,6 +30,9 @@ the team, can open, though nobody has added or run them) go to the
 placeholder with their org and team, while an org whose only other member is
 suspended goes with the account.
 
+An account's workflow in a team neither the org's owner nor an admin is in
+goes to the team's longest-standing member, a billing manager like any other.
+
 An account that registered an OAuth app another account still has a live
 grant to is not erased until the operator moves or disables the app.
 """
@@ -734,6 +737,55 @@ async def test_agents_others_in_the_org_can_open_go_to_someone_there(
     # The teammate first, so the org goes with its owner, the last one in it.
     await _erase_rows(teammate)
     await _erase_rows(colleague)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "heirs_role", ["member", "org billing manager", "team billing manager"]
+)
+async def test_the_longest_standing_teammate_takes_the_workflow_whatever_else_they_manage(
+    server: SpinTestServer, heirs_role: str
+):
+    """With neither the org's owner nor an admin in its team, an erased
+    account's workflow there goes to the team's longest-standing member and
+    stays in the team. A billing manager, of the org or of the team, is a
+    member there like any other: they take it, as a plain member would, and
+    the member who joined after them doesn't."""
+    leaving, owner, heir, newer = [await _account() for _ in range(4)]
+    org = await _org(owner, (leaving, "ACTIVE"), (heir, "ACTIVE"), (newer, "ACTIVE"))
+    team = await _team(org, leaving, heir, newer)
+    await prisma.models.TeamMember.prisma().update(
+        where={"teamId_userId": {"teamId": team, "userId": newer}},
+        data={"joinedAt": datetime.now(UTC) + timedelta(minutes=1)},
+    )
+    if heirs_role == "org billing manager":
+        await prisma.models.OrgMember.prisma().update(
+            where={"orgId_userId": {"orgId": org, "userId": heir}},
+            data={"isBillingManager": True},
+        )
+    if heirs_role == "team billing manager":
+        await prisma.models.TeamMember.prisma().update(
+            where={"teamId_userId": {"teamId": team, "userId": heir}},
+            data={"isBillingManager": True},
+        )
+    workflow = await _agent(leaving, org, team)
+
+    assert await close_account(leaving, prisma.enums.AccountDeletionSource.EMAIL)
+    await _erase_rows(leaving)
+
+    kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+        where={"id": workflow.id}
+    )
+    who = {heir: "the heir", newer: "the newer member", owner: "the org's owner"}
+    assert who.get(kept.userId, kept.userId) == "the heir"
+    assert (kept.organizationId, kept.teamId) == (org, team)
+    assert await get_graph(
+        workflow.id, None, heir, organization_id=org, team_id=team
+    ), "the heir opens it in the team"
+
+    # The others, the org last with its owner.
+    for user_id in (newer, heir, owner):
+        await _erase_rows(user_id)
 
 
 async def _team(organization_id: str, *member_ids: str) -> str:

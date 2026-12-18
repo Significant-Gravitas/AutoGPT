@@ -2,11 +2,13 @@
 to end: the real routes, the real request-context resolution, and membership
 rows in Postgres.
 
-A billing manager, of the organization or of a team, is a member like any
-other there: they see the team's workflows and their own runs, and create,
-run, change, publish and share them as a member does. Billing adds nothing
-else: deleting in a team takes its admin, and a run stays private to whoever
-started it, for them as for every member, admin and owner.
+What a role adds beyond a member's: deleting in a team takes its admin, a
+billing manager or not, and a run stays private to whoever started it, for
+every member, admin and owner. A submission's files are read by its
+organization's members, and runs, presets and triggers land where their
+starter is a member. That a billing manager gets everything a member does,
+route by route, is swept through the whole app in
+``api/request_path/billing_manager_parity_test.py``.
 
 Lives outside ``orgs/``, whose conftest stubs the ``server`` fixture; these
 tests need only Postgres, so they connect Prisma themselves.
@@ -57,12 +59,10 @@ class World(BaseModel):
     personal: dict[str, tuple[str, str]]
     owner_graph: str
     owner_run: str
-    owner_home_run: str
     member_graph: str
     member_run: str
     billing_graph: str
     billing_run: str
-    billing_preset: str
     shown_media: str
     unshown_media: str
     orphan_media: str
@@ -181,24 +181,10 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
         personal=personal,
         owner_graph=owner_graph.id,
         owner_run=await _run(owner, owner_graph, org.id, team.id),
-        owner_home_run=await _run(owner, owner_graph, org.id, None),
         member_graph=member_graph.id,
         member_run=await _run(member, member_graph, org.id, team.id),
         billing_graph=billing_graph.id,
         billing_run=await _run(team_billing, billing_graph, org.id, team.id),
-        billing_preset=(
-            await prisma.agentpreset.create(
-                data={
-                    "name": "Weekly digest",
-                    "description": "",
-                    "userId": team_billing,
-                    "agentGraphId": billing_graph.id,
-                    "agentGraphVersion": billing_graph.version,
-                    "organizationId": org.id,
-                    "teamId": team.id,
-                }
-            )
-        ).id,
         shown_media=shown,
         unshown_media=unshown,
         orphan_media=orphan,
@@ -391,38 +377,6 @@ async def _run_ids(api: httpx.AsyncClient, user: str, org: str, team=None) -> se
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_team_billing_manager_sees_the_teams_workflows_and_their_own_runs(
-    api, world
-):
-    """As any member of the team does, in the team and from the org's home;
-    everyone else's runs stay theirs."""
-    w = world
-    for team in (None, w.team):
-        listed = await _call(api, "GET", "/graphs", w.team_billing, w.org, team)
-        assert listed.status_code == 200, listed.text
-        graphs = {g["id"] for g in listed.json()}
-        assert {w.owner_graph, w.billing_graph} <= graphs, team
-        read = await _call(
-            api, "GET", f"/graphs/{w.owner_graph}", w.team_billing, w.org, team
-        )
-        assert read.status_code == 200, read.text
-
-        runs = await _run_ids(api, w.team_billing, w.org, team)
-        assert w.billing_run in runs
-        assert not {w.owner_run, w.member_run} & runs
-        others_run = await _call(
-            api,
-            "GET",
-            f"/graphs/{w.owner_graph}/executions/{w.owner_run}",
-            w.team_billing,
-            w.org,
-            team,
-        )
-        assert others_run.status_code == 404, others_run.text
-        assert "confidential" not in others_run.text
-
-
-@pytest.mark.asyncio(loop_scope="session")
 async def test_team_members_and_admins_see_their_own_runs_in_the_team(api, world):
     """A run is private to whoever started it: the owner, an org admin, sees
     none of the member's runs, and the member none of the owner's."""
@@ -459,49 +413,6 @@ async def test_team_members_and_admins_see_their_own_runs_in_the_team(api, world
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_team_billing_manager_creates_runs_and_changes_workflows_in_the_team(
-    api, world, other_services, mocker
-):
-    w = world
-    queued = mocker.patch(
-        "backend.executor.utils.add_graph_execution",
-        AsyncMock(return_value=_queued_run(w.team_billing, w.billing_graph)),
-    )
-    body = {"graph": {"name": "New", "description": "", "nodes": [], "links": []}}
-
-    created = await _call(api, "POST", "/graphs", w.team_billing, w.org, w.team, body)
-    run = await _call(
-        api,
-        "POST",
-        f"/graphs/{w.billing_graph}/execute/1",
-        w.team_billing,
-        w.org,
-        w.team,
-        {"inputs": {}},
-    )
-    updated = await _call(
-        api,
-        "PUT",
-        f"/graphs/{w.billing_graph}",
-        w.team_billing,
-        w.org,
-        w.team,
-        {"id": w.billing_graph, "name": "Renamed", "description": ""},
-    )
-
-    assert created.status_code == 200, created.text
-    stored = await prisma.agentgraph.find_first(where={"id": created.json()["id"]})
-    assert stored is not None and stored.teamId == w.team
-    assert run.status_code == 200, run.text
-    assert queued.await_args.kwargs["team_id"] == w.team
-    assert updated.status_code == 200, updated.text
-    renamed = await prisma.agentgraph.find_first(
-        where={"id": w.billing_graph}, order={"version": "desc"}
-    )
-    assert renamed is not None and renamed.name == "Renamed"
-
-
-@pytest.mark.asyncio(loop_scope="session")
 async def test_deleting_a_teams_workflow_takes_its_admin_billing_manager_or_not(
     api, world, other_services
 ):
@@ -530,57 +441,6 @@ async def test_deleting_a_teams_workflow_takes_its_admin_billing_manager_or_not(
     )
     assert by_admin.status_code == 200, by_admin.text
     assert by_admin.json()["version_counts"] == 1
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_team_billing_manager_shares_their_team_run(api, world):
-    """Not from their personal org: the run lives in the team, so it isn't
-    found there."""
-    w = world
-    share_path = f"/graphs/{w.billing_graph}/executions/{w.billing_run}/share"
-
-    elsewhere = await _call(api, "POST", share_path, w.team_billing)
-    shared = await _call(api, "POST", share_path, w.team_billing, w.org, w.team)
-    withdrawn = await _call(api, "DELETE", share_path, w.team_billing, w.org, w.team)
-
-    assert elsewhere.status_code == 404, elsewhere.text
-    assert shared.status_code == 200, shared.text
-    assert withdrawn.status_code == 204, withdrawn.text
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_team_billing_manager_runs_their_team_preset(api, world, mocker):
-    """Its run lands in the preset's team, the only place the preset is found."""
-    w = world
-    queued = mocker.patch(
-        "backend.api.features.library.routes.presets.add_graph_execution",
-        AsyncMock(return_value=_queued_run(w.team_billing, w.billing_graph)),
-    )
-
-    for org, team in ((None, None), (w.org, None)):
-        elsewhere = await _call(
-            api,
-            "POST",
-            f"/library/presets/{w.billing_preset}/execute",
-            w.team_billing,
-            org,
-            team,
-            json={"inputs": {}},
-        )
-        assert elsewhere.status_code == 404, elsewhere.text
-    response = await _call(
-        api,
-        "POST",
-        f"/library/presets/{w.billing_preset}/execute",
-        w.team_billing,
-        w.org,
-        w.team,
-        json={"inputs": {}},
-    )
-
-    assert response.status_code == 200, response.text
-    assert queued.await_args.kwargs["organization_id"] == w.org
-    assert queued.await_args.kwargs["team_id"] == w.team
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -615,59 +475,6 @@ async def test_a_member_still_runs_their_team_preset(api, world, mocker):
     assert response.status_code == 200, response.text
     assert queued.await_args.kwargs["organization_id"] == w.org
     assert queued.await_args.kwargs["team_id"] == w.team
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_team_billing_manager_publishes_their_team_workflow(api, world):
-    w = world
-    submission = {
-        "graph_id": w.billing_graph,
-        "graph_version": 1,
-        "slug": f"briefing-{uuid.uuid4().hex[:6]}",
-        "name": "Briefing",
-        "sub_heading": "Summarises the week",
-        "categories": ["research"],
-    }
-    # The workflow lives in the team, so the org's home doesn't find it.
-    at_home = await _call(
-        api, "POST", "/store/submissions", w.team_billing, w.org, None, submission
-    )
-    in_team = await _call(
-        api, "POST", "/store/submissions", w.team_billing, w.org, w.team, submission
-    )
-
-    assert at_home.status_code == 404, at_home.text
-    assert in_team.status_code == 200, in_team.text
-    assert await prisma.storelisting.count(where={"agentGraphId": w.billing_graph}) == 1
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_an_org_billing_manager_reaches_the_orgs_workflows_and_runs(api, world):
-    """At the org's home and on a team where they're a member, as any member
-    does; the owner's run stays the owner's."""
-    w = world
-    calls = [
-        ("GET", "/executions", None),
-        ("GET", "/graphs", None),
-        ("POST", "/graphs", {"graph": {"name": "N", "description": "", "nodes": []}}),
-        ("GET", "/library/agents", None),
-        ("GET", "/store/submissions", None),
-    ]
-    for team in (None, w.team):
-        for method, path, body in calls:
-            response = await _call(api, method, path, w.org_billing, w.org, team, body)
-            assert response.status_code == 200, (method, path, team, response.text)
-        owners_run = await _call(
-            api,
-            "GET",
-            f"/graphs/{w.owner_graph}/executions/{w.owner_home_run}",
-            w.org_billing,
-            w.org,
-            team,
-        )
-        assert owners_run.status_code == 404, owners_run.text
-        assert "confidential" not in owners_run.text
-    assert await prisma.agentgraph.count(where={"createdByUserId": w.org_billing}) == 2
 
 
 @pytest.mark.asyncio(loop_scope="session")

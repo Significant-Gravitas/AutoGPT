@@ -67,35 +67,26 @@ def _get_runs_as(ctx: RequestContext):
         _ctx(),
         _ctx(org_owner=True),
         _ctx(org_admin=True),
-        _ctx(org_billing=True),
         _ctx(org_owner=True, org_billing=True),
         _ctx(org_admin=True, org_billing=True),
         _ctx(team_id="team-1"),
         _ctx(team_id="team-1", team_admin=True),
-        _ctx(team_id="team-1", team_billing=True),
-        _ctx(team_id="team-1", org_billing=True),
         _ctx(team_id="team-1", team_admin=True, team_billing=True),
         _ctx(team_id="team-1", org_admin=True, team_admin=True),
-        _ctx(team_id="team-1", org_owner=True, team_billing=True),
     ],
     ids=[
         "org-member",
         "org-owner",
         "org-admin",
-        "org-billing-manager",
         "org-owner-and-billing",
         "org-admin-and-billing",
         "team-member",
         "team-admin",
-        "team-billing-manager",
-        "org-billing-manager-in-a-team",
         "team-admin-and-billing",
         "org-admin-as-team-admin",
-        "org-owner-as-team-billing-manager",
     ],
 )
-def test_every_member_gets_through_whatever_else_their_role_is(ctx: RequestContext):
-    """A billing manager, of the organization or the team, is a member too."""
+def test_members_admins_and_owners_get_through(ctx: RequestContext):
     response = _get_runs_as(ctx)
 
     assert response.status_code == 200

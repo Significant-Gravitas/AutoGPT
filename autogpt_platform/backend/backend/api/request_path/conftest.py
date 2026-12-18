@@ -235,6 +235,31 @@ class Accounts:
         )
         return Workflow(graph_id=graph.id, library_agent_id=library_agent.id)
 
+    async def own_workflow(self, account: Account, org_id: str, team_id: str) -> str:
+        """A workflow of *account*'s own in *team_id*, as saved before a team
+        owned new work there, with their library entry for it."""
+        graph = await prisma.agentgraph.create(
+            data={
+                "userId": account.user_id,
+                "createdByUserId": account.user_id,
+                "name": "My brief",
+                "description": "",
+                "organizationId": org_id,
+                "teamId": team_id,
+            }
+        )
+        await prisma.libraryagent.create(
+            data={
+                "userId": account.user_id,
+                "agentGraphId": graph.id,
+                "agentGraphVersion": graph.version,
+                "isCreatedByUser": True,
+                "organizationId": org_id,
+                "teamId": team_id,
+            }
+        )
+        return graph.id
+
     async def clean_up(self) -> None:
         # A team's workflows and their library entries belong to the team,
         # not to whoever made them.

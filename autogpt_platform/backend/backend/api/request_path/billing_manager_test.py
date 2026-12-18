@@ -1,10 +1,11 @@
 """A billing manager is a member who also manages billing, end to end through
-the real app and database. Being made one, of the organization or of one of
-its teams, takes away nothing a member had there (the team's workflows, their
-own chats) and adds the billing reads. Someone invited as one opens the
-organization's default team and joins an open team as any member does.
-Nothing else widens: a private team they aren't in, and the organization to
-someone outside it, stay closed."""
+the real app and database. Someone invited as one opens the organization's
+default team and joins an open team as any member does. Nothing else widens:
+a private team they aren't in, and the organization to someone outside it,
+stay closed.
+
+That they keep everything a member has, route by route, is swept in
+``billing_manager_parity_test.py``."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -29,58 +30,6 @@ class TeamWorkflow(BaseModel):
 @pytest.fixture
 def organizations_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
-
-
-async def test_a_member_made_the_organizations_billing_manager_keeps_the_teams_work(
-    api: httpx.AsyncClient, accounts: Accounts, organizations_on: None
-) -> None:
-    owner, member, org_id, general, squad = await _company_with_squad(accounts)
-    workflow = await _team_workflow(owner, org_id, squad)
-    chat_id = await _chat(member, org_id, squad)
-    as_member = member.headers(org_id, squad)
-    balance_before = await api.get("/api/credits", headers=as_member)
-    spend_before = await _spend_view(api, org_id, as_member)
-
-    made = await api.patch(
-        f"/api/orgs/{org_id}/members/{member.user_id}",
-        json={"is_billing_manager": True},
-        headers=owner.headers(org_id, general),
-    )
-
-    assert (balance_before.status_code, spend_before) == (403, "own")
-    assert made.status_code == 200, made.text
-    assert made.json()["is_billing_manager"] is True
-    await _assert_keeps(api, as_member, workflow, chat_id)
-    balance = await api.get("/api/credits", headers=as_member)
-    assert balance.status_code == 200, balance.text
-    # Every charge's money, as before the change, and still not what each
-    # was for: their role adds billing, not the owner's and admins' view.
-    assert await _spend_view(api, org_id, as_member) == "billing"
-
-
-async def test_a_member_made_a_teams_billing_manager_keeps_its_work_and_sees_its_spend(
-    api: httpx.AsyncClient, accounts: Accounts, organizations_on: None
-) -> None:
-    owner, member, org_id, general, squad = await _company_with_squad(accounts)
-    workflow = await _team_workflow(owner, org_id, squad)
-    chat_id = await _chat(member, org_id, squad)
-    as_member = member.headers(org_id, squad)
-    spend_before = await _spend_view(api, org_id, as_member)
-
-    made = await api.patch(
-        f"/api/orgs/{org_id}/workspaces/{squad}/members/{member.user_id}",
-        json={"is_billing_manager": True},
-        headers=owner.headers(org_id, general),
-    )
-
-    assert spend_before == "own"
-    assert made.status_code == 200, made.text
-    assert made.json()["is_billing_manager"] is True
-    await _assert_keeps(api, as_member, workflow, chat_id)
-    assert await _spend_view(api, org_id, as_member) == "teams"
-    # The organization's balance stays the owner's and its billing managers'.
-    balance = await api.get("/api/credits", headers=as_member)
-    assert balance.status_code == 403, balance.text
 
 
 async def test_someone_invited_as_billing_manager_opens_general_and_joins_an_open_team(
@@ -202,13 +151,6 @@ async def _team_workflow(maker: Account, org_id: str, team_id: str) -> TeamWorkf
     return TeamWorkflow(graph_id=graph.id, library_agent_id=entry.id)
 
 
-async def _chat(account: Account, org_id: str, team_id: str) -> str:
-    chat = await prisma.chatsession.create(
-        data={"userId": account.user_id, "organizationId": org_id, "teamId": team_id}
-    )
-    return chat.id
-
-
 async def _private_team(org_id: str, member: Account) -> str:
     team = await prisma.team.create(
         data={
@@ -223,34 +165,8 @@ async def _private_team(org_id: str, member: Account) -> str:
     return team.id
 
 
-async def _spend_view(
-    api: httpx.AsyncClient, org_id: str, headers: dict[str, str]
-) -> str:
-    """Which of the organization's charges the spend page shows them."""
-    response = await api.get(f"/api/orgs/{org_id}/spend", headers=headers)
-    assert response.status_code == 200, response.text
-    return response.json()["view"]
-
-
 async def _listed(api: httpx.AsyncClient, headers: dict[str, str]) -> set[str]:
     """The library entries the Workflows page lists with these headers."""
     response = await api.get("/api/library/agents", headers=headers)
     assert response.status_code == 200, response.text
     return {agent["id"] for agent in response.json()["agents"]}
-
-
-async def _assert_keeps(
-    api: httpx.AsyncClient,
-    headers: dict[str, str],
-    workflow: TeamWorkflow,
-    chat_id: str,
-) -> None:
-    """The team's workflow is listed and opens, and so do their chats there."""
-    assert workflow.library_agent_id in await _listed(api, headers)
-    opened = await api.get(f"/api/graphs/{workflow.graph_id}", headers=headers)
-    chats = await api.get("/api/chat/sessions", headers=headers)
-    chat = await api.get(f"/api/chat/sessions/{chat_id}", headers=headers)
-    assert opened.status_code == 200, opened.text
-    assert chats.status_code == 200, chats.text
-    assert chat_id in {session["id"] for session in chats.json()["sessions"]}
-    assert chat.status_code == 200, chat.text

@@ -323,20 +323,6 @@ class TestTeamPermissions:
         for action in TeamAction:
             assert check_team_permission(ctx, action) is False
 
-    def test_a_team_billing_manager_does_what_a_member_does_and_sees_spend(self):
-        member_actions = {
-            action
-            for action in TeamAction
-            if check_team_permission(TEAM_MEMBER, action)
-        }
-        billing_actions = {
-            action
-            for action in TeamAction
-            if check_team_permission(TEAM_BILLING_MGR, action)
-        }
-
-        assert billing_actions == member_actions | {TeamAction.VIEW_SPEND}
-
     def test_team_admin_who_is_also_billing_manager_keeps_member_actions(self):
         ctx = _make_ctx(
             team_id="ws-1", is_team_admin=True, is_team_billing_manager=True
@@ -347,19 +333,6 @@ class TestTeamPermissions:
 
 def test_a_billing_manager_cannot_create_teams():
     assert "billing_manager" not in _ORG_PERMISSIONS[OrgAction.CREATE_WORKSPACES]
-
-
-def test_an_org_billing_manager_does_what_a_member_does_and_manages_billing():
-    """The role adds billing to a member's access and takes nothing away."""
-    member_actions = {a for a in OrgAction if check_org_permission(ORG_MEMBER, a)}
-    billing_actions = {
-        a for a in OrgAction if check_org_permission(ORG_BILLING_MANAGER, a)
-    }
-
-    assert billing_actions == member_actions | {
-        OrgAction.MANAGE_BILLING,
-        OrgAction.VIEW_SPEND,
-    }
 
 
 # ---------------------------------------------------------------------------
