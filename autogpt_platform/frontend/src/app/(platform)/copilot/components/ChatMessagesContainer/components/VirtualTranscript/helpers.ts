@@ -8,6 +8,9 @@ export interface TranscriptRow {
   /** Position in the full list of rendered rows, which also holds the rows
    *  the transcript leaves out (a held call's result row). */
   rowIndex: number;
+  /** The React key of the row. It outlives the message's id changing, which
+   *  it does when a streamed turn is replaced by its saved copy. */
+  renderKey: string;
 }
 
 type TranscriptSegment =

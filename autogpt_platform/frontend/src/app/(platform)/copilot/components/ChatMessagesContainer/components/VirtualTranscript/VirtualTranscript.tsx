@@ -55,7 +55,7 @@ export function VirtualTranscript({
         const id = row.message.id;
         return (
           <div
-            key={id}
+            key={row.renderKey}
             ref={measureRow}
             data-index={segment.index}
             data-key={id}

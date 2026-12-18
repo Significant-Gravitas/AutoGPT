@@ -44,6 +44,7 @@ import type { ExpertIdentity } from "../../useExpertMap";
 import { ChatMinimap } from "../ChatMinimap/ChatMinimap";
 import { getWorkRunMetadata } from "../WorkCard/helpers";
 import { TailSpacer } from "./components/TailSpacer";
+import { assignStableRowKeys } from "./stableRowKeys";
 import { VirtualTranscript } from "./components/VirtualTranscript/VirtualTranscript";
 import type { TranscriptRow } from "./components/VirtualTranscript/helpers";
 import type { JumpToMessage } from "./components/VirtualTranscript/useVirtualTranscript";
@@ -338,9 +339,11 @@ export function ChatMessagesContainer({
     [messages],
   );
   const messageIndexById = buildMessageIndexById(messages);
+  // Where each tool call's row was last keyed; see `assignStableRowKeys`.
+  const [knownRowKeys] = useState(() => new Map<string, string>());
   const transcriptRows = useMemo(
-    () => toTranscriptRows(renderRows),
-    [renderRows],
+    () => toTranscriptRows(renderRows, knownRowKeys),
+    [renderRows, knownRowKeys],
   );
   // The minimap scrolls to rows by their DOM node; one the windowed
   // transcript has unmounted is reached through the transcript instead.
@@ -476,7 +479,7 @@ export function ChatMessagesContainer({
   }, [isRestoringActiveSession]);
   const restoreClock = useElapsedAnchor(showRestoreFallback);
 
-  function renderRow({ message, rowIndex }: TranscriptRow) {
+  function renderRow({ message, rowIndex, renderKey }: TranscriptRow) {
     if (getRowHeldCallKind(message) === "answered") {
       return (
         <Text tone="muted" variant="small" className="py-1 text-center">
@@ -507,6 +510,7 @@ export function ChatMessagesContainer({
     return (
       <MessageRow
         message={message}
+        renderKey={renderKey}
         isLastAssistant={isLastAssistant}
         isLatestAnswer={isLatestAnswer}
         isCurrentlyStreaming={isCurrentlyStreaming}
@@ -714,11 +718,19 @@ function getRowHeldCallKind(message: ChatMessage) {
 
 // A held call's result row renders nothing, so it stays out of the list: an
 // empty row would still take a gap.
-function toTranscriptRows(renderRows: ChatMessage[]): TranscriptRow[] {
+function toTranscriptRows(
+  renderRows: ChatMessage[],
+  knownRowKeys: Map<string, string>,
+): TranscriptRow[] {
   const rows: TranscriptRow[] = [];
+  const keys = assignStableRowKeys(renderRows, knownRowKeys);
   renderRows.forEach((message, rowIndex) => {
     if (getRowHeldCallKind(message) !== "result") {
-      rows.push({ message, rowIndex });
+      rows.push({
+        message,
+        rowIndex,
+        renderKey: keys.get(message.id) ?? message.id,
+      });
     }
   });
   return rows;

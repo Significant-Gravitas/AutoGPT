@@ -1311,6 +1311,129 @@ describe("copilot Connect card, an account and an MCP server in one step", () =>
     expect(onSend.mock.calls[0][0]).not.toContain(MCP_RETRY);
   });
 
+  it("keeps the connect dialog open while the turn streams more steps", async () => {
+    const onSend = vi.fn();
+    const chain = (parts: MessagePart[]) => (
+      <CredentialsProvider>
+        <CopilotChatActionsProvider onSend={onSend}>
+          <ToolChain parts={parts} isStreaming={true} />
+        </CopilotChatActionsProvider>
+      </CredentialsProvider>
+    );
+    const step = (id: string, state: string) =>
+      ({
+        type: "tool-bash_exec",
+        toolCallId: id,
+        state,
+        input: { command: `echo ${id}` },
+        output: state === "output-available" ? { stdout: id } : undefined,
+      }) as unknown as MessagePart;
+
+    const { rerender } = render(chain([setupRequirementsPart()]));
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Connect" }));
+    await screen.findByRole("button", { name: "Continue with GitHub" });
+
+    rerender(
+      chain([setupRequirementsPart(), step("call-a", "input-available")]),
+    );
+    rerender(
+      chain([setupRequirementsPart(), step("call-a", "output-available")]),
+    );
+    rerender(
+      chain([
+        setupRequirementsPart(),
+        step("call-a", "output-available"),
+        step("call-b", "input-available"),
+      ]),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 600));
+
+    expect(
+      screen.getByRole("button", { name: "Continue with GitHub" }),
+    ).toBeDefined();
+  });
+
+  it("keeps the connect dialog open while the transcript streams more output", async () => {
+    const assistant = (parts: MessagePart[]): ChatMessage[] => [
+      {
+        id: `${SESSION_ID}-seq-1`,
+        role: "user",
+        parts: [{ type: "text", text: "Read my latest pull request." }],
+      },
+      { id: `${SESSION_ID}-seq-2`, role: "assistant", parts },
+    ];
+    const text = (value: string) =>
+      ({ type: "text", text: value, state: "streaming" }) as MessagePart;
+    const step = (id: string, state: string) =>
+      ({
+        type: "tool-bash_exec",
+        toolCallId: id,
+        state,
+        input: { command: `echo ${id}` },
+        output: state === "output-available" ? { stdout: id } : undefined,
+      }) as unknown as MessagePart;
+
+    const { showMessages } = renderTranscript(
+      assistant([setupRequirementsPart()]),
+      { status: "streaming" },
+    );
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Connect" }));
+    await screen.findByRole("button", { name: "Continue with GitHub" });
+
+    showMessages(assistant([setupRequirementsPart(), text("Working")]));
+    showMessages(
+      assistant([
+        setupRequirementsPart(),
+        text("Working on it"),
+        step("call-a", "input-available"),
+      ]),
+    );
+    showMessages(
+      assistant([
+        setupRequirementsPart(),
+        text("Working on it"),
+        step("call-a", "output-available"),
+        text("Done"),
+      ]),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 600));
+
+    expect(
+      screen.getByRole("button", { name: "Continue with GitHub" }),
+    ).toBeDefined();
+  });
+
+  it("keeps the connect dialog open when the streamed ids give way to the saved ones", async () => {
+    const chat = (assistantId: string, userId: string): ChatMessage[] => [
+      {
+        id: userId,
+        role: "user",
+        parts: [{ type: "text", text: "Read my latest pull request." }],
+      },
+      { id: assistantId, role: "assistant", parts: [setupRequirementsPart()] },
+    ];
+
+    const { showMessages } = renderTranscript(
+      chat("streamed-assistant-uuid", "streamed-user-uuid"),
+      { status: "streaming" },
+    );
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Connect" }));
+    await screen.findByRole("button", { name: "Continue with GitHub" });
+
+    showMessages(chat(`${SESSION_ID}-seq-2`, `${SESSION_ID}-seq-1`));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+
+    expect(
+      screen.getByRole("button", { name: "Continue with GitHub" }),
+    ).toBeDefined();
+  });
+
   it("gives an MCP card that lands after the send a Proceed", async () => {
     const onSend = vi.fn();
     const { rerender } = render(
