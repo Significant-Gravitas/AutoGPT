@@ -28,6 +28,7 @@ from prisma.models import (
     AgentNodeLink,
     AgentPreset,
     LibraryAgent,
+    Organization,
     OrgMember,
     StoreListingVersion,
 )
@@ -4046,12 +4047,40 @@ async def _in_another_workspace(
     one a new version of it is saved in. A version of the user's own from
     before orgs, with neither org nor team, is in their personal org's
     default team, where the org bootstrap tags it and where a save naming no
-    org puts the next one (`tenancy_for_new_row`)."""
+    org puts the next one (`tenancy_for_new_row`). Another person's own
+    version, from before orgs or in a personal org, is left to the owner
+    check (`_owner_type_of_next_version`), which refuses a save of someone
+    else's graph as one that isn't there."""
     elsewhere = [
         version
         for version in versions
         if (version.organizationId, version.teamId) != (organization_id, team_id)
     ]
+    others = [
+        version
+        for version in elsewhere
+        if version.userId not in (None, user_id)
+        and not ownership.is_shared(version.ownerType)
+    ]
+    if others:
+        personal_org_ids = {
+            org.id
+            for org in await Organization.prisma(tx).find_many(
+                where={
+                    "id": {
+                        "in": [v.organizationId for v in others if v.organizationId]
+                    },
+                    "isPersonal": True,
+                }
+            )
+        }
+        theirs_alone = {
+            version.version
+            for version in others
+            if version.organizationId is None
+            or version.organizationId in personal_org_ids
+        }
+        elsewhere = [v for v in elsewhere if v.version not in theirs_alone]
     if not elsewhere:
         return False
     if any(

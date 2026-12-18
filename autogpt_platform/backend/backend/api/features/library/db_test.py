@@ -661,7 +661,8 @@ async def test_add_agent_to_library_reuses_existing_without_loading_graph(mocker
         imageUrls=["https://example.com/agent.png"],
     )
     store_version.name = "Marketplace agent"
-    existing = MagicMock(id="library-agent")
+    # Found in the personal org and default team the add targets.
+    existing = MagicMock(id="library-agent", organizationId="org-personal")
     restored = MagicMock(id="library-agent")
     converted = MagicMock(id="library-agent")
 
@@ -702,12 +703,15 @@ async def test_add_agent_to_library_reuses_existing_without_loading_graph(mocker
             "scopeKey": "org-personal:team-default",
         }
     }
+    # Restored where it was found, the personal org and its default team.
     assert update_call.kwargs["data"] == {
         "isDeleted": False,
         "isArchived": False,
         "name": "Marketplace agent",
         "description": "Marketplace description",
         "imageUrl": "https://example.com/agent.png",
+        "organizationId": "org-personal",
+        "teamId": "team-default",
     }
     from_db.assert_called_once_with(
         restored,
@@ -799,9 +803,14 @@ async def test_restore_existing_library_agent_handles_deleted_update(mocker):
 
     agent_graph = MagicMock(id="agent1", version=1)
     store_version = MagicMock(id="version123", AgentGraph=agent_graph)
+    mocker.patch(
+        "backend.data.tenancy.personal_org_tenancy",
+        new=mocker.AsyncMock(return_value=("org-personal", "team-default")),
+    )
     library_client = mocker.patch("prisma.models.LibraryAgent.prisma")
+    # Found in the personal org and default team the restore looks in.
     library_client.return_value.find_unique = mocker.AsyncMock(
-        return_value=MagicMock(id="library-agent")
+        return_value=MagicMock(id="library-agent", organizationId="org-personal")
     )
     library_client.return_value.update = mocker.AsyncMock(return_value=None)
     fetch_schedule_info = mocker.patch(
@@ -1337,6 +1346,8 @@ async def test_update_graph_in_library_allows_archived_library_agent(mocker):
         team_id_restriction=None,
         exact_scope=True,
     )
+    # The entry goes with the version, into the personal org a pre-org
+    # workflow's new version is saved in.
     mock_update_library_agent.assert_awaited_once_with(
         "test-user",
         "graph-id",
@@ -1345,6 +1356,7 @@ async def test_update_graph_in_library_allows_archived_library_agent(mocker):
         team_id=None,
         library_agent_id=current_library_agent.id,
         organization_ids=None,
+        version_tenancy=("org-fallback", "team-fallback"),
     )
 
 
@@ -1460,8 +1472,19 @@ async def test_a_save_whose_replaced_version_fails_to_deactivate_still_returns(
     write: the replaced version's deregistration runs once the save is made,
     and its failure is logged rather than failing the save."""
     graph_model = mocker.Mock(id="graph-id", is_active=True, nodes=[])
+    # A graph from before organizations: its new version joins no workspace,
+    # so its library entry stays where it is.
     created = mocker.Mock(
-        id="graph-id", version=2, is_active=True, webhook_input_node=None
+        id="graph-id",
+        version=2,
+        is_active=True,
+        webhook_input_node=None,
+        organization_id=None,
+        team_id=None,
+    )
+    mocker.patch(
+        "backend.api.features.library.db._tenancy_of_graph",
+        new=mocker.AsyncMock(return_value=(None, None)),
     )
     mocker.patch(
         "backend.api.features.library.db.graph_db.is_others_graph",
@@ -1559,6 +1582,9 @@ async def test_create_library_agent_uses_upsert():
     mock_graph.user_id = "user-1"
     mock_graph.nodes = []
     mock_graph.sub_graphs = []
+    # A workflow with no workspace yet: the add goes to the personal org.
+    mock_graph.organization_id = None
+    mock_graph.team_id = None
 
     mock_upserted = MagicMock(name="UpsertedLibraryAgent")
 
@@ -1616,6 +1642,9 @@ async def test_create_library_agent_preserves_is_hidden_in_upsert(is_hidden):
     mock_graph.user_id = "user-1"
     mock_graph.nodes = []
     mock_graph.sub_graphs = []
+    # A workflow with no workspace yet: the add goes to the personal org.
+    mock_graph.organization_id = None
+    mock_graph.team_id = None
 
     @asynccontextmanager
     async def fake_tx():
@@ -3437,6 +3466,9 @@ async def test_create_library_agent_tags_adders_org():
     mock_graph.user_id = "user-1"
     mock_graph.nodes = []
     mock_graph.sub_graphs = []
+    # A workflow with no workspace yet: the add goes to the personal org.
+    mock_graph.organization_id = None
+    mock_graph.team_id = None
 
     @asynccontextmanager
     async def fake_tx():

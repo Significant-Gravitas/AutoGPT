@@ -1326,6 +1326,7 @@ async def update_agent_version_in_library(
     library_agent_id: str | None = None,
     *,
     organization_ids: Optional[frozenset[str | None]] = None,
+    version_tenancy: tuple[str, str | None] | None = None,
 ) -> library_model.LibraryAgent:
     """
     Updates the agent version in the library for any agent owned by the user.
@@ -1343,6 +1344,12 @@ async def update_agent_version_in_library(
             these organizations (None for untagged ones), so that a call acting
             in one organization moves only its own entry and removes none of
             another's, and onto none of the user's own versions outside them.
+        version_tenancy: The org and team a save of the entry's own workflow
+            put the new version in, which the entry takes in the same write
+            when it is elsewhere, as a workflow from before orgs is (an owned
+            entry's tenancy is its version's,
+            ``enforce_owned_library_agent_tenancy``). Never another user's
+            marketplace version's, whose org an entry mustn't take.
 
     Raises:
         DatabaseError: If there's an error with the update.
@@ -1384,9 +1391,15 @@ async def update_agent_version_in_library(
         library_agent = await prisma.models.LibraryAgent.prisma(tx).find_first_or_raise(
             where=entry
         )
+        tenancy = (library_agent.organizationId, library_agent.teamId)
+        moved: prisma.types.LibraryAgentUpdateInput = {}
+        if version_tenancy is not None and version_tenancy != tenancy:
+            moved = await _entry_moved_to(library_agent, *version_tenancy, tx)
+            tenancy = version_tenancy
+            scope_key = library_scope_key(*version_tenancy)
 
         # An entry is unique per user, graph, version and scope, so one already
-        # on the target version in this scope gives way; another
+        # on the target version in the scope it ends up in gives way; another
         # organization's isn't this call's to remove.
         conflicts = await prisma.models.LibraryAgent.prisma(tx).find_many(
             where={
@@ -1420,11 +1433,9 @@ async def update_agent_version_in_library(
                         }
                     },
                 },
+                **moved,
             },
-            include=library_agent_include(
-                user_id,
-                execution_scope=(library_agent.organizationId, library_agent.teamId),
-            ),
+            include=library_agent_include(user_id, execution_scope=tenancy),
         )
 
     if lib is None:
@@ -1803,10 +1814,15 @@ async def _tenancy_of_graph(
 ) -> tuple[str | None, str | None]:
     """The org and team of *graph_id*'s newest version, where a save naming
     no org puts its version, while *user_id* is still an active member
-    there, or else their own default (`resolve_member_tenancy`). Its owner
-    may be its team or organization, so it is read by id; what the user may
-    do there the save checks. (None, None) for a new graph id, or a graph
-    from before orgs."""
+    there, or else their own default (`resolve_member_tenancy`). The user's
+    own versions are read first; a graph its team or organization owns has
+    none of theirs, so it is read by id. What the user may do there the save
+    checks. (None, None) for a new graph id, or a graph from before orgs."""
+    own = await graph_db.get_graph_all_versions(graph_id, user_id, limit=1)
+    if own:
+        return await resolve_member_tenancy(
+            user_id, own[0].organization_id, own[0].team_id
+        )
     newest = await prisma.models.AgentGraph.prisma().find_first(
         where={"id": graph_id}, order={"version": "desc"}
     )
@@ -1940,6 +1956,11 @@ async def _update_graph_in_library_locked(
         team_id=team_id,
         library_agent_id=target_library_agent.id,
         organization_ids=organization_ids,
+        version_tenancy=(
+            (created_graph.organization_id, created_graph.team_id)
+            if created_graph.organization_id
+            else None
+        ),
     )
     # Here, not in update_agent_version_in_library: that also moves an entry
     # onto someone else's marketplace version, whose org it must never take.
@@ -2033,15 +2054,9 @@ async def _move_entry_to_version_tenancy(
         team_id,
     ):
         return entry
-    leaves_folder = False
-    if entry.folder_id and entry.organization_id != organization_id:
-        folder = await prisma.models.LibraryFolder.prisma().find_unique(
-            where={"id": entry.folder_id}
-        )
-        leaves_folder = folder is None or folder.organizationId not in (
-            None,
-            organization_id,
-        )
+    leaves_folder = await _leaves_folder(
+        entry.folder_id, entry.organization_id, organization_id
+    )
     moved = await prisma.models.LibraryAgent.prisma().update_many(
         where={"id": entry.id, "agentGraphVersion": version.version},
         data={
@@ -2059,6 +2074,41 @@ async def _move_entry_to_version_tenancy(
             **({"folder_id": None, "folder_name": None} if leaves_folder else {}),
         }
     )
+
+
+async def _entry_moved_to(
+    entry: prisma.models.LibraryAgent,
+    organization_id: str,
+    team_id: str | None,
+    client: prisma.Prisma | None = None,
+) -> prisma.types.LibraryAgentUpdateInput:
+    """The columns that put *entry* in *organization_id* and *team_id*, out of
+    a folder of its old org, as `_move_entry_to_version_tenancy` moves it."""
+    moved: prisma.types.LibraryAgentUpdateInput = {
+        "organizationId": organization_id,
+        "Team": {"connect": {"id": team_id}} if team_id else {"disconnect": True},
+    }
+    if await _leaves_folder(
+        entry.folderId, entry.organizationId, organization_id, client
+    ):
+        moved["Folder"] = {"disconnect": True}
+    return moved
+
+
+async def _leaves_folder(
+    folder_id: str | None,
+    from_organization_id: str | None,
+    to_organization_id: str,
+    client: prisma.Prisma | None = None,
+) -> bool:
+    """Whether an entry in *folder_id* moving from one org to another leaves
+    its folder, which the new org's folder tree doesn't show."""
+    if not folder_id or from_organization_id == to_organization_id:
+        return False
+    folder = await prisma.models.LibraryFolder.prisma(client).find_unique(
+        where={"id": folder_id}
+    )
+    return folder is None or folder.organizationId not in (None, to_organization_id)
 
 
 async def fork_graph_in_library(
@@ -4324,10 +4374,9 @@ async def _create_preset_locked(
         user_id, organization_id, team_id
     )
 
-    if webhook is not None and (
-        webhook.organization_id,
-        webhook.team_id,
-    ) != (organization_id, team_id):
+    if webhook is not None and not await _webhook_in_scope(
+        webhook, user_id, organization_id, team_id
+    ):
         raise NotFoundError(f"Webhook #{mask_credential(webhook.id)} not found")
 
     create_input = prisma.types.AgentPresetCreateInput(
@@ -4772,12 +4821,28 @@ async def _preset_webhook_change(
             )
         else:
             organization_id, team_id = scoped.organization_id, scoped.team_id
-        if (webhook.organization_id, webhook.team_id) != (
-            organization_id,
-            team_id,
-        ):
+        if not await _webhook_in_scope(webhook, user_id, organization_id, team_id):
             raise NotFoundError(f"Webhook #{mask_credential(webhook.id)} not found")
     return scoped, update_data
+
+
+async def _webhook_in_scope(
+    webhook: integrations_db.Webhook,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+) -> bool:
+    """Whether a preset in *organization_id* and *team_id* may use *webhook*:
+    one of the same org and team, or one from before organizations, with no
+    org or team, which is its owner's in their personal org's default team,
+    where a preset naming no org goes too (`tenancy_for_new_row`)."""
+    scope = (webhook.organization_id, webhook.team_id)
+    if scope == (organization_id, team_id):
+        return True
+    return scope == (None, None) and (
+        organization_id,
+        team_id,
+    ) == await tenancy_for_new_row(user_id, None)
 
 
 def _scoped_preset_row(

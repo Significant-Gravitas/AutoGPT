@@ -25,7 +25,21 @@ async def get_live_submission(
     rejection moves the listing back to an older one.
 
     The request's live scope must match the owner's saved listing version.
+    A caller naming no org reads their personal org's, where a submission
+    naming none is filed (`store.db.create_store_submission`); nothing is
+    made for one who has no personal org yet.
     """
+    if organization_id is None:
+        personal = await prisma.models.OrgMember.prisma().find_first(
+            where={
+                "userId": user_id,
+                "isOwner": True,
+                "Org": {"is": {"isPersonal": True, "deletedAt": None}},
+            }
+        )
+        if personal is None:
+            return None
+        organization_id, team_id = personal.orgId, None
     organization_id, team_id = await canonical_personal_scope(organization_id, team_id)
     where: prisma.types.StoreListingWhereInput = {
         "agentGraphId": graph_id,

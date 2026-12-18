@@ -1162,7 +1162,14 @@ async def create_graph_execution(
     second (`created_once`). That is looked up before the access check and
     the graph's checks, any of which could refuse the resend of a run that
     started. Without one, each call starts a run.
+
+    A run naming no org starts in the user's personal org and its default
+    team, where its row goes (`tenancy_for_new_row`), so its access check and
+    the graph's checks are made there too.
     """
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
 
     async def started() -> GraphExecutionWithNodes | None:
         # By id, user and graph only, with no scope and deleted runs
