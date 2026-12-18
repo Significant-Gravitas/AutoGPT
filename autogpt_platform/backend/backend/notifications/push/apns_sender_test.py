@@ -153,7 +153,9 @@ async def test_reports_gone_tokens_and_keeps_the_rest(apns, p8_key):
 
     outcome = await send_live_activity_pushes(credentials(p8_key), pushes)
 
-    assert outcome == PushOutcome(delivered=["bb" * 32], gone=["aa" * 32])
+    assert outcome == PushOutcome(
+        delivered=["bb" * 32], gone=["aa" * 32], busy=["cc" * 32]
+    )
 
 
 @pytest.mark.asyncio
@@ -216,7 +218,7 @@ async def test_gives_up_on_a_busy_push_after_the_retries(mocker, apns, p8_key):
     outcome = await send_live_activity_pushes(credentials(p8_key), [push], retry=True)
 
     # Neither taken nor gone: the caller keeps the activity.
-    assert outcome == PushOutcome()
+    assert outcome == PushOutcome(busy=[TOKEN])
     assert len(requests) == 1 + len(apns_sender.RETRY_DELAYS_SECONDS)
 
 
@@ -227,7 +229,7 @@ async def test_sends_once_without_retry(apns, p8_key):
 
     outcome = await send_live_activity_pushes(credentials(p8_key), [push])
 
-    assert outcome == PushOutcome()
+    assert outcome == PushOutcome(busy=[TOKEN])
     assert len(requests) == 1
 
 
