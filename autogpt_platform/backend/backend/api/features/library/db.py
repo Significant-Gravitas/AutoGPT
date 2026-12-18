@@ -2138,8 +2138,15 @@ async def fork_graph_in_library(
     )
     graph.forked_from_id = graph.id
     graph.forked_from_version = forked_from_version
+    # Read in the organization the copy is saved in, where the caller sees it:
+    # a teammate's workflow in one of their teams there, or one from the
+    # marketplace in their library there. A read naming no org finds neither.
     source = await graph_db.get_graph(
-        graph.id, forked_from_version, user_id, include_subgraphs=True
+        graph.id,
+        forked_from_version,
+        user_id,
+        include_subgraphs=True,
+        organization_id=organization_id,
     )
     # The caller sends the sub-graphs; only those of the copied version have a source.
     copied = {(sub.id, sub.version) for sub in source.sub_graphs} if source else set()
