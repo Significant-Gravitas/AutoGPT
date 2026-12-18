@@ -85,9 +85,6 @@ class CapabilityEntry(BaseModel):
     # Already in the model's tool list; a search still returns it so the
     # model is pointed back at the tool it has instead of a block copy.
     eager: bool = False
-    # Blocks the platform hides for a reason (disabled / graph-only) keep an
-    # entry for graph context but stay out of direct results.
-    sensitive: bool = False
     # An expert already on the user's team, as opposed to a roster template.
     hired: bool = False
 

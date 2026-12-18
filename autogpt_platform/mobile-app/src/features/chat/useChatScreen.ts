@@ -16,6 +16,10 @@ import { OTTO_AVATAR_URL, OTTO_NAME, OTTO_ROLE, OTTO_TINT } from "@/lib/otto";
 export function useChatScreen(routeSessionID: unknown) {
   const sessionID = isSessionID(routeSessionID) ? routeSessionID : null;
   const [isFilesOpen, setIsFilesOpen] = useState(false);
+  // Text the panel put in one chat's composer; a new key starts the composer afresh with it.
+  const [draft, setDraft] = useState<{ text: string; key: number; sessionID: string } | null>(
+    null,
+  );
   const detail = useQuery({
     queryKey: chatKeys.session(sessionID ?? ""),
     queryFn: sessionID ? () => getSession(sessionID) : skipToken,
@@ -63,6 +67,17 @@ export function useChatScreen(routeSessionID: unknown) {
     setIsFilesOpen(false);
   }
 
+  function compose(text: string) {
+    if (sessionID) setDraft({ text, key: Date.now(), sessionID });
+    setIsFilesOpen(false);
+  }
+
+  // Sent, it's spent: the same key keeps the composer as it is, and coming back
+  // to this chat later starts it empty.
+  function clearDraft() {
+    setDraft((current) => current && { ...current, text: "" });
+  }
+
   return {
     sessionID,
     detail: detail.data,
@@ -77,5 +92,8 @@ export function useChatScreen(routeSessionID: unknown) {
     isFilesOpen,
     openFiles,
     closeFiles,
+    draft: draft?.sessionID === sessionID ? { text: draft.text, key: draft.key } : null,
+    compose,
+    clearDraft,
   };
 }

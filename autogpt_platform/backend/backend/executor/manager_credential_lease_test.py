@@ -3,7 +3,7 @@ from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 
 from backend.blocks.mcp.block import MCPToolBlock
 from backend.copilot.rate_limit import UserPaywalledError
@@ -151,7 +151,7 @@ async def test_missing_api_key_fails_the_node_unless_the_field_has_a_default(
     captured: dict[str, object] = {}
     block = _block_with_credentials({"credentials": OpenAIKeyInput}, captured)
     block.input_schema.model_fields = {
-        "credentials": SimpleNamespace(default={} if field_has_default else None)
+        "credentials": Field(default={} if field_has_default else None)
     }
     run = execute_node(
         _node(block),
@@ -471,14 +471,15 @@ def _block_with_credentials(
     # A real `CredentialsFieldInfo`, not a stand-in carrying only the one
     # attribute the test happens to need: `execute_node` reads whatever the
     # field declares, so a partial fake fails with an AttributeError the moment
-    # the executor consults another one.
+    # the executor consults another one. Like a real block's, it matches the
+    # field's annotation, which `execute_node` holds the credentials to.
     input_schema.get_credentials_fields_info.return_value = {
         field_name: CredentialsFieldInfo(
-            credentials_provider=frozenset({ProviderName.CODEX}),
-            credentials_types=frozenset({"oauth2"}),
+            credentials_provider=frozenset(input_type.allowed_providers()),
+            credentials_types=frozenset(input_type.allowed_cred_types()),
             credential_reference_only=field_name in reference_only_fields,
         )
-        for field_name in credential_fields
+        for field_name, input_type in credential_fields.items()
     }
     input_schema.get_auto_credentials_fields.return_value = {}
     block = MagicMock()
@@ -578,6 +579,87 @@ async def test_a_granted_system_or_personal_credential_runs(
     assert captured["credentials"] is OPENAI_KEY
     if expert_id is None or system:
         db.expert_allowed_credential_ids.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expert_id", [None, "expert-1"], ids=["personal", "expert"])
+async def test_a_resumed_run_on_a_retired_platform_key_says_what_to_use(
+    expert_id: str | None,
+):
+    """A run created before the platform's Ideogram key was retired skipped
+    the validation that explains it. Resumed, it fails with the same message,
+    not "not found" or an ungrantable expert grant."""
+    manager = MagicMock()
+    manager.get = AsyncMock()
+    manager.acquire_lease = AsyncMock()
+    db = MagicMock()
+    db.expert_allowed_credential_ids = AsyncMock(return_value=[])
+    block = _block_with_credentials({"credentials": OpenAIKeyInput}, {})
+    metadata = {
+        "id": "760f84fc-b270-42de-91f6-08efe1b512d0",
+        "provider": "openai",
+        "type": "api_key",
+        "title": None,
+    }
+
+    with (
+        patch("backend.executor.manager.experts_db", return_value=db),
+        pytest.raises(ValueError, match="your own Ideogram API key"),
+    ):
+        await anext(
+            execute_node(
+                _node(block),
+                _entry({"credentials": metadata}, expert_id=expert_id),
+                SimpleNamespace(creds_manager=manager),
+            )
+        )
+
+    db.expert_allowed_credential_ids.assert_not_awaited()
+    manager.get.assert_not_awaited()
+    manager.acquire_lease.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_still_simulates_a_node_on_a_retired_platform_key():
+    async def simulate(block, input_data, user_id):
+        assert input_data["credentials"] is None
+        yield "response", "simulated"
+
+    manager = MagicMock()
+    manager.get = AsyncMock()
+    manager.acquire_lease = AsyncMock()
+    captured: dict[str, object] = {}
+    block = _block_with_credentials({"credentials": OpenAIKeyInput}, captured)
+    entry = _entry(
+        {
+            "credentials": {
+                "id": "760f84fc-b270-42de-91f6-08efe1b512d0",
+                "provider": "openai",
+                "type": "api_key",
+                "title": None,
+            }
+        }
+    )
+    entry.execution_context.dry_run = True
+
+    with (
+        patch("backend.executor.manager.simulate_block", new=simulate),
+        patch(
+            "backend.executor.manager._sentry_get_current_scope",
+            return_value=MagicMock(_user=None, _tags={}),
+        ),
+    ):
+        outputs = [
+            item
+            async for item in execute_node(
+                _node(block), entry, SimpleNamespace(creds_manager=manager)
+            )
+        ]
+
+    assert outputs == [("response", "simulated")]
+    assert "input_data" not in captured
+    manager.get.assert_not_awaited()
+    manager.acquire_lease.assert_not_awaited()
 
 
 @pytest.mark.asyncio
