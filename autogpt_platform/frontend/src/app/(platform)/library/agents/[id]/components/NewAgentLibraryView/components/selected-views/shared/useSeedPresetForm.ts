@@ -12,7 +12,7 @@ type Args = {
   // The preset the view shows now, which may not have loaded yet.
   presetID: string;
   preset: LibraryAgentPreset | undefined;
-  seed: (preset: LibraryAgentPreset) => void;
+  seed: (preset: LibraryAgentPreset, source: "load" | "save") => void;
 };
 
 // Seeds a template's or trigger's form when it opens a preset, not when it
@@ -39,7 +39,7 @@ export function useSeedPresetForm({ presetID, preset, seed }: Args) {
     }
     if (preset.id === seededID.current) return;
     seededID.current = preset.id;
-    latestSeed.current(preset);
+    latestSeed.current(preset, "load");
   }, [preset]);
 
   // Stores a save's response at once, so the next save compares against it;
@@ -50,6 +50,6 @@ export function useSeedPresetForm({ presetID, preset, seed }: Args) {
       (stored) =>
         stored?.status === 200 ? { ...stored, data: saved } : stored,
     );
-    if (saved.id === activeID.current) latestSeed.current(saved);
+    if (saved.id === activeID.current) latestSeed.current(saved, "save");
   };
 }

@@ -151,7 +151,6 @@ export function useSelectedTemplateView({
   const needsCredentialSave = Object.entries(credentialDraft).some(
     ([key, value]) =>
       value === undefined &&
-      hasProviderChoice(key) &&
       !!query.data?.credentials?.[key] &&
       !required.includes(key),
   );
@@ -170,7 +169,7 @@ export function useSelectedTemplateView({
       );
     });
 
-  function seedForm(preset: LibraryAgentPreset) {
+  function seedForm(preset: LibraryAgentPreset, source: "load" | "save") {
     setName(preset.name || "");
     setDescription(preset.description || "");
     applyPresetInputs({
@@ -178,7 +177,17 @@ export function useSelectedTemplateView({
       inputSchema,
       triggerConfigSchema,
     });
-    setCredentials(preset.credentials || {});
+    // The API omits cleared keys. Keep "None" in this form after saving,
+    // without carrying a clear over to a different template.
+    const cleared =
+      source === "save"
+        ? Object.fromEntries(
+            Object.entries(credentialDraft).filter(
+              ([, value]) => value === undefined,
+            ),
+          )
+        : {};
+    setCredentials({ ...cleared, ...preset.credentials });
   }
 
   const applySaved = useSeedPresetForm({

@@ -7,6 +7,7 @@ import {
 } from "@/providers/agent-credentials/credentials-provider";
 import { server } from "@/mocks/mock-server";
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
+import { CredentialsInput } from "@/components/contextual/CredentialsInput/CredentialsInput";
 import { RunCredentialField } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/components/RunCredentialField";
 import userEvent from "@testing-library/user-event";
 import {
@@ -29,7 +30,7 @@ vi.mock("../SelectedViewLayout", () => ({
 
 // Keep the provider selector real. The nested key picker needs no accounts.
 vi.mock("@/components/contextual/CredentialsInput/CredentialsInput", () => ({
-  CredentialsInput: () => null,
+  CredentialsInput: vi.fn(() => null),
 }));
 
 const { toastMock } = vi.hoisted(() => ({ toastMock: vi.fn() }));
@@ -250,17 +251,22 @@ test("a template requires a matching key after a provider switch", async () => {
   );
 });
 
-test.each([true, false])(
-  "uses the preset's credential schema with required = %s",
-  async (required) => {
+test.each([
+  { required: true, providers: ["openai", "anthropic"] },
+  { required: false, providers: ["openai", "anthropic"] },
+  { required: false, providers: ["openai"] },
+])(
+  "uses the preset's credential schema with required = $required and providers = $providers",
+  async ({ required, providers }) => {
     const stored = {
       id: "stored",
       provider: "openai",
       type: "api_key",
     } as const;
+    let credentials: Record<string, typeof stored> = { llm: stored };
     const schema = {
       required: required ? ["llm"] : [],
-      properties: { llm: { credentials_provider: ["openai", "anthropic"] } },
+      properties: { llm: { credentials_provider: providers } },
     };
     const agent = getGetV2GetLibraryAgentResponseMock({
       graph_id: "graph-1",
@@ -278,7 +284,7 @@ test.each([true, false])(
           graph_id: "graph-1",
           graph_version: 1,
           inputs: {},
-          credentials: { llm: stored },
+          credentials,
         }),
       ),
       http.get("*/api/graphs/graph-1", ({ request }) =>
@@ -286,16 +292,20 @@ test.each([true, false])(
           ? HttpResponse.json({ version: 1, credentials_input_schema: schema })
           : new HttpResponse(null, { status: 404 }),
       ),
-      http.patch(PRESET_PATH, () =>
-        HttpResponse.json({
+      http.patch(PRESET_PATH, async ({ request }) => {
+        const body = (await request.json()) as {
+          credentials: typeof credentials;
+        };
+        credentials = body.credentials;
+        return HttpResponse.json({
           id: "preset-1",
           name: "Saved",
           graph_id: "graph-1",
           graph_version: 1,
           inputs: {},
-          credentials: {},
-        }),
-      ),
+          credentials,
+        });
+      }),
     );
     const { result } = renderHook(
       () =>
@@ -312,11 +322,16 @@ test.each([true, false])(
         schema,
       ),
     );
+    expect(result.current.needsCredentialSave).toBe(false);
     expect(result.current.canStart).toBe(true);
     act(() => result.current.setCredentialValue("llm", undefined));
+    expect(result.current.needsCredentialSave).toBe(!required);
     expect(result.current.canStart).toBe(false);
     act(() => result.current.handleSaveChanges());
     await waitFor(() => expect(result.current.name).toBe("Saved"));
+    expect(credentials).toEqual({});
+    expect(result.current.credentials).toStrictEqual({ llm: undefined });
+    expect(result.current.needsCredentialSave).toBe(false);
     expect(result.current.canStart).toBe(!required);
   },
 );
@@ -355,7 +370,7 @@ test("leaves a missing single-provider key to the existing server validation", a
   expect(result.current.canStart).toBe(true);
 });
 
-function setupStepTemplate({ withOpenAI = false } = {}) {
+function setupStepTemplate({ withOpenAI = false, storedOpenAI = false } = {}) {
   const executions: unknown[] = [];
   const saves: unknown[] = [];
   const key = {
@@ -391,7 +406,9 @@ function setupStepTemplate({ withOpenAI = false } = {}) {
         graph_id: "graph-1",
         graph_version: 1,
         inputs: {},
-        credentials: {},
+        credentials: storedOpenAI
+          ? { llm: { ...key, provider: "openai", id: "stored" } }
+          : {},
       }),
     ),
     http.get("*/api/graphs/graph-1", () =>
@@ -447,13 +464,16 @@ function renderStepTemplate({
   pinned,
   pending,
   credentialsSchema,
+  storedOpenAI,
 }: {
   pinned?: boolean;
   pending?: Promise<void>;
   credentialsSchema?: LibraryAgent["credentials_input_schema"];
+  storedOpenAI?: boolean;
 } = {}) {
   const { agent, providers, saves, client, key } = setupStepTemplate({
     withOpenAI: !!pending,
+    storedOpenAI,
   });
   server.use(
     http.get("*/api/graphs/graph-1", async () => {
@@ -524,6 +544,25 @@ const modelField = {
   credentials_types: ["api_key"],
   title: "Research",
 };
+
+test("clearing a stored key prevents the fallback provider from picking its only key", async () => {
+  renderStepTemplate({
+    storedOpenAI: true,
+    credentialsSchema: {
+      required: [],
+      properties: {
+        llm: { ...modelField, credentials_provider: ["openai", "anthropic"] },
+      },
+    },
+  });
+  const provider = await screen.findByRole("combobox", { name: "Provider" });
+  const picker = () => vi.mocked(CredentialsInput).mock.calls.at(-1)![0];
+  await waitFor(() => expect(picker().selectedCredentials?.id).toBe("stored"));
+  act(() => picker().onSelectCredentials(undefined));
+  await waitFor(() => expect(provider.textContent).toBe("Anthropic"));
+  expect(picker().selectedCredentials).toBeUndefined();
+  expect(picker().autoSelect).toBe(false);
+});
 
 test("marks optional and required template keys separately", async () => {
   renderStepTemplate({

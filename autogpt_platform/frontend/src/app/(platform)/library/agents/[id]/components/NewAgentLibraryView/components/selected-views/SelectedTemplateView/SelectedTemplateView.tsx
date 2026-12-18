@@ -228,6 +228,9 @@ export function SelectedTemplateView({
                     <RunCredentialField
                       key={key}
                       isOptional={!requiredCredentials.includes(key)}
+                      autoSelect={
+                        !Object.hasOwn(credentials, key) || !!credentials[key]
+                      }
                       providerLabel={providerLabels.get(key)}
                       clearOnProviderChange="always"
                       initialProvider={initialProviderFor(key)}
