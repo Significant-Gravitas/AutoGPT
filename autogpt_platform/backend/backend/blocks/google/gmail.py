@@ -671,7 +671,6 @@ class GmailSendBlock(GmailBase):
             test_mock={
                 "_send_email": lambda *args, **kwargs: {"id": "1", "status": "sent"},
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -1427,7 +1426,6 @@ class GmailReplyBlock(GmailBase):
                     "threadId": "t1",
                 }
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -1748,7 +1746,6 @@ class GmailForwardBlock(GmailBase):
                     "threadId": "t1",
                 },
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
