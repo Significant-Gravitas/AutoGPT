@@ -478,25 +478,60 @@ async def test_undo_leaves_a_row_it_added_once_the_owner_adds_rows_under_it(
     assert await db.get_row(user_id, "Lines", key="Customs") is None
 
 
+@pytest.mark.parametrize("line_writes, line_back", [([20], 10), ([20, 21, 22], 22)])
 async def test_undo_restores_a_row_the_run_changed_then_deleted_as_it_was(
-    user_id: str, deals: str, graph: str
+    user_id: str,
+    deals: str,
+    graph: str,
+    monkeypatch: pytest.MonkeyPatch,
+    line_writes: list[int],
+    line_back: int,
 ):
-    run = await _run(user_id, graph)
+    # Three records a row, so three writes to the line lose its value from before.
+    monkeypatch.setattr(history, "MAX_CHANGES_PER_ROW", 3)
+    monkeypatch.setattr(undo, "MAX_CHANGES_PER_ROW", 3)
+    await db.create_collection(
+        user_id,
+        "Lines",
+        [
+            FieldSpec(name="line", type=TEXT),
+            FieldSpec(name="deal", type=LINK, target="Deals", owns=True),
+            FieldSpec(name="amount", type=NUMBER),
+        ],
+        key_field="line",
+        writer=OWNER,
+    )
     writer = workflow_writer(graph)
+    await db.write_rows(
+        user_id,
+        "Lines",
+        [{"line": "Customs", "deal": "Renewal", "amount": 10}],
+        writer=writer,
+    )
+    run = await _run(user_id, graph)
+    for amount in line_writes:
+        await db.update_row(
+            user_id, "Lines", {"amount": amount}, writer=writer, key="Customs", run=run
+        )
     await db.update_row(
         user_id, "Deals", {"amount": 600}, writer=writer, key="Renewal", run=run
     )
-    await db.delete_rows(user_id, "Deals", keys=["Renewal"], writer=writer, run=run)
+    await db.delete_rows(
+        user_id, "Deals", keys=["Renewal"], with_children=True, writer=writer, run=run
+    )
 
     undone = await db.undo_run(user_id, run)
 
-    assert (undone.restored, undone.put_back) == (1, 0)
+    assert (undone.restored, undone.put_back, undone.skipped) == (2, 0, 0)
     renewal = await db.get_row(user_id, "Deals", key="Renewal")
     assert renewal is not None and renewal.values["amount"] == 500
+    customs = await db.get_row(user_id, "Lines", key="Customs")
+    assert customs is not None and customs.values["amount"] == line_back
 
 
-async def test_undo_leaves_out_a_link_to_a_row_deleted_since_and_puts_back_the_rest(
-    user_id: str, deals: str, graph: str
+@pytest.mark.parametrize("by_the_run", [False, True])
+async def test_undo_links_back_to_a_row_the_run_deleted_but_not_one_deleted_since(
+    user_id: str, deals: str, graph: str, by_the_run: bool
 ):
     run = await _run(user_id, graph)
     await db.update_row(
@@ -507,15 +542,23 @@ async def test_undo_leaves_out_a_link_to_a_row_deleted_since_and_puts_back_the_r
         key="Annual",
         run=run,
     )
-    await db.delete_rows(user_id, "Companies", keys=["tidewell.com"], writer=OTTO)
+    await db.delete_rows(
+        user_id,
+        "Companies",
+        keys=["tidewell.com"],
+        writer=workflow_writer(graph) if by_the_run else OTTO,
+        run=run if by_the_run else None,
+    )
 
     undone = await db.undo_run(user_id, run)
 
     oko = await db.get_row(user_id, "Companies", key="oko.studio")
+    tidewell = await db.get_row(user_id, "Companies", key="tidewell.com")
     annual = await db.get_row(user_id, "Deals", key="Annual")
     assert oko is not None and annual is not None
-    assert undone.put_back == 1
-    assert (annual.values["company"], annual.values["amount"]) == (oko.id, 3400)
+    assert undone.put_back == 1 and (tidewell is not None) == by_the_run
+    company = tidewell.id if tidewell else oko.id
+    assert (annual.values["company"], annual.values["amount"]) == (company, 3400)
 
 
 async def test_undo_puts_back_under_a_field_renamed_since_and_skips_one_removed(
