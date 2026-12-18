@@ -1233,7 +1233,9 @@ model ChatMessage {
 
   // Who sent a user row, so a chat several people share can say who asked.
   // Null on assistant/tool rows and on rows written before this column, where
-  // the session's creator is the author.
+  // the session's creator is the author. Indexed where set, by a partial index
+  // Prisma can't express ("ChatMessage_authorUserId_partial_idx", migration
+  // 20261218120313_chat_message_author_index).
   authorUserId String?
   Author       User?   @relation("ChatMessageAuthor", fields: [authorUserId], references: [id], onDelete: SetNull)
 
@@ -4351,13 +4353,19 @@ model OrganizationAccess {
   createdAt       DateTime     @default(now())
 }
 
+// The personal organization a person's private memory belongs to, recorded
+// once so it never follows the organization they happen to be working in.
 model PersonalMemoryOrganization {
   userId         String       @id
   User           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   organizationId String
   Organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId])
 }
 
+// Every memory scope (a person's, or one hired expert's) and the group its
+// memory is stored under, so scheduled memory work can find each one.
 model MemoryScopeRegistry {
   scopeKey       String        @id
   userId         String
@@ -4368,4 +4376,5 @@ model MemoryScopeRegistry {
   groupId        String
 
   @@index([userId])
+  @@index([organizationId])
 }
