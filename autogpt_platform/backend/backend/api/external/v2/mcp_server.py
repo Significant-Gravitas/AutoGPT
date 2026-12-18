@@ -268,8 +268,8 @@ def streamable_http_app(server: MCPServer) -> Starlette:
     return server.streamable_http_app(
         stateless_http=True,
         streamable_http_path="/",
-        # The v2 app already holds an MCP call to this; the SDK's own 4 MiB
-        # default would refuse calls under it that SDK 1 took.
+        # The v2 app already holds an MCP call to this; the SDK's own default,
+        # 4 MiB, is lower and would refuse calls the v2 limit allows.
         max_request_body_size=MAX_BODY_BYTES,
         # The SDK's default only admits localhost Host headers: DNS-rebinding
         # protection for an unauthenticated server on a developer's machine.

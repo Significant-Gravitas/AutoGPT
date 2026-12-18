@@ -487,12 +487,11 @@ async def test_callers_on_the_2026_protocol_never_share_a_session(
                 assert client.protocol_version == "2026-07-28"
                 await client.list_tools()
 
-    sessions = {
-        user: properties.get("$session_id")
-        for user, properties in _sent(posthog, "$mcp_tools_list")
-    }
-    assert set(sessions) == {"user-a", "user-b"}
-    assert sessions["user-a"] is None or sessions["user-a"] != sessions["user-b"]
+    sent = _sent(posthog, "$mcp_tools_list")
+    assert {user for user, _ in sent} == {"user-a", "user-b"}
+    for _, properties in sent:
+        assert properties["$mcp_protocol_version"] == "2026-07-28"
+        assert "$session_id" not in properties
 
 
 def test_analytics_that_fail_to_start_leave_the_mcp_endpoint_up(

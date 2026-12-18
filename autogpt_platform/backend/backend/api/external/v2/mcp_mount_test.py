@@ -158,6 +158,7 @@ async def test_a_tool_call_under_the_v2_body_limit_reaches_the_tool(
         return_value=ToolReply(text="checked", is_error=False),
     )
     description = "x" * (MAX_BODY_BYTES - 1024 * 1024)
+    assert len(description) > 4 * 1024 * 1024  # over the SDK's own default
     mount = MCPMount()
 
     async with (
