@@ -167,6 +167,7 @@ describe("useCopilotPendingChips", () => {
     const view = renderHook(
       (drainedCount: number) =>
         useCopilotPendingChips({
+          sessionTenantScope: { organizationId: null, teamId: null },
           sessionId: "s1",
           status: "streaming",
           messages: [],
@@ -203,6 +204,7 @@ describe("useCopilotPendingChips", () => {
         drainedCount: number;
       }) =>
         useCopilotPendingChips({
+          sessionTenantScope: { organizationId: null, teamId: null },
           sessionId: "s1",
           status,
           messages: [],
