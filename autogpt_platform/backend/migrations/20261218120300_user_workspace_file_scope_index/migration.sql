@@ -1,0 +1,19 @@
+-- CreateIndex
+-- A workspace's live files in one organization and team. Nothing queries it
+-- yet.
+--
+-- Built CONCURRENTLY, so the table's reads and writes go on during the build;
+-- a plain CREATE INDEX would hold a SHARE lock and block every write for the
+-- whole scan. Postgres refuses CONCURRENTLY inside a transaction block, so
+-- this is the only statement in the file: Prisma sends a migration's
+-- statements together, and a second one would put both in an implicit
+-- transaction. The same holds for every index 20261218120301 to
+-- 20261218120312 builds.
+--
+-- A concurrent build that is interrupted leaves an INVALID index of this
+-- name, which IF NOT EXISTS then skips. To recover: DROP INDEX CONCURRENTLY
+-- the index the migration names, mark the migration rolled back (prisma
+-- migrate resolve --rolled-back <the migration's name>) and deploy again. If
+-- the statement timeout stopped it, build it by hand in a session with a
+-- longer one and mark the migration applied (--applied) instead.
+CREATE INDEX CONCURRENTLY IF NOT EXISTS "UserWorkspaceFile_workspaceId_organizationId_teamId_isDelet_idx" ON "UserWorkspaceFile"("workspaceId", "organizationId", "teamId", "isDeleted");
