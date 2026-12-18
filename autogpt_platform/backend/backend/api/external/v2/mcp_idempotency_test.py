@@ -7,16 +7,29 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
+import anyio
 import pytest
 import pytest_mock
 from fastapi import HTTPException
 from mcp.client import Client
 from mcp.server.mcpserver import MCPServer
+from mcp.shared.inbound import (
+    MCP_METHOD_HEADER,
+    MCP_NAME_HEADER,
+    MCP_PROTOCOL_VERSION_HEADER,
+)
+from mcp.types import CLIENT_CAPABILITIES_META_KEY, PROTOCOL_VERSION_META_KEY
+from mcp.types.version import LATEST_HANDSHAKE_VERSION, LATEST_MODERN_VERSION
 from prisma.enums import APIKeyPermission
+from starlette.types import Message
 
 from backend.api.external.v2 import idempotency as idempotency_store
 from backend.api.external.v2.mcp_calls import RETRY_KEY, TOOL_LIMITERS
-from backend.api.external.v2.mcp_server import TenantedAccessToken, create_mcp_server
+from backend.api.external.v2.mcp_server import (
+    MCPMount,
+    TenantedAccessToken,
+    create_mcp_server,
+)
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.models import (
     AgentDetails,
@@ -29,6 +42,13 @@ from backend.executor.run_started import report_started_run
 
 RUN = {"library_agent_id": "agent-1", "inputs": {"topic": "mail"}}
 RUN_SCOPES = [APIKeyPermission.RUN_AGENT, APIKeyPermission.WRITE_SCHEDULE]
+TOKEN = TenantedAccessToken(
+    token="agpt_test",
+    client_id="user-1",
+    scopes=[s.value for s in RUN_SCOPES],
+    organization_id="org-1",
+    team_id="team-1",
+)
 
 
 async def _call(arguments: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
@@ -73,14 +93,7 @@ def tool(mocker: pytest_mock.MockFixture, key_store: dict[str, str]) -> mock.Asy
     """`run_agent` behind a caller who may run it, starting a new run each time;
     a retried call reads the first run back as still running."""
     mocker.patch(
-        "backend.api.external.v2.mcp_server.get_access_token",
-        return_value=TenantedAccessToken(
-            token="agpt_test",
-            client_id="user-1",
-            scopes=[s.value for s in RUN_SCOPES],
-            organization_id="org-1",
-            team_id="team-1",
-        ),
+        "backend.api.external.v2.mcp_server.get_access_token", return_value=TOKEN
     )
     mocker.patch(
         "backend.api.external.v2.mcp_server.check_ids_in_tenant",
@@ -399,6 +412,172 @@ async def test_a_call_cancelled_after_queueing_its_run_keeps_its_key(
     assert first.done()
     assert not retry_failed and retry["execution_id"] == "run-queued"
     assert calls == ["call"]
+
+
+@pytest.mark.parametrize(
+    "era",
+    [LATEST_MODERN_VERSION, LATEST_HANDSHAKE_VERSION],
+    ids=["2026-07-28", "handshake"],
+)
+@pytest.mark.parametrize("sent", [{RETRY_KEY: "k-1"}, {}], ids=["key", "no-key"])
+async def test_a_run_whose_client_hangs_up_before_it_is_queued_is_still_queued(
+    tool: mock.AsyncMock,
+    mocker: pytest_mock.MockFixture,
+    era: str,
+    sent: dict[str, str],
+):
+    """SDK 2 cancels a call when its client disconnects, on either protocol
+    era, where SDK 1 let it finish. A call that starts a run still queues it,
+    and one with a key leaves the key on it, so a retry gets that run back:
+    neither refused as in flight until the key expires, nor a second run."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.ExternalAPITokenVerifier.verify_token",
+        new_callable=mock.AsyncMock,
+        return_value=TOKEN,
+    )
+    publishing, publish, ended = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    queued: list[str] = []
+
+    async def queue_as_the_client_hangs_up(
+        *_args: Any, **_kwargs: Any
+    ) -> ExecutionStartedResponse:
+        try:
+            publishing.set()
+            await publish.wait()  # the queue's publish, under way as it hangs up
+            await report_started_run("run-1")
+            queued.append("run-1")
+            return ExecutionStartedResponse(
+                message="Started",
+                execution_id="run-1",
+                graph_id="graph-1",
+                graph_name="Mail digest",
+                session_id=None,
+            )
+        finally:
+            ended.set()
+
+    tool.side_effect = queue_as_the_client_hangs_up
+    hang_up = asyncio.Event()
+    mount = MCPMount()
+    async with mount.running():
+        request = asyncio.create_task(
+            _post_then_hang_up(mount, era, {**RUN, **sent}, hang_up)
+        )
+        try:
+            async with asyncio.timeout(30):
+                await publishing.wait()
+                hang_up.set()
+                await anyio.wait_all_tasks_blocked()  # the server has heard it
+        finally:
+            # Every way out lets the call end, so no request outlives the test.
+            publish.set()
+            async with asyncio.timeout(30):
+                await ended.wait()
+                await request
+
+    assert queued == ["run-1"]
+    if sent:
+        failed, retry = await _call({**RUN, **sent})
+        assert not failed and retry["execution_id"] == "run-1"
+        assert tool.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "era",
+    [LATEST_MODERN_VERSION, LATEST_HANDSHAKE_VERSION],
+    ids=["2026-07-28", "handshake"],
+)
+async def test_a_call_whose_run_is_queued_ends_when_its_client_hangs_up(
+    tool: mock.AsyncMock, mocker: pytest_mock.MockFixture, era: str
+):
+    """Once its run is queued and recorded the call needs nothing more, so a
+    client that hangs up while it waits for the run's result ends it."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.ExternalAPITokenVerifier.verify_token",
+        new_callable=mock.AsyncMock,
+        return_value=TOKEN,
+    )
+    queued, result, ended = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def queue_then_wait_for_the_result(
+        *_args: Any, **_kwargs: Any
+    ) -> ExecutionStartedResponse:
+        try:
+            await report_started_run("run-1")
+            queued.set()
+            await result.wait()  # the client hangs up while this waits
+            raise AssertionError("the call should have ended")
+        finally:
+            ended.set()
+
+    tool.side_effect = queue_then_wait_for_the_result
+    hang_up = asyncio.Event()
+    mount = MCPMount()
+    async with mount.running():
+        request = asyncio.create_task(
+            _post_then_hang_up(mount, era, {**RUN, RETRY_KEY: "k-1"}, hang_up)
+        )
+        try:
+            async with asyncio.timeout(30):
+                await queued.wait()
+                hang_up.set()
+                await ended.wait()
+        finally:
+            # Every way out lets the call end, so no request outlives the test.
+            result.set()
+            async with asyncio.timeout(30):
+                await request
+
+
+async def _post_then_hang_up(
+    mount: MCPMount, era: str, arguments: dict[str, Any], hang_up: asyncio.Event
+) -> None:
+    """POST a `run_agent` call on `era`'s protocol, from a client that hangs
+    up once `hang_up` is set: its connection then reads as `http.disconnect`."""
+    params: dict[str, Any] = {"name": "run_agent", "arguments": arguments}
+    headers = {
+        "host": "mcp.agpt.co",
+        "authorization": "Bearer agpt_test",
+        "content-type": "application/json",
+        "accept": "application/json, text/event-stream",
+        MCP_PROTOCOL_VERSION_HEADER: era,
+    }
+    if era == LATEST_MODERN_VERSION:
+        # Such a request carries its own protocol, and names its call in headers.
+        params["_meta"] = {
+            PROTOCOL_VERSION_META_KEY: era,
+            CLIENT_CAPABILITIES_META_KEY: {},
+        }
+        headers |= {MCP_METHOD_HEADER: "tools/call", MCP_NAME_HEADER: "run_agent"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+    unread: list[Message] = [
+        {"type": "http.request", "body": json.dumps(body).encode()}
+    ]
+
+    async def receive() -> Message:
+        if unread:
+            return unread.pop()
+        await hang_up.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(_message: Message) -> None:
+        pass  # nobody is left to read the answer
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "https",
+        "path": "/",
+        "raw_path": b"/",
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(name.encode(), value.encode()) for name, value in headers.items()],
+        "server": ("mcp.agpt.co", 443),
+        "client": ("127.0.0.1", 50000),
+    }
+    await mount(scope, receive, send)
 
 
 async def test_a_retry_for_a_run_that_is_gone_says_so(

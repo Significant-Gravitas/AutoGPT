@@ -135,7 +135,7 @@ async def check_tool_limits(
             await limiter.check(user_id)
         except HTTPException as exc:
             raise ToolError(str(exc.detail)) from exc
-    if tool.name == "run_agent" and starts_a_paid_run(args):
+    if starts_a_paid_run(tool.name, args):
         try:
             credit_model = await get_credit_model(user_id, organization_id)
             balance = await credit_model.get_credits(user_id)
@@ -157,13 +157,16 @@ def _tool_limiters(tool: BaseTool, args: dict[str, Any]) -> list[RateLimiter]:
     return list(dict.fromkeys(limiters))
 
 
-def starts_a_paid_run(args: dict[str, Any]) -> bool:
-    """A run now, not a dry run and not a schedule, as REST's run route refuses.
+def starts_a_paid_run(tool_name: str, args: dict[str, Any]) -> bool:
+    """A `run_agent` call for a run now, not a dry run and not a schedule, as
+    REST's run route refuses.
 
     Read with the tool's own model, so this check and the tool agree on what
     the arguments ask for: a blank `cron` is no schedule to either. Arguments
     the model refuses count as a run; the tool refuses them itself.
     """
+    if tool_name != "run_agent":
+        return False
     try:
         params = RunAgentInput(**args)
     except ValidationError:
