@@ -84,7 +84,7 @@ This is common for agents running in worktrees without a full stack. In this cas
 ```bash
 # After creating the PR:
 PR_NUMBER=$(gh pr view --json number -q .number)
-# Run /pr-review "$PR_NUMBER" and push any fixes before triggering the review bot
+# Run /pr-review "$PR_NUMBER" and /pr-address its findings before triggering the review bot
 gh pr comment "$PR_NUMBER" --body "/review"
 # Then use /pr-address to poll for and address the review when it arrives
 ```
