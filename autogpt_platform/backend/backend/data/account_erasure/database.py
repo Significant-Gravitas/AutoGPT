@@ -11,6 +11,8 @@ Kept on purpose:
 - The credit ledger (`CreditTransaction`), a billing record kept for six
   years, with its user ID: `ledger.py` strips the personal content from its
   metadata, in the same transaction.
+- `UsageReset` payment records, which retain the Stripe payment reference
+  for later refunds and disputes. The foreign key nulls their user ID.
 - `PlatformCostLog` (our provider costs): the foreign key nulls its user ID.
 - `SubscriptionTrialClaim`: hashes that stop a re-signup from claiming a
   second trial; they carry no account ID.

@@ -82,6 +82,7 @@ from backend.data.subscription_upgrade_models import (
 from backend.data.subscription_wallet_payment import (
     reconcile_wallet_payment_on_paid_invoice,
 )
+from backend.data.usage_reset_settlement import CardSettlement, settle_card_reset
 from backend.data.user import get_user_by_id
 from backend.notifications import lifecycle
 from backend.notifications.queue import queue_pass_work
@@ -91,6 +92,7 @@ from backend.util.clients import get_scheduler_client
 from backend.util.platform_payment import is_platform_payment_enabled
 from backend.util.product_analytics import track_checkout_started
 from backend.util.settings import Settings
+from backend.util.usage_mode import billing_clock_live
 
 logger = logging.getLogger(__name__)
 settings = Settings()
@@ -158,6 +160,16 @@ class SubscriptionStatusResponse(BaseModel):
             "Unix timestamp of the active subscription's current_period_end. Used"
             " to show the date Stripe will issue the next invoice (with prorated"
             " upgrade charges, if any). None when no active sub."
+        ),
+    )
+    upgrade_resets_billing_date: bool = Field(
+        default=False,
+        description=(
+            "An upgrade made now starts a fresh billing month: the full new"
+            " price is charged, less a credit for the unused part of the"
+            " current plan, the plan renews a full period from today, and the"
+            " usage limits start over. False while an upgrade is still"
+            " prorated inside the current billing period."
         ),
     )
     paused_workflow_schedules: int = Field(
@@ -359,6 +371,7 @@ async def get_subscription_status(
         proration_credit_cents=proration_credit,
         has_active_stripe_subscription=current_period_end is not None,
         current_period_end=current_period_end,
+        upgrade_resets_billing_date=await billing_clock_live(),
         paused_workflow_schedules=paused_workflow_schedules,
     )
     if pending is not None:
@@ -841,6 +854,40 @@ def _stripe_event_dedup_key(event_id: str) -> str:
     return f"stripe_webhook_event:{event_id}"
 
 
+_PAID_CHECKOUT_EVENTS = (
+    "checkout.session.completed",
+    "checkout.session.async_payment_succeeded",
+)
+
+
+async def _recover_usage_reset(event_type: str, session: dict) -> None:
+    """A delivery that was claimed and then died before granting the reset it
+    paid for must still grant it on Stripe's retry. Granting is idempotent,
+    so an event that was fully processed changes nothing here."""
+    if event_type not in _PAID_CHECKOUT_EVENTS:
+        # An expired or failed session has nothing to grant.
+        return
+    session_id = session.get("id")
+    if session_id and _is_usage_reset_checkout(session):
+        await _settle_usage_reset_webhook(session_id)
+
+
+async def _settle_usage_reset_webhook(session_id: str) -> CardSettlement:
+    settled = await settle_card_reset(session_id)
+    if settled.ungranted == "clock_unavailable":
+        # A customer may leave before the billing period is confirmed.
+        # Have Stripe retry even if nobody polls the return page.
+        raise RuntimeError("A paid usage reset is waiting for its billing clock")
+    return settled
+
+
+def _is_usage_reset_checkout(session: dict) -> bool:
+    """Whether a completed Checkout session says it paid for a usage reset.
+    Subscription and top-up sessions never reach the reset's code."""
+    metadata = session.get("metadata") or {}
+    return session.get("mode") == "payment" and metadata.get("usage_reset") == "1"
+
+
 async def _claim_stripe_event(event_id: str) -> bool:
     """Mark a Stripe webhook event as claimed via Redis SETNX.
 
@@ -989,6 +1036,7 @@ async def stripe_webhook(request: Request):
     # not every downstream handler is independently idempotent.
     if not await _claim_stripe_event(event_id):
         await recover_claimed_billing_event(event_type, data_object)
+        await _recover_usage_reset(event_type, data_object)
         logger.info(
             "stripe_webhook: event %s (%s) already processed; skipping",
             event_id,
@@ -1012,6 +1060,22 @@ async def stripe_webhook(request: Request):
                 )
                 return Response(status_code=200)
             await UserCredit().fulfill_checkout(session_id=session_id)
+            if _is_usage_reset_checkout(data_object):
+                # Grants the reset this session paid for, once. The grant
+                # re-reads the session from Stripe: the event only routes.
+                settled = await _settle_usage_reset_webhook(session_id)
+                unmatched = settled.ungranted in ("unknown_session", "not_paid")
+                if unmatched and data_object.get("payment_status") == "paid":
+                    # Paid, yet no pending purchase has this session, or the
+                    # session isn't what the purchase asked for. Retrying
+                    # can't change that: it needs a person. ERROR reaches
+                    # Sentry; the payment is found in Stripe by this event.
+                    # Refunds due and missing clocks are logged during settlement.
+                    logger.error(
+                        "stripe_webhook: %s for a paid usage reset was not "
+                        "granted: no pending purchase matches its session",
+                        event_type,
+                    )
             await sync_tier_from_checkout_session(data_object)
             # Only `checkout.session.completed` drives the welcome email.
             # `customer.subscription.created` fires at signup too; listening to
