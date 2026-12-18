@@ -1409,7 +1409,9 @@ class TestGetOrCreateUserStatus:
         assert result.was_created is True
         mock_prisma.user.create.assert_not_called()
         posthog_sync.assert_called_once_with("user-hooked")
-        track.assert_called_once_with(user_id="user-hooked", signup_method="email")
+        track.assert_called_once_with(
+            user_id="user-hooked", signup_method="email", marketing_consent=None
+        )
         # The email type and sign-in method MailerLite segments on, and the
         # token's role, which flags our own team.
         person.assert_called_once_with(
@@ -1486,7 +1488,9 @@ class TestGetOrCreateUserStatus:
 
         assert find_first.await_args.kwargs["where"] == {"userId": "user-new"}
         # The user id only: email and name never go into event properties.
-        track.assert_called_once_with(user_id="user-new", signup_method=expected)
+        track.assert_called_once_with(
+            user_id="user-new", signup_method=expected, marketing_consent=None
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -1524,7 +1528,9 @@ class TestGetOrCreateUserStatus:
             )
 
         assert result.was_created is True
-        track.assert_called_once_with(user_id="user-new", signup_method="google")
+        track.assert_called_once_with(
+            user_id="user-new", signup_method="google", marketing_consent=None
+        )
 
     @pytest.mark.asyncio
     async def test_existing_account_syncs_nothing(self, stub_user_provisioning):

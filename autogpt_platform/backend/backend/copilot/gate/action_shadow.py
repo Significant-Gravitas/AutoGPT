@@ -29,6 +29,7 @@ from backend.util import posthog_client
 from backend.util.posthog_events import PostHogEvent
 
 from . import jev
+from .arms.prompt import ArmCall
 from .classifier import ACTION_RUBRIC, JUDGED_ACTION_RUBRIC, Judgement
 from .policy import POLICY_VERSION, Effect
 from .review import ReasonKind
@@ -103,6 +104,11 @@ class Inputs(BaseModel):
     # The files the call runs, as ``gate_context`` read them; None when it
     # runs none.
     files: dict[str, str | None] | None = None
+    # What the judges beside this one decide on (``shadow_arms``); None when
+    # none samples the chat or none judges the call.
+    arm_call: ArmCall | None = None
+    # Their copy of the chat could not be taken.
+    arms_failed: bool = False
 
 
 async def judge_later(
@@ -114,11 +120,16 @@ async def judge_later(
     tool_call_id: str,
     inputs: Callable[[], Awaitable[Inputs]],
     judge: Callable[[Inputs], Awaitable[Finding]],
+    also: Callable[[Inputs | None, dict[str, Any]], None] | None = None,
 ) -> None:
     """Read ``inputs`` before the call runs, then run ``judge`` on them once the
     caller has moved on, and record what ``mode``, the chat's own, would have
     done. The caller waits for the read only, and at most
-    ``INPUTS_TIMEOUT_SECONDS``."""
+    ``INPUTS_TIMEOUT_SECONDS``.
+
+    ``also`` hands the same inputs and event fields to the judges that run
+    beside this one; nothing it does or raises reaches the call or this
+    judgement."""
     global _reading
     if not sampled(session.session_id):
         return
@@ -163,12 +174,27 @@ async def judge_later(
     )
     _in_flight.add(task)
     task.add_done_callback(_in_flight.discard)
+    if also is not None:
+        try:
+            also(read, event)
+        except Exception:
+            logger.warning(
+                f"Action-gate shadow could not start the judges beside it on "
+                f"{tool_name}",
+                exc_info=True,
+            )
 
 
 def sampled(session_id: str) -> bool:
     """Decided per chat, so a sampled chat is recorded whole."""
+    return chat_unit(session_id) < config.gate_shadow_sample_rate
+
+
+def chat_unit(session_id: str) -> float:
+    """Where a chat falls in [0, 1). The shadow and the judges beside it all
+    sample on it, so each judge's chats are a share of the shadow's."""
     digest = hashlib.sha256(session_id.encode()).digest()
-    return int.from_bytes(digest[:8], "big") / 2**64 < config.gate_shadow_sample_rate
+    return int.from_bytes(digest[:8], "big") / 2**64
 
 
 def unjudged(
@@ -182,7 +208,7 @@ def unjudged(
     )
     return Finding(
         effect=effect,
-        subject_kind=_subject_kind(subject),
+        subject_kind=subject_kind(subject),
         verdicts={mode: verdict for mode in MODES},
     )
 
@@ -219,7 +245,7 @@ def finding(
 ) -> Finding:
     return Finding(
         effect=effect,
-        subject_kind=_subject_kind(subject),
+        subject_kind=subject_kind(subject),
         verdicts=verdicts,
         judgement=judgement,
     )
@@ -302,7 +328,7 @@ def _judged_by(judgement: Judgement) -> DecidedBy:
     return "llm" if judgement.decided_by == "llm" else "jev"
 
 
-def _subject_kind(subject: Subject | None) -> str | None:
+def subject_kind(subject: Subject | None) -> str | None:
     if subject is None:
         return None
     kind, colon, _ = subject.key.partition(":")
