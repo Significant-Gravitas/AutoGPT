@@ -71,7 +71,7 @@ rm "$PR_BODY"
 ### If you do NOT have a workspace that allows testing
 This is common for agents running in worktrees without a full stack. In this case:
 
-1. Run `/pr-review` locally to catch obvious issues before pushing
+1. After creating the PR, run `/pr-review` on it to catch obvious issues before triggering the review bot
 2. **Comment `/review` on the PR** after creating it to trigger the review bot
 3. **Poll for the review** rather than blindly waiting — check for new review comments every 30 seconds using `gh api repos/Significant-Gravitas/AutoGPT/pulls/{N}/reviews --paginate` and the GraphQL inline threads query. The bot typically responds within 30 minutes, but polling lets the agent react as soon as it arrives.
 4. Do NOT proceed or merge until the bot review comes back — but bound the
