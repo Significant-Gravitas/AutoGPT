@@ -120,11 +120,16 @@ const fileHits: GlobalSearchResponse = {
 };
 
 let client: QueryClient;
-let drawerStatus = "open";
+// The drawer navigator's state; each opening of the drawer is a new entry.
+let drawerState: { history: { type: string; status?: string }[] };
 const navigation = {
   closeDrawer: jest.fn(),
-  getState: () => ({ history: [{ type: "drawer", status: drawerStatus }] }),
+  getState: () => drawerState,
 } as unknown as DrawerContentComponentProps["navigation"];
+
+function openDrawer() {
+  drawerState = { history: [{ type: "route" }, { type: "drawer", status: "open" }] };
+}
 
 async function renderDrawer() {
   await render(
@@ -141,6 +146,7 @@ async function type(text: string) {
 }
 
 beforeEach(() => {
+  openDrawer();
   client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
@@ -156,7 +162,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  drawerStatus = "open";
   await cleanup();
   client.clear();
   jest.clearAllMocks();
@@ -268,7 +273,10 @@ it("stays on the file opened while a routine's chat was being found", async () =
   expect(router.navigate).not.toHaveBeenCalled();
 });
 
-it("stays put if the drawer was swiped shut before a routine's chat was found", async () => {
+it.each([
+  ["swiped shut", () => (drawerState = { history: [{ type: "route" }] })],
+  ["swiped shut and opened again", openDrawer],
+])("stays put if the drawer was %s before a routine's chat was found", async (_, change) => {
   await renderDrawer();
   await fireEvent.press(screen.getByRole("button", { name: "Search routines" }));
   await type("weekly");
@@ -280,7 +288,7 @@ it("stays put if the drawer was swiped shut before a routine's chat was found", 
   );
 
   await fireEvent.press(await screen.findByText("Weekly plan review"));
-  drawerStatus = "closed";
+  change();
   await act(async () => {
     answer({ sessions: [chat("chat-mina", "Launch plan", "mina")], total: 1 });
   });

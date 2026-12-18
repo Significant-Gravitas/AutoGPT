@@ -40,7 +40,7 @@ export function useAppDrawer(
   // Bumped by every way out of the search or the drawer, so a routine's chat
   // lookup that answers after the person went somewhere else stays put. A
   // swipe or a tap beside the drawer closes it without a call here, so the
-  // lookup also checks the drawer is still open.
+  // lookup also checks the drawer was not closed in between (drawerOpening).
   const destination = useRef(0);
 
   const activeSessionID = pathname.startsWith(CHAT_PATH_PREFIX)
@@ -49,6 +49,13 @@ export function useAppDrawer(
 
   function openSearch() {
     setIsSearchOpen(true);
+  }
+
+  // The open drawer's entry in its navigator's history. Closing the drawer,
+  // by any means, drops it, and opening it again adds a new one.
+  function drawerOpening() {
+    const state = navigation.getState() as Parameters<typeof getDrawerStatusFromState>[0];
+    return state.history?.filter((entry) => entry.type === "drawer" && entry.status === "open").pop();
   }
 
   function closeDrawer() {
@@ -88,14 +95,12 @@ export function useAppDrawer(
   async function openRoutineChat({ expert }: RoutineMatch) {
     destination.current += 1;
     const ticket = destination.current;
+    const opening = drawerOpening();
     const listed = groups.find((group) => group.key === expert.id)?.latest;
     const latest = await listSessionsPage({ expertID: expert.id, limit: 1, pinnedFirst: false })
       .then((page) => page.sessions[0])
       .catch(() => listed);
-    // The drawer's content is handed its navigator, whose state is the drawer's.
-    const drawerState = navigation.getState() as Parameters<typeof getDrawerStatusFromState>[0];
-    const isDrawerOpen = getDrawerStatusFromState(drawerState, "closed") === "open";
-    if (ticket !== destination.current || !isDrawerOpen) return;
+    if (ticket !== destination.current || !opening || drawerOpening() !== opening) return;
     if (latest) {
       openChat(latest.id);
       return;
