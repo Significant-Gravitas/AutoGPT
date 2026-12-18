@@ -20,9 +20,13 @@ shows what was billed rounded up to whole credits (100 credits = $1).
 """
 
 import math
+import textwrap
+from collections.abc import AsyncIterator
+from datetime import datetime, timezone
 
 import prisma.models
 import pytest
+import pytest_asyncio
 
 from backend.api.features.experts import routes as expert_routes
 from backend.api.features.experts.models import Expert
@@ -35,14 +39,17 @@ from backend.copilot.billing_e2e.replies import TOOL_MARKER
 from backend.copilot.billing_e2e.scenarios import SCENARIOS, Scenario
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatMessage, ChatSession
+from backend.data import expert_spend
 from backend.data import graph as graph_model
 from backend.data.credit import UserCredit
+from backend.data.redis_client import get_redis_async
 from backend.executor import utils as executor_utils
 from backend.util.exceptions import ExpertRunPausedError
 from backend.util.test import SpinTestServer
 
 from .chat_block_billing_test import (
     CREDITS_PER_RUN,
+    EXECUTOR_POD,
     FakeOpenRouter,
     _bill_credits_on_the_platform_key,
     _new_user,
@@ -55,15 +62,62 @@ PROMPTS = ("Say hello.", f"Look something up for me. {TOOL_MARKER}", "Thanks!")
 MODEL_CALLS = 4
 # $0.05 a week: less than the three turns cost, so the chat alone uses it up.
 WEEKLY_BUDGET = 5
+# A Wednesday afternoon. Every spend counter the tests write and read, here and
+# on the executor pod, is keyed to this week and day, so a run that crosses
+# Monday 00:00 UTC can't split the expert's spend across two weeks.
+SPEND_NOW = datetime(2026, 9, 9, 15, 30, tzinfo=timezone.utc)
+# The executor pod pins the same clock before it runs anything.
+EXECUTOR_POD_AT_SPEND_NOW = (
+    textwrap.dedent(
+        f"""
+        from datetime import datetime
+
+        from backend.data import expert_spend
+
+        class _AtSpendNow(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.fromisoformat("{SPEND_NOW.isoformat()}")
+
+        expert_spend.datetime = _AtSpendNow
+        """
+    )
+    + EXECUTOR_POD
+)
+
+
+class _AtSpendNow(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return SPEND_NOW
+
+
+@pytest.fixture(autouse=True)
+def spend_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(expert_spend, "datetime", _AtSpendNow)
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def experts() -> AsyncIterator[list[str]]:
+    """The experts a test makes. They go when it ends, with their counters."""
+    made: list[str] = []
+    yield made
+    await prisma.models.Expert.prisma().delete_many(where={"id": {"in": made}})
+    redis = await get_redis_async()
+    for expert_id in made:
+        await redis.delete(
+            expert_spend.spend_key(expert_id, "week", SPEND_NOW),
+            expert_spend.spend_key(expert_id, "day", SPEND_NOW),
+        )
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_an_experts_chat_shows_on_the_team_page_and_counts_against_its_budget(
-    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch, experts: list[str]
 ):
     _bill_credits_on_the_platform_key(monkeypatch)
     user_id = await _user_with_credits()
-    expert_id = await _expert_of(user_id, weekly_budget=WEEKLY_BUDGET)
+    expert_id = await _expert_of(user_id, experts, weekly_budget=WEEKLY_BUDGET)
     graph = await server.agent_server.test_create_graph(
         CreateGraph(graph=_text_nodes(1)), user_id
     )
@@ -87,7 +141,7 @@ async def test_an_experts_chat_shows_on_the_team_page_and_counts_against_its_bud
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_an_experts_chat_and_workflow_spend_add_up_on_the_team_page(
-    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch, experts: list[str]
 ):
     """The chat leaves a fraction of a credit on the counter, then the
     workflow adds whole credits from the executor. Redis refuses INCRBY on a
@@ -97,7 +151,7 @@ async def test_an_experts_chat_and_workflow_spend_add_up_on_the_team_page(
     wallet = UserCredit()
     user_id = await _user_with_credits()
     # 0 turns the budget off, so the workflow starts whatever the chat cost.
-    expert_id = await _expert_of(user_id, weekly_budget=0)
+    expert_id = await _expert_of(user_id, experts, weekly_budget=0)
     graph = await server.agent_server.test_create_graph(
         CreateGraph(graph=_text_nodes(1)), user_id
     )
@@ -110,7 +164,9 @@ async def test_an_experts_chat_and_workflow_spend_add_up_on_the_team_page(
     balance_before = await wallet.get_credits(user_id)
     async with FakeOpenRouter() as openrouter:
         run_entry = await _start_expert_run(graph, user_id, expert_id, monkeypatch)
-        await _run_on_an_executor_pod(run_entry, openrouter.url)
+        await _run_on_an_executor_pod(
+            run_entry, openrouter.url, EXECUTOR_POD_AT_SPEND_NOW
+        )
     paid = balance_before - await wallet.get_credits(user_id)
 
     assert openrouter.calls == 1
@@ -125,7 +181,7 @@ async def _user_with_credits() -> str:
     return user_id
 
 
-async def _expert_of(user_id: str, *, weekly_budget: int) -> str:
+async def _expert_of(user_id: str, experts: list[str], *, weekly_budget: int) -> str:
     """A hired expert of the user's own, with its weekly budget in credits."""
     expert = await prisma.models.Expert.prisma().create(
         data={
@@ -136,6 +192,7 @@ async def _expert_of(user_id: str, *, weekly_budget: int) -> str:
             "weeklyBudget": weekly_budget,
         }
     )
+    experts.append(expert.id)
     return expert.id
 
 

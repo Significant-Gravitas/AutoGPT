@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from . import token_tracking
+from . import rate_limit, token_tracking
 from .model import ChatSession, Usage
 from .token_tracking import drain_pending_cost_logs, persist_and_record_usage
 
@@ -836,6 +836,9 @@ class TestExpertSpendMetering:
     async def test_unlimited_global_limits_still_record_expert_spend(self, monkeypatch):
         """Global limits of -1 turn enforcement off for the plan windows; the
         expert's counter is a separate ledger and must still move."""
+        plan_limits = rate_limit._chat_config
+        monkeypatch.setattr(plan_limits, "daily_cost_limit_microdollars", -1)
+        monkeypatch.setattr(plan_limits, "weekly_cost_limit_microdollars", -1)
         added = AsyncMock()
         monkeypatch.setattr(token_tracking, "add_weekly_spend", added)
         monkeypatch.setattr(token_tracking, "_schedule_cost_log", lambda entry: None)
