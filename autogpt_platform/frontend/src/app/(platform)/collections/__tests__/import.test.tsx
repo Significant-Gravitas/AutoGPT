@@ -76,6 +76,7 @@ function previewOf(collectionID: string | null) {
     ],
     total: 2,
     key_candidates: ["invoice", "amount"],
+    key_types: ["text", "number", "text.url", "text.email", "text.phone"],
     key_field: collectionID ? "invoice" : null,
   };
 }
@@ -195,6 +196,33 @@ test("into an existing collection, its own fields keep their types, a new one ta
     ),
   );
   expect(push).not.toHaveBeenCalled();
+});
+
+test("a column is offered as the key only while its type can be one", async () => {
+  serveImport({});
+  const preview = previewOf(null);
+  server.use(
+    http.post(`${API}/collections/import/preview`, () =>
+      HttpResponse.json({
+        ...preview,
+        columns: [...preview.columns, { name: "due", type: "date" }],
+        key_candidates: ["invoice", "due"],
+      }),
+    ),
+  );
+  render(<ImportCSV />);
+  const dialog = await chooseFile();
+
+  await userEvent.click(
+    await within(dialog).findByLabelText("Each row is named by"),
+  );
+  expect(screen.queryByRole("option", { name: "due" })).toBeNull();
+  await userEvent.click(screen.getByRole("option", { name: "invoice" }));
+  await userEvent.click(within(dialog).getByLabelText("Type of due"));
+  await userEvent.click(await screen.findByRole("option", { name: "Text" }));
+  await userEvent.click(within(dialog).getByLabelText("Each row is named by"));
+
+  expect(await screen.findByRole("option", { name: "due" })).toBeTruthy();
 });
 
 test("an import that finishes after its file was replaced leaves the new file open", async () => {

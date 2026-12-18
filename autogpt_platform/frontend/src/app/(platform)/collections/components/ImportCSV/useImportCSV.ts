@@ -13,6 +13,7 @@ import {
   NO_KEY,
   changedTypes,
   importToast,
+  keyOptions,
   nameFromFile,
   pickedType,
 } from "./helpers";
@@ -26,13 +27,16 @@ export function useImportCSV({ collectionID, collectionName }: Args) {
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [name, setName] = useState("");
-  const [key, setKey] = useState(NO_KEY);
+  const [pickedKey, setKey] = useState(NO_KEY);
   const [types, setTypes] = useState<Record<string, FieldType>>({});
   // A preview answers for the file still open, never one closed or replaced since.
   const showing = useRef<File | null>(null);
   const previewing = usePreviewCollectionImport();
   const importing = useImportCollectionCsv();
   const queryClient = useQueryClient();
+  const keys = preview ? keyOptions(preview, types) : [];
+  // A key whose column was changed to a type that can't be one is dropped.
+  const key = keys.includes(pickedKey) ? pickedKey : NO_KEY;
   const router = useRouter();
   const { toast } = useToast();
 
@@ -111,6 +115,7 @@ export function useImportCSV({ collectionID, collectionName }: Args) {
     name,
     setName,
     key,
+    keyOptions: keys,
     setKey,
     typeOf: (column: string, guessed: FieldType) =>
       pickedType(types, column) ?? guessed,

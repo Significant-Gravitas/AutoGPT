@@ -46,6 +46,8 @@ class ImportPreview(BaseModel):
     total: int
     # Columns with a value in every row and no value twice: a key can be one.
     key_candidates: list[str] = Field(default_factory=list)
+    # The types a key can have; a candidate is offered while its column has one.
+    key_types: list[FieldType]
     # The existing collection's key, which matching rows are updated by.
     key_field: str | None = None
 

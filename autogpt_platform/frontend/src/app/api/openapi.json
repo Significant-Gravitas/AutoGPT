@@ -35224,13 +35224,18 @@
             "type": "array",
             "title": "Key Candidates"
           },
+          "key_types": {
+            "items": { "$ref": "#/components/schemas/FieldType" },
+            "type": "array",
+            "title": "Key Types"
+          },
           "key_field": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Key Field"
           }
         },
         "type": "object",
-        "required": ["columns", "rows", "total"],
+        "required": ["columns", "rows", "total", "key_types"],
         "title": "ImportPreview"
       },
       "ImportResult": {

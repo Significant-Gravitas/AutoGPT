@@ -38,6 +38,7 @@ from .import_model import (
 )
 from .model import (
     IMPORTED,
+    KEY_TYPES,
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
     MAX_OPTIONS,
@@ -91,6 +92,7 @@ async def preview(user_id: str, raw: bytes, collection_id: str | None) -> Import
             if _could_be_key([row[i] for row in parsed.rows])
         ],
         key_field=existing.key_field if existing else None,
+        key_types=[t for t in FieldType if t in KEY_TYPES],
     )
 
 

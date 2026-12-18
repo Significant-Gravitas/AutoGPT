@@ -1,4 +1,5 @@
 import type { ImportColumn } from "@/app/api/__generated__/models/importColumn";
+import type { ImportPreview } from "@/app/api/__generated__/models/importPreview";
 import type { ImportResult } from "@/app/api/__generated__/models/importResult";
 import { FieldType } from "@/app/api/__generated__/models/fieldType";
 
@@ -28,6 +29,18 @@ export function changedTypes(
   return columns.flatMap((c) => {
     const type = pickedType(chosen, c.name);
     return !c.field && type && type !== c.type ? [{ name: c.name, type }] : [];
+  });
+}
+
+/** The candidates whose type, as picked or guessed, can be a key. */
+export function keyOptions(
+  preview: ImportPreview,
+  chosen: Record<string, FieldType>,
+) {
+  return (preview.key_candidates ?? []).filter((name) => {
+    const guessed = preview.columns.find((c) => c.name === name)?.type;
+    const type = pickedType(chosen, name) ?? guessed;
+    return type !== undefined && preview.key_types.includes(type);
   });
 }
 

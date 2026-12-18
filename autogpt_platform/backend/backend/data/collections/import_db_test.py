@@ -12,7 +12,15 @@ from backend.util.test import SpinTestServer
 
 from . import db, importing
 from .import_model import ImportColumnChoice, ImportSettings
-from .model import OTTO, OWNER, CollectionError, FieldSpec, FieldType, RowQuery
+from .model import (
+    KEY_TYPES,
+    OTTO,
+    OWNER,
+    CollectionError,
+    FieldSpec,
+    FieldType,
+    RowQuery,
+)
 from .schema import FieldRename, SchemaChange
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -53,6 +61,7 @@ async def test_the_preview_guesses_each_column_and_names_the_key_candidates(
     assert preview.total == 4
     assert preview.rows[0]["amount"] == "$1,200"
     assert preview.key_candidates == ["invoice", "amount"]
+    assert set(preview.key_types) == KEY_TYPES
 
 
 async def test_a_file_becomes_a_new_collection_with_the_chosen_types_and_key(
