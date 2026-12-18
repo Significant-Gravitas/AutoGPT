@@ -16,6 +16,10 @@ from backend.util.timezone_name import canonicalize_timezone_name
         ("America/Buenos_Aires", "America/Argentina/Buenos_Aires"),
         ("Asia/Kolkata", "Asia/Kolkata"),
         ("Europe/Kyiv", "Europe/Kyiv"),
+        ("Europe/Stockholm", "Europe/Stockholm"),
+        ("Europe/Oslo", "Europe/Oslo"),
+        ("Europe/Vienna", "Europe/Vienna"),
+        ("Iceland", "Iceland"),
         ("UTC", "UTC"),
     ],
 )
