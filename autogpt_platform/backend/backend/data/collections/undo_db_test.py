@@ -232,8 +232,9 @@ async def test_undo_skips_a_row_whose_old_key_another_row_has_taken_since(
     assert await db.get_row(user_id, "Deals", key="Renewal 2") is not None
 
 
+@pytest.mark.parametrize("renamed", [False, True])
 async def test_undoing_a_run_drops_the_value_it_held_and_where_it_came_from(
-    user_id: str, deals: str, graph: str
+    user_id: str, deals: str, graph: str, renamed: bool
 ):
     annual = await db.get_row(user_id, "Deals", key="Annual")
     assert annual is not None
@@ -249,6 +250,13 @@ async def test_undoing_a_run_drops_the_value_it_held_and_where_it_came_from(
         key="Annual",
         run=run,
     )
+    if renamed:
+        await db.change_schema(
+            user_id,
+            "Deals",
+            SchemaChange(rename_fields=[FieldRename(field="amount", to="total")]),
+            writer=OWNER,
+        )
 
     await db.undo_run(user_id, run)
 

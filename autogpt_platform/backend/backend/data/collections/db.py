@@ -1355,7 +1355,11 @@ async def _undo_values(tx: Any, locked: Collection, plan: undo.RowPlan) -> bool:
         tx, locked.userId, fields, undo.fitting(fields, before)
     )
     state = undo.undo_write(_state(row), values)
-    held = [n for n, v in plan.held.items() if state.pending.get(n) == v]
+    held = [
+        f.name
+        for n, v in plan.held.items()
+        if (f := fields.find(n)) and state.pending.get(f.name) == v
+    ]
     for name in held:
         state.drop_held(name)
     if not values and not held:
