@@ -127,12 +127,15 @@ class GithubCommentBlock(Block):
         scheme, netloc, owner, repo, _kind, number = (
             GithubCommentBlock._parse_issue_or_pr_url(issue_url)
         )
-        if netloc == "api.github.com":
+        host = (urlparse(f"{scheme}://{netloc}").hostname or "").lower()
+        if host == "api.github.com":
             comments_url = (
                 f"{scheme}://{netloc}/repos/{owner}/{repo}/issues/{number}/comments"
             )
         else:
-            comments_url = f"{scheme}://{netloc}/{owner}/{repo}/issues/{number}/comments"
+            comments_url = (
+                f"{scheme}://{netloc}/{owner}/{repo}/issues/{number}/comments"
+            )
         response = await api.post(comments_url, json=data)
         comment = response.json()
         return comment["id"], comment["html_url"]
@@ -279,7 +282,11 @@ class GithubReplyToCommentBlock(Block):
             _s, _n, c_owner, c_repo, _c_kind, c_number = (
                 GithubCommentBlock._parse_issue_or_pr_url(orig_issue_url)
             )
-            if (c_owner, c_repo, c_number) != (owner, repo, number):
+            if (c_owner.lower(), c_repo.lower(), c_number) != (
+                owner.lower(),
+                repo.lower(),
+                number,
+            ):
                 raise ValueError(
                     f"Comment {comment_id} belongs to {c_owner}/{c_repo}#{c_number}, "
                     f"not {owner}/{repo}#{number}."

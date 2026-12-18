@@ -1690,11 +1690,27 @@ class TestGithubReplyToComment:
         assert url == "https://github.com/pull-org/pull-repo/issues/5#issuecomment-10"
         assert api.calls[0][1] == post_url
 
-    def test_post_comment_supports_api_url(self):
-        post_url = "https://api.github.com/repos/pull-org/pull-repo/issues/5/comments"
+    @pytest.mark.parametrize(
+        "issue_url,expected_post_url",
+        [
+            (
+                "https://api.github.com/repos/pull-org/pull-repo/issues/5",
+                "https://api.github.com/repos/pull-org/pull-repo/issues/5/comments",
+            ),
+            (
+                "https://API.GITHUB.COM/repos/pull-org/pull-repo/issues/5",
+                "https://API.GITHUB.COM/repos/pull-org/pull-repo/issues/5/comments",
+            ),
+            (
+                "https://api.github.com:443/repos/pull-org/pull-repo/issues/5",
+                "https://api.github.com:443/repos/pull-org/pull-repo/issues/5/comments",
+            ),
+        ],
+    )
+    def test_post_comment_supports_api_url(self, issue_url, expected_post_url):
         api = _FakeApi(
             responses={
-                post_url: {
+                expected_post_url: {
                     "id": 10,
                     "html_url": "https://github.com/pull-org/pull-repo/issues/5#issuecomment-10",
                 }
@@ -1704,13 +1720,13 @@ class TestGithubReplyToComment:
             cid, url = asyncio.run(
                 issues.GithubCommentBlock.post_comment(
                     TEST_CREDENTIALS,
-                    "https://api.github.com/repos/pull-org/pull-repo/issues/5",
+                    issue_url,
                     "hello",
                 )
             )
         assert cid == 10
         assert url == "https://github.com/pull-org/pull-repo/issues/5#issuecomment-10"
-        assert api.calls[0][1] == post_url
+        assert api.calls[0][1] == expected_post_url
 
     def test_review_comment_reply(self):
         comment_url = "https://api.github.com/repos/owner/repo/pulls/comments/123"
@@ -1774,6 +1790,35 @@ class TestGithubReplyToComment:
         assert api.calls[0][1] == orig_url
         assert api.calls[1][1] == post_url
         assert api.calls[1][2]["json"]["body"] == "> Line 1\n> Line 2\n\n@alice On it!"
+
+    def test_issue_comment_reply_case_insensitive_owner_repo(self):
+        orig_url = "https://api.github.com/repos/octocat/hello-world/issues/comments/99"
+        post_url = "https://api.github.com/repos/octocat/hello-world/issues/7/comments"
+        api = _FakeApi(
+            responses={
+                orig_url: {
+                    "body": "Canonical casing",
+                    "user": {"login": "alice"},
+                    "issue_url": "https://api.github.com/repos/Octocat/Hello-World/issues/7",
+                },
+                post_url: {
+                    "id": 301,
+                    "html_url": "https://github.com/octocat/hello-world/issues/7#issuecomment-301",
+                },
+            }
+        )
+        with mock.patch.object(issues, "get_api", lambda *a, **kw: api):
+            cid, url = asyncio.run(
+                issues.GithubReplyToCommentBlock.reply_to_comment(
+                    TEST_CREDENTIALS,
+                    "https://github.com/octocat/hello-world/issues/7",
+                    99,
+                    "On it!",
+                    comment_type="issue",
+                )
+            )
+        assert cid == 301
+        assert url == "https://github.com/octocat/hello-world/issues/7#issuecomment-301"
 
     def test_issue_comment_reply_rejects_mismatched_issue(self):
         orig_url = "https://api.github.com/repos/owner/repo/issues/comments/99"
