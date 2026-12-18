@@ -606,7 +606,16 @@ async def _switch(
         )
         return SimpleNamespace(**stored)
 
-    table = MagicMock(update=AsyncMock(side_effect=update))
+    async def update_many(*, where, data):
+        if stored["scheduleIds"] != where["scheduleIds"]["equals"]:
+            return 0
+        await update(where=where, data=data)
+        return 1
+
+    table = MagicMock(
+        update=AsyncMock(side_effect=update),
+        update_many=AsyncMock(side_effect=update_many),
+    )
     with (
         patch(
             f"{_ROUTINES}._owned_routine",
@@ -708,3 +717,23 @@ async def test_a_switch_off_that_fails_after_deleting_the_jobs_keeps_the_filter(
 
     (job,) = scheduler.jobs.values()
     assert job.permissions == _LIMITS
+
+
+async def test_a_switch_off_does_not_save_an_old_filter_over_a_newer_switch_on():
+    """A switch-on that lands while a switch-off reads the old jobs' filter
+    stores its own on the row, and the switch-off must not write the old one
+    over it."""
+    stored = _stored_row()
+    scheduler = _FakeScheduler()
+    await _switch(enable_routine, stored, scheduler, permissions=_LIMITS)
+    stored["permissions"] = None
+
+    async def switched_on_meanwhile(*_):
+        stored["scheduleIds"] = ["job-newer"]
+        stored["permissions"] = _OWN.model_dump(mode="json")
+        return _LIMITS
+
+    with patch(f"{_ROUTINES}.jobs_permissions", side_effect=switched_on_meanwhile):
+        await _switch(disable_routine, stored, scheduler)
+
+    assert CopilotPermissions.model_validate(stored["permissions"]) == _OWN
