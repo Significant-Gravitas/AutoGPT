@@ -508,6 +508,17 @@ def pro_activation_db():
     return get_database_manager_async_client()
 
 
+def cookie_consent_db():
+    if db.is_connected():
+        from backend.data import cookie_consent
+
+        return cookie_consent
+    from backend.util.clients import get_database_manager_async_client
+
+    # Read for analytics beside other work: fail fast.
+    return get_database_manager_async_client(should_retry=False)
+
+
 def posthog_lifecycle_db():
     if db.is_connected():
         from backend.data import posthog_lifecycle_sync as _posthog_lifecycle_db

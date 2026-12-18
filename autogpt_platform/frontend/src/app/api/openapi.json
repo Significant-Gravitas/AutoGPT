@@ -4126,6 +4126,20 @@
         "tags": ["v1", "auth"],
         "summary": "Get or create user",
         "operationId": "postV1Get or create user",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  { "$ref": "#/components/schemas/CookieConsentReport" },
+                  { "type": "null" }
+                ],
+                "title": "Cookie Consent",
+                "description": "The signing-in browser's Cookiebot answer, if it has one"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -4139,6 +4153,14 @@
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
           }
         },
         "security": [{ "HTTPBearerJWT": [] }]
@@ -4169,6 +4191,37 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
+    "/api/auth/user/cookie-consent": {
+      "post": {
+        "tags": ["v1", "auth"],
+        "summary": "Record cookie consent",
+        "description": "Record the signed-in browser's Cookiebot marketing answer, which the\nPostHog person carries as `marketing_consent`.",
+        "operationId": "postV1Record cookie consent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CookieConsentReport" }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": { "description": "Successful Response" },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
@@ -25652,6 +25705,27 @@
         "type": "object",
         "required": ["turn_id"],
         "title": "ContinueSessionResponse"
+      },
+      "CookieConsentReport": {
+        "properties": {
+          "marketing": {
+            "type": "boolean",
+            "title": "Marketing",
+            "description": "Whether the answer allows marketing cookies"
+          },
+          "answered_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Answered At",
+            "description": "When the visitor gave the answer (Cookiebot's `utc`); none when Cookiebot answered for them"
+          }
+        },
+        "type": "object",
+        "required": ["marketing"],
+        "title": "CookieConsentReport",
+        "description": "The browser's Cookiebot answer for marketing cookies."
       },
       "CopilotPermissions": {
         "properties": {

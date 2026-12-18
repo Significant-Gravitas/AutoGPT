@@ -17,6 +17,7 @@ from backend.api.model import (
     UpdateTimezoneRequest,
     UserConsentResponse,
 )
+from backend.data.cookie_consent import CookieConsentReport, apply_cookie_consent_report
 from backend.data.notifications import NotificationPreference, NotificationPreferenceDTO
 from backend.data.posthog_lifecycle_sync import set_tier_on_sign_in
 from backend.data.user import (
@@ -29,13 +30,14 @@ from backend.data.user import (
     verify_preference_token,
 )
 from backend.notifications.posthog_audience import mark_internal_on_sign_in
+from backend.util import posthog_client
 from backend.util.exceptions import NotFoundError
 from backend.util.settings import Settings
 
 settings = Settings()
 logger = logging.getLogger(__name__)
 
-# Nothing is hoisted onto this router, tags included. Six of the seven routes
+# Nothing is hoisted onto this router, tags included. Seven of the eight routes
 # take Security(requires_user); POST /auth/user/preferences/from-email takes
 # none — it is reached from an email link and verifies its own signed token —
 # so a router-level dependency would silently authenticate it.
@@ -64,15 +66,23 @@ USER_CREATED_HEADER = "X-AutoGPT-User-Created"
     dependencies=[Security(requires_user)],
 )
 async def get_or_create_user_route(
-    response: Response, user_data: dict = Security(get_jwt_payload)
+    response: Response,
+    user_data: dict = Security(get_jwt_payload),
+    cookie_consent: Annotated[
+        CookieConsentReport | None,
+        Body(description="The signing-in browser's Cookiebot answer, if it has one"),
+    ] = None,
 ):
-    result = await get_or_create_user_with_status(user_data)
+    report = _own_browser_report(cookie_consent)
+    result = await get_or_create_user_with_status(user_data, cookie_consent=report)
     response.headers[USER_CREATED_HEADER] = str(result.was_created).lower()
     user = result.user
     # A sign-up's Google or Microsoft connection waits for the account this
     # request sets up (integrations/sign_in_connection.py).
     await keep_held_sign_in_connection(user.id)
     if not result.was_created:
+        if report is not None:
+            await apply_cookie_consent_report(user.id, report)
         # A new account was just sent its properties, `is_internal` and the
         # tier included.
         mark_internal_on_sign_in(user.id, user.email, user_data.get("role"))
@@ -93,6 +103,31 @@ async def get_or_create_user_route(
             logger.debug("Failed to start Tally population task", exc_info=True)
 
     return user.model_dump()
+
+
+@router.post(
+    "/auth/user/cookie-consent",
+    summary="Record cookie consent",
+    tags=["auth"],
+    status_code=204,
+    dependencies=[Security(requires_user)],
+)
+async def record_cookie_consent_route(
+    user_id: Annotated[str, Security(get_user_id)], report: CookieConsentReport
+) -> None:
+    """Record the signed-in browser's Cookiebot marketing answer, which the
+    PostHog person carries as `marketing_consent`."""
+    own_report = _own_browser_report(report)
+    if own_report is not None:
+        await apply_cookie_consent_report(user_id, own_report)
+
+
+def _own_browser_report(
+    report: CookieConsentReport | None,
+) -> CookieConsentReport | None:
+    """The browser's answer, unless an admin acting as the user sent it: the
+    admin's browser speaks for nobody's account."""
+    return None if posthog_client.is_impersonated() else report
 
 
 @router.get(

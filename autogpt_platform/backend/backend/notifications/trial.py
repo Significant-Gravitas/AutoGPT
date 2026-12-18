@@ -2,7 +2,7 @@
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 import stripe
 from prisma.enums import NotificationType
@@ -14,7 +14,7 @@ from backend.data.credit import (
     _track_billing_event,
     sync_subscription_from_stripe,
 )
-from backend.data.db_accessors import credit_db, user_db
+from backend.data.db_accessors import cookie_consent_db, credit_db, user_db
 from backend.data.model import User
 from backend.data.notifications import (
     NotificationEventModel,
@@ -35,6 +35,7 @@ from backend.notifications.trial_audience import (
 )
 from backend.notifications.trial_plan import notice_plan
 from backend.util.posthog_events import PostHogEvent
+from backend.util.product_analytics import marketing_consent_properties
 
 logger = logging.getLogger(__name__)
 # Stripe sends customer.subscription.trial_will_end three days before
@@ -85,6 +86,10 @@ TRIAL_NOTICE_EVENTS: dict[TrialNoticeKind, PostHogEvent] = {
     "converted": PostHogEvent.TRIAL_CONVERTED,
     "payment_failed": PostHogEvent.PAYMENT_FAILED,
 }
+# The trial events PostHog forwards to Meta Ads. Each re-asserts the account's
+# marketing answer, read fresh, so a `$set` lost or processed late can't leave
+# one forwarded under a stale true.
+SENT_TO_META: tuple[TrialNoticeKind, ...] = ("started", "converted")
 
 
 async def notify_trial(
@@ -131,6 +136,7 @@ async def notify_trial(
     if skip := _notice_skip_reason(trial, kind, current):
         logger.info(f"Dropped trial {kind} notice for user {user_id}: {skip}")
         return True
+    consent_properties = await _marketing_consent_properties(kind, user_id)
     queue = _queue_not_renewing if kind in NOT_RENEWING_KINDS else _queue_notice
     user = await queue(trial, kind, current, user_id)
     if user is None:
@@ -147,8 +153,30 @@ async def notify_trial(
     }
     if failed_invoice is not None:
         properties |= await payment_failure_properties(failed_invoice)
-    _track_billing_event(TRIAL_NOTICE_EVENTS[kind], user_id, properties)
+    _track_billing_event(
+        TRIAL_NOTICE_EVENTS[kind], user_id, properties | consent_properties
+    )
     return True
+
+
+async def _marketing_consent_properties(
+    kind: TrialNoticeKind, user_id: str
+) -> dict[str, Any]:
+    """The ``$set`` re-asserting the account's marketing answer on an event
+    Meta is sent. Best-effort: when it can't be read, the event carries the
+    answer the PostHog person already holds."""
+    if kind not in SENT_TO_META:
+        return {}
+    try:
+        stored = await cookie_consent_db().get_cookie_marketing_consent(user_id)
+    except Exception:
+        logger.warning(
+            f"Could not read the marketing answer of {user_id} for its trial "
+            f"{kind} event",
+            exc_info=True,
+        )
+        return {}
+    return marketing_consent_properties(stored)
 
 
 async def send_trial_last_calls() -> int:

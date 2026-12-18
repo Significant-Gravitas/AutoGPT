@@ -68,6 +68,22 @@ export function getConsentAnswer(): ConsentState | null {
 }
 
 /**
+ * The visitor's answer as Cookiebot gives it, never a Playwright build's
+ * analytics override; null while there is none to act on.
+ */
+export function getCookiebotAnswer(): CookiebotConsent | null {
+  if (typeof window === "undefined" || !isConsentManagerConfigured()) {
+    return null;
+  }
+  return readBrowserConsent();
+}
+
+/** isAwaitingConsentAnswer, by Cookiebot's own answer alone. */
+export function isAwaitingCookiebotAnswer(): boolean {
+  return getCookiebotAPI() !== null && getCookiebotAnswer() === null;
+}
+
+/**
  * Identifies the visitor's stored answer; a new answer, even the same choice
  * given again, gets a new one. Null without a stored answer.
  */

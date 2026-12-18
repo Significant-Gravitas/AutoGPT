@@ -130,6 +130,7 @@ from backend.data.briefing_data import (
     get_briefing_credit_balance,
     get_top_scored_runs,
 )
+from backend.data.cookie_consent import get_cookie_marketing_consent
 from backend.data.credit import (
     UsageTransactionMetadata,
     get_recent_daily_spend,
@@ -476,6 +477,8 @@ class DatabaseManager(AppService):
     list_trials_ending_unrenewed = _(list_trials_ending_unrenewed)
     sync_subscription_from_stripe = _(sync_subscription_from_stripe)
     record_subscription_trial_cost = _(record_subscription_trial_cost)
+    # The trial notices re-assert it on the events Meta is sent.
+    get_cookie_marketing_consent = _(get_cookie_marketing_consent)
     # Exposed so Prisma-less workers (scheduler, copilot-executor) can build a
     # full flag context — see backend/util/feature_flag/__init__.py.
     get_auth_user_flag_fields = _(get_auth_user_flag_fields)
@@ -1114,6 +1117,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     list_trials_ending_unrenewed = d.list_trials_ending_unrenewed
     sync_subscription_from_stripe = d.sync_subscription_from_stripe
     record_subscription_trial_cost = d.record_subscription_trial_cost
+    get_cookie_marketing_consent = d.get_cookie_marketing_consent
     get_auth_user_flag_fields = d.get_auth_user_flag_fields
     is_auth_user_banned = d.is_auth_user_banned
     is_account_closed = d.is_account_closed
