@@ -190,7 +190,6 @@ from backend.data.human_review import (
     get_waiting_review_ids_for_execution,
     has_pending_reviews_for_graph_exec,
     process_all_reviews_for_execution,
-    record_gate_approval,
     release_review_claim,
     reopen_review,
     update_review_processed_status,
@@ -519,7 +518,6 @@ class DatabaseManager(AppService):
     get_waiting_review_ids_for_execution = _(get_waiting_review_ids_for_execution)
     has_pending_reviews_for_graph_exec = _(has_pending_reviews_for_graph_exec)
     process_all_reviews_for_execution = _(process_all_reviews_for_execution)
-    record_gate_approval = _(record_gate_approval)
     release_review_claim = _(release_review_claim)
     reopen_review = _(reopen_review)
     update_review_processed_status = _(update_review_processed_status)
@@ -1145,7 +1143,6 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_waiting_card_chat = d.get_waiting_card_chat
     get_waiting_review_ids_for_execution = d.get_waiting_review_ids_for_execution
     process_all_reviews_for_execution = d.process_all_reviews_for_execution
-    record_gate_approval = d.record_gate_approval
     release_review_claim = d.release_review_claim
     reopen_review = d.reopen_review
     update_review_processed_status = d.update_review_processed_status

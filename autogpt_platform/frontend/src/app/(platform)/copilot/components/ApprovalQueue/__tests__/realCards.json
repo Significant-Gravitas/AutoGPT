@@ -50,7 +50,7 @@
           "key": "block:6c27abc2-e51d-499e-a85f-5a0041ba94f0",
           "name": "Gmail Send",
           "effect": "external",
-          "irreversible": true,
+          "irreversible": false,
           "block_id": "6c27abc2-e51d-499e-a85f-5a0041ba94f0"
         },
         "reason": "Runs Gmail Send, which reaches outside the platform.",
@@ -772,7 +772,7 @@
           "key": "block:9e8f844e-b4a5-4b25-80f2-9e1dd7d67625",
           "name": "Post To X",
           "effect": "external",
-          "irreversible": true,
+          "irreversible": false,
           "block_id": "9e8f844e-b4a5-4b25-80f2-9e1dd7d67625"
         },
         "reason": "Runs Post To X, which reaches outside the platform.",
@@ -1339,7 +1339,7 @@
           "key": "block:6c27abc2-e51d-499e-a85f-5a0041ba94f0",
           "name": "Gmail Send",
           "effect": "external",
-          "irreversible": true,
+          "irreversible": false,
           "block_id": "6c27abc2-e51d-499e-a85f-5a0041ba94f0"
         },
         "reason": "Runs Gmail Send, which reaches outside the platform.",
@@ -1517,7 +1517,7 @@
           "key": "workflow:g-digest",
           "name": "Morning digest",
           "effect": "external",
-          "irreversible": true,
+          "irreversible": false,
           "block_id": null
         },
         "reason": "Runs Morning digest; its step Gmail Send reaches outside the platform.",
@@ -1651,7 +1651,7 @@
           "key": "block:6c27abc2-e51d-499e-a85f-5a0041ba94f0",
           "name": "Gmail Send",
           "effect": "external",
-          "irreversible": true,
+          "irreversible": false,
           "block_id": "6c27abc2-e51d-499e-a85f-5a0041ba94f0"
         },
         "reason": "A step of Morning digest, which reaches outside the platform.",
