@@ -23,7 +23,8 @@ export type AndroidWidgetName = (typeof ANDROID_WIDGETS)[number];
 const RADIUS = 22;
 // What needs you, in dp at the default text size: the padding, header, gaps
 // and "Updated" line, and one row with its gap. A short widget shows only the
-// rows that fit, fewer when the phone's text is larger.
+// rows that fit, fewer when the phone's text is larger, and none when even
+// one would push the "Updated" line out.
 const LIST_CHROME_HEIGHT = 83;
 const ROW_HEIGHT = 30;
 
@@ -38,7 +39,7 @@ export function rowsThatFit(height?: number) {
   if (!height) return WIDGET_ITEM_LIMIT;
   const scale = Math.max(1, PixelRatio.getFontScale());
   const rows = Math.floor((height - LIST_CHROME_HEIGHT * scale) / (ROW_HEIGHT * scale));
-  return Math.min(WIDGET_ITEM_LIMIT, Math.max(1, rows));
+  return Math.min(WIDGET_ITEM_LIMIT, Math.max(0, rows));
 }
 
 function hex(color: string) {
@@ -153,13 +154,14 @@ function Note({ text, colors }: { text: string; colors: Colors }) {
 
 function Body({ snapshot, colors, rows }: Props) {
   if (!snapshot) return <Note text="Open AutoGPT to see what needs you." colors={colors} />;
-  const items = snapshot.items.slice(0, rows);
   return (
     <FlexWidget style={{ width: "match_parent", flexDirection: "column", flexGap: 4 }}>
-      {items.length === 0 ? (
+      {snapshot.items.length === 0 ? (
         <Note text="Nothing needs you right now." colors={colors} />
       ) : (
-        items.map((item) => <Row key={item.id} item={item} colors={colors} />)
+        snapshot.items
+          .slice(0, rows)
+          .map((item) => <Row key={item.id} item={item} colors={colors} />)
       )}
       <TextWidget
         text={`Updated ${updatedLabel(snapshot.updatedAt)}`}

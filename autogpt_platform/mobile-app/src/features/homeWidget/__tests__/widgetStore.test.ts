@@ -4,6 +4,8 @@ import { loadAndroidSnapshot, saveWidgetSnapshot } from "../widgetStore";
 
 const mockKeyStore = new Map<string, string>();
 let mockDeleteFails = false;
+let mockFinishDelete: () => void = () => undefined;
+let mockHoldDelete = false;
 
 jest.mock("@bacons/apple-targets", () => ({
   ExtensionStorage: class {
@@ -22,6 +24,7 @@ jest.mock("expo-secure-store", () => ({
   setItem: (key: string, value: string) => mockKeyStore.set(key, value),
   getItemAsync: async (key: string) => mockKeyStore.get(key) ?? null,
   deleteItemAsync: async (key: string) => {
+    if (mockHoldDelete) await new Promise<void>((resolve) => (mockFinishDelete = resolve));
     if (mockDeleteFails) throw new Error("Key store locked");
     mockKeyStore.delete(key);
   },
@@ -37,6 +40,7 @@ beforeEach(() => {
   jest.replaceProperty(Platform, "OS", "android");
   mockKeyStore.clear();
   mockDeleteFails = false;
+  mockHoldDelete = false;
 });
 
 test("sign-out leaves the Android widget nothing to draw", async () => {
@@ -57,4 +61,17 @@ test("a delete that fails still leaves nothing to read back", async () => {
   await settle();
 
   expect(await loadAndroidSnapshot()).toBeNull();
+});
+
+test("a failed sign-out delete that settles late keeps the next account's snapshot", async () => {
+  saveWidgetSnapshot(SNAPSHOT);
+  mockHoldDelete = true;
+  mockDeleteFails = true;
+  saveWidgetSnapshot(null);
+
+  saveWidgetSnapshot(SNAPSHOT);
+  mockFinishDelete();
+  await settle();
+
+  expect(await loadAndroidSnapshot()).not.toBeNull();
 });

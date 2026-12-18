@@ -13,6 +13,9 @@ export const APP_GROUP = "group.co.agpt.autogpt.app";
 export const SNAPSHOT_KEY = "home-widget-snapshot";
 
 const appGroup = new ExtensionStorage(APP_GROUP);
+// Counts Android saves, so a sign-out delete that settles after the next
+// sign-in's snapshot doesn't blank it.
+let androidSaves = 0;
 
 /** Saves the snapshot, or removes it with null, and redraws the widgets. */
 export function saveWidgetSnapshot(json: string | null) {
@@ -22,13 +25,18 @@ export function saveWidgetSnapshot(json: string | null) {
     return;
   }
   if (Platform.OS !== "android") return;
+  const save = ++androidSaves;
   if (json) {
     SecureStore.setItem(SNAPSHOT_KEY, json);
     drawAndroidWidgets(json);
   } else {
     SecureStore.deleteItemAsync(SNAPSHOT_KEY)
-      .catch(retireAndroidSnapshot)
-      .finally(() => drawAndroidWidgets(null));
+      .catch(() => {
+        if (save === androidSaves) retireAndroidSnapshot();
+      })
+      .finally(() => {
+        if (save === androidSaves) drawAndroidWidgets(null);
+      });
   }
 }
 
