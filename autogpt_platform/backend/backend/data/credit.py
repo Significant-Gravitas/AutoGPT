@@ -70,13 +70,17 @@ from backend.data.subscription_upgrade_models import (
     StoredUpgradePreview,
     UpgradePreviewUnavailable,
 )
+from backend.data.top_up_ledger import (
+    claim_for_payment,
+    close_unactivated_top_up,
+    closed_without_credits,
+)
 from backend.data.top_up_payment import (
     ATTEMPT_ID_METADATA,
     DisputeRule,
     accept_open_dispute,
     alert_activation_not_confirmed,
-    close_unactivated_top_up,
-    closed_without_credits,
+    current_dispute,
     dispute_rule,
     top_up_payment_metadata,
     unactivated_top_up,
@@ -455,13 +459,20 @@ class UserCreditBase(ABC):
     ) -> int | None:
         """Activate the inactive top-up *payment_intent* paid for, as the
         top-up itself does once its charge succeeds: its credits added, keyed
-        by the payment, the payment stored. The balance; None when the
-        transaction was no longer inactive under *transaction_key*."""
+        by the payment, the payment stored. The row is first claimed for the
+        payment (`claim_for_payment`), which matches only the attempt the
+        payment names, then activated under the payment's id, so a later
+        top-up that reused *transaction_key* is never touched. A claim an
+        earlier call made and didn't finish is finished here. The balance;
+        None when nothing was left inactive for this payment."""
+        payment_id = str(payment_intent.id)
+        if transaction_key != payment_id:
+            await claim_for_payment(user_id, transaction_key, payment_intent)
         return await self._enable_transaction(
-            transaction_key=transaction_key,
+            transaction_key=payment_id,
             user_id=user_id,
             metadata=SafeJson({"payment_intent": payment_intent}),
-            new_transaction_key=payment_intent.id,
+            new_transaction_key=payment_id,
         )
 
     @staticmethod
@@ -1081,6 +1092,8 @@ class UserCredit(UserCreditBase):
                 f"Invalid amount to deduct ${request.amount / 100} from ${transaction.amount / 100} top-up"
             )
 
+        # Whether this delivery settled it, which only one delivery does.
+        settled_now = True
         if isinstance(request, stripe.Refund) and await self._settle_refund_hold(
             transaction.userId,
             transaction.transactionKey,
@@ -1105,6 +1118,7 @@ class UserCredit(UserCreditBase):
                 if isinstance(request, stripe.Refund):
                     await self._return_unheld(transaction, request.id, credits)
                 balance = await self.get_credits(transaction.userId)
+                settled_now = False
 
         # Update the result of the refund request if it exists.
         await CreditRefundRequest.prisma().update_many(
@@ -1118,6 +1132,8 @@ class UserCredit(UserCreditBase):
                 "result": "The refund request has been approved, the amount will be credited back to your account.",
             },
         )
+        if not settled_now:
+            return  # The delivery that settled it sent the notice.
 
         user_data = await get_user_by_id(transaction.userId)
         await self._send_refund_notification(
@@ -1131,8 +1147,16 @@ class UserCredit(UserCreditBase):
         )
 
     async def handle_dispute(self, dispute: stripe.Dispute):
+        dispute = await current_dispute(dispute)
         transaction = await self._find_top_up(dispute)
         if not transaction or await _top_up_of_an_erased_account(transaction, dispute):
+            return
+        if not str(dispute.status).endswith("needs_response"):
+            # No longer ours to answer; its closing event settles the credits.
+            logger.warning(
+                f"Not answering dispute {dispute.id} ({dispute.status}): it no"
+                " longer waits for a response"
+            )
             return
         user_id = transaction.userId
         amount = dispute.amount
@@ -1295,15 +1319,23 @@ class UserCredit(UserCreditBase):
         inquiry or a won chargeback activates it, then the existing handling
         runs as for any top-up; a chargeback for part of the payment also takes
         that part; one for all of it closes the top-up without credits and is
-        accepted. True when the payment was such a top-up."""
+        accepted. A dispute is ruled on as Stripe has it now. True when the
+        payment was such a top-up."""
         payment_intent_id = str(request.payment_intent)
         top_up = await unactivated_top_up(payment_intent_id)
+        # Read after the row on purpose: a delivery can arrive after the
+        # dispute moved on, and the row may move while this one is read.
+        current = (
+            await current_dispute(request)
+            if isinstance(request, stripe.Dispute)
+            else request
+        )
         if top_up is None:
-            return await self._settled_before(request, payment_intent_id)
+            return await self._settled_before(current, payment_intent_id)
         rule = (
             DisputeRule.ACTIVATE
-            if isinstance(request, stripe.Refund)
-            else dispute_rule(request, top_up.payment_intent.amount)
+            if isinstance(current, stripe.Refund)
+            else dispute_rule(current, top_up.payment_intent.amount)
         )
         if top_up.account_erased:
             rule = DisputeRule.CLOSE  # Nobody is left to credit.
@@ -1311,9 +1343,9 @@ class UserCredit(UserCreditBase):
             return True
         if rule == DisputeRule.CLOSE:
             # False when it was activated first: handled as for any top-up.
-            closed = await close_unactivated_top_up(top_up, request.id)
-            if closed and isinstance(request, stripe.Dispute):
-                await accept_open_dispute(request)
+            closed = await close_unactivated_top_up(top_up, current.id)
+            if closed and isinstance(current, stripe.Dispute):
+                await accept_open_dispute(current)
             return True
         await self.activate_paid_top_up(
             top_up.transaction.userId,
@@ -1321,9 +1353,9 @@ class UserCredit(UserCreditBase):
             top_up.payment_intent,
         )
         if rule == DisputeRule.ACTIVATE_AND_TAKE and isinstance(
-            request, stripe.Dispute
+            current, stripe.Dispute
         ):
-            await self._take_disputed_credits(top_up.transaction.userId, request)
+            await self._take_disputed_credits(top_up.transaction.userId, current)
         return True
 
     async def _settled_before(

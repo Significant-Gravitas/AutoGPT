@@ -35,6 +35,17 @@ webhook_app.include_router(billing_router)
 REFUND_TEST_USER_ID = "refund-test-user"
 
 
+@pytest.fixture(autouse=True)
+def _disputes_as_stripe_has_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The dispute handling reads each dispute from Stripe first; here Stripe
+    has each one as the test hands it in."""
+
+    async def as_handed_in(dispute: stripe.Dispute) -> stripe.Dispute:
+        return dispute
+
+    monkeypatch.setattr(credit_module, "current_dispute", as_handed_in)
+
+
 async def setup_test_user_with_topup(charged_cents: int | None = None):
     """Create a test user with initial balance and a top-up transaction, whose
     PaymentIntent charged `charged_cents` for its 1000 credits when given."""

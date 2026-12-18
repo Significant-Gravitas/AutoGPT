@@ -4,10 +4,10 @@ test's own process at the API base the Stripe SDK is pointed at.
 
 It models what those flows call: each customer's one card, off-session
 charges (succeeded, or declined for a customer the test marks), listing and
-reading payments and their charges, listing a payment's disputes, and
-accepting a dispute. It keeps every request, so a test reads "one charge" and
-"nothing written" from it. Anything else is answered 404 "Not modelled", and
-kept too."""
+reading payments and their charges, listing a payment's disputes, reading a
+dispute, and accepting one. It keeps every request, so a test reads "one
+charge" and "nothing written" from it. Anything else is answered 404 "Not
+modelled", and kept too."""
 
 import json
 import threading
@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 # `stripe_client.api_base_override` honours an API base only beside a test key.
 STRIPE_KEY = "sk_test_paid_top_ups"  # pragma: allowlist secret
-# The longest a held charge read waits for the test to let it go.
+# The longest a held read waits for the test to let it go.
 HELD_SECONDS = 60.0
 
 
@@ -44,7 +44,8 @@ class FakeStripe:
         self._disputes: dict[str, dict[str, Any]] = {}
         self._declining: set[str] = set()
         self._lock = threading.Lock()
-        self._holding = False
+        # The kinds of read held until `release`: "charge", "dispute".
+        self._holding: set[str] = set()
         self._held = threading.Event()
         self._released = threading.Event()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(self))
@@ -97,6 +98,7 @@ class FakeStripe:
                     "amount": payment["amount"] if amount is None else amount,
                     "currency": "usd",
                     "status": status,
+                    "reason": "product_not_received",
                     "payment_intent": payment_id,
                     "charge": charge["id"],
                     "livemode": False,
@@ -123,9 +125,15 @@ class FakeStripe:
         """Answer each charge read only once `release` is called, with the
         charge as it was when the read came in."""
         with self._lock:
-            self._holding = True
+            self._holding.add("charge")
 
-    def wait_until_a_charge_read_is_held(self, timeout: float = HELD_SECONDS) -> bool:
+    def hold_dispute_reads(self) -> None:
+        """Answer each dispute read only once `release` is called, with the
+        dispute as it was when the read came in."""
+        with self._lock:
+            self._holding.add("dispute")
+
+    def wait_until_a_read_is_held(self, timeout: float = HELD_SECONDS) -> bool:
         return self._held.wait(timeout)
 
     def release(self) -> None:
@@ -176,9 +184,11 @@ class FakeStripe:
         ):
             return self._read(self._payments, parts[2])
         if method == "GET" and parts[:2] == ["v1", "charges"] and len(parts) == 3:
-            return self._read_charge(parts[2])
+            return self._read_held("charge", self._charges, parts[2])
         if method == "GET" and path == "/v1/disputes":
             return 200, self._list_disputes(fields)
+        if method == "GET" and parts[:2] == ["v1", "disputes"] and len(parts) == 3:
+            return self._read_held("dispute", self._disputes, parts[2])
         if (
             method == "POST"
             and parts[:2] == ["v1", "disputes"]
@@ -283,14 +293,18 @@ class FakeStripe:
             return 404, _error("invalid_request_error", f"No such object: {key}")
         return 200, answer
 
-    def _read_charge(self, charge_id: str) -> tuple[int, Any]:
-        status, charge = self._read(self._charges, charge_id)
+    def _read_held(
+        self, kind: str, store: dict[str, dict[str, Any]], key: str
+    ) -> tuple[int, Any]:
+        """A read the test may hold: answered as the object was when it came
+        in, once `release` is called."""
+        status, found = self._read(store, key)
         with self._lock:
-            holding = self._holding
+            holding = kind in self._holding
         if holding:
             self._held.set()
             self._released.wait(HELD_SECONDS)
-        return status, charge
+        return status, found
 
 
 def _card(customer: str) -> dict[str, Any]:

@@ -13,9 +13,10 @@ for a transaction only when both match (`paid_for`). With it:
   (`alert_activation_not_confirmed`);
 - `backend.data.top_up_reconciliation` finds what was paid and activates it;
 - a refund or dispute of such a payment finds its transaction
-  (`unactivated_top_up`), and its credits follow the money (`dispute_rule`):
-  only a chargeback for the whole payment, conceded or lost, closes it without
-  credits (`close_unactivated_top_up`).
+  (`unactivated_top_up`), and its credits follow the money as Stripe has the
+  dispute now (`current_dispute`, `dispute_rule`): only a chargeback for the
+  whole payment, conceded or lost, closes it without credits
+  (`backend.data.top_up_ledger`).
 
 `backend.data.credit` imports this module, so it must not import that one.
 """
@@ -31,8 +32,8 @@ from prisma.models import CreditTransaction, User
 from pydantic import BaseModel, ConfigDict
 
 from backend.data.model import TopUpType
-from backend.data.stripe_client import stripe_call, stripe_list_items
-from backend.util.json import SafeJson
+from backend.data.stripe_client import stripe_call
+from backend.data.top_up_reconciliation_run import OutOfTime, RunDeadline
 from backend.util.metrics import DiscordChannel, discord_send_alert
 
 logger = logging.getLogger(__name__)
@@ -91,15 +92,16 @@ def top_up_payment_metadata(
 
 
 def paid_for(payment: stripe.PaymentIntent, transaction: CreditTransaction) -> bool:
-    """Whether *payment*'s metadata names *transaction*: its key, its user and
-    the attempt that wrote it, which a later top-up reusing the key can't
-    share."""
+    """Whether *payment*'s metadata names *transaction*: its key (or, once the
+    row is claimed for the payment, the payment's own id), its user and the
+    attempt that wrote it, which a later top-up reusing the key can't share."""
     metadata = payment.get("metadata") or {}
     written = transaction.metadata if isinstance(transaction.metadata, dict) else {}
     attempt_id = metadata.get(ATTEMPT_ID_METADATA)
+    keys = (metadata.get(TRANSACTION_KEY_METADATA), payment.get("id"))
     return bool(
         attempt_id
-        and metadata.get(TRANSACTION_KEY_METADATA) == transaction.transactionKey
+        and transaction.transactionKey in keys
         and metadata.get(USER_ID_METADATA) == transaction.userId
         and written.get(ATTEMPT_ID_METADATA) == attempt_id
     )
@@ -125,9 +127,12 @@ def dispute_rule(dispute: stripe.Dispute, paid_cents: int) -> DisputeRule:
 
 
 async def tagged_payments(
-    customer_id: str, since: datetime
+    customer_id: str, since: datetime, deadline: RunDeadline
 ) -> list[stripe.PaymentIntent]:
-    """The customer's payments since *since* whose metadata names a top-up."""
+    """The customer's payments since *since* whose metadata names a top-up.
+    A page after the first is asked for only while *deadline* holds: one
+    customer listed in part can't be judged, as its next page may hold a
+    second payment for the same top-up."""
     page = await stripe_call(
         stripe.PaymentIntent.list_async,
         customer=customer_id,
@@ -135,17 +140,19 @@ async def tagged_payments(
         limit=_PAGE_SIZE,
     )
     tagged: list[stripe.PaymentIntent] = []
-    listed = 0
-    async for payment in stripe_list_items(page):
-        listed += 1
-        if listed > MAX_PAYMENT_PAGES * _PAGE_SIZE:
-            raise RuntimeError(
-                f"Customer {customer_id} has more than {listed - 1} payments"
-                " to look through"
-            )
-        if payment.metadata.get(TRANSACTION_KEY_METADATA):
-            tagged.append(payment)
-    return tagged
+    for _ in range(MAX_PAYMENT_PAGES):
+        tagged += [p for p in page.data if p.metadata.get(TRANSACTION_KEY_METADATA)]
+        if not page.has_more:
+            return tagged
+        if not page.data:
+            raise ValueError("Stripe returned an empty page with more results")
+        if deadline.passed():
+            raise OutOfTime(f"Customer {customer_id}'s payments were not all listed")
+        page = await stripe_call(page.next_page_async)
+    raise RuntimeError(
+        f"Customer {customer_id} has more than {MAX_PAYMENT_PAGES * _PAGE_SIZE}"
+        " payments to look through"
+    )
 
 
 async def money_went_back(payment: stripe.PaymentIntent) -> bool:
@@ -169,7 +176,9 @@ async def unactivated_top_up(payment_intent_id: str) -> UnactivatedTopUp | None:
     """The inactive top-up *payment_intent_id* paid for, if it is one: a
     succeeded payment that paid for (`paid_for`) a transaction of the same
     amount, still inactive, of a user who is its Stripe customer (or whose
-    account was erased)."""
+    account was erased). Looked for under the key the payment names and under
+    the payment's own id, which an activation that stopped after its claim
+    leaves it keyed by."""
     payment_intent = await stripe_call(
         stripe.PaymentIntent.retrieve_async, payment_intent_id
     )
@@ -187,19 +196,24 @@ async def unactivated_top_up(payment_intent_id: str) -> UnactivatedTopUp | None:
     user = await User.prisma().find_unique(where={"id": user_id})
     if user is not None and user.stripeCustomerId != payment_intent.customer:
         return None
-    transaction = await CreditTransaction.prisma().find_first(
+    # Not find_first: a later top-up can sit under the key beside a claimed one.
+    inactive = await CreditTransaction.prisma().find_many(
         where={
-            "transactionKey": transaction_key,
+            "transactionKey": {"in": [transaction_key, payment_intent_id]},
             "userId": user_id,
             "isActive": False,
             "type": CreditTransactionType.TOP_UP,
         }
     )
-    if (
-        transaction is None
-        or transaction.amount != payment_intent.amount
-        or not paid_for(payment_intent, transaction)
-    ):
+    transaction = next(
+        (
+            t
+            for t in inactive
+            if t.amount == payment_intent.amount and paid_for(payment_intent, t)
+        ),
+        None,
+    )
+    if transaction is None:
         return None
     return UnactivatedTopUp(
         payment_intent=payment_intent,
@@ -208,42 +222,11 @@ async def unactivated_top_up(payment_intent_id: str) -> UnactivatedTopUp | None:
     )
 
 
-async def close_unactivated_top_up(top_up: UnactivatedTopUp, closed_by: str) -> bool:
-    """Close *top_up* without credits, as *closed_by* (a dispute or refund)
-    leaves it: re-keyed to `never_activated_key`, so nothing can activate it.
-    False when it was activated first: then it is no longer inactive under its
-    own key, which this checks again after waiting for the activation."""
-    payment_intent_id = str(top_up.payment_intent.id)
-    transaction_key = top_up.transaction.transactionKey
-    closed = await CreditTransaction.prisma().update_many(
-        where={
-            "transactionKey": transaction_key,
-            "userId": top_up.transaction.userId,
-            "isActive": False,
-            "type": CreditTransactionType.TOP_UP,
-        },
-        data={
-            "transactionKey": never_activated_key(payment_intent_id),
-            "metadata": SafeJson(
-                {
-                    "payment_intent": payment_intent_id,
-                    TRANSACTION_KEY_METADATA: transaction_key,
-                    "closed_by": closed_by,
-                }
-            ),
-        },
-    )
-    return closed > 0
-
-
-async def closed_without_credits(payment_intent_id: str) -> bool:
-    """Whether the top-up *payment_intent_id* paid for was closed without
-    credits (`close_unactivated_top_up`). The key holds the payment's id, which
-    is Stripe's alone, so it names that one top-up."""
-    closed = await CreditTransaction.prisma().find_first(
-        where={"transactionKey": never_activated_key(payment_intent_id)}
-    )
-    return closed is not None
+async def current_dispute(dispute: stripe.Dispute) -> stripe.Dispute:
+    """*dispute* as Stripe has it now. A delivery can arrive after the dispute
+    moved on (Stripe retries one for days, and not in order), so what a
+    delivery carries is not ruled on."""
+    return await stripe_call(stripe.Dispute.retrieve_async, str(dispute.id))
 
 
 async def accept_open_dispute(dispute: stripe.Dispute) -> None:
