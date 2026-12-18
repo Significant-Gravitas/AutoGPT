@@ -85,8 +85,12 @@ export function useImportCSV({ collectionID, collectionName }: Args) {
       toast(importToast(result, collectionName ?? result.collection.name));
       close();
       await queryClient.invalidateQueries({
-        predicate: (query) =>
-          String(query.queryKey[0]).startsWith("/api/collections"),
+        predicate: (query) => {
+          const key = String(query.queryKey[0]);
+          return (
+            key.startsWith("/api/pages") || key.startsWith("/api/collections")
+          );
+        },
       });
       if (!collectionID) router.push(`/collections/${result.collection.id}`);
     } catch (error) {

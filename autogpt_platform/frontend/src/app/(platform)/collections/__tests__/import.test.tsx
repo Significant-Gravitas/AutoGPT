@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { beforeEach, expect, test, vi } from "vitest";
@@ -157,7 +158,11 @@ test("a file becomes a new collection with the types and key the person picked",
 test("into an existing collection, its own fields keep their types, a new one takes the type picked, and no key is asked", async () => {
   const sent: { previewFor?: string | null; settings?: unknown } = {};
   serveImport(sent, { held: 1 });
-  render(<ImportCSV collectionID="invoices" collectionName="Invoices" />);
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(["/api/pages/p1"], {});
+  render(<ImportCSV collectionID="invoices" collectionName="Invoices" />, {
+    queryClient,
+  });
 
   const dialog = await chooseFile();
   await within(dialog).findByText(/Rows whose invoice matches a row here/);
@@ -183,6 +188,11 @@ test("into an existing collection, its own fields keep their types, a new one ta
       description:
         "1 row added, 1 row updated, 1 imported value waits for your review; your own edit stays until then, 1 row skipped (line 4: It has no invoice).",
     }),
+  );
+  await waitFor(() =>
+    expect(queryClient.getQueryState(["/api/pages/p1"])?.isInvalidated).toBe(
+      true,
+    ),
   );
   expect(push).not.toHaveBeenCalled();
 });
