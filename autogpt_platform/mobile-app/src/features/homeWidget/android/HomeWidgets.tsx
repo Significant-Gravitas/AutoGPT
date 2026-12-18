@@ -9,6 +9,7 @@ import { palettes, type Colors } from "@/lib/theme";
 
 import {
   askOttoLink,
+  WIDGET_ITEM_LIMIT,
   widgetLink,
   type WidgetItem,
   type WidgetSnapshot,
@@ -19,10 +20,22 @@ export const ANDROID_WIDGETS = ["AskOtto", "NeedsYou"] as const;
 export type AndroidWidgetName = (typeof ANDROID_WIDGETS)[number];
 
 const RADIUS = 22;
+// What needs you, in dp: the padding, header, gaps and "Updated" line, and
+// one row with its gap. A short widget shows only the rows that fit.
+const LIST_CHROME_HEIGHT = 83;
+const ROW_HEIGHT = 30;
 
 interface Props {
   snapshot: WidgetSnapshot | null;
   colors: Colors;
+  rows: number;
+}
+
+/** How many rows fit a widget this tall; all of them when the height is unknown. */
+export function rowsThatFit(height?: number) {
+  if (!height) return WIDGET_ITEM_LIMIT;
+  const rows = Math.floor((height - LIST_CHROME_HEIGHT) / ROW_HEIGHT);
+  return Math.min(WIDGET_ITEM_LIMIT, Math.max(1, rows));
 }
 
 function hex(color: string) {
@@ -34,11 +47,16 @@ function micSVG(color: string) {
 }
 
 /** Both looks, so the launcher follows the phone's light or dark setting. */
-export function androidWidget(name: AndroidWidgetName, snapshot: WidgetSnapshot | null) {
+export function androidWidget(
+  name: AndroidWidgetName,
+  snapshot: WidgetSnapshot | null,
+  height?: number,
+) {
   const Widget = name === "AskOtto" ? AskOttoWidget : NeedsYouWidget;
+  const rows = rowsThatFit(height);
   return {
-    light: <Widget snapshot={snapshot} colors={palettes.light} />,
-    dark: <Widget snapshot={snapshot} colors={palettes.dark} />,
+    light: <Widget snapshot={snapshot} colors={palettes.light} rows={rows} />,
+    dark: <Widget snapshot={snapshot} colors={palettes.dark} rows={rows} />,
   };
 }
 
@@ -78,7 +96,7 @@ function AskOttoWidget({ snapshot, colors }: Props) {
   );
 }
 
-function NeedsYouWidget({ snapshot, colors }: Props) {
+function NeedsYouWidget({ snapshot, colors, rows }: Props) {
   return (
     <FlexWidget
       clickAction="OPEN_APP"
@@ -121,24 +139,27 @@ function NeedsYouWidget({ snapshot, colors }: Props) {
           />
         </FlexWidget>
       </FlexWidget>
-      <Body snapshot={snapshot} colors={colors} />
+      <Body snapshot={snapshot} colors={colors} rows={rows} />
     </FlexWidget>
   );
 }
 
-function Body({ snapshot, colors }: Props) {
-  const items = snapshot?.items ?? [];
-  if (items.length === 0) {
-    const note = snapshot ? "Nothing needs you right now." : "Open AutoGPT to see what needs you.";
-    return <TextWidget text={note} style={{ fontSize: 14, color: hex(colors.textTertiary) }} />;
-  }
+function Note({ text, colors }: { text: string; colors: Colors }) {
+  return <TextWidget text={text} style={{ fontSize: 14, color: hex(colors.textTertiary) }} />;
+}
+
+function Body({ snapshot, colors, rows }: Props) {
+  if (!snapshot) return <Note text="Open AutoGPT to see what needs you." colors={colors} />;
+  const items = snapshot.items.slice(0, rows);
   return (
     <FlexWidget style={{ width: "match_parent", flexDirection: "column", flexGap: 4 }}>
-      {items.map((item) => (
-        <Row key={item.id} item={item} colors={colors} />
-      ))}
+      {items.length === 0 ? (
+        <Note text="Nothing needs you right now." colors={colors} />
+      ) : (
+        items.map((item) => <Row key={item.id} item={item} colors={colors} />)
+      )}
       <TextWidget
-        text={`Updated ${updatedLabel(snapshot?.updatedAt ?? 0)}`}
+        text={`Updated ${updatedLabel(snapshot.updatedAt)}`}
         style={{ fontSize: 11, color: hex(colors.textTertiary) }}
       />
     </FlexWidget>

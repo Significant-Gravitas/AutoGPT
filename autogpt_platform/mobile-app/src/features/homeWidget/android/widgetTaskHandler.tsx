@@ -19,5 +19,7 @@ export async function widgetTaskHandler({
 }: WidgetTaskHandlerProps) {
   if (widgetAction === "WIDGET_DELETED" || widgetAction === "WIDGET_CLICK") return;
   if (!isOurs(widgetInfo.widgetName)) return;
-  renderWidget(androidWidget(widgetInfo.widgetName, await loadAndroidSnapshot()));
+  renderWidget(
+    androidWidget(widgetInfo.widgetName, await loadAndroidSnapshot(), widgetInfo.height),
+  );
 }

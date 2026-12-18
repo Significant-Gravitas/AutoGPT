@@ -70,6 +70,9 @@ enum HomeWidgetLink {
     return components.url ?? URL(string: "\(scheme)://prompt")!
   }
 
+  /// The app's Home.
+  static let home = URL(string: "\(scheme)://")!
+
   /// The chat or the team page an item opens, or nil for the app's Home.
   static func item(_ target: String) -> URL? {
     if target == "team" { return URL(string: "\(scheme)://team") }

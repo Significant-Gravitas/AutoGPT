@@ -45,7 +45,7 @@ function drawAndroidWidgets(json: string | null) {
   for (const widgetName of ANDROID_WIDGETS) {
     requestWidgetUpdate({
       widgetName,
-      renderWidget: () => androidWidget(widgetName, snapshot),
+      renderWidget: (info) => androidWidget(widgetName, snapshot, info.height),
     }).catch(() => undefined);
   }
 }

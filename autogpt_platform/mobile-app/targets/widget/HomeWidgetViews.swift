@@ -12,7 +12,8 @@ struct HomeWidgetView: View {
       if family == .systemSmall {
         AskOttoTile().widgetURL(askURL)
       } else {
-        NeedsYouList(snapshot: entry.snapshot, askURL: askURL)
+        // A row without its own link (a running workflow) opens Home.
+        NeedsYouList(snapshot: entry.snapshot, askURL: askURL).widgetURL(HomeWidgetLink.home)
       }
     }
     .containerBackground(for: .widget) { Color("$widgetBackground") }
@@ -72,13 +73,17 @@ private struct NeedsYouList: View {
   }
 
   @ViewBuilder private var content: some View {
-    if let snapshot, !snapshot.items.isEmpty {
-      VStack(alignment: .leading, spacing: 6) {
-        ForEach(snapshot.items.prefix(HomeWidgetSnapshot.maxItems)) { item in
-          ItemRow(item: item)
+    if let snapshot {
+      if snapshot.items.isEmpty {
+        Note(text: "Nothing needs you right now.")
+      } else {
+        VStack(alignment: .leading, spacing: 6) {
+          ForEach(snapshot.items.prefix(HomeWidgetSnapshot.maxItems)) { item in
+            ItemRow(item: item)
+          }
         }
+        .privacySensitive()
       }
-      .privacySensitive()
       Spacer(minLength: 0)
       HStack(spacing: 3) {
         Text("Updated")
@@ -87,10 +92,18 @@ private struct NeedsYouList: View {
       .font(.caption2)
       .foregroundStyle(Color("textMuted"))
     } else {
-      Text(snapshot == nil ? "Open AutoGPT to see what needs you." : "Nothing needs you right now.")
-        .font(.footnote)
-        .foregroundStyle(Color("textMuted"))
+      Note(text: "Open AutoGPT to see what needs you.")
     }
+  }
+}
+
+private struct Note: View {
+  let text: String
+
+  var body: some View {
+    Text(text)
+      .font(.footnote)
+      .foregroundStyle(Color("textMuted"))
   }
 }
 
