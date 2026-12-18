@@ -36,6 +36,7 @@ from backend.data.db import prisma
 from backend.data.integrations import Webhook, create_webhook
 from backend.data.model import APIKeyCredentials
 from backend.data.tenancy import tenancy_for_new_row
+from backend.data.user import set_user_credentials
 from backend.integrations.providers import ProviderName
 from backend.integrations.webhooks import _base as webhooks_base
 from backend.integrations.webhooks import utils as webhooks_utils
@@ -62,10 +63,20 @@ async def user_id() -> AsyncIterator[str]:
         try:
             await prisma.integrationwebhook.delete_many(where={"userId": uid})
             await prisma.storelisting.delete_many(where={"owningUserId": uid})
-            await prisma.user.delete_many(where={"id": uid})
-            await prisma.organization.delete_many(
+            orgs = await prisma.organization.find_many(
                 where={"OR": [{"bootstrapUserId": uid}, {"slug": f"team-{uid}"}]}
             )
+            org_ids = [org.id for org in orgs]
+            # A team's or an organization's workflows and entries are theirs,
+            # not the user's, and hold on to the org's teams.
+            await prisma.libraryagent.delete_many(
+                where={"organizationId": {"in": org_ids}}
+            )
+            await prisma.agentgraph.delete_many(
+                where={"organizationId": {"in": org_ids}}
+            )
+            await prisma.user.delete_many(where={"id": uid})
+            await prisma.organization.delete_many(where={"id": {"in": org_ids}})
         finally:
             if connected_here and prisma.is_connected():
                 await prisma.disconnect()
@@ -159,8 +170,12 @@ async def test_an_auto_approval_record_takes_its_runs_org_and_team(user_id):
         data={"name": "Shared", "slug": f"shared-{uuid.uuid4().hex[:8]}"}
     )
     try:
+        await prisma.orgmember.create(
+            data={"orgId": org.id, "userId": user_id, "status": "ACTIVE"}
+        )
         team_id = await _team(org.id, user_id)
-        graph = await _graph(user_id)
+        # A run starts only from a workflow in the library where it runs.
+        graph = await _in_library(user_id, await _graph(user_id, org.id, team_id))
         run = await execution_db.create_graph_execution(
             graph_id=graph.id,
             graph_version=graph.version,
@@ -184,6 +199,8 @@ async def test_an_auto_approval_record_takes_its_runs_org_and_team(user_id):
         )
         assert (record.organizationId, record.teamId) == (org.id, team_id)
     finally:
+        await prisma.libraryagent.delete_many(where={"organizationId": org.id})
+        await prisma.agentgraph.delete_many(where={"organizationId": org.id})
         await prisma.organization.delete_many(where={"id": org.id})
 
 
@@ -291,14 +308,15 @@ async def test_a_store_submission_tags_its_listing_and_version(user_id):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+# A version whose org isn't its listing's and its workflow's (none, or the
+# personal one beside a team org's listing) is one this database refuses
+# (`enforce_store_listing_version_tenancy`), and the org bootstrap tagged the
+# older ones to match, so only versions in their listing's org are tried.
 @pytest.mark.parametrize(
     "listed_in, version_org",
     [
         ("personal", "listing"),
-        ("personal", "none"),
         ("team", "listing"),
-        ("team", "none"),
-        ("team", "personal"),
     ],
 )
 async def test_an_approved_sub_workflow_is_listed_in_its_workflows_org(
@@ -312,9 +330,10 @@ async def test_an_approved_sub_workflow_is_listed_in_its_workflows_org(
     await _creator_profile(user_id)
     team_org_id = await _team_org(user_id) if listed_in == "team" else None
     sub = await _graph(user_id, team_org_id)
-    submission = await _submit(
-        user_id, await _workflow_using(user_id, sub, team_org_id), team_org_id
-    )
+    parent = await _workflow_using(user_id, sub, team_org_id)
+    if team_org_id:
+        await _as_their_own(user_id, sub, parent)
+    submission = await _submit(user_id, parent, team_org_id)
     personal_org_id, _ = await tenancy_for_new_row(user_id, None)
     if version_org != "listing":
         await prisma.storelistingversion.update(
@@ -336,17 +355,14 @@ async def test_an_approved_sub_workflow_is_listed_in_its_workflows_org(
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_sub_workflows_new_version_joins_its_listings_org(user_id, reviewer_id):
-    """A sub-workflow listed from a team org keeps its later versions there, even
-    when the workflow that brings a new one was submitted from the personal org."""
+    """A sub-workflow listed from a team org keeps its later versions there,
+    when another workflow brings a new one."""
     await _creator_profile(user_id)
     team_org_id = await _team_org(user_id)
     sub = await _graph(user_id, team_org_id)
-    await _approve(
-        await _submit(
-            user_id, await _workflow_using(user_id, sub, team_org_id), team_org_id
-        ),
-        reviewer_id,
-    )
+    parent = await _workflow_using(user_id, sub, team_org_id)
+    await _as_their_own(user_id, sub, parent)
+    await _approve(await _submit(user_id, parent, team_org_id), reviewer_id)
     sub_v2 = await graph_db.create_graph(
         graph_db.make_graph_model(
             graph_db.Graph(
@@ -358,10 +374,13 @@ async def test_a_sub_workflows_new_version_joins_its_listings_org(user_id, revie
         organization_id=team_org_id,
     )
 
-    await _approve(
-        await _submit(user_id, await _workflow_using(user_id, sub_v2, None), None),
-        reviewer_id,
-    )
+    # The workflow that brings the new version is the user's own in the team
+    # org too: one in their personal org can't list a sub-workflow it can't
+    # reach there ("Agent composition contains a missing or inaccessible
+    # subgraph").
+    parent_v2 = await _workflow_using(user_id, sub_v2, team_org_id)
+    await _as_their_own(user_id, parent_v2)
+    await _approve(await _submit(user_id, parent_v2, team_org_id), reviewer_id)
 
     sub_listing = await prisma.storelisting.find_first_or_raise(
         where={"agentGraphId": sub.id}, include={"Versions": True}
@@ -644,6 +663,7 @@ async def test_a_webhook_set_up_again_without_an_org_is_reused(user_id, github_t
     webhook is found again in the personal org it was stored in, not
     registered with the provider a second time."""
     credentials, trigger_config = github_trigger
+    await _stored(user_id, credentials)
     register = AsyncMock(return_value=("provider-hook-1", {}))
 
     with patch.object(GithubWebhooksManager, "_register_webhook", register):
@@ -675,6 +695,7 @@ async def test_an_untagged_webhook_is_found_beside_another_orgs(
     beside the user's webhook for the same repo in another org: the provider
     gets no second registration."""
     credentials, trigger_config = github_trigger
+    await _stored(user_id, credentials)
     await _github_webhook(user_id, credentials.id, await _team_org(user_id))
     untagged = await _github_webhook(user_id, credentials.id, None)
     await prisma.integrationwebhook.update_many(
@@ -693,6 +714,13 @@ async def test_an_untagged_webhook_is_found_beside_another_orgs(
     assert found is not None and found.id == untagged.id
     register.assert_not_awaited()
     assert (found.organization_id, found.team_id) == await _personal_tenancy(user_id)
+
+
+async def _stored(user_id: str, credentials: APIKeyCredentials) -> None:
+    """*credentials* in the user's own store in their personal org, where a
+    trigger set up without an org reads them."""
+    personal_org_id, _ = await tenancy_for_new_row(user_id, None)
+    await set_user_credentials(user_id, [credentials], personal_org_id)
 
 
 async def _github_webhook(
@@ -738,6 +766,29 @@ async def _graph(
         organization_id=organization_id,
         team_id=team_id,
     )
+
+
+async def _in_library(user_id: str, graph: graph_db.GraphModel) -> graph_db.GraphModel:
+    """*graph*, in the library where it was saved, as a save puts it there: a
+    run starts only from a workflow in the library where it runs."""
+    with _no_library_background_work():
+        await library_db.create_library_agent(
+            graph,
+            user_id,
+            organization_id=graph.organization_id,
+            team_id=graph.team_id,
+        )
+    return graph
+
+
+async def _as_their_own(user_id: str, *graphs: graph_db.GraphModel) -> None:
+    """Make workflows saved in a team org's home *user_id*'s own, as those
+    saved before a team or organization owned new work there are: the only
+    ones of a team org a person lists in the marketplace."""
+    for graph in graphs:
+        await prisma.agentgraph.update_many(
+            where={"id": graph.id}, data={"userId": user_id, "ownerType": "USER"}
+        )
 
 
 async def _creator_profile(user_id: str) -> None:
@@ -860,7 +911,7 @@ async def _write_graph(user_id: str) -> Tenancy:
 
 
 async def _write_graph_execution(user_id: str) -> Tenancy:
-    graph = await _graph(user_id)
+    graph = await _in_library(user_id, await _graph(user_id))
     run = await execution_db.create_graph_execution(
         graph_id=graph.id,
         graph_version=graph.version,
@@ -938,7 +989,7 @@ async def _write_webhook(user_id: str) -> Tenancy:
 
 
 async def _write_human_review(user_id: str) -> Tenancy:
-    graph = await _graph(user_id)
+    graph = await _in_library(user_id, await _graph(user_id))
     run = await execution_db.create_graph_execution(
         graph_id=graph.id,
         graph_version=graph.version,

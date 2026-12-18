@@ -52,7 +52,14 @@ class _ReachedTheFirstQuery(Exception):
 
 
 def _stop_at_the_first_query(mocker) -> None:
-    """A save's first query reads the stored versions of each graph ID."""
+    """A save's first query reads the stored versions of each graph ID. The
+    lookup before it, of the default team a save into a personal org goes to
+    (`canonical_personal_scope`), keeps the scope it is given here."""
+    mocker.patch.object(
+        graph_db,
+        "canonical_personal_scope",
+        AsyncMock(side_effect=lambda org, team, _tx=None: (org, team)),
+    )
     stored_graphs = mocker.patch.object(graph_db, "AgentGraph")
     stored_graphs.prisma.side_effect = _ReachedTheFirstQuery
 

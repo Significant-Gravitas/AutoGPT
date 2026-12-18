@@ -1337,11 +1337,15 @@ async def _workflow_with_a_sub_workflow(user_id: str) -> GraphModel:
 
 
 async def _in_library_from_the_marketplace(graph: GraphModel, user_id: str) -> None:
+    """*graph* listed from the workspace it was saved in, and added to
+    *user_id*'s library as an entry with no org, which a read naming none
+    finds."""
     listing = await StoreListing.prisma().create(
         data={
             "slug": f"sub-workflow-{uuid4()}",
             "agentGraphId": graph.id,
             "owningUserId": graph.user_id,
+            "owningOrgId": graph.organization_id,
             "hasApprovedVersion": True,
         }
     )
@@ -1351,6 +1355,8 @@ async def _in_library_from_the_marketplace(graph: GraphModel, user_id: str) -> N
             "version": 1,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
+            "organizationId": graph.organization_id,
+            "teamId": graph.team_id,
             "name": graph.name,
             "subHeading": "",
             "description": "",

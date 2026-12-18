@@ -50,7 +50,9 @@ async def make_rows(
     user: str, org: str | None, team: str | None, place: str, *, company: bool
 ) -> Rows:
     """*user*'s rows in *place*. New work in a company organization belongs to
-    its team or the organization; anywhere else, to the user."""
+    its team or the organization; anywhere else, to the user. Without *org*,
+    rows as they were written before organizations, with no org or team:
+    every save tags its rows now, so those are written as they were then."""
     graph = await graph_db.create_graph(
         graph_db.make_graph_model(
             graph_db.Graph(name=f"Workflow {place}", description=""), user
@@ -59,6 +61,10 @@ async def make_rows(
         organization_id=org,
         team_id=team,
     )
+    if org is None:
+        await prisma.agentgraph.update_many(
+            where={"id": graph.id}, data={"organizationId": None, "teamId": None}
+        )
     owner = (
         {"ownerType": OwnerType.TEAM if team else OwnerType.ORG}
         if company
@@ -84,6 +90,10 @@ async def make_rows(
         organization_id=org,
         team_id=team,
     )
+    if org is None:
+        await prisma.agentgraphexecution.update(
+            where={"id": run.id}, data={"organizationId": None, "teamId": None}
+        )
     preset = await prisma.agentpreset.create(
         data={
             "userId": user,

@@ -7,7 +7,6 @@ import prisma.models
 
 from backend.api.features.store import db as store_db
 from backend.data.graph import Graph, create_graph
-from backend.data.personal_scope import canonical_personal_scope
 
 APPROVED = prisma.enums.SubmissionStatus.APPROVED
 PENDING = prisma.enums.SubmissionStatus.PENDING
@@ -106,14 +105,16 @@ async def seed_listing(
     organization_id: str | None = None,
     team_id: str | None = None,
 ) -> list[str]:
-    """Seed a listing and activate its first version if it is approved."""
-    organization_id, team_id = await canonical_personal_scope(organization_id, team_id)
-    await create_graph(
+    """Seed a listing and activate its first version if it is approved. The
+    listing goes where its graph is saved: without an org, the owner's
+    personal org and its default team."""
+    graph = await create_graph(
         Graph(id=graph_id, name=graph_id, description="test"),
         owner,
         organization_id=organization_id,
         team_id=team_id,
     )
+    organization_id, team_id = graph.organization_id, graph.team_id
     listing = await prisma.models.StoreListing.prisma().create(
         data={
             "slug": graph_id,

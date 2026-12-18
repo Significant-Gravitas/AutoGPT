@@ -44,6 +44,10 @@ async def test_an_event_takes_its_chats_org_or_else_the_personal_one(user_id):
     shared = await prisma.organization.create(
         data={"name": "Shared", "slug": f"shared-{user_id}"}
     )
+    # A chat of the user's in an org is one they're an active member of.
+    await prisma.orgmember.create(
+        data={"orgId": shared.id, "userId": user_id, "status": "ACTIVE"}
+    )
     chat = await prisma.chatsession.create(
         data={"userId": user_id, "organizationId": shared.id}
     )

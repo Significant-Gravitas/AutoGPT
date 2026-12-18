@@ -334,6 +334,11 @@ class TestGraphCrudUserIdIsolation:
             mock_tx = MagicMock()
             mock_transaction.return_value.__aenter__ = AsyncMock(return_value=mock_tx)
             mock_transaction.return_value.__aexit__ = AsyncMock(return_value=False)
+            # The personal org the graph is written in: new work there is its
+            # person's.
+            mock_tx.organization.find_unique = AsyncMock(
+                return_value=MagicMock(isPersonal=True)
+            )
 
             from backend.data.graph import Graph, create_graph
 
@@ -719,9 +724,20 @@ class TestChatSessionUserIdIsolation:
         # finds the chat its first send made.
         mock_actions.find_first = AsyncMock(return_value=None)
 
-        with patch(
-            "backend.copilot.db.PrismaChatSession.prisma",
-            return_value=mock_actions,
+        @asynccontextmanager
+        async def their_own_workspace(*args, **kwargs):
+            # The user may work in their personal org, where the chat goes.
+            yield True
+
+        with (
+            patch(
+                "backend.copilot.db.PrismaChatSession.prisma",
+                return_value=mock_actions,
+            ),
+            patch(
+                "backend.copilot.db.live_resource_access_barrier",
+                their_own_workspace,
+            ),
         ):
             from backend.copilot.db import create_chat_session
 

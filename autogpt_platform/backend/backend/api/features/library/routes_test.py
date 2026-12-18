@@ -916,11 +916,13 @@ def test_someone_who_only_views_a_team_runs_none_of_its_presets(
     preset.assert_not_awaited()
 
 
-@pytest.mark.parametrize("billing_role", ["org", "team"])
-def test_a_billing_manager_role_cannot_fork_into_the_organization(
-    mocker: pytest_mock.MockFixture, billing_role: str
+@pytest.mark.parametrize("billing_role", [None, "org", "team"])
+def test_a_fork_lands_in_the_organization_and_team_it_is_made_in(
+    mocker: pytest_mock.MockFixture, billing_role: str | None
 ) -> None:
-    """A fork creates a workflow there, which a billing-only role can't."""
+    """Forked from inside a team org, the copy is that team's, where it runs.
+    A billing manager is a member like any other there
+    (`resource_roles_db_test.py`), so their fork lands there too."""
     app.dependency_overrides[enforce_payment_paywall] = lambda: None
     app.dependency_overrides[get_request_context] = lambda: RequestContext(
         user_id="test-user-id",
@@ -931,33 +933,6 @@ def test_a_billing_manager_role_cannot_fork_into_the_organization(
         is_org_billing_manager=billing_role == "org",
         is_team_admin=False,
         is_team_billing_manager=billing_role == "team",
-        seat_status="ACTIVE",
-    )
-    fork = mocker.patch(
-        "backend.api.features.library.routes.agents.library_db.fork_library_agent",
-        new_callable=AsyncMock,
-    )
-
-    response = client.post("/agents/la-1/fork")
-
-    assert response.status_code == 403
-    fork.assert_not_awaited()
-
-
-def test_a_fork_lands_in_the_organization_and_team_it_is_made_in(
-    mocker: pytest_mock.MockFixture,
-) -> None:
-    """Forked from inside a team org, the copy is that team's, where it runs."""
-    app.dependency_overrides[enforce_payment_paywall] = lambda: None
-    app.dependency_overrides[get_request_context] = lambda: RequestContext(
-        user_id="test-user-id",
-        org_id="test-org",
-        team_id="test-team",
-        is_org_owner=False,
-        is_org_admin=False,
-        is_org_billing_manager=False,
-        is_team_admin=False,
-        is_team_billing_manager=False,
         seat_status="ACTIVE",
     )
     fork = mocker.patch(

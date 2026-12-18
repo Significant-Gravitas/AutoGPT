@@ -331,9 +331,11 @@ async def _key(
         team_id_restriction=team_id,
     )
     if organization_id is None:
-        # Stands in for a key from before organizations, which has none.
+        # Stands in for a key from before organizations, which has no org
+        # and so no team either.
         await APIKey.prisma().update(
-            where={"id": info.id}, data={"organizationId": None}
+            where={"id": info.id},
+            data={"organizationId": None, "teamId": None, "teamIdRestriction": None},
         )
     return Key(id=info.id, plaintext=plaintext)
 
