@@ -88,18 +88,35 @@ class GithubCommentBlock(Block):
 
     @staticmethod
     def _parse_issue_or_pr_url(issue_url: str) -> tuple[str, str, str, str, str, str]:
-        parsed = urlparse(issue_url.strip())
+        raw = issue_url.strip()
+        if "://" not in raw:
+            raw = f"https://{raw}"
+        parsed = urlparse(raw)
         parts = [p for p in parsed.path.strip("/").split("/") if p]
-        if len(parts) < 4 or parts[2] not in ("issues", "pull"):
-            raise ValueError(f"Invalid GitHub issue or pull request URL: {issue_url!r}")
-        return (
-            parsed.scheme or "https",
-            parsed.netloc or "github.com",
-            parts[0],
-            parts[1],
-            parts[2],
-            parts[3],
-        )
+        if (
+            len(parts) >= 5
+            and parts[0] == "repos"
+            and parts[3] in ("issues", "pull", "pulls")
+        ):
+            kind = "pull" if parts[3] in ("pull", "pulls") else "issues"
+            return (
+                parsed.scheme or "https",
+                parsed.netloc or "api.github.com",
+                parts[1],
+                parts[2],
+                kind,
+                parts[4],
+            )
+        if len(parts) >= 4 and parts[2] in ("issues", "pull"):
+            return (
+                parsed.scheme or "https",
+                parsed.netloc or "github.com",
+                parts[0],
+                parts[1],
+                parts[2],
+                parts[3],
+            )
+        raise ValueError(f"Invalid GitHub issue or pull request URL: {issue_url!r}")
 
     @staticmethod
     async def post_comment(
@@ -110,7 +127,12 @@ class GithubCommentBlock(Block):
         scheme, netloc, owner, repo, _kind, number = (
             GithubCommentBlock._parse_issue_or_pr_url(issue_url)
         )
-        comments_url = f"{scheme}://{netloc}/{owner}/{repo}/issues/{number}/comments"
+        if netloc == "api.github.com":
+            comments_url = (
+                f"{scheme}://{netloc}/repos/{owner}/{repo}/issues/{number}/comments"
+            )
+        else:
+            comments_url = f"{scheme}://{netloc}/{owner}/{repo}/issues/{number}/comments"
         response = await api.post(comments_url, json=data)
         comment = response.json()
         return comment["id"], comment["html_url"]
@@ -232,9 +254,15 @@ class GithubReplyToCommentBlock(Block):
                 raise ValueError(
                     "Threaded review-comment replies require a pull request URL."
                 )
+            review_comment_url = (
+                f"{GITHUB_API_URL}/repos/{owner}/{repo}/pulls/comments/{comment_id}"
+            )
+            target_resp = await api.get(review_comment_url)
+            target_comment = target_resp.json()
+            root_comment_id = target_comment.get("in_reply_to_id") or comment_id
             endpoint = (
                 f"{GITHUB_API_URL}/repos/{owner}/{repo}"
-                f"/pulls/{number}/comments/{comment_id}/replies"
+                f"/pulls/{number}/comments/{root_comment_id}/replies"
             )
             response = await api.post(endpoint, json={"body": body_text})
             comment = response.json()
@@ -246,6 +274,16 @@ class GithubReplyToCommentBlock(Block):
         )
         orig_resp = await api.get(orig_endpoint)
         orig_comment = orig_resp.json()
+        orig_issue_url = orig_comment.get("issue_url")
+        if orig_issue_url:
+            _s, _n, c_owner, c_repo, _c_kind, c_number = (
+                GithubCommentBlock._parse_issue_or_pr_url(orig_issue_url)
+            )
+            if (c_owner, c_repo, c_number) != (owner, repo, number):
+                raise ValueError(
+                    f"Comment {comment_id} belongs to {c_owner}/{c_repo}#{c_number}, "
+                    f"not {owner}/{repo}#{number}."
+                )
         orig_body = (orig_comment.get("body") or "").strip()
         author = (orig_comment.get("user") or {}).get("login")
 

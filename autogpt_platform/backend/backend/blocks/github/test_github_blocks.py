@@ -1690,16 +1690,40 @@ class TestGithubReplyToComment:
         assert url == "https://github.com/pull-org/pull-repo/issues/5#issuecomment-10"
         assert api.calls[0][1] == post_url
 
+    def test_post_comment_supports_api_url(self):
+        post_url = "https://api.github.com/repos/pull-org/pull-repo/issues/5/comments"
+        api = _FakeApi(
+            responses={
+                post_url: {
+                    "id": 10,
+                    "html_url": "https://github.com/pull-org/pull-repo/issues/5#issuecomment-10",
+                }
+            }
+        )
+        with mock.patch.object(issues, "get_api", lambda *a, **kw: api):
+            cid, url = asyncio.run(
+                issues.GithubCommentBlock.post_comment(
+                    TEST_CREDENTIALS,
+                    "https://api.github.com/repos/pull-org/pull-repo/issues/5",
+                    "hello",
+                )
+            )
+        assert cid == 10
+        assert url == "https://github.com/pull-org/pull-repo/issues/5#issuecomment-10"
+        assert api.calls[0][1] == post_url
+
     def test_review_comment_reply(self):
+        comment_url = "https://api.github.com/repos/owner/repo/pulls/comments/123"
         reply_url = (
-            "https://api.github.com/repos/owner/repo/pulls/7/comments/123/replies"
+            "https://api.github.com/repos/owner/repo/pulls/7/comments/100/replies"
         )
         api = _FakeApi(
             responses={
+                comment_url: {"id": 123, "in_reply_to_id": 100},
                 reply_url: {
                     "id": 200,
                     "html_url": "https://github.com/owner/repo/pull/7#discussion_r200",
-                }
+                },
             }
         )
         with mock.patch.object(issues, "get_api", lambda *a, **kw: api):
@@ -1714,15 +1738,21 @@ class TestGithubReplyToComment:
             )
         assert cid == 200
         assert url == "https://github.com/owner/repo/pull/7#discussion_r200"
-        assert api.calls[0][0] == "post"
-        assert api.calls[0][1] == reply_url
+        assert api.calls[0][0] == "get"
+        assert api.calls[0][1] == comment_url
+        assert api.calls[1][0] == "post"
+        assert api.calls[1][1] == reply_url
 
     def test_issue_comment_reply_quotes_and_mentions(self):
         orig_url = "https://api.github.com/repos/owner/repo/issues/comments/99"
         post_url = "https://api.github.com/repos/owner/repo/issues/7/comments"
         api = _FakeApi(
             responses={
-                orig_url: {"body": "Line 1\nLine 2", "user": {"login": "alice"}},
+                orig_url: {
+                    "body": "Line 1\nLine 2",
+                    "user": {"login": "alice"},
+                    "issue_url": "https://api.github.com/repos/owner/repo/issues/7",
+                },
                 post_url: {
                     "id": 300,
                     "html_url": "https://github.com/owner/repo/issues/7#issuecomment-300",
@@ -1744,3 +1774,26 @@ class TestGithubReplyToComment:
         assert api.calls[0][1] == orig_url
         assert api.calls[1][1] == post_url
         assert api.calls[1][2]["json"]["body"] == "> Line 1\n> Line 2\n\n@alice On it!"
+
+    def test_issue_comment_reply_rejects_mismatched_issue(self):
+        orig_url = "https://api.github.com/repos/owner/repo/issues/comments/99"
+        api = _FakeApi(
+            responses={
+                orig_url: {
+                    "body": "Other issue",
+                    "user": {"login": "alice"},
+                    "issue_url": "https://api.github.com/repos/owner/repo/issues/8",
+                },
+            }
+        )
+        with mock.patch.object(issues, "get_api", lambda *a, **kw: api):
+            with pytest.raises(ValueError, match="does not|not owner/repo#7"):
+                asyncio.run(
+                    issues.GithubReplyToCommentBlock.reply_to_comment(
+                        TEST_CREDENTIALS,
+                        "https://github.com/owner/repo/issues/7",
+                        99,
+                        "On it!",
+                        comment_type="issue",
+                    )
+                )
