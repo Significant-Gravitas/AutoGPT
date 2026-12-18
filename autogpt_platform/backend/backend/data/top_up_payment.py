@@ -10,14 +10,17 @@ what each payment was for even when the activation never happens. With it:
   (`alert_activation_not_confirmed`);
 - `backend.data.top_up_reconciliation` finds what was paid and activates it;
 - a refund or dispute of such a payment finds its transaction
-  (`unactivated_top_up`), and a disputed one is closed without credits
-  (`close_unactivated_top_up`).
+  (`unactivated_top_up`), and its credits follow the money (`dispute_rule`):
+  only a chargeback for the whole payment, conceded or lost, closes it without
+  credits (`close_unactivated_top_up`).
 
 `backend.data.credit` imports this module, so it must not import that one.
 """
 
 import asyncio
 import logging
+from datetime import datetime
+from enum import Enum
 
 import stripe
 from prisma.enums import CreditTransactionType
@@ -25,7 +28,7 @@ from prisma.models import CreditTransaction, User
 from pydantic import BaseModel, ConfigDict
 
 from backend.data.model import TopUpType
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_client import stripe_call, stripe_list_items
 from backend.util.json import SafeJson
 from backend.util.metrics import DiscordChannel, discord_send_alert
 
@@ -34,12 +37,29 @@ logger = logging.getLogger(__name__)
 TRANSACTION_KEY_METADATA = "credit_transaction_key"
 USER_ID_METADATA = "user_id"
 TOP_UP_TYPE_METADATA = "top_up_type"
-# The key a paid top-up is closed under when its payment was disputed before
-# its credits were ever activated. Nothing activates a transaction by it.
+# The key a paid top-up is closed under when a chargeback took the whole
+# payment before its credits were ever activated. Nothing activates by it.
 NEVER_ACTIVATED_KEY_PREFIX = "TOP-UP-NEVER-ACTIVATED-"
 # An alert is awaited inside a spend in the database manager. One that outlasts
 # the client's call timeout would have the client send the spend again.
 ALERT_TIMEOUT_SECONDS = 15
+# A dispute in one of these leaves the payment with us: an inquiry, open or
+# closed, or a chargeback we won.
+PAYMENT_STAYS_STATUSES: frozenset[str] = frozenset(
+    {"won", "warning_needs_response", "warning_under_review", "warning_closed"}
+)
+MAX_PAYMENT_PAGES = 20
+_PAGE_SIZE = 100
+
+
+class DisputeRule(str, Enum):
+    """What a dispute does to a paid top-up whose credits were never
+    activated (`dispute_rule`)."""
+
+    ACTIVATE = "activate"
+    ACTIVATE_AND_TAKE = "activate_and_take"
+    CLOSE = "close"
+    WAIT = "wait"
 
 
 class UnactivatedTopUp(BaseModel):
@@ -65,6 +85,62 @@ def top_up_payment_metadata(
 
 def never_activated_key(payment_intent_id: str) -> str:
     return f"{NEVER_ACTIVATED_KEY_PREFIX}{payment_intent_id}"
+
+
+def dispute_rule(dispute: stripe.Dispute, paid_cents: int) -> DisputeRule:
+    """A paid top-up's credits follow the money. While the payment stays with
+    us (an inquiry, a won chargeback) they are owed. A chargeback conceded or
+    lost takes what it disputed: all of it closes the top-up without credits,
+    part of it leaves the rest. One still being argued waits for its outcome."""
+    status = str(dispute.status)
+    if status in PAYMENT_STAYS_STATUSES:
+        return DisputeRule.ACTIVATE
+    if status in ("needs_response", "lost"):
+        if dispute.amount >= paid_cents:
+            return DisputeRule.CLOSE
+        return DisputeRule.ACTIVATE_AND_TAKE
+    return DisputeRule.WAIT
+
+
+async def tagged_payments(
+    customer_id: str, since: datetime
+) -> list[stripe.PaymentIntent]:
+    """The customer's payments since *since* whose metadata names a top-up."""
+    page = await stripe_call(
+        stripe.PaymentIntent.list_async,
+        customer=customer_id,
+        created={"gte": int(since.timestamp())},
+        limit=_PAGE_SIZE,
+    )
+    tagged: list[stripe.PaymentIntent] = []
+    listed = 0
+    async for payment in stripe_list_items(page):
+        listed += 1
+        if listed > MAX_PAYMENT_PAGES * _PAGE_SIZE:
+            raise RuntimeError(
+                f"Customer {customer_id} has more than {listed - 1} payments"
+                " to look through"
+            )
+        if payment.metadata.get(TRANSACTION_KEY_METADATA):
+            tagged.append(payment)
+    return tagged
+
+
+async def money_went_back(payment: stripe.PaymentIntent) -> bool:
+    """Whether some of *payment* went back, or may: refunded in any part, or
+    disputed other than by an inquiry or a chargeback we won. The charge is
+    retrieved alone: expanded on the payment, it would carry the billing
+    details into the transaction's metadata."""
+    charge = await stripe_call(stripe.Charge.retrieve_async, str(payment.latest_charge))
+    if charge.refunded or charge.amount_refunded:
+        return True
+    if not charge.disputed:
+        return False
+    disputes = await stripe_call(
+        stripe.Dispute.list_async, payment_intent=str(payment.id), limit=_PAGE_SIZE
+    )
+    statuses = [str(dispute.status) for dispute in disputes.data]
+    return not statuses or any(s not in PAYMENT_STAYS_STATUSES for s in statuses)
 
 
 async def unactivated_top_up(payment_intent_id: str) -> UnactivatedTopUp | None:

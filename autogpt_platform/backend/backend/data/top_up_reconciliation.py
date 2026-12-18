@@ -7,14 +7,22 @@ taken and the credits are not there. Every
 `stripe_top_up_reconcile_interval_minutes` this job takes the inactive top-ups
 old enough for any top-up still in progress to have finished, asks Stripe for
 their customers' payments, and activates each transaction whose tagged payment
-succeeded, once, through the activation a top-up itself uses. Towards Stripe it
-only reads: it never charges, refunds or answers anything.
+succeeded and stayed with us, once, through the activation a top-up itself
+uses. Towards Stripe it only reads: it never charges, refunds or answers
+anything, and it never closes a top-up or takes credits.
 
-A payment refunded or disputed before its credits were activated is left to
-the webhooks, which settle it (`UserCredit._settle_unactivated_top_up`).
+A payment refunded, or under a chargeback that is open or was lost, is left to
+the webhooks (`UserCredit._settle_unactivated_top_up`). One whose disputes
+leave the money with us (an inquiry, a won chargeback) is activated here too,
+so a dispute that ended in our favour can't strand it.
+
+Customers are taken newest candidate first, within `RUN_BUDGET_SECONDS`: a
+paid top-up is among the newest when it first leaves the grace, so old unpaid
+ones can't keep it waiting.
 """
 
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 
 import stripe
@@ -23,13 +31,15 @@ from prisma.models import CreditTransaction, User
 from pydantic import BaseModel
 
 from backend.data.credit import UserCredit
-from backend.data.stripe_client import stripe_call, stripe_list_items
+from backend.data.db import query_raw_with_schema
 from backend.data.top_up_payment import (
     NEVER_ACTIVATED_KEY_PREFIX,
     TOP_UP_TYPE_METADATA,
     TRANSACTION_KEY_METADATA,
     USER_ID_METADATA,
+    money_went_back,
     send_top_up_alert,
+    tagged_payments,
 )
 from backend.util import posthog_client
 from backend.util.posthog_events import PostHogEvent
@@ -42,9 +52,9 @@ GRACE_MINUTES = 10
 # An inactive transaction older than this is left alone: a declined card's
 # stays inactive for good, and every run would ask Stripe about it again.
 WINDOW_DAYS = 30
-MAX_CANDIDATES = 1000
-MAX_PAYMENT_PAGES = 20
-_PAGE_SIZE = 100
+# Customers left when a run has taken this long wait for the next run; the
+# scheduler stops a run at 600 s.
+RUN_BUDGET_SECONDS = 480
 # A customer's payments are listed from this long before their oldest
 # candidate's transaction, which is written just before its charge.
 _LISTED_BEFORE_OLDEST = timedelta(hours=1)
@@ -71,55 +81,94 @@ class TopUpReconciliationSummary(BaseModel):
     left_to_webhooks: int = 0
     needs_attention: list[TopUpNeedingAttention] = []
     errors: int = 0
+    not_reached: int = 0
+
+
+class _Window(BaseModel):
+    """The candidates' creation times: past the grace, inside the window."""
+
+    since: datetime
+    until: datetime
 
 
 async def reconcile_paid_top_ups() -> TopUpReconciliationSummary:
-    """Activate each inactive top-up whose payment succeeded, once."""
-    candidates = await _candidates()
-    summary = TopUpReconciliationSummary(candidates=len(candidates))
-    by_user: dict[str, list[CreditTransaction]] = {}
-    for transaction in candidates:
-        by_user.setdefault(transaction.userId, []).append(transaction)
-    for user_id, transactions in by_user.items():
+    """Activate each inactive top-up whose payment succeeded and stayed with
+    us, once."""
+    started = time.monotonic()
+    now = datetime.now(timezone.utc)
+    window = _Window(
+        since=now - timedelta(days=WINDOW_DAYS),
+        until=now - timedelta(minutes=GRACE_MINUTES),
+    )
+    customers = await _users_newest_first(window)
+    summary = TopUpReconciliationSummary()
+    for reached, user_id in enumerate(customers):
+        if time.monotonic() - started > RUN_BUDGET_SECONDS:
+            summary.not_reached = len(customers) - reached
+            break
         try:
+            transactions = await _candidates_of(user_id, window)
+            summary.candidates += len(transactions)
             await _reconcile_user(user_id, transactions, summary)
         except Exception:
             summary.errors += 1
             logger.exception("reconcile_paid_top_ups: failed for user %s", user_id[:8])
     logger.info(
         "reconcile_paid_top_ups: candidates=%d activated=%d unpaid=%d"
-        " left_to_webhooks=%d needs_attention=%d errors=%d",
+        " left_to_webhooks=%d needs_attention=%d errors=%d not_reached=%d",
         summary.candidates,
         len(summary.activated),
         summary.unpaid,
         summary.left_to_webhooks,
         len(summary.needs_attention),
         summary.errors,
+        summary.not_reached,
     )
     await _alert(summary)
     return summary
 
 
-async def _candidates() -> list[CreditTransaction]:
-    """Inactive top-ups past the grace and inside the window, oldest first.
-    Checkout's are settled by its own webhooks, and a closed one is closed."""
-    now = datetime.now(timezone.utc)
+async def _users_newest_first(window: _Window) -> list[str]:
+    """The users with candidates, the newest candidate first. The filter is
+    `_candidates_of`'s: inactive top-ups in *window*, Checkout's (settled by
+    its own webhooks) and closed ones left out."""
+    rows = await query_raw_with_schema(
+        """
+        SELECT "userId" AS user_id
+        FROM {schema_prefix}"CreditTransaction"
+        WHERE "type" = 'TOP_UP'
+          AND "isActive" = false
+          AND "amount" > 0
+          AND "createdAt" >= ($1::timestamptz AT TIME ZONE 'UTC')
+          AND "createdAt" <= ($2::timestamptz AT TIME ZONE 'UTC')
+          AND NOT starts_with("transactionKey", 'cs_')
+          AND NOT starts_with("transactionKey", $3)
+        GROUP BY "userId"
+        ORDER BY MAX("createdAt") DESC
+        """,
+        window.since,
+        window.until,
+        NEVER_ACTIVATED_KEY_PREFIX,
+    )
+    return [str(row["user_id"]) for row in rows]
+
+
+async def _candidates_of(user_id: str, window: _Window) -> list[CreditTransaction]:
+    """*user_id*'s inactive top-ups in *window*, as `_users_newest_first`
+    finds them."""
     return await CreditTransaction.prisma().find_many(
         where={
+            "userId": user_id,
             "type": CreditTransactionType.TOP_UP,
             "isActive": False,
             "amount": {"gt": 0},
-            "createdAt": {
-                "gte": now - timedelta(days=WINDOW_DAYS),
-                "lte": now - timedelta(minutes=GRACE_MINUTES),
-            },
+            "createdAt": {"gte": window.since, "lte": window.until},
             "NOT": [
                 {"transactionKey": {"startswith": "cs_"}},
                 {"transactionKey": {"startswith": NEVER_ACTIVATED_KEY_PREFIX}},
             ],
         },
         order={"createdAt": "asc"},
-        take=MAX_CANDIDATES,
     )
 
 
@@ -129,9 +178,9 @@ async def _reconcile_user(
     summary: TopUpReconciliationSummary,
 ) -> None:
     user = await User.prisma().find_unique(where={"id": user_id})
-    if user is None or not user.stripeCustomerId:
+    if not transactions or user is None or not user.stripeCustomerId:
         return
-    payments = await _tagged_payments(
+    payments = await tagged_payments(
         user.stripeCustomerId,
         min(t.createdAt for t in transactions) - _LISTED_BEFORE_OLDEST,
     )
@@ -156,11 +205,11 @@ async def _reconcile_transaction(
     payment = _the_payment(transaction, paid, summary)
     if payment is None:
         return
-    if await _refunded_or_disputed(payment):
+    if await money_went_back(payment):
         summary.left_to_webhooks += 1
         logger.info(
-            "reconcile_paid_top_ups: %s was refunded or disputed; its webhook"
-            " settles it",
+            "reconcile_paid_top_ups: %s was refunded or is under a chargeback;"
+            " its webhook settles it",
             payment.id,
         )
         return
@@ -220,40 +269,12 @@ def _the_payment(
     return None
 
 
-async def _tagged_payments(
-    customer_id: str, since: datetime
-) -> list[stripe.PaymentIntent]:
-    """The customer's payments since *since* whose metadata names a top-up."""
-    page = await stripe_call(
-        stripe.PaymentIntent.list_async,
-        customer=customer_id,
-        created={"gte": int(since.timestamp())},
-        limit=_PAGE_SIZE,
-    )
-    tagged: list[stripe.PaymentIntent] = []
-    listed = 0
-    async for payment in stripe_list_items(page):
-        listed += 1
-        if listed > MAX_PAYMENT_PAGES * _PAGE_SIZE:
-            raise RuntimeError(
-                f"Customer {customer_id} has more than {listed - 1} payments"
-                " to look through"
-            )
-        if payment.metadata.get(TRANSACTION_KEY_METADATA):
-            tagged.append(payment)
-    return tagged
-
-
-async def _refunded_or_disputed(payment: stripe.PaymentIntent) -> bool:
-    """Read from the charge itself, retrieved alone: expanded on the payment,
-    it would carry the billing details into the transaction's metadata."""
-    charge = await stripe_call(stripe.Charge.retrieve_async, str(payment.latest_charge))
-    return bool(charge.refunded or charge.amount_refunded or charge.disputed)
-
-
 async def _alert(summary: TopUpReconciliationSummary) -> None:
     """One message a run: what was activated, and what needs a person."""
-    if not (summary.activated or summary.needs_attention or summary.errors):
+    needs_a_person = bool(
+        summary.needs_attention or summary.errors or summary.not_reached
+    )
+    if not (summary.activated or needs_a_person):
         return
     lines = [
         f"- `{a.transaction_key}` paid by `{a.payment_intent_id}`: activated"
@@ -268,7 +289,8 @@ async def _alert(summary: TopUpReconciliationSummary) -> None:
             f"- {summary.errors} user(s) could not be reconciled; see the logs"
             " for reconcile_paid_top_ups"
         )
-    needs_a_person = bool(summary.needs_attention or summary.errors)
+    if summary.not_reached:
+        lines.append(f"- {summary.not_reached} customer(s) not reached this run")
     await send_top_up_alert(
         f"💳 **Paid top-ups reconciled: {len(summary.activated)} activated"
         + (", some need a person**\n" if needs_a_person else "**\n")

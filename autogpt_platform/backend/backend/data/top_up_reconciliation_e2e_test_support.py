@@ -4,9 +4,10 @@ test's own process at the API base the Stripe SDK is pointed at.
 
 It models what those flows call: each customer's one card, off-session
 charges (succeeded, or declined for a customer the test marks), listing and
-reading payments and their charges, and accepting a dispute. It keeps every
-request, so a test reads "one charge" and "nothing written" from it. Anything
-else is answered 404 "Not modelled", and kept too."""
+reading payments and their charges, listing a payment's disputes, and
+accepting a dispute. It keeps every request, so a test reads "one charge" and
+"nothing written" from it. Anything else is answered 404 "Not modelled", and
+kept too."""
 
 import json
 import threading
@@ -40,6 +41,7 @@ class FakeStripe:
         self._charged: list[tuple[str, str]] = []
         self._payments: dict[str, dict[str, Any]] = {}
         self._charges: dict[str, dict[str, Any]] = {}
+        self._disputes: dict[str, dict[str, Any]] = {}
         self._declining: set[str] = set()
         self._lock = threading.Lock()
         self._holding = False
@@ -73,13 +75,39 @@ class FakeStripe:
             charge["refunded"] = charge["amount_refunded"] >= charge["amount"]
         return f"re_{uuid4().hex[:24]}"
 
-    def dispute(self, payment_id: str) -> str:
-        """Dispute a payment's charge, as the cardholder's bank does."""
+    def dispute(
+        self,
+        payment_id: str,
+        status: str = "needs_response",
+        amount: int | None = None,
+        listed: bool = True,
+    ) -> str:
+        """Dispute a payment's charge, as the cardholder's bank does: the
+        charge reads disputed, and the dispute is listed for the payment
+        unless *listed* is false."""
+        dispute_id = f"dp_{uuid4().hex[:24]}"
         with self._lock:
-            self._charges[self._payments[payment_id]["latest_charge"]][
-                "disputed"
-            ] = True
-        return f"dp_{uuid4().hex[:24]}"
+            payment = self._payments[payment_id]
+            charge = self._charges[payment["latest_charge"]]
+            charge["disputed"] = True
+            if listed:
+                self._disputes[dispute_id] = {
+                    "id": dispute_id,
+                    "object": "dispute",
+                    "amount": payment["amount"] if amount is None else amount,
+                    "currency": "usd",
+                    "status": status,
+                    "payment_intent": payment_id,
+                    "charge": charge["id"],
+                    "livemode": False,
+                }
+        return dispute_id
+
+    def set_dispute_status(self, dispute_id: str, status: str) -> None:
+        """Move a dispute on, as its bank or a person answering it in Stripe
+        does."""
+        with self._lock:
+            self._disputes[dispute_id]["status"] = status
 
     def name_another_payer(self, payment_id: str, user_id: str) -> None:
         """Make a payment's metadata name *user_id* as its payer."""
@@ -149,13 +177,35 @@ class FakeStripe:
             return self._read(self._payments, parts[2])
         if method == "GET" and parts[:2] == ["v1", "charges"] and len(parts) == 3:
             return self._read_charge(parts[2])
+        if method == "GET" and path == "/v1/disputes":
+            return 200, self._list_disputes(fields)
         if (
             method == "POST"
             and parts[:2] == ["v1", "disputes"]
             and parts[3:] == ["close"]
         ):
-            return 200, {"id": parts[2], "object": "dispute", "status": "lost"}
+            return 200, self._close_dispute(parts[2])
         return 404, _error("invalid_request_error", f"Not modelled: {method} {path}")
+
+    def _list_disputes(self, fields: dict[str, str]) -> dict[str, Any]:
+        with self._lock:
+            listed = [
+                dict(d)
+                for d in self._disputes.values()
+                if d["payment_intent"] == fields.get("payment_intent")
+            ]
+        return _listed("/v1/disputes", listed)
+
+    def _close_dispute(self, dispute_id: str) -> dict[str, Any]:
+        """Accepting a dispute: a chargeback is lost, an inquiry closed."""
+        with self._lock:
+            dispute = self._disputes.get(dispute_id)
+            if dispute is None:
+                return {"id": dispute_id, "object": "dispute", "status": "lost"}
+            dispute["status"] = (
+                "warning_closed" if dispute["status"].startswith("warning_") else "lost"
+            )
+            return dict(dispute)
 
     def _charge(self, fields: dict[str, str]) -> tuple[int, Any]:
         customer = fields["customer"]

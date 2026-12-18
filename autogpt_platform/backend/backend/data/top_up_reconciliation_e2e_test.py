@@ -12,10 +12,17 @@ What the platform owes such a payment, test by test:
 1. It is reported once, naming its transaction and its payment and nothing
    about the card or the person; the reconciliation job then activates it
    exactly once, with one charge; a second run changes nothing.
-2. A dispute of it is accepted, and the top-up closed without credits.
-3. The same holds when the dispute lands while the job is activating it.
+2. Through every dispute its credits follow the money: a chargeback for all
+   of it closes the top-up without credits, one for part of it takes that
+   part, and an inquiry or a won chargeback leaves the credits; nothing is
+   ever contested.
+3. A chargeback landing while the job is activating it still closes it
+   without credits.
 4. A refund of it activates it and takes the refund back, as for any top-up.
 5. The job leaves alone everything it must not activate.
+6. The job finishes one whose dispute left the payment with us, with no
+   webhook.
+7. Older unpaid top-ups can't keep a paid one waiting.
 
 The one stand-in for the platform's own code is the Discord post: delivery is
 a gateway login with no API base to point a fake at, so the test records what
@@ -30,6 +37,7 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
@@ -217,47 +225,113 @@ async def test_a_paid_top_up_left_inactive_is_reported_once_and_activated_once(
 
 
 # ---------------------------------------------------------------------------
-# 2. A dispute
+# 2. Disputes
 # ---------------------------------------------------------------------------
 
 
-async def test_a_dispute_of_a_paid_top_up_left_inactive_is_accepted_without_credits(
+class DisputeCase(BaseModel):
+    """A dispute of a paid-but-inactive top-up, as its two events carry it."""
+
+    created: str
+    amount: int
+    closed: str
+    # What the account holds before the spend that starts the top-up.
+    granted: int = TOP_UP
+
+
+DISPUTE_CASES = {
+    "full chargeback": DisputeCase(
+        created="needs_response", amount=TOP_UP, closed="lost"
+    ),
+    # Nothing left after the spend, so the dispute handling's own take would
+    # be refused by its balance floor and answered with evidence instead.
+    "partial chargeback": DisputeCase(
+        created="needs_response", amount=600, closed="lost", granted=COST
+    ),
+    "inquiry, closed": DisputeCase(
+        created="warning_needs_response", amount=TOP_UP, closed="warning_closed"
+    ),
+    "inquiry, lost": DisputeCase(
+        created="warning_needs_response", amount=TOP_UP, closed="lost"
+    ),
+    "answered by hand, won": DisputeCase(
+        created="under_review", amount=TOP_UP, closed="won"
+    ),
+    "answered by hand, lost": DisputeCase(
+        created="under_review", amount=TOP_UP, closed="lost"
+    ),
+}
+
+
+async def test_a_disputed_top_up_left_inactive_keeps_the_credits_its_payment_kept(
     fake_stripe: FakeStripe, discord: list[str], client: httpx.AsyncClient
 ):
-    account = await _an_account()
+    """Each dispute, end to end: its created event, a job run, its closed
+    event, a job run. Where each top-up stands after every step: the credits
+    follow the money. A chargeback for all of it closes the top-up without
+    credits, one for part of it takes that part, and an inquiry or a won
+    chargeback leaves them; nothing is ever contested."""
+    accounts = {case: await _an_account() for case in DISPUTE_CASES}
     try:
-        payment_id = await _paid_but_left_inactive(fake_stripe, account)
-        dispute_id = fake_stripe.dispute(payment_id)
-        disputed = await _stripe_event(
-            client, "charge.dispute.created", _dispute(dispute_id, payment_id)
+        payments = await _paid_but_left_inactive(
+            fake_stripe, accounts, {c: d.granted for c, d in DISPUTE_CASES.items()}
         )
-        await _past_the_grace(account.id)
-        await reconcile_paid_top_ups()
-        lost = await _stripe_event(
-            client, "charge.dispute.closed", _dispute(dispute_id, payment_id, "lost")
-        )
-        outcome = {
-            "answered": (disputed.status_code, lost.status_code),
-            "dispute accepted": _dispute_writes(fake_stripe, dispute_id),
-            "charges": len(fake_stripe.charges(account.customer)),
-            "balance": await UserCredit().get_credits(account.id),
-            "ledger": await _ledger(account.id),
+        disputes = {
+            case: fake_stripe.dispute(payments[case], d.created, d.amount)
+            for case, d in DISPUTE_CASES.items()
         }
+        steps = await _dispute_steps(fake_stripe, client, accounts, payments, disputes)
     finally:
-        await _delete(account)
+        for account in accounts.values():
+            await _delete(account)
 
-    assert outcome == {
-        "answered": (200, 200),
-        "dispute accepted": [f"/v1/disputes/{dispute_id}/close"],
-        "charges": 1,
-        "balance": TOP_UP - COST,
-        "ledger": sorted(
-            [
-                ("GRANT", TOP_UP, True),
-                ("USAGE", -COST, True),
-                (f"TOP_UP closed: TOP-UP-NEVER-ACTIVATED-{payment_id}", TOP_UP, False),
-            ]
-        ),
+    full, part = TOP_UP - COST, COST - COST
+    closed, active = "closed without credits", "active, keyed by its payment"
+    inactive = "inactive, keyed as the top-up"
+    accepted = {case: [f"/v1/disputes/{disputes[case]}/close"] for case in disputes}
+    assert steps == {
+        "full chargeback": {
+            "created": (200, full, closed, []),
+            "job": (full, closed, []),
+            "closed": (200, full, closed, []),
+            "job again": (full, closed, []),
+            "at Stripe": accepted["full chargeback"],
+        },
+        "partial chargeback": {
+            "created": (200, part + TOP_UP - 600, active, [-600]),
+            "job": (part + TOP_UP - 600, active, [-600]),
+            "closed": (200, part + TOP_UP - 600, active, [-600]),
+            "job again": (part + TOP_UP - 600, active, [-600]),
+            "at Stripe": accepted["partial chargeback"],
+        },
+        "inquiry, closed": {
+            "created": (200, full + TOP_UP, active, []),
+            "job": (full + TOP_UP, active, []),
+            "closed": (200, full + TOP_UP, active, []),
+            "job again": (full + TOP_UP, active, []),
+            "at Stripe": accepted["inquiry, closed"],
+        },
+        "inquiry, lost": {
+            "created": (200, full + TOP_UP, active, []),
+            "job": (full + TOP_UP, active, []),
+            "closed": (200, full, active, [-TOP_UP]),
+            "job again": (full, active, [-TOP_UP]),
+            "at Stripe": accepted["inquiry, lost"],
+        },
+        "answered by hand, won": {
+            "created": (200, full, inactive, []),
+            "job": (full, inactive, []),
+            "closed": (200, full + TOP_UP, active, []),
+            "job again": (full + TOP_UP, active, []),
+            "at Stripe": [],
+        },
+        "answered by hand, lost": {
+            "created": (200, full, inactive, []),
+            "job": (full, inactive, []),
+            "closed": (200, full, closed, []),
+            "job again": (full, closed, []),
+            "at Stripe": [],
+        },
     }
 
 
@@ -274,7 +348,7 @@ async def test_a_dispute_landing_while_the_job_activates_still_closes_it_without
     only then does the job hear the charge was clean, and goes on to activate."""
     account = await _an_account()
     try:
-        payment_id = await _paid_but_left_inactive(fake_stripe, account)
+        payment_id = await _one_paid_but_left_inactive(fake_stripe, account)
         await _past_the_grace(account.id)
         fake_stripe.hold_charge_reads()
         job = asyncio.create_task(reconcile_paid_top_ups())
@@ -320,7 +394,7 @@ async def test_a_refund_of_a_paid_top_up_left_inactive_activates_it_and_takes_th
 ):
     account = await _an_account()
     try:
-        payment_id = await _paid_but_left_inactive(fake_stripe, account)
+        payment_id = await _one_paid_but_left_inactive(fake_stripe, account)
         refund_id = fake_stripe.refund(payment_id, refunded)
         first = await _stripe_event(
             client, "refund.created", _refund(refund_id, payment_id, refunded)
@@ -369,24 +443,24 @@ async def test_the_job_leaves_alone_every_top_up_it_must_not_activate(
         "still inside the grace",
         "its charge was refunded, no webhook yet",
         "its charge was disputed, no webhook yet",
+        "its chargeback was lost, no webhook",
+        "its charge reads disputed, no dispute listed",
         "its payment names another user",
         "a Checkout top-up",
     ]
     accounts = {case: await _an_account() for case in cases}
     try:
         fake_stripe.decline(accounts["its card was declined"].customer)
-        charged = [a for c, a in accounts.items() if c != "a Checkout top-up"]
-        for account in charged:
-            await _ready_for_an_automatic_top_up(account)
-        async with _activation_refused(*(a.id for a in charged)):
-            await asyncio.gather(*(_spend(a) for a in charged))
-        payment = {
-            case: fake_stripe.payments_charged(account.customer)[0]
-            for case, account in accounts.items()
-            if account in charged
-        }
+        payment = await _paid_but_left_inactive(
+            fake_stripe,
+            {c: a for c, a in accounts.items() if c != "a Checkout top-up"},
+        )
         fake_stripe.refund(payment["its charge was refunded, no webhook yet"], TOP_UP)
         fake_stripe.dispute(payment["its charge was disputed, no webhook yet"])
+        fake_stripe.dispute(payment["its chargeback was lost, no webhook"], "lost")
+        fake_stripe.dispute(
+            payment["its charge reads disputed, no dispute listed"], listed=False
+        )
         fake_stripe.name_another_payer(
             payment["its payment names another user"], str(uuid4())
         )
@@ -416,6 +490,73 @@ async def test_the_job_leaves_alone_every_top_up_it_must_not_activate(
 
 
 # ---------------------------------------------------------------------------
+# 6. A dispute that left the money with us, with no webhook
+# ---------------------------------------------------------------------------
+
+
+async def test_the_job_finishes_a_top_up_whose_dispute_left_the_payment_with_us(
+    fake_stripe: FakeStripe, discord: list[str]
+):
+    """A chargeback we won, a closed inquiry and an open one: the payment is
+    ours, so the job activates each top-up although no webhook ever came."""
+    statuses = ["won", "warning_closed", "warning_needs_response"]
+    accounts = {status: await _an_account() for status in statuses}
+    try:
+        payments = await _paid_but_left_inactive(fake_stripe, accounts)
+        for status, account in accounts.items():
+            fake_stripe.dispute(payments[status], status)
+            await _past_the_grace(account.id)
+        mark = fake_stripe.mark()
+        await reconcile_paid_top_ups()
+        outcome = {
+            status: (
+                await UserCredit().get_credits(account.id),
+                [_state(t, payments[status]) for t in await _top_ups(account.id)],
+            )
+            for status, account in accounts.items()
+        }
+        written = fake_stripe.writes_since(mark)
+    finally:
+        for account in accounts.values():
+            await _delete(account)
+
+    assert {"outcome": outcome, "written at Stripe": written} == {
+        "outcome": {
+            status: (TOP_UP - COST + TOP_UP, ["active, keyed by its payment"])
+            for status in statuses
+        },
+        "written at Stripe": [],
+    }
+
+
+# ---------------------------------------------------------------------------
+# 7. Old unpaid top-ups can't keep a paid one waiting
+# ---------------------------------------------------------------------------
+
+
+async def test_older_unpaid_top_ups_cannot_keep_a_paid_one_waiting(
+    fake_stripe: FakeStripe, discord: list[str]
+):
+    """1,001 unpaid top-ups two days old on one account, and a newer paid one
+    on another: one run of the job activates the paid one."""
+    crowd, payer = await _an_account(), await _an_account()
+    try:
+        payment_id = await _one_paid_but_left_inactive(fake_stripe, payer)
+        await _past_the_grace(payer.id)
+        await _unpaid_top_ups(crowd, 1001, timedelta(days=2))
+        await reconcile_paid_top_ups()
+        outcome = (
+            await UserCredit().get_credits(payer.id),
+            [_state(t, payment_id) for t in await _top_ups(payer.id)],
+        )
+    finally:
+        await _delete(crowd)
+        await _delete(payer)
+
+    assert outcome == (TOP_UP - COST + TOP_UP, ["active, keyed by its payment"])
+
+
+# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
@@ -436,9 +577,12 @@ async def _an_account() -> Account:
     return Account(id=user_id, email=email, name=name, customer=customer)
 
 
-async def _ready_for_an_automatic_top_up(account: Account) -> None:
-    """Credits to spend, and an automatic top-up that a spend of `COST` starts."""
-    await UserCredit().grant_credits(account.id, TOP_UP, "Credits to spend")
+async def _ready_for_an_automatic_top_up(
+    account: Account, granted: int = TOP_UP
+) -> None:
+    """*granted* credits to spend, and an automatic top-up of `TOP_UP` that a
+    spend of `COST` starts."""
+    await UserCredit().grant_credits(account.id, granted, "Credits to spend")
     await set_auto_top_up(account.id, AutoTopUpConfig(threshold=TOP_UP, amount=TOP_UP))
 
 
@@ -453,14 +597,109 @@ async def _spend(account: Account) -> int:
     )
 
 
-async def _paid_but_left_inactive(fake: FakeStripe, account: Account) -> str:
-    """An automatic top-up whose card was charged and whose activation the
-    database refused; the database is then back. The payment's id."""
-    await _ready_for_an_automatic_top_up(account)
-    async with _activation_refused(account.id):
-        await _spend(account)
-    [payment_id] = fake.payments_charged(account.customer)
-    return payment_id
+async def _paid_but_left_inactive(
+    fake: FakeStripe,
+    accounts: dict[str, Account],
+    granted: dict[str, int] | None = None,
+) -> dict[str, str]:
+    """For each account, an automatic top-up whose card was charged and whose
+    activation the database refused, all at once; the database is then back.
+    Each account's payment, by the same key."""
+    for key, account in accounts.items():
+        await _ready_for_an_automatic_top_up(account, (granted or {}).get(key, TOP_UP))
+    async with _activation_refused(*(a.id for a in accounts.values())):
+        await asyncio.gather(*(_spend(a) for a in accounts.values()))
+    return {key: fake.payments_charged(a.customer)[0] for key, a in accounts.items()}
+
+
+async def _one_paid_but_left_inactive(fake: FakeStripe, account: Account) -> str:
+    return (await _paid_but_left_inactive(fake, {account.id: account}))[account.id]
+
+
+async def _unpaid_top_ups(account: Account, count: int, age: timedelta) -> None:
+    """*count* automatic top-ups of *account*, *age* old, that never got paid:
+    inactive, as a declined card leaves each."""
+    created = datetime.now(timezone.utc) - age
+    await CreditTransaction.prisma().create_many(
+        data=[
+            {
+                "transactionKey": f"AUTO-TOP-UP-{account.id}-run-{run}",
+                "userId": account.id,
+                "amount": TOP_UP,
+                "type": CreditTransactionType.TOP_UP,
+                "isActive": False,
+                "runningBalance": 0,
+                "createdAt": created,
+                "metadata": SafeJson({"reason": "Auto top up"}),
+            }
+            for run in range(count)
+        ]
+    )
+
+
+async def _dispute_steps(
+    fake: FakeStripe,
+    client: httpx.AsyncClient,
+    accounts: dict[str, Account],
+    payments: dict[str, str],
+    disputes: dict[str, str],
+) -> dict[str, dict[str, Any]]:
+    """Each case's dispute (`DISPUTE_CASES`) step by step, and where its
+    top-up stands after each step: answered, balance, top-up, credits taken."""
+    steps: dict[str, dict[str, Any]] = {case: {} for case in DISPUTE_CASES}
+
+    async def event(case: str, kind: str, status: str) -> tuple[Any, ...]:
+        data = _dispute(
+            disputes[case], payments[case], status, DISPUTE_CASES[case].amount
+        )
+        answer = await _stripe_event(client, kind, data)
+        return (answer.status_code, *await stand(case))
+
+    async def stand(case: str) -> tuple[Any, ...]:
+        return await _standing(accounts[case], payments[case], disputes[case])
+
+    for case, dispute in DISPUTE_CASES.items():
+        steps[case]["created"] = await event(
+            case, "charge.dispute.created", dispute.created
+        )
+    for account in accounts.values():
+        await _past_the_grace(account.id)
+    await reconcile_paid_top_ups()
+    for case in DISPUTE_CASES:
+        steps[case]["job"] = await stand(case)
+    for case, dispute in DISPUTE_CASES.items():
+        fake.set_dispute_status(disputes[case], dispute.closed)
+        steps[case]["closed"] = await event(
+            case, "charge.dispute.closed", dispute.closed
+        )
+    await reconcile_paid_top_ups()
+    for case in DISPUTE_CASES:
+        steps[case]["job again"] = await stand(case)
+        steps[case]["at Stripe"] = _dispute_writes(fake, disputes[case])
+    return steps
+
+
+async def _standing(
+    account: Account, payment_id: str, dispute_id: str
+) -> tuple[int, str, list[Any]]:
+    """The balance, the top-up's state, and the credits taken back: by the
+    dispute (its amount), or under any other key (named)."""
+    [top_up] = await _top_ups(account.id)
+    refunds = await CreditTransaction.prisma().find_many(
+        where={"userId": account.id, "type": CreditTransactionType.REFUND}
+    )
+    return (
+        await UserCredit().get_credits(account.id),
+        _state(top_up, payment_id),
+        [
+            (
+                r.amount
+                if r.transactionKey == dispute_id
+                else f"{r.transactionKey}: {r.amount}"
+            )
+            for r in refunds
+        ],
+    )
 
 
 async def _a_checkout_top_up_with_a_tagged_payment(
@@ -564,12 +803,15 @@ async def _stripe_event(
 
 
 def _dispute(
-    dispute_id: str, payment_id: str, status: str = "needs_response"
+    dispute_id: str,
+    payment_id: str,
+    status: str = "needs_response",
+    amount: int = TOP_UP,
 ) -> dict[str, Any]:
     return {
         "id": dispute_id,
         "object": "dispute",
-        "amount": TOP_UP,
+        "amount": amount,
         "currency": "usd",
         "status": status,
         "reason": "product_not_received",

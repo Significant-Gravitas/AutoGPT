@@ -70,10 +70,12 @@ from backend.data.subscription_upgrade_models import (
     UpgradePreviewUnavailable,
 )
 from backend.data.top_up_payment import (
+    DisputeRule,
     accept_open_dispute,
     alert_activation_not_confirmed,
     close_unactivated_top_up,
     closed_without_credits,
+    dispute_rule,
     top_up_payment_metadata,
     unactivated_top_up,
 )
@@ -1059,6 +1061,9 @@ class UserCredit(UserCreditBase):
             return
 
         if isinstance(request, stripe.Dispute) and request.status != "lost":
+            # Nothing to take, but a paid top-up never activated is now owed.
+            if request.payment_intent:
+                await self._settle_unactivated_top_up(request)
             logger.warning(
                 f"Skip processing dispute #{request.id} with status {request.status}"
             )
@@ -1284,27 +1289,73 @@ class UserCredit(UserCreditBase):
         self, request: stripe.Refund | stripe.Dispute
     ) -> bool:
         """Settle *request* against a paid top-up whose credits were never
-        activated: a dispute closes the top-up without credits and is
-        accepted, since the customer never had them; a refund activates it,
-        for the refund to be taken back as from any top-up. True when the
-        payment was such a top-up, whatever was left to do."""
+        activated. Its credits follow the money (`dispute_rule`): a refund, an
+        inquiry or a won chargeback activates it, then the existing handling
+        runs as for any top-up; a chargeback for part of the payment also takes
+        that part; one for all of it closes the top-up without credits and is
+        accepted. True when the payment was such a top-up."""
         payment_intent_id = str(request.payment_intent)
         top_up = await unactivated_top_up(payment_intent_id)
         if top_up is None:
-            if not await closed_without_credits(payment_intent_id):
-                return False
-        elif isinstance(request, stripe.Refund) and not top_up.account_erased:
-            await self.activate_paid_top_up(
-                top_up.transaction.userId,
-                top_up.transaction.transactionKey,
-                top_up.payment_intent,
-            )
+            return await self._settled_before(request, payment_intent_id)
+        rule = (
+            DisputeRule.ACTIVATE
+            if isinstance(request, stripe.Refund)
+            else dispute_rule(request, top_up.payment_intent.amount)
+        )
+        if top_up.account_erased:
+            rule = DisputeRule.CLOSE  # Nobody is left to credit.
+        if rule == DisputeRule.WAIT:
             return True
-        elif not await close_unactivated_top_up(top_up, request.id):
-            return True  # Activated first: handled as for any top-up.
+        if rule == DisputeRule.CLOSE:
+            # False when it was activated first: handled as for any top-up.
+            closed = await close_unactivated_top_up(top_up, request.id)
+            if closed and isinstance(request, stripe.Dispute):
+                await accept_open_dispute(request)
+            return True
+        await self.activate_paid_top_up(
+            top_up.transaction.userId,
+            top_up.transaction.transactionKey,
+            top_up.payment_intent,
+        )
+        if rule == DisputeRule.ACTIVATE_AND_TAKE and isinstance(
+            request, stripe.Dispute
+        ):
+            await self._take_disputed_credits(top_up.transaction.userId, request)
+        return True
+
+    async def _settled_before(
+        self, request: stripe.Refund | stripe.Dispute, payment_intent_id: str
+    ) -> bool:
+        """Whether *payment_intent_id*'s top-up was closed without credits
+        earlier; a dispute still waiting for us is then accepted."""
+        if not await closed_without_credits(payment_intent_id):
+            return False
         if isinstance(request, stripe.Dispute):
+            if request.status == "won":
+                # Our close is irreversible, so this needs a person.
+                logger.error(
+                    f"Dispute {request.id} of payment {payment_intent_id} was won,"
+                    " but its top-up was closed without credits; settle it by hand"
+                )
             await accept_open_dispute(request)
         return True
+
+    async def _take_disputed_credits(self, user_id: str, dispute: stripe.Dispute):
+        """Take, once, the credits a chargeback for part of a top-up took back,
+        under the dispute's id, which the dispute handling then finds as its
+        own. No floor: they were added a moment ago, by this very payment."""
+        try:
+            await self._add_transaction(
+                user_id=user_id,
+                amount=-dispute.amount,
+                transaction_type=CreditTransactionType.REFUND,
+                transaction_key=dispute.id,
+                metadata=SafeJson(dispute),
+                fail_insufficient_credits=False,
+            )
+        except UniqueViolationError:
+            pass  # Taken already, by an earlier delivery.
 
     async def _paid_invoice_without_credits(self, payment_intent_id: str) -> bool:
         # With the grant on, a paid subscription invoice buys credits too.
