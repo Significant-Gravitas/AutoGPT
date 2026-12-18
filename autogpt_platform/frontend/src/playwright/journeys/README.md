@@ -551,8 +551,10 @@ with a stand-in that keeps its contract: the `CookieConsent` cookie, `-1` for a
 visitor outside every region (`outsideRegions: true`), `window.Cookiebot`
 with `hasResponse` and `renew()`, its events, and asking again over an answer
 stored under an older banner version (`askAgain()`, from the next page load).
-`answerBanner(page, answer)` answers its banner as a person would, and
-`openCookieSettings(page)` reopens it from Settings, Account.
+`answerBanner(page, answer)` answers its banner as a person would,
+`expectAnsweredOutsideRegions(page)` waits for the `-1` a visitor outside every
+region gets with no banner, and `openCookieSettings(page)` reopens it from
+Settings, Account.
 
 `marketing-consent-journey.spec.ts` sweeps every consent state over every way
 in (sign-up with the form, through the email link and from an OAuth sign-up's

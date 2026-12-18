@@ -74,6 +74,18 @@ export async function expectBannerAsking(page: Page) {
 }
 
 /**
+ * Waits for Cookiebot to answer for a visitor outside every region it asks
+ * in: once uc.js has loaded it stores `-1`, with no banner to wait for.
+ */
+export async function expectAnsweredOutsideRegions(page: Page) {
+  await expect
+    .poll(() => storedStamp(page), {
+      message: "Cookiebot storing -1 for a visitor outside every region",
+    })
+    .toBe("-1");
+}
+
+/**
  * Answers the banner as a person would, waits for Cookiebot to store it, and
  * returns when it was given (the cookie's `utc`).
  */

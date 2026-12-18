@@ -9,6 +9,7 @@ import {
 import { captureAnalytics, type CapturedEvent } from "./analytics-capture";
 import {
   answerBanner,
+  expectAnsweredOutsideRegions,
   expectBannerAsking,
   openCookieSettings,
   installCookiebot,
@@ -426,7 +427,10 @@ test.describe("marketing consent on the PostHog person", () => {
   });
 });
 
-/** Opens `path` in state `s`: answers the banner, or leaves it asking. */
+/**
+ * Opens `path` in state `s`: answers the banner, leaves it asking, or waits
+ * for Cookiebot's `-1`, so an entry that follows reads the answer.
+ */
 async function arriveIn(
   page: Page,
   baseURL: string | undefined,
@@ -438,7 +442,8 @@ async function arriveIn(
   });
   await page.goto(path);
   if (s.answer) await answerBanner(page, s.answer);
-  else if (!s.outsideRegions) await expectBannerAsking(page);
+  else if (s.outsideRegions) await expectAnsweredOutsideRegions(page);
+  else await expectBannerAsking(page);
 }
 
 /** The spec's sentence, for one user after one entry in state `s`. */
