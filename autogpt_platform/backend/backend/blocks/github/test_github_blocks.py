@@ -1661,3 +1661,74 @@ class TestGetUser:
 
     def test_empty_username_means_the_authenticated_user(self):
         assert self._call("") == "https://api.github.com/user"
+
+
+class TestGithubReplyToComment:
+    def test_post_comment_preserves_pull_in_repo_name(self):
+        api = _FakeApi(
+            responses=[
+                {"id": 10, "html_url": "https://github.com/pull-org/pull-repo/issues/5#issuecomment-10"}
+            ]
+        )
+        with mock.patch.object(issues, "get_api", lambda *a, **kw: api):
+            cid, url = asyncio.run(
+                issues.GithubCommentBlock.post_comment(
+                    TEST_CREDENTIALS,
+                    "https://github.com/pull-org/pull-repo/pull/5",
+                    "hello",
+                )
+            )
+        assert cid == 10
+        assert api.calls[0][1] == "https://github.com/pull-org/pull-repo/issues/5/comments"
+
+    def test_review_comment_reply(self):
+        api = _FakeApi(
+            responses=[
+                {"id": 200, "html_url": "https://github.com/owner/repo/pull/7#discussion_r200"}
+            ]
+        )
+        with mock.patch.object(issues, "get_api", lambda *a, **kw: api):
+            cid, url = asyncio.run(
+                issues.GithubReplyToCommentBlock.reply_to_comment(
+                    TEST_CREDENTIALS,
+                    "https://github.com/owner/repo/pull/7",
+                    123,
+                    "Fixed!",
+                    comment_type="review",
+                )
+            )
+        assert cid == 200
+        assert url == "https://github.com/owner/repo/pull/7#discussion_r200"
+        assert api.calls[0][0] == "POST"
+        assert (
+            api.calls[0][1]
+            == "https://api.github.com/repos/owner/repo/pulls/7/comments/123/replies"
+        )
+
+    def test_issue_comment_reply_quotes_and_mentions(self):
+        api = _FakeApi(
+            responses=[
+                {"body": "Line 1\nLine 2", "user": {"login": "alice"}},
+                {"id": 300, "html_url": "https://github.com/owner/repo/issues/7#issuecomment-300"},
+            ]
+        )
+        with mock.patch.object(issues, "get_api", lambda *a, **kw: api):
+            cid, url = asyncio.run(
+                issues.GithubReplyToCommentBlock.reply_to_comment(
+                    TEST_CREDENTIALS,
+                    "https://github.com/owner/repo/issues/7",
+                    99,
+                    "On it!",
+                    comment_type="issue",
+                )
+            )
+        assert cid == 300
+        assert (
+            api.calls[0][1]
+            == "https://api.github.com/repos/owner/repo/issues/comments/99"
+        )
+        assert (
+            api.calls[1][1]
+            == "https://api.github.com/repos/owner/repo/issues/7/comments"
+        )
+        assert api.calls[1][2]["json"]["body"] == "> Line 1\n> Line 2\n\n@alice On it!"
