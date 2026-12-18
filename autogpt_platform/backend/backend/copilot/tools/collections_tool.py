@@ -598,7 +598,8 @@ def catalogue() -> dict[str, Any]:
             "workspace://<file id>, as tools and workflows return them; a row reads "
             "back with each file's file_id, name and removed. Clearing one leaves "
             "the file in their files.",
-            "A field with a formula is worked out on every write and stored, so it "
+            "A field with a formula is worked out and stored when its row, a row it "
+            "reads or its formula changes, so it "
             "filters, sorts and sums like its type; nothing writes it, and its "
             "value doesn't count toward row_bytes. " + FORMULA_ALLOWED,
             "A link field points at rows of another collection (target, by name): "
@@ -783,8 +784,8 @@ def _sent(own: dict[str, Any], name: str, value: Any) -> bool:
 
 def _outside_names(*collections: CollectionInfo | None) -> list[Any]:
     """The names someone other than the owner gave a collection and its fields,
-    and each field's select options, which a workflow's values add to as it
-    writes; nothing for a collection the owner named and shaped."""
+    the formulas they wrote, and each field's select options, which a workflow's
+    values add to as it writes; nothing for a collection the owner named and shaped."""
     parts: list[Any] = []
     for c in (c for c in collections if c):
         named = [
@@ -797,6 +798,7 @@ def _outside_names(*collections: CollectionInfo | None) -> list[Any]:
             named.insert(0, c.name)
         parts += [named] if named else []
         parts += [f.options for f in c.fields if f.options]
+        parts += [f.formula for f in c.fields if f.formula and f.named_from_outside]
     return parts
 
 
