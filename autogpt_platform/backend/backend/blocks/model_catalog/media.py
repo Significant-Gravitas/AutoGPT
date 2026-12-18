@@ -19,12 +19,23 @@ def _media_format(field: Schema, formats: tuple[str, ...]) -> bool:
 
 def _children(field: Schema, container: dict | list) -> dict[str, Schema]:
     """Select branches by shape before media references become data URIs."""
-    parts: dict[str, list[Schema]] = {}
+
+    def merge(groups: list[Schema], keyword: str) -> Schema:
+        parts: dict[str, list[Schema]] = {}
+        for fields in groups:
+            for name, child in fields.items():
+                if isinstance(child, dict):
+                    parts.setdefault(name, []).append(child)
+        return {
+            name: group[0] if len(group) == 1 else {keyword: group}
+            for name, group in parts.items()
+        }
+
     kind = "array" if isinstance(container, list) else "object"
 
-    def matching_fields(branch: Schema | bool) -> list[Schema] | None:
+    def matching_fields(branch: Schema | bool) -> Schema | None:
         if isinstance(branch, bool):
-            return [] if branch else None
+            return {} if branch else None
         types = branch.get("type", kind)
         if kind != types and not (isinstance(types, list) and kind in types):
             return None
@@ -40,30 +51,25 @@ def _children(field: Schema, container: dict | list) -> dict[str, Schema]:
                         return None
         else:
             fields = {"items": branch.get("items")}
-        # Only publish a branch's fields after its nested constraints match.
+        # An array's shape cannot distinguish its item alternatives. Keep
+        # their composition until we can check each item's discriminator.
         matches = [fields]
         for keyword in ("allOf", "anyOf", "oneOf"):
-            alternatives = branch.get(keyword, [])
-            accepted = False
-            for nested in alternatives:
+            if keyword not in branch:
+                continue
+            alternatives = []
+            for nested in branch[keyword]:
                 group = matching_fields(nested)
                 if group is not None:
-                    matches.extend(group)
-                    accepted = True
+                    alternatives.append(group)
                 elif keyword == "allOf":
                     return None
-            if alternatives and not accepted:
+            if not alternatives:
                 return None
-        return matches
+            matches.append(merge(alternatives, keyword))
+        return merge(matches, "allOf")
 
-    for fields in matching_fields(field) or []:
-        for name, child in fields.items():
-            if isinstance(child, dict):
-                parts.setdefault(name, []).append(child)
-    return {
-        name: group[0] if len(group) == 1 else {"allOf": group}
-        for name, group in parts.items()
-    }
+    return matching_fields(field) or {}
 
 
 async def resolve_inputs(

@@ -202,3 +202,55 @@ async def test_fal_quote_cannot_read_a_replacement_after_review(service, monkeyp
     assert "by ID" in (await service.run(**args["input"]))["error"]
     service.stored.assert_awaited_once()
     assert not service.submissions and not service.wallet.debits
+
+
+@pytest.mark.parametrize("keyword", ["anyOf", "oneOf"])
+@pytest.mark.parametrize("kind", ["file", "text"])
+async def test_array_alternatives_preserve_media_and_text(
+    service, monkeypatch, keyword, kind
+):
+    service.credential = TEST_CREDENTIALS
+    references = {
+        keyword: [
+            {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"const": label},
+                        "source": source,
+                    },
+                },
+            }
+            for label, source in (
+                ("file", {"type": "string", "format": "uri"}),
+                ("text", {"type": "string"}),
+            )
+        ]
+    }
+    monkeypatch.setitem(INPUT_SCHEMA["properties"], "references", references)
+    monkeypatch.setitem(OUTPUT_SCHEMA["properties"], "references", references)
+    url = "https://example.org/article"
+    file = kind == "file"
+    source = "workspace://original" if file else url
+    inputs = {**INPUTS, "references": [{"kind": kind, "source": source}]}
+    service.stored.side_effect = [url, url, "workspace://saved"]
+    token = (await service.run(**{**PREPARE, "inputs": inputs}))["request_id"]
+    await service.run(action="run", request_id=token)
+    sent = [{"kind": kind, "source": url}]
+    assert service.submissions == [{**INPUTS, "references": sent}]
+    respond = service.respond
+
+    def response(request):
+        if request.url.path.endswith("/requests/abc"):
+            return {"references": sent}
+        return respond(request)
+
+    monkeypatch.setattr(service, "respond", response)
+    service.state = "COMPLETED"
+    result = await service.run(action="status", request_id=token)
+    assert result["data"]["references"][0]["source"] == (
+        "workspace://saved" if file else url
+    )
+    assert result["files"] == (["workspace://saved"] if file else [])
+    assert service.stored.await_count == (3 if file else 0)
