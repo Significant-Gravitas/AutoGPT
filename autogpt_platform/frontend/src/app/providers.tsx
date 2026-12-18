@@ -15,6 +15,8 @@ import {
 } from "@/providers/posthog/posthog-provider";
 import { AdsConversionTracker } from "@/services/analytics/AdsConversionTracker";
 import { AttributionReporter } from "@/services/analytics/AttributionReporter";
+import { MarketingConsentReporter } from "@/services/consent/MarketingConsentReporter";
+import { PwCookiebot } from "@/services/consent/PwCookiebot";
 import { FeatureFlagProvider } from "@/services/feature-flags/feature-flag-provider";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { MotionConfig } from "framer-motion";
@@ -37,12 +39,16 @@ export function Providers({ children }: Props) {
         <NuqsAdapter>
           <PostHogProvider>
             <BackendAPIProvider>
+              {/* First, so uc.js is on the page before anything below
+                  subscribes to it, as the layout's own is. */}
+              <PwCookiebot />
               {/* All of these read useSearchParams (directly or via useAuth), which
                   bails out of static rendering unless it sits under Suspense. */}
               <Suspense fallback={null}>
                 <SentryUserTracker />
                 <PostHogUserTracker />
                 <AttributionReporter />
+                <MarketingConsentReporter />
                 <AdsConversionTracker />
                 <PostHogPageViewTracker />
               </Suspense>
