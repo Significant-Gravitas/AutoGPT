@@ -8,6 +8,8 @@ layout:
 # Model Catalog Blocks
 <!-- MANUAL: file_description -->
 Ask Otto or an expert to find and run a model in chat. Both catalogs support platform credits when the price can be calculated in advance. You can also connect your own provider key, in which case the provider bills your account directly.
+
+If `status` reports an unconfirmed submission, contact support with the request ID before trying again. The provider may already have started the job, so any quoted credits stay reserved.
 <!-- END MANUAL -->
 
 ## Fal Model Catalog
@@ -20,6 +22,8 @@ Discover and run Fal models in chat for images, video, audio, speech, music, tra
 Use `search` with a task such as `image to video`, then `describe` with the returned `model_id` to see the supported inputs and outputs. Pass the model ID and your chosen settings to `prepare`. For a credit quote, Fal must return a complete, exact account estimate for those inputs. Changing settings such as duration or resolution requires a new quote.
 
 The quote lasts 10 minutes. Use `run` once with its `request_id`, then use `status` with that same ID in the same chat. The quoted credits are reserved when the run starts. A lower confirmed charge returns the difference. If the final bill is unavailable, a successful run keeps the quoted charge.
+
+Fal can charge for a failed run. The catalog checks for a delayed charge for 15 minutes after it detects the failure. If no charge arrives within that window, the reserved credits are returned.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -60,6 +64,8 @@ Discover and run Replicate models in chat for images, video, audio, speech, musi
 Use `search` to find a public model, then `describe` to check its input names, types and defaults. Use `prepare` with the selected `model_id` and `inputs`. The catalog calculates a credit quote from Replicate’s published rates when the billable quantity is known. If the price depends on unpredictable runtime, choose another model or connect your own key.
 
 Use `run` with the prepared `request_id` within 10 minutes. If the job is still running, use `status` in the same chat to retrieve the result without starting another job. The result can contain workspace files, text and structured data.
+
+For models priced by output duration, use your own key when supplying video or audio. The input media can determine the output length even if you request a shorter duration. For runs paid with platform credits, the catalog saves completed files to the original workspace even if you close the chat.
 <!-- END MANUAL -->
 
 ### Inputs

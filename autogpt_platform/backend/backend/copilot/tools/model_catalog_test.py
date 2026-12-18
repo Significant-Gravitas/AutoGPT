@@ -159,7 +159,7 @@ class Service:
                             "cost_total": self.billed,
                         }
                     ]
-                    if self.state == "COMPLETED" and self.billed is not None
+                    if self.billed is not None
                     else []
                 )
             }
@@ -173,7 +173,13 @@ class Service:
                     "components": {
                         "schemas": {
                             "Input": {
-                                "properties": {"num_outputs": {"type": "integer"}}
+                                "properties": {
+                                    "num_outputs": {"type": "integer"},
+                                    "duration": {"type": "integer"},
+                                    "video": {"type": "string"},
+                                    "audio_url": {"type": "string"},
+                                    "reference_files": {"type": "array"},
+                                }
                             },
                             "Output": {
                                 "type": "array",
@@ -198,9 +204,17 @@ class Service:
                             "criteria": [],
                             "prices": [
                                 {
-                                    "price": "$3",
+                                    "price": (
+                                        "$0.05"
+                                        if self.metric.endswith("_duration_seconds")
+                                        else "$3"
+                                    ),
                                     "type": "per-unit",
-                                    "title": "per thousand output images",
+                                    "title": (
+                                        "per second of output video"
+                                        if self.metric.endswith("_duration_seconds")
+                                        else "per thousand output images"
+                                    ),
                                     "metric": self.metric,
                                 }
                             ],
@@ -343,6 +357,7 @@ async def test_failure_returns_credits_once(service):
     token = (await service.run(**PREPARE))["request_id"]
     await service.run(action="run", request_id=token)
     service.state = "FAILED"
+    service.billed = "0"
     for _ in range(2):
         assert (await service.run(action="status", request_id=token))[
             "credits_charged"
@@ -384,6 +399,7 @@ async def test_background_refund_survives_interrupted_chat(service):
     await service.reconcile()
     assert service.wallet.paid == 21
     service.state = "FAILED"
+    service.billed = "0"
     await service.reconcile()
     await service.reconcile()
     assert service.wallet.debits == [21, -21]
@@ -399,7 +415,7 @@ async def test_background_charge_does_not_consume_the_result(service):
     service.state = "COMPLETED"
     await service.reconcile()
     assert service.wallet.debits == [21, -6]
-    service.stored.assert_not_awaited()
+    service.stored.assert_awaited_once()
     result = await service.run(action="status", request_id=token)
     assert result["credits_charged"] == 15 and result["files"] == [
         "workspace://movie.mp4"
@@ -489,7 +505,8 @@ async def test_lost_submission_response_is_never_retried(service, monkeypatch):
     assert "error" in await service.run(action="run", request_id=token)
     result = await service.run(action="status", request_id=token)
     assert result["status"] == "unconfirmed"
-    assert service.wallet.paid == 0 and len(service.submissions) == 1
+    assert result["credits_reserved"] == 21
+    assert service.wallet.paid == 21 and len(service.submissions) == 1
 
 
 async def test_a_changed_workspace_file_invalidates_the_request(service, monkeypatch):
@@ -538,7 +555,7 @@ async def test_pending_index_failure_never_leaves_an_untracked_receipt(service):
     await service.store.set(jobs.PENDING, "wrong type")
     assert "error" in await service.run(action="run", request_id=token)
     assert not await service.store.keys("*:job")
-    assert service.wallet.paid == 0
+    assert service.wallet.paid == 21
 
 
 async def test_cancel_during_registration_still_allows_background_refund(
@@ -566,6 +583,7 @@ async def test_cancel_during_registration_still_allows_background_refund(
             await task
     assert service.wallet.debits == [21]
     service.state = "FAILED"
+    service.billed = "0"
     await service.reconcile()
     assert service.wallet.debits == [21, -21]
     assert not await service.store.zcard(jobs.PENDING)
@@ -628,5 +646,106 @@ async def test_lost_redis_reply_after_registration_does_not_refund_twice(
     assert result["status"] == "pending"
     assert service.wallet.debits == [21]
     service.state = "FAILED"
+    service.billed = "0"
     await service.reconcile()
     assert service.wallet.debits == [21, -21]
+
+
+@pytest.mark.parametrize(
+    ("status", "held"), [(400, 0), (429, 0), (503, 21), (408, 21), (200, 21)]
+)
+async def test_only_definitive_submission_rejections_release_credits(
+    service, monkeypatch, status, held
+):
+    token = (await service.run(**PREPARE))["request_id"]
+    respond = service.respond
+
+    def submit(request):
+        if request.url.path == "/" + MODEL:
+            return httpx.Response(status, json={"request_id": "invalid/id"})
+        return respond(request)
+
+    monkeypatch.setattr(service, "respond", submit)
+    assert "error" in await service.run(action="run", request_id=token)
+    assert service.wallet.paid == held
+
+
+async def test_cancellation_after_dispatch_keeps_quote(service, monkeypatch):
+    token = (await service.run(**PREPARE))["request_id"]
+    sent = asyncio.Event()
+
+    async def submit(*args, **kwargs):
+        sent.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(jobs.Catalog, "submit", submit)
+    async with asyncio.timeout(10):
+        task = asyncio.create_task(service.run(action="run", request_id=token))
+        await sent.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert service.wallet.debits == [21]
+    assert (await service.run(action="status", request_id=token))[
+        "status"
+    ] == "unconfirmed"
+
+
+@pytest.mark.parametrize(("event", "final"), [("0.06", 9), (None, 0)])
+async def test_failed_fal_job_waits_for_a_late_bill(service, monkeypatch, event, final):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state = "FAILED"
+    service.billed = None
+    first = await service.run(action="status", request_id=token)
+    assert first["status"] == "failed" and first["credits_reserved"] == 21
+    await service.reconcile()
+    assert service.wallet.debits == [21]
+    service.billed = event
+    if event is None:
+        monkeypatch.setattr(jobs, "BILLING_WINDOW_SECONDS", 0)
+    await service.reconcile()
+    last = await service.run(action="status", request_id=token)
+    assert last["credits_charged"] == final and service.wallet.paid == final
+    assert not await service.store.zcard(jobs.PENDING)
+
+
+async def test_replicate_duration_quotes_reject_media_edits(service):
+    service.block = ReplicateModelCatalogBlock
+    service.credential = replicate_credentials
+    service.metric = "video_output_duration_seconds"
+    args = {"action": "prepare", "model_id": "test/images"}
+    inputs = {"num_outputs": 1, "duration": 1}
+    assert (await service.run(**args, inputs=inputs))["credits"] == 8
+    for field, value in [
+        ("video", "https://cdn.example/video"),
+        ("audio_url", "https://cdn.example/file"),
+        ("reference_files", ["https://cdn.example/clip.mp4?ref=1"]),
+    ]:
+        assert "error" in await service.run(**args, inputs={**inputs, field: value})
+    assert not service.wallet.debits
+
+
+async def test_replicate_output_saved_before_provider_expiry(service, monkeypatch):
+    service.block = ReplicateModelCatalogBlock
+    service.credential = replicate_credentials
+    quote = await service.run(
+        action="prepare", model_id="test/images", inputs={"num_outputs": 3}
+    )
+    token = quote["request_id"]
+    await service.run(action="run", request_id=token)
+    await service.reconcile()
+    assert service.stored.await_count == 3
+    for call in service.stored.await_args_list:
+        context = call.kwargs["execution_context"]
+        assert context.expert_id == "video-expert" and context.workspace_id == "ws"
+        assert (
+            context.session_id == service.session.session_id
+            and context.user_id == "user"
+        )
+    monkeypatch.setattr(
+        jobs.Catalog, "poll", AsyncMock(side_effect=AssertionError("expired"))
+    )
+    result = await service.run(action="status", request_id=token)
+    assert result["request_id"] == token and len(result["files"]) == 3
+    assert service.stored.await_count == 3 and service.wallet.paid == 2

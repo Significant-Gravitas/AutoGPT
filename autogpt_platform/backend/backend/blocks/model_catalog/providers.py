@@ -143,9 +143,7 @@ class Catalog:
             raise ValueError("Unexpected provider request identifier.")
         return request_id
 
-    async def poll(
-        self, model: str, request_id: str, *, include_output: bool = True
-    ) -> Prediction:
+    async def poll(self, model: str, request_id: str) -> Prediction:
         result = Prediction(request_id=request_id, status="pending")
         if self.provider == "replicate":
             data = await self.request("GET", f"{REPLICATE}/predictions/{request_id}")
@@ -153,8 +151,7 @@ class Catalog:
                 result.status = "failed"
             elif data["status"] == "succeeded":
                 result.status = "succeeded"
-                if include_output:
-                    result.output = data["output"]
+                result.output = data["output"]
             return result
         app = "/".join(model.split("/")[:2])
         url = f"{QUEUE}/{app}/requests/{request_id}"
@@ -164,8 +161,7 @@ class Catalog:
         ):
             result.status = "failed"
         elif state["status"] == "COMPLETED":
-            if include_output:
-                result.output = await self.request("GET", url)
+            result.output = await self.request("GET", url)
             result.status = "succeeded"
         return result
 

@@ -56,6 +56,11 @@ def replicate_price(page: str, spec: ModelSpec, inputs: Schema) -> Decimal:
         raise ValueError(UNPRICED)
     prices = matching[0]["prices"]
     if any(
+        line["metric"].endswith("_output_duration_seconds") for line in prices
+    ) and _has_media_input(values):
+        # Editing and dubbing can ignore duration and follow the source length.
+        raise ValueError(UNPRICED)
+    if any(
         line["metric"].endswith("_output_count")
         or line["metric"].endswith("_output_duration_seconds")
         for line in prices
@@ -66,6 +71,30 @@ def replicate_price(page: str, spec: ModelSpec, inputs: Schema) -> Decimal:
         if output.get("type") not in ("string", "array"):
             raise ValueError(UNPRICED)
     return sum((_line(item, values) for item in prices), Decimal(0))
+
+
+def _has_media_input(values: Schema) -> bool:
+    def media(name: str, value: Any) -> bool:
+        if isinstance(value, dict):
+            return _has_media_input(value)
+        if isinstance(value, list):
+            return any(media(name, item) for item in value)
+        if not isinstance(value, str) or not value.strip():
+            return False
+        return bool(
+            re.search(
+                r"(?:^|_)(?:audio|video|videos|file|files|clip|clips)(?:_|$)",
+                name.lower(),
+            )
+            or value.lower().startswith(("data:video/", "data:audio/"))
+            or re.search(
+                r"\.(?:mp4|webm|mov|m4v|mkv|mp3|m4a|wav|ogg|flac)(?:[?#]|$)",
+                value,
+                re.I,
+            )
+        )
+
+    return any(media(name, value) for name, value in values.items())
 
 
 def _published_tiers(page: str, model: str) -> list[Schema]:
