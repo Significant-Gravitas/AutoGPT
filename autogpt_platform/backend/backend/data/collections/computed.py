@@ -17,7 +17,7 @@ from backend.data.redis_client import get_redis_async
 from backend.util.json import SafeJson
 
 from . import history
-from .fields import FieldSet, stored_fields
+from .fields import FieldSet, name_key, stored_fields
 from .formula_check import Checked, Rollup, Scope, check_formulas
 from .formula_eval import work_out
 from .model import CollectionError, FieldType, Writer
@@ -113,7 +113,7 @@ async def lock_for_change(tx: Any, user_id: str, ref: str) -> None:
         'ORDER BY ("id" = $2) DESC LIMIT 1',
         user_id,
         ref,
-        ref.strip().casefold(),
+        name_key(ref),
         client=tx,
     )
     if not found:

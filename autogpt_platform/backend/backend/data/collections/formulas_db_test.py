@@ -25,7 +25,7 @@ from prisma.models import (
     LibraryAgent,
 )
 
-from backend.data.db import query_raw_with_schema
+from backend.data.db import query_raw_with_schema, transaction
 from backend.data.db_errors import sqlstate_of
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
@@ -820,6 +820,32 @@ async def test_changes_to_two_collections_that_read_each_other_both_land(
         copy = next(f for f in info.fields if f.name == "copy")
         assert copy.type is (TEXT if change == "retype" else NUMBER)
     assert len(passed) == 2
+
+
+async def test_a_schema_change_by_a_respaced_name_locks_the_collections_reading_it(
+    user_id: str,
+):
+    lines = [FieldSpec(name="amount", type=NUMBER)]
+    await db.create_collection(user_id, "Order Lines", lines, writer=OWNER)
+    orders = await db.create_collection(
+        user_id,
+        "Orders",
+        [
+            FieldSpec(name="line", type=LINK, target="Order Lines"),
+            _formula("amount", "line.amount"),
+        ],
+        writer=OWNER,
+    )
+
+    async with transaction() as tx:
+        await computed.lock_for_change(tx, user_id, "order  lines")
+        with pytest.raises(RawQueryError) as locked:
+            await query_raw_with_schema(
+                'SELECT "id" FROM {schema_prefix}"Collection" '
+                'WHERE "id" = $1 FOR UPDATE NOWAIT',
+                orders.id,
+            )
+    assert sqlstate_of(locked.value) == "55P03"
 
 
 async def test_a_renamed_field_still_feeds_the_formulas_that_named_it(
