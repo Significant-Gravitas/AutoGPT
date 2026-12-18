@@ -1232,7 +1232,6 @@ async def create_graph_execution(
     return await created_once(graph_exec_id, started, start)
 
 
-
 async def _scope_of_workflow_run(
     user_id: str, graph_id: str, graph_version: int
 ) -> tuple[str | None, str | None]:
@@ -1257,6 +1256,7 @@ async def _scope_of_workflow_run(
     ):
         return graph.organizationId, graph.teamId
     return await tenancy_for_new_row(user_id, None)
+
 
 async def _create_graph_execution_locked(
     graph_id: str,
