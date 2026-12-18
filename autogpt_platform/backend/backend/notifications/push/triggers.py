@@ -5,15 +5,23 @@ errors: a push must never fail or slow the thing that caused it.
 """
 
 import logging
+from datetime import datetime
 from functools import partial
 from typing import Literal
+
+from prisma.enums import ReviewStatus
 
 from backend.copilot.constants import AUTOPILOT_NAME
 from backend.copilot.db import PaginatedMessages
 from backend.copilot.model import ChatMessage
 from backend.data import alerts as alerts_db
 from backend.data.alerts import LIVE_STATUSES
-from backend.data.db_accessors import chat_db, expert_notifications_db, experts_db
+from backend.data.db_accessors import (
+    chat_db,
+    expert_notifications_db,
+    experts_db,
+    review_db,
+)
 from backend.notifications.alert_causes import AwaitingReviewCause
 from backend.notifications.dedupe import claim_once
 from backend.notifications.push.compose import (
@@ -23,6 +31,7 @@ from backend.notifications.push.compose import (
     compose_reply,
 )
 from backend.notifications.push.delivery import deliver_finished, deliver_needs_you
+from backend.notifications.push.models import PushMessage
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +77,11 @@ async def push_chat_finished(
             await deliver_finished(user_id, message)
             return
         still_open = partial(
-            _question_still_open, user_id, session_id, context.question_text
+            _if_question_still_open,
+            message,
+            user_id,
+            session_id,
+            context.question_asked_at,
         )
         await deliver_needs_you(user_id, message, still_open)
     except Exception:
@@ -101,7 +114,14 @@ async def push_review_waiting(
         await deliver_needs_you(
             user_id,
             compose_approval(cause, cause_key, badge=cause.count),
-            partial(_review_still_waiting, user_id, cause_key),
+            partial(
+                _approval_if_still_waiting,
+                user_id,
+                cause_key,
+                newest_review_id,
+                chat_session_id,
+                graph_exec_id,
+            ),
         )
     except Exception:
         logger.exception(f"Could not push the waiting review {cause_key}")
@@ -148,6 +168,7 @@ async def _load_reply_context(
         status=status,
         reply_text=await _last_reply(user_id, page),
         question_text=question.text if question else None,
+        question_asked_at=question.asked_at if question else None,
     )
 
 
@@ -162,23 +183,55 @@ async def _review_muted(
     return False
 
 
-async def _question_still_open(
-    user_id: str, session_id: str, question_text: str | None
-) -> bool:
-    """Whether the chat still waits on the question its push would show."""
+async def _if_question_still_open(
+    message: PushMessage,
+    user_id: str,
+    session_id: str,
+    asked_at: datetime | None,
+) -> PushMessage | None:
+    """The question's push, if the chat still waits on that same question
+    (not a later one in the same words) and its expert was not turned off."""
     page = await chat_db().get_chat_messages_paginated(
         session_id, limit=1, user_id=user_id
     )
     if page is None:
-        return False
-    question = page.session.metadata.pending_question
-    return question is not None and question.text == question_text
+        return None
+    session = page.session
+    question = session.metadata.pending_question
+    if question is None or question.asked_at != asked_at:
+        return None
+    if session.expert_id and await expert_notifications_db().is_expert_muted(
+        user_id, session.expert_id
+    ):
+        return None
+    return message
 
 
-async def _review_still_waiting(user_id: str, cause_key: str) -> bool:
-    """Whether the review queue's alert is still raised."""
+async def _approval_if_still_waiting(
+    user_id: str,
+    cause_key: str,
+    review_id: str,
+    chat_session_id: str | None,
+    graph_exec_id: str | None,
+) -> PushMessage | None:
+    """The approval push as the queue stands now, if the review that raised
+    it still waits and its expert was not turned off.
+
+    Keyed on that review, not on the queue's alert: a queue cleared and
+    filled again reopens the same alert, and the new review waits out its own
+    delay in its own push.
+    """
+    reviews = await review_db().get_reviews_by_node_exec_ids([review_id], user_id)
+    review = reviews.get(review_id)
+    if review is None or review.status != ReviewStatus.WAITING:
+        return None
+    if await _review_muted(user_id, chat_session_id, graph_exec_id):
+        return None
     condition = await alerts_db.get_alert_condition(user_id, cause_key)
-    return condition is not None and condition.status in LIVE_STATUSES
+    if condition is None or condition.status not in LIVE_STATUSES:
+        return None
+    cause = AwaitingReviewCause.model_validate(condition.data)
+    return compose_approval(cause, cause_key, badge=cause.count)
 
 
 async def _last_reply(user_id: str, page: PaginatedMessages) -> str | None:

@@ -23,6 +23,7 @@ from backend.data.notification_bus import (
     NotificationEvent,
 )
 from backend.notifications import review_alerts
+from backend.notifications.alert_causes import AwaitingReviewCause
 from backend.notifications.push import delivery, triggers
 from backend.notifications.review_alerts import sync_awaiting_review
 
@@ -47,7 +48,12 @@ def _condition(count: int, status: AlertConditionStatus) -> AlertConditionDTO:
         user_id=USER,
         cause=AlertCause.AWAITING_REVIEW,
         cause_key=f"awaiting_review:chat:{SESSION}",
-        data={"count": count},
+        data=AwaitingReviewCause(
+            cta_path=f"/copilot?sessionId={SESSION}",
+            agent="Otto",
+            count=count,
+            since_label="3 Dec 2026, 09:30 UTC",
+        ).model_dump(mode="json"),
         status=status,
         created_at=NOW,
         sent_at=None,
@@ -234,6 +240,7 @@ def _chat(
     question: str | None = None,
     messages: list[ChatMessage] | None = None,
     origin: ChatSessionOrigin | None = "interactive",
+    asked_at: datetime = NOW,
 ) -> PaginatedMessages:
     session = ChatSessionInfo(
         session_id=SESSION,
@@ -245,7 +252,9 @@ def _chat(
     )
     session.metadata.origin = origin
     if question:
-        session.metadata.pending_question = PendingQuestion(text=question, asked_at=NOW)
+        session.metadata.pending_question = PendingQuestion(
+            text=question, asked_at=asked_at
+        )
     return PaginatedMessages(
         messages=messages or [],
         has_more=False,

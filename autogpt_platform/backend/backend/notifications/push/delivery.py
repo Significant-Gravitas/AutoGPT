@@ -15,7 +15,9 @@ from backend.notifications.push.web_presence import is_active_on_web
 
 NEEDS_YOU_DELAY = timedelta(minutes=3)
 
-StillWaiting = Callable[[], Awaitable[bool]]
+# Rebuilds the push after the wait from what is true then, or None when the
+# request no longer waits or the person turned its expert off meanwhile.
+Refresh = Callable[[], Awaitable[PushMessage | None]]
 
 
 async def deliver_finished(user_id: str, message: PushMessage) -> None:
@@ -26,16 +28,19 @@ async def deliver_finished(user_id: str, message: PushMessage) -> None:
 
 
 async def deliver_needs_you(
-    user_id: str, message: PushMessage, still_waiting: StillWaiting
+    user_id: str, message: PushMessage, refresh: Refresh
 ) -> None:
     """Ring the phone for something waiting on the person: at once, or, while
-    the web app is in use, after NEEDS_YOU_DELAY and only if it still waits.
+    the web app is in use, after NEEDS_YOU_DELAY with what `refresh` builds
+    then, and not at all when it builds nothing.
 
     The wait lives in the caller's fire-and-forget task, so a restart in
     those minutes drops this push; the web app already showed the request.
     """
     if await is_active_on_web(user_id):
         await sleep(NEEDS_YOU_DELAY.total_seconds())
-        if not await still_waiting():
+        later = await refresh()
+        if later is None:
             return
+        message = later
     await send_to_user(user_id, message)

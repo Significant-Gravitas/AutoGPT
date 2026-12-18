@@ -1,9 +1,11 @@
 """Doubles shared by the push trigger tests: the phone sender, the browser's
-Web Push, the per-expert switch and the web app's presence."""
+Web Push, the per-expert switch, the web app's presence and the reviews a
+delayed approval looks up again."""
 
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from prisma.enums import ReviewStatus
 
 from backend.data import notification_bus
 from backend.data.notification_bus import AsyncRedisNotificationEventBus
@@ -48,3 +50,17 @@ def on_web(mocker):
     return mocker.patch.object(
         delivery, "is_active_on_web", AsyncMock(return_value=False)
     )
+
+
+@pytest.fixture(autouse=True)
+def reviews(mocker):
+    """Every review still waits unless a test says so."""
+    db = MagicMock(
+        get_reviews_by_node_exec_ids=AsyncMock(
+            side_effect=lambda ids, _user_id: {
+                review_id: MagicMock(status=ReviewStatus.WAITING) for review_id in ids
+            }
+        )
+    )
+    mocker.patch.object(triggers, "review_db", return_value=db)
+    return db
