@@ -1669,7 +1669,7 @@ class TestGetUser:
 
 class TestGithubReplyToComment:
     def test_post_comment_preserves_pull_in_repo_name(self):
-        post_url = "https://api.github.com/repos/pull-org/pull-repo/issues/5/comments"
+        post_url = "https://github.com/pull-org/pull-repo/issues/5/comments"
         api = _FakeApi(
             responses={
                 post_url: {
