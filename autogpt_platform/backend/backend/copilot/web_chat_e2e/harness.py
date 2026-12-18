@@ -15,7 +15,8 @@ import json
 import sys
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -28,7 +29,7 @@ from pydantic import BaseModel
 
 from backend.api.features.experts import experts_db
 from backend.api.rest_api import app
-from backend.copilot import stream_registry
+from backend.copilot import rate_limit, stream_registry
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatMessage, append_and_save_message
 from backend.copilot.rate_limit import get_global_rate_limits, record_cost_usage
@@ -39,6 +40,19 @@ from backend.util.settings import BehaveAs, Settings
 from .records import UNRECORDED_HEADERS, recorded
 from .transport import StreamingASGITransport, opens_a_turn, read_frames
 from .turns import TurnTap
+
+# How long the background work a scenario started may take to settle.
+SETTLE_SECONDS = 120
+
+_TODAY_AT_NOON = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+
+
+class _Noon(datetime):
+    """``datetime`` with ``now()`` held at noon (UTC) of the day the sweep ran."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return _TODAY_AT_NOON.astimezone(tz)
 
 
 def hosted(environment: pytest.MonkeyPatch) -> None:
@@ -79,6 +93,7 @@ class World:
         self._names: dict[str, str] = {}
         self._users: list[str] = []
         self._templates: list[str] = []
+        self._experts: list[str] = []
         self.chats: set[str] = set()
         # Settings an operator sets: payment on the platform's model, and the
         # environment's per-flag overrides.
@@ -93,26 +108,29 @@ class World:
         environment: pytest.MonkeyPatch,
         new_template: Callable[[str], Awaitable[str]],
     ) -> AsyncIterator["World"]:
-        """``new_template(name)`` adds a roster template and returns its id."""
-        # The session's SpinTestServer answers every request as one test user;
-        # here each request is signed in as the account a scenario names.
-        overrides = dict(app.dependency_overrides)
-        app.dependency_overrides.pop(get_user_id, None)
-        app.dependency_overrides.pop(get_optional_user_id, None)
-        turns = await TurnTap.opened()
-        client = httpx.AsyncClient(
-            transport=StreamingASGITransport(app), base_url="http://test"
-        )
-        world = cls(client, turns, set_payment, environment, new_template)
-        try:
+        """``new_template(name)`` adds a roster template and returns its id.
+
+        Each step of the clean-up runs even when one before it fails, and the
+        app's sign-in overrides come back last, whatever failed."""
+        async with AsyncExitStack() as cleanup:
+            overrides = dict(app.dependency_overrides)
+            cleanup.callback(_restore_overrides, overrides)
+            # The session's SpinTestServer answers every request as one test
+            # user; here each request is signed in as the account a scenario
+            # names.
+            app.dependency_overrides.pop(get_user_id, None)
+            app.dependency_overrides.pop(get_optional_user_id, None)
+            turns = await TurnTap.opened()
+            client = httpx.AsyncClient(
+                transport=StreamingASGITransport(app), base_url="http://test"
+            )
+            world = cls(client, turns, set_payment, environment, new_template)
+            # Run in the reverse order: the client closes first, the rows go last.
+            cleanup.push_async_callback(world._delete_everything)
+            cleanup.push_async_callback(turns.close, world.chats)
+            cleanup.push_async_callback(world._settle)
+            cleanup.push_async_callback(client.aclose)
             yield world
-        finally:
-            await client.aclose()
-            await world._settle()
-            await turns.close(world.chats)
-            await world._delete_everything()
-            app.dependency_overrides.clear()
-            app.dependency_overrides.update(overrides)
 
     def name(self, value: str, label: str) -> str:
         """Record ``value`` as ``label`` wherever it appears."""
@@ -146,6 +164,8 @@ class World:
         self._templates.append(template_id)
         self.name(suffix, "<name>")
         hired = await experts_db.hire_expert(owner.user_id, template_id, None)
+        # Its setup and memory registration run under the expert's id.
+        self._experts.append(hired.expert.id)
         await self._settle()
         return self.name(hired.expert.id, f"<{label}>")
 
@@ -205,7 +225,12 @@ class World:
         await self._settle()
 
     async def spend_the_days_allowance(self, account: Account) -> None:
-        """Spend as much today as the platform allows ``account`` in a day."""
+        """Spend as much today as the platform allows ``account`` in a day.
+
+        The day's counter is keyed by its UTC date, so the platform's clock
+        stays at noon for the rest of the scenario: a run that crossed
+        midnight would check the next day's empty counter."""
+        self.environment.setattr(rate_limit, "datetime", _Noon)
         config = ChatConfig()
         daily, _, _ = await get_global_rate_limits(
             account.user_id,
@@ -300,16 +325,28 @@ class World:
         return recorded(value, self._names)
 
     async def _settle(self) -> None:
-        """Wait out the background work the app started for these accounts and
-        chats, such as a morning briefing's registration."""
-        mine = [user_id[:12] for user_id in self._users] + list(self.chats)
+        """Wait out the background work the app started for these accounts,
+        chats and experts, such as a morning briefing's registration or a
+        hire's setup. Work still running after ``SETTLE_SECONDS`` is cancelled,
+        so none outlives the scenario, and fails it."""
+        # A task's name carries an id whole or its first 12 characters.
+        mine = {key[:12] for key in (*self._users, *self.chats, *self._experts)}
         tasks = [
             task
             for task in list(_background_tasks)
             if any(key in task.get_name() for key in mine)
         ]
-        if tasks:
-            await asyncio.wait(tasks, timeout=120)
+        if not tasks:
+            return
+        _, running = await asyncio.wait(tasks, timeout=SETTLE_SECONDS)
+        if running:
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
+            names = ", ".join(sorted(task.get_name() for task in running))
+            raise AssertionError(
+                f"background work still running after {SETTLE_SECONDS} s: {names}"
+            )
 
     async def _delete_everything(self) -> None:
         sessions = prisma.models.ChatSession.prisma()
@@ -329,3 +366,8 @@ class World:
             where={"userId": {"in": self._users}}
         )
         await prisma.models.User.prisma().delete_many(where={"id": {"in": self._users}})
+
+
+def _restore_overrides(overrides: dict[Any, Any]) -> None:
+    app.dependency_overrides.clear()
+    app.dependency_overrides.update(overrides)

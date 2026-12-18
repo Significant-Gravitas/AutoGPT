@@ -1049,7 +1049,7 @@ async def set_default_chat_transport(
     return ChatTransportsResponse(transports=transports)
 
 
-def _picked_route(request: CreateSessionRequest) -> ChatRoute | None:
+def _requested_route(request: CreateSessionRequest) -> ChatRoute | None:
     """The connection the request named, or None to take the user's default."""
     if not {"llm_auth_provider", "llm_credential_id"} & request.model_fields_set:
         return None
@@ -1127,7 +1127,7 @@ async def create_session(
     route = await prepare_new_chat(
         user_id,
         expert_id,
-        _picked_route(request),
+        _requested_route(request),
         builder=request.builder_graph_id is not None,
     )
     llm_auth_provider, llm_credential_id = route.auth_provider, route.credential_id
@@ -2218,6 +2218,11 @@ async def stream_chat_post(
         user_id: Authenticated user ID.
     """
     stream_start_time = time.perf_counter()
+    # Wall-clock arrival time, propagated to the executor so the turn-start
+    # drain can order pending messages relative to this request (pending
+    # pushed BEFORE this instant were typed earlier; pending pushed AFTER
+    # are race-path follow-ups typed while /stream was still processing).
+    request_arrival_at = time.time()
     log_meta = {"component": "ChatStream", "session_id": session_id, "user_id": user_id}
 
     logger.info(
@@ -2233,7 +2238,9 @@ async def stream_chat_post(
     )
     # The chat service admits the message and starts, queues or steers its
     # turn; this route answers with the stream for what it decided.
-    outcome = await send_message(caller, session_id, request)
+    outcome = await send_message(
+        caller, session_id, request, arrived_at=request_arrival_at
+    )
     if outcome.delivery == "follow_up":
         return _empty_ui_message_stream_response(follow_up_queued=True)
     if outcome.delivery in ("queued", "kickoff_sent"):

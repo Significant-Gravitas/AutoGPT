@@ -52,18 +52,27 @@ logger = logging.getLogger(__name__)
 # subscription trial; inside one send they share one read.
 @sharing_trial_reads
 async def send_message(
-    caller: ChatCaller, chat_id: str, request: OutgoingMessage
+    caller: ChatCaller,
+    chat_id: str,
+    request: OutgoingMessage,
+    *,
+    arrived_at: float | None = None,
 ) -> SendOutcome:
     """Admit *request* to the caller's chat *chat_id*, then start its turn,
     add it to the running turn as a follow-up, or queue its turn behind the
     caller's running-turn cap.
 
+    *arrived_at* is the wall-clock time the message reached the platform,
+    taken by the caller before anything else; it defaults to now.
+
     A refused message raises what the web chat answers with: an
     ``HTTPException``, or a ``NotFoundError`` or ``UserPaywalledError``,
     which the app turns into a 404 and a 402.
     """
+    if arrived_at is None:
+        arrived_at = time.time()
     started = time.perf_counter()
-    attempt = await _admit(caller, chat_id, request)
+    attempt = await _admit(caller, chat_id, request, arrived_at)
     if attempt.outcome is None:
         await _follow_running_turn(attempt)
     if attempt.outcome is not None:
@@ -91,11 +100,10 @@ async def send_message(
 
 
 async def _admit(
-    caller: ChatCaller, chat_id: str, request: OutgoingMessage
+    caller: ChatCaller, chat_id: str, request: OutgoingMessage, arrived_at: float
 ) -> SendAttempt:
     """Check the chat and the message, beside two reads started up front:
     the paywall's, and whether a turn is running."""
-    arrived_at = time.time()
     paywall_reads = asyncio.create_task(
         admission.read_paywall_state(caller.user_id),
         name=f"chat-paywall-reads-{chat_id[:12]}",
