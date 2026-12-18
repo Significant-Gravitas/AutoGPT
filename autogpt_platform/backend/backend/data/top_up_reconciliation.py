@@ -35,9 +35,8 @@ from backend.data.db import query_raw_with_schema
 from backend.data.top_up_payment import (
     NEVER_ACTIVATED_KEY_PREFIX,
     TOP_UP_TYPE_METADATA,
-    TRANSACTION_KEY_METADATA,
-    USER_ID_METADATA,
     money_went_back,
+    paid_for,
     send_top_up_alert,
     tagged_payments,
 )
@@ -188,10 +187,7 @@ async def _reconcile_user(
         paid = [
             payment
             for payment in payments
-            if payment.status == "succeeded"
-            and payment.metadata.get(TRANSACTION_KEY_METADATA)
-            == transaction.transactionKey
-            and payment.metadata.get(USER_ID_METADATA) == user_id
+            if payment.status == "succeeded" and paid_for(payment, transaction)
         ]
         await _reconcile_transaction(transaction, paid, summary)
 

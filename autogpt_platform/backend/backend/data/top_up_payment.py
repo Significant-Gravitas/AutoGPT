@@ -3,8 +3,11 @@ what settles such a payment when its credits were never activated.
 
 An off-session top-up writes its transaction inactive, charges the card, then
 activates the transaction (`UserCredit._top_up_credits`). The charge carries
-metadata naming the transaction (`top_up_payment_metadata`), so Stripe keeps
-what each payment was for even when the activation never happens. With it:
+metadata naming the transaction and the attempt that made it
+(`top_up_payment_metadata`), so Stripe keeps what each payment was for even
+when the activation never happens. A key can be reused by a later top-up once
+an earlier one is activated or closed; the attempt id can't, so a payment pays
+for a transaction only when both match (`paid_for`). With it:
 
 - a failed activation after a charge is reported once
   (`alert_activation_not_confirmed`);
@@ -37,6 +40,8 @@ logger = logging.getLogger(__name__)
 TRANSACTION_KEY_METADATA = "credit_transaction_key"
 USER_ID_METADATA = "user_id"
 TOP_UP_TYPE_METADATA = "top_up_type"
+# In the charge's metadata and the inactive transaction's, one per top-up.
+ATTEMPT_ID_METADATA = "top_up_attempt_id"
 # The key a paid top-up is closed under when a chargeback took the whole
 # payment before its credits were ever activated. Nothing activates by it.
 NEVER_ACTIVATED_KEY_PREFIX = "TOP-UP-NEVER-ACTIVATED-"
@@ -73,14 +78,31 @@ class UnactivatedTopUp(BaseModel):
 
 
 def top_up_payment_metadata(
-    transaction_key: str, user_id: str, top_up_type: TopUpType
+    transaction_key: str, user_id: str, top_up_type: TopUpType, attempt_id: str
 ) -> dict[str, str]:
-    """The Stripe metadata of a top-up charge, naming its transaction."""
+    """The Stripe metadata of a top-up charge, naming its transaction and the
+    attempt that made it."""
     return {
         TRANSACTION_KEY_METADATA: transaction_key,
         USER_ID_METADATA: user_id,
         TOP_UP_TYPE_METADATA: top_up_type.value,
+        ATTEMPT_ID_METADATA: attempt_id,
     }
+
+
+def paid_for(payment: stripe.PaymentIntent, transaction: CreditTransaction) -> bool:
+    """Whether *payment*'s metadata names *transaction*: its key, its user and
+    the attempt that wrote it, which a later top-up reusing the key can't
+    share."""
+    metadata = payment.get("metadata") or {}
+    written = transaction.metadata if isinstance(transaction.metadata, dict) else {}
+    attempt_id = metadata.get(ATTEMPT_ID_METADATA)
+    return bool(
+        attempt_id
+        and metadata.get(TRANSACTION_KEY_METADATA) == transaction.transactionKey
+        and metadata.get(USER_ID_METADATA) == transaction.userId
+        and written.get(ATTEMPT_ID_METADATA) == attempt_id
+    )
 
 
 def never_activated_key(payment_intent_id: str) -> str:
@@ -145,9 +167,9 @@ async def money_went_back(payment: stripe.PaymentIntent) -> bool:
 
 async def unactivated_top_up(payment_intent_id: str) -> UnactivatedTopUp | None:
     """The inactive top-up *payment_intent_id* paid for, if it is one: a
-    succeeded payment whose metadata names a transaction of the same amount,
-    still inactive, of a user who is its Stripe customer (or whose account was
-    erased)."""
+    succeeded payment that paid for (`paid_for`) a transaction of the same
+    amount, still inactive, of a user who is its Stripe customer (or whose
+    account was erased)."""
     payment_intent = await stripe_call(
         stripe.PaymentIntent.retrieve_async, payment_intent_id
     )
@@ -173,7 +195,11 @@ async def unactivated_top_up(payment_intent_id: str) -> UnactivatedTopUp | None:
             "type": CreditTransactionType.TOP_UP,
         }
     )
-    if transaction is None or transaction.amount != payment_intent.amount:
+    if (
+        transaction is None
+        or transaction.amount != payment_intent.amount
+        or not paid_for(payment_intent, transaction)
+    ):
         return None
     return UnactivatedTopUp(
         payment_intent=payment_intent,

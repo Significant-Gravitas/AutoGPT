@@ -23,6 +23,10 @@ What the platform owes such a payment, test by test:
 6. The job finishes one whose dispute left the payment with us, with no
    webhook.
 7. Older unpaid top-ups can't keep a paid one waiting.
+8. A later top-up in the same run, under the same key, is finished with its
+   own payment, whatever became of the first.
+9. A refund or lost dispute whose delivery stopped part-way is finished by
+   its redelivery, once.
 
 The one stand-in for the platform's own code is the Discord post: delivery is
 a gateway login with no API base to point a fake at, so the test records what
@@ -56,6 +60,7 @@ from backend.api.rest_api import app
 from backend.data import credit, db, top_up_payment
 from backend.data.credit import UsageTransactionMetadata, UserCredit, set_auto_top_up
 from backend.data.model import AutoTopUpConfig, TopUpType
+from backend.data.redis_client import get_redis_async
 from backend.data.top_up_reconciliation import reconcile_paid_top_ups
 from backend.data.top_up_reconciliation_e2e_test_support import STRIPE_KEY, FakeStripe
 from backend.data.user import get_or_create_user_with_status, get_user_by_id
@@ -164,7 +169,7 @@ async def test_a_paid_top_up_left_inactive_is_reported_once_and_activated_once(
         failed = {
             "answered": answered,
             "charges": len(fake_stripe.charges(account.customer)),
-            "the charge names": _named_by(fake_stripe, account),
+            "the charge names": _named_by(fake_stripe, account, top_up),
             "top-up": _state(top_up, payment_id),
             "balance": await UserCredit().get_credits(account.id),
             "reports": _reports(caplog, discord, top_up.transactionKey, payment_id),
@@ -202,7 +207,7 @@ async def test_a_paid_top_up_left_inactive_is_reported_once_and_activated_once(
     assert failed == {
         "answered": 500 if entry == "saving auto top-up settings" else before,
         "charges": 1,
-        "the charge names": (top_up.transactionKey, account.id),
+        "the charge names": (top_up.transactionKey, account.id, "its attempt"),
         "top-up": "inactive, keyed as the top-up",
         "balance": before,
         "reports": {"logged": ["CRITICAL"], "posted": 1, "name the payment": True},
@@ -557,6 +562,147 @@ async def test_older_unpaid_top_ups_cannot_keep_a_paid_one_waiting(
 
 
 # ---------------------------------------------------------------------------
+# 8. A later top-up in the same run
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("first", ["activated", "closed without credits"])
+async def test_a_later_top_up_in_the_same_run_is_finished_whatever_became_of_the_first(
+    first: str,
+    fake_stripe: FakeStripe,
+    discord: list[str],
+    client: httpx.AsyncClient,
+):
+    """A run's two top-ups share their key: the first frees it once it is
+    activated, or closed by a chargeback for all of it. The second is paid
+    and left inactive. An event about the first payment leaves the second
+    alone, and the job finishes the second with its own payment, once."""
+    account = await _an_account()
+    run = f"run-{uuid4()}"
+    key = f"AUTO-TOP-UP-{account.id}-{run}"
+    try:
+        await _ready_for_an_automatic_top_up(account)
+        first_payment, dispute_id = await _first_top_up(
+            fake_stripe, client, account, run, first
+        )
+        async with _activation_refused(account.id):
+            await _spend(account, TOP_UP if first == "activated" else COST, run)
+        second_payment = fake_stripe.payments_charged(account.customer)[1]
+        answered = await _later_event(fake_stripe, client, first_payment, dispute_id)
+        [second] = await CreditTransaction.prisma().find_many(
+            where={"userId": account.id, "transactionKey": key}
+        )
+        left_alone = (second.isActive, _attempt_of(second) is not None)
+        before = await UserCredit().get_credits(account.id)
+        await _past_the_grace(account.id)
+        summary = await reconcile_paid_top_ups()
+        ledger = await _ledger(account.id)
+        await reconcile_paid_top_ups()
+        outcome = {
+            "later event answered": answered,
+            "second left alone (active, attempt kept)": left_alone,
+            "credited by the job": await UserCredit().get_credits(account.id) - before,
+            "top-ups": sorted(
+                _state(t, p)
+                for t in await _top_ups(account.id)
+                for p in (first_payment, second_payment)
+                if t.transactionKey.endswith(p)
+            ),
+            "charges name": _charges_name(fake_stripe, account),
+            "run alert names": _alerts_naming(discord, key),
+            "needing attention": [
+                n.payment_intent_ids
+                for n in summary.needs_attention
+                if n.transaction_key == key
+            ],
+            "second run changed": await _ledger(account.id) != ledger,
+        }
+    finally:
+        await _delete(account)
+
+    first_state = (
+        "active, keyed by its payment"
+        if first == "activated"
+        else "closed without credits"
+    )
+    assert outcome == {
+        "later event answered": 200,
+        "second left alone (active, attempt kept)": (False, True),
+        "credited by the job": TOP_UP,
+        "top-ups": sorted([first_state, "active, keyed by its payment"]),
+        "charges name": {"keys": [key, key], "attempts": 2},
+        "run alert names": [second_payment],
+        "needing attention": [],
+        "second run changed": False,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 9. A settlement that stopped part-way
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("event", ["refund", "dispute closed"])
+async def test_a_settlement_that_stopped_part_way_is_finished_by_its_redelivery(
+    event: str,
+    fake_stripe: FakeStripe,
+    discord: list[str],
+    client: httpx.AsyncClient,
+):
+    """The first delivery activates the top-up and stops before the debit,
+    keeping its claim, as a stopped process would. The same event delivered
+    again finishes the debit, once; a third delivery and a job run change
+    nothing."""
+    account = await _an_account()
+    event_id = f"evt_{uuid4().hex}"
+    try:
+        payment_id = await _one_paid_but_left_inactive(fake_stripe, account)
+        mark = fake_stripe.mark()
+        if event == "refund":
+            taken_by = fake_stripe.refund(payment_id, 400)
+            kind, data = "refund.created", _refund(taken_by, payment_id, 400)
+        else:
+            taken_by = fake_stripe.dispute(payment_id, "lost", 400)
+            kind, data = "charge.dispute.closed", _dispute(
+                taken_by, payment_id, "lost", 400
+            )
+        async with _refunds_refused(account.id):
+            stopped = await _stripe_event(client, kind, data, event_id)
+        half = await _standing(account, payment_id, taken_by)
+        # The one stand-in: a stopped process keeps its claim, while the 500
+        # above released it.
+        redis = await get_redis_async()
+        await redis.set(webhook_routes._stripe_event_dedup_key(event_id), "1")
+        again = await _stripe_event(client, kind, data, event_id)
+        finished = await _standing(account, payment_id, taken_by)
+        ledger = await _ledger(account.id)
+        third = await _stripe_event(client, kind, data, event_id)
+        await _past_the_grace(account.id)
+        await reconcile_paid_top_ups()
+        outcome = {
+            "stopped": (stopped.status_code, *half),
+            "delivered again": (again.status_code, *finished),
+            "delivered a third time": third.status_code,
+            "then unchanged": await _ledger(account.id) == ledger,
+            "written at Stripe": fake_stripe.writes_since(mark),
+        }
+    finally:
+        await (await get_redis_async()).delete(
+            webhook_routes._stripe_event_dedup_key(event_id)
+        )
+        await _delete(account)
+
+    active = "active, keyed by its payment"
+    assert outcome == {
+        "stopped": (500, TOP_UP - COST + TOP_UP, active, []),
+        "delivered again": (200, TOP_UP - COST + TOP_UP - 400, active, [-400]),
+        "delivered a third time": 200,
+        "then unchanged": True,
+        "written at Stripe": [],
+    }
+
+
+# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
@@ -586,13 +732,14 @@ async def _ready_for_an_automatic_top_up(
     await set_auto_top_up(account.id, AutoTopUpConfig(threshold=TOP_UP, amount=TOP_UP))
 
 
-async def _spend(account: Account) -> int:
-    """A spend in a run, as the executor makes it; what it came to."""
+async def _spend(account: Account, cost: int = COST, run: str | None = None) -> int:
+    """A spend in a run (a new one unless *run* names it), as the executor
+    makes it; what it came to."""
     return await UserCredit().spend_credits(
         account.id,
-        COST,
+        cost,
         UsageTransactionMetadata(
-            graph_exec_id=f"run-{uuid4()}", graph_id="graph", reason="A spend"
+            graph_exec_id=run or f"run-{uuid4()}", graph_id="graph", reason="A spend"
         ),
     )
 
@@ -610,6 +757,54 @@ async def _paid_but_left_inactive(
     async with _activation_refused(*(a.id for a in accounts.values())):
         await asyncio.gather(*(_spend(a) for a in accounts.values()))
     return {key: fake.payments_charged(a.customer)[0] for key, a in accounts.items()}
+
+
+async def _first_top_up(
+    fake: FakeStripe,
+    client: httpx.AsyncClient,
+    account: Account,
+    run: str,
+    first: str,
+) -> tuple[str, str | None]:
+    """The run's first top-up: "activated" as usual, or paid, left inactive
+    and closed without credits by a chargeback for all of it. Its payment, and
+    that chargeback."""
+    if first == "activated":
+        await _spend(account, run=run)
+    else:
+        async with _activation_refused(account.id):
+            await _spend(account, run=run)
+    [payment_id] = fake.payments_charged(account.customer)
+    if first == "activated":
+        return payment_id, None
+    dispute_id = fake.dispute(payment_id)
+    await _stripe_event(
+        client, "charge.dispute.created", _dispute(dispute_id, payment_id)
+    )
+    return payment_id, dispute_id
+
+
+async def _later_event(
+    fake: FakeStripe, client: httpx.AsyncClient, payment_id: str, dispute_id: str | None
+) -> int:
+    """An event about the run's first payment, after the second top-up: a
+    refund of part of an activated one, or the chargeback's loss."""
+    if dispute_id is None:
+        refund_id = fake.refund(payment_id, 400)
+        data = _refund(refund_id, payment_id, 400)
+        return (await _stripe_event(client, "refund.created", data)).status_code
+    fake.set_dispute_status(dispute_id, "lost")
+    data = _dispute(dispute_id, payment_id, "lost")
+    return (await _stripe_event(client, "charge.dispute.closed", data)).status_code
+
+
+def _charges_name(fake: FakeStripe, account: Account) -> dict[str, Any]:
+    """The keys *account*'s charges name, and how many attempts they name."""
+    charges = fake.charges(account.customer)
+    return {
+        "keys": [c.fields.get("metadata[credit_transaction_key]") for c in charges],
+        "attempts": len({c.fields.get("metadata[top_up_attempt_id]") for c in charges}),
+    }
 
 
 async def _one_paid_but_left_inactive(fake: FakeStripe, account: Account) -> str:
@@ -706,8 +901,9 @@ async def _a_checkout_top_up_with_a_tagged_payment(
     fake: FakeStripe, account: Account
 ) -> None:
     """A Checkout top-up as `top_up_intent` writes it, keyed by its session,
-    and a succeeded payment whose metadata names it."""
-    key = f"cs_test_{uuid4().hex}"
+    and a succeeded payment whose metadata names it, attempt and all: only the
+    exclusion of Checkout top-ups keeps the job from activating it."""
+    key, attempt = f"cs_test_{uuid4().hex}", str(uuid4())
     await CreditTransaction.prisma().create(
         data={
             "transactionKey": key,
@@ -716,37 +912,56 @@ async def _a_checkout_top_up_with_a_tagged_payment(
             "type": CreditTransactionType.TOP_UP,
             "isActive": False,
             "runningBalance": 0,
-            "metadata": SafeJson({"reason": "Checkout"}),
+            "metadata": SafeJson(
+                {
+                    "reason": "Checkout",
+                    top_up_payment.ATTEMPT_ID_METADATA: attempt,
+                }
+            ),
         }
     )
     fake.add_payment(
         account.customer,
         TOP_UP,
         top_up_payment.top_up_payment_metadata(
-            key, account.id, TopUpType.UNCATEGORIZED
+            key, account.id, TopUpType.UNCATEGORIZED, attempt
         ),
     )
 
 
-@asynccontextmanager
-async def _activation_refused(*user_ids: str) -> AsyncIterator[None]:
+def _activation_refused(*user_ids: str):
     """The database refuses to activate any transaction of *user_ids*, as one
-    in trouble refuses every try; on leaving, it is back. The trigger and its
-    function are named for this use alone, so tests running at once don't
-    replace each other's."""
-    name = f"refuse_activation_{uuid4().hex[:12]}"
+    in trouble refuses every try; on leaving, it is back."""
+    return _database_refuses(
+        "UPDATE", 'NEW."isActive" AND NOT OLD."isActive"', user_ids
+    )
+
+
+def _refunds_refused(*user_ids: str):
+    """The database refuses to write any REFUND transaction of *user_ids*: a
+    delivery stops between a top-up's activation and its debit."""
+    return _database_refuses("INSERT", "NEW.\"type\" = 'REFUND'", user_ids)
+
+
+@asynccontextmanager
+async def _database_refuses(
+    statement: str, condition: str, user_ids: tuple[str, ...]
+) -> AsyncIterator[None]:
+    """A trigger refusing *statement* on *user_ids*' transactions where
+    *condition* holds. It and its function are named for this use alone, so
+    tests running at once don't replace each other's."""
+    name = f"refuse_{statement.lower()}_{uuid4().hex[:12]}"
     users = ", ".join(f"'{user_id}'" for user_id in user_ids)
     await db.execute_raw_with_schema(
         f'CREATE FUNCTION {{schema_prefix}}"{name}"() RETURNS trigger'
         " LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION"
-        " 'the database refused the activation'; END $$"
+        " 'the database refused the write'; END $$"
     )
     try:
         await db.execute_raw_with_schema(
-            f'CREATE TRIGGER "{name}" BEFORE UPDATE ON'
+            f'CREATE TRIGGER "{name}" BEFORE {statement} ON'
             ' {schema_prefix}"CreditTransaction" FOR EACH ROW WHEN'
-            ' (NEW."isActive" AND NOT OLD."isActive"'
-            f' AND NEW."userId" IN ({users}))'
+            f' ({condition} AND NEW."userId" IN ({users}))'
             f' EXECUTE FUNCTION {{schema_prefix}}"{name}"()'
         )
         yield
@@ -780,12 +995,16 @@ async def _as(
 
 
 async def _stripe_event(
-    client: httpx.AsyncClient, event_type: str, data_object: dict[str, Any]
+    client: httpx.AsyncClient,
+    event_type: str,
+    data_object: dict[str, Any],
+    event_id: str | None = None,
 ) -> httpx.Response:
-    """A Stripe event, signed as Stripe signs it, to the platform's webhook."""
+    """A Stripe event, signed as Stripe signs it, to the platform's webhook: a
+    new one, unless *event_id* names one delivered before."""
     payload = json.dumps(
         {
-            "id": f"evt_{uuid4().hex}",
+            "id": event_id or f"evt_{uuid4().hex}",
             "object": "event",
             "type": event_type,
             "data": {"object": data_object},
@@ -839,13 +1058,25 @@ def _dispute_writes(fake: FakeStripe, dispute_id: str) -> list[str]:
     ]
 
 
-def _named_by(fake: FakeStripe, account: Account) -> tuple[str | None, str | None]:
-    """The transaction and the user the charge's metadata names."""
+def _named_by(
+    fake: FakeStripe, account: Account, top_up: CreditTransaction
+) -> tuple[str | None, str | None, str]:
+    """The transaction, the user and the attempt the charge's metadata names:
+    "its attempt" when the id is the one *top_up* was written with."""
     [charge] = fake.charges(account.customer)
+    attempt = charge.fields.get("metadata[top_up_attempt_id]")
     return (
         charge.fields.get("metadata[credit_transaction_key]"),
         charge.fields.get("metadata[user_id]"),
+        "its attempt" if attempt and attempt == _attempt_of(top_up) else f"{attempt}",
     )
+
+
+def _attempt_of(top_up: CreditTransaction) -> str | None:
+    """The attempt id *top_up* was written with, while it is inactive."""
+    metadata = top_up.metadata if isinstance(top_up.metadata, dict) else {}
+    attempt = metadata.get(top_up_payment.ATTEMPT_ID_METADATA)
+    return attempt if isinstance(attempt, str) else None
 
 
 def _state(top_up: CreditTransaction, payment_id: str) -> str:

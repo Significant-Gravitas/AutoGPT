@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 from urllib.parse import urlsplit, urlunsplit
+from uuid import uuid4
 
 import stripe
 from prisma.enums import (
@@ -70,6 +71,7 @@ from backend.data.subscription_upgrade_models import (
     UpgradePreviewUnavailable,
 )
 from backend.data.top_up_payment import (
+    ATTEMPT_ID_METADATA,
     DisputeRule,
     accept_open_dispute,
     alert_activation_not_confirmed,
@@ -1392,6 +1394,10 @@ class UserCredit(UserCreditBase):
                     metadata["reason"] = {
                         "reason": f"Top up reason unknown for {user_id}"
                     }
+        # One per top-up, in its transaction and in its charge, so its payment
+        # names it even once a later top-up reuses the key.
+        attempt_id = str(uuid4())
+        metadata[ATTEMPT_ID_METADATA] = attempt_id
 
         if amount < 0:
             raise ValueError(f"Top up amount must not be negative: {amount}")
@@ -1475,7 +1481,7 @@ class UserCredit(UserCreditBase):
                         # What the payment is for, kept by Stripe even if the
                         # transaction is never activated (top_up_reconciliation).
                         metadata=top_up_payment_metadata(
-                            transaction_key, user_id, top_up_type
+                            transaction_key, user_id, top_up_type, attempt_id
                         ),
                     )
                     if payment_intent.status == "succeeded":

@@ -920,6 +920,20 @@ async def _notify_checkout_completed(session: dict) -> None:
         )
 
 
+def _settles_credits(event_type: str, event_data: dict) -> bool:
+    """Whether the event ends in `deduct_credits`: a refund that is created or
+    changes status, or a dispute that closed. A refund created `pending`
+    reports `succeeded` in a `refund.updated`; updates that leave the status
+    alone (its card reference) settle nothing."""
+    refund_status_changed = event_type == "refund.updated" and "status" in (
+        event_data.get("previous_attributes") or {}
+    )
+    return (
+        event_type in ("refund.created", "charge.dispute.closed")
+        or refund_status_changed
+    )
+
+
 async def _release_stripe_event(event_id: str) -> None:
     """Release a previously-claimed dedup key so Stripe's retry can rerun."""
     if not event_id:
@@ -988,7 +1002,15 @@ async def stripe_webhook(request: Request):
     # handler runs. Stripe retries the same event.id on non-2xx responses, and
     # not every downstream handler is independently idempotent.
     if not await _claim_stripe_event(event_id):
-        await recover_claimed_billing_event(event_type, data_object)
+        if _settles_credits(event_type, event_data):
+            # A delivery that stopped part-way keeps its claim. These steps
+            # are keyed in the ledger and write nothing to Stripe, so the
+            # redelivery finishes whatever the first one left.
+            await UserCredit().deduct_credits(
+                cast("stripe.Refund | stripe.Dispute", data_object)
+            )
+        else:
+            await recover_claimed_billing_event(event_type, data_object)
         logger.info(
             "stripe_webhook: event %s (%s) already processed; skipping",
             event_id,
@@ -1099,15 +1121,7 @@ async def stripe_webhook(request: Request):
         if event_type == "charge.dispute.created":
             await UserCredit().handle_dispute(cast(stripe.Dispute, data_object))
 
-        # A refund created `pending` reports `succeeded` in a `refund.updated`;
-        # updates that leave the status alone (its card reference) settle nothing.
-        refund_status_changed = event_type == "refund.updated" and "status" in (
-            event_data.get("previous_attributes") or {}
-        )
-        if (
-            event_type in ("refund.created", "charge.dispute.closed")
-            or refund_status_changed
-        ):
+        if _settles_credits(event_type, event_data):
             await UserCredit().deduct_credits(
                 cast("stripe.Refund | stripe.Dispute", data_object)
             )
