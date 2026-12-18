@@ -275,15 +275,23 @@ class BackendShardTests(unittest.TestCase):
                     return_value=["backend/util/architecture_test.py"],
                 ),
             ):
-                for flag in (*flags, "PYRO_CLIENT_COMM_RETRY", "PYTHONPATH"):
+                for flag in (
+                    *flags,
+                    "PYRO_CLIENT_COMM_RETRY",
+                    "RPC_CALL_DEADLINE_SECONDS",
+                    "PYTHONPATH",
+                ):
                     os.environ.pop(flag, None)
                 self.assertEqual(backend_test_shard.main(), 3)
                 self.assertEqual(
                     {f for f in flags if os.environ.get(f) == "1"}, enabled
                 )
                 self.assertEqual(
-                    os.environ.get("PYRO_CLIENT_COMM_RETRY"),
-                    "3" if shard.startswith("copilot-sdk-") else None,
+                    (
+                        os.environ.get("PYRO_CLIENT_COMM_RETRY"),
+                        os.environ.get("RPC_CALL_DEADLINE_SECONDS"),
+                    ),
+                    ("3", "5") if shard.startswith("copilot-sdk-") else (None, None),
                 )
                 self.assertEqual(
                     os.environ.get("PYTHONPATH"),

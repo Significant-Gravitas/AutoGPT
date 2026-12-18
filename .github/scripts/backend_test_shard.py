@@ -75,9 +75,11 @@ GROUP_E2E_FLAGS = {
 
 # No test in "copilot-sdk" starts the database manager. Its conftests answer
 # database manager calls with a fake (backend/copilot/database_manager_fixtures.py);
-# this is the backstop for a call that slips past it, so it fails after a few
-# tries instead of retrying until the job's time limit.
+# this is the backstop for a call that slips past it, so it fails within a few
+# seconds instead of being asked again until the client's five-minute deadline:
+# a client is made at most 3 times, and a call is sent again for 5 s at most.
 GROUPS_WITHOUT_DATABASE_MANAGER = {"copilot-sdk"}
+DEADLINE_WITHOUT_DATABASE_MANAGER_SECONDS = "5"
 
 # Run in one job, these groups started the backend's server at or near their
 # first test, so nearly all their tests ran with it up, and some still rely on
@@ -161,6 +163,9 @@ def main() -> int:
             os.environ[flag] = "1"
         if group in GROUPS_WITHOUT_DATABASE_MANAGER:
             os.environ["PYRO_CLIENT_COMM_RETRY"] = "3"
+            os.environ["RPC_CALL_DEADLINE_SECONDS"] = (
+                DEADLINE_WITHOUT_DATABASE_MANAGER_SECONDS
+            )
         # Where pytest finds the split plugin (-p backend_test_split).
         os.environ["PYTHONPATH"] = os.pathsep.join(
             filter(None, [str(SCRIPTS), os.environ.get("PYTHONPATH")])
