@@ -10,6 +10,7 @@ from prisma.models import (
     AgentGraph,
     CollectionDeletedRow,
     CollectionRowChange,
+    CollectionRowLink,
     CollectionRowNote,
     LibraryAgent,
 )
@@ -340,6 +341,29 @@ async def test_a_restored_row_keeps_its_links_under_a_field_renamed_since(
         await _id(user_id, "INV-7"),
         await _id(user_id, "INV-8"),
     ]
+
+
+async def test_a_restored_link_names_only_rows_its_field_links_to_now(
+    user_id: str, ledger: dict[str, str]
+):
+    payment = await _payment(user_id)
+    invoice = await db.get_row(user_id, "Invoices", key="INV-8")
+    assert invoice is not None
+    await db.delete_rows(user_id, "Invoices", keys=["INV-8"], writer=SYNC)
+    await db.delete_rows(user_id, "Payments", keys=["P-1"], writer=SYNC)
+    relinked = FieldSpec(name="invoices", type=LINK, target=ledger["lines"], many=True)
+    await db.change_schema(
+        user_id,
+        "Payments",
+        SchemaChange(remove_fields=["invoices"], add_fields=[relinked]),
+        writer=OWNER,
+    )
+
+    await db.restore_deleted(user_id, ledger["payments"], payment.id)
+    await db.restore_deleted(user_id, ledger["invoices"], invoice.id)
+
+    assert (await _payment(user_id)).values.get("invoices") is None
+    assert await CollectionRowLink.prisma().count(where={"fromRowId": payment.id}) == 0
 
 
 async def test_a_restored_row_takes_its_key_from_the_key_field_now(
