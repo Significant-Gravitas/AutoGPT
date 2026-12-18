@@ -133,7 +133,6 @@ async def test_without_a_personal_org_a_writer_raises_and_writes_nothing(
         "library_folder",
         "webhook",
         "human_review",
-        "gate_approval",
     ],
 )
 async def test_a_writer_given_no_org_tags_the_row_with_the_personal_org(
@@ -861,29 +860,6 @@ async def _write_human_review(user_id: str) -> Tenancy:
     return await _review_tenancy(node_exec_id)
 
 
-async def _write_gate_approval(user_id: str) -> Tenancy:
-    graph = await _graph(user_id)
-    run = await execution_db.create_graph_execution(
-        graph_id=graph.id,
-        graph_version=graph.version,
-        starting_nodes_input=[],
-        inputs={},
-        user_id=user_id,
-    )
-    node_exec_id = str(uuid.uuid4())
-    await human_review.record_gate_approval(
-        user_id=user_id,
-        node_exec_id=node_exec_id,
-        graph_exec_id=run.id,
-        graph_id=graph.id,
-        graph_version=graph.version,
-        input_data={},
-        block_name="Send email",
-        message="Approved in chat",
-    )
-    return await _review_tenancy(node_exec_id)
-
-
 async def _review_tenancy(node_exec_id: str) -> Tenancy:
     row = await prisma.pendinghumanreview.find_unique_or_raise(
         where={"nodeExecId": node_exec_id}
@@ -931,7 +907,6 @@ _WRITERS: dict[str, Callable[[str], Awaitable[Tenancy]]] = {
     "library_folder": _write_library_folder,
     "webhook": _write_webhook,
     "human_review": _write_human_review,
-    "gate_approval": _write_gate_approval,
     "api_key": _write_api_key,
     "builder_search": _write_builder_search,
     "activity_event": _write_activity_event,

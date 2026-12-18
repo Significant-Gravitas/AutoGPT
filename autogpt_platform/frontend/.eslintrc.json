@@ -193,7 +193,6 @@
       "files": [
         "src/app/(platform)/copilot/components/ArtifactCard/ArtifactCard.tsx",
         "src/app/(platform)/copilot/components/ArtifactPanel/components/useArtifactContent.ts",
-        "src/app/(platform)/copilot/components/ChainActionCard/ConnectorRow.tsx",
         "src/app/(platform)/copilot/components/ChainActionCard/useExpertCredentialSelection.ts",
         "src/app/(platform)/copilot/components/ChatInput/ChatInput.tsx",
         "src/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer.tsx",

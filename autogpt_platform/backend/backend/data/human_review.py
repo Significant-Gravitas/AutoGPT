@@ -293,50 +293,6 @@ async def get_or_create_human_review(
         )
 
 
-async def record_gate_approval(
-    user_id: str,
-    node_exec_id: str,
-    graph_exec_id: str,
-    graph_id: str,
-    graph_version: int,
-    input_data: SafeJsonData,
-    block_name: str,
-    message: str,
-    organization_id: str | None = None,
-    team_id: str | None = None,
-) -> Optional[ReviewResult]:
-    """The chat's approval gate let this workflow step run: an approved row is
-    its record on the run page, and a re-run of the step finds it.
-
-    A decision already on the row stands; None means it is still waiting.
-    """
-    review, _ = await _find_or_create_review(
-        user_id,
-        {
-            "nodeExecId": node_exec_id,
-            **_scope_columns(graph_exec_id, graph_id, graph_version, None),
-            "payload": SafeJson(input_data),
-            "instructions": block_name,
-            "editable": False,
-            "status": ReviewStatus.APPROVED,
-            "reviewMessage": message,
-            "processed": True,
-            "reviewedAt": datetime.now(timezone.utc),
-        },
-        organization_id,
-        team_id,
-    )
-    if review.status == ReviewStatus.WAITING:
-        return None
-    return ReviewResult(
-        data=review.payload,
-        status=review.status,
-        message=review.reviewMessage or "",
-        processed=review.processed,
-        node_exec_id=review.nodeExecId,
-    )
-
-
 async def _find_or_create_review(
     user_id: str,
     create: PendingHumanReviewCreateInput,

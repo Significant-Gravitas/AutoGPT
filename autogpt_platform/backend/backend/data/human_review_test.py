@@ -19,7 +19,6 @@ from backend.data.human_review import (
     get_waiting_card_chat,
     has_pending_reviews_for_graph_exec,
     process_all_reviews_for_execution,
-    record_gate_approval,
 )
 
 
@@ -136,16 +135,6 @@ _REVIEW_WRITES = {
         message="Please review",
         editable=True,
         alert=False,
-    ),
-    "gate approval": lambda: record_gate_approval(
-        user_id="test-user-123",
-        node_exec_id="test_node_123",
-        graph_exec_id="test_graph_exec_456",
-        graph_id="test_graph_789",
-        graph_version=1,
-        input_data={"data": "test payload"},
-        block_name="Send email",
-        message="Approved in chat",
     ),
     "auto-approval record": lambda: create_auto_approval_record(
         user_id="test-user-123",
