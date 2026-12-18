@@ -75,7 +75,9 @@ export function ArtifactCard({
     >
       {/* Full-card click target: opening the file is the primary action.
           Sits behind the content (z-base); the content is pointer-events-none so
-          clicks fall through, except the kebab menu which re-enables them. */}
+          clicks fall through. The few parts that take the pointer back (text
+          with a tooltip, the chat link, the kebab menu) bubble their clicks to
+          the content, which opens the file too unless they stop them. */}
       <button
         type="button"
         onClick={() => onOpen(file)}
@@ -83,7 +85,10 @@ export function ArtifactCard({
         className="absolute inset-0 z-base cursor-pointer"
         data-testid="artifacts-card-open"
       />
-      <div className="pointer-events-none relative z-raised">
+      <div
+        className="pointer-events-none relative z-raised cursor-pointer"
+        onClick={() => onOpen(file)}
+      >
         <CardPreview file={file} />
         <div className="flex items-center gap-3 p-3">
           <span className="flex shrink-0 text-foreground-tertiary">
@@ -113,13 +118,14 @@ export function ArtifactCard({
               </Text>
               <ExpertBadge expertId={file.expert_id} className="shrink-0" />
             </div>
-            <FileSource
-              file={file}
-              currentFolderId={currentFolderId}
-              className="pointer-events-auto"
-            />
+            <FileSource file={file} currentFolderId={currentFolderId} />
           </div>
-          <div className="pointer-events-auto">
+          {/* The menu and its dialogs portal out of the card in the DOM, but
+              React events still bubble through the component tree. */}
+          <div
+            className="pointer-events-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
             <FileActionsMenu file={file} />
           </div>
         </div>

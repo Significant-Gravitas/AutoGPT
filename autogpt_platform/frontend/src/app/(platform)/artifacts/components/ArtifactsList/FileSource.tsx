@@ -56,7 +56,8 @@ export function FileSource({ file, currentFolderId, className }: Props) {
         <Link
           href={source.chat.href}
           title={`Open chat: ${source.chat.title}`}
-          className="truncate rounded-sm underline-offset-2 outline-none hover:text-foreground-strong hover:underline focus-visible:ring-2 focus-visible:ring-foreground-subtle"
+          aria-label={`Open chat: ${source.chat.title}`}
+          className="pointer-events-auto truncate rounded-sm underline-offset-2 outline-none hover:text-foreground-strong hover:underline focus-visible:ring-2 focus-visible:ring-foreground-subtle"
           data-testid="artifacts-source-chat"
           onClick={(e) => e.stopPropagation()}
         >
@@ -67,7 +68,7 @@ export function FileSource({ file, currentFolderId, className }: Props) {
         <>
           {source.label || source.chat ? <span aria-hidden>·</span> : null}
           <span
-            className="truncate"
+            className="pointer-events-auto truncate"
             title={`In folder ${folderPath}`}
             data-testid="artifacts-source-folder"
           >
