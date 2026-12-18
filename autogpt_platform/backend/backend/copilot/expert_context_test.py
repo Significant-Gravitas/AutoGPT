@@ -834,7 +834,8 @@ class TestInjectUserContextExpertWiring:
         digest = hashlib.sha256(_CACHEABLE_SYSTEM_PROMPT.encode()).hexdigest()
         assert digest == _PRE_CHANGE_PROMPT_SHA256
         assert (
-            "without running `tool:list_schedules` first" not in _CACHEABLE_SYSTEM_PROMPT
+            "without running `tool:list_schedules` first"
+            not in _CACHEABLE_SYSTEM_PROMPT
         )
         assert (
             "Its follow-up count and list are a snapshot from when the block was built"
