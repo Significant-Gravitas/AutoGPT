@@ -51,7 +51,8 @@ class GitHubOAuthHandler(BaseOAuthHandler):
         self, code: str, scopes: list[str], code_verifier: Optional[str]
     ) -> OAuth2Credentials:
         return await self._request_tokens(
-            {"code": code, "redirect_uri": self.redirect_uri}
+            {"code": code, "redirect_uri": self.redirect_uri},
+            requested_scopes=scopes,
         )
 
     async def revoke_tokens(self, credentials: OAuth2Credentials) -> bool:
@@ -89,6 +90,7 @@ class GitHubOAuthHandler(BaseOAuthHandler):
         self,
         params: dict[str, str],
         current_credentials: Optional[OAuth2Credentials] = None,
+        requested_scopes: Optional[list[str]] = None,
     ) -> OAuth2Credentials:
         request_body = {
             "client_id": self.client_id,
@@ -121,7 +123,11 @@ class GitHubOAuthHandler(BaseOAuthHandler):
             # the existing record is the only description of the grant.
             scopes=parse_granted_scopes(
                 token_data.get("scope"),
-                fallback=current_credentials.scopes if current_credentials else [],
+                fallback=(
+                    current_credentials.scopes
+                    if current_credentials
+                    else self._app_token_scopes(token_data, requested_scopes)
+                ),
             ),
             # Refresh token and expiration intervals are only given if token expiration
             # is enabled in the GitHub App's settings.
@@ -140,6 +146,21 @@ class GitHubOAuthHandler(BaseOAuthHandler):
         if current_credentials:
             new_credentials.id = current_credentials.id
         return new_credentials
+
+    @staticmethod
+    def _app_token_scopes(
+        token_data: dict, requested_scopes: Optional[list[str]]
+    ) -> list[str]:
+        """The scopes to record for a first-time GitHub App sign-in.
+
+        A GitHub App user token (`ghu_...`) comes back with no scopes at all:
+        what it can reach is set by the app's permissions and by the repos the
+        app is installed on. Recording the scopes the block asked for keeps it
+        selectable. An OAuth App token reports its real scopes, which are kept.
+        """
+        if str(token_data.get("access_token", "")).startswith("ghu_"):
+            return list(requested_scopes or [])
+        return []
 
     async def _request_username(self, access_token: str) -> str | None:
         url = "https://api.github.com/user"

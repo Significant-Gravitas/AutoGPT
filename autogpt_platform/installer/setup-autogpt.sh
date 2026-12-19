@@ -17,6 +17,12 @@
 #                          installing one locally. Skips the Ollama install
 #                          but still writes the CHAT_USE_LOCAL .env entries.
 #                          Example: --ollama-host=http://gpu-rig.lab:11434
+#   --github-client-id=ID  Sign users in to GitHub with your GitHub App, so an
+#   --github-client-secret=SECRET   Expert can reach only the repos each user
+#   --github-app-slug=SLUG installs it on, with no personal access token.
+#                          Give all three, or none to be asked (when run in a
+#                          terminal). SLUG is the app's URL name:
+#                          github.com/apps/SLUG
 # ------------------------------------------------------------------------------
 
 # --- Global Variables ---
@@ -35,6 +41,9 @@ LOG_FILE=""
 WITH_OLLAMA=false
 OLLAMA_MODEL="hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"
 OLLAMA_HOST_URL=""
+GITHUB_CLIENT_ID_ARG=""
+GITHUB_CLIENT_SECRET_ARG=""
+GITHUB_APP_SLUG_ARG=""
 
 # OS-family detection — Linux and macOS install Ollama very differently
 # (systemd unit + curl-pipe-sh vs launchd-managed brew/dmg app), bind the
@@ -54,7 +63,10 @@ for arg in "$@"; do
         --with-ollama)        WITH_OLLAMA=true ;;
         --ollama-model=*)     OLLAMA_MODEL="${arg#*=}"; WITH_OLLAMA=true ;;
         --ollama-host=*)      OLLAMA_HOST_URL="${arg#*=}"; WITH_OLLAMA=true ;;
-        -h|--help)            sed -n '4,19p' "$0"; exit 0 ;;
+        --github-client-id=*)     GITHUB_CLIENT_ID_ARG="${arg#*=}" ;;
+        --github-client-secret=*) GITHUB_CLIENT_SECRET_ARG="${arg#*=}" ;;
+        --github-app-slug=*)      GITHUB_APP_SLUG_ARG="${arg#*=}" ;;
+        -h|--help)            sed -n '4,25p' "$0"; exit 0 ;;
         *) echo "Unknown flag: $arg" >&2; exit 2 ;;
     esac
 done
@@ -354,6 +366,85 @@ init_env() {
     print_color "GREEN" "✓ Secrets ready"
 }
 
+# Set KEY=VALUE in an env file: replace the first KEY= line, else append one.
+# The value goes in through the environment, so no character in it is special.
+set_env_value() {
+    local file="$1" key="$2" value="$3" tmp
+    tmp="$(mktemp)" || return 1
+    if SET_ENV_KEY="$key" SET_ENV_VALUE="$value" awk '
+        BEGIN { key = ENVIRON["SET_ENV_KEY"]; value = ENVIRON["SET_ENV_VALUE"] }
+        !done && index($0, key "=") == 1 { print key "=\"" value "\""; done = 1; next }
+        { print }
+        END { if (!done) print key "=\"" value "\"" }
+    ' "$file" > "$tmp"; then
+        cat "$tmp" > "$file" && rm -f "$tmp"
+    else
+        rm -f "$tmp"
+        return 1
+    fi
+}
+
+# Read KEY from an env file; empty when it is missing or blank.
+get_env_value() {
+    local file="$1" key="$2" line
+    line="$(grep -m1 "^${key}=" "$file" 2>/dev/null)" || return 0
+    line="${line#*=}"
+    line="${line#\"}"; line="${line%\"}"
+    printf '%s' "$line"
+}
+
+configure_github_app() {
+    # Lets each user connect their own GitHub account to an Expert without a
+    # personal access token: they sign in with the GitHub App, then choose the
+    # repos to install it on. The sign-in is that user's alone, so it can reach
+    # only what they can, and only on repos the app is installed on.
+    local env_file="$REPO_DIR/autogpt_platform/backend/.env"
+    local client_id="$GITHUB_CLIENT_ID_ARG" client_secret="$GITHUB_CLIENT_SECRET_ARG" slug="$GITHUB_APP_SLUG_ARG"
+
+    if [ -n "$(get_env_value "$env_file" GITHUB_CLIENT_ID)" ]; then
+        print_color "GREEN" "✓ GitHub sign-in already set up (left as it is)"
+        return 0
+    fi
+
+    if [ -z "$client_id$client_secret$slug" ]; then
+        # Nobody to ask when this runs from a script or a pipe.
+        [ -t 0 ] || return 0
+        local answer
+        echo
+        print_color "BLUE" "GitHub for Experts (optional)"
+        echo "Users can connect GitHub with a GitHub App: they choose which repos it can reach"
+        echo "and no personal access token is pasted into AutoGPT."
+        read -r -p "Set it up now? [y/N] " answer
+        case "$answer" in
+            [yY]*) ;;
+            *) print_color "YELLOW" "Skipped. Re-run with --github-client-id, --github-client-secret and --github-app-slug to add it later."; return 0 ;;
+        esac
+        echo
+        echo "1. Create a GitHub App: https://github.com/settings/apps/new"
+        echo "   - Callback URL: http://localhost:3000/auth/integrations/oauth_callback"
+        echo "   - Tick 'Expire user authorization tokens'"
+        echo "   - Untick 'Webhook' > Active"
+        echo "   - Repository permissions: Contents, Issues, Pull requests (read and write), Metadata (read)"
+        echo "2. Generate a client secret on the app's page."
+        echo
+        read -r -p "Client ID: " client_id
+        read -r -s -p "Client secret (hidden): " client_secret
+        echo
+        read -r -p "App URL name (the SLUG in github.com/apps/SLUG): " slug
+    fi
+
+    if [ -z "$client_id" ] || [ -z "$client_secret" ] || [ -z "$slug" ]; then
+        print_color "YELLOW" "GitHub sign-in needs a client ID, a client secret and the app's URL name together. Skipped."
+        return 0
+    fi
+
+    set_env_value "$env_file" GITHUB_CLIENT_ID "$client_id" \
+        && set_env_value "$env_file" GITHUB_CLIENT_SECRET "$client_secret" \
+        && set_env_value "$env_file" GITHUB_APP_SLUG "$slug" \
+        || handle_error "Failed to write the GitHub App settings to $env_file"
+    print_color "GREEN" "✓ GitHub App wired in backend/.env"
+}
+
 write_local_env() {
     # Wire backend/.env so the new ChatConfig.local transport activates and
     # AutoPilot routes through Ollama with no cloud API keys. Uses the host
@@ -505,6 +596,7 @@ main() {
     detect_repo
     clone_repo
     init_env
+    configure_github_app
     if [ "$WITH_OLLAMA" = true ]; then
         bootstrap_ollama
         write_local_env
