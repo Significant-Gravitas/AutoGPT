@@ -185,8 +185,12 @@ export function ChainRowView({
     ) : null;
 
   function handleToggle() {
-    setOpen(!open);
-    onToggle?.(!open);
+    // The click asks for the opposite of what is shown. A live reasoning row
+    // shows its text whatever `open` says, so toggling `open` there would
+    // open, and keep, the row the user meant to close.
+    const next = !showContent;
+    setOpen(next);
+    onToggle?.(next);
   }
 
   return (
