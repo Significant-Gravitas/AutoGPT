@@ -435,8 +435,10 @@ export function useConnectToolsPanel({
         selectedMethod === AuthType.api_key),
     isContinueDisabled:
       !selectedMethod ||
+      (selectedMethod === AuthType.oauth2 && !oauth.server.isReady) ||
       (selectedMethod === AuthType.api_key && !apiKey.form.formState.isValid),
     isConnecting: oauth.isPending || apiKey.isPending,
+    oauthServer: oauth.server,
     handleSelect,
     handleBackToList,
     handleInlineConnectSuccess,

@@ -17,6 +17,7 @@ import {
   preOpenOAuthPopup,
 } from "@/lib/oauth-popup";
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
+import { useOAuthServer } from "@/components/contextual/OAuthServerField/useOAuthServer";
 
 import { getOAuthErrorMessage } from "./helpers";
 
@@ -53,6 +54,9 @@ export function useOAuthConnect({
   const abortRef = useRef<(() => void) | null>(null);
   const isUnmountedRef = useRef(false);
   const preOpenedWindowRef = useRef<Window | null>(null);
+  // The account server a provider like Zendesk signs in on; the caller's
+  // view shows its field (OAuthServerField).
+  const server = useOAuthServer(provider, credentialID);
 
   useEffect(() => {
     isUnmountedRef.current = false;
@@ -87,6 +91,11 @@ export function useOAuthConnect({
     // may target a different credential). Reconcile the two explicitly if
     // this lifecycle is ever extracted into a shared hook.
     if (isPendingRef.current) return;
+    const upgradeID = request?.credentialID ?? credentialID;
+    if (server.rule && !upgradeID && !server.host) {
+      server.markTouched();
+      return;
+    }
     isPendingRef.current = true;
     setIsPending(true);
     // Open the sign-in window synchronously, before the first await — iOS
@@ -101,7 +110,8 @@ export function useOAuthConnect({
       const initiateResponse = await initiateLogin(
         provider,
         request?.scopes ?? scopes,
-        request?.credentialID ?? credentialID,
+        upgradeID,
+        server.host ?? undefined,
         // The list that produced the dead id is stale; refresh it now so a
         // cancelled popup does not make every later click pay the retry too.
         () => credentialsActions?.reload(),
@@ -192,13 +202,19 @@ export function useOAuthConnect({
     }
   }
 
-  return { connect, connectWith, isPending };
+  return { connect, connectWith, isPending, server };
 }
 
-function buildLoginParams(scopes?: string[], credentialID?: string) {
-  const params: { scopes?: string; credential_id?: string } = {};
+function buildLoginParams(
+  scopes?: string[],
+  credentialID?: string,
+  server?: string,
+) {
+  const params: { scopes?: string; credential_id?: string; server?: string } =
+    {};
   if (scopes?.length) params.scopes = scopes.join(",");
   if (credentialID) params.credential_id = credentialID;
+  if (server) params.server = server;
   return Object.keys(params).length > 0 ? params : undefined;
 }
 
@@ -212,17 +228,21 @@ async function initiateLogin(
   provider: string,
   scopes?: string[],
   credentialID?: string,
+  server?: string,
   onStaleCredential?: () => void,
 ) {
   try {
     return await getV1InitiateOauthFlow(
       provider,
-      buildLoginParams(scopes, credentialID),
+      buildLoginParams(scopes, credentialID, server),
     );
   } catch (error) {
     if (!credentialID || !isMissingUpgradeTarget(error)) throw error;
     onStaleCredential?.();
-    return getV1InitiateOauthFlow(provider, buildLoginParams(scopes));
+    return getV1InitiateOauthFlow(
+      provider,
+      buildLoginParams(scopes, undefined, server),
+    );
   }
 }
 

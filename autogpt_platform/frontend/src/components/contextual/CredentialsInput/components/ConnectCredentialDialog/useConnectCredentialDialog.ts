@@ -67,10 +67,12 @@ export function useConnectCredentialDialog({
       selectedMethod === AuthType.api_key,
     isContinueDisabled:
       !selectedMethod ||
+      (selectedMethod === AuthType.oauth2 && !oauth.server.isReady) ||
       (selectedMethod === AuthType.api_key && !apiKey.form.formState.isValid),
     isConnecting: oauth.isPending || apiKey.isPending,
     handleContinue,
     connectOAuth: oauth.connect,
+    oauthServer: oauth.server,
     reset,
   };
 }

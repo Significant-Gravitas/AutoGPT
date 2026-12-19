@@ -17,6 +17,8 @@ import {
   type ConnectableProvider,
 } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/helpers";
 import type { UseFormReturn } from "react-hook-form";
+import { OAuthServerField } from "@/components/contextual/OAuthServerField/OAuthServerField";
+import type { OAuthServerState } from "@/components/contextual/OAuthServerField/useOAuthServer";
 import { InlineApiKeyForm } from "./InlineApiKeyForm";
 import { InlineHostScopedForm } from "./InlineHostScopedForm";
 import { InlineUserPasswordForm } from "./InlineUserPasswordForm";
@@ -44,6 +46,9 @@ interface Props {
   onApiKeySubmit: (values: ApiKeyConnectFormValues) => void;
   /** The host the requesting block will call, when one is in scope. */
   hostScopedHost?: string;
+  /** The account server OAuth signs in on, for a provider that has one per
+   *  account (Zendesk): its field opens in the OAuth card. */
+  oauthServer?: OAuthServerState;
   /** A method that completes inside this view rather than through the
    *  panel footer's Continue: device auth, host-scoped, user/password. */
   onInlineConnectSuccess: (credential?: CredentialsMetaResponse) => void;
@@ -112,6 +117,7 @@ export function ConnectMethodView({
   apiKeyForm,
   onApiKeySubmit,
   hostScopedHost,
+  oauthServer,
   onInlineConnectSuccess,
   mcpSignIn,
 }: Props) {
@@ -193,7 +199,9 @@ export function ConnectMethodView({
               {methods.map((method) => {
                 const copy = METHOD_COPY[method];
                 const isSelected = selectedMethod === method;
-                const hasInlineForm = method !== AuthType.oauth2;
+                const hasInlineForm =
+                  method !== AuthType.oauth2 ||
+                  Boolean(oauthServer?.rule && oauthServer.isRequired);
                 return (
                   <div
                     key={method}
@@ -268,7 +276,9 @@ export function ConnectMethodView({
                           className="overflow-hidden"
                         >
                           <div className="px-3 pb-3">
-                            {method === AuthType.api_key ? (
+                            {method === AuthType.oauth2 && oauthServer ? (
+                              <OAuthServerField server={oauthServer} />
+                            ) : method === AuthType.api_key ? (
                               <InlineApiKeyForm
                                 form={apiKeyForm}
                                 providerName={provider.name}

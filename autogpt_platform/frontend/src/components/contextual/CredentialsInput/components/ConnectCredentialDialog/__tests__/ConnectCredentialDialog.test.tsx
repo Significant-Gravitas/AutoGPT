@@ -112,6 +112,17 @@ function makeOAuthReturn(overrides: Partial<{ isPending: boolean }> = {}) {
   return {
     connect: vi.fn(),
     isPending: overrides.isPending ?? false,
+    // A provider with one sign-in server for everyone asks for none.
+    server: {
+      rule: null,
+      value: "",
+      host: null,
+      isRequired: false,
+      isReady: true,
+      error: undefined,
+      setValue: vi.fn(),
+      markTouched: vi.fn(),
+    },
   };
 }
 
