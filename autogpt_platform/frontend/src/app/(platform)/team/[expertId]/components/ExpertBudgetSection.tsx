@@ -70,6 +70,9 @@ export function ExpertBudgetSection({ expert, color, className }: Props) {
           >
             {getWeeklySpendLabel(expert)}
           </Text>
+          {/* Enabled at $0 too: a weekly-budget pause can outlast its count,
+              into a new week or past a reset whose resume failed, and this
+              Reset is what lifts it. */}
           {weeklySpend ? (
             <Button
               type="button"
@@ -78,7 +81,6 @@ export function ExpertBudgetSection({ expert, color, className }: Props) {
               aria-label="Reset weekly spend"
               tone={color ? "inherit" : undefined}
               loading={isResettingWeek}
-              disabled={weeklySpend.spent === 0}
               onClick={resetWeek}
             >
               Reset

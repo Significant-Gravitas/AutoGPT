@@ -1655,6 +1655,39 @@ describe("ExpertDetailPage", () => {
     expect(await screen.findByText("$0 / $25")).toBeDefined();
   });
 
+  test("the weekly Reset lifts a weekly-budget pause when the week reads $0", async () => {
+    // The pause outlived its count: the week rolled over, or an earlier
+    // reset cleared the count but could not resume the schedules.
+    const bodies: unknown[] = [];
+    let pausedAt: Date | null = new Date("2026-08-03T12:00:00Z");
+    server.use(
+      getGetExpertMockHandler(() => ({
+        ...maria,
+        weekly_budget: 2500,
+        weekly_spend: 0,
+        schedules_paused_at: pausedAt,
+      })),
+      getResetExpertBudgetWindowMockHandler(async ({ request }) => {
+        bodies.push(await request.clone().json());
+        pausedAt = null;
+        return { ...maria, weekly_budget: 2500, weekly_spend: 0 };
+      }),
+    );
+    const user = userEvent.setup();
+    render(<ExpertDetailPage />);
+
+    expect(await screen.findByText("Schedules paused")).toBeDefined();
+    expect(screen.getByText("$0 / $25")).toBeDefined();
+    await user.click(
+      screen.getByRole("button", { name: "Reset weekly spend" }),
+    );
+
+    await waitFor(() => expect(bodies).toEqual([{ window: "week" }]));
+    await waitFor(() =>
+      expect(screen.queryByText("Schedules paused")).toBeNull(),
+    );
+  });
+
   test("a Resume that could not start the counts over says to try again and stays paused", async () => {
     const resumeSpy = vi.fn();
     server.use(
