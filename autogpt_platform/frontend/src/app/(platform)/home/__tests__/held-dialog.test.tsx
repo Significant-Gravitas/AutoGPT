@@ -140,10 +140,10 @@ test("a decision advances to the next undecided item, wrapping, and moves focus 
   expect(requests).toEqual([[a1.review!.node_exec_id]]);
   expect(
     within(dialog).getByRole("button", {
-      name: /Create library folder Beta\s*, Approved · Otto is on it$/,
+      name: /Create library folder Beta\s*, Approved · Ada is on it$/,
     }),
   ).toBeDefined();
-  expect(screen.getByText("· Approved · Otto is on it")).toBeDefined();
+  expect(screen.getByText("· Approved · Ada is on it")).toBeDefined();
   await waitFor(() =>
     expect(document.activeElement?.textContent).toBe(
       "Create library folder Alpha",

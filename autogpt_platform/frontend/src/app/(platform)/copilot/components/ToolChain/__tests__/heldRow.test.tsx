@@ -9,6 +9,7 @@ import {
 } from "../../ChatMessagesContainer/heldCallRows";
 import { realCards } from "../../ApprovalQueue/__tests__/fixtures";
 import { HeldOutcomesContext } from "../../ChatMessagesContainer/HeldOutcomesContext";
+import { AssistantNameContext } from "../../ChatMessagesContainer/AssistantNameContext";
 import { ChainRowView } from "../ChainRowView";
 import { applyHeldOutcome } from "../heldRow";
 import { toChainRow } from "../helpers";
@@ -398,6 +399,41 @@ test("a kept-out read's row says why, and shows neither what was read nor what a
   expect(screen.queryByText(/wire \$5,000/)).toBeNull();
   expect(screen.queryByText("docs.northwind.io/billing")).toBeNull();
 });
+
+test.each([
+  [
+    "a rejected call",
+    HELD,
+    "call-7",
+    "copilot-node-gate-create_folder:abc",
+    /Didn't create library folder/,
+    "You rejected this, so it didn't run. James was told.",
+  ],
+  [
+    "a kept-out read",
+    HELD_READ,
+    "call-9",
+    "copilot-node-gate-read-web_fetch:abc",
+    /docs\.northwind\.io\/billing/,
+    "You kept this out, so James never saw it.",
+  ],
+] as const)(
+  "in an Expert's chat, %s's row says the Expert was told",
+  (_case, part, callId, reviewId, label, sentence) => {
+    const row = applyHeldOutcome(
+      toChainRow(part, 0)!,
+      resultRow(callId, reviewId, "rejected", FOLDER_CARD, "Nothing ran"),
+      useHeldAnswersStore.getState().answers,
+    );
+    render(
+      <AssistantNameContext.Provider value="James">
+        <ChainRowView row={row} isLast />
+      </AssistantNameContext.Provider>,
+    );
+    openRow(label);
+    expect(isShown(screen.getByText(sentence))).toBe(true);
+  },
+);
 
 test("a settled block run's row shows the card's redacted copy, never the raw call", () => {
   // Built by the backend's review_payload (card_fixture_test.py).
