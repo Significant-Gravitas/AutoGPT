@@ -150,6 +150,39 @@ describe("anyOf through the real InputRenderer registry", () => {
     expect(screen.queryByRole("button", { name: /^add item$/i })).toBeNull();
   });
 
+  it.each([
+    [{ path: "a.py", line: 3 }, "Comment on a line"],
+    [42, "Comment ID"],
+    ["a comment URL", "string"],
+  ])(
+    "labels the option chosen for %j by its title, else its type",
+    (value, label) => {
+      renderInput(
+        {
+          anyOf: [
+            { type: "integer", title: "Comment ID" },
+            { type: "string" },
+            {
+              type: "object",
+              title: "Comment on a line",
+              properties: {
+                path: { type: "string", title: "Path" },
+                line: { type: "integer", title: "Line" },
+              },
+              required: ["path", "line"],
+            },
+          ],
+        },
+        value,
+      );
+      const picker = screen.getByRole("combobox", {
+        name: "Payload — variant",
+      });
+      expect(picker.textContent).toBe(label);
+      expect(picker.closest("[title]")?.getAttribute("title")).toBe(label);
+    },
+  );
+
   it("characterizes the inherited null-member failure before anyOf field rendering", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const property: RJSFSchema = JSON.parse(

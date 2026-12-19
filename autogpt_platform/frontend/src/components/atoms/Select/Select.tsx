@@ -85,6 +85,8 @@ export function Select({
     error && "border-error focus:border-error focus:ring-error",
     // Placeholder styling for SelectValue when data-placeholder is present
     "[&[data-placeholder]>span]:text-foreground-subtle [&[data-placeholder]>span]:font-normal",
+    // The option's flex markup is copied into the value, which defeats the line clamp.
+    "[&>svg]:shrink-0 [&_[data-slot=select-item-content]]:min-w-0 [&_[data-slot=select-item-label]]:truncate",
     className,
   );
 

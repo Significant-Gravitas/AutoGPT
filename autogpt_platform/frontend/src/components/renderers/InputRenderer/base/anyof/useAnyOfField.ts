@@ -82,7 +82,7 @@ export const useAnyOfField = (props: FieldProps) => {
 
   const enumOptions = retrievedOptions.current.map((option, index) => ({
     value: index,
-    label: option.type,
+    label: option.title || option.type,
   }));
 
   return {
