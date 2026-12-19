@@ -138,18 +138,20 @@ async def test_two_tabs_signing_up_at_once_report_it_once(
     then wrote it would report twice. The conditional claim lets one win."""
     account = await _signed_up()
     both_there = asyncio.Barrier(2)
-    write = prisma.user.update_many
+    # On the class: the generated actions object has slots, no instance dict.
+    actions = type(prisma.user)
+    write = actions.update_many
 
-    async def claim_once_both_are_there(*args, **kwargs):
+    async def claim_once_both_are_there(self, *args, **kwargs):
         where, data = kwargs.get("where") or {}, kwargs.get("data") or {}
         if where.get("id") == account.user_id and "signupReported" in data:
             # Code that kept the second tab from getting this far would only
             # make the first wait out the timeout.
             with contextlib.suppress(TimeoutError, asyncio.BrokenBarrierError):
                 await asyncio.wait_for(both_there.wait(), timeout=10)
-        return await write(*args, **kwargs)
+        return await write(self, *args, **kwargs)
 
-    monkeypatch.setattr(prisma.user, "update_many", claim_once_both_are_there)
+    monkeypatch.setattr(actions, "update_many", claim_once_both_are_there)
 
     responses = await _settled(
         asyncio.gather(
