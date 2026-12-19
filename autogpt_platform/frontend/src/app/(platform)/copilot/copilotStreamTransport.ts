@@ -7,6 +7,7 @@ import type { ChatTransport, FileUIPart, UIMessage } from "ai";
 import { v4 as uuidv4 } from "uuid";
 
 import { getAutopilotModeChoice } from "./autopilotModeStore";
+import { getLlmEndpointChoice } from "./llmEndpointStore";
 import { createSmoothingTransform } from "./copilotStreamSmoothing";
 import { getKickoffExpertIdFromMetadata } from "./expertKickoff";
 import { getCopilotAuthHeaders } from "./helpers";
@@ -184,6 +185,7 @@ export function streamRequestBody(
     voice: isVoiceTurn(),
     expert_kickoff: kickoffExpertId !== null,
     ...optionalAutopilotMode(sessionId),
+    ...optionalLlmEndpoint(sessionId),
   };
 }
 
@@ -191,6 +193,17 @@ export function streamRequestBody(
 function optionalAutopilotMode(sessionId: string) {
   const mode = getAutopilotModeChoice(sessionId);
   return mode ? { autopilot_mode: mode } : {};
+}
+
+// Absent unless the user picked an endpoint, so a chat nobody touched keeps
+// its own. Picking "Default" sends an explicit null, which resets the chat.
+function optionalLlmEndpoint(sessionId: string) {
+  const choice = getLlmEndpointChoice(sessionId);
+  if (!choice) return {};
+  return {
+    llm_endpoint_id: choice.endpointId,
+    llm_endpoint_model: choice.model,
+  };
 }
 
 function isWorkspaceFolderPart(

@@ -82,6 +82,13 @@ from backend.copilot.segments import Segment, stamp_segment
 from backend.copilot.tools.skill_matching import build_matched_skills_notice
 from backend.copilot.graphiti.ingest import enqueue_conversation_turn
 from backend.copilot.learning.capture import capture_chat_turn, find_initiating_user_row
+from backend.copilot.llm_endpoints import (
+    ENDPOINT_COST_LOG_PROVIDER,
+    LlmEndpoint,
+    LlmEndpointChoiceError,
+    resolve_llm_endpoint_choice,
+)
+from backend.copilot.local_context_probe import probe_local_context_window
 from backend.copilot.sdk.cli_prelaunch import CLIPrelaunch
 from backend.copilot.sdk.codex_compat_gateway import (
     GATEWAY_REFUSED_CODE,
@@ -89,6 +96,7 @@ from backend.copilot.sdk.codex_compat_gateway import (
     CodexAnthropicGateway,
     gateway_for_lease,
 )
+from backend.copilot.sdk.llm_endpoint_gateway import LlmEndpointGateway
 from backend.copilot.sdk.cost_tracking import (
     TokenUsage as _TokenUsage,
     read_cli_session_usage,
@@ -2609,10 +2617,10 @@ def _codex_gateway_usage(
     return gateway.usage
 
 
-def _reconciles_openrouter_cost(is_codex_transport: bool) -> bool:
+def _reconciles_openrouter_cost(own_model_turn: bool) -> bool:
     """Whether a turn's cost is read back from OpenRouter's ``/generation``."""
     return (
-        not is_codex_transport
+        not own_model_turn
         and config.openrouter_active
         and config.sdk_reconcile_openrouter_cost
     )
@@ -5652,6 +5660,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     tool_display_bridge = SDKToolDisplayBridge()
     deferred_codex_cleanup_error: BaseException | None = None
     is_codex_transport = credential_lease is not None
+    # A turn on a ChatGPT login or on an operator-registered endpoint is not
+    # billed from the platform's own model account.
+    own_model_turn = is_codex_transport
+    llm_endpoint_gateway: LlmEndpointGateway | None = None
+    llm_endpoint_pick: tuple[LlmEndpoint, str] | None = None
     turn_segment = _sdk_serving_segment(credential_lease)
     # Wall-clock timestamp captured before the CLI runs so the
     # OpenRouter reconcile can filter subagent JSONLs by mtime — only
@@ -5940,6 +5953,29 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         if (
             not is_codex_transport
             and stand_in_model_url is None
+            and session.metadata.llm_endpoint_id
+        ):
+            try:
+                llm_endpoint_pick = resolve_llm_endpoint_choice(
+                    session.metadata.llm_endpoint_id,
+                    session.metadata.llm_endpoint_model,
+                )
+            except LlmEndpointChoiceError:
+                # Runs there or nowhere: never a quiet switch of provider.
+                yield StreamError(
+                    errorText=(
+                        "The LLM endpoint this chat was set to is no longer "
+                        "available. Pick another one for this chat, or switch "
+                        "it back to the default."
+                    ),
+                    code="llm_endpoint_unavailable",
+                )
+                return
+            own_model_turn = True
+
+        if (
+            not own_model_turn
+            and stand_in_model_url is None
             and not config.api_key
             and not config.use_claude_code_subscription
         ):
@@ -6075,6 +6111,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             )
             await codex_gateway.start()
             fallback_model = None
+        elif llm_endpoint_pick is not None:
+            endpoint, sdk_model = llm_endpoint_pick
+            routing_source = "env"
+            llm_endpoint_gateway = LlmEndpointGateway(endpoint, sdk_model)
+            await llm_endpoint_gateway.start()
+            fallback_model = None
         else:
             sdk_model, routing_source = await _resolve_sdk_model_for_request(
                 model, session_id, user_id
@@ -6093,6 +6135,13 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 session_id[:12],
             )
 
+        # The CLI assumes a Claude-sized window; an endpoint's model has its own.
+        endpoint_window = (
+            await probe_local_context_window(llm_endpoint_pick[0].base_url, sdk_model)
+            if llm_endpoint_pick is not None and sdk_model
+            else None
+        )
+
         # sdk_cwd also names the CLI's temp dir, beside it (see build_sdk_env).
         sdk_env = build_sdk_env(
             session_id=session_id,
@@ -6100,9 +6149,20 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             sdk_cwd=sdk_cwd,
             model=_resolve_env_model(sdk_model, fallback_model),
             enable_computer_use_beta=use_local_pc_computer,
-            codex_gateway_url=(codex_gateway.base_url if codex_gateway else None),
-            codex_gateway_token=(codex_gateway.auth_token if codex_gateway else None),
+            # Either gateway is a loopback Anthropic-protocol front for a
+            # model the CLI cannot reach itself.
+            codex_gateway_url=(
+                codex_gateway.base_url
+                if codex_gateway
+                else (llm_endpoint_gateway.base_url if llm_endpoint_gateway else None)
+            ),
+            codex_gateway_token=(
+                codex_gateway.auth_token
+                if codex_gateway
+                else (llm_endpoint_gateway.auth_token if llm_endpoint_gateway else None)
+            ),
             stand_in_model_url=stand_in_model_url,
+            context_window=endpoint_window,
         )
 
         # Track SDK-internal compaction (PreCompact hook → start, next msg → end)
@@ -6113,11 +6173,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # check-in only. A turn billed to credits gets what it holds of its
         # balance.
         credit_turn = credit_billed_turn(user_id)
-        growing = None if is_codex_transport else credit_turn
+        growing = None if own_model_turn else credit_turn
         governor = TurnGovernor(
             budget=(
                 None
-                if is_codex_transport
+                if own_model_turn
                 else (
                     credit_turn.budget
                     if credit_turn is not None
@@ -6257,7 +6317,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             # extension (#12871).
             effort=config.claude_agent_thinking_effort or "high",
         )
-        if not is_codex_transport:
+        if not own_model_turn:
             # The Claude/OpenRouter paths use provider-USD controls. A Codex
             # subscription consumes the connected account's allowance, so
             # presenting a fabricated USD ceiling or provider fallback to the
@@ -6752,7 +6812,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             generations=TurnGenerations(
                 (
                     _cli_project_dir(sdk_cwd)
-                    if _reconciles_openrouter_cost(is_codex_transport)
+                    if _reconciles_openrouter_cost(own_model_turn)
                     else None
                 ),
                 session_id,
@@ -7350,6 +7410,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 turn_cache_creation_tokens = state.usage.cache_creation_tokens
                 turn_cost_usd = state.usage.cost_usd
 
+            if llm_endpoint_gateway is not None:
+                await llm_endpoint_gateway.close()
+
             if codex_gateway is not None:
                 deferred_codex_cleanup_error = await _close_codex_gateway_for_finally(
                     codex_gateway,
@@ -7384,7 +7447,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             state.generations.absorbed if state is not None else set()
         )
         _use_openrouter_reconcile = bool(
-            _reconciles_openrouter_cost(is_codex_transport) and collected_gen_ids
+            _reconciles_openrouter_cost(own_model_turn) and collected_gen_ids
         )
 
         if is_codex_transport:
@@ -7404,6 +7467,21 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 ),
                 extra_metadata={"billing_mode": "user_subscription"},
                 execution_path="codex_claude_sdk",
+            )
+        elif llm_endpoint_pick is not None:
+            # An operator's own endpoint: tokens are logged, no price is. The
+            # CLI's cost figure is a Claude rate-card guess and would bill it.
+            await persist_and_record_usage(
+                session=session,
+                user_id=user_id,
+                prompt_tokens=turn_prompt_tokens,
+                completion_tokens=turn_completion_tokens,
+                cache_read_tokens=turn_cache_read_tokens,
+                cache_creation_tokens=0,
+                log_prefix=log_prefix,
+                cost_usd=None,
+                model=effective_model,
+                provider=ENDPOINT_COST_LOG_PROVIDER,
             )
         elif _use_openrouter_reconcile:
             # Defer the single cost-and-rate-limit write to a background
@@ -7749,7 +7827,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             auto_continue = AutoContinueGate(proceed=False)
         else:
             auto_continue = await gate_auto_continue(
-                session, user_id, platform_billed=not is_codex_transport
+                session, user_id, platform_billed=not own_model_turn
             )
         if auto_continue.pause is not None:
             yield StreamTurnPaused.of(auto_continue.pause)

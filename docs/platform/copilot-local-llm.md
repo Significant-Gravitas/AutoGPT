@@ -254,6 +254,66 @@ Two approaches, in increasing order of "please do this":
 > use (and exhaust) your model. Always front it with a proxy that
 > enforces a token.
 
+## Several endpoints, chosen per chat
+
+`CHAT_USE_LOCAL` points the whole deployment at one server. To offer more
+than one (a local Ollama, a Glimmer box, a hosted OpenAI-compatible API) and
+let each chat pick, register them in `CHAT_LLM_ENDPOINTS`, a JSON list:
+
+```bash
+CHAT_LLM_ENDPOINTS='[
+  {"id": "ollama", "name": "Ollama (office GPU)",
+   "base_url": "http://192.168.1.42:11434/v1",
+   "models": ["llama3.1", "qwen3"]},
+  {"id": "glimmer", "name": "Glimmer",
+   "base_url": "https://glimmer.example.com/v1",
+   "api_key": "sk-...", "models": ["glimmer-1"], "request_timeout_s": 120}
+]'
+```
+
+| Field | Required | Notes |
+| --- | --- | --- |
+| `id` | yes | 1 to 32 characters of `a-z`, `0-9`, `-`, `_`. Saved on each chat that uses it, so don't reuse an id for a different server. |
+| `name` | yes | The label users see. |
+| `base_url` | yes | `http(s)` URL of the OpenAI-compatible API, including `/v1`. Same networking rules as `CHAT_BASE_URL` above. |
+| `models` | yes | Model names the server serves. The first is the default. |
+| `api_key` | no | Defaults to `local`, which most local servers accept. |
+| `request_timeout_s` | no | Overrides the client default for slow hardware. |
+| `max_output_tokens` | no | Cap on tokens per reply for Local PC chats. Defaults to 8192, because the CLI asks for far more than most local models allow. |
+
+Users then see a picker in the chat box (only when at least one endpoint is
+registered). The choice is saved on the chat, so reopening it keeps using the
+same endpoint and model. Choosing "Default" goes back to the deployment's
+normal provider. Chats that never pick are unchanged.
+
+Things to know:
+
+- **Keys stay on the server.** The browser only receives each endpoint's id,
+  name and model list, never its URL or key.
+- **Two engines.** A normal chat on an endpoint runs on the OpenAI-compatible
+  baseline engine. Features that only exist on the Claude Agent SDK engine are
+  not available there.
+- **Local PC chats work too.** They run on the Claude Agent SDK engine, which
+  speaks Anthropic's protocol, so the backend starts a small loopback-only
+  translator for each turn that turns those requests into OpenAI-style
+  `/chat/completions` calls to the chosen endpoint (text, images, tool calls,
+  streaming). The translator listens on 127.0.0.1 with a one-off token and is
+  closed when the turn ends. The model must support OpenAI-style tool calling
+  for the Local PC tools to work. Tool calls are sent to the CLI once the
+  model has finished its reply, not token by token, and thinking blocks are
+  dropped.
+- **Not for chats using a linked Codex or Microsoft 365 account.** The API
+  refuses the pick with a 422.
+- **Removing an endpoint** stops chats that were set to it with an
+  "endpoint is no longer available" message. They are never silently moved
+  to another provider. Pick another endpoint or "Default" to continue.
+- **Cost** is not metered for endpoint turns (they are logged under the same
+  `ollama` label as the local transport, at `$0`). On Local PC chats only
+  token counts are recorded.
+- Context compaction reads the context window from the endpoint itself, the
+  same way it does for `CHAT_USE_LOCAL`. The Local PC system prompt and tools
+  take roughly 19k tokens, so a model with a smaller window will struggle.
+
 ## Other platform features that use the local transport
 
 The `local` transport isn't just for AutoPilot chat. The same client

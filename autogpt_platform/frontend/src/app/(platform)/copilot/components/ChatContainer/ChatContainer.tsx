@@ -57,6 +57,8 @@ import { breakdownCacheKey } from "../../tokenDevtool/tokenMath";
 import type { SentFrom } from "../../sentFrom";
 import type { AutopilotMode } from "../../autopilotModeStore";
 import { AutopilotModeSelector } from "../ChatInput/components/AutopilotModeSelector/AutopilotModeSelector";
+import { LlmEndpointSelector } from "../ChatInput/components/LlmEndpointSelector/LlmEndpointSelector";
+import { useIsLlmEndpointSelectorVisible } from "../ChatInput/components/LlmEndpointSelector/useLlmEndpointSelector";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { isHeldCallRow } from "../ChatMessagesContainer/heldCallRows";
 import {
@@ -287,18 +289,31 @@ export const ChatContainer = ({
   // stay locked until the chat knows its session and its expert: the mode
   // shown is the session's, and the Unsupervised confirm names the expert.
   // A background roster refetch keeps the expert it already knows.
+  const isEndpointSelectorVisible = useIsLlmEndpointSelectorVisible(sessionId);
   const modeSelector = useMemo(
     () =>
-      isAutoModeEnabled ? (
-        <AutopilotModeSelector
-          sessionId={sessionId}
-          persistedMode={initialMode}
-          disabled={
-            isLoadingSession || (!!isResolvingExpertIdentity && !expertIdentity)
-          }
-        />
+      isEndpointSelectorVisible || isAutoModeEnabled ? (
+        <>
+          {isEndpointSelectorVisible && (
+            <LlmEndpointSelector
+              sessionId={sessionId}
+              disabled={isLoadingSession}
+            />
+          )}
+          {isAutoModeEnabled && (
+            <AutopilotModeSelector
+              sessionId={sessionId}
+              persistedMode={initialMode}
+              disabled={
+                isLoadingSession ||
+                (!!isResolvingExpertIdentity && !expertIdentity)
+              }
+            />
+          )}
+        </>
       ) : undefined,
     [
+      isEndpointSelectorVisible,
       isAutoModeEnabled,
       sessionId,
       initialMode,

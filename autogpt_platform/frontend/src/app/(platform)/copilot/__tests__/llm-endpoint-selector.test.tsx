@@ -1,0 +1,311 @@
+import {
+  getGetV2ListChatLlmEndpointsMockHandler200,
+  getGetV2ListChatTransportsMockHandler,
+  getPostV2CreateSessionMockHandler,
+} from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { makeDashboard } from "@/app/(platform)/home/__tests__/heldItems";
+import { server } from "@/mocks/mock-server";
+import {
+  assistantTextChunks,
+  streamSseResponse,
+} from "@/tests/integrations/copilot-sse";
+import { focusManager } from "@tanstack/react-query";
+import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetCopilotChatRegistry } from "../copilotChatRegistry";
+import { useLlmEndpointStore } from "../llmEndpointStore";
+import {
+  renderHost,
+  TEST_BACKEND_BASE_URL,
+  TEST_SESSION_ID,
+  typeAndSend,
+} from "./sse-helpers";
+
+vi.mock("@/services/environment", async (importActual) => {
+  const actual = await importActual<typeof import("@/services/environment")>();
+  return {
+    ...actual,
+    environment: {
+      ...actual.environment,
+      getAGPTServerBaseUrl: () => TEST_BACKEND_BASE_URL,
+    },
+  };
+});
+
+vi.mock("../helpers", async (importActual) => {
+  const actual = await importActual<typeof import("../helpers")>();
+  return {
+    ...actual,
+    getCopilotAuthHeaders: async () => ({ "x-test-auth": "yes" }),
+  };
+});
+
+vi.mock("@/lib/auth/hooks/useAuth", () => ({
+  useAuth: () => ({ isUserLoading: false, isLoggedIn: true }),
+}));
+
+const ENDPOINTS = [
+  { id: "ollama", name: "Office Ollama", models: ["llama3.1:8b", "qwen2.5"] },
+  { id: "vllm", name: "GPU box", models: ["mistral/7b"] },
+];
+
+beforeEach(() => {
+  server.use(
+    http.get(/\/api\/proxy\/api\/home(?:\?.*)?$/, () =>
+      HttpResponse.json(makeDashboard([])),
+    ),
+  );
+});
+
+afterEach(() => {
+  resetCopilotChatRegistry();
+  useLlmEndpointStore.setState({ choices: {} });
+  focusManager.setFocused(undefined);
+});
+
+describe("LLM endpoint selector", { timeout: 15_000 }, () => {
+  it("is absent when no endpoint is configured, and the request names none", async () => {
+    const bodies = captureStreamBodies();
+
+    renderHost();
+    await typeAndSend("hi");
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(screen.queryByRole("button", { name: /model source/i })).toBeNull();
+    expect(bodies[0]).not.toHaveProperty("llm_endpoint_id");
+    expect(bodies[0]).not.toHaveProperty("llm_endpoint_model");
+  });
+
+  it("lists each endpoint with its models", async () => {
+    useEndpoints();
+
+    renderHost();
+    await openPicker(/model source: default/i);
+
+    expect(
+      await screen.findByRole("menuitemradio", { name: "Default" }),
+    ).toBeDefined();
+    expect(screen.getByText("Office Ollama")).toBeDefined();
+    expect(screen.getByText("GPU box")).toBeDefined();
+    expect(
+      screen.getByRole("menuitemradio", { name: "qwen2.5" }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("menuitemradio", { name: "mistral/7b" }),
+    ).toBeDefined();
+  });
+
+  it("sends the picked endpoint and model on the next request", async () => {
+    useEndpoints();
+    const bodies = captureStreamBodies();
+
+    renderHost();
+    await pickModel(/model source: default/i, "qwen2.5");
+
+    expect(
+      await findPickerButton(/model source: office ollama · qwen2\.5/i),
+    ).toBeDefined();
+    await typeAndSend("hi");
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toMatchObject({
+      llm_endpoint_id: "ollama",
+      llm_endpoint_model: "qwen2.5",
+    });
+  });
+
+  it("keeps a slash in the model name", async () => {
+    useEndpoints();
+    const bodies = captureStreamBodies();
+
+    renderHost();
+    await pickModel(/model source: default/i, "mistral/7b");
+    await typeAndSend("hi");
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toMatchObject({
+      llm_endpoint_id: "vllm",
+      llm_endpoint_model: "mistral/7b",
+    });
+  });
+
+  it("shows what the chat saved, and sends nothing until the user changes it", async () => {
+    useEndpoints();
+    const bodies = captureStreamBodies();
+
+    renderHost({
+      sessionOverride: {
+        metadata: {
+          dry_run: false,
+          llm_endpoint_id: "ollama",
+          llm_endpoint_model: "llama3.1:8b",
+        },
+      },
+    });
+
+    expect(
+      await findPickerButton(/model source: office ollama · llama3\.1:8b/i),
+    ).toBeDefined();
+    await typeAndSend("hi");
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).not.toHaveProperty("llm_endpoint_id");
+    expect(bodies[0]).not.toHaveProperty("llm_endpoint_model");
+  });
+
+  it("sends explicit nulls when the user goes back to Default", async () => {
+    useEndpoints();
+    const bodies = captureStreamBodies();
+
+    renderHost({
+      sessionOverride: {
+        metadata: {
+          dry_run: false,
+          llm_endpoint_id: "ollama",
+          llm_endpoint_model: "qwen2.5",
+        },
+      },
+    });
+    const user = userEvent.setup();
+    await user.click(await findPickerButton(/model source: office ollama/i));
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "Default" }),
+    );
+    await typeAndSend("hi");
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toMatchObject({
+      llm_endpoint_id: null,
+      llm_endpoint_model: null,
+    });
+  });
+
+  it("carries a new chat's pick into the first request of the session it creates", async () => {
+    useEndpoints();
+    const bodies = captureStreamBodies();
+    server.use(
+      getGetV2ListChatTransportsMockHandler({
+        transports: [
+          {
+            auth_provider: "platform",
+            credential_id: null,
+            label: "AutoGPT Platform",
+            available: true,
+            default: true,
+          },
+        ],
+      }),
+      getPostV2CreateSessionMockHandler({
+        id: TEST_SESSION_ID,
+        created_at: "2026-05-13T00:00:00Z",
+        user_id: "test-user",
+      }),
+    );
+
+    renderHost({ searchParams: "" });
+    await pickModel(/model source: default/i, "qwen2.5");
+    await typeAndSend("hi");
+
+    await waitFor(() => expect(bodies).toHaveLength(1), { timeout: 5000 });
+    expect(bodies[0]).toMatchObject({
+      llm_endpoint_id: "ollama",
+      llm_endpoint_model: "qwen2.5",
+    });
+  });
+
+  it("is shown on a Local PC chat, where the backend translates", async () => {
+    useEndpoints();
+
+    renderHost({
+      sessionOverride: {
+        metadata: {
+          dry_run: false,
+          execution_target: {
+            kind: "local",
+            machine_id: "m1",
+            allowed_root: "/work",
+            revision: 1,
+          },
+        },
+      },
+    });
+    await waitFor(() =>
+      expect(screen.getByLabelText(/chat message input/i)).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+
+    expect(await findPickerButton(/model source: default/i)).toBeDefined();
+  });
+});
+
+describe("llmEndpointStore", () => {
+  it("carries a new chat's pick over to the session its first send creates", () => {
+    const store = useLlmEndpointStore.getState();
+    store.choose(null, { endpointId: "ollama", model: "qwen2.5" });
+    store.bindNewChatToSession("created-1");
+
+    expect(useLlmEndpointStore.getState().choices).toEqual({
+      "created-1": { endpointId: "ollama", model: "qwen2.5" },
+    });
+  });
+
+  it("clearing the new chat pick leaves session picks alone", () => {
+    const store = useLlmEndpointStore.getState();
+    store.choose(null, { endpointId: "ollama", model: "qwen2.5" });
+    store.choose("session-1", { endpointId: null, model: null });
+    store.clearNewChatChoice();
+
+    expect(useLlmEndpointStore.getState().choices).toEqual({
+      "session-1": { endpointId: null, model: null },
+    });
+  });
+});
+
+function useEndpoints() {
+  server.use(
+    getGetV2ListChatLlmEndpointsMockHandler200({ endpoints: ENDPOINTS }),
+  );
+}
+
+function captureStreamBodies() {
+  const bodies: Record<string, unknown>[] = [];
+  server.use(
+    http.post(
+      `${TEST_BACKEND_BASE_URL}/api/chat/sessions/${TEST_SESSION_ID}/stream`,
+      async ({ request }) => {
+        bodies.push((await request.json()) as Record<string, unknown>);
+        return streamSseResponse(assistantTextChunks("Done."), {
+          abortSignal: request.signal,
+        });
+      },
+    ),
+  );
+  return bodies;
+}
+
+// The picker lives behind the composer's "..." menu, and the panel closes
+// again once a pick is made: open it only when it is not showing.
+async function findPickerButton(name: RegExp) {
+  if (!screen.queryByRole("button", { name: /model source/i })) {
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: /more options/i }),
+    );
+  }
+  return screen.findByRole("button", { name });
+}
+
+async function openPicker(trigger: RegExp) {
+  const user = userEvent.setup();
+  await user.click(await findPickerButton(trigger));
+}
+
+async function pickModel(trigger: RegExp, model: string) {
+  await openPicker(trigger);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("menuitemradio", { name: model }));
+}

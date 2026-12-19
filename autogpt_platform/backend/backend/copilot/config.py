@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 from pydantic import (
+    AfterValidator,
     AliasChoices,
     BaseModel,
     ConfigDict,
@@ -16,6 +17,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from backend.copilot.llm_endpoints import LlmEndpoint, validate_endpoint_list
 from backend.util.clients import OPENROUTER_BASE_URL
 from backend.util.llm.providers import ProviderLiteral
 
@@ -817,6 +819,18 @@ class ChatConfig(BaseSettings):
         "30 minutes accommodates CPU-only setups; drop it to ≤120 s if you "
         "have a GPU and want fast-fail on hangs. Ignored under cloud "
         "transports — those keep the OpenAI client default.",
+    )
+    llm_endpoints: Annotated[
+        list[LlmEndpoint], AfterValidator(validate_endpoint_list)
+    ] = Field(
+        default_factory=list,
+        description="Extra OpenAI-compatible endpoints a chat can be set to run "
+        "on, as a JSON list in ``CHAT_LLM_ENDPOINTS``: "
+        '``[{"id": "glimmer", "name": "Muse Glimmer", '
+        '"base_url": "http://host.docker.internal:8000/v1", '
+        '"api_key": "local", "models": ["glimmer_1_5"]}]``. A chat picks one '
+        "endpoint and one of its models; chats that pick none keep using the "
+        "global ``CHAT_*`` transport. Keys never leave the backend.",
     )
     use_local: bool = Field(
         default=False,
