@@ -697,7 +697,7 @@ def _cmd_status(config, args, taken_from: Path | None = None) -> None:
             # (_status_options), on a computer that may be connected to
             # another.
             described = f"Not running for {config.platform_url}, the AutoGPT this was asked about."
-        print(f"This computer: {described}")
+        print(_printable(f"This computer: {described}"))
         if others:
             how = "; ".join(local_state.describe(other) for other in others)
             print(
@@ -727,18 +727,14 @@ def _cmd_status(config, args, taken_from: Path | None = None) -> None:
             print(shown)
             if shown != says:
                 print(f"  {_NOT_EXACT}")
-    print(f"Configured platform: {config.platform_url}")
-    if "platform_url" not in config.model_fields_set and config.platform_ws_url:
+    # Escaped as the Paused line is: an address or a name this output can't
+    # carry must not end status.
+    print(_printable(f"Configured platform: {config.platform_url}"))
+    if config.platform_ws_url:
         # A WebSocket address picks the AutoGPT it connects to, and the state
-        # this status read, whatever the configured platform says. Escaped
-        # as the Paused line is: a name this output can't carry must not end
-        # status.
+        # this status read, whatever the configured platform says.
         source = f", as {taken_from} starts it" if taken_from is not None else ""
-        print(
-            _printable(
-                f"  No --platform-url given: it connects to {config.platform_ws_url}{source}."
-            )
-        )
+        print(_printable(f"  It connects to {config.platform_ws_url}{source}."))
     elif "platform_url" not in config.model_fields_set:
         # Whatever was taken from the entry: one that names only the sign-in
         # pages, or a config file without an address, starts it for the

@@ -564,7 +564,48 @@ def test_a_status_with_a_websocket_address_names_it_not_the_default(
     out = _the_whole_of_status(world, tmp_path, monkeypatch, capsys)
 
     assert "hosted default" not in out
-    assert f"  No --platform-url given: it connects to {OTHER_WS}.\n" in out
+    assert f"  It connects to {OTHER_WS}.\n" in out
+
+
+def test_a_status_names_the_websocket_address_beside_a_given_platform(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """With a backend address and a WebSocket address both set, AutoGPT
+    connects through the WebSocket one, so status names it too."""
+    world = _a_world(home, "linux", monkeypatch)
+    monkeypatch.setenv("AUTOGPT_SHIM_PLATFORM_WS_URL", OTHER_WS)
+
+    out = _the_whole_of_status(
+        world, tmp_path, monkeypatch, capsys, given=("--platform-url", SELF_HOSTED)
+    )
+
+    assert f"Configured platform: {SELF_HOSTED}\n" in out
+    assert f"  It connects to {OTHER_WS}.\n" in out
+
+
+def test_a_platform_address_this_output_can_not_carry_is_shown_escaped(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An address with a character a terminal that takes ASCII alone can't
+    show ended status with a traceback at the platform line."""
+    world = _a_world(home, "linux", monkeypatch)
+    monkeypatch.setattr(install, "_current_platform_for_install", lambda: world.platform)
+    monkeypatch.setattr(install, "run_command", world.manager)
+    monkeypatch.setattr(cli.os, "getuid", lambda: UID, raising=False)
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "own"))
+    written = io.BytesIO()
+    strict = io.TextIOWrapper(written, encoding="ascii", errors="strict", write_through=True)
+    monkeypatch.setattr(sys, "stdout", strict)
+
+    _the_command(monkeypatch, "--platform-url", "https://café.example", "status")
+
+    lines = written.getvalue().decode("ascii").splitlines()
+    assert "Configured platform: https://caf\\xe9.example" in lines
 
 
 def test_an_entry_path_this_output_can_not_carry_is_shown_escaped(
