@@ -14,7 +14,7 @@ import logging
 from enum import Enum
 from typing import Any
 
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 
 from backend.copilot.tools.agent_generator.core import MAX_LIBRARY_AGENT_IDS
 from backend.copilot.tools.external_scope import in_tenant
