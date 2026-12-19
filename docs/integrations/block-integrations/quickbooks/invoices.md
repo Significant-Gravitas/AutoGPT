@@ -120,7 +120,7 @@ Reads one invoice by its QuickBooks id, with its lines and its balance; QuickBoo
 
 **Balance Check**: See what is still owed on one invoice before chasing it.
 
-**Repeat Invoices**: Copy an earlier invoice's lines into a new one with Create QuickBooks Invoice.
+**Line Review**: Check an invoice's lines and amounts before emailing it with Send QuickBooks Invoice.
 <!-- END MANUAL -->
 
 ---
