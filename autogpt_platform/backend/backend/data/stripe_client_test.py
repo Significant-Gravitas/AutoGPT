@@ -9,11 +9,11 @@ import stripe
 from prometheus_client import REGISTRY
 
 from backend.data.stripe_client import (
-    api_base_override,
     stripe_call,
     stripe_call_timeout,
     stripe_list_items,
 )
+from backend.util.deferred_stripe import api_base_override
 
 
 def _n(resource: str, method: str, outcome: str) -> float:
@@ -138,7 +138,7 @@ def test_api_base_is_applied_only_with_a_test_key(
     api_key: str, applied: bool, caplog: pytest.LogCaptureFixture
 ):
     base = "http://scripted_model:4010/stripe"
-    with caplog.at_level(logging.ERROR, logger="backend.data.stripe_client"):
+    with caplog.at_level(logging.ERROR, logger="backend.util.deferred_stripe"):
         assert api_base_override(base, api_key) == (base if applied else None)
     assert ("STRIPE_API_BASE is ignored" in caplog.text) is not applied
 
