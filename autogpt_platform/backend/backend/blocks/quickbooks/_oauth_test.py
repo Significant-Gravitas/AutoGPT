@@ -17,7 +17,7 @@ from backend.blocks.quickbooks._oauth import (
 )
 from backend.integrations.oauth.refresh_failure import describe_refresh_failure
 from backend.util import json
-from backend.util.request import HTTPClientError
+from backend.util.request import HTTPClientError, HTTPServerError
 
 REALM = "9341453050298464"
 BASIC = "Basic " + base64.b64encode(b"client-id:client-secret").decode()
@@ -248,3 +248,62 @@ async def test_a_revocation_that_cannot_reach_intuit_does_not_fail_the_delete():
     http.post = AsyncMock(side_effect=ConnectionError("offline"))
     with patch.object(QuickBooksClient, "raw_requests", return_value=http):
         assert await _handler().revoke_tokens(TEST_CREDENTIALS) is False
+
+
+@pytest.mark.parametrize(
+    "scope, stored",
+    [
+        (None, ["com.intuit.quickbooks.accounting", "openid"]),
+        ("com.intuit.quickbooks.accounting", ["com.intuit.quickbooks.accounting"]),
+    ],
+    ids=["reply-says-nothing", "reply-names-a-narrower-grant"],
+)
+async def test_the_stored_scopes_are_the_ones_intuit_granted(
+    scope: str | None, stored: list[str]
+):
+    tokens = _tokens() if scope is None else _tokens(scope=scope)
+    token_http = _http(_response(200, tokens))
+    company_http = _http(_response(200, {"CompanyInfo": {"CompanyName": "Craig's"}}))
+    with patch.object(
+        QuickBooksClient,
+        "raw_requests",
+        side_effect=lambda attempts=3: token_http if attempts == 1 else company_http,
+    ):
+        credentials = await _handler().exchange_code_for_tokens("code-1", [], None)
+    # From the full grant, so the refresh's own reading of the reply shows.
+    refresh_http = _http(_response(200, tokens))
+    with patch.object(QuickBooksClient, "raw_requests", return_value=refresh_http):
+        refreshed = await _handler().refresh_tokens(TEST_CREDENTIALS)
+
+    assert credentials.scopes == stored
+    assert refreshed.scopes == stored
+
+
+@pytest.mark.parametrize(
+    "status, body, error",
+    [
+        (
+            200,
+            {"access_token": "leaked-access-token", "token_type": "bearer"},
+            HTTPServerError,
+        ),
+        (503, {"detail": "leaked-access-token"}, HTTPServerError),
+        (400, {"error": "leaked-access-token is not a code"}, QuickBooksError),
+    ],
+    ids=["malformed-success", "outage", "odd-error-field"],
+)
+async def test_a_token_reply_never_reaches_the_error_text(
+    status: int, body: dict, error: type[Exception]
+):
+    """The sign-in route logs the exchange's error text and shows it to the
+    user. A failure on Intuit's side is a server error, not the user's."""
+    http = _http(_response(status, body))
+    with (
+        patch.object(QuickBooksClient, "raw_requests", return_value=http),
+        pytest.raises(error) as caught,
+    ):
+        await _handler().refresh_tokens(TEST_CREDENTIALS)
+
+    # Not even the start: pydantic shows a cut-short input ('leaked-...).
+    chain = [caught.value, caught.value.__cause__, caught.value.__context__]
+    assert not any("leaked" in str(e) for e in chain if e)

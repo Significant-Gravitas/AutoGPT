@@ -7,18 +7,20 @@ and production share them, and differ only in the accounting API's host.
 
 import base64
 import logging
+import re
 import time
 from typing import Any, ClassVar
 from urllib.parse import urlencode
 
 import jwt
-from pydantic import AliasChoices, BaseModel, Field, ValidationError
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 
+from backend.integrations.oauth.base import parse_granted_scopes
 from backend.sdk import BaseOAuthHandler, OAuth2Credentials, ProviderName, SecretStr
-from backend.util.request import AUTH_STATUS_CODES, Response
+from backend.util.request import AUTH_STATUS_CODES, HTTPServerError, Response
 from backend.util.settings import Config
 
-from ._api import QuickBooksClient, QuickBooksError, raise_for_quickbooks_error
+from ._api import QuickBooksClient, QuickBooksError
 
 logger = logging.getLogger(__name__)
 
@@ -28,11 +30,17 @@ REVOKE_URL = "https://developer.api.intuit.com/v2/oauth2/tokens/revoke"
 
 
 class _TokenResponse(BaseModel):
+    # A malformed reply must not copy its tokens into a validation error.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     access_token: str
     refresh_token: str
     expires_in: int
     x_refresh_token_expires_in: int | None = None
     id_token: str | None = None
+    # RFC 6749 sends it when the grant differs from the request; Intuit's
+    # replies seen so far leave it out.
+    scope: str | None = None
 
 
 class _IDTokenClaims(BaseModel):
@@ -77,7 +85,7 @@ class QuickBooksOAuthHandler(BaseOAuthHandler):
         realm_id = _realm_id(tokens.id_token)
         credentials = self._credentials(
             tokens,
-            self.handle_default_scopes(scopes),
+            parse_granted_scopes(tokens.scope, self.handle_default_scopes(scopes)),
             {"realm_id": realm_id, "environment": environment},
         )
         # Sign-ins with the same username merge, and two companies can share a name.
@@ -96,7 +104,11 @@ class QuickBooksOAuthHandler(BaseOAuthHandler):
                 "refresh_token": credentials.refresh_token.get_secret_value(),
             }
         )
-        refreshed = self._credentials(tokens, credentials.scopes, credentials.metadata)
+        refreshed = self._credentials(
+            tokens,
+            parse_granted_scopes(tokens.scope, credentials.scopes),
+            credentials.metadata,
+        )
         refreshed.id = credentials.id
         refreshed.title = credentials.title
         refreshed.username = credentials.username
@@ -133,7 +145,15 @@ class QuickBooksOAuthHandler(BaseOAuthHandler):
             allow_redirects=False,
         )
         _raise_for_token_error(response)
-        return _TokenResponse.model_validate(response.json())
+        try:
+            return _TokenResponse.model_validate(response.json())
+        except ValueError:
+            # Fixed wording: the reply may carry tokens, and the sign-in route
+            # logs the error's text and shows it to the user.
+            raise HTTPServerError(
+                "QuickBooks sent a sign-in reply without usable tokens. Try again.",
+                502,
+            ) from None
 
     def _basic_auth(self) -> dict[str, str]:
         pair = f"{self.client_id}:{self.client_secret}".encode()
@@ -199,18 +219,28 @@ _TOKEN_ERRORS = {
 }
 
 
+_OAUTH_ERROR_CODE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+
+
 class _TokenError(BaseModel):
     error: str = ""
 
 
 def _raise_for_token_error(response: Response) -> None:
+    """Never quote the body: this endpoint's errors reach the user and the logs."""
     if response.ok:
         return
     if response.status >= 500:
-        raise_for_quickbooks_error(response)
+        raise HTTPServerError(
+            f"QuickBooks' sign-in service failed (HTTP {response.status}). "
+            "Try again in a few minutes.",
+            response.status,
+        )
     try:
         code = _TokenError.model_validate_json(response.content).error
     except ValidationError:
+        code = ""
+    if not _OAUTH_ERROR_CODE.fullmatch(code):
         code = ""
     message = _TOKEN_ERRORS.get(
         code, f"QuickBooks refused the sign-in ({code or response.status})."

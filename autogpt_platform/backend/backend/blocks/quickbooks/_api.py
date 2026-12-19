@@ -36,9 +36,11 @@ NO_COMPANY_STATUS = 401
 Environment = Literal["production", "sandbox"]
 
 
-class QuickBooksError(HTTPClientError):
+class QuickBooksError(HTTPClientError, ValueError):
     """A 4xx from QuickBooks, worded for the user. Keeps the shared HTTP error
-    contract (and its status) so a rejected token still gets the reconnect card."""
+    contract (and its status) so a rejected token still gets the reconnect card,
+    and is a ValueError so a block run reports it as the user's to fix, not as
+    a platform fault."""
 
 
 class _Entity(BaseModel):
@@ -383,10 +385,12 @@ def _error_message(status: int, body: bytes) -> str:
 
 
 def _detail(body: bytes) -> str:
+    """QuickBooks' own fault messages; any other body is left out, since it is
+    text nobody vetted for what it could echo."""
     try:
         errors = _FaultReply.model_validate_json(body).fault.errors
     except ValidationError:
-        return body.decode(errors="replace")[:300]
+        return ""
     return "; ".join(
         ": ".join(part for part in (error.message, error.detail) if part)
         for error in errors

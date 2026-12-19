@@ -23,6 +23,7 @@ from backend.blocks.quickbooks.bills import QuickBooksFindBillsBlock, bill_filte
 from backend.blocks.quickbooks.invoices import (
     QuickBooksCreateInvoiceBlock,
     QuickBooksFindInvoicesBlock,
+    QuickBooksGetInvoiceBlock,
     invoice_filters,
     invoice_payload,
 )
@@ -34,7 +35,9 @@ from backend.blocks.quickbooks.lookups import (
 )
 from backend.blocks.quickbooks.payments import QuickBooksFindPaymentsBlock
 from backend.copilot.tools.utils import credential_rejection_status
+from backend.data.execution import ExecutionContext
 from backend.util import json
+from backend.util.exceptions import BlockExecutionError
 from backend.util.request import HTTPServerError
 
 SANDBOX = "https://sandbox-quickbooks.api.intuit.com/v3/company/9341453050298464"
@@ -574,3 +577,32 @@ def test_an_invoice_body_carries_the_optional_fields_only_when_given():
 def test_an_invoice_with_no_lines_is_refused():
     with pytest.raises(ValueError, match="at least one line"):
         invoice_payload(_create(lines=[]))
+
+
+async def test_an_error_body_that_is_no_fault_is_not_quoted():
+    client, _ = _client(_response(400, {"message": "echoed: Bearer secret-ish"}))
+
+    with pytest.raises(QuickBooksError) as caught:
+        await client.read(QuickBooksInvoice, "Invoice", "130")
+
+    assert str(caught.value) == "QuickBooks error 400"
+
+
+async def test_a_rejected_token_in_a_block_run_is_the_users_to_fix():
+    """A ValueError becomes BlockExecutionError, which the platform shows as the
+    user's to fix; the status still reaches the reconnect card through the cause."""
+    http = Mock()
+    http.request = AsyncMock(return_value=_response(401, {"fault": {"error": []}}))
+    block = QuickBooksGetInvoiceBlock()
+    with (
+        patch.object(QuickBooksClient, "raw_requests", return_value=http),
+        pytest.raises(BlockExecutionError) as caught,
+    ):
+        async for _ in block.execute(
+            {"credentials": TEST_CREDENTIALS_INPUT, "invoice_id": "130"},
+            credentials=TEST_CREDENTIALS,
+            execution_context=ExecutionContext(),
+        ):
+            pass
+
+    assert credential_rejection_status(caught.value) == 401
