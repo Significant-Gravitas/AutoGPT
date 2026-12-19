@@ -22,6 +22,11 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.data.account_deletion import is_account_closed
 from backend.data.auth.ban import is_ban_active
+from backend.data.cookie_consent import (
+    CookieConsentReport,
+    get_cookie_marketing_consent,
+    record_cookie_consent,
+)
 from backend.data.db import prisma, query_raw_with_schema, transaction
 from backend.data.db_accessors import user_db
 from backend.data.model import (
@@ -84,11 +89,17 @@ async def get_or_create_user(user_data: dict) -> User:
     return (await _get_or_create_user(user_data)).user
 
 
-async def get_or_create_user_with_status(user_data: dict) -> UserCreationResult:
-    return await _get_or_create_user(user_data)
+async def get_or_create_user_with_status(
+    user_data: dict, cookie_consent: CookieConsentReport | None = None
+) -> UserCreationResult:
+    """``cookie_consent`` is the signing-in browser's Cookiebot answer, which a
+    new account records before ``signup_completed`` carries it."""
+    return await _get_or_create_user(user_data, cookie_consent)
 
 
-async def _get_or_create_user(user_data: dict) -> UserCreationResult:
+async def _get_or_create_user(
+    user_data: dict, cookie_consent: CookieConsentReport | None = None
+) -> UserCreationResult:
     try:
         user_id = user_data.get("sub")
         if not user_id:
@@ -144,7 +155,13 @@ async def _get_or_create_user(user_data: dict) -> UserCreationResult:
         was_created = row_created or org_created
         if was_created:
             signup_method = await _signup_method(user.id, user_data)
-            track_signup_completed(user_id=user.id, signup_method=signup_method)
+            track_signup_completed(
+                user_id=user.id,
+                signup_method=signup_method,
+                marketing_consent=await _signup_marketing_consent(
+                    user.id, cookie_consent
+                ),
+            )
             set_account_properties(
                 user.id, user.email, signup_method, user_data.get("role")
             )
@@ -199,6 +216,24 @@ async def _signup_method(user_id: str, user_data: dict) -> str | None:
             return "email"
         return account.providerId
     return _legacy_signup_method(user_data)
+
+
+async def _signup_marketing_consent(
+    user_id: str, report: CookieConsentReport | None
+) -> bool | None:
+    """The marketing answer ``signup_completed`` carries: the signup browser's,
+    settled against one a page of the new session may have reported first.
+    Analytics only: a failed write must not fail the signup, and the event
+    then carries none."""
+    try:
+        if report is None:
+            return await get_cookie_marketing_consent(user_id)
+        return (await record_cookie_consent(user_id, report)).value
+    except Exception:
+        logger.warning(
+            "Failed to record the signup cookie answer of %s", user_id, exc_info=True
+        )
+        return None
 
 
 def _legacy_signup_method(user_data: dict) -> str | None:

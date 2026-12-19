@@ -83,12 +83,16 @@ async def test_deleting_a_busy_chat_stops_its_turn_and_keeps_the_count(
     _no_sandbox(mocker)
 
     if stop == "confirmed":
-        response = await delete_session(chat.session_id, user_id, _ctx(user_id))
+        response = await delete_session(
+            chat.session_id, user_id, await _ctx_for(chat.session_id, user_id)
+        )
         assert response.status_code == 204
         await _cleanups_of(chat.session_id)
     else:
         with pytest.raises(HTTPException) as refused:
-            await delete_session(chat.session_id, user_id, _ctx(user_id))
+            await delete_session(
+                chat.session_id, user_id, await _ctx_for(chat.session_id, user_id)
+            )
         assert refused.value.status_code == 409
 
     stop_task.assert_awaited_once_with(chat.session_id, user_id)
@@ -104,7 +108,9 @@ async def test_deleting_an_idle_chat_stops_nothing(
     stop = mocker.patch.object(chat_routes, "cancel_session_task")
     _no_sandbox(mocker)
 
-    response = await delete_session(chat.session_id, user_id, _ctx(user_id))
+    response = await delete_session(
+        chat.session_id, user_id, await _ctx_for(chat.session_id, user_id)
+    )
     await _cleanups_of(chat.session_id)
 
     assert response.status_code == 204
@@ -233,10 +239,18 @@ def _no_sandbox(mocker: MockerFixture) -> None:
     )
 
 
-def _ctx(user_id: str) -> RequestContext:
+async def _ctx_for(session_id: str, user_id: str) -> RequestContext:
+    """The owner's context in the organization the chat is stored under: a
+    chat created without one is stored under the owner's personal org."""
+    row = await ChatSession.prisma().find_unique(where={"id": session_id})
+    assert row is not None and row.organizationId
+    return _ctx(user_id, row.organizationId)
+
+
+def _ctx(user_id: str, org_id: str | None = None) -> RequestContext:
     return RequestContext(
         user_id=user_id,
-        org_id=str(uuid4()),
+        org_id=org_id or str(uuid4()),
         team_id=None,
         is_org_owner=True,
         is_org_admin=True,

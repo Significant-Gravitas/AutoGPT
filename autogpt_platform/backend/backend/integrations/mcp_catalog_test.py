@@ -441,6 +441,29 @@ def test_netlify_previous_server_url_still_finds_the_entry():
     assert current is not None and current.name == "mcp_netlify"
 
 
+def test_launchdarkly_deletes_and_experiment_stops_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_launchdarkly"]
+    for tool in (
+        "delete-flag",
+        "delete-segment",
+        "start-experiment-iteration",
+        "stop-experiment-iteration",
+        "copy-flag-config",
+    ):
+        assert tool in effects.irreversible
+    assert "toggle-flag" in effects.external
+    assert "create-flag" in effects.external
+    assert "get-flags" in effects.read
+    assert "invite-members" in effects.read
+
+
+def test_launchdarkly_is_connected_through_its_plain_hosted_url():
+    entry = get_mcp_catalog_entry_for_url("https://mcp.launchdarkly.com/mcp")
+    assert entry is not None and entry.name == "mcp_launchdarkly"
+    assert entry.mcp_server.auth_methods == ["oauth"]
+    assert "?" not in (entry.mcp_server.server_url or "")
+
+
 def test_no_catalogued_server_is_limited_to_read_access():
     for entry in get_mcp_catalog():
         server = entry.mcp_server
@@ -700,6 +723,10 @@ def test_a_tool_cannot_carry_two_effects():
             "irreversible",
         ),
         ("https://mcp.netlify.com/mcp", "not_published", None),
+        ("https://mcp.launchdarkly.com/mcp", "get-flags", "read"),
+        ("https://mcp.launchdarkly.com/mcp", "toggle-flag", "external"),
+        ("https://mcp.launchdarkly.com/mcp", "delete-flag", "irreversible"),
+        ("https://mcp.launchdarkly.com/mcp", "not_published", None),
         ("https://mcp.example.com/mcp", "get_things", None),
     ],
 )
