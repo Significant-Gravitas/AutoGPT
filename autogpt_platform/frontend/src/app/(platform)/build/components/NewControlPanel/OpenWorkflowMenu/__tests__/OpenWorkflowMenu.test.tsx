@@ -8,6 +8,7 @@ import type { LibraryAgentResponse } from "@/app/api/__generated__/models/librar
 import { server } from "@/mocks/mock-server";
 import {
   act,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -225,13 +226,18 @@ describe("OpenWorkflowMenu", () => {
       workflow("weekly", "Weekly report"),
       workflow("lead", "Lead sync"),
     ]);
-    const user = await openMenu(userWithFakeTimers());
+    await openMenu(userWithFakeTimers());
     await findRow("Weekly report");
+    const search = screen.getByRole("textbox", {
+      name: "Search your workflows",
+    });
 
-    await user.type(
-      screen.getByRole("textbox", { name: "Search your workflows" }),
-      "lead",
-    );
+    // Each keystroke, and the check after them, in one synchronous run: no
+    // timer can fire between them, so however slow the runner, the search
+    // can't go out early or for part of the term.
+    for (const typed of ["l", "le", "lea", "lead"]) {
+      fireEvent.change(search, { target: { value: typed } });
+    }
     expect(searchTerms()).toEqual([null]);
 
     await act(() => vi.advanceTimersByTimeAsync(SEARCH_DELAY_MS));
