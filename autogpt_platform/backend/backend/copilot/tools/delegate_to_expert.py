@@ -34,6 +34,7 @@ from typing import Any
 
 from backend.api.features.experts.models import Expert
 from backend.copilot.active_turns import spawn_limit_message
+from backend.copilot.background_subtasks import start_background_subtask
 from backend.copilot.budget_signal import build_spawn_state_note
 from backend.copilot.context import get_current_permissions
 from backend.copilot.gate import child_autopilot_mode
@@ -48,7 +49,7 @@ from backend.copilot.sdk.session_waiter import (
     TurnNotDispatched,
     run_copilot_turn_via_queue,
 )
-from backend.copilot.tree import SpawnRequest
+from backend.copilot.tree import SpawnRequest, TreeRefusal
 from backend.data.db_accessors import experts_db
 
 from .base import BaseTool
@@ -61,7 +62,12 @@ from .expert_delegation import (
     sent_from_metadata,
     unknown_target_message,
 )
-from .models import DelegatedExpertInfo, ErrorResponse, ToolResponseBase
+from .models import (
+    DelegatedExpertInfo,
+    ErrorResponse,
+    SubSessionStatusResponse,
+    ToolResponseBase,
+)
 from .run_sub_session import (
     MAX_SUB_SESSION_WAIT_SECONDS,
     apply_delegated_expert,
@@ -93,8 +99,12 @@ class DelegateToExpertTool(BaseTool):
             "budget. Use run_sub_session instead for isolating your own "
             f"work. Waits up to wait_for_result sec (max "
             f"{MAX_SUB_SESSION_WAIT_SECONDS}); if not done, returns "
-            "status=running + sub_session_id — poll via "
-            "tool:get_sub_session_result."
+            "status=running + sub_session_id, and you are not woken when it "
+            "finishes: poll via tool:get_sub_session_result "
+            "(wait_if_running). For work that may take a while, pass "
+            "background=true: it returns at once and you are woken in this "
+            "chat when the teammate finishes, so you can end your turn and "
+            "need not poll."
         )
 
     @property
@@ -145,6 +155,16 @@ class DelegateToExpertTool(BaseTool):
                     "title": "Waits up to",
                     "format": "seconds",
                 },
+                "background": {
+                    "type": "boolean",
+                    "description": (
+                        "Return at once and be woken in this chat when the "
+                        "teammate finishes. No polling is needed; wait_for_result "
+                        "is ignored."
+                    ),
+                    "default": False,
+                    "title": "Run in background",
+                },
             },
             "required": ["expert_id", "prompt"],
         }
@@ -159,6 +179,7 @@ class DelegateToExpertTool(BaseTool):
         system_context: str = "",
         delegated_session_id: str = "",
         wait_for_result: int = 60,
+        background: bool = False,
         **kwargs,
     ) -> ToolResponseBase:
         target_id = expert_id.strip()
@@ -191,6 +212,15 @@ class DelegateToExpertTool(BaseTool):
         if refusal is not None:
             return self._error(refusal, session)
 
+        if background:
+            return await start_background_delegation(
+                user_id=user_id,
+                session=session,
+                target=target,
+                prompt=prompt,
+                system_context=system_context,
+                delegated_session_id=delegated_session_id.strip(),
+            )
         return await start_delegation(
             user_id=user_id,
             session=session,
@@ -280,6 +310,92 @@ async def start_delegation(
         opened_here=not delegated_session_id,
         wait_for_result=wait_for_result,
         first_task=first_task,
+    )
+
+
+async def start_background_delegation(
+    *,
+    user_id: str,
+    session: ChatSession,
+    target: Expert,
+    prompt: str,
+    system_context: str = "",
+    delegated_session_id: str = "",
+) -> ToolResponseBase:
+    """Queue *prompt* for *target* and return at once; the finished work wakes
+    *session* to carry on with the result.
+
+    Like ``start_delegation`` it runs as the teammate, in their thread and
+    memory, with the same provenance and mode; unlike it, nothing here waits
+    on the turn. The caller has already resolved *target* and cleared
+    ``chain_refusal``.
+    """
+    first_task = (
+        not delegated_session_id
+        and is_card_retry(session, target.name)
+        and await is_first_task(user_id, target.id)
+    )
+    resumed: str | None = None
+    if delegated_session_id:
+        resolved = await _resolve_session(
+            user_id=user_id,
+            session=session,
+            target=target,
+            delegated_session_id=delegated_session_id,
+        )
+        if isinstance(resolved, ErrorResponse):
+            return resolved
+        resumed = resolved
+    caller = await _caller_name(user_id, session.expert_id)
+
+    async def open_thread() -> ChatSession:
+        thread_id = resumed or await open_delegation_thread(user_id, session, target)
+        thread = await get_chat_session(thread_id)
+        if thread is None:
+            raise TreeRefusal(f"The thread with {target.name} could not be opened.")
+        return thread
+
+    try:
+        task = await start_background_subtask(
+            user_id,
+            session,
+            _handoff_message(caller, system_context, prompt, first_task=first_task),
+            open_delegated_child=open_thread,
+            # A thread that already existed holds earlier work to keep.
+            discard_child_on_failure=resumed is None,
+            message_metadata=sent_from_metadata(session, caller),
+        )
+    except TreeRefusal as refused:
+        return _error(refused.message, session)
+    return apply_delegated_expert(
+        SubSessionStatusResponse(
+            session_id=session.session_id,
+            status=(
+                "queued"
+                if task.outcome is None
+                else (
+                    "completed"
+                    if task.outcome == "completed"
+                    else "cancelled" if task.outcome == "cancelled" else "error"
+                )
+            ),
+            sub_session_id=task.child_session_id,
+            sub_autopilot_session_id=task.child_session_id,
+            sub_autopilot_session_link=f"/copilot?sessionId={task.child_session_id}",
+            background_task_id=task.id,
+            message=(
+                f"{target.name} has the task in the background. You can finish "
+                "this reply now; when they finish, you are woken in this chat to "
+                "carry on with their result. No polling is needed."
+            ),
+        ).from_outside(),
+        DelegatedExpertInfo(
+            id=target.id,
+            name=target.name,
+            role=target.role,
+            avatar_url=target.avatar_url,
+            color=target.color,
+        ),
     )
 
 

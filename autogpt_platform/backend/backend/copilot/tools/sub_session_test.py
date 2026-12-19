@@ -812,6 +812,58 @@ class TestGetSubSessionResult:
         assert r.status == "running"
         assert r.sub_session_id == "inner-7"
         mock_waiter.result_mock.assert_awaited_once()
+        assert "Nothing wakes this chat" in (r.message or "")
+        assert "wait_if_running" in (r.message or "")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            ({}, 60),
+            ({"wait_if_running": 30}, 30),
+            ({"wait_for_result": 25}, 25),
+            ({"wait_for_result": 25, "wait_if_running": 10}, 10),
+            ({"wait_for_result": 0}, 0),
+            ({"wait_for_result": MAX_SUB_SESSION_WAIT_SECONDS + 999}, None),
+        ],
+    )
+    async def test_wait_argument_and_its_alias(
+        self, monkeypatch, mock_waiter, kwargs, expected
+    ):
+        """wait_for_result (the name run_sub_session and delegate_to_expert
+        use) is honoured instead of silently ignored; wait_if_running wins
+        when both are given; the default stays 60; the cap still applies."""
+        sub = MagicMock(user_id="alice", expert_id=None, messages=[])
+        sub.metadata.delegated_by_session_id = None
+
+        async def fake_get(_sid):
+            return sub
+
+        async def no_active_session(_sid):
+            return None
+
+        monkeypatch.setattr(
+            "backend.copilot.tools.get_sub_session_result.get_chat_session",
+            fake_get,
+        )
+        monkeypatch.setattr(
+            "backend.copilot.tools.get_sub_session_result.stream_registry.get_session",
+            no_active_session,
+        )
+
+        await GetSubSessionResultTool()._execute(
+            user_id="alice",
+            session=_session("alice"),
+            sub_session_id="inner-7",
+            **kwargs,
+        )
+        if expected == 0:
+            # A zero wait is a pure status check: the waiter is skipped.
+            mock_waiter.result_mock.assert_not_awaited()
+            return
+        mock_waiter.result_mock.assert_awaited_once()
+        want = MAX_SUB_SESSION_WAIT_SECONDS if expected is None else expected
+        assert mock_waiter.result_mock.await_args.kwargs["timeout"] == want
 
     @pytest.mark.asyncio
     async def test_progress_reads_an_old_sub_without_its_stored_memory_block(

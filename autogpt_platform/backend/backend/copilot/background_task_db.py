@@ -77,7 +77,7 @@ async def create_background_task(
     async with db.transaction() as tx:
         parent = await _lock_session(tx, task.parent_session_id)
         child = await _lock_session(tx, task.child_session_id)
-        if not _matches(parent, task) or not _matches(child, task):
+        if not _matches(parent, task) or not _matches(child, task, child=True):
             raise ValueError("The subtask's owner or scope changed.")
         if (
             parent is None
@@ -126,7 +126,7 @@ async def claim_background_turn(
     ):
         return False
     session = await ChatSession.prisma().find_unique(where={"id": session_id})
-    if not _matches(session, task):
+    if not _matches(session, task, child=stage == "child"):
         raise ValueError("The background subtask's owner or scope changed.")
     updated = await db.execute_raw_with_schema(
         f"""UPDATE {{schema_prefix}}"ChatBackgroundTask" SET {field}=CURRENT_TIMESTAMP
@@ -646,8 +646,10 @@ async def _lock_session(tx: Prisma, session_id: str) -> ChatSession | None:
     return await ChatSession.prisma(tx).find_unique(where={"id": session_id})
 
 
-def _matches(session: ChatSession | None, task: BackgroundTask) -> bool:
-    if session is None or not _matches_scope(session, task):
+def _matches(
+    session: ChatSession | None, task: BackgroundTask, *, child: bool = False
+) -> bool:
+    if session is None or not _matches_scope(session, task, child=child):
         return False
     route = ChatSessionMetadata.model_validate(session.metadata)
     return (route.llm_auth_provider, route.llm_credential_id) == (
@@ -656,7 +658,13 @@ def _matches(session: ChatSession | None, task: BackgroundTask) -> bool:
     )
 
 
-def _matches_scope(session: ChatSession | None, task: BackgroundTask) -> bool:
+def _matches_scope(
+    session: ChatSession | None, task: BackgroundTask, *, child: bool = False
+) -> bool:
+    # A delegated child is checked against the teammate's scope it was opened
+    # in; the parent, and any child in the parent's own scope, against the
+    # launching chat's.
+    scope = task.context.child_scope if child else None
     return session is not None and (
         session.userId,
         session.organizationId,
@@ -664,9 +672,9 @@ def _matches_scope(session: ChatSession | None, task: BackgroundTask) -> bool:
         session.expertId,
     ) == (
         task.user_id,
-        task.context.organization_id,
-        task.context.team_id,
-        task.context.expert_id,
+        scope.organization_id if scope else task.context.organization_id,
+        scope.team_id if scope else task.context.team_id,
+        scope.expert_id if scope else task.context.expert_id,
     )
 
 
