@@ -246,6 +246,79 @@ def test_a_preserved_segment_with_nothing_kept_is_removed():
     assert "preservedSegment" not in boundary["compactMetadata"]
 
 
+def test_history_the_last_compaction_replaced_is_left_out():
+    before = _compacted_session(_PRESERVED)
+    boundary_at = _index_of(before, "s30")
+
+    after = _entries(strip_for_upload(_jsonl(*before)))
+
+    cut = _index_of(after, "s30")
+    assert [entry.get("uuid") or entry["type"] for entry in after[:cut]] == [
+        "atis-latch",
+        "cost-state",
+        "mode",
+        _uid("u27"),
+        _uid("a29"),
+    ]
+    later = [e for e in before[boundary_at:] if e.get("uuid") != _uid("a34")]
+    assert [e.get("uuid") for e in after[cut:]] == [e.get("uuid") for e in later]
+
+
+def test_only_the_latest_of_each_state_row_is_kept_from_before_a_compaction():
+    costs = [
+        {"type": "cost-state", "sessionId": "s", "totalCostUSD": n} for n in (1, 2)
+    ]
+    other = {"type": "cost-state", "sessionId": "other", "totalCostUSD": 9}
+
+    after = _entries(
+        strip_for_upload(_jsonl(*costs, other, *_compacted_session(_PRESERVED)))
+    )
+
+    assert [e["totalCostUSD"] for e in after if "totalCostUSD" in e] == [2, 9]
+
+
+def test_a_second_compaction_replaces_the_first():
+    first = _compacted_session(_PRESERVED)
+    summary = {**_user("u61", "s60"), "isCompactSummary": True}
+
+    after = _entries(strip_for_upload(_jsonl(*first, _boundary("s60", {}), summary)))
+
+    assert [e["uuid"] for e in after if "uuid" in e] == [_uid("s60"), _uid("u61")]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "no summary",
+        "missing message",
+        "missing segment tail",
+        "broken segment",
+        "linked to history",
+    ],
+)
+def test_history_stays_when_the_compaction_does_not_add_up(case: str):
+    preserved: dict[str, dict[str, Any]] = {}
+    if case == "missing message":
+        preserved = {"preservedMessages": {"uuids": ["u27", "u99"]}}
+    if case == "missing segment tail":
+        preserved = {"preservedSegment": {"headUuid": "u27", "tailUuid": "u99"}}
+    if case == "broken segment":
+        preserved = {"preservedSegment": {"headUuid": "a29", "tailUuid": "u27"}}
+    before = _compacted_session(preserved)
+    if case == "no summary":
+        del before[_index_of(before, "u33")]["isCompactSummary"]
+    if case == "linked to history":
+        before.append(_user("u60", "r17"))
+
+    after = _entries(strip_for_upload(_jsonl(*before)))
+
+    assert {_uid("u2"), _uid("r17")} <= {entry.get("uuid") for entry in after}
+
+
+def _index_of(entries: list[dict], label: str) -> int:
+    return next(i for i, e in enumerate(entries) if e.get("uuid") == _uid(label))
+
+
 def _compacted_session(preserved: dict[str, dict[str, Any]]) -> list[dict]:
     entries = []
     for label, kind, detail, link in _COMPACTED_SESSION:

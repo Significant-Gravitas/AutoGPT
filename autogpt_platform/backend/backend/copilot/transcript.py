@@ -2,7 +2,8 @@
 
 The Claude Code CLI persists conversations as JSONL files (one JSON object per
 line).  When the SDK's ``Stop`` hook fires the caller reads this file, strips
-bloat (progress entries, metadata), and uploads the result to bucket storage.
+bloat (compacted history, progress entries, metadata), and uploads the result
+to bucket storage.
 On the next turn the caller downloads the bytes and writes them to disk before
 passing ``--resume`` so the CLI can reconstruct the full conversation.
 
@@ -274,12 +275,13 @@ def strip_stale_thinking_blocks(content: str) -> str:
 
 
 def strip_for_upload(content: str) -> str:
-    """Strip progress, mention attachments, stale thinking, matched-skill
-    hints and sandbox replacement notices in a single parse.
+    """Strip compacted history, progress, mention attachments, stale thinking,
+    matched-skill hints and sandbox replacement notices in a single parse.
 
     Like ``strip_stale_thinking_blocks(strip_progress_entries(content))``, but
-    it also drops ``MENTION_ATTACHMENT_TYPES`` attachments and parses the JSONL
-    only once. The parent, logical-parent and leaf references to a dropped
+    it also drops ``MENTION_ATTACHMENT_TYPES`` attachments and what the last
+    compaction replaced (``_compacted_history``), and parses the JSONL only
+    once. The parent, logical-parent and leaf references to a dropped
     entry move to its nearest kept ancestor, and a compact boundary's
     preserved-message references are repaired too, so no kept entry names a
     dropped one and the conversation tree ``--resume`` walks stays intact.
@@ -299,17 +301,20 @@ def strip_for_upload(content: str) -> str:
         parsed.append((line, entry))
 
     # --- Phase 1: drop entries, reconnect what pointed at them ---
+    dropped = _compacted_history([entry for _line, entry in parsed])
     stripped_uuids: set[str] = set()
     uuid_to_parent: dict[str, str] = {}
 
-    for _line, entry in parsed:
+    for i, (_line, entry) in enumerate(parsed):
         if not isinstance(entry, dict):
             continue
+        if _is_dropped_entry(entry):
+            dropped.add(i)
         uid = entry.get("uuid", "")
         parent = entry.get("parentUuid", "")
         if uid:
             uuid_to_parent[uid] = parent
-        if uid and _is_dropped_entry(entry):
+        if uid and i in dropped:
             stripped_uuids.add(uid)
 
     reconnected: set[int] = set()
@@ -326,7 +331,7 @@ def strip_for_upload(content: str) -> str:
         _line, entry = parsed[i]
         if not isinstance(entry, dict):
             continue
-        if _is_dropped_entry(entry):
+        if i in dropped:
             continue
         msg = entry.get("message", {})
         if msg.get("role") == "assistant":
@@ -342,7 +347,7 @@ def strip_for_upload(content: str) -> str:
             result_lines.append(line)
             continue
 
-        if _is_dropped_entry(entry):
+        if i in dropped:
             continue
 
         # Entries whose references moved need re-serialization
@@ -406,9 +411,92 @@ def strip_for_upload(content: str) -> str:
     return "\n".join(result_lines) + "\n"
 
 
+def _compacted_history(entries: list[dict | None]) -> set[int]:
+    """Indexes of the entries ``--resume`` no longer uses because the CLI's
+    last compaction replaced them with a summary.
+
+    From before the boundary it spares the messages the boundary preserves and
+    the latest of each state row, which have no ``uuid`` (the CLI counts a
+    session's cost on from its last ``cost-state``). Empty when the session was
+    never compacted, or when its references don't fit that picture.
+    """
+    boundary_idx = next(
+        (
+            i
+            for i in range(len(entries) - 1, -1, -1)
+            if (entries[i] or {}).get("subtype") == "compact_boundary"
+        ),
+        None,
+    )
+    if boundary_idx is None:
+        return set()
+    active = [entry for entry in entries[boundary_idx:] if entry]
+    if not any(entry.get("isCompactSummary") for entry in active):
+        return set()
+
+    parents = {
+        entry["uuid"]: entry.get("parentUuid")
+        for entry in entries
+        if entry and entry.get("uuid")
+    }
+    preserved = _preserved_uuids(active[0], parents)
+    if preserved is None:
+        return set()
+
+    replaced: set[int] = set()
+    replaced_uuids: set[str] = set()
+    latest_state_rows = {
+        (entry.get("type"), entry.get("sessionId")): i
+        for i, entry in enumerate(entries)
+        if entry and not entry.get("uuid")
+    }
+    for i, entry in enumerate(entries[:boundary_idx]):
+        if not entry:
+            continue
+        uid = entry.get("uuid")
+        if not uid:
+            if latest_state_rows[(entry.get("type"), entry.get("sessionId"))] != i:
+                replaced.add(i)
+        elif uid not in preserved:
+            replaced.add(i)
+            replaced_uuids.add(uid)
+
+    # A later message that hangs off the old history still needs it.
+    if any(entry.get("parentUuid") in replaced_uuids for entry in active):
+        return set()
+    return replaced
+
+
+def _preserved_uuids(boundary: dict, parents: dict[str, str | None]) -> set[str] | None:
+    """The messages a compact boundary carries over, or None when one it names
+    is missing or its segment's tail does not lead back to its head."""
+    metadata = boundary.get("compactMetadata")
+    if not isinstance(metadata, dict):
+        return set()
+    preserved: set[str] = set()
+    for section_key in _PRESERVED_SECTIONS:
+        section = metadata.get(section_key)
+        if not isinstance(section, dict):
+            continue
+        for field in ("uuids", "allUuids"):
+            preserved.update(section.get(field) or [])
+        head = section.get("headUuid")
+        if head is None:
+            continue
+        current = section.get("tailUuid")
+        segment: set[str] = set()
+        while current != head:
+            if current not in parents or current in segment:
+                return None
+            segment.add(current)
+            current = parents[current]
+        preserved |= segment | {head}
+    return preserved if preserved <= parents.keys() else None
+
+
 def _is_dropped_entry(entry: dict) -> bool:
-    """Whether ``strip_for_upload`` leaves *entry* out. Of the strippable
-    types, only a summary is kept for being a compact summary."""
+    """Whether *entry*'s type alone makes ``strip_for_upload`` leave it out. Of
+    the strippable types, only a summary is kept for being a compact summary."""
     entry_type = entry.get("type", "")
     if entry_type in STRIPPABLE_TYPES:
         return not (entry_type == "summary" and entry.get("isCompactSummary"))
