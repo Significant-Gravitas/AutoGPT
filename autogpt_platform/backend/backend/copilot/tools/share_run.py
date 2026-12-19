@@ -13,10 +13,12 @@ from prisma.enums import APIKeyPermission
 
 from backend.api.features.graph_executions.sharing import share_url
 from backend.copilot.model import ChatSession
-from backend.data.db_accessors import run_sharing_db
+from backend.data.db_accessors import execution_db, run_sharing_db
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
+from .agent_output import _run_visible
 from .base import BaseTool
+from .external_scope import external_tenant
 from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 # What the public page shows, which a caller must know before sharing.
@@ -74,15 +76,11 @@ class _RunShareTool(BaseTool):
                 session_id=session.session_id,
             )
         try:
+            if not await _in_reach(user_id, run_id, session):
+                return _not_found(run_id, session)
             return await self._change(user_id, run_id, session.session_id)
         except NotFoundError:
-            # Worded as the MCP server words a run in another organization,
-            # so neither answer says whether the run exists.
-            return ErrorResponse(
-                message=f"Execution '{run_id}' not found",
-                error="execution_not_found",
-                session_id=session.session_id,
-            )
+            return _not_found(run_id, session)
         except NotAuthorizedError as e:
             return ErrorResponse(
                 message=f"Not authorized: {e}",
@@ -149,3 +147,29 @@ class UnshareRunTool(_RunShareTool):
             shared=False,
             session_id=session_id,
         )
+
+
+async def _in_reach(user_id: str, run_id: str, session: ChatSession) -> bool:
+    """Whether the chat may see the run, by view_agent_output's rule.
+
+    The sharing service checks only that the account owns the run. An expert's
+    chat may share or unshare only runs that expert started, and an External
+    API call only runs in its organization. Personal Otto reaches every run
+    the account owns.
+    """
+    run = await execution_db().get_graph_execution_meta(
+        user_id=user_id, execution_id=run_id
+    )
+    return run is not None and _run_visible(
+        run, session.expert_id, external_tenant(session)
+    )
+
+
+def _not_found(run_id: str, session: ChatSession) -> ErrorResponse:
+    # Worded as the MCP server words a run in another organization, so no
+    # refusal says whether the run exists.
+    return ErrorResponse(
+        message=f"Execution '{run_id}' not found",
+        error="execution_not_found",
+        session_id=session.session_id,
+    )

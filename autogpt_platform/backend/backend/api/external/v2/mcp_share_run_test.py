@@ -265,8 +265,9 @@ async def _person() -> Person:
     return Person(user_id=user_id, org_id=org.id, run_id=await _run(user_id, org.id))
 
 
-async def _run(user_id: str, organization_id: str) -> str:
-    """A run of a one-block workflow whose output, `greeting`, greets Ada."""
+async def _run(user_id: str, organization_id: str, expert_id: str | None = None) -> str:
+    """A run of a one-block workflow whose output, `greeting`, greets Ada,
+    started by `expert_id` when one is named."""
     graph_id = str(uuid.uuid4())
     await prisma.models.AgentGraph.prisma().create(
         data={
@@ -292,6 +293,7 @@ async def _run(user_id: str, organization_id: str) -> str:
         inputs={},
         user_id=user_id,
         organization_id=organization_id,
+        expert_id=expert_id,
     )
     return run.id
 
