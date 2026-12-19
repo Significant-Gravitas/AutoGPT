@@ -197,7 +197,9 @@ def mock_db():
         patch.object(PrismaChatMessage, "prisma") as mock_msg_prisma,
         patch(
             "backend.copilot.db._newest_rows_within",
-            AsyncMock(side_effect=lambda _session_id, limit, *_: _Fit(limit, False, 0)),
+            AsyncMock(
+                side_effect=lambda _session_id, limit, *_, **__: _Fit(limit, False, 0)
+            ),
         ),
     ):
         find_first = AsyncMock()
@@ -322,7 +324,8 @@ async def test_byte_budget_lowers_limit_and_reports_has_more():
     assert page.oldest_sequence == 8
     sql, *params = size_query.call_args.args
     assert '"sequence" < $2::int' in sql
-    assert params == [SESSION_ID, 10, 51, MAX_LOADED_CHAT_MESSAGE_BYTES]
+    # 51 rows sized to learn a 52nd exists, 50 of them charged to the page.
+    assert params == [SESSION_ID, 10, 51, MAX_LOADED_CHAT_MESSAGE_BYTES, 50]
 
 
 @pytest.mark.asyncio
@@ -445,6 +448,36 @@ async def test_byte_budget_bounds_whole_session_load(setup_test_user, test_user_
         [7, 6, 5, 4],
         [3, 2, 1, 0],
     ]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_page_is_charged_only_for_the_rows_it_returns(
+    setup_test_user, test_user_id
+):
+    """A page sizes one row past itself to learn older rows exist, then drops
+    that row, so the bytes it reports cover what it returns and the expansions
+    start from the budget that is really left."""
+    session = ChatSession.new(user_id=test_user_id, dry_run=False)
+    session.messages = [
+        CopilotChatMessage(role="user", content="x" * 1000) for _ in range(8)
+    ]
+    session = await upsert_chat_session(session)
+    await invalidate_session_cache(session.session_id)
+
+    one = await get_chat_messages_paginated(
+        session.session_id, limit=1, user_id=test_user_id
+    )
+    three = await get_chat_messages_paginated(
+        session.session_id, limit=3, user_id=test_user_id
+    )
+    await invalidate_session_cache(session.session_id)
+
+    assert one is not None and three is not None
+    assert len(one.messages) == 1 and len(three.messages) == 3
+    assert one.has_more is True and three.has_more is True
+    # Every row stores the same bytes, so three of them weigh three times one —
+    # never the probe row on top.
+    assert three.loaded_bytes == 3 * one.loaded_bytes
 
 
 @pytest.mark.asyncio

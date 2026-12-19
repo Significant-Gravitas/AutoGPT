@@ -306,7 +306,7 @@ async def get_chat_messages_paginated(
         msg_filter["in"] = message_sequences
 
     fit = await _newest_rows_within(
-        session_id, limit + 1, msg_filter, MAX_LOADED_CHAT_MESSAGE_BYTES
+        session_id, limit + 1, msg_filter, MAX_LOADED_CHAT_MESSAGE_BYTES, keep=limit
     )
     budget_left = MAX_LOADED_CHAT_MESSAGE_BYTES - fit.size
 
@@ -473,13 +473,16 @@ async def _newest_rows_within(
     sequence_filter: dict[str, Any],
     budget: int,
     role: str | None = None,
+    keep: int | None = None,
 ) -> "_Fit":
     """How many of the newest *limit* rows in the window fit in *budget*
-    stored bytes.
+    stored bytes, and what the *keep* the caller returns of them weigh.
 
     Sizes are summed in SQL, newest first, so an oversized window is never
     fetched. Never below one row, so a page always makes progress, and a
-    window with no stored rows keeps *limit*.
+    window with no stored rows keeps *limit*. *keep* defaults to *limit*; a
+    caller that probes one row past its page passes the page's own length, so
+    the bytes it is charged leave out the row it drops.
     """
     conditions = ['"sessionId" = $1']
     params: list[Any] = [session_id]
@@ -494,16 +497,19 @@ async def _newest_rows_within(
     if role is not None:
         params.append(role)
         conditions.append(f'"role" = ${len(params)}')
-    params += [limit, budget]
-    fits = f'"running" <= ${len(params)}::bigint'
+    params += [limit, budget, limit if keep is None else keep]
+    fits = f'"running" <= ${len(params) - 1}::bigint'
+    kept = f'"rn" <= ${len(params)}::int'
     rows = await db.query_raw_with_schema(
         f"""
         SELECT COUNT(*) FILTER (WHERE {fits})::int AS "fit",
                COUNT(*)::int AS "rows",
-               COALESCE(MAX("running") FILTER (WHERE {fits}), MIN("running"), 0)
+               COALESCE(MAX("running") FILTER (WHERE {fits} AND {kept}),
+                        MIN("running") FILTER (WHERE {kept}), 0)
                    ::bigint AS "size"
         FROM (
-            SELECT SUM("size") OVER (ORDER BY "sequence" DESC) AS "running"
+            SELECT SUM("size") OVER (ORDER BY "sequence" DESC) AS "running",
+                   ROW_NUMBER() OVER (ORDER BY "sequence" DESC) AS "rn"
             FROM (
                 SELECT "sequence",
                        COALESCE(octet_length("content"), 0)
@@ -514,7 +520,7 @@ async def _newest_rows_within(
                 FROM {{schema_prefix}}"ChatMessage"
                 WHERE {" AND ".join(conditions)}
                 ORDER BY "sequence" DESC
-                LIMIT ${len(params) - 1}::int
+                LIMIT ${len(params) - 2}::int
             ) newest
         ) sized
         """,
