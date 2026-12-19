@@ -15,6 +15,7 @@ import pytest
 
 from backend.api.features.home.recent_work import compose_recent_work
 from backend.api.features.home.service import _get_work_events
+from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.workspace.routes import list_workspace_files
 from backend.blocks.airtable.bases import AirtableListBasesBlock
 from backend.blocks.airtable.schema import AirtableCreateTableBlock
@@ -212,8 +213,11 @@ async def _run_block(user_id: str, session, block, provider: str) -> None:
 
 
 async def _list_files(user_id: str, session_id: str | None = None):
+    # What a request that names no organization resolves to.
+    org_id, _ = await get_user_default_team(user_id)
     response = await list_workspace_files(
         user_id=user_id,
+        chat_org_id=org_id,
         session_id=session_id,
         limit=200,
         offset=0,
