@@ -43,6 +43,10 @@ class AppProcess(ABC):
     # Opens the flag vendor's client before `run`, so no read waits on its
     # first load. A service that never reads a flag opts out.
     reads_feature_flags: ClassVar[bool] = True
+    # How long the process drains its work after SIGTERM before it stops:
+    # `stop` waits that much longer for it to end (an RPC service drains its
+    # calls, `AppService`).
+    drain_seconds: ClassVar[float] = 0
 
     if "forkserver" in get_all_start_methods():
         set_start_method("forkserver", force=True)
@@ -193,19 +197,21 @@ class AppProcess(ABC):
         Both joins are bounded. An unbounded ``join()`` here wedges whoever is
         shutting the service down when the child does not act on the SIGTERM —
         in a test session that is the session fixture's teardown, so the run
-        finishes every test and then never prints its summary line.
+        finishes every test and then never prints its summary line. The first
+        also waits out the process's drain (`drain_seconds`).
         """
         if not self.process:
             return
 
         pid = self.process.pid
+        waited = STOP_TIMEOUT_SECONDS + self.drain_seconds
         self.process.terminate()
-        self.process.join(timeout=STOP_TIMEOUT_SECONDS)
+        self.process.join(timeout=waited)
 
         if self.process.is_alive():
             logger.warning(
                 f"[{self.service_name}] with PID {pid} ignored SIGTERM "
-                f"for {STOP_TIMEOUT_SECONDS}s; killing it"
+                f"for {waited:g}s; killing it"
             )
             self.process.kill()
             self.process.join(timeout=STOP_TIMEOUT_SECONDS)
