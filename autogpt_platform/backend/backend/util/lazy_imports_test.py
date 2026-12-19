@@ -132,7 +132,7 @@ def test_trim_glibc_heap_is_noop_off_linux() -> None:
         patch.object(process_mod.sys, "platform", "win32"),
         patch.object(process_mod.ctypes, "CDLL") as mock_cdll,
     ):
-        process_mod._trim_glibc_heap()
+        process_mod.trim_glibc_heap()
         mock_cdll.assert_not_called()
 
 
@@ -142,14 +142,14 @@ def test_trim_glibc_heap_calls_malloc_trim_and_swallows_missing_libc() -> None:
         patch.object(process_mod.sys, "platform", "linux"),
         patch.object(process_mod.ctypes, "CDLL", return_value=fake_libc),
     ):
-        process_mod._trim_glibc_heap()
+        process_mod.trim_glibc_heap()
     fake_libc.malloc_trim.assert_called_once_with(0)
 
     with (
         patch.object(process_mod.sys, "platform", "linux"),
         patch.object(process_mod.ctypes, "CDLL", side_effect=OSError("musl")),
     ):
-        process_mod._trim_glibc_heap()
+        process_mod.trim_glibc_heap()
 
 
 def test_executor_package_lazily_exports_manager_and_scheduler() -> None:
