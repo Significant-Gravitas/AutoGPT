@@ -3,6 +3,7 @@ cells hold what it wrote, a run's rows undone where nothing changed them
 since, and the collection's history listed newest first by writer."""
 
 import uuid
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -386,8 +387,9 @@ async def test_a_put_back_refuses_a_value_its_field_no_longer_takes(
     assert stored is not None and dict(stored.data).get("memo") is None
 
 
+@pytest.mark.parametrize("edited_after", [False, True])
 async def test_undo_puts_back_a_runs_first_value_when_two_writes_share_a_moment(
-    user_id: str, deals: str, graph: str
+    user_id: str, deals: str, graph: str, edited_after: bool
 ):
     annual = await db.get_row(user_id, "Deals", key="Annual")
     assert annual is not None
@@ -420,11 +422,23 @@ async def test_undo_puts_back_a_runs_first_value_when_two_writes_share_a_moment(
     await CollectionRowChange.prisma().update(
         where={"id": mine.id}, data={"at": first.at}
     )
+    if edited_after:
+        # One written after it is, whenever its transaction began.
+        now = await db.get_row(user_id, "Deals", key="Annual")
+        assert now is not None
+        await db.edit_row(
+            user_id, deals, now.id, {"memo": "Later"}, based_on=now.revision
+        )
+        (later, *_) = await db.row_history(user_id, deals, now.id)
+        await CollectionRowChange.prisma().update(
+            where={"id": later.id}, data={"at": first.at - timedelta(seconds=1)}
+        )
 
     await db.undo_run(user_id, run)
 
     annual = await db.get_row(user_id, "Deals", key="Annual")
-    assert annual is not None and annual.values["amount"] == 3400
+    assert annual is not None
+    assert annual.values["amount"] == (2 if edited_after else 3400)
 
 
 async def test_a_row_whose_history_lost_the_runs_first_change_is_left_as_it_is(
