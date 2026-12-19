@@ -1493,12 +1493,17 @@ describe("ExpertDetailPage", () => {
   test("a full 5-hour meter whose window ended before its read arrived starts the next one", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      // The server still shows the window that ended a moment ago, full, for
-      // half a second more: the read that loads the page was taken then.
-      const endedAt = Date.now() - 200;
+      // The read that loads the page was taken just before the window ended,
+      // so it shows that window, full, with a reset time 200 ms gone by the
+      // time it arrives. Every later read is of the next window. The answer
+      // turns on which read it is, not on how long the page took to load.
+      let reads = 0;
+      let endedAt = 0;
       server.use(
         getGetExpertMockHandler(() => {
-          const rolledOver = Date.now() >= endedAt + 700;
+          reads += 1;
+          if (reads === 1) endedAt = Date.now() - 200;
+          const rolledOver = reads > 1;
           return {
             ...maria,
             five_hour_budget: 500,
@@ -1511,6 +1516,7 @@ describe("ExpertDetailPage", () => {
       );
       render(<ExpertDetailPage />);
       expect(await screen.findByText("$5 / $5")).toBeDefined();
+      expect(reads).toBe(1);
 
       // No reload, focus or click: the page reads the expert again shortly.
       await act(() => vi.advanceTimersByTimeAsync(2_000));
