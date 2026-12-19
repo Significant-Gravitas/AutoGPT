@@ -52,7 +52,10 @@ from pydantic import BaseModel
 
 from backend.api.features.local_executor.consent import is_computer_use_approved
 from backend.api.features.local_executor.gating import is_computer_use_enabled
-from backend.copilot.local_executor import build_local_pc_env_context
+from backend.copilot.local_executor import (
+    build_folder_update_notice,
+    build_local_pc_env_context,
+)
 from backend.copilot.sdk.computer_use_policy import guard_scope, local_pc_tool_names
 from backend.blocks.desktop._common import workspace_volume_mounts
 from backend.copilot.graphiti import context_refresh
@@ -159,6 +162,7 @@ from ..model import (
     LocalExecutionTargetMetadata,
     clear_pending_question,
     get_chat_session,
+    get_chat_session_metadata,
     maybe_append_user_message,
     upsert_chat_session,
 )
@@ -5129,25 +5133,78 @@ async def _setup_local_pc_executor(
     )
     if shim is None:
         return None
-    for folder in extra_folders:
-        try:
-            folder_shim = await _setup_local_folder_executor(
-                folder.session_id,
+    try:
+        for folder in extra_folders:
+            try:
+                folder_shim = await _setup_local_folder_executor(
+                    folder.session_id,
+                    user_id,
+                    chat_config,
+                    folder_target(execution_target, folder),
+                )
+            except MachineRootGrantRefusedError:
+                folder_shim = None
+            if folder_shim is None:
+                logger.warning(
+                    "[LocalPC] [%s] Folder %s is unavailable this turn",
+                    session_id[:12],
+                    folder.folder_id,
+                )
+                continue
+            shim.add_folder_shim(folder.folder_id, folder_shim)
+    except BaseException:
+        # The caller has no shim yet, so its own cleanup cannot release the
+        # sessions connected so far: this is the only place that can.
+        cleanup = asyncio.create_task(
+            _release_partial_local_setup(
+                shim,
+                [session_id, *(folder.session_id for folder in extra_folders)],
                 user_id,
                 chat_config,
-                folder_target(execution_target, folder),
+                execution_target,
             )
-        except MachineRootGrantRefusedError:
-            folder_shim = None
-        if folder_shim is None:
-            logger.warning(
-                "[LocalPC] [%s] Folder %s is unavailable this turn",
-                session_id[:12],
-                folder.folder_id,
-            )
-            continue
-        shim.add_folder_shim(folder.folder_id, folder_shim)
+        )
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            await cleanup
+        raise
     return shim
+
+
+async def _release_partial_local_setup(
+    shim: LocalPCShim,
+    session_ids: Sequence[str],
+    user_id: str | None,
+    chat_config: ChatConfig,
+    execution_target: LocalExecutionTargetMetadata,
+) -> None:
+    """Detach the computer's sessions and stop the shim of a setup that ended
+    before it was handed over."""
+    try:
+        if user_id:
+            presence = await get_machine_presence(
+                user_id,
+                chat_config.local_pc_executor_oauth_client_id,
+                execution_target.machine_id,
+            )
+            for attached_session_id in session_ids:
+                try:
+                    await detach_machine_session(presence, attached_session_id)
+                except Exception:
+                    logger.warning(
+                        "[LocalPC] [%s] Failed to detach a folder after an aborted setup",
+                        attached_session_id[:12],
+                        exc_info=True,
+                    )
+    except Exception:
+        logger.warning(
+            "[LocalPC] [%s] Failed to reach the machine after an aborted setup",
+            session_ids[0][:12],
+            exc_info=True,
+        )
+    finally:
+        await shim.kill()
 
 
 async def _detach_turn_local_executor(
@@ -5169,6 +5226,27 @@ async def _detach_turn_local_executor(
     except asyncio.CancelledError:
         await cleanup_task
         raise
+
+
+async def _refresh_local_folders(session: ChatSession, user_id: str | None) -> None:
+    """Replace ``session``'s folder grants with the stored ones.
+
+    Folders are added and removed outside a running turn. A turn handed an
+    existing ``session`` (an automatic continuation) would otherwise set up
+    the executor with the list from before. Keeps the rest of the session
+    as it is; on a read failure the list it has is used.
+    """
+    try:
+        stored = await get_chat_session_metadata(session.session_id, user_id)
+    except Exception:
+        logger.warning(
+            "[LocalPC] [%s] Could not refresh the folder grants",
+            session.session_id[:12],
+            exc_info=True,
+        )
+        return
+    if stored is not None:
+        session.metadata.local_folders = stored.metadata.local_folders
 
 
 async def _detach_turn_local_executor_unshielded(
@@ -5407,6 +5485,37 @@ def _maybe_prepend_seen_capabilities(
         return query_message
     notice = build_seen_capabilities_notice(session)
     return notice + query_message if notice else query_message
+
+
+def _maybe_prepend_folder_update(
+    session: ChatSession,
+    is_user_message: bool,
+    sandbox: Any | None,
+    query_message: str,
+) -> str:
+    """Prepend the per-turn ``<folder_update>`` notice, if any.
+
+    Only a Local PC turn has folders. The first message's ``<env_context>``
+    names the ones granted when the chat started; a follow-up after a folder
+    was added or removed is told the current list. Query-only: never
+    persisted, re-derived every turn.
+    """
+    if not is_user_message or not isinstance(sandbox, LocalPCShim):
+        return query_message
+    first_user = next((m for m in session.messages if m.role == "user"), None)
+    if first_user is None:
+        return query_message
+    return (
+        build_folder_update_notice(
+            first_user.content,
+            [
+                folder.allowed_root
+                for folder in sandbox.folder_shims.values()
+                if folder.allowed_root
+            ],
+        )
+        + query_message
+    )
 
 
 async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues]
@@ -5770,6 +5879,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             chat, otherwise the E2B sandbox if configured. Returns it or None."""
             nonlocal e2b_sandbox, e2b_refusal, local_pc_folder_refused
             if execution_target.kind == "local":
+                await _refresh_local_folders(session, user_id)
                 try:
                     e2b_sandbox = await _setup_local_pc_executor(
                         session_id,
@@ -6727,6 +6837,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         query_message = _maybe_prepend_seen_capabilities(
             session, is_user_message, query_message
         )
+        # Folder changes since the first message — same query-only contract.
+        query_message = _maybe_prepend_folder_update(
+            session, is_user_message, e2b_sandbox, query_message
+        )
 
         # SECRT-2378: warm context goes into the query only, marked, on every
         # turn (see ``_append_warm_context``): the block the first turn's
@@ -6961,6 +7075,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 )
                 state.query_message = _maybe_prepend_seen_capabilities(
                     session, is_user_message, state.query_message
+                )
+                state.query_message = _maybe_prepend_folder_update(
+                    session, is_user_message, e2b_sandbox, state.query_message
                 )
                 state.warm_context_base = state.query_message
                 await _resend_with_fresh_warm_context(state, append_warm_context)

@@ -1848,13 +1848,22 @@ async def add_local_folder(
     extra_session_id = folder_session_id(session_id, folder_id)
     attached_session_ids: list[str] = [extra_session_id]
     try:
-        grant = await _attach_one_folder(
-            presence,
-            session_id=extra_session_id,
-            folder_id=folder_id,
-            browse_id=request.browse_id,
-            directory_ref=request.directory_ref,
-        )
+        try:
+            grant = await _attach_one_folder(
+                presence,
+                session_id=extra_session_id,
+                folder_id=folder_id,
+                browse_id=request.browse_id,
+                directory_ref=request.directory_ref,
+            )
+        except MachineControlError as attach_exc:
+            # A refusal proves the attach changed nothing, and the session id
+            # may belong to a live session (SESSION_ALREADY_ACTIVE): detaching
+            # it would break that one. Any other failure may have reached the
+            # machine first, so it is still undone.
+            if attach_exc.refused:
+                attached_session_ids.clear()
+            raise
 
         def add(current: list[LocalFolderGrant]) -> list[LocalFolderGrant]:
             roots = {target.allowed_root, *(f.allowed_root for f in current)}
@@ -1937,13 +1946,13 @@ async def remove_local_folder(
             raise _FolderChangeRefused("Folder not found")
         return [f for f in current if f.folder_id != folder_id]
 
-    try:
-        stored = await update_session_local_folders(session_id, user_id, remove)
-    except _FolderChangeRefused as exc:
-        raise HTTPException(status_code=404, detail=exc.detail) from exc
-    if stored is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+    if not any(f.folder_id == folder_id for f in session.metadata.local_folders):
+        raise HTTPException(status_code=404, detail="Folder not found")
 
+    # The computer's session and the relay channel are released first, while
+    # the chat still holds the id: a folder added in the meantime is given
+    # another one, so this cleanup can never close its session. The id is
+    # freed only once the cleanup is over.
     extra_session_id = folder_session_id(session_id, folder_id)
     try:
         presence = await get_machine_presence(
@@ -1959,6 +1968,13 @@ async def remove_local_folder(
             exc_info=True,
         )
     await _best_effort_close_folder_channel(extra_session_id)
+
+    try:
+        stored = await update_session_local_folders(session_id, user_id, remove)
+    except _FolderChangeRefused as exc:
+        raise HTTPException(status_code=404, detail=exc.detail) from exc
+    if stored is None:
+        raise HTTPException(status_code=404, detail="Session not found")
     return LocalFoldersResponse(
         folders=[
             *_public_folders(session_id, session.metadata).folders[:1],

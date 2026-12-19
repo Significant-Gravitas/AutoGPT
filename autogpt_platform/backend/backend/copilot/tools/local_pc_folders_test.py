@@ -107,3 +107,19 @@ def test_windows_paths_are_matched_without_regard_to_case_or_slash_direction():
 
     assert first.shim_for_path("c:/work/two/file.txt") is first.folder_shims["f1"]
     assert first.shim_for_path("C:\\Work\\One\\x") is first
+
+
+def test_posix_roots_that_differ_only_by_case_stay_distinct():
+    first = _shim("/work/Repo", "upper")
+    first.add_folder_shim("f1", _shim("/work/repo", "lower"))
+
+    assert first.shim_for_path("/work/repo/a.txt") is first.folder_shims["f1"]
+    assert first.shim_for_path("/work/Repo/a.txt") is first
+
+
+def test_a_backslash_is_part_of_a_posix_file_name():
+    first = _shim("/work/one", "one")
+    first.add_folder_shim("f1", _shim("/work/one\\two", "two"))
+
+    assert first.shim_for_path("/work/one\\two/a.txt") is first.folder_shims["f1"]
+    assert first.shim_for_path("/work/one/two/a.txt") is first

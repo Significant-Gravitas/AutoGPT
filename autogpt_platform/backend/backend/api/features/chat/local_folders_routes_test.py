@@ -43,14 +43,19 @@ class _World:
         self.rows: dict[str, ChatSession] = {}
         self.attached: dict[str, MachineSessionBinding] = {}
         self.detached: list[str] = []
+        self.held_at_detach: dict[str, list[str]] = {}
         self.closed: list[str] = []
         self.presence = SimpleNamespace(connection_id="connection-1")
 
         async def _attach(_presence, *, session_id, browse_id, directory_ref):
             if session_id in self.attached:
-                raise MachineControlError("SESSION_ALREADY_ACTIVE", "already attached")
+                raise MachineControlError(
+                    "SESSION_ALREADY_ACTIVE", "already attached", refused=True
+                )
             if directory_ref not in ROOTS:
-                raise MachineControlError("DIRECTORY_REFERENCE_INVALID", "unknown")
+                raise MachineControlError(
+                    "DIRECTORY_REFERENCE_INVALID", "unknown", refused=True
+                )
             binding = MachineSessionBinding(
                 session_id=session_id,
                 allowed_root=ROOTS[directory_ref],
@@ -65,6 +70,13 @@ class _World:
         async def _detach(_presence, session_id):
             self.attached.pop(session_id, None)
             self.detached.append(session_id)
+            # What the chat still holds when the computer lets go of a folder.
+            chat_id, folder = split_folder_session_id(session_id)
+            row = self.rows.get(chat_id)
+            if row is not None:
+                self.held_at_detach[session_id] = [
+                    f.folder_id for f in row.metadata.local_folders
+                ]
 
         async def _activate(_presence, binding):
             return binding
@@ -271,6 +283,32 @@ async def test_add_a_folder_in_the_middle_of_a_conversation(world: _World):
 
 
 @pytest.mark.asyncio
+async def test_a_refused_attach_does_not_detach_a_session_it_never_made(
+    world: _World,
+):
+    session = await world.create()
+    live = folder_session_id(session.session_id, "f1")
+    world.attached[live] = MachineSessionBinding(
+        session_id=live,
+        allowed_root="/work/other",
+        fingerprint="b" * 64,
+        revision=1,
+        root_grant="live-grant",
+    )
+
+    detached_before = list(world.detached)
+
+    with pytest.raises(HTTPException) as refused:
+        await chat_routes.add_local_folder(
+            session.session_id, world.add_request("dir-2"), "user-1"
+        )
+
+    assert refused.value.status_code == 409
+    assert world.detached == detached_before
+    assert live in world.attached
+
+
+@pytest.mark.asyncio
 async def test_a_folder_already_in_the_conversation_is_refused(world: _World):
     session = await world.create("dir-2")
 
@@ -309,6 +347,17 @@ async def test_remove_a_folder_detaches_it_and_leaves_the_others(world: _World):
     assert [f.folder_id for f in stored] == ["f2"]
     removed = folder_session_id(session.session_id, "f1")
     assert removed in world.detached
+    assert world.closed == [removed]
+
+
+@pytest.mark.asyncio
+async def test_a_removed_folders_id_is_held_until_its_cleanup_is_over(world: _World):
+    session = await world.create("dir-2", "dir-3")
+    removed = folder_session_id(session.session_id, "f1")
+
+    await chat_routes.remove_local_folder(session.session_id, "f1", "user-1")
+
+    assert "f1" in world.held_at_detach[removed]
     assert world.closed == [removed]
 
 

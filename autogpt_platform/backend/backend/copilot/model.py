@@ -1168,8 +1168,44 @@ async def get_chat_session(
         logger.info(f"Cached session {session_id} from database")
     except Exception as e:
         logger.warning(f"Failed to cache session {session_id}: {e}")
+    else:
+        session = await _settle_folders_after_cache_fill(session)
 
     return session
+
+
+async def _settle_folders_after_cache_fill(session: ChatSession) -> ChatSession:
+    """Make a cache fill from the database agree with a folder change that
+    overlapped it.
+
+    This read takes no session lock, so a folder change can commit between the
+    database read and the cache write. That change refreshes the cache only
+    when an entry exists, so it would have skipped the cache and left this
+    older list in it. The list is read again after the write: the change
+    commits to the database before it looks at the cache, so if it missed the
+    entry, the new list is already readable here. A list that differs is taken
+    and the cache entry is dropped for the next read to fill.
+    """
+    try:
+        stored = await chat_db().get_chat_session_metadata(session.session_id)
+    except Exception as e:
+        logger.warning(
+            f"Could not re-check folders after caching session {session.session_id}: {e}"
+        )
+        return session
+    if (
+        stored is None
+        or stored.metadata.local_folders == session.metadata.local_folders
+    ):
+        return session
+    await invalidate_session_cache(session.session_id)
+    return session.model_copy(
+        update={
+            "metadata": session.metadata.model_copy(
+                update={"local_folders": stored.metadata.local_folders}
+            )
+        }
+    )
 
 
 async def get_chat_session_metadata(

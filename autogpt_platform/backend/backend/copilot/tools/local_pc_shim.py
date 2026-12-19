@@ -1547,10 +1547,15 @@ class _RpcAttemptFailed(Exception):
 
 
 def _path_key(path: str, platform: str | None) -> str:
-    """*path* as a prefix-comparable string: one separator, no trailing one,
-    and no case on a platform whose file names have none."""
-    key = path.replace("\\", "/").rstrip("/") or "/"
-    return key.casefold() if platform in ("windows", "win32", "darwin") else key
+    """*path* as a prefix-comparable string: no trailing separator, and on
+    Windows one separator and no case. POSIX paths keep both: a backslash is a
+    legal file name character there, and a volume may be case-sensitive, so two
+    roots differing only by case stay distinct."""
+    windows = platform in ("windows", "win32")
+    if windows:
+        path = path.replace("\\", "/")
+    key = path.rstrip("/") or "/"
+    return key.casefold() if windows else key
 
 
 def _under(path_key: str, root_key: str) -> bool:
