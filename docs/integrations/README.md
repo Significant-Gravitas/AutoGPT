@@ -518,6 +518,8 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Twitter Unpin List](block-integrations/twitter/pinned_lists.md#twitter-unpin-list) | This block allows the authenticated user to unpin a specified List |
 | [Twitter Update List](block-integrations/twitter/manage_lists.md#twitter-update-list) | This block updates a specified Twitter List owned by the authenticated user |
 | [Unban Subreddit User](block-integrations/misc.md#unban-subreddit-user) | Unbans a user from a subreddit |
+| [Word Press Create Post](block-integrations/wordpress/blog.md#word-press-create-post) | Create a new post on WordPress |
+| [Word Press Get All Posts](block-integrations/wordpress/blog.md#word-press-get-all-posts) | Fetch all posts from WordPress |
 
 ## Communication
 
