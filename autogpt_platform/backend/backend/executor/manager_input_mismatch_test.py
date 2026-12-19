@@ -14,6 +14,7 @@ import pytest
 from backend.blocks.ai_image_generator_block import AIImageGeneratorBlock, ImageGenModel
 from backend.blocks.anysearch.search import AnySearchBlock
 from backend.blocks.llm import AITextGeneratorBlock
+from backend.blocks.maths import CalculatorBlock, Operation
 from backend.blocks.orchestrator import OrchestratorBlock
 from backend.data.execution import ExecutionContext, ExecutionStatus, NodeExecutionEntry
 from backend.data.graph import Link, Node
@@ -223,6 +224,33 @@ def test_a_dry_run_still_tolerates_a_schema_mismatch():
     )
 
     assert data is not None
+
+
+def _calculator_node() -> Node:
+    return Node(id="calc-node", block_id=CalculatorBlock().id, input_default={})
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("bad", ["abc", "48 pallets", "1,200", ""])
+def test_a_malformed_number_is_an_input_error(bad: str, dry_run: bool):
+    data, error = validate_exec(
+        _calculator_node(),
+        {"operation": Operation.ADD.value, "a": bad, "b": 2},
+        dry_run=dry_run,
+    )
+
+    assert data is None
+    assert error is not None
+    assert "`a`" in error
+
+
+def test_a_valid_number_string_still_runs():
+    data, _ = validate_exec(
+        _calculator_node(), {"operation": Operation.ADD.value, "a": "1e1", "b": "2.5"}
+    )
+
+    assert data is not None
+    assert data["a"] == 10.0 and data["b"] == 2.5
 
 
 def test_a_list_into_a_text_input_is_still_converted():
