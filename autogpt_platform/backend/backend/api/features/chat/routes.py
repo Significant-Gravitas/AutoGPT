@@ -34,6 +34,7 @@ from backend.api.features.chat.removed_chat import (
     chat_removed_error,
 )
 from backend.api.features.experts import experts_db
+from backend.api.features.experts import scheduling as expert_scheduling
 from backend.api.features.experts.models import Expert
 from backend.api.features.local_executor.gating import is_local_executor_enabled
 from backend.api.features.onboarding_dump.interview import (
@@ -257,7 +258,11 @@ from backend.integrations.codex.access import enforce_codex_access_http
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.util import tracing
 from backend.util.background import spawn_background_task
-from backend.util.exceptions import InsufficientBalanceError, NotFoundError
+from backend.util.exceptions import (
+    ExpertRunPausedError,
+    InsufficientBalanceError,
+    NotFoundError,
+)
 from backend.util.feature_flag import Flag, is_feature_enabled
 from backend.util.sandbox_limits import SandboxLimitError
 from backend.util.settings import Settings
@@ -335,6 +340,18 @@ async def enforce_platform_allowance(user_id: str) -> None:
             detail="Rate limit service degraded, retry shortly",
             headers={"Retry-After": "30"},
         ) from e
+
+
+async def enforce_expert_turn_budget(user_id: str, expert_id: str | None) -> None:
+    """Refuse a chat turn for an expert whose weekly, daily or 5-hour credit
+    limit is spent (429 with the reason). Otto's own sessions have none.
+    Shared by every route that starts a turn."""
+    if expert_id is None:
+        return
+    try:
+        await expert_scheduling.enforce_expert_chat_budget(user_id, expert_id)
+    except ExpertRunPausedError as e:
+        raise HTTPException(status_code=429, detail=str(e)) from e
 
 
 async def _record_interview_turn_started(
@@ -2829,6 +2846,8 @@ async def stream_chat_post(
     # the shared scheduling path below.
     if user_id and is_platform_route and interview_plan is None:
         await enforce_platform_allowance(user_id)
+    if user_id and interview_plan is None:
+        await enforce_expert_turn_budget(user_id, session.expert_id)
 
     # Enrich message with file metadata if file_ids are provided.
     # Also sanitise file_ids so only validated, workspace-scoped IDs are

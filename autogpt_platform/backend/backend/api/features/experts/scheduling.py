@@ -616,6 +616,36 @@ async def enforce_expert_run_budget(
         await _enforce_short_windows(user_id, expert)
 
 
+async def enforce_expert_chat_budget(user_id: str, expert_id: str) -> None:
+    """Turn-start gate for an expert's chat: the same weekly, daily and 5-hour
+    limits as ``enforce_expert_run_budget``, without its pause checks.
+
+    A chat turn spends the expert's credits like a run does, but a paused
+    schedule must not stop the owner from talking to her, so only the spend
+    limits apply here. Breaching the weekly budget still pauses her schedules
+    and posts the thread message (so the owner sees one reason in one place),
+    and Resume, which forgives the counters, lifts the block for chat too.
+
+    Raises ExpertRunPausedError when a limit is spent. An expert that is gone
+    or archived is left to the route's own ownership check. The spend read is
+    a snapshot, as in ``enforce_expert_run_budget``: a turn already running
+    is not cut off, only the next one is refused.
+    """
+    expert = await prisma.models.Expert.prisma().find_first(
+        where={
+            "id": expert_id,
+            "ownerUserId": user_id,
+            "isTemplate": False,
+            "isArchived": False,
+            "visibility": ResourceVisibility.PRIVATE,
+        }
+    )
+    if expert is None:
+        return
+    await _enforce_weekly_budget(user_id, expert)
+    await _enforce_short_windows(user_id, expert)
+
+
 async def _enforce_weekly_budget(user_id: str, expert: prisma.models.Expert) -> None:
     budget = effective_weekly_budget(expert)
     if budget is None:

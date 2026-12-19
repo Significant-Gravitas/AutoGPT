@@ -611,6 +611,67 @@ async def test_a_weekly_breach_pauses_while_a_short_limit_is_spent(mocker) -> No
     pause.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_chat_turn_is_refused_once_the_weekly_budget_is_spent(mocker) -> None:
+    pause, post = _gate_mocks(mocker, _budget_row(weeklyBudget=1_000), {"week": 1_880})
+
+    with pytest.raises(ExpertRunPausedError, match="weekly"):
+        await scheduling.enforce_expert_chat_budget("owner", "expert-1")
+
+    pause.assert_awaited_once()
+    post.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_chat_turn_is_refused_while_a_short_limit_is_spent(mocker) -> None:
+    pause, _post = _gate_mocks(
+        mocker,
+        _budget_row(dailyBudget=200, weeklyBudget=1_000),
+        {"day": 250, "week": 10},
+    )
+
+    with pytest.raises(ExpertRunPausedError, match="daily"):
+        await scheduling.enforce_expert_chat_budget("owner", "expert-1")
+
+    pause.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_chat_turn_passes_while_under_every_limit(mocker) -> None:
+    pause, post = _gate_mocks(
+        mocker,
+        _budget_row(dailyBudget=200, fiveHourBudget=100, weeklyBudget=1_000),
+        {"day": 199, "fivehour": 99, "week": 10},
+    )
+
+    await scheduling.enforce_expert_chat_budget("owner", "expert-1")
+
+    pause.assert_not_awaited()
+    post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_paused_schedules_do_not_stop_a_chat_turn(mocker) -> None:
+    """Pausing the schedules stops runs, not a conversation with the expert."""
+    _gate_mocks(
+        mocker,
+        _budget_row(
+            schedulesPausedAt=datetime(2026, 9, 1, tzinfo=timezone.utc),
+            weeklyBudget=1_000,
+        ),
+        {"week": 10},
+    )
+
+    await scheduling.enforce_expert_chat_budget("owner", "expert-1")
+
+
+@pytest.mark.asyncio
+async def test_chat_gate_leaves_a_missing_expert_to_the_route(mocker) -> None:
+    _gate_mocks(mocker, None, {})
+
+    await scheduling.enforce_expert_chat_budget("owner", "gone")
+
+
 def _utc(hour: int, minute: int, second: int = 0) -> datetime:
     """A time on Wednesday 2026-09-09. Its 5-hour windows run from 15:00 to
     20:00 and from 20:00 to 01:00 UTC."""
