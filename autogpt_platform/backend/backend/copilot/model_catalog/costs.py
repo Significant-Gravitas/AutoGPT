@@ -3,7 +3,7 @@
 import json
 import logging
 import re
-from decimal import ROUND_CEILING, Decimal
+from decimal import Decimal
 from typing import Any
 
 from prometheus_client import Counter
@@ -34,7 +34,15 @@ COUNT_FIELDS = (
 def credits(usd: Decimal) -> int:
     if not usd.is_finite() or usd < 0:
         raise ValueError(UNPRICED)
-    return int((usd * CREDITS_PER_USD).to_integral_value(rounding=ROUND_CEILING))
+    if not usd:
+        return 0
+    # Bound exponents before expanding an untrusted Decimal to integers.
+    if usd.adjusted() < -3:
+        return 1
+    if usd.adjusted() > 12:
+        raise ValueError(UNPRICED)
+    numerator, denominator = usd.as_integer_ratio()
+    return (numerator * CREDITS_PER_USD + denominator - 1) // denominator
 
 
 def fal_price(response: Schema, model: str) -> Decimal:
@@ -148,22 +156,34 @@ def _matches(criteria: list[Schema], values: Schema) -> bool:
     return True
 
 
+_UNITS = {
+    "run_count": ("run", "prediction"),
+    "image_output_count": ("output image", "image"),
+    "video_output_count": ("output video", "video"),
+    "audio_output_count": ("audio output", "output audio file"),
+    "video_output_duration_seconds": ("second of output video",),
+    "audio_output_duration_seconds": ("second of output audio",),
+    "character_input_count": ("character", "input character"),
+}
+
+
 def _line(item: Schema, values: Schema) -> Decimal:
     match = re.fullmatch(r"\$([0-9]+(?:\.[0-9]+)?)", item["price"].replace(",", ""))
-    title = item["title"]
-    if (
-        not match
-        or item.get("type") != "per-unit"
-        or not title.startswith("per ")
-        or re.match(r"per \d", title)
-    ):
+    if not match or item.get("type") != "per-unit":
         raise ValueError(UNPRICED)
-    divisor = (
-        1000
-        if title.startswith("per thousand ")
-        else 1000000 if title.startswith("per million ") else 1
-    )
-    return Decimal(match[1]) * _units(item["metric"], values) / divisor
+    metric = item["metric"]
+    for unit in _UNITS.get(metric, ()):
+        if item["title"] == f"per {unit}":
+            return Decimal(match[1]) * _units(metric, values)
+        plural = (
+            unit.replace("second of", "seconds of")
+            if "second of" in unit
+            else unit + "s"
+        )
+        for scale, divisor in (("thousand", 1000), ("million", 1000000)):
+            if item["title"] == f"per {scale} {plural}":
+                return Decimal(match[1]) * _units(metric, values) / divisor
+    raise ValueError(UNPRICED)
 
 
 def _units(metric: str, values: dict[str, Any]) -> int:

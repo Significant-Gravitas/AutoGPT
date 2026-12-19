@@ -14,7 +14,9 @@ from prometheus_client import REGISTRY
 from backend.blocks.fal._auth import TEST_CREDENTIALS
 from backend.copilot import model_billing
 from backend.copilot.model_catalog import handoff, jobs, settlement
-from backend.copilot.model_catalog.costs import UNPRICED, replicate_price
+from backend.copilot.model_catalog.costs import UNPRICED
+from backend.copilot.model_catalog.costs import credits as quote_credits
+from backend.copilot.model_catalog.costs import replicate_price
 from backend.copilot.model_catalog.schema import ModelSpec
 from backend.data import expert_spend
 from backend.integrations.credentials_store import (
@@ -412,6 +414,12 @@ async def test_replicate_terminal_billing(service, monkeypatch, state, credits):
     service.stored.assert_not_awaited()
 
 
+async def test_credit_ceiling_preserves_sub_decimal_context_remainders():
+    assert quote_credits(Decimal("0.02")) == 3
+    assert quote_credits(Decimal("0.020000000000000000000000000001")) == 4
+    assert quote_credits(Decimal("1e-1000000")) == 1
+
+
 async def test_replicate_character_tiers_use_defaults_and_exact_units(caplog):
     spec = ModelSpec(
         model="test/speech",
@@ -441,6 +449,15 @@ async def test_replicate_character_tiers_use_defaults_and_exact_units(caplog):
     config = {"modelName": spec.model, "billingConfig": {"current_tiers": tiers}}
     page = f'<script type="application/json">{json.dumps(config)}</script>'
     assert replicate_price(page, spec, {"text": "hello"}) == Decimal("0.0000625")
+    for title in (
+        "per billion characters",
+        "per thousand output images",
+        "per 100 characters",
+    ):
+        with pytest.raises(ValueError, match=UNPRICED):
+            replicate_price(
+                page.replace("per million characters", title), spec, {"text": "hello"}
+            )
     assert replicate_price(
         page, spec, {"text": "hello", "generate_audio": False}
     ) == Decimal("0.000010")
