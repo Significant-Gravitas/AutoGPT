@@ -112,11 +112,24 @@ class ModelSpec(BaseModel):
             raise ValueError("The model schema is too large to inspect safely.")
         return result
 
+    def input_fields(self, schema: Schema) -> Schema:
+        """Include fields declared only by composed branches, without inferring their defaults."""
+        fields = dict(schema.get("properties", {}))
+        for keyword in ("allOf", "oneOf", "anyOf"):
+            for branch in schema.get(keyword, []):
+                if isinstance(branch, dict):
+                    for name in self.input_fields(branch):
+                        fields.setdefault(name, {})
+        return fields
+
     def validate_inputs(self, inputs: Schema) -> None:
         schema = self.resolve(self.inputs)
-        if not schema.get("properties"):
+        fields = self.input_fields(schema)
+        if not fields:
             raise ValueError("This model does not publish a usable input schema.")
-        schema["additionalProperties"] = False
+        if schema.get("additionalProperties", True) is True:
+            schema["properties"] = fields
+            schema["additionalProperties"] = False
         error = next(_input_validator(schema).iter_errors(inputs), None)
         if error:
             path = ".".join(map(str, error.path)) or "inputs"

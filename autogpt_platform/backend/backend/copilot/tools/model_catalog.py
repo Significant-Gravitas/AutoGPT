@@ -18,7 +18,7 @@ from backend.copilot.context import (
 )
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import NO_OP, Subject
-from backend.copilot.model import ChatSession
+from backend.copilot.model import ChatSession, chat_of_origin
 from backend.copilot.model_catalog.actions import (
     FAL_QUOTE_NOTICE,
     CatalogInput,
@@ -30,6 +30,7 @@ from backend.copilot.model_catalog.providers import (
     Provider,
 )
 from backend.copilot.model_catalog.schema import Schema
+from backend.copilot.permissions import denied_tool_names, routine_disabled_tools
 from backend.copilot.sdk.file_ref import (
     FILE_REF_PREFIX,
     FileRefExpansionError,
@@ -62,6 +63,7 @@ from .utils import (
 )
 
 logger = logging.getLogger(__name__)
+FILE_ERROR = "The file could not be read. Select it from your workspace and try again."
 
 
 class ModelResult(ToolResponseBase):
@@ -143,6 +145,8 @@ class ModelCatalogTool(BaseTool):
         if not user_id or session.dry_run:
             return NO_OP
         action = args.get("action")
+        if args.get("_file_error"):
+            raise GateInputError(FILE_ERROR)
         subject = Subject(
             key=f"tool:{self.name}:{action}",
             name=f"{self.provider.title()} models",
@@ -184,11 +188,9 @@ class ModelCatalogTool(BaseTool):
             return args
         if FILE_REF_PREFIX in json.dumps(args, default=str):
             try:
-                args = await expand_file_refs_in_args(
-                    args, user_id, session, input_schema=self.parameters
-                )
+                args = await expand_file_refs_in_args(args, user_id, session)
             except FileRefExpansionError:
-                return args
+                return {"action": "prepare", "_file_error": True}
         if self.provider != "fal" or "workspace:///" not in json.dumps(
             args.get("inputs"), default=str
         ):
@@ -223,10 +225,8 @@ class ModelCatalogTool(BaseTool):
 
         if not user_id or session.dry_run:
             return error("Sign in and use a live chat to run models.")
-        if FILE_REF_PREFIX in json.dumps(kwargs, default=str):
-            return error(
-                "The file could not be read. Select it from your workspace and try again."
-            )
+        if kwargs.get("_file_error"):
+            return error(FILE_ERROR)
         for key in (GATE_APPROVED, GATE_DECIDED, ARGS_BOUND):
             kwargs.pop(key, None)
         try:
@@ -261,6 +261,20 @@ class ModelCatalogTool(BaseTool):
     async def _invoke(
         self, user_id: str, session: ChatSession, data: CatalogInput
     ) -> ToolResponseBase:
+        if data.action == "run":
+            origin = await chat_of_origin(session.metadata)
+            denied = denied_tool_names(get_current_permissions())
+            if not origin or (
+                origin.origin != "interactive"
+                and (
+                    origin.origin != "automation"
+                    or self.name in denied
+                    or origin.text_only_result
+                    or not session.expert_id
+                    or not routine_disabled_tools(granted=True).issubset(denied)
+                )
+            ):
+                raise ValueError("Run models in a chat or a connected expert routine.")
         if data.action in ("run", "status") and (
             not data.request_id or data.inputs or data.query or data.model_id
         ):

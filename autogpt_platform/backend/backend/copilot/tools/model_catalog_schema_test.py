@@ -65,11 +65,51 @@ async def test_prepare_fails_closed_on_pattern_timeout_off_the_event_loop(
         raise TimeoutError
 
     compiled.search.side_effect = check
+    monkeypatch.setattr(schema, "monotonic", lambda: 1.0)
     monkeypatch.setattr(schema, "compile_user_regex", lambda expression: compiled)
     result = await service.run(**PREPARE)
     assert "cannot be checked safely" in result["error"]
     compiled.search.assert_called_once()
     assert not service.wallet.debits and not service.submissions
+
+
+async def test_dynamic_asset_keys_keep_media_schema(service, monkeypatch):
+    service.credential = TEST_CREDENTIALS
+    monkeypatch.setitem(
+        INPUT_SCHEMA["properties"],
+        "assets",
+        {
+            "type": "object",
+            "properties": {"caption": {"type": "string"}},
+            "additionalProperties": {"type": "string", "format": "uri"},
+        },
+    )
+    inputs = {**INPUTS, "assets": {"cover": "workspace://portrait", "caption": "title"}}
+    service.stored.return_value = "data:image/png;base64,YQ=="
+    assert (await service.run(**{**PREPARE, "inputs": inputs}))["status"] == "prepared"
+    service.stored.assert_awaited_once()
+    inputs["assets"]["caption"] = "workspace://text"
+    assert "error" in await service.run(**{**PREPARE, "inputs": inputs})
+
+
+@pytest.mark.parametrize("keyword", ["allOf", "anyOf", "oneOf"])
+async def test_composed_inputs_keep_branch_fields_and_reject_typos(
+    service, monkeypatch, keyword
+):
+    service.credential = TEST_CREDENTIALS
+    monkeypatch.setitem(
+        INPUT_SCHEMA,
+        keyword,
+        [{"properties": {"seed": {"type": "integer"}}, "required": ["seed"]}],
+    )
+    args = {**PREPARE, "inputs": {**INPUTS, "seed": 3}}
+    assert (await service.run(**args))["status"] == "prepared"
+    for extra in ({"seed": "3"}, {"typo": 3}):
+        assert "error" in await service.run(
+            **{**args, "inputs": {**args["inputs"], **extra}}
+        )
+    monkeypatch.setitem(INPUT_SCHEMA, "additionalProperties", False)
+    assert "error" in await service.run(**args)
 
 
 @pytest.mark.parametrize(

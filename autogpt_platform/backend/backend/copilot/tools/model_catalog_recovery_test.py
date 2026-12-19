@@ -1,6 +1,7 @@
 """Exercise discovery through settlement via the native model tools."""
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -537,7 +538,9 @@ async def test_failed_replicate_delivery_backs_off_and_expires(service, monkeypa
         await model_billing.settle_pending_runs()
     assert await service.store.zscore(jobs.PENDING, key) == first
     assert service.stored.await_count == 2
-    await service.reconcile()
+    monkeypatch.setattr(settlement, "time", SimpleNamespace(time=lambda: first + 1))
+    await model_billing.settle_pending_runs()
+    assert service.stored.await_count == 3
     assert await service.store.zscore(jobs.PENDING, key) > first + 30
     monkeypatch.setattr(settlement, "REPLICATE_OUTPUT_TTL", 0)
     monkeypatch.setattr(jobs.Catalog, "output", AsyncMock(side_effect=ValueError))

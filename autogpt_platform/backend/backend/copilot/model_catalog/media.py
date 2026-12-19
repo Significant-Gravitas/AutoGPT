@@ -77,6 +77,9 @@ def _children(field: Schema, container: dict | list) -> dict[str, Schema]:
             if any(name not in container for name in branch.get("required", [])):
                 return None
             fields = branch.get("properties", {})
+            extra = branch.get("additionalProperties")
+            if isinstance(extra, dict):
+                fields = {name: fields.get(name, extra) for name in container}
             for name, child in fields.items():
                 if name in container and isinstance(child, dict):
                     if "const" in child and child["const"] != container[name]:

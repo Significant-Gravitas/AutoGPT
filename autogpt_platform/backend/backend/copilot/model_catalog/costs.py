@@ -67,8 +67,8 @@ def replicate_price(page: str, spec: ModelSpec, inputs: Schema) -> Decimal:
     # Replicate's prediction API omits prices. Read the same public billing
     # configuration as the model page, and refuse ambiguous quantities/tiers.
     tiers = published_tiers(page, spec.model)
-    fields = spec.resolve(spec.inputs)["properties"]
-    values = {k: inputs.get(k, v.get("default")) for k, v in fields.items()}
+    fields = spec.input_fields(spec.resolve(spec.inputs))
+    values = {**{k: v.get("default") for k, v in fields.items()}, **inputs}
     matching = [tier for tier in tiers if _matches(tier.get("criteria", []), values)]
     if len(matching) != 1 or not matching[0].get("prices"):
         raise ValueError(UNPRICED)

@@ -18,6 +18,7 @@ from backend.copilot.model_catalog import media, settlement
 from backend.copilot.permissions import (
     UNGRANTED_ROUTINE_DENIED_TOOLS,
     CopilotPermissions,
+    routine_disabled_tools,
 )
 from backend.copilot.tools import TOOL_GROUPS, TOOL_REGISTRY, execute_tool
 from backend.integrations.credentials_store import (
@@ -87,6 +88,60 @@ async def test_chat_discovers_quotes_runs_and_recovers_video(
     assert await chat_call(action="status", request_id=token) == result
     service.stored.assert_awaited_once()
     assert service.wallet.debits == [21, -6] and result["credits_charged"] == 15
+
+
+@pytest.mark.parametrize("provider", ["fal", "replicate"])
+async def test_workflow_cannot_run_models_even_with_an_expert(
+    service, chat_call, provider
+):
+    from backend.blocks.autopilot import _workflow_permissions
+
+    service.provider = provider
+    service.session.metadata.origin = "automation"
+    service.session.metadata.text_only_result = True
+    set_execution_context("user", service.session, permissions=CopilotPermissions())
+    result = await chat_call(action="run", request_id="0" * 32)
+    assert "connected expert routine" in result["message"]
+    assert not service.submissions and not service.wallet.debits
+    for policy in (
+        None,
+        CopilotPermissions(tools=[service.tool.name], tools_exclude=False),
+    ):
+        permissions = _workflow_permissions(policy)
+        assert not permissions.effective_allowed_tools(
+            frozenset({"fal_models", "replicate_models"})
+        )
+
+
+async def test_granted_routine_can_run_models(service, chat_call):
+    service.session.metadata.origin = "automation"
+    permissions = CopilotPermissions(tools=list(routine_disabled_tools(granted=True)))
+    set_execution_context("user", service.session, permissions=permissions)
+    token = (await chat_call(**PREPARE))["request_id"]
+    assert (await chat_call(action="run", request_id=token))["status"] == "pending"
+    assert service.wallet.debits == [21]
+
+
+async def test_prepare_binds_nested_references_and_reports_missing_files(
+    service, chat_call, monkeypatch
+):
+    resolve = AsyncMock(return_value=INPUTS["prompt"])
+    monkeypatch.setattr("backend.copilot.sdk.file_ref.resolve_file_ref", resolve)
+    monkeypatch.setattr(
+        "backend.copilot.sdk.file_ref._infer_format_from_workspace",
+        AsyncMock(return_value=None),
+    )
+    args = {
+        **PREPARE,
+        "inputs": {**INPUTS, "prompt": "@@agptfile:workspace://prompt.txt"},
+    }
+    assert (await chat_call(**args))["status"] == "prepared"
+    resolve.assert_awaited_once()
+    resolve.side_effect = ValueError("missing")
+    assert "could not be read" in (await chat_call(**args))["message"]
+    service.credential = TEST_CREDENTIALS
+    args["inputs"]["prompt"] = "Literal @@agptfile: marker"
+    assert (await chat_call(**args))["status"] == "prepared"
 
 
 async def test_ungranted_routine_cannot_dispatch_a_paid_run(service, chat_call):
