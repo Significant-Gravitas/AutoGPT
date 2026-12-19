@@ -13,7 +13,6 @@ reports. A seeded account is never reported.
 """
 
 import asyncio
-import contextlib
 from datetime import datetime, timezone
 
 import httpx
@@ -138,17 +137,18 @@ async def test_two_tabs_signing_up_at_once_report_it_once(
     then wrote it would report twice. The conditional claim lets one win."""
     account = await _signed_up()
     both_there = asyncio.Barrier(2)
+    past_the_barrier = 0
     # On the class: the generated actions object has slots, no instance dict.
     actions = type(prisma.user)
     write = actions.update_many
 
     async def claim_once_both_are_there(self, *args, **kwargs):
+        nonlocal past_the_barrier
         where, data = kwargs.get("where") or {}, kwargs.get("data") or {}
         if where.get("id") == account.user_id and "signupReported" in data:
-            # Code that kept the second tab from getting this far would only
-            # make the first wait out the timeout.
-            with contextlib.suppress(TimeoutError, asyncio.BrokenBarrierError):
-                await asyncio.wait_for(both_there.wait(), timeout=10)
+            async with asyncio.timeout(30):
+                await both_there.wait()
+            past_the_barrier += 1
         return await write(self, *args, **kwargs)
 
     monkeypatch.setattr(actions, "update_many", claim_once_both_are_there)
@@ -157,9 +157,15 @@ async def test_two_tabs_signing_up_at_once_report_it_once(
         asyncio.gather(
             post_as(client, account, "/api/auth/user", ACCEPTED),
             post_as(client, account, "/api/auth/user", ACCEPTED),
+            return_exceptions=True,
         )
     )
 
+    assert past_the_barrier == 2, (
+        f"{past_the_barrier} of the 2 tabs got past the barrier: both must reach "
+        f"the claim within 30 s for the race to be forced. Answers: {responses}"
+    )
+    assert all(isinstance(r, httpx.Response) for r in responses), responses
     created = [r for r in responses if r.headers["X-AutoGPT-User-Created"] == "true"]
     assert len(created) == 1, [r.headers["X-AutoGPT-User-Created"] for r in responses]
     _assert_one_report(fake_posthog, account, created[0], True, sign_ins=1)
