@@ -90,7 +90,7 @@ _ORG_EXPECTED: dict[OrgAction, dict[str, bool]] = {
     OrgAction.CREATE_WORKSPACES: {
         "owner": True,
         "admin": True,
-        "billing_manager": True,
+        "billing_manager": False,
         "member": False,
     },
     OrgAction.MANAGE_BILLING: {
