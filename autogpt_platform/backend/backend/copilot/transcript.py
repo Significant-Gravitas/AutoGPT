@@ -319,9 +319,9 @@ def strip_for_upload(content: str) -> str:
 
     reconnected: set[int] = set()
     for i, (_line, entry) in enumerate(parsed):
-        if isinstance(entry, dict) and reconnect_entry(
-            entry, stripped_uuids, uuid_to_parent
-        ):
+        if not isinstance(entry, dict) or i in dropped:
+            continue
+        if reconnect_entry(entry, stripped_uuids, uuid_to_parent):
             reconnected.add(i)
 
     # --- Phase 2: identify last assistant for thinking-block stripping ---
@@ -431,7 +431,10 @@ def _compacted_history(entries: list[dict | None]) -> set[int]:
     if boundary_idx is None:
         return set()
     active = [entry for entry in entries[boundary_idx:] if entry]
-    if not any(entry.get("isCompactSummary") for entry in active):
+    if not any(
+        entry.get("isCompactSummary") and not _is_dropped_entry(entry)
+        for entry in active
+    ):
         return set()
 
     parents = {
@@ -480,10 +483,15 @@ def _preserved_uuids(boundary: dict, parents: dict[str, str | None]) -> set[str]
             continue
         for field in ("uuids", "allUuids"):
             preserved.update(section.get(field) or [])
+        anchor = section.get("anchorUuid")
+        if anchor and anchor not in parents:
+            return None
         head = section.get("headUuid")
-        if head is None:
-            continue
         current = section.get("tailUuid")
+        if head is None and current is None:
+            continue
+        if head is None or current is None:
+            return None
         segment: set[str] = set()
         while current != head:
             if current not in parents or current in segment:

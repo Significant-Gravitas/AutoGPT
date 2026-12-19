@@ -290,8 +290,12 @@ def test_a_second_compaction_replaces_the_first():
     "case",
     [
         "no summary",
+        "only a dropped entry is marked as the summary",
         "missing message",
         "missing segment tail",
+        "segment without a head",
+        "segment without a tail",
+        "missing anchor",
         "broken segment",
         "linked to history",
     ],
@@ -302,11 +306,19 @@ def test_history_stays_when_the_compaction_does_not_add_up(case: str):
         preserved = {"preservedMessages": {"uuids": ["u27", "u99"]}}
     if case == "missing segment tail":
         preserved = {"preservedSegment": {"headUuid": "u27", "tailUuid": "u99"}}
+    if case == "segment without a head":
+        preserved = {"preservedSegment": {"tailUuid": "a29"}}
+    if case == "segment without a tail":
+        preserved = {"preservedSegment": {"headUuid": "u27"}}
+    if case == "missing anchor":
+        preserved = {"preservedMessages": {"uuids": ["u27"], "anchorUuid": "u99"}}
     if case == "broken segment":
         preserved = {"preservedSegment": {"headUuid": "a29", "tailUuid": "u27"}}
     before = _compacted_session(preserved)
-    if case == "no summary":
+    if case in ("no summary", "only a dropped entry is marked as the summary"):
         del before[_index_of(before, "u33")]["isCompactSummary"]
+    if case == "only a dropped entry is marked as the summary":
+        before.append({"type": "progress", "isCompactSummary": True})
     if case == "linked to history":
         before.append(_user("u60", "r17"))
 
