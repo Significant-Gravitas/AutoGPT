@@ -451,6 +451,15 @@ class DaemonAuthenticationError(RuntimeError):
     """Terminal WebSocket authentication or session-authorization failure."""
 
 
+# What a start with no sign-in kept for its deployment says, wherever it
+# finds that out: before the audit log's key is read (cli._cmd_start), or
+# at a connection.
+NO_SIGN_IN = (
+    "No credentials for this deployment. Run `autogpt-shim auth` "
+    "with the same deployment configuration before starting."
+)
+
+
 class NoSignInError(DaemonAuthenticationError):
     """No sign-in is kept for this deployment: there was nothing for the
     platform to refuse, which is another thing to tell a person than that
@@ -1443,10 +1452,7 @@ class ShimDaemon:
             return
         self._ensure_credential_scope()
         if not token:
-            raise NoSignInError(
-                "No credentials for this deployment. Run `autogpt-shim auth` "
-                "with the same deployment configuration before starting."
-            )
+            raise NoSignInError(NO_SIGN_IN)
         self._report(signed_in=True)
         headers = self._auth_headers(token)
         try:

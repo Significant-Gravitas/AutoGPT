@@ -810,6 +810,7 @@ def test_a_sign_in_or_sign_out_that_cannot_have_its_turn_says_why(
     monkeypatch.setattr(KeychainTokenStore, "store_tokens", refuse)
     monkeypatch.setattr(KeychainTokenStore, "clear_tokens", refuse)
     monkeypatch.setattr(KeychainTokenStore, "get_access_token", refuse)
+    monkeypatch.setattr(KeychainTokenStore, "get_tokens", refuse)
     config = _config(tmp_path)
     if command == "auth":
         # The browser's part of the sign-in, which this test isn't about.

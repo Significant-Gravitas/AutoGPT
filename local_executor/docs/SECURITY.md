@@ -537,7 +537,13 @@ released and unchanged. What that means for trust:
 
 ## Token Security
 
-- Tokens stored in OS keychain (never in dotfiles or env vars)
+- Tokens stored in OS keychain (never in dotfiles or env vars), under the
+  name a person reads there, `AutoGPT`. A sign-in that a version from before
+  that name kept as `autogpt-local-executor` is moved at its first read, in
+  the record's turn, and the audit log's key from then is copied and its
+  earlier item left for an older version to find
+  ([OAUTH_FLOW.md](OAUTH_FLOW.md#deployment-bound-credentials),
+  [AUDIT_LOG.md](AUDIT_LOG.md#keying)).
 - Access-token lifetime and refresh rotation are controlled by the platform
 - Refresh token stored encrypted in keychain
 - Token pairs and checked endpoint metadata are stored in a deployment-specific
@@ -566,6 +572,60 @@ released and unchanged. What that means for trust:
 - Tokens carry `CONNECT_LOCAL_EXECUTOR`; the WebSocket additionally checks session ownership,
   client identity, and local capability gates.
 
+### What macOS asks about the keychain
+
+The Mac build is not signed with a lasting identity, so to the login keychain
+every version of it is another program, known by its exact bytes. macOS asks
+a person before a program reads an item another program wrote: "autogpt-shim
+wants to use your confidential information stored in "AutoGPT" in your
+keychain", with the login password, and Always Allow, Deny and Allow. The
+name in quotes is the item's, and every item of AutoGPT's has the one name
+(`keychain.SERVICE`). The first word is the file name of the program that
+reads, or the app's name where that program is the app's own.
+
+What follows from it, and what the shim does about each:
+
+- **A read asks once for each item and each version** where the person chooses
+  Always Allow, and at every read where they choose Allow. So the shim reads
+  as few items as it can, each as seldom as it can: a start reads its sign-in
+  once (the look that ends a start with no sign-in is the read its first
+  connection would make, however long the question about the key that comes
+  after it is left unanswered), then the audit log's key, and nothing else; a
+  sign-out reads the sign-in once. The recording key is read only when a
+  recording begins, which a running daemon never reaches while recording is
+  not offered, and the `access_token` and `refresh_token` items of the
+  earliest versions are never read at all.
+- **A start with no sign-in reads no key.** It has nothing to connect with and
+  nothing to record, so it ends before the audit log's key is read. On a Mac
+  that still held an earlier install's key, that read was a question on the
+  screen before the person had signed in. A start on a computer that is
+  paused is left as it was: its daemon makes no connection, so it reads no
+  sign-in, and it stays running, signed in or not, for whatever started it
+  to ask.
+- **An item that is not there asks nothing**, and a version is never asked
+  about an item it wrote itself. A computer that never had the shim is asked
+  nothing at its first start.
+- **A version may not delete, or write over, an item another version wrote.**
+  macOS refuses it (`errSecInvalidOwnerEdit`) and shows no dialog that would
+  allow it. The keyring package replaces an item by deleting it and adding a
+  new one, so without more a version could read the sign-in the one before it
+  stored and then not store the pair a refresh brought. Where macOS refuses
+  for that reason, and only then, the shim deletes the item through macOS's
+  own `/usr/bin/security delete-generic-password`, which is asked nothing, and
+  stores again (`keychain.write`). That tool is handed the item's two names
+  and reads nothing. It can delete any item of the account's login keychain
+  for any program that runs it, the shim or not: being refused a delete was
+  never what kept an item safe. Where the tool fails as well, the item is
+  still there, and nothing goes on as if it were gone: a move says so in the
+  log, a sign-out fails as it does for any sign-in it could not remove, and
+  the app's removal never calls it deleted (`keychain.forget`).
+
+An access list that names no program ("any application") does not spare the
+question: the item is still kept apart for the version that wrote it. What
+could stop the question after every update, while the build has no lasting
+identity, changes who on the Mac can read the sign-in, so it is a decision
+and not a setting.
+
 ### Per-OS Keychain Availability
 
 | OS | Backend | Reliability | Fallback when unavailable |
@@ -575,6 +635,12 @@ released and unchanged. What that means for trust:
 | Linux (GUI session, GNOME / KDE) | Secret Service (`gnome-keyring`, `kwallet`) via D-Bus | Depends on session setup | Configure a supported keyring |
 | Linux (headless server, no D-Bus, no `pass`) | none | OAuth token storage fails | Configure a supported keyring |
 | WSL2 (most distros) | none by default | OAuth token storage fails | Configure a supported keyring |
+
+On Windows the keyring library keeps the first of AutoGPT's items under the
+bare address `AutoGPT` in Credential Manager, and each other one as
+`<account>@AutoGPT`. A generic credential that another program kept under the
+bare address `AutoGPT` would share it: the library moves what it finds there to
+`<its user name>@AutoGPT` before it writes. No such program is known.
 
 **OAuth tokens have no file fallback.** A legacy audit-key-only fallback uses
 `AUTOGPT_SHIM_KEYCHAIN_PASSPHRASE` and `audit-key.enc` under

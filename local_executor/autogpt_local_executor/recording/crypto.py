@@ -24,11 +24,20 @@ import stat
 from hashlib import sha256
 from pathlib import Path
 
+from ..keychain import SERVICE as KEYCHAIN_SERVICE
+
 logger = logging.getLogger(__name__)
 
-# Share the service id with the OAuth/audit stores; a DISTINCT username so the
-# recording key is a separate secret from the audit-chain key (§9).
-KEYCHAIN_SERVICE = "autogpt-local-executor"
+# Under the name the sign-in and the audit key are kept under
+# (keychain.SERVICE); a DISTINCT username so the recording key is a separate
+# secret from the audit-chain key (§9).
+#
+# Nothing reads it while recording is not offered: a daemon refuses to start
+# with `enable_recording`, and without it no recording begins, so no key is
+# asked for (tests/test_keychain_names.py holds a start to that). A key a
+# version before keychain.SERVICE made is not carried over: nothing reads a
+# recording's buffer back from the disk, so there is nothing an earlier key
+# would still open.
 KEYCHAIN_RECORDING_KEY_USERNAME = "recording_key"
 
 

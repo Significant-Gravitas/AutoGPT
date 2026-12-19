@@ -5605,7 +5605,9 @@ def test_whether_a_sign_in_is_kept_is_read_in_the_callers_own_thread(
 
     assert store.signed_in() is kept
 
-    assert readers == [threading.current_thread()]
+    # Each of them: with nothing under the name people read, the name an
+    # earlier version kept a sign-in under is looked at too.
+    assert readers and set(readers) == {threading.current_thread()}
 
 
 # ── The real service managers, on a service of the test's own ────────────────
