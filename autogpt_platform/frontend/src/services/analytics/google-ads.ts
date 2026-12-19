@@ -3,6 +3,7 @@ import {
   YEARLY_PRICE_FACTOR,
 } from "@/components/molecules/PlanCard/plans";
 import { hasConsentFor } from "@/services/consent/consent";
+import { isGlobalPrivacyControlOn } from "@/services/consent/global-privacy-control";
 import { environment } from "@/services/environment";
 import { gtag } from "./gtag";
 
@@ -30,10 +31,16 @@ interface ConversionOptions {
   email?: string;
 }
 
+/**
+ * Whether the conversion is dealt with: sent to the tag, or deliberately not
+ * sent because the browser has Global Privacy Control on, which no retry will
+ * change. False when it should be tried again.
+ */
 export function trackAdsConversion(
   name: AdsConversion,
   options: ConversionOptions = {},
 ): boolean {
+  if (isGlobalPrivacyControlOn()) return true;
   const params = conversionParams(name, options);
   if (!params) return false;
   return gtag("event", "conversion", params);
@@ -68,6 +75,8 @@ function conversionParams(
   name: AdsConversion,
   options: ConversionOptions,
 ): Record<string, unknown> | null {
+  // With Global Privacy Control on, nothing goes to Google Ads.
+  if (isGlobalPrivacyControlOn()) return null;
   const adsID = environment.getGoogleAdsID();
   if (!adsID) return null;
   const label = conversionLabels()[name];
@@ -113,6 +122,7 @@ function conversionLabels(): Partial<Record<AdsConversion, string>> {
 // Client-side navigations don't reload the tag, so the Ads destination gets
 // its page views from the router. GA4 is left alone on purpose.
 export function trackAdsPageView(path: string): boolean {
+  if (isGlobalPrivacyControlOn()) return false;
   const adsID = environment.getGoogleAdsID();
   if (!adsID) return false;
   return gtag("event", "page_view", { send_to: adsID, page_path: path });

@@ -515,7 +515,7 @@ describe("SettingsPreferencesPage", () => {
       render(<SettingsPreferencesPage />);
 
       fireEvent.click(
-        await screen.findByRole("button", { name: "Cookie settings" }),
+        await screen.findByRole("button", { name: "Your privacy choices" }),
       );
 
       expect(renew).toHaveBeenCalledOnce();
@@ -529,10 +529,10 @@ describe("SettingsPreferencesPage", () => {
       render(<SettingsPreferencesPage />);
 
       expect(
-        await screen.findByText(/cookie settings couldn.t load/i),
+        await screen.findByText(/your privacy choices couldn.t load/i),
       ).toBeDefined();
       expect(
-        screen.queryByRole("button", { name: "Cookie settings" }),
+        screen.queryByRole("button", { name: "Your privacy choices" }),
       ).toBeNull();
     });
 
@@ -546,7 +546,7 @@ describe("SettingsPreferencesPage", () => {
       render(<SettingsPreferencesPage />);
 
       const button = await screen.findByRole("button", {
-        name: "Cookie settings",
+        name: "Your privacy choices",
       });
       expect((button as HTMLButtonElement).disabled).toBe(true);
 
@@ -571,7 +571,7 @@ describe("SettingsPreferencesPage", () => {
 
       expect(await screen.findByText("Time zone")).toBeDefined();
       expect(
-        screen.queryByRole("button", { name: "Cookie settings" }),
+        screen.queryByRole("button", { name: "Your privacy choices" }),
       ).toBeNull();
     });
   });

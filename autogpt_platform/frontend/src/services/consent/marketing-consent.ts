@@ -7,6 +7,10 @@ import {
   isConsentManagerConfigured,
 } from "./consent";
 import { isOutOfRegionAnswer, readCookieConsentAnsweredAt } from "./cookiebot";
+import {
+  GPC_MARKETING_REPORT,
+  isGlobalPrivacyControlOn,
+} from "./global-privacy-control";
 
 // The account's marketing answer, which the PostHog person carries as
 // `marketing_consent` for the Meta Ads destination (backend
@@ -23,6 +27,9 @@ export const OUT_OF_REGION_MARKETING_CONSENT = true;
 // and however much later it is sent.
 const askingAgainSince = new Map<string, Date>();
 
+// The browser's GPC setting stands for the answer while it is on.
+const GPC_IDENTITY = "global-privacy-control";
+
 export interface MarketingConsentReading {
   report: CookieConsentReport;
   /** Tells this answer from another: a new answer, even the same again, differs. */
@@ -32,15 +39,18 @@ export interface MarketingConsentReading {
 /**
  * What this browser reports for the account's marketing answer, or null to
  * report nothing: without a consent manager, while uc.js may still arrive and
- * withdraw a stored answer, and while the visitor hasn't answered. Read from
+ * withdraw a stored answer, and while the visitor hasn't answered. With Global
+ * Privacy Control on it is a decline, whatever Cookiebot says. Read from
  * Cookiebot itself, never a Playwright build's analytics override. The one
  * place the platform reads the answer; another source would join here.
  */
 export function readMarketingConsent(): MarketingConsentReading | null {
   if (typeof document === "undefined") return null;
-  if (!isConsentManagerConfigured() || isConsentAnswerUnconfirmed()) {
-    return null;
+  if (!isConsentManagerConfigured()) return null;
+  if (isGlobalPrivacyControlOn()) {
+    return { report: { ...GPC_MARKETING_REPORT }, identity: GPC_IDENTITY };
   }
+  if (isConsentAnswerUnconfirmed()) return null;
   const identity = getConsentAnswerIdentity();
   const answer = getCookiebotAnswer();
   if (answer) {
