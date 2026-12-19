@@ -13,8 +13,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from backend.api.middleware.body_limit import MiB, request_body_limit
-from backend.blocks.model_catalog.handoff import Dispatch
-from backend.blocks.model_catalog.providers import REPLICATE, Catalog
+from backend.copilot.model_catalog.handoff import Dispatch
+from backend.copilot.model_catalog.providers import REPLICATE, Catalog
 from backend.integrations.credentials_store import replicate_credentials
 from backend.util.cache import cached
 from backend.util.request import HTTPClientError, HTTPServerError, Requests

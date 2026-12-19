@@ -16,8 +16,7 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from backend.api.features.integrations import model_callbacks
 from backend.api.features.integrations.router import router
 from backend.blocks.fal._auth import TEST_CREDENTIALS
-from backend.blocks.model_catalog import handoff, jobs
-from backend.blocks.model_catalog.blocks import ReplicateModelCatalogBlock
+from backend.copilot.model_catalog import handoff, jobs
 from backend.integrations.credentials_store import replicate_credentials
 from backend.util.request import HTTPServerError
 
@@ -47,7 +46,7 @@ async def test_callback_recovers_without_repeating_a_paid_submission(
     app.include_router(router, prefix="/api/integrations")
     replicate = provider == "replicate"
     if replicate:
-        service.block = ReplicateModelCatalogBlock
+        service.provider = "replicate"
         service.credential = replicate_credentials
         quote = await service.run(
             action="prepare", model_id="test/images", inputs={"num_outputs": 3}

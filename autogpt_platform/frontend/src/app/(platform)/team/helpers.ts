@@ -178,6 +178,78 @@ export function getWeeklySpendLabel(expert: Expert) {
   return "No budget";
 }
 
+export type ShortSpendWindow = "day" | "fivehour";
+
+/** Each window an owner can restart the count of with its Reset button. */
+export type SpendWindow = "week" | ShortSpendWindow;
+
+// The optional daily and 5-hour caps. Null when the cap is not set (the
+// backend treats a null or 0 cap as no limit).
+export function getShortWindowSpend(expert: Expert, window: ShortSpendWindow) {
+  const isDay = window === "day";
+  const budget = isDay ? expert.daily_budget : expert.five_hour_budget;
+  if (budget == null || budget <= 0) return null;
+  return {
+    spent: (isDay ? expert.daily_spend : expert.five_hour_spend) ?? 0,
+    budget,
+    resetsAt:
+      (isDay ? expert.daily_resets_at : expert.five_hour_resets_at) ?? null,
+  };
+}
+
+/** A window's reset time as the owner's clock shows it. The generated client
+ *  types the timestamp as `Date`, but the JSON body keeps it as an ISO string;
+ *  `new Date()` accepts either. Null once the time has passed: the page is
+ *  then showing a window that rolled over since it loaded, and says nothing
+ *  rather than something stale. */
+export function formatResetTime(
+  resetsAt: Date | string | null | undefined,
+  now = Date.now(),
+) {
+  if (!resetsAt) return null;
+  const at = new Date(resetsAt).getTime();
+  if (Number.isNaN(at) || at <= now) return null;
+  return new Date(at).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+// Read the expert again this long after a window rolls over, so the server's
+// clock has passed the reset too.
+const LIMIT_RESET_REFETCH_DELAY_MS = 1_000;
+// The longest the page waits to read again while it still shows a window
+// that has ended.
+const LIMIT_RESET_RETRY_MAX_MS = 60_000;
+
+/** How long until the page should read the expert again for a daily or
+ *  5-hour limit it has set, so the meter starts the new window without a
+ *  reload: just after the soonest reset. A window already over when its read
+ *  arrived (taken just before the reset, or by a server whose clock is behind
+ *  the browser's) is read again after as long as it has been over, from a
+ *  second up to a minute. False when no such limit is set. */
+export function msUntilLimitReset(
+  expert: Expert | null | undefined,
+  now = Date.now(),
+) {
+  if (!expert) return false;
+  const waits = (["day", "fivehour"] as const).flatMap((window) => {
+    const resetsAt = getShortWindowSpend(expert, window)?.resetsAt;
+    if (!resetsAt) return [];
+    const wait = new Date(resetsAt).getTime() - now;
+    if (Number.isNaN(wait)) return [];
+    if (wait > 0) return [wait + LIMIT_RESET_REFETCH_DELAY_MS];
+    return [
+      Math.min(
+        Math.max(-wait, LIMIT_RESET_REFETCH_DELAY_MS),
+        LIMIT_RESET_RETRY_MAX_MS,
+      ),
+    ];
+  });
+  if (waits.length === 0) return false;
+  return Math.min(...waits);
+}
+
 export type ExpertRosterStatus = "idle" | "working" | "needs-you";
 
 // Missing setup is not a card status: the Setup needed card above the

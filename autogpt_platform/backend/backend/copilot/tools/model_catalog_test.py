@@ -1,22 +1,25 @@
-"""Exercise discovery through settlement via the same block runner as an expert."""
+"""Exercise discovery through settlement via the native model tools."""
 
 import asyncio
+import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from prometheus_client import REGISTRY
 
-from backend.blocks import get_block
 from backend.blocks.fal._auth import TEST_CREDENTIALS
-from backend.blocks.model_catalog import media, settlement
-from backend.blocks.model_catalog.blocks import (
-    FalModelCatalogBlock,
-    ReplicateModelCatalogBlock,
-)
+from backend.copilot.capabilities.dispatch import resolve_tool_dispatch
 from backend.copilot.capabilities.index import CapabilityIndex
 from backend.copilot.capabilities.registry import build_entries
-from backend.copilot.capabilities.sources.blocks import _block_entry
-from backend.copilot.tools import TOOL_GROUPS, TOOL_REGISTRY
+from backend.copilot.context import set_execution_context
+from backend.copilot.gate.policy import Effect
+from backend.copilot.model_catalog import media, settlement
+from backend.copilot.permissions import (
+    UNGRANTED_ROUTINE_DENIED_TOOLS,
+    CopilotPermissions,
+)
+from backend.copilot.tools import TOOL_GROUPS, TOOL_REGISTRY, execute_tool
 from backend.integrations.credentials_store import (
     replicate_credentials,
 )
@@ -28,31 +31,99 @@ from ._test_data import make_session
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
-async def test_expert_discovers_quotes_runs_and_recovers_video(service):
-    entry = _block_entry(service.block())
-    assert entry.context == "direct" and get_block(entry.id.split(":")[1])
-    assert (await service.run(action="search", query="video"))["models"][0][
+@pytest.fixture
+def chat_call(service, monkeypatch):
+    monkeypatch.setattr(
+        "backend.copilot.tools.track_tool_called", lambda **kwargs: None
+    )
+    monkeypatch.setattr("backend.copilot.gate.gate_mode", AsyncMock(return_value="off"))
+    monkeypatch.setattr(
+        "backend.copilot.gate.reads.screen_mode", AsyncMock(return_value="off")
+    )
+
+    async def call(**args):
+        result = await execute_tool(
+            "run_capability",
+            {"id": f"tool:{service.tool.name}", "input": args},
+            "user",
+            service.session,
+            "native-tool-call",
+            disabled_groups=[],
+            disabled_tools=[],
+        )
+        assert result.toolName == service.tool.name
+        output = json.loads(result.output)
+        return output["result"] if output["type"] == "model_result" else output
+
+    yield call
+    set_execution_context(None, None)
+
+
+@pytest.mark.parametrize("expert_id", [None, "video-expert"])
+async def test_chat_discovers_quotes_runs_and_recovers_video(
+    service, chat_call, expert_id
+):
+    service.session.expert_id = expert_id
+    set_execution_context("user", service.session)
+    assert (await chat_call(action="search", query="video"))["models"][0][
         "model"
     ] == MODEL
-    description = await service.run(action="describe", model_id=MODEL)
+    description = await chat_call(action="describe", model_id=MODEL)
     assert (
         description["inputs"] == INPUT_SCHEMA
         and description["outputs"] == OUTPUT_SCHEMA
     )
-    quote = await service.run(**PREPARE)
+    quote = await chat_call(**PREPARE)
     assert quote["credits"] == 21 and service.wallet.paid == 0
     token = quote["request_id"]
-    assert (await service.run(action="run", request_id=token))["status"] == "pending"
-    assert (await service.run(action="status", request_id=token))["status"] == "pending"
-    assert "error" in await service.run(action="run", request_id=token)
+    assert (await chat_call(action="run", request_id=token))["status"] == "pending"
+    assert (await chat_call(action="status", request_id=token))["status"] == "pending"
+    assert (await chat_call(action="run", request_id=token))["type"] == "error"
     assert service.submissions == [INPUTS] and service.wallet.debits == [21]
     service.state = "COMPLETED"
-    result = await service.run(action="status", request_id=token)
+    result = await chat_call(action="status", request_id=token)
     assert result["files"] == ["workspace://movie.mp4"]
     assert result["data"] == {"video": {"url": "workspace://movie.mp4"}, "seed": 123}
-    assert await service.run(action="status", request_id=token) == result
+    assert await chat_call(action="status", request_id=token) == result
     service.stored.assert_awaited_once()
     assert service.wallet.debits == [21, -6] and result["credits_charged"] == 15
+
+
+async def test_ungranted_routine_cannot_dispatch_a_paid_run(service, chat_call):
+    token = (await chat_call(**PREPARE))["request_id"]
+    permissions = CopilotPermissions(tools=list(UNGRANTED_ROUTINE_DENIED_TOOLS))
+    set_execution_context("user", service.session, permissions=permissions)
+    result = await chat_call(action="run", request_id=token)
+    assert result["error"] == "tool_disabled"
+    assert not service.submissions and not service.wallet.debits
+
+
+async def test_expert_spend_approval_precedes_wallet_debit(
+    service, chat_call, monkeypatch
+):
+    token = (await chat_call(**PREPARE))["request_id"]
+    service.approval.return_value = SimpleNamespace(headline="Spending limit reached")
+    review = AsyncMock(return_value="review-id")
+    monkeypatch.setattr(
+        "backend.copilot.tools.helpers.spend_approval_db",
+        lambda: SimpleNamespace(
+            spend_approval_required=service.approval, open_chat_spend_review=review
+        ),
+    )
+    result = await chat_call(action="run", request_id=token)
+    assert result["type"] == "review_required" and result["review_id"] == "review-id"
+    assert not service.wallet.debits and not service.submissions
+
+
+async def test_dry_run_and_denied_provider_cannot_send_inputs(service, chat_call):
+    service.session.metadata.dry_run = True
+    assert (await chat_call(**PREPARE))["type"] == "error"
+    service.session.metadata.dry_run = False
+    set_execution_context(
+        "user", service.session, permissions=CopilotPermissions(providers=["fal"])
+    )
+    assert (await chat_call(**PREPARE))["type"] == "error"
+    assert not service.wallet.debits and not service.submissions
 
 
 async def test_invalid_requests_never_reach_generation(service):
@@ -88,6 +159,20 @@ async def test_failure_returns_credits_once(service):
     assert service.wallet.debits == [21, -21]
 
 
+async def test_missing_connection_offers_setup_without_dispatch(
+    service, chat_call, monkeypatch
+):
+    service.session.expert_id = None
+    monkeypatch.setattr(
+        "backend.copilot.tools.model_catalog.match_credentials_to_requirements",
+        AsyncMock(return_value=({}, [])),
+    )
+    result = await chat_call(action="search", query="video")
+    assert result["type"] == "setup_requirements"
+    assert result["setup_info"]["user_readiness"]["missing_credentials"]["credentials"]
+    assert not service.wallet.debits and not service.submissions
+
+
 async def test_personal_key_cannot_reuse_a_platform_quote(service):
     token = (await service.run(**PREPARE))["request_id"]
     service.credential = TEST_CREDENTIALS
@@ -95,24 +180,29 @@ async def test_personal_key_cannot_reuse_a_platform_quote(service):
     service.confidence = "unknown"
     quote = await service.run(**PREPARE)
     assert quote["credits"] == 0
-    await service.run(action="run", request_id=quote["request_id"])
+    run = {"action": "run", "request_id": quote["request_id"]}
+    subject = await service.tool.gate_subject("user", service.session, run)
+    assert subject.effect == Effect.EXTERNAL and "bill" in subject.reason
+    await service.run(**run)
     assert service.submissions == [INPUTS] and not service.wallet.debits
 
 
-async def test_replicate_prices_output_count_and_rejects_unknown_units(service):
-    service.block = ReplicateModelCatalogBlock
+async def test_replicate_prices_output_count_and_rejects_unknown_units(
+    service, chat_call
+):
+    service.provider = "replicate"
     service.credential = replicate_credentials
-    model = (await service.run(action="search", query="images"))["models"][0]["model"]
+    model = (await chat_call(action="search", query="images"))["models"][0]["model"]
     args = {"action": "prepare", "model_id": model, "inputs": {"num_outputs": 3}}
     service.metric = "gpu_seconds"
-    description = await service.run(action="describe", model_id=model)
+    description = await chat_call(action="describe", model_id=model)
     assert "personal Replicate key" in description["pricing_notice"]
-    assert "error" in await service.run(**args)
+    assert (await chat_call(**args))["type"] == "error"
     service.metric = "image_output_count"
-    quote = await service.run(**args)
+    quote = await chat_call(**args)
     assert quote["credits"] == 2
-    await service.run(action="run", request_id=quote["request_id"])
-    result = await service.run(action="status", request_id=quote["request_id"])
+    await chat_call(action="run", request_id=quote["request_id"])
+    result = await chat_call(action="status", request_id=quote["request_id"])
     assert len(result["files"]) == 3
     assert service.wallet.debits == [2]
     assert len(service.submissions) == 1
@@ -153,10 +243,21 @@ async def test_background_charge_does_not_consume_the_result(service):
 
 async def test_expert_search_finds_both_catalogs_outside_the_builder():
     index = CapabilityIndex(build_entries(TOOL_REGISTRY, TOOL_GROUPS))
-    for block in (FalModelCatalogBlock(), ReplicateModelCatalogBlock()):
-        query = f"{block.provider} model catalog"
-        assert block.name in index.search(query, context="direct").names
-        assert block.name not in index.search(query, context="graph").names
+    denied = CopilotPermissions(tools=list(UNGRANTED_ROUTINE_DENIED_TOOLS))
+    for provider in ("fal", "replicate"):
+        name = f"{provider}_models"
+        query = f"{provider} model catalog"
+        assert name in index.search(query, context="direct").names
+        assert name not in index.search(query, context="graph").names
+        assert name not in index.search(query, permissions=denied).names
+        args = {"id": f"tool:{name}", "input": {"action": "search", "query": "video"}}
+        dispatch = resolve_tool_dispatch("run_capability", args)
+        assert dispatch and dispatch.tool is TOOL_REGISTRY[name]
+        assert dispatch.args == args["input"]
+        assert (
+            resolve_tool_dispatch("run_capability", dict(args, validate_only=True))
+            is None
+        )
 
 
 async def test_simultaneous_run_calls_only_debit_once(service, monkeypatch):

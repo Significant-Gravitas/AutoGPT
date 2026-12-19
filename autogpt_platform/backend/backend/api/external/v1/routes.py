@@ -107,7 +107,7 @@ async def get_user_info(
 )
 async def get_graph_blocks() -> Sequence[dict[Any, Any]]:
     blocks = [block() for block in backend.blocks.get_blocks().values()]
-    return [b.to_dict() for b in blocks if not b.disabled and not b.chat_only]
+    return [b.to_dict() for b in blocks if not b.disabled]
 
 
 @v1_router.post(
@@ -139,10 +139,6 @@ async def execute_graph_block(
         raise HTTPException(status_code=404, detail=f"Block #{block_id} not found.")
     if obj.disabled:
         raise HTTPException(status_code=403, detail=obj.disabled_message())
-    if obj.chat_only:
-        raise HTTPException(
-            status_code=403, detail="This block can only run in a chat."
-        )
     # The blocks CoPilot won't run standalone need a workflow around them here too;
     # one shared predicate keeps the two boundaries from drifting apart.
     if is_graph_only_block(obj):

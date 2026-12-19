@@ -148,6 +148,7 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
             ResumeScheduleTool,
         )
         from .message_session import MessageSessionTool
+        from .model_catalog import ModelCatalogTool
         from .platform_info import PlatformInfoTool
         from .raise_expert import RaiseExpertTool
         from .render_ui import RenderUITool
@@ -249,7 +250,8 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
             "read_skill": ReadSkillTool(),
             "delete_skill": DeleteSkillTool(),
             "list_skills": ListSkillsTool(),
-            # Web fetch for safe URL retrieval
+            "fal_models": ModelCatalogTool("fal"),
+            "replicate_models": ModelCatalogTool("replicate"),
             "web_fetch": WebFetchTool(),
             "web_search": WebSearchTool(),
             # Agent-browser multi-step automation (navigate, act, screenshot)

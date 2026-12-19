@@ -1,4 +1,4 @@
-"""Exercise discovery through settlement via the same block runner as an expert."""
+"""Exercise discovery through settlement via the native model tools."""
 
 import json
 from datetime import datetime, timezone
@@ -9,7 +9,8 @@ import pytest
 from cryptography.fernet import Fernet
 from fakeredis.aioredis import FakeRedis
 
-from backend.blocks.model_catalog import (
+from backend.copilot import model_billing
+from backend.copilot.model_catalog import (
     handoff,
     jobs,
     media,
@@ -17,10 +18,6 @@ from backend.blocks.model_catalog import (
     reservations,
     settlement,
 )
-from backend.blocks.model_catalog.blocks import (
-    FalModelCatalogBlock,
-)
-from backend.copilot import model_billing
 from backend.data import expert_spend
 from backend.integrations.credentials_store import (
     fal_credentials,
@@ -28,11 +25,11 @@ from backend.integrations.credentials_store import (
 from backend.util import encryption
 from backend.util.request import Requests, Response
 
-from . import helpers
+from . import TOOL_REGISTRY, helpers, model_catalog
 from ._test_data import make_session
 from .block_run_billing_test import _meta, _Wallet
-from .models import BlockOutputResponse, ErrorResponse
-from .run_block import RunBlockTool
+from .model_catalog import ModelResult
+from .models import ErrorResponse
 
 MODEL = "fal-ai/video/v1"
 INPUTS = {"prompt": "a whale", "duration": 4, "settings": {"audio": True}}
@@ -79,7 +76,7 @@ class Service:
         self.stored = AsyncMock(return_value="workspace://movie.mp4")
         self.store = FakeRedis(decode_responses=True)
         self.credential = fal_credentials
-        self.block = FalModelCatalogBlock
+        self.provider = "fal"
         self.metric = "image_output_count"
 
     async def reconcile(self):
@@ -88,17 +85,18 @@ class Service:
             await self.store.zadd(jobs.PENDING, {key: 0})
         await model_billing.settle_pending_runs()
 
+    @property
+    def tool(self):
+        return TOOL_REGISTRY[f"{self.provider}_models"]
+
     async def run(self, **data):
-        response = await RunBlockTool()._execute(
-            user_id="user",
-            session=self.session,
-            block_id=self.block().id,
-            input_data=data,
+        response = await self.tool._execute(
+            user_id="user", session=self.session, **data
         )
         if isinstance(response, ErrorResponse):
             return {"error": response.message}
-        assert isinstance(response, BlockOutputResponse)
-        return response.outputs["result"][0]
+        assert isinstance(response, ModelResult), response
+        return response.result
 
     def respond(self, request: httpx.Request):
         path = request.url.path
@@ -257,18 +255,18 @@ class Service:
 async def catalog_service(monkeypatch):
     service = Service()
 
-    async def match(user_id, requirements, expert_id, session_id, optional_fields):
+    async def match(user_id, requirements, expert_id, session_id, optional_fields=()):
         assert expert_id == service.session.expert_id
         return {"credentials": _meta(service.credential)}, []
 
-    monkeypatch.setattr(helpers, "match_credentials_to_requirements", match)
+    monkeypatch.setattr(model_catalog, "match_credentials_to_requirements", match)
     monkeypatch.setattr(
-        helpers,
+        model_catalog,
         "IntegrationCredentialsManager",
         lambda: MagicMock(get=AsyncMock(return_value=service.credential)),
     )
     monkeypatch.setattr(
-        helpers,
+        model_catalog,
         "workspace_db",
         lambda: MagicMock(
             get_or_create_workspace=AsyncMock(return_value=MagicMock(id="ws"))
@@ -276,21 +274,10 @@ async def catalog_service(monkeypatch):
     )
     monkeypatch.setattr(
         helpers,
-        "user_db",
-        lambda: MagicMock(
-            get_user_by_id=AsyncMock(return_value=MagicMock(timezone="UTC"))
-        ),
-    )
-    monkeypatch.setattr(helpers, "credit_db", lambda: service.wallet)
-    monkeypatch.setattr(
-        helpers,
         "spend_approval_db",
         lambda: MagicMock(spend_approval_required=service.approval),
     )
-    monkeypatch.setattr(helpers, "charge_credits", AsyncMock())
-    monkeypatch.setattr(
-        helpers, "metered_expert_id", AsyncMock(return_value="video-expert")
-    )
+    monkeypatch.setattr(model_billing, "charge_credits", AsyncMock())
     monkeypatch.setattr(
         expert_spend, "get_redis_async", AsyncMock(return_value=service.store)
     )

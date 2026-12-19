@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
-from backend.blocks.model_catalog import jobs, reservations
 from backend.copilot import model_billing
+from backend.copilot.model_catalog import jobs, reservations
 from backend.data import expert_spend
 from backend.data.credit import (
     CreditTransaction,
@@ -18,28 +18,27 @@ from backend.data.credit import (
 )
 from backend.util.exceptions import InsufficientBalanceError
 
-from . import helpers
 from ._model_catalog_fixtures import MODEL, PREPARE
 from ._model_catalog_fixtures import catalog_service as catalog_service
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
-@pytest.mark.parametrize("operation", ["charge_credits", "reserve_expert_spend"])
+@pytest.mark.parametrize("operation", ["charge_credits", "meter_model_spend"])
 async def test_stop_during_reservation_refunds_without_dispatch(
     service, monkeypatch, operation
 ):
     token = (await service.run(**PREPARE))["request_id"]
     started = asyncio.Event()
     resume = asyncio.Event()
-    original = getattr(helpers, operation)
+    original = getattr(model_billing, operation)
 
     async def pause(*args, **kwargs):
         started.set()
         await resume.wait()
         return await original(*args, **kwargs)
 
-    monkeypatch.setattr(helpers, operation, pause)
+    monkeypatch.setattr(model_billing, operation, pause)
     async with asyncio.timeout(15), asyncio.TaskGroup() as group:
         task = group.create_task(service.run(action="run", request_id=token))
         try:
@@ -51,7 +50,7 @@ async def test_stop_during_reservation_refunds_without_dispatch(
             await task
     assert not service.submissions and service.wallet.debits == [21, -21]
     assert not await service.store.hlen(reservations.RESERVATIONS)
-    for window in ("day", "week"):
+    for window in expert_spend.ALL_WINDOWS:
         assert await expert_spend.get_spend("video-expert", window) == 0
     assert (await service.run(action="run", request_id=token))["status"] == "pending"
     assert service.wallet.paid == 21 and len(service.submissions) == 1
@@ -64,8 +63,8 @@ async def test_abandoned_reservation_refunds_after_a_worker_stops(service, monke
         raise ConnectionError("worker unavailable")
 
     with monkeypatch.context() as failure:
-        failure.setattr(helpers, "_collect_block_outputs", lost)
-        failure.setattr(helpers, "refund_model_run", lost)
+        failure.setattr(jobs.Jobs, "submit", lost)
+        failure.setattr(model_billing, "refund_model_run", lost)
         assert "error" in await service.run(action="run", request_id=token)
     assert service.wallet.paid == 21 and not service.submissions
     await service.reconcile()
@@ -93,10 +92,11 @@ async def test_rejection_with_refund_outage_is_recoverable(service, monkeypatch)
         return respond(request)
 
     monkeypatch.setattr(service, "respond", reject)
-    monkeypatch.setattr(
-        helpers, "refund_model_run", AsyncMock(side_effect=ConnectionError)
-    )
-    assert "error" in await service.run(action="run", request_id=token)
+    with monkeypatch.context() as outage:
+        outage.setattr(
+            model_billing, "refund_model_run", AsyncMock(side_effect=ConnectionError)
+        )
+        assert "error" in await service.run(action="run", request_id=token)
     assert service.wallet.paid == 21
     monkeypatch.setattr(reservations, "RESERVATION_TIMEOUT", 0)
     await service.reconcile()
@@ -216,11 +216,9 @@ async def test_refusing_one_reservation_keeps_the_other_recoverable(
     first = (await service.run(**PREPARE))["request_id"]
     second = (await service.run(**PREPARE))["request_id"]
     with monkeypatch.context() as outage:
+        outage.setattr(jobs.Jobs, "submit", AsyncMock(side_effect=ConnectionError))
         outage.setattr(
-            helpers, "_collect_block_outputs", AsyncMock(side_effect=ConnectionError)
-        )
-        outage.setattr(
-            helpers, "refund_model_run", AsyncMock(side_effect=ConnectionError)
+            model_billing, "refund_model_run", AsyncMock(side_effect=ConnectionError)
         )
         assert "error" in await service.run(action="run", request_id=first)
     with monkeypatch.context() as refusal:
@@ -246,22 +244,22 @@ async def test_recovery_before_metering_fences_the_delayed_contribution(
     service, monkeypatch
 ):
     token = (await service.run(**PREPARE))["request_id"]
-    reserve = helpers.reserve_expert_spend
+    reserve = model_billing.meter_model_spend
 
     async def delayed(buckets, amount, operation_id):
+        if amount < 0:
+            return await reserve(buckets, amount, operation_id)
         await service.reconcile()
         await expert_spend.reset_weekly_spend("video-expert")
         await expert_spend.add_weekly_spend("video-expert", 5)
         await reserve(buckets, amount, operation_id)
 
     monkeypatch.setattr(reservations, "RESERVATION_TIMEOUT", 0)
-    monkeypatch.setattr(helpers, "reserve_expert_spend", delayed)
-    monkeypatch.setattr(
-        helpers, "refund_model_run", AsyncMock(side_effect=ConnectionError)
-    )
+    monkeypatch.setattr(model_billing, "meter_model_spend", delayed)
+    monkeypatch.setattr(model_billing, "_cancel", AsyncMock())
     assert "error" in await service.run(action="run", request_id=token)
     assert service.wallet.debits == [21, -21] and not service.submissions
-    for window in ("day", "week"):
+    for window in expert_spend.ALL_WINDOWS:
         assert await expert_spend.get_spend("video-expert", window) == 5
 
 

@@ -173,9 +173,10 @@ _UNGATED = frozenset(
     }
 )
 
-# Decided by the block or workflow they run (``gate_subject``); without one
-# they cannot be read, and unreadable asks.
-_BY_SUBJECT = frozenset({"run_agent", "run_capability"})
+# The tool determines the effect of each request in ``gate_subject``.
+_BY_SUBJECT = frozenset(
+    {"run_agent", "run_capability", "fal_models", "replicate_models"}
+)
 
 # Registered straight onto the MCP server by ``create_copilot_mcp_server``, so
 # the second seam in ``sdk/tool_adapter.py`` is the only gate they reach.

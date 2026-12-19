@@ -14,8 +14,6 @@ from pydantic_core import PydanticUndefined
 from backend.blocks import BlockType, get_block
 from backend.blocks._base import AnyBlockSchema
 from backend.blocks.helpers.review import ReviewReadError
-from backend.blocks.model_catalog.blocks import ModelCatalogBase
-from backend.blocks.model_catalog.reservations import Reservation
 from backend.copilot.capabilities import block_meta
 from backend.copilot.capabilities.block_meta import get_block_provider
 from backend.copilot.constants import (
@@ -29,14 +27,14 @@ from backend.copilot.credential_selection import (
     turn_credential_pins,
 )
 from backend.copilot.model import ChatSession
-from backend.copilot.model_billing import refund_model_run
+from backend.copilot.pending_messages import finish_despite_cancellation
 from backend.copilot.permissions import denied_block_providers
 from backend.copilot.providers import SUPPORTED_PROVIDERS
 from backend.copilot.sdk.env import config as chat_config
 from backend.copilot.sdk.file_ref import FileRefExpansionError, expand_file_refs_in_args
 from backend.copilot.tool_display import emit_tool_display_name
 from backend.copilot.tree import charge_credits
-from backend.data.credit import UsageTransactionMetadata, model_refund_key
+from backend.data.credit import UsageTransactionMetadata
 from backend.data.db_accessors import (
     credit_db,
     spend_approval_db,
@@ -44,11 +42,7 @@ from backend.data.db_accessors import (
     workspace_db,
 )
 from backend.data.execution import ExecutionContext
-from backend.data.expert_spend import (
-    add_weekly_spend,
-    current_spend_buckets,
-    reserve_expert_spend,
-)
+from backend.data.expert_spend import SpendReceipt, add_weekly_spend
 from backend.data.model import (
     APIKeyCredentials,
     CredentialsFieldInfo,
@@ -70,7 +64,6 @@ from backend.integrations.credentials_store import (
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.oauth.refresh_failure import CredentialsNeedReconnectError
 from backend.integrations.providers import ProviderName
-from backend.util.concurrency import finish_despite_cancellation
 from backend.util.exceptions import (
     BlockError,
     BlockInputError,
@@ -285,26 +278,16 @@ async def _charge_block_credits(
     cost_filter: dict[str, Any],
     session_id: str,
     expert_id: str | None = None,
-    catalog: ModelCatalogBase | None = None,
-) -> None:
+) -> SpendReceipt | None:
     """Debit a block run before it starts.
 
     ``spend_credits`` checks the balance and debits in one atomic step, so it
     is the only balance check: it raises ``InsufficientBalanceError`` when the
     balance cannot cover ``cost``, and any other failure propagates too, so
     the caller never runs a block it could not charge for. ``expert_id`` also
-    meters the charge on the expert's spend counters.
+    meters the charge on the expert's spend counters; the receipt names the
+    counters that took it, for the run's settlement to give back from.
     """
-    if catalog is not None:
-        catalog.reservation = Reservation(
-            provider=catalog.provider,
-            user_id=user_id,
-            session_id=session_id,
-            node_exec_id=node_exec_id,
-            amount=cost,
-            spend_buckets=current_spend_buckets(expert_id) if expert_id else [],
-        )
-        await catalog.reservation.register()
     await _credit_db.spend_credits(
         user_id=user_id,
         cost=cost,
@@ -314,26 +297,14 @@ async def _charge_block_credits(
             block_id=block_id,
             block=block_name,
             input=cost_filter,
-            reservation_action="reserve" if catalog is not None else None,
-            reason=(
-                "copilot_model_reservation"
-                if catalog is not None
-                else "copilot_block_execution"
-            ),
+            reason="copilot_block_execution",
         ),
     )
     try:
         # Before the expert metering, which can fail after the debit landed.
         await charge_credits(user_id, lambda: cost)
-        if expert_id and catalog is not None:
-            assert catalog.reservation
-            await reserve_expert_spend(
-                catalog.reservation.spend_buckets,
-                cost,
-                model_refund_key(user_id, session_id, node_exec_id),
-            )
-        elif expert_id:
-            await add_weekly_spend(expert_id, cost)
+        if expert_id:
+            return await add_weekly_spend(expert_id, cost)
     except Exception as e:
         # The debit landed, so the run is paid for and goes ahead; only the
         # chat's spend metering missed it. Log it for reconciliation.
@@ -353,6 +324,7 @@ async def _charge_block_credits(
                 }
             },
         )
+    return None
 
 
 async def execute_block(
@@ -628,19 +600,8 @@ async def execute_block(
             # Debited before it runs, as the graph executor charges a node,
             # and settled to what the run cost once it ends (below).
             cost, cost_filter = _pre_run_charge(block, input_data)
-            catalog = block if isinstance(block, ModelCatalogBase) else None
-            if catalog is not None:
-                cost = await catalog.prepare_chat_run(
-                    input_data,
-                    execution_context,
-                    cost=cost,
-                    exec_kwargs=exec_kwargs,
-                    locks=auto_locks,
-                    refund=refund_model_run,
-                )
-            refused = await _debit_block_run(
+            refused, metered = await _debit_block_run(
                 block=block,
-                catalog=catalog,
                 input_data=input_data,
                 cost=cost,
                 cost_filter=cost_filter,
@@ -686,7 +647,6 @@ async def execute_block(
                 # no work, so it stays free.
                 if (
                     cost > 0
-                    and catalog is None
                     and not outputs
                     and (
                         _is_setup_card_failure(block, e, matched_credentials)
@@ -703,6 +663,7 @@ async def execute_block(
                             cost=cost,
                             cost_filter=cost_filter,
                             expert_id=expert_id,
+                            metered=metered,
                         )
                     )
                 raise
@@ -742,7 +703,6 @@ async def execute_block(
                     settlement = asyncio.ensure_future(
                         _settle_block_run(
                             block=block,
-                            catalog=catalog,
                             input_data=input_data,
                             debited=cost,
                             walltime=perf_counter() - started,
@@ -751,6 +711,7 @@ async def execute_block(
                             session_id=session_id,
                             node_exec_id=node_exec_id,
                             expert_id=expert_id,
+                            metered=metered,
                         )
                     )
                     try:
@@ -829,7 +790,6 @@ def _encode_model(model: BaseModel) -> Any:
 async def _debit_block_run(
     *,
     block: AnyBlockSchema,
-    catalog: ModelCatalogBase | None,
     input_data: dict[str, Any],
     cost: int,
     cost_filter: dict[str, Any],
@@ -837,8 +797,9 @@ async def _debit_block_run(
     session_id: str,
     node_exec_id: str,
     expert_id: str | None,
-) -> ErrorResponse | None:
-    """Charge a block run before it starts, or say why it may not run.
+) -> tuple[ErrorResponse | None, SpendReceipt | None]:
+    """Charge a block run before it starts, or say why it may not run, and
+    name the expert spend counters that took the charge.
 
     The debit is the balance check: ``spend_credits`` checks the balance and
     debits it in one atomic step, refusing to overdraw.
@@ -850,7 +811,7 @@ async def _debit_block_run(
     read, which stops before its provider is called.
     """
     if cost <= 0:
-        return None
+        return None, None
     # Invalid input fails in the block before any provider call, so refuse
     # it here rather than charge for it.
     if error := block.input_schema.validate_data(input_data):
@@ -860,7 +821,7 @@ async def _debit_block_run(
             block_id=block.id,
         )
     try:
-        charge = _charge_block_credits(
+        metered = await _charge_block_credits(
             credit_db(),
             user_id=user_id,
             block_name=block.name,
@@ -870,31 +831,17 @@ async def _debit_block_run(
             cost_filter=cost_filter,
             session_id=session_id,
             expert_id=await metered_expert_id(user_id, expert_id),
-            catalog=catalog,
         )
-        if catalog is not None:
-            task = asyncio.create_task(charge)
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                await finish_despite_cancellation(task)
-                await finish_despite_cancellation(
-                    asyncio.create_task(catalog.finish_chat_run(refund_model_run))
-                )
-                raise
-        else:
-            await charge
     except InsufficientBalanceError:
-        if catalog is not None and catalog.reservation:
-            await catalog.reservation.release()
-        return ErrorResponse(
+        refusal = ErrorResponse(
             message=(
                 f"Insufficient credits to run '{block.name}'. "
                 "Please top up your credits to continue."
             ),
             session_id=session_id,
         ).from_outside()
-    return None
+        return refusal, None
+    return None, metered
 
 
 def _pre_run_charge(
@@ -915,7 +862,6 @@ def _pre_run_charge(
 async def _settle_block_run(
     *,
     block: AnyBlockSchema,
-    catalog: ModelCatalogBase | None,
     input_data: dict[str, Any],
     debited: int,
     walltime: float,
@@ -924,6 +870,7 @@ async def _settle_block_run(
     session_id: str,
     node_exec_id: str,
     expert_id: str | None,
+    metered: SpendReceipt | None,
 ) -> None:
     """Charge, or give back, the difference between a run's debit and what
     it cost, as the graph executor settles a node
@@ -931,11 +878,10 @@ async def _settle_block_run(
     recorded and the run's wall time, plus, for a run stopped during a model
     call, that request's estimated input. A charge may take the balance
     below zero, since the provider has already been paid. A failure is
-    logged, never raised, so the run's result still reaches the user."""
+    logged, never raised, so the run's result still reaches the user.
+    ``metered`` names the expert spend counters that took the debit: a
+    refund comes off those only, as long as they still hold it."""
     try:
-        if catalog is not None:
-            await catalog.finish_chat_run(refund_model_run)
-            return
         stats = block.execution_stats.model_copy(update={"walltime": walltime})
         cost, cost_filter = block_usage_cost(block, input_data, stats=stats)
         if stopped:
@@ -973,8 +919,8 @@ async def _settle_block_run(
         # ``_refund_block_run`` does.
         if delta > 0:
             await charge_credits(user_id, lambda: delta)
-        if metered := await metered_expert_id(user_id, expert_id):
-            await add_weekly_spend(metered, delta)
+        if metered_id := await metered_expert_id(user_id, expert_id):
+            await add_weekly_spend(metered_id, delta, refund_of=metered)
     except Exception as e:
         logger.error(
             "SPEND_METERING_MISSED: block run settled but spend metering "
@@ -1021,9 +967,12 @@ async def _refund_block_run(
     cost: int,
     cost_filter: dict[str, Any],
     expert_id: str | None,
+    metered: SpendReceipt | None,
 ) -> None:
     """Give back a run's debit. The chat's spend ledger keeps the charge, so
-    it errs towards stopping a chat early, never late."""
+    it errs towards stopping a chat early, never late. The expert's spend
+    counters give it back only where ``metered``, the debit's receipt, says
+    they still hold it."""
     try:
         await credit_db().spend_credits(
             user_id=user_id,
@@ -1043,8 +992,8 @@ async def _refund_block_run(
             f"{block.id} (node_exec_id={node_exec_id}): {e}"
         )
         return
-    if metered := await metered_expert_id(user_id, expert_id):
-        await add_weekly_spend(metered, -cost)
+    if metered_id := await metered_expert_id(user_id, expert_id):
+        await add_weekly_spend(metered_id, -cost, refund_of=metered)
 
 
 def _credential_rejected_response(
@@ -1803,6 +1752,21 @@ async def check_spend_approval(
     cost, _ = _pre_run_charge(prep.block, {**prep.input_data, **resolved})
     if cost <= 0:
         return None
+    return await check_paid_action(
+        user_id, session, prep.block_id, prep.block.name, prep.input_data
+    )
+
+
+async def check_paid_action(
+    user_id: str,
+    session: ChatSession,
+    capability_id: str,
+    name: str,
+    inputs: dict[str, Any],
+) -> ReviewRequiredResponse | None:
+    """Ask for a budget increase when the expert has reached a spending limit."""
+    if session.expert_id is None:
+        return None
     needed = await spend_approval_db().spend_approval_required(
         user_id, session.expert_id
     )
@@ -1812,7 +1776,7 @@ async def check_spend_approval(
         user_id=user_id,
         session_id=session.session_id,
         needed=needed,
-        block_name=prep.block.name,
+        block_name=name,
         organization_id=session.organization_id,
         team_id=session.team_id,
     )
@@ -1823,10 +1787,10 @@ async def check_spend_approval(
             f"{review_card_location(session.metadata)}"
         ),
         session_id=session.session_id,
-        block_id=prep.block_id,
-        block_name=prep.block.name,
+        block_id=capability_id,
+        block_name=name,
         review_id=review_id,
-        input_data=prep.input_data,
+        input_data=inputs,
     ).from_outside()
 
 

@@ -41,7 +41,6 @@ class _Block:
     and no credentials fields, so the route runs it."""
 
     disabled = False
-    chat_only = False
     input_schema = BlockSchemaInput
 
     @property

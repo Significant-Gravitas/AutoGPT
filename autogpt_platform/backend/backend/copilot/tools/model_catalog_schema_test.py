@@ -1,4 +1,4 @@
-"""Check untrusted schemas and file disclosure through the expert block runner."""
+"""Check untrusted schemas and file disclosure through the native model tools."""
 
 import asyncio
 import json
@@ -7,11 +7,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from backend.blocks.fal._auth import TEST_CREDENTIALS
-from backend.blocks.model_catalog import schema
+from backend.copilot.model_catalog import schema
 
 from ._model_catalog_fixtures import INPUT_SCHEMA, INPUTS, MODEL, OUTPUT_SCHEMA, PREPARE
 from ._model_catalog_fixtures import catalog_service as catalog_service
-from .run_capability import RunCapabilityTool
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -200,20 +199,20 @@ async def test_fal_quote_cannot_read_a_replacement_after_review(service, monkeyp
     manager = AsyncMock()
     manager.get_file_info_by_path.return_value = MagicMock(id="original")
     monkeypatch.setattr(
-        "backend.copilot.tools.run_capability.get_workspace_manager",
+        "backend.copilot.tools.model_catalog.get_workspace_manager",
         AsyncMock(return_value=manager),
     )
     inputs = {**INPUTS, "images": ["workspace:///portrait.png"]}
-    args = {"id": service.block().id, "input": {**PREPARE, "inputs": inputs}}
-    tool = RunCapabilityTool()
+    args = {**PREPARE, "inputs": inputs}
+    tool = service.tool
     bound = await tool.bind_args("user", service.session, args)
     manager.get_file_info_by_path.return_value = MagicMock(id="replacement")
     assert (await tool.bind_args("user", service.session, args)) != bound
     service.stored.side_effect = FileNotFoundError
-    result = await service.run(**bound["input"])
+    result = await service.run(**bound)
     assert "no longer available" in result["error"]
     assert service.stored.await_args.kwargs["file"] == "workspace://original"
-    assert "by ID" in (await service.run(**args["input"]))["error"]
+    assert "by ID" in (await service.run(**args))["error"]
     service.stored.assert_awaited_once()
     assert not service.submissions and not service.wallet.debits
 

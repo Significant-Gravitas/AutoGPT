@@ -86,7 +86,7 @@ def _compute_blocks_sync() -> str:
 
     for block_class in block_classes.values():
         block_instance = block_class()
-        if not block_instance.disabled and not block_instance.chat_only:
+        if not block_instance.disabled:
             costs = get_block_cost(block_instance)
             # Convert BlockCost BaseModel objects to dictionaries for JSON serialization
             costs_dict = [
@@ -160,10 +160,6 @@ async def execute_graph_block(
         raise HTTPException(status_code=404, detail=f"Block #{block_id} not found.")
     if obj.disabled:
         raise HTTPException(status_code=403, detail=obj.disabled_message())
-    if obj.chat_only:
-        raise HTTPException(
-            status_code=403, detail="This block can only run in a chat."
-        )
     try:
         check_direct_block_credentials(obj, data)
     except DirectBlockNeedsCredentialsError as e:

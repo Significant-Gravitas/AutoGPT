@@ -229,7 +229,7 @@ def _get_enabled_blocks() -> dict[str, AnyBlockSchema]:
         except Exception as e:
             logger.warning(f"Skipping block {block_id}: init failed: {e}")
             continue
-        if not instance.disabled and not instance.chat_only:
+        if not instance.disabled:
             enabled[block_id] = instance
     return enabled
 

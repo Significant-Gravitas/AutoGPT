@@ -49,6 +49,9 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/api-keys/{key_id}/suspend",
     "POST /api/auth/user",
     "POST /api/auth/user/consent",
+    # Recording or withdrawing cookie consent must work even while the account
+    # is paywalled.
+    "POST /api/auth/user/cookie-consent",
     "GET /api/auth/user/preferences",
     "POST /api/auth/user/preferences",
     "GET /api/auth/user/timezone",

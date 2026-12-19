@@ -190,6 +190,8 @@ ToolName = Literal[
     "validate_agent_graph",
     "view_agent_output",
     "web_fetch",
+    "fal_models",
+    "replicate_models",
     "web_search",
     "write_workspace_file",
     # Capability-gated Local PC tools
@@ -254,6 +256,8 @@ UNGRANTED_ROUTINE_DENIED_TOOLS: frozenset[str] = frozenset(
         # every MCP server rather than one tool's worth of them.
         BLOCK_GATE,
         MCP_GATE,
+        "fal_models",
+        "replicate_models",
         "run_agent",
         "post_to_chat_platform",
         # ``bash_exec`` is the one that looks harmless and is not. On E2B the

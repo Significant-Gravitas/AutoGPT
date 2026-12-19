@@ -1,4 +1,4 @@
-"""Exercise discovery through settlement via the same block runner as an expert."""
+"""Exercise discovery through settlement via the native model tools."""
 
 import asyncio
 import json
@@ -12,13 +12,10 @@ import pytest
 from prometheus_client import REGISTRY
 
 from backend.blocks.fal._auth import TEST_CREDENTIALS
-from backend.blocks.model_catalog import handoff, jobs, settlement
-from backend.blocks.model_catalog.blocks import (
-    ReplicateModelCatalogBlock,
-)
-from backend.blocks.model_catalog.costs import UNPRICED, replicate_price
-from backend.blocks.model_catalog.schema import ModelSpec
 from backend.copilot import model_billing
+from backend.copilot.model_catalog import handoff, jobs, settlement
+from backend.copilot.model_catalog.costs import UNPRICED, replicate_price
+from backend.copilot.model_catalog.schema import ModelSpec
 from backend.data import expert_spend
 from backend.integrations.credentials_store import (
     replicate_credentials,
@@ -118,8 +115,8 @@ async def test_refund_retry_after_receipt_write_failure_adjusts_both_windows_onc
     first, retry = transactions.await_args_list
     assert first.kwargs["amount"] == retry.kwargs["amount"] == 6
     assert first.kwargs["transaction_key"] == retry.kwargs["transaction_key"]
-    assert await expert_spend.get_spend("video-expert", "day") == 15
-    assert await expert_spend.get_spend("video-expert", "week") == 15
+    for window in expert_spend.ALL_WINDOWS:
+        assert await expert_spend.get_spend("video-expert", window) == 15
     assert (await service.run(action="status", request_id=token))[
         "credits_charged"
     ] == 15
@@ -215,7 +212,7 @@ async def test_failed_fal_job_waits_for_a_late_bill(service, monkeypatch, event,
 
 
 async def test_replicate_duration_quotes_reject_media_edits(service):
-    service.block = ReplicateModelCatalogBlock
+    service.provider = "replicate"
     service.credential = replicate_credentials
     service.metric = "video_output_duration_seconds"
     args = {"action": "prepare", "model_id": "test/images"}
@@ -246,7 +243,7 @@ async def test_replicate_duration_quotes_reject_media_edits(service):
 
 
 async def test_replicate_output_saved_before_provider_expiry(service, monkeypatch):
-    service.block = ReplicateModelCatalogBlock
+    service.provider = "replicate"
     service.credential = replicate_credentials
     quote = await service.run(
         action="prepare", model_id="test/images", inputs={"num_outputs": 3}
@@ -289,7 +286,7 @@ async def test_resume_excludes_old_refunds_from_new_spend(service):
     service.state = "COMPLETED"
     await service.reconcile()
     assert service.wallet.paid == 15
-    for window in ("week", "day"):
+    for window in expert_spend.ALL_WINDOWS:
         assert await expert_spend.get_spend("video-expert", window) == 5
 
 
@@ -302,11 +299,11 @@ async def test_refund_uses_original_buckets_across_iso_week(service, monkeypatch
     monkeypatch.setattr(expert_spend, "datetime", clock)
     clock.now.return_value = sunday
     await service.run(action="run", request_id=token)
-    clock.now.return_value = datetime(2026, 1, 5, 0, 1, tzinfo=timezone.utc)
+    clock.now.return_value = datetime(2026, 1, 5, 6, 1, tzinfo=timezone.utc)
     await expert_spend.add_weekly_spend("video-expert", 5)
     service.state = "COMPLETED"
     await service.reconcile()
-    for window in ("day", "week"):
+    for window in expert_spend.ALL_WINDOWS:
         key = expert_spend.spend_key("video-expert", window, sunday)
         assert float(await service.store.get(key)) == 15
         assert await expert_spend.get_spend("video-expert", window) == 5
@@ -391,7 +388,7 @@ async def test_late_fal_lookup_includes_the_original_request(service, monkeypatc
     ("state", "credits"), [("canceled", 2), ("aborted", 0), ("failed", 0)]
 )
 async def test_replicate_terminal_billing(service, monkeypatch, state, credits):
-    service.block = ReplicateModelCatalogBlock
+    service.provider = "replicate"
     service.credential = replicate_credentials
     quote = await service.run(
         action="prepare", model_id="test/images", inputs={"num_outputs": 3}

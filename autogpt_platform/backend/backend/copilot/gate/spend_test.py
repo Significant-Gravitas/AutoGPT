@@ -211,13 +211,10 @@ async def test_over_the_ceiling_a_paid_workspace_block_asks(gate, chat):
 async def test_catalog_gate_holds_the_exact_prepared_quote(gate, chat, service):
     await _open(chat, ceiling=0)
     quote = await service.run(**PREPARE)
-    subject = await RunCapabilityTool().gate_subject(
+    subject = await service.tool.gate_subject(
         "user",
         service.session,
-        {
-            "id": service.block().id,
-            "input": {"action": "run", "request_id": quote["request_id"]},
-        },
+        {"action": "run", "request_id": quote["request_id"]},
     )
     assert (
         subject and subject.estimate == quote["credits"] * tree.MICRODOLLARS_PER_CREDIT
@@ -657,11 +654,8 @@ async def test_fal_price_discloses_external_file_transfer_before_quote(
     gate, chat, service
 ):
     await _open(chat, ceiling=0)
-    args = {
-        "id": service.block().id,
-        "input": {**PREPARE, "inputs": {"image_url": "workspace://portrait"}},
-    }
-    subject = await RunCapabilityTool().gate_subject("user", service.session, args)
+    args = {**PREPARE, "inputs": {"image_url": "workspace://portrait"}}
+    subject = await service.tool.gate_subject("user", service.session, args)
     assert subject and subject.effect == Effect.EXTERNAL and subject.estimate == 0
     decision = await _check(subject)
     assert not decision.allowed and decision.review_id
@@ -679,14 +673,11 @@ async def test_expired_catalog_quote_gives_recovery_instead_of_approval_failure(
     await _open(chat, ceiling=0)
     quote = await service.run(**PREPARE)
     await service.store.flushdb()
-    refusal, decision = await RunCapabilityTool()._gate(
+    refusal, decision = await service.tool._gate(
         "user",
         service.session,
         "expired-call",
-        {
-            "id": service.block().id,
-            "input": {"action": "run", "request_id": quote["request_id"]},
-        },
+        {"action": "run", "request_id": quote["request_id"]},
     )
     assert decision is None and refusal and not refusal.success
     assert "prepare again" in str(refusal.output)
@@ -704,11 +695,11 @@ async def test_expired_submitted_quote_directs_both_paths_to_status(
     run = {"action": "run", "request_id": token}
     await service.run(**run)
     await service.store.delete(key)
-    refusal, decision = await RunCapabilityTool()._gate(
+    refusal, decision = await service.tool._gate(
         "user",
         service.session,
         "repeat",
-        {"id": service.block().id, "input": run},
+        run,
     )
     assert decision is None and refusal and "Use status" in str(refusal.output)
     assert "Use status" in (await service.run(**run))["error"]

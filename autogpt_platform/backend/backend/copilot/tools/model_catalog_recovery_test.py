@@ -1,13 +1,10 @@
-"""Exercise discovery through settlement via the same block runner as an expert."""
+"""Exercise discovery through settlement via the native model tools."""
 
 import httpx
 import pytest
 
 from backend.blocks.fal._auth import TEST_CREDENTIALS
-from backend.blocks.model_catalog import handoff, jobs, reservations, settlement
-from backend.blocks.model_catalog.blocks import (
-    ReplicateModelCatalogBlock,
-)
+from backend.copilot.model_catalog import handoff, jobs, reservations, settlement
 from backend.integrations.credentials_store import (
     replicate_credentials,
 )
@@ -121,7 +118,7 @@ async def test_billing_settles_while_workspace_is_full(service):
 
 
 async def test_partial_multi_file_retry_reuses_saved_files(service):
-    service.block = ReplicateModelCatalogBlock
+    service.provider = "replicate"
     service.credential = replicate_credentials
     token = (
         await service.run(
@@ -242,7 +239,7 @@ async def test_status_recovers_after_interrupted_acceptance(service, monkeypatch
 async def test_delivery_continues_when_billing_or_refund_fails(
     service, monkeypatch, malformed
 ):
-    from backend.copilot.tools import helpers
+    from backend.copilot.model_catalog import actions
 
     token = (await service.run(**PREPARE))["request_id"]
     await service.run(action="run", request_id=token)
@@ -259,7 +256,7 @@ async def test_delivery_continues_when_billing_or_refund_fails(
         if malformed:
             failure.setattr(service, "respond", incomplete)
         else:
-            failure.setattr(helpers, "refund_model_run", unavailable)
+            failure.setattr(actions, "refund_model_run", unavailable)
         result = await service.run(action="status", request_id=token)
     assert result["files"] == ["workspace://movie.mp4"]
     assert result["credits_reserved"] == 21 and service.wallet.paid == 21
@@ -277,7 +274,7 @@ async def test_delivery_continues_when_billing_or_refund_fails(
 async def test_replicate_nullable_output_is_distinct_from_missing(
     service, monkeypatch, missing, allows_null
 ):
-    service.block = ReplicateModelCatalogBlock
+    service.provider = "replicate"
     service.credential = replicate_credentials
     respond = service.respond
 
@@ -310,7 +307,7 @@ async def test_replicate_nullable_output_is_distinct_from_missing(
 
 
 async def test_no_version_no_replicate_submission(service, monkeypatch):
-    service.block = ReplicateModelCatalogBlock
+    service.provider = "replicate"
     service.credential = replicate_credentials
     respond = service.respond
 
@@ -331,7 +328,7 @@ async def test_workspace_write_survives_lost_checkpoint(service, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from backend.blocks.model_catalog import media
+    from backend.copilot.model_catalog import media
     from backend.util import file, workspace
 
     files = {}
@@ -393,7 +390,7 @@ async def test_unreadable_receipt_yields_its_place_to_other_jobs(service):
 
 
 async def test_failed_replicate_delivery_backs_off_and_expires(service, monkeypatch):
-    service.block = ReplicateModelCatalogBlock
+    service.provider = "replicate"
     service.credential = replicate_credentials
     token = (
         await service.run(

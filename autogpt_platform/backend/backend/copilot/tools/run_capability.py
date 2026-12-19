@@ -14,13 +14,6 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from backend.blocks import get_block
-from backend.blocks._platform_credentials import is_platform_credential
-from backend.blocks.model_catalog.blocks import (
-    FAL_QUOTE_NOTICE,
-    FalModelCatalogBlock,
-    ModelCatalogBase,
-)
-from backend.blocks.model_catalog.jobs import QUOTE_EXPIRED, AlreadySubmitted, Jobs
 from backend.copilot.capabilities.block_meta import get_block_provider
 from backend.copilot.capabilities.mcp_review import (
     MCPReviewPayload,
@@ -32,9 +25,8 @@ from backend.copilot.capabilities.registry import configured_tool, get_registry
 from backend.copilot.capabilities.resolve import resolve_entry
 from backend.copilot.capabilities.sources import skill_name
 from backend.copilot.capabilities.sources.mcp_catalog import setup_hint
-from backend.copilot.context import get_current_permissions, get_workspace_manager
+from backend.copilot.context import get_current_permissions
 from backend.copilot.gate import METERED, gate_active
-from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import NO_OP, Subject, block_subject, mcp_subject
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import BLOCK_GATE, MCP_GATE
@@ -44,14 +36,11 @@ from backend.copilot.sdk.file_ref import (
     expand_file_refs_in_args,
 )
 from backend.copilot.tool_display import emit_tool_display_name
-from backend.copilot.tree import MICRODOLLARS_PER_CREDIT
 from backend.data.activity_event import ActivityEventDraft
-from backend.data.execution import ExecutionContext
-from backend.util.file import parse_workspace_uri
 
 from .ayrshare_managed import connect_for_block as ayrshare_connect_for_block
 from .ayrshare_managed import is_ayrshare
-from .base import ARGS_BOUND, GATE_APPROVED, GATE_DECIDED, BaseTool, GateInputError
+from .base import ARGS_BOUND, GATE_APPROVED, GATE_DECIDED, BaseTool
 from .capability_gates import gate_denied, gate_denied_error
 from .describe_capability import (
     MCP_RUN_PARAMETERS,
@@ -170,38 +159,6 @@ class RunCapabilityTool(BaseTool):
         matched, _ = await resolve_block_credentials(
             user_id, block, dict(payload or {}), session.expert_id, session.session_id
         )
-        if (
-            isinstance(block, ModelCatalogBase)
-            and payload
-            and payload.get("action") in ("prepare", "run")
-        ):
-            credential = matched.get("credentials")
-            if credential is None:
-                return subject  # The tool asks for the missing credential before it can run.
-            if payload["action"] == "prepare":
-                if block.provider == "fal" and is_platform_credential(credential.id):
-                    return subject.model_copy(
-                        update={"effect": Effect.EXTERNAL, "reason": FAL_QUOTE_NOTICE}
-                    )
-                return subject
-            context = ExecutionContext(
-                user_id=user_id,
-                organization_id=session.organization_id,
-                team_id=session.team_id,
-                session_id=session.session_id,
-                expert_id=session.expert_id,
-            )
-            try:
-                quote = await Jobs.quote_price(
-                    context, credential.id, block.provider, payload.get("request_id")
-                )
-            except AlreadySubmitted as exc:
-                raise GateInputError(str(exc)) from exc
-            except ValueError as exc:
-                raise GateInputError(QUOTE_EXPIRED) from exc
-            return subject.model_copy(
-                update={"estimate": quote * MICRODOLLARS_PER_CREDIT}
-            )
         creds = {field: meta.model_dump() for field, meta in matched.items()}
         # The run bills with the resolved credentials, whatever the model passed.
         return block_subject(block, {**(payload or {}), **creds})
@@ -215,9 +172,7 @@ class RunCapabilityTool(BaseTool):
         payload = args.get("input")
         if not user_id or not isinstance(payload, dict) or not payload:
             return args
-        raw = json.dumps(payload, default=str)
-        has_paths = payload.get("action") == "prepare" and "workspace:///" in raw
-        if FILE_REF_PREFIX not in raw and not has_paths:
+        if FILE_REF_PREFIX not in json.dumps(payload, default=str):
             return args  # nothing to resolve, and no lookup spent finding out
         entry = await resolve_session_entry(user_id, session, str(args.get("id") or ""))
         if entry is None or entry.kind != "block":
@@ -225,9 +180,7 @@ class RunCapabilityTool(BaseTool):
         block = get_block(
             next((i.ref for i in entry.implementations if i.kind == "block"), "")
         )
-        if block is None or (
-            FILE_REF_PREFIX not in raw and not isinstance(block, FalModelCatalogBlock)
-        ):
+        if block is None:
             return args
         try:
             resolved = await expand_file_refs_in_args(
@@ -237,34 +190,6 @@ class RunCapabilityTool(BaseTool):
             # run_block resolves again and tells the model which reference
             # failed; nothing runs either way.
             return args
-        if (
-            isinstance(block, FalModelCatalogBlock)
-            and resolved.get("action") == "prepare"
-            and not args.get("validate_only")
-            and not session.dry_run
-            and "workspace:///" in json.dumps(resolved.get("inputs"), default=str)
-        ):
-            manager = await get_workspace_manager(user_id, session.session_id)
-
-            async def pin(value: Any) -> Any:
-                if isinstance(value, dict):
-                    return {k: await pin(v) for k, v in value.items()}
-                if isinstance(value, list):
-                    return [await pin(v) for v in value]
-                if isinstance(value, str) and value.startswith("workspace:///"):
-                    # Overwrite retires the old ID. A held call can only read
-                    # this version, even if the path has since been reused.
-                    try:
-                        file = await manager.get_file_info_by_path(
-                            parse_workspace_uri(value).file_ref
-                        )
-                    except (PermissionError, ValueError):
-                        return value  # Pricing refuses any path left unbound.
-                    if file:
-                        return f"workspace://{file.id}"
-                return value
-
-            resolved = {**resolved, "inputs": await pin(resolved["inputs"])}
         return {**args, "input": resolved}
 
     def activity_event(

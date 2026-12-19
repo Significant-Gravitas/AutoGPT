@@ -102,7 +102,7 @@ def get_block_categories(category_blocks: int = 3) -> list[BlockCategoryResponse
     for block_type in load_all_blocks().values():
         block: AnyBlockSchema = block_type()
         # Skip disabled and excluded blocks
-        if block.disabled or block.chat_only or block.id in EXCLUDED_BLOCK_IDS:
+        if block.disabled or block.id in EXCLUDED_BLOCK_IDS:
             continue
         # Skip blocks that don't have categories (all should have at least one)
         if not block.categories:
@@ -151,7 +151,7 @@ def get_blocks(
     for block_type in load_all_blocks().values():
         block: AnyBlockSchema = block_type()
         # Skip disabled blocks
-        if block.disabled or block.chat_only:
+        if block.disabled:
             continue
         # Skip excluded blocks
         if block.id in EXCLUDED_BLOCK_IDS:
@@ -199,7 +199,7 @@ def get_block_by_id(block_id: str) -> BlockInfo | None:
     Get a specific block by its ID.
     """
     block = get_block(block_id)
-    return block.get_info() if block and not block.chat_only else None
+    return block.get_info() if block else None
 
 
 async def update_search(
@@ -501,9 +501,7 @@ def _get_block_search_index() -> tuple[_BlockIndexEntry, ...]:
     entries = [
         _build_block_index_entry(block)
         for block in blocks
-        if not block.disabled
-        and not block.chat_only
-        and block.id not in EXCLUDED_BLOCK_IDS
+        if not block.disabled and block.id not in EXCLUDED_BLOCK_IDS
     ]
     return tuple(entries)
 
@@ -661,7 +659,7 @@ async def _get_static_counts():
 
     for block_type in load_all_blocks().values():
         block: AnyBlockSchema = block_type()
-        if block.disabled or block.chat_only:
+        if block.disabled:
             continue
         if block.id in EXCLUDED_BLOCK_IDS:
             continue
@@ -803,7 +801,7 @@ def _get_all_providers() -> dict[ProviderName, Provider]:
 
     for block_type in load_all_blocks().values():
         block: AnyBlockSchema = block_type()
-        if block.disabled or block.chat_only:
+        if block.disabled:
             continue
 
         credentials_info = block.input_schema.get_credentials_fields_info().values()
@@ -835,15 +833,10 @@ async def get_suggested_blocks(count: int = 5) -> list[BlockInfo]:
 
     for block_type in load_all_blocks().values():
         block: AnyBlockSchema = block_type()
-        if (
-            block.disabled
-            or block.chat_only
-            or block.block_type
-            in (
-                BlockType.INPUT,
-                BlockType.OUTPUT,
-                BlockType.AGENT,
-            )
+        if block.disabled or block.block_type in (
+            BlockType.INPUT,
+            BlockType.OUTPUT,
+            BlockType.AGENT,
         ):
             continue
         if block.id in EXCLUDED_BLOCK_IDS:
