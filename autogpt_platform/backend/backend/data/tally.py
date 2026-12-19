@@ -8,6 +8,7 @@ from typing import Optional
 
 from openai import omit
 from openai.types.chat import ChatCompletionUserMessageParam
+from pydantic import ValidationError
 
 from backend.data.redis_client import get_redis_async
 from backend.data.redis_helpers import as_str
@@ -429,8 +430,7 @@ async def extract_business_understanding(
         logger.warning("Tally: LLM returned invalid JSON, skipping extraction")
         raise
 
-    # Filter out null values before constructing
-    cleaned = {k: v for k, v in data.items() if v is not None}
+    cleaned = {k: v for k, v in data.items() if not _is_absent(v)}
 
     # Validate suggested_prompts: themed dict, filter >20 words, cap at 5 per theme
     raw_prompts = cleaned.get("suggested_prompts", {})
@@ -454,7 +454,31 @@ async def extract_business_understanding(
     else:
         cleaned.pop("suggested_prompts", None)
 
-    return BusinessUnderstandingInput(**cleaned)
+    return _with_valid_fields(cleaned)
+
+
+# The prompt asks for null; some replies spell it as a string instead.
+_ABSENT_STRINGS = frozenset({"null", "none", ""})
+
+
+def _is_absent(value: object) -> bool:
+    return value is None or (
+        isinstance(value, str) and value.strip().lower() in _ABSENT_STRINGS
+    )
+
+
+def _with_valid_fields(fields: dict[str, object]) -> BusinessUnderstandingInput:
+    """The understanding from ``fields`` minus those of the wrong type, logged by
+    name and error type only: the values are the user's own words."""
+    try:
+        return BusinessUnderstandingInput.model_validate(fields)
+    except ValidationError as e:
+        dropped = {str(err["loc"][0]): err["type"] for err in e.errors() if err["loc"]}
+    summary = ", ".join(f"{name} ({kind})" for name, kind in dropped.items())
+    logger.warning(f"Business understanding extraction dropped fields: {summary}")
+    return BusinessUnderstandingInput.model_validate(
+        {k: v for k, v in fields.items() if k not in dropped}
+    )
 
 
 async def populate_understanding_from_tally(user_id: str, email: str) -> None:
