@@ -649,7 +649,7 @@ async def _enforce_short_windows(user_id: str, expert: prisma.models.Expert) -> 
         label = _WINDOW_LABELS[window]
         raise ExpertRunPausedError(
             f"{expert.name} hit her {label} credit limit ({spent}/{cap}); "
-            "scheduled runs resume when it resets.",
+            "new runs can start again when it resets.",
             expert.id,
         )
 
@@ -673,8 +673,8 @@ async def _post_window_message(
     resets = window_end(window, now).strftime("%H:%M UTC")
     content = (
         f"I've reached my {label} credit limit ({spent} of {cap} credits), "
-        f"so new scheduled runs wait until it resets at {resets}. You can "
-        "also reset it from the Team page."
+        f"so new runs are skipped until it resets at {resets}. You can also "
+        "reset it from the Team page."
     )
     try:
         await chat_db.append_expert_run_message(

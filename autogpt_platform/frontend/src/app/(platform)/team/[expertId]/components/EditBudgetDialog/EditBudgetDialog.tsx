@@ -76,8 +76,8 @@ export function EditBudgetDialog({ expert, open, onClose }: Props) {
               wrapperClassName="!mb-0"
             />
             <Text variant="small" tone="muted">
-              Once it&apos;s used up, new runs wait until midnight UTC. Leave
-              empty for no limit.
+              Once it&apos;s used up, new runs are skipped until midnight UTC.
+              Leave empty for no limit.
             </Text>
           </div>
           <div className="flex flex-col gap-1.5">
@@ -93,7 +93,8 @@ export function EditBudgetDialog({ expert, open, onClose }: Props) {
               wrapperClassName="!mb-0"
             />
             <Text variant="small" tone="muted">
-              Once it&apos;s used up, new runs wait until the 5-hour window ends
+              Once it&apos;s used up, new runs are skipped until the 5-hour
+              window ends
               {fiveHourEndsAt ? `; this one ends at ${fiveHourEndsAt}` : ""}.
               Leave empty for no limit.
             </Text>

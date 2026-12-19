@@ -1539,10 +1539,14 @@ describe("ExpertDetailPage", () => {
     );
     const dialog = screen.getByRole("dialog", { name: "Budget limits" });
 
+    // A run a spent limit stops is skipped, never held for later.
     expect(
       within(dialog).getByText(
-        /until the 5-hour window ends; this one ends at \d/,
+        /new runs are skipped until the 5-hour window ends; this one ends at \d/,
       ),
+    ).toBeDefined();
+    expect(
+      within(dialog).getByText(/new runs are skipped until midnight UTC/),
     ).toBeDefined();
   });
 
