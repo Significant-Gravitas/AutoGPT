@@ -19,6 +19,8 @@ export function MarkdownText({ text }: Props) {
       className="flex flex-col gap-2 [overflow-wrap:anywhere]"
     >
       <ReactMarkdown
+        // hidesTextWhenRendered parses as this does; a plugin added here
+        // must be added there too.
         remarkPlugins={[remarkGfm]}
         components={COMPONENTS}
         urlTransform={keepUrl}

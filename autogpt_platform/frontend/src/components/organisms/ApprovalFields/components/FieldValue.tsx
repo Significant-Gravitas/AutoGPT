@@ -2,10 +2,8 @@
 
 import { useState } from "react";
 import { Button } from "@/components/atoms/Button/Button";
-import {
-  hidesTextWhenRendered,
-  looksLikeMarkdown,
-} from "@/lib/markdown-detection";
+import { looksLikeMarkdown } from "@/lib/markdown-detection";
+import { hidesTextWhenRendered } from "@/lib/markdown-hidden-text";
 import { cn } from "@/lib/utils";
 import {
   CLAMP_LINES,
