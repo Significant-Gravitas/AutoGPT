@@ -114,6 +114,10 @@ async def finalize_voice_dump(
             BrainDumpStatus.completed,
         )
     ):
+        # Past ``transcribing`` the audio is stored, so parts a retry replayed
+        # first only hold a buffer and a slot. Before that, they are the input.
+        if existing.status != BrainDumpStatus.transcribing:
+            await storage.discard_parts(user_id, recording_id)
         return _pipeline_response(
             existing.status, existing.transcript, BrainDumpInputMode.voice
         )
@@ -238,6 +242,12 @@ async def finalize_voice_dump(
         transcriptLang=result.language,
         audioPath=None,
     )
+    # A retry seeing ``transcribing`` left the parts it replayed to this call.
+    # Best effort: the transcript is stored, and a slot this misses expires.
+    try:
+        await storage.discard_parts(user_id, recording_id)
+    except Exception as e:
+        logger.warning(f"Brain dump replayed parts kept for user {user_id}: {e}")
     if transcript_saved:
         await _delete_recordings([audio_path, earlier_audio_path])
     # The transcript is stored *before* the gate so a rejected dump keeps
