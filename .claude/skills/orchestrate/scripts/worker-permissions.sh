@@ -84,10 +84,12 @@ fi
 # hook times out (600 s by default). So while the installed hook is missing, the hook
 # command exits 2; the hook refuses a check that runs past its own 10 s limit; and
 # onFailure "block" (Claude Code 2.1.295 and later) refuses the command when the hook
-# crashes or reaches the 30 s timeout set here.
+# crashes or reaches the 30 s timeout set here. disableAllHooks true in any settings
+# file would switch the hook off, the worktree's own .claude/settings.local.json
+# included; --settings outranks those files, so its false keeps the hook on.
 WORKER_SETTINGS_JSON=$(jq -nc --arg hook "$WORKER_GUARD_HOOK" '
   (@sh "if [ -x \($hook) ]; then exec \($hook); fi; echo \("worker guard hook missing: " + $hook) >&2; exit 2") as $command
-  | {hooks: {PreToolUse: [{matcher: "Bash", hooks: [
+  | {disableAllHooks: false, hooks: {PreToolUse: [{matcher: "Bash", hooks: [
       {type: "command", command: $command, timeout: 30, onFailure: "block"}
     ]}]}}') || return 1
 

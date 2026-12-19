@@ -794,6 +794,12 @@ class WorkerFlagsTest(unittest.TestCase):
         self.assertEqual(res.returncode, 2)
         self.assertIn("worker guard hook missing", res.stderr)
 
+    def test_no_settings_file_can_switch_the_hook_off(self):
+        # disableAllHooks true in any settings file switches hooks off, the
+        # worktree's own .claude/settings.local.json included, and a worker may write
+        # that one. --settings outranks the settings files, so its false wins.
+        self.assertIs(worker_settings(self.tmp)["disableAllHooks"], False)
+
     def test_claude_code_refuses_the_command_when_the_hook_fails_or_times_out(self):
         # Without onFailure "block", Claude Code runs the command when the hook
         # crashes or reaches its timeout. The hook's own limit ends the check first.
