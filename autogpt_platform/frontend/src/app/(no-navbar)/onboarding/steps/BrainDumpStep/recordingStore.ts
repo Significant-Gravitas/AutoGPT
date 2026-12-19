@@ -14,6 +14,7 @@ const DB_NAME = "autogpt-onboarding-brain-dump";
 const DB_VERSION = 2;
 const PARTS_STORE = "parts";
 const META_STORE = "meta";
+const ABANDONED_AFTER_MS = 60_000;
 
 export interface RecordingPart {
   id: string;
@@ -206,6 +207,26 @@ export async function clearSkippedRecordings(userID: string) {
   );
   const skipped = all.filter((meta) => meta.skipped && meta.userID === userID);
   for (const meta of skipped) await clearRecording(meta.recordingId);
+}
+
+// The account's unfinished takes that no tab is recording: a recording tab
+// rewrites its row every few seconds, and stopping writes it a last time.
+export async function getAbandonedRecordings(
+  userID: string | undefined,
+  now: number,
+) {
+  if (!userID) return [];
+  const all = await runTransaction<RecordingMeta[]>(
+    META_STORE,
+    "readonly",
+    (store) => store.getAll(),
+  );
+  return all.filter(
+    (meta) =>
+      meta.userID === userID &&
+      !meta.finalized &&
+      meta.startedAt + meta.durationSecs * 1000 < now - ABANDONED_AFTER_MS,
+  );
 }
 
 export function partId(recordingId: string, partIndex: number) {
