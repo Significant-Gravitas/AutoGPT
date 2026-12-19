@@ -40,14 +40,14 @@ _MINUTES_PER_DAY = 24 * 60
 # sweep asks the live turn registry before deciding (see ``stale_in_flight``).
 BUSY_STALE_AFTER = timedelta(hours=6)
 
-# Most stale-looking chats handed on to the live check for one expert.
-_STALE_IN_FLIGHT_MAX = 20
-
-# Sessions read per page when looking for the expert's last real activity.
+# Chats read per page when looking for the expert's last real activity, or for
+# chats that look stuck. Both read on until the answer is certain.
 _ACTIVITY_PAGE = 50
-_ACTIVITY_MAX_PAGES = 4
+_STALE_PAGE = 100
+# One sweep pass reads this many instructions per page, and at most this many
+# pages before it gives the pages' runs a turn and picks up where it stopped.
 _SWEEP_PAGE = 200
-_SWEEP_MAX_PAGES = 50
+_SWEEP_PAGES_PER_PASS = 5
 
 SKIP_BUSY = "The expert was busy."
 SKIP_BUDGET = "The expert's spend limit was reached."
@@ -155,10 +155,22 @@ class DueIdleInstruction(BaseModel):
     # The value ``last_run_at`` had when this was judged due. Claiming compares
     # against it, so two sweeps that both saw the same row cannot both run it.
     observed_last_run_at: datetime | None
+    # The row's revision when it was judged due. Editing the prompt, workflow,
+    # threshold or hours changes it, so a claim on a stale snapshot is refused
+    # and the next sweep judges the saved configuration.
+    observed_updated_at: datetime
     # Chats that say a turn is queued or running but have been quiet for longer
     # than ``BUSY_STALE_AFTER``. Each is either a long command still going or a
     # lost turn; the run starter checks the live turn registry for each.
     stale_in_flight_session_ids: list[str] = []
+
+
+class DueIdlePage(BaseModel):
+    """One bounded read of the sweep: what is due on these rows, and where to
+    resume. ``next_after_id`` is None once every instruction has been read."""
+
+    due: list[DueIdleInstruction]
+    next_after_id: str | None = None
 
 
 def in_active_hours(
@@ -432,8 +444,33 @@ async def expert_activity(
     such chat.
     """
     sessions = prisma.models.ChatSession.prisma()
-    busy = (
-        await sessions.count(
+    busy = await expert_is_busy(user_id, expert_id, now=now)
+    page = 0
+    while True:
+        rows = await sessions.find_many(
+            where={"userId": user_id, "expertId": expert_id, "archivedAt": None},
+            order={"updatedAt": "desc"},
+            take=_ACTIVITY_PAGE,
+            skip=page * _ACTIVITY_PAGE,
+        )
+        for row in rows:
+            if row.id == exclude_session_id:
+                continue
+            if count_automation or _origin(row.metadata) != "automation":
+                return max(row.updatedAt, floor), busy
+        if len(rows) < _ACTIVITY_PAGE:
+            # Every chat was looked at and none counts: only now is the hire
+            # time the answer.
+            return floor, busy
+        page += 1
+
+
+async def expert_is_busy(user_id: str, expert_id: str, *, now: datetime) -> bool:
+    """Whether a chat of this expert has a turn queued or running right now.
+    The sweep asks again just before it claims a run, because a turn can start
+    after the list of due instructions was read."""
+    return (
+        await prisma.models.ChatSession.prisma().count(
             where={
                 "userId": user_id,
                 "expertId": expert_id,
@@ -449,49 +486,50 @@ async def expert_activity(
         )
         > 0
     )
-    for page in range(_ACTIVITY_MAX_PAGES):
-        rows = await sessions.find_many(
-            where={"userId": user_id, "expertId": expert_id, "archivedAt": None},
-            order={"updatedAt": "desc"},
-            take=_ACTIVITY_PAGE,
-            skip=page * _ACTIVITY_PAGE,
-        )
-        for row in rows:
-            if row.id == exclude_session_id:
-                continue
-            if count_automation or _origin(row.metadata) != "automation":
-                return max(row.updatedAt, floor), busy
-        if len(rows) < _ACTIVITY_PAGE:
-            break
-    return floor, busy
 
 
 async def stale_in_flight(user_id: str, expert_id: str, *, now: datetime) -> list[str]:
     """Chats of this expert that still say a turn is queued or running but have
     not changed for ``BUSY_STALE_AFTER``. They do not make the expert busy by
     themselves, but a live turn among them must still block an idle run."""
-    rows = await prisma.models.ChatSession.prisma().find_many(
-        where={
-            "userId": user_id,
-            "expertId": expert_id,
-            "archivedAt": None,
-            "chatStatus": {
-                "in": [
-                    prisma.enums.ChatSessionStatus.queued,
-                    prisma.enums.ChatSessionStatus.running,
-                ]
+    ids: list[str] = []
+    cursor: str | None = None
+    while True:
+        paging: dict[str, Any] = {"cursor": {"id": cursor}, "skip": 1} if cursor else {}
+        rows = await prisma.models.ChatSession.prisma().find_many(
+            where={
+                "userId": user_id,
+                "expertId": expert_id,
+                "archivedAt": None,
+                "chatStatus": {
+                    "in": [
+                        prisma.enums.ChatSessionStatus.queued,
+                        prisma.enums.ChatSessionStatus.running,
+                    ]
+                },
+                "updatedAt": {"lt": now - BUSY_STALE_AFTER},
             },
-            "updatedAt": {"lt": now - BUSY_STALE_AFTER},
-        },
-        take=_STALE_IN_FLIGHT_MAX,
-    )
-    return [row.id for row in rows]
+            order={"id": "asc"},
+            take=_STALE_PAGE,
+            **paging,
+        )
+        ids.extend(row.id for row in rows)
+        if len(rows) < _STALE_PAGE:
+            # Every one is returned: a limit here would let a live turn among
+            # the ones left out go unnoticed.
+            return ids
+        cursor = rows[-1].id
 
 
 async def list_due_idle_instructions(
-    now: datetime | None = None,
-) -> list[DueIdleInstruction]:
+    now: datetime | None = None, after_id: str | None = None
+) -> DueIdlePage:
     """Idle instructions that should run now, across all owners.
+
+    Reads a bounded number of instructions in id order, starting after
+    ``after_id``, and says where to resume (``next_after_id``), so a sweep that
+    runs out of time carries on from there instead of rereading a prefix that
+    is never due.
 
     Only called by the scheduler's sweep. Archived, paused-schedule and template
     experts are left out here; the spend limit and the owner's usage are
@@ -500,8 +538,9 @@ async def list_due_idle_instructions(
     """
     now = now or datetime.now(timezone.utc)
     due: list[DueIdleInstruction] = []
-    cursor: str | None = None
-    for _ in range(_SWEEP_MAX_PAGES):
+    cursor = after_id
+    next_after_id: str | None = None
+    for _ in range(_SWEEP_PAGES_PER_PASS):
         paging: dict[str, Any] = {"cursor": {"id": cursor}, "skip": 1} if cursor else {}
         rows = await prisma.models.ExpertIdleInstruction.prisma().find_many(
             where={
@@ -566,29 +605,37 @@ async def list_due_idle_instructions(
                     ),
                     idle_minutes=row.idleMinutes,
                     observed_last_run_at=row.lastRunAt,
+                    observed_updated_at=row.updatedAt,
                     stale_in_flight_session_ids=stale,
                 )
             )
         if len(rows) < _SWEEP_PAGE:
-            break
+            return DueIdlePage(due=due)
         cursor = rows[-1].id
-    return due
+        next_after_id = cursor
+    return DueIdlePage(due=due, next_after_id=next_after_id)
 
 
 async def claim_idle_instruction(
-    instruction_id: str, observed_last_run_at: datetime | None, now: datetime
+    instruction_id: str,
+    observed_last_run_at: datetime | None,
+    now: datetime,
+    observed_updated_at: datetime,
 ) -> bool:
     """Take the right to run this instruction now.
 
-    A compare-and-set on ``lastRunAt``: it succeeds only if the row still says
-    what the sweep saw, so overlapping sweeps (two scheduler processes, a slow
-    tick) start one run between them, and a pause that landed meanwhile wins.
+    A compare-and-set on ``lastRunAt`` and the row's revision: it succeeds only
+    if the row still says what the sweep saw, so overlapping sweeps (two
+    scheduler processes, a slow tick) start one run between them, an owner's
+    edit made meanwhile means the saved configuration is judged afresh, and a
+    pause that landed meanwhile wins.
     """
     claimed = await prisma.models.ExpertIdleInstruction.prisma().update_many(
         where={
             "id": instruction_id,
             "pausedAt": None,
             "lastRunAt": observed_last_run_at,
+            "updatedAt": observed_updated_at,
         },
         data={"lastRunAt": now, "lastSkipReason": None},
     )
@@ -602,12 +649,26 @@ async def record_idle_run_session(instruction_id: str, session_id: str) -> None:
     )
 
 
-async def record_idle_skip(
-    instruction_id: str, observed_last_run_at: datetime | None, reason: str
-) -> None:
-    """Say why a due run did not happen. ``lastRunAt`` is put back, so a
-    refused run does not start the cooldown."""
+async def record_idle_skip(instruction_id: str, reason: str) -> None:
+    """Say why a due run did not happen, before it was claimed. The row's
+    ``lastRunAt`` is not touched: it may already belong to another sweep's run."""
     await prisma.models.ExpertIdleInstruction.prisma().update_many(
-        where={"id": instruction_id},
+        where={"id": instruction_id}, data={"lastSkipReason": reason}
+    )
+
+
+async def release_idle_claim(
+    instruction_id: str,
+    claimed_at: datetime,
+    observed_last_run_at: datetime | None,
+    reason: str,
+) -> bool:
+    """Give back a claim whose run did not start, and say why, so the refused
+    run does not start the cooldown. Only a row still carrying this claim's
+    ``lastRunAt`` is restored: if another sweep has claimed it since, its
+    timestamp is left alone."""
+    released = await prisma.models.ExpertIdleInstruction.prisma().update_many(
+        where={"id": instruction_id, "lastRunAt": claimed_at},
         data={"lastSkipReason": reason, "lastRunAt": observed_last_run_at},
     )
+    return released == 1

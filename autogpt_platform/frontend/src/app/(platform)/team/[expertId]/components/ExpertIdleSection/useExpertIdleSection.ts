@@ -135,7 +135,11 @@ export function useExpertIdleSection({ expert }: Args) {
     (start !== null && start === end)
       ? "Set both a start and an end time, and make them different, or clear both."
       : undefined;
+  // A failed load leaves nothing to compare with, so saving then could
+  // silently replace instructions that already exist. A successful empty
+  // answer (no instructions yet) still allows creating one.
   const canSave =
+    query.isSuccess &&
     hasAction &&
     !idleInvalid &&
     !cooldownInvalid &&
@@ -215,6 +219,9 @@ export function useExpertIdleSection({ expert }: Args) {
   return {
     saved,
     isLoading: query.isLoading,
+    loadFailed: query.isError,
+    isRetrying: query.isFetching,
+    retryLoad: () => void query.refetch(),
     prompt,
     setPrompt,
     workflowId,

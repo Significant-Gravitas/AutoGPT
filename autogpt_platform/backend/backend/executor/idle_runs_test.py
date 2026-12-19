@@ -1,6 +1,7 @@
 """Tests for starting idle runs: the spend gate, the owner's usage, the claim,
 and what a started run looks like."""
 
+import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -13,8 +14,10 @@ from backend.api.features.experts.idle_instructions import (
     SKIP_UNAVAILABLE,
     SKIP_USAGE,
     DueIdleInstruction,
+    DueIdlePage,
 )
 from backend.copilot.active_turns import ConcurrentTurnLimitError
+from backend.copilot.executor.utils import TurnPublishUnconfirmed
 from backend.executor import idle_runs
 from backend.util.exceptions import ExpertRunPausedError
 
@@ -32,6 +35,7 @@ def _due(**overrides) -> DueIdleInstruction:
         workflow_library_agent_id=None,
         idle_minutes=60,
         observed_last_run_at=None,
+        observed_updated_at=NOW,
     )
     base.update(overrides)
     return DueIdleInstruction(**base)
@@ -42,7 +46,9 @@ def _db(**overrides) -> MagicMock:
     db.claim_idle_instruction = AsyncMock(return_value=True)
     db.record_idle_run_session = AsyncMock()
     db.record_idle_skip = AsyncMock()
-    db.list_due_idle_instructions = AsyncMock(return_value=[])
+    db.release_idle_claim = AsyncMock(return_value=True)
+    db.expert_is_busy = AsyncMock(return_value=False)
+    db.list_due_idle_instructions = AsyncMock(return_value=DueIdlePage(due=[]))
     for name, value in overrides.items():
         setattr(db, name, value)
     return db
@@ -91,7 +97,7 @@ async def test_a_due_run_starts_one_unattended_idle_turn(started):
     assert kwargs["user_id"] == "user-1"
     assert "idle run" in kwargs["message"]
     assert "Tidy the backlog." in kwargs["message"]
-    started.db.claim_idle_instruction.assert_awaited_once_with("idle-1", None, NOW)
+    started.db.claim_idle_instruction.assert_awaited_once_with("idle-1", None, NOW, NOW)
     started.db.record_idle_run_session.assert_awaited_once_with("idle-1", "chat-1")
 
 
@@ -112,7 +118,7 @@ async def test_the_spend_limit_stops_the_run_and_says_so(started):
     started.create.assert_not_awaited()
     started.schedule.assert_not_awaited()
     started.db.claim_idle_instruction.assert_not_awaited()
-    started.db.record_idle_skip.assert_awaited_once_with("idle-1", None, SKIP_BUDGET)
+    started.db.record_idle_skip.assert_awaited_once_with("idle-1", SKIP_BUDGET)
 
 
 async def test_a_paused_expert_is_not_run(started):
@@ -123,9 +129,7 @@ async def test_a_paused_expert_is_not_run(started):
     assert await idle_runs.start_idle_run(_due(), now=NOW) == "skipped"
 
     started.schedule.assert_not_awaited()
-    started.db.record_idle_skip.assert_awaited_once_with(
-        "idle-1", None, SKIP_UNAVAILABLE
-    )
+    started.db.record_idle_skip.assert_awaited_once_with("idle-1", SKIP_UNAVAILABLE)
 
 
 async def test_the_owners_usage_limit_stops_the_run(started):
@@ -134,7 +138,7 @@ async def test_the_owners_usage_limit_stops_the_run(started):
     assert await idle_runs.start_idle_run(_due(), now=NOW) == "skipped"
 
     started.schedule.assert_not_awaited()
-    started.db.record_idle_skip.assert_awaited_once_with("idle-1", None, SKIP_USAGE)
+    started.db.record_idle_skip.assert_awaited_once_with("idle-1", SKIP_USAGE)
 
 
 def _registry(**sessions):
@@ -157,7 +161,7 @@ async def test_a_live_turn_in_a_quiet_chat_blocks_the_run(started):
 
     started.schedule.assert_not_awaited()
     started.db.claim_idle_instruction.assert_not_awaited()
-    started.db.record_idle_skip.assert_awaited_once_with("idle-1", None, SKIP_BUSY)
+    started.db.record_idle_skip.assert_awaited_once_with("idle-1", SKIP_BUSY)
 
 
 async def test_a_lost_turn_in_a_quiet_chat_does_not_block_the_run(started):
@@ -174,7 +178,7 @@ async def test_an_unreachable_turn_registry_counts_as_busy(started):
         assert await idle_runs.start_idle_run(due, now=NOW) == "skipped"
 
     started.schedule.assert_not_awaited()
-    started.db.record_idle_skip.assert_awaited_once_with("idle-1", None, SKIP_BUSY)
+    started.db.record_idle_skip.assert_awaited_once_with("idle-1", SKIP_BUSY)
 
 
 async def test_losing_the_claim_starts_nothing(started):
@@ -192,7 +196,68 @@ async def test_a_busy_expert_at_start_time_is_skipped(started):
 
     assert await idle_runs.start_idle_run(_due(), now=NOW) == "skipped"
 
-    started.db.record_idle_skip.assert_awaited_once_with("idle-1", None, SKIP_BUSY)
+    # The claim was taken, so it is handed back, and only if it is still ours.
+    started.db.release_idle_claim.assert_awaited_once_with(
+        "idle-1", NOW, None, SKIP_BUSY
+    )
+    started.db.record_idle_skip.assert_not_awaited()
+    started.db.record_idle_run_session.assert_not_awaited()
+
+
+async def test_a_turn_that_started_after_the_list_was_read_blocks_the_run(started):
+    started.db.expert_is_busy.return_value = True
+
+    assert await idle_runs.start_idle_run(_due(), now=NOW) == "skipped"
+
+    started.db.claim_idle_instruction.assert_not_awaited()
+    started.schedule.assert_not_awaited()
+    started.db.record_idle_skip.assert_awaited_once_with("idle-1", SKIP_BUSY)
+
+
+async def test_the_chat_is_linked_only_after_the_turn_is_dispatched(started):
+    order: list[str] = []
+    started.schedule.side_effect = lambda **_: order.append("schedule")
+    started.db.record_idle_run_session.side_effect = lambda *_: order.append("record")
+
+    assert await idle_runs.start_idle_run(_due(), now=NOW) == "started"
+
+    assert order == ["schedule", "record"]
+
+
+async def test_a_failure_recording_the_chat_does_not_undo_a_dispatched_run(started):
+    started.db.record_idle_run_session.side_effect = RuntimeError("db down")
+
+    assert await idle_runs.start_idle_run(_due(), now=NOW) == "started"
+
+    started.db.release_idle_claim.assert_not_awaited()
+
+
+async def test_an_unconfirmed_publication_keeps_the_claim(started):
+    started.schedule.side_effect = TurnPublishUnconfirmed("lost confirm")
+
+    assert await idle_runs.start_idle_run(_due(), now=NOW) == "unconfirmed"
+
+    started.db.release_idle_claim.assert_not_awaited()
+    started.db.record_idle_run_session.assert_awaited_once_with("idle-1", "chat-1")
+
+
+async def test_a_sweep_cancelled_before_dispatch_gives_the_claim_back(started):
+    started.create.side_effect = asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await idle_runs.start_idle_run(_due(), now=NOW)
+
+    started.db.release_idle_claim.assert_awaited_once()
+    assert started.db.release_idle_claim.await_args.args[:3] == ("idle-1", NOW, None)
+
+
+async def test_a_sweep_cancelled_while_publishing_keeps_the_claim(started):
+    started.schedule.side_effect = asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await idle_runs.start_idle_run(_due(), now=NOW)
+
+    started.db.release_idle_claim.assert_not_awaited()
 
 
 async def test_an_expert_that_went_away_runs_nothing(started):
@@ -210,12 +275,16 @@ async def test_an_unexpected_error_is_recorded_not_raised(started):
 
     assert await idle_runs.start_idle_run(_due(), now=NOW) == "failed"
 
-    started.db.record_idle_skip.assert_awaited_once()
+    started.db.release_idle_claim.assert_awaited_once()
 
 
 async def test_the_sweep_starts_each_due_run_and_one_failure_does_not_stop_the_rest():
     first, second, third = _due(id="a"), _due(id="b"), _due(id="c")
-    db = _db(list_due_idle_instructions=AsyncMock(return_value=[first, second, third]))
+    db = _db(
+        list_due_idle_instructions=AsyncMock(
+            return_value=DueIdlePage(due=[first, second, third])
+        )
+    )
     outcomes = {"a": "started", "b": RuntimeError("boom"), "c": "skipped"}
 
     async def fake_start(due, *, now):
@@ -242,3 +311,35 @@ async def test_experts_without_idle_instructions_start_nothing():
         assert await idle_runs.run_idle_sweep(NOW) == {}
 
     start.assert_not_awaited()
+
+
+async def test_a_sweep_that_runs_out_of_time_resumes_after_the_last_page(monkeypatch):
+    monkeypatch.setattr(idle_runs, "_resume_after_id", None)
+    pages = [
+        DueIdlePage(due=[_due(id="a")], next_after_id="cursor-1"),
+        DueIdlePage(due=[_due(id="b")], next_after_id="cursor-2"),
+        DueIdlePage(due=[_due(id="c")]),
+    ]
+    db = _db(list_due_idle_instructions=AsyncMock(side_effect=pages))
+    calls: list[str] = []
+
+    async def fake_start(due, *, now):
+        calls.append(due.id)
+        if due.id == "b":
+            raise asyncio.CancelledError()  # the deadline lands during page two
+        return "started"
+
+    with (
+        patch(f"{_M}.experts_db", return_value=db),
+        patch(f"{_M}.start_idle_run", side_effect=fake_start),
+    ):
+        with pytest.raises(asyncio.CancelledError):
+            await idle_runs.run_idle_sweep(NOW)
+        assert idle_runs._resume_after_id == "cursor-1"
+
+        db.list_due_idle_instructions.side_effect = [DueIdlePage(due=[_due(id="c")])]
+        assert await idle_runs.run_idle_sweep(NOW) == {"started": 1}
+
+    reads = [c.args[1] for c in db.list_due_idle_instructions.await_args_list]
+    assert reads == [None, "cursor-1", "cursor-1"]
+    assert idle_runs._resume_after_id is None

@@ -766,6 +766,8 @@ class DatabaseManager(AppService):
     claim_idle_instruction = _(experts_db.claim_idle_instruction)
     record_idle_run_session = _(experts_db.record_idle_run_session)
     record_idle_skip = _(experts_db.record_idle_skip)
+    release_idle_claim = _(experts_db.release_idle_claim)
+    expert_is_busy = _(experts_db.expert_is_busy)
     enforce_expert_run_budget = _(experts_scheduling.enforce_expert_run_budget)
     spend_approval_required = _(experts_spend_approval.spend_approval_required)
     park_execution_for_spend_approval = _(
@@ -1401,6 +1403,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     claim_idle_instruction = d.claim_idle_instruction
     record_idle_run_session = d.record_idle_run_session
     record_idle_skip = d.record_idle_skip
+    release_idle_claim = d.release_idle_claim
+    expert_is_busy = d.expert_is_busy
     create_routine = d.create_routine
     list_routines = d.list_routines
     enable_routine = d.enable_routine

@@ -58,10 +58,16 @@ from backend.api.features.experts.idle_instructions import (
     claim_idle_instruction as claim_idle_instruction,
 )
 from backend.api.features.experts.idle_instructions import (
+    expert_is_busy as expert_is_busy,
+)
+from backend.api.features.experts.idle_instructions import (
     list_due_idle_instructions as list_due_idle_instructions,
 )
 from backend.api.features.experts.idle_instructions import (
     record_idle_run_session as record_idle_run_session,
+)
+from backend.api.features.experts.idle_instructions import (
+    release_idle_claim as release_idle_claim,
 )
 from backend.api.features.experts.idle_instructions import (
     record_idle_skip as record_idle_skip,

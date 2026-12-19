@@ -557,8 +557,10 @@ async def test_the_sweep_lists_only_due_rows_for_the_experts_own_owner():
     ):
         result = await idle.list_due_idle_instructions(NOW)
 
-    assert [d.id for d in result] == ["idle-1"]
-    assert result[0].stale_in_flight_session_ids == ["chat-x"]
+    assert [d.id for d in result.due] == ["idle-1"]
+    assert result.next_after_id is None
+    assert result.due[0].observed_updated_at == NOW
+    assert result.due[0].stale_in_flight_session_ids == ["chat-x"]
     where = rows.find_many.await_args.kwargs["where"]
     assert where["pausedAt"] is None
     assert where["Expert"]["is"] == {
@@ -579,7 +581,7 @@ async def test_a_busy_expert_is_left_out_of_the_sweep():
             AsyncMock(return_value=(NOW - timedelta(days=1), True)),
         ),
     ):
-        assert await idle.list_due_idle_instructions(NOW) == []
+        assert (await idle.list_due_idle_instructions(NOW)).due == []
 
 
 # --- claiming ---------------------------------------------------------------
@@ -589,12 +591,14 @@ async def test_a_claim_only_wins_if_the_row_is_as_the_sweep_saw_it():
     seen = NOW - timedelta(hours=3)
     rows = _table(update_many=AsyncMock(return_value=1))
     with patch.object(prisma.models.ExpertIdleInstruction, "prisma", return_value=rows):
-        assert await idle.claim_idle_instruction("idle-1", seen, NOW) is True
+        assert await idle.claim_idle_instruction("idle-1", seen, NOW, NOW) is True
 
     assert rows.update_many.await_args.kwargs["where"] == {
         "id": "idle-1",
         "pausedAt": None,
         "lastRunAt": seen,
+        # An edit since the sweep read the row changes this and refuses the claim.
+        "updatedAt": NOW,
     }
     assert rows.update_many.await_args.kwargs["data"]["lastRunAt"] == NOW
 
@@ -602,16 +606,87 @@ async def test_a_claim_only_wins_if_the_row_is_as_the_sweep_saw_it():
 async def test_a_second_sweep_that_saw_the_same_row_loses_the_claim():
     rows = _table(update_many=AsyncMock(return_value=0))
     with patch.object(prisma.models.ExpertIdleInstruction, "prisma", return_value=rows):
-        assert await idle.claim_idle_instruction("idle-1", None, NOW) is False
+        assert await idle.claim_idle_instruction("idle-1", None, NOW, NOW) is False
 
 
-async def test_a_skip_gives_the_cooldown_back_and_says_why():
-    seen = NOW - timedelta(hours=3)
+async def test_a_skip_before_the_claim_only_says_why():
     rows = _table(update_many=AsyncMock())
     with patch.object(prisma.models.ExpertIdleInstruction, "prisma", return_value=rows):
-        await idle.record_idle_skip("idle-1", seen, idle.SKIP_BUDGET)
+        await idle.record_idle_skip("idle-1", idle.SKIP_BUDGET)
 
+    # lastRunAt is not touched: it may be another sweep's finished run.
     assert rows.update_many.await_args.kwargs["data"] == {
-        "lastSkipReason": idle.SKIP_BUDGET,
-        "lastRunAt": seen,
+        "lastSkipReason": idle.SKIP_BUDGET
     }
+
+
+async def test_releasing_a_claim_gives_the_cooldown_back_only_if_it_is_still_ours():
+    seen = NOW - timedelta(hours=3)
+    rows = _table(update_many=AsyncMock(return_value=1))
+    with patch.object(prisma.models.ExpertIdleInstruction, "prisma", return_value=rows):
+        assert await idle.release_idle_claim("idle-1", NOW, seen, idle.SKIP_BUSY)
+
+    kwargs = rows.update_many.await_args.kwargs
+    assert kwargs["where"] == {"id": "idle-1", "lastRunAt": NOW}
+    assert kwargs["data"] == {"lastSkipReason": idle.SKIP_BUSY, "lastRunAt": seen}
+
+
+async def test_a_claim_another_sweep_has_replaced_is_not_released():
+    rows = _table(update_many=AsyncMock(return_value=0))
+    with patch.object(prisma.models.ExpertIdleInstruction, "prisma", return_value=rows):
+        assert not await idle.release_idle_claim("idle-1", NOW, None, idle.SKIP_BUSY)
+
+
+async def test_the_sweep_resumes_where_the_last_pass_stopped():
+    expert = SimpleNamespace(ownerUserId="user-1", createdAt=NOW - timedelta(days=5))
+    full_page = [_row(id=f"idle-{n}", Expert=expert) for n in range(idle._SWEEP_PAGE)]
+    rows = _table(find_many=AsyncMock(return_value=full_page))
+    with (
+        patch.object(prisma.models.ExpertIdleInstruction, "prisma", return_value=rows),
+        patch.object(idle, "expert_activity", AsyncMock(return_value=(NOW, True))),
+    ):
+        page = await idle.list_due_idle_instructions(NOW, after_id="idle-start")
+
+    assert page.next_after_id == full_page[-1].id
+    assert rows.find_many.await_count == idle._SWEEP_PAGES_PER_PASS
+    first = rows.find_many.await_args_list[0].kwargs
+    assert first["cursor"] == {"id": "idle-start"} and first["skip"] == 1
+
+
+async def test_the_busy_check_asks_about_live_turns_in_this_experts_chats():
+    sessions = _sessions([], busy=1)
+    with patch.object(prisma.models.ChatSession, "prisma", return_value=sessions):
+        assert await idle.expert_is_busy("user-1", "expert-1", now=NOW) is True
+
+    where = sessions.count.await_args.kwargs["where"]
+    assert where["userId"] == "user-1" and where["expertId"] == "expert-1"
+    assert where["updatedAt"] == {"gte": NOW - idle.BUSY_STALE_AFTER}
+
+
+async def test_activity_is_searched_past_a_full_set_of_automation_chats():
+    automation = {"origin": "automation"}
+    page_one = [
+        SimpleNamespace(id=f"auto-{n}", metadata=automation, updatedAt=NOW)
+        for n in range(idle._ACTIVITY_PAGE)
+    ]
+    human = SimpleNamespace(id="human", metadata={}, updatedAt=NOW - timedelta(hours=5))
+    sessions = _sessions([])
+    sessions.find_many = AsyncMock(side_effect=[page_one, [human]])
+    with patch.object(prisma.models.ChatSession, "prisma", return_value=sessions):
+        last, _ = await idle.expert_activity(
+            "user-1", "expert-1", now=NOW, floor=NOW - timedelta(days=30)
+        )
+
+    assert last == NOW - timedelta(hours=5)
+
+
+async def test_every_quiet_in_flight_chat_is_handed_to_the_live_check():
+    first = [SimpleNamespace(id=f"c{n:03}") for n in range(idle._STALE_PAGE)]
+    second = [SimpleNamespace(id="c999")]
+    sessions = MagicMock()
+    sessions.find_many = AsyncMock(side_effect=[first, second])
+    with patch.object(prisma.models.ChatSession, "prisma", return_value=sessions):
+        ids = await idle.stale_in_flight("user-1", "expert-1", now=NOW)
+
+    assert len(ids) == idle._STALE_PAGE + 1 and ids[-1] == "c999"
+    assert sessions.find_many.await_args_list[1].kwargs["cursor"] == {"id": "c099"}

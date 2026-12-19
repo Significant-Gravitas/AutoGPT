@@ -25,6 +25,9 @@ export function ExpertIdleSection({ expert }: Props) {
   const {
     saved,
     isLoading,
+    loadFailed,
+    isRetrying,
+    retryLoad,
     prompt,
     setPrompt,
     workflowId,
@@ -103,10 +106,31 @@ export function ExpertIdleSection({ expert }: Props) {
         </div>
       ) : null}
 
+      {loadFailed ? (
+        <div
+          role="alert"
+          className="border-red-200 bg-red-50 mt-4 flex items-center justify-between gap-3 rounded-lg border p-3"
+        >
+          <Text variant="small" tone="danger">
+            Could not load the saved idle instructions. Saving is off until they
+            load, so nothing is overwritten.
+          </Text>
+          <Button
+            type="button"
+            size="small"
+            variant="secondary"
+            onClick={retryLoad}
+            loading={isRetrying}
+          >
+            Retry
+          </Button>
+        </div>
+      ) : null}
+
       <form onSubmit={submit} className="mt-4 flex flex-col gap-4">
         <fieldset
           className="flex flex-col gap-4"
-          disabled={isLoading || isPending}
+          disabled={isLoading || loadFailed || isPending}
         >
           <div className="flex flex-col gap-1.5">
             <label htmlFor="expert-idle-prompt">

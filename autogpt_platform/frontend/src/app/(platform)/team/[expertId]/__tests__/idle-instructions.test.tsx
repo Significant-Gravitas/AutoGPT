@@ -22,6 +22,7 @@ import {
   screen,
   waitFor,
 } from "@/tests/integrations/test-utils";
+import { http, HttpResponse } from "msw";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import ExpertDetailPage from "../page";
@@ -195,6 +196,12 @@ async function openSettings() {
   const section = await screen.findByRole("region", {
     name: "Maria idle instructions",
   });
+  // The form stays disabled until the saved instructions have loaded.
+  await waitFor(() =>
+    expect(
+      (screen.getByLabelText("Prompt") as HTMLTextAreaElement).disabled,
+    ).toBe(false),
+  );
   return { user, section };
 }
 
@@ -438,5 +445,37 @@ describe("Expert idle instructions", () => {
         (screen.getByLabelText("Prompt") as HTMLTextAreaElement).value,
       ).toBe(""),
     );
+  });
+
+  test("will not save over instructions it failed to load, and retries", async () => {
+    stored = makeInstruction({ prompt: "Existing prompt" });
+    let failing = true;
+    server.use(
+      http.get("*/api/proxy/api/experts/:expertId/idle-instruction", () =>
+        failing
+          ? HttpResponse.json({ detail: "boom" }, { status: 500 })
+          : HttpResponse.json(stored),
+      ),
+    );
+    render(<ExpertDetailPage />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: "Settings" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not load");
+    expect(
+      (screen.getByRole("button", { name: "Save" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(putBodies).toHaveLength(0);
+
+    failing = false;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText("Prompt") as HTMLTextAreaElement).value,
+      ).toBe("Existing prompt"),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
