@@ -279,11 +279,6 @@ async def catalog_service(monkeypatch):
         lambda: MagicMock(spend_approval_required=service.approval),
     )
     monkeypatch.setattr(
-        jobs,
-        "Settings",
-        lambda: MagicMock(config=MagicMock(model_catalog_runs_enabled=True)),
-    )
-    monkeypatch.setattr(
         expert_spend, "get_redis_async", AsyncMock(return_value=service.store)
     )
     monkeypatch.setattr(

@@ -192,18 +192,12 @@ async def test_paid_status_bypasses_busy_save_lock_once_complete(service):
     service.stored.assert_awaited_once()
 
 
-async def test_drain_keeps_status_and_settlement_available(service, monkeypatch):
+async def test_status_returns_the_final_charge_after_background_settlement(service):
     token = (await service.run(**PREPARE))["request_id"]
     await service.run(action="run", request_id=token)
-    next_token = (await service.run(**PREPARE))["request_id"]
-    monkeypatch.setattr(
-        jobs,
-        "Settings",
-        lambda: MagicMock(config=MagicMock(model_catalog_runs_enabled=False)),
-    )
-    assert "paused" in (await service.run(action="run", request_id=next_token))["error"]
     service.state = "COMPLETED"
     await model_billing.settle_pending_runs()
+    assert service.wallet.debits == [21, -6]
     assert (await service.run(action="status", request_id=token))[
         "credits_charged"
     ] == 15

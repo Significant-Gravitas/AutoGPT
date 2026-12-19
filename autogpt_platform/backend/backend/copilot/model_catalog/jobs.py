@@ -19,7 +19,6 @@ from backend.data.redis_helpers import (
     string_compare_and_set,
 )
 from backend.util.request import HTTPClientError, HTTPServerError, UnresolvableHostError
-from backend.util.settings import Settings
 
 from .costs import credits
 from .handoff import Dispatch, job_key
@@ -121,10 +120,6 @@ class Jobs:
     async def verified_quote(
         context: ExecutionContext, credential_id: str, provider: str, token: object
     ) -> tuple[int, AsyncRedisLock]:
-        if not Settings().config.model_catalog_runs_enabled:
-            raise ValueError(
-                "New model runs are paused. You can still check an existing request."
-            )
         key = _key(context, credential_id, provider, token)
         redis = await get_redis_async()
         lock = redis.lock(key + ":debit", timeout=300, blocking=False)
