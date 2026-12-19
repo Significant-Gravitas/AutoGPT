@@ -1421,7 +1421,14 @@ def test_update_expert_budget_returns_updated_expert(
 
     assert response.status_code == 200
     assert response.json()["weekly_budget"] == 5_000
-    mock_update.assert_awaited_once_with(test_user_id, "expert-1", 5_000)
+    mock_update.assert_awaited_once_with(
+        test_user_id,
+        "expert-1",
+        5_000,
+        daily_budget=None,
+        five_hour_budget=None,
+        fields={"weekly_budget"},
+    )
 
 
 def test_update_expert_budget_null_restores_default(
@@ -1438,7 +1445,133 @@ def test_update_expert_budget_null_restores_default(
 
     assert response.status_code == 200
     assert response.json()["weekly_budget"] is None
-    mock_update.assert_awaited_once_with(test_user_id, "expert-1", None)
+    mock_update.assert_awaited_once_with(
+        test_user_id,
+        "expert-1",
+        None,
+        daily_budget=None,
+        five_hour_budget=None,
+        fields={"weekly_budget"},
+    )
+
+
+def test_update_expert_budget_sets_only_the_fields_sent(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    mock_update = mocker.patch(
+        "backend.api.features.experts.routes.experts_db.update_budget",
+        new_callable=AsyncMock,
+        return_value=_make_expert(daily_budget=2_000, five_hour_budget=500),
+    )
+
+    response = client.patch(
+        "/experts/expert-1/budget",
+        json={"daily_budget": 2000, "five_hour_budget": 500},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["daily_budget"], body["five_hour_budget"]) == (2_000, 500)
+    mock_update.assert_awaited_once_with(
+        test_user_id,
+        "expert-1",
+        None,
+        daily_budget=2_000,
+        five_hour_budget=500,
+        fields={"daily_budget", "five_hour_budget"},
+    )
+
+
+def test_update_expert_budget_null_removes_a_short_limit(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    mock_update = mocker.patch(
+        "backend.api.features.experts.routes.experts_db.update_budget",
+        new_callable=AsyncMock,
+        return_value=_make_expert(),
+    )
+
+    response = client.patch("/experts/expert-1/budget", json={"daily_budget": None})
+
+    assert response.status_code == 200
+    assert mock_update.await_args.kwargs["fields"] == {"daily_budget"}
+    assert mock_update.await_args.kwargs["daily_budget"] is None
+
+
+def test_update_expert_budget_rejects_a_negative_short_limit(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mock_update = mocker.patch(
+        "backend.api.features.experts.routes.experts_db.update_budget",
+        new_callable=AsyncMock,
+    )
+
+    response = client.patch("/experts/expert-1/budget", json={"five_hour_budget": -5})
+
+    assert response.status_code == 422
+    mock_update.assert_not_awaited()
+
+
+@pytest.mark.parametrize("window", ["week", "day", "fivehour"])
+def test_reset_expert_budget_window_returns_the_expert(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+    window: str,
+) -> None:
+    mock_reset = mocker.patch(
+        "backend.api.features.experts.routes.experts_db.reset_budget_window",
+        new_callable=AsyncMock,
+        return_value=_make_expert(),
+    )
+
+    response = client.post("/experts/expert-1/budget/reset", json={"window": window})
+
+    assert response.status_code == 200
+    mock_reset.assert_awaited_once_with(test_user_id, "expert-1", window)
+
+
+def test_reset_expert_budget_window_rejects_an_unknown_window(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mock_reset = mocker.patch(
+        "backend.api.features.experts.routes.experts_db.reset_budget_window",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post("/experts/expert-1/budget/reset", json={"window": "year"})
+
+    assert response.status_code == 422
+    mock_reset.assert_not_awaited()
+
+
+def test_reset_expert_budget_window_not_found_returns_404(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.experts.routes.experts_db.reset_budget_window",
+        new_callable=AsyncMock,
+        side_effect=experts_db.ExpertNotFoundError("expert-1"),
+    )
+
+    response = client.post("/experts/expert-1/budget/reset", json={"window": "day"})
+
+    assert response.status_code == 404
+
+
+def test_reset_expert_budget_window_counter_failure_returns_503(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.experts.routes.experts_db.reset_budget_window",
+        new_callable=AsyncMock,
+        side_effect=experts_db.BudgetResetFailedError("expert-1"),
+    )
+
+    response = client.post("/experts/expert-1/budget/reset", json={"window": "day"})
+
+    assert response.status_code == 503
 
 
 def test_update_expert_budget_rejects_negative(
@@ -1471,7 +1604,12 @@ def test_update_expert_budget_accepts_the_upper_bound(
 
     assert response.status_code == 200
     mock_update.assert_awaited_once_with(
-        test_user_id, "expert-1", WEEKLY_BUDGET_MAX_CREDITS
+        test_user_id,
+        "expert-1",
+        WEEKLY_BUDGET_MAX_CREDITS,
+        daily_budget=None,
+        five_hour_budget=None,
+        fields={"weekly_budget"},
     )
 
 
