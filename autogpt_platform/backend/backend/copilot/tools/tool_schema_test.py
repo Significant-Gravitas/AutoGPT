@@ -356,9 +356,12 @@ from ._test_data import make_session
 # Re-measured on that PR merged with dev 69e26b333f2 (95 tools):
 #     merged tree                                 86,928
 #     + headroom                       +300       87,228
+# Re-measured on that PR merged with dev 63766ead7cb (95 tools):
+#     merged tree                                 86,939
+#     + headroom                       +300       87,239
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_CHAR_BUDGET = 87_228
+_CHAR_BUDGET = 87_239
 
 
 @pytest.fixture(scope="module")
@@ -610,9 +613,12 @@ def test_total_schema_char_budget() -> None:
 # with dev 9bc5fb01023:
 #     merged tree                                 78,197
 #     + headroom                       +300       78,497
+# Re-measured on that PR merged with dev 63766ead7cb:
+#     merged tree                                 78,208
+#     + headroom                       +300       78,508
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_SESSION_WIRE_BUDGET = 78_497
+_SESSION_WIRE_BUDGET = 78_508
 
 
 def test_largest_declared_session_wire_budget() -> None:
