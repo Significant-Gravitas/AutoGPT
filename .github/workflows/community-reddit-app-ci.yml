@@ -1,8 +1,8 @@
-name: Community - Reddit Releases CI
+name: Community - Reddit App CI
 
-# The Devvit app that posts platform releases to r/AutoGPT
-# (.github/community/reddit-releases) runs on Reddit, not in Actions, and is
-# uploaded to Reddit by hand. This type-checks it, runs its tests and builds
+# AutoGPT's Devvit app for Reddit (.github/community/reddit-app), which posts
+# platform releases to r/AutoGPT and crossposts them to other subreddits, runs
+# on Reddit, not in Actions, and is uploaded to Reddit by hand. This type-checks it, runs its tests and builds
 # it. It holds no secret and never talks to Reddit. The tests read the Discord
 # workflow's release-note fixtures, so a change to them runs this too.
 
@@ -10,13 +10,13 @@ on:
   push:
     branches: [master, dev]
     paths:
-      - ".github/community/reddit-releases/**"
-      - ".github/workflows/community-reddit-releases-ci.yml"
+      - ".github/community/reddit-app/**"
+      - ".github/workflows/community-reddit-app-ci.yml"
       - ".github/workflows/scripts/fixtures/release_notes/**"
   pull_request:
     paths:
-      - ".github/community/reddit-releases/**"
-      - ".github/workflows/community-reddit-releases-ci.yml"
+      - ".github/community/reddit-app/**"
+      - ".github/workflows/community-reddit-app-ci.yml"
       - ".github/workflows/scripts/fixtures/release_notes/**"
 
 permissions: {}
@@ -28,7 +28,7 @@ concurrency:
 defaults:
   run:
     shell: bash
-    working-directory: .github/community/reddit-releases
+    working-directory: .github/community/reddit-app
 
 jobs:
   test:
@@ -44,13 +44,13 @@ jobs:
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          package_json_file: .github/community/reddit-releases/package.json
+          package_json_file: .github/community/reddit-app/package.json
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "24.22.1"
           cache: "pnpm"
-          cache-dependency-path: .github/community/reddit-releases/pnpm-lock.yaml
+          cache-dependency-path: .github/community/reddit-app/pnpm-lock.yaml
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { REPOSITORY } from "../../src/github";
 import { DEFAULTS } from "../../src/releases/config";
 import {
   AUTOMATIC_LINE,
@@ -6,7 +7,6 @@ import {
   BREAKING_LINE,
   FULL_NOTES,
   MORE_NOTES,
-  REPOSITORY,
   breakMentions,
   convertSection,
   headings,

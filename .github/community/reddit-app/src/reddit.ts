@@ -13,6 +13,16 @@ export interface PostState {
   permalink: string;
 }
 
+export interface OwnPost {
+  id: string;
+  subredditName: string;
+  title: string;
+  createdAt: number;
+  removed: boolean;
+  // The post this one is a crosspost of.
+  crosspostOf?: string;
+}
+
 export interface RedditApi {
   appUsername(): Promise<string>;
   postFlairId(subredditName: string, text: string): Promise<string | undefined>;
@@ -20,9 +30,10 @@ export interface RedditApi {
   setUserFlair(subredditName: string, username: string, flairTemplateId: string): Promise<void>;
   // Returns the new post's id.
   submit(subredditName: string, title: string, body: string, flairId?: string): Promise<string>;
-  // The app's own post in this subreddit with exactly this title, among its
-  // newest 100.
-  findOwnPost(subredditName: string, username: string, title: string): Promise<string | undefined>;
+  // Returns the new crosspost's id.
+  crosspost(subredditName: string, postId: string, title: string, flairId?: string): Promise<string>;
+  // The app account's own newest posts, up to 100, in every subreddit.
+  ownPosts(username: string): Promise<OwnPost[]>;
   readPost(postId: string): Promise<PostState>;
   edit(postId: string, body: string): Promise<void>;
   approve(postId: string): Promise<void>;
@@ -67,10 +78,21 @@ export const devvitReddit: RedditApi = {
     return post.id;
   },
 
-  async findOwnPost(subredditName, username, title) {
+  async crosspost(subredditName, postId, title, flairId) {
+    const post = await reddit.crosspost({ subredditName, postId: t3(postId), title, flairId });
+    return post.id;
+  },
+
+  async ownPosts(username) {
     const posts = await reddit.getPostsByUser({ username, sort: "new", limit: 100 }).all();
-    const here = subredditName.toLowerCase();
-    return posts.find((post) => post.subredditName.toLowerCase() === here && post.title === title)?.id;
+    return posts.map((post) => ({
+      id: post.id,
+      subredditName: post.subredditName,
+      title: post.title,
+      createdAt: post.createdAt.getTime(),
+      removed: post.removed || post.spam || Boolean(post.removedByCategory),
+      crosspostOf: post.crosspostParentId,
+    }));
   },
 
   async readPost(postId) {

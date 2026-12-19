@@ -1,9 +1,10 @@
 import { redis } from "@devvit/web/server";
 
-// The release posts' part of the app's Redis, private to this installation:
-// one record per release tag, and nothing about any redditor. Every key
-// starts with "releases:".
+// The release posts' part of the app's Redis, private to each installation,
+// with nothing about any redditor. Every key starts with "releases:".
+// A later version must still read what these records hold.
 
+// The home subreddit's records, one per release tag.
 // seen: on GitHub, not posted. pending: about to post. unknown: the app
 // can't tell whether it posted. gone: removed because the release went.
 // removed: removed by a moderator, by Reddit or with the Remove menu item.
@@ -29,25 +30,52 @@ export interface ReleaseRecord {
   note?: string;
 }
 
+// Another subreddit's records, one per home post it crossposted.
+// posted: up. hidden: taken down because the home post was removed, and put
+// back when it returns. removed: taken down with the Remove menu item, or by
+// someone else, and left down until a sync.
+export interface CrosspostRecord {
+  title: string;
+  crosspost: string;
+  status: "posted" | "hidden" | "removed";
+  postedAt: number;
+  highlighted: boolean;
+  note?: string;
+}
+
 export const LOCK = "releases:lock";
 const RECORDS = "releases:records";
-// When a read of GitHub last worked, and whether modmail heard that it hasn't
-// for a while.
+const CROSSPOSTS = "releases:crossposts";
+// When a read of GitHub last worked, and when GitHub said to try again.
 const LAST_READ = "releases:github:last-read";
-const OUTAGE_NOTED = "releases:github:outage-noted";
+const WAIT_UNTIL = "releases:github:wait-until";
 // How many reads GitHub answered and refused since the app was installed.
 const READS = "releases:github:reads";
 const REFUSED = "releases:github:refused";
+// Notes modmail hears once, not with every release: the value is what it heard.
+const NOTED = "releases:noted:";
 // The app's account has put on its Bot user flair.
 const BOT_FLAIR_SET = "bot-flair-set";
 
+function parse<T>(stored: Record<string, string>): Map<string, T> {
+  return new Map(Object.entries(stored).map(([key, json]) => [key, JSON.parse(json) as T]));
+}
+
 export async function readRecords(): Promise<Map<string, ReleaseRecord>> {
-  const stored = await redis.hGetAll(RECORDS);
-  return new Map(Object.entries(stored).map(([tag, json]) => [tag, JSON.parse(json) as ReleaseRecord]));
+  return parse<ReleaseRecord>(await redis.hGetAll(RECORDS));
 }
 
 export async function saveRecord(tag: string, record: ReleaseRecord): Promise<void> {
   await redis.hSet(RECORDS, { [tag]: JSON.stringify(record) });
+}
+
+// Keyed by the home post's id.
+export async function readCrossposts(): Promise<Map<string, CrosspostRecord>> {
+  return parse<CrosspostRecord>(await redis.hGetAll(CROSSPOSTS));
+}
+
+export async function saveCrosspost(original: string, record: CrosspostRecord): Promise<void> {
+  await redis.hSet(CROSSPOSTS, { [original]: JSON.stringify(record) });
 }
 
 export async function countRead(refused: boolean): Promise<{ reads: number; refused: number }> {
@@ -63,19 +91,25 @@ export async function lastGoodRead(): Promise<number | null> {
 
 export async function markGoodRead(now: number): Promise<void> {
   await redis.set(LAST_READ, String(now));
-  await redis.del(OUTAGE_NOTED);
+  await redis.del(WAIT_UNTIL);
 }
 
-export async function startOutageClock(now: number): Promise<void> {
-  await redis.set(LAST_READ, String(now), { nx: true });
+export async function waitUntil(): Promise<number | null> {
+  const value = await redis.get(WAIT_UNTIL);
+  return value ? Number(value) : null;
 }
 
-export async function outageNoted(): Promise<boolean> {
-  return Boolean(await redis.get(OUTAGE_NOTED));
+export async function setWaitUntil(time: number): Promise<void> {
+  await redis.set(WAIT_UNTIL, String(time));
 }
 
-export async function markOutageNoted(): Promise<void> {
-  await redis.set(OUTAGE_NOTED, "1");
+export async function noted(name: string): Promise<string | null> {
+  return (await redis.get(NOTED + name)) ?? null;
+}
+
+export async function setNoted(name: string, value: string | null): Promise<void> {
+  if (value === null) await redis.del(NOTED + name);
+  else await redis.set(NOTED + name, value);
 }
 
 export async function botFlairSet(): Promise<boolean> {

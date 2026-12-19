@@ -1,13 +1,25 @@
 import { redis } from "@devvit/web/server";
 import { createDevvitTest } from "@devvit/test/server/vitest";
 import { describe, expect } from "vitest";
-import { DAY } from "../../src/env";
+import { DAY, MINUTE } from "../../src/env";
+import { PAUSED } from "../../src/releases/run";
 import { readRecords, saveRecord, type ReleaseRecord } from "../../src/releases/store";
 import { ENDPOINTS } from "../../src/router";
-import { NOTES, TAG, highlightsNotes, makeWorld, menu, tick, type World } from "../world";
+import { NOTES, NOW, TAG, highlightsNotes, makeWorld, menu, tick, type World } from "../world";
 
-const test = createDevvitTest({ settings: { releasesAutoPost: true } });
-const inAutoGPT = createDevvitTest({ subredditName: "AutoGPT", subredditId: "t5_autogpt", settings: { releasesAutoPost: true } });
+// r/AutoGPT's install, the home: it reads GitHub and writes the release posts.
+// It has the settings r/AutoGPT uses.
+const test = createDevvitTest({
+  subredditName: "AutoGPT",
+  subredditId: "t5_autogpt",
+  settings: { releasesAutoPost: true, releasesHighlightDays: 14 },
+});
+// Devvit's private test subreddit, in test mode.
+const inTestSubreddit = createDevvitTest({
+  subredditName: "TestSub",
+  subredditId: "t5_testsub",
+  settings: { testSubreddit: "r/testsub", testRepository: "someone/scratch" },
+});
 const TAG_2 = "autogpt-platform-beta-v0.12.6";
 const NO_HIGHLIGHTS = "## 🔥 What's New?\n\n- **#3** - Fix a typo\n";
 
@@ -27,6 +39,10 @@ function subjects(world: World): string[] {
   return world.reddit.notes.map((note) => note.subject);
 }
 
+function highlighted(...postIds: string[]): { postId: string; until: Date }[] {
+  return postIds.map((postId) => ({ postId, until: new Date(NOW + DAY) }));
+}
+
 describe("a release with no record", () => {
   test("posts within 15 minutes when it has highlights and is under 24 hours old, with the flair and a highlight", async () => {
     const world = makeWorld();
@@ -37,7 +53,7 @@ describe("a release with no record", () => {
     expect(post.body).toContain("- **Faster sign-up.** Fewer steps. (#1)");
     expect(post.flairId).toBe("flair-release");
     expect(world.reddit.highlights).toEqual([{ postId: post.id, until: new Date(world.clock.now + 14 * DAY) }]);
-    expect(world.reddit.userFlair.get("autogpt-releases")).toBe("flair-bot");
+    expect(world.reddit.userFlair.get("autogpt-official-bot")).toBe("flair-bot");
     expect(await record()).toMatchObject({ status: "posted", postId: post.id, highlighted: true });
     expect(world.reddit.notes).toEqual([]);
 
@@ -226,39 +242,65 @@ describe("a posted release", () => {
   });
 });
 
-describe("when something goes wrong", () => {
-  test("GitHub refusing skips the run, and modmail hears only after 6 hours without a read that worked", async () => {
+describe("when GitHub fails", () => {
+  test("the run is skipped, nobody is told, and the app waits until the time GitHub gives", async () => {
     const world = makeWorld();
-    world.github.add(TAG, { notes: NO_HIGHLIGHTS });
-    await tick(world);
-    const calls = world.reddit.calls.length;
     world.github.failing = 403;
-    for (let i = 0; i < 23; i++) await tick(world);
-    expect(world.reddit.calls).toHaveLength(calls);
+    // GitHub's limit resets 40 minutes after the first run.
+    world.github.failingHeaders = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String((NOW + 55 * MINUTE) / 1000) };
+    await tick(world);
+    await tick(world);
+    await tick(world);
+    expect(world.github.requests).toHaveLength(1);
+    expect((await menu(world, ENDPOINTS.checkMenu)).showToast).toBe(
+      "GitHub asked the app to wait until 2026-12-19T12:55:00.000Z, so nothing changed yet.",
+    );
 
-    await tick(world); // 6 hours since the last read that worked
-    expect(subjects(world)).toEqual(["Release posts are paused: the app can't read GitHub"]);
-    for (let i = 0; i < 8; i++) await tick(world);
-    expect(world.reddit.notes).toHaveLength(1);
+    world.github.failing = null;
+    world.github.add(TAG);
+    await tick(world);
+    expect(world.github.requests).toHaveLength(2);
+    expect(world.reddit.own()).toHaveLength(1);
+    expect(world.reddit.notes).toEqual([]);
+  });
+
+  test("a Retry-After sets the wait too, and with no time given the next run tries again", async () => {
+    const world = makeWorld();
+    world.github.failing = 429;
+    world.github.failingHeaders = { "retry-after": "1200" };
+    await tick(world);
+    await tick(world);
+    expect(world.github.requests).toHaveLength(1);
+
+    world.github.failing = "timeout";
+    await tick(world);
+    world.github.failing = 502;
+    world.github.failingHeaders = {};
+    await tick(world);
+    await tick(world);
+    expect(world.github.requests).toHaveLength(4);
+    expect(world.reddit.calls).toEqual([]);
+  });
+
+  test("a release published while reads failed posts on the first read that works, up to 7 days after it came out", async () => {
+    const world = makeWorld();
+    await tick(world);
+    world.github.failing = "timeout";
+    await tick(world);
+    world.clock.now += 8 * DAY;
+    // Out before the reads failed, during them but over 7 days ago, and during them.
+    world.github.add("autogpt-platform-beta-v0.12.3", { hoursAgo: 9 * 24 });
+    world.github.add("autogpt-platform-beta-v0.12.4", { hoursAgo: 7 * 24 + 1 });
+    world.github.add(TAG, { hoursAgo: 2 * 24 });
 
     world.github.failing = null;
     await tick(world);
-    world.github.failing = "timeout";
-    for (let i = 0; i < 23; i++) await tick(world);
-    expect(world.reddit.notes).toHaveLength(1);
-    await tick(world);
-    expect(world.reddit.notes).toHaveLength(2);
-  });
-
-  test("GitHub refusing from the first run starts the 6 hours there", async () => {
-    const world = makeWorld();
-    world.github.failing = 429;
-    for (let i = 0; i < 24; i++) await tick(world);
+    expect(world.reddit.own().map((post) => post.title)).toEqual(["AutoGPT Platform v0.12.5 is out"]);
     expect(world.reddit.notes).toEqual([]);
-    await tick(world);
-    expect(world.reddit.notes).toHaveLength(1);
   });
+});
 
+describe("when something goes wrong on Reddit", () => {
   test("a post held by Reddit's filter is approved once, and a removal after that is reported", async () => {
     const world = makeWorld();
     world.reddit.heldBy = "reddit";
@@ -348,9 +390,9 @@ describe("when something goes wrong", () => {
     expect(subjects(world)).toEqual(["Check the release post for AutoGPT Platform v0.12.5"]);
   });
 
-  test("a missing flair, a failed highlight and a failed Bot flair keep the post and say what to set by hand", async () => {
+  test("a failed flair lookup, a failed highlight and a failed Bot flair keep the post and say what to set by hand", async () => {
     const world = makeWorld();
-    world.reddit.postFlairs = [];
+    world.reddit.failures.add("postFlairId");
     world.reddit.failures.add("highlight");
     world.reddit.failures.add("setUserFlair");
     const post = await posted(world);
@@ -358,10 +400,10 @@ describe("when something goes wrong", () => {
     expect(post.removed).toBe(false);
     expect(subjects(world)).toEqual(["Finish the release post for AutoGPT Platform v0.12.5 by hand"]);
     const { body } = world.reddit.notes[0];
-    expect(body).toContain('no post flair called "Release"');
+    expect(body).toContain('the post has no "Release" flair. Set it by hand.');
     expect(body).toContain("Highlighting the post failed");
     expect(body).toContain('"Bot" user flair failed');
-    expect(body).toContain(`https://www.reddit.com/r/testsub/comments/${post.id.slice(3)}/`);
+    expect(body).toContain(`https://www.reddit.com/r/AutoGPT/comments/${post.id.slice(3)}/`);
   });
 
   test("a subreddit without a Bot user flair isn't told about it", async () => {
@@ -400,9 +442,10 @@ describe("when something goes wrong", () => {
   test("notes never quote the release notes", async () => {
     const world = makeWorld();
     world.reddit.postFlairs = [];
+    world.reddit.failures.add("highlight");
     world.github.add(TAG, { notes: highlightsNotes("**MARKER-TEXT.** From the notes.") });
     await tick(world);
-    expect(world.reddit.notes).toHaveLength(1);
+    expect(world.reddit.notes).toHaveLength(2);
     expect(JSON.stringify(world.reddit.notes)).not.toContain("MARKER-TEXT");
   });
 });
@@ -410,7 +453,7 @@ describe("when something goes wrong", () => {
 describe("no double posts", () => {
   test("a post already up with the same title is taken over, as after a reinstall wiped the records", async () => {
     const world = makeWorld();
-    const id = await world.reddit.submit("testsub", "AutoGPT Platform v0.12.5 is out", "old body");
+    const id = await world.reddit.submit("AutoGPT", "AutoGPT Platform v0.12.5 is out", "old body");
     world.github.add(TAG);
     await tick(world);
     expect(world.reddit.own()).toHaveLength(1);
@@ -448,11 +491,38 @@ describe("highlights", () => {
     expect(first.id).not.toBe(second.id);
   });
 
+  test("drop the app's own earlier one before counting, so a new release fits beside five others", async () => {
+    const world = makeWorld();
+    world.reddit.highlights = highlighted("t3_a", "t3_b", "t3_c", "t3_d", "t3_e");
+    await posted(world, TAG);
+    const second = await posted(world, TAG_2);
+    expect(world.reddit.highlights.map((item) => item.postId)).toEqual(["t3_a", "t3_b", "t3_c", "t3_d", "t3_e", second.id]);
+    expect(world.reddit.notes).toEqual([]);
+  });
+
+  test("never add a seventh: with six up, the post isn't highlighted and modmail hears once", async () => {
+    const world = makeWorld();
+    world.reddit.highlights = highlighted("t3_a", "t3_b", "t3_c", "t3_d", "t3_e", "t3_f");
+    await posted(world, TAG);
+    await posted(world, TAG_2);
+    expect(world.reddit.highlights.map((item) => item.postId)).toEqual(["t3_a", "t3_b", "t3_c", "t3_d", "t3_e", "t3_f"]);
+    expect(world.reddit.count("highlight")).toBe(0);
+    expect(subjects(world)).toEqual(["Release posts aren't highlighted: the highlights are full"]);
+    expect((await record(TAG_2))?.highlighted).toBe(false);
+
+    // A moderator takes one off: the next release's post takes its place.
+    world.reddit.highlights = highlighted("t3_a", "t3_b", "t3_c", "t3_d", "t3_e");
+    const third = await posted(world, "autogpt-platform-beta-v0.12.7");
+    expect(world.reddit.highlights.at(-1)?.postId).toBe(third.id);
+    expect(world.reddit.notes).toHaveLength(1);
+  });
+
   test("are off at 0 days", async ({ mocks }) => {
     mocks.settings.update({ releasesHighlightDays: 0 });
     const world = makeWorld();
     await posted(world);
     expect(world.reddit.count("highlight")).toBe(0);
+    expect(world.reddit.count("highlightedPostIds")).toBe(0);
     expect(world.reddit.notes).toEqual([]);
   });
 });
@@ -470,28 +540,96 @@ describe("settings", () => {
     expect(world.reddit.own()).toHaveLength(1);
   });
 
+  test("the default footer's link is tagged r-autogpt, and notes go to r/AutoGPT's modmail", async () => {
+    const world = makeWorld();
+    world.reddit.postFlairs = [];
+    const post = await posted(world);
+    expect(post.subredditName).toBe("AutoGPT");
+    expect(post.body).toContain(
+      "(https://agpt.co/?utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-autogpt)",
+    );
+    expect(world.reddit.notes.map((note) => note.subredditId)).toEqual(["t5_autogpt"]);
+  });
+
   test("the footer and flair come from the moderators' settings", async ({ mocks }) => {
     mocks.settings.update({ releasesFooter: "Ask in [our thread](https://agpt.co/?from=r-{subreddit}).", releasesFlair: "release" });
     const world = makeWorld();
     const post = await posted(world);
-    expect(post.body).toContain("\n\nAsk in [our thread](https://agpt.co/?from=r-testsub).\n\n");
+    expect(post.body).toContain("\n\nAsk in [our thread](https://agpt.co/?from=r-autogpt).\n\n");
     expect(post.flairId).toBe("flair-release");
   });
+});
 
-  test("in the test subreddit the app reads the scratch repository and posts without the switch", async ({ mocks }) => {
-    mocks.settings.update({ releasesAutoPost: false, testSubreddit: "r/TestSub", releasesTestRepository: "someone/scratch" });
+describe("test mode", () => {
+  inTestSubreddit("makes the test subreddit the home: it reads the test repository and posts without the switch", async () => {
     const world = makeWorld("someone/scratch");
     const post = await posted(world, "autogpt-platform-v9.9.1");
+    expect(post.subredditName).toBe("TestSub");
     expect(post.body).toContain("(https://github.com/someone/scratch/releases/tag/autogpt-platform-v9.9.1)");
     expect(world.github.requests.every((request) => request.url.includes("/repos/someone/scratch/"))).toBe(true);
   });
 
-  test("anywhere else the test settings change nothing", async ({ mocks }) => {
-    mocks.settings.update({ releasesAutoPost: false, testSubreddit: "elsewhere", releasesTestRepository: "someone/scratch" });
+  inTestSubreddit("is off when the test repository isn't owner/name", async ({ mocks }) => {
+    mocks.settings.update({ testRepository: "https://github.com/someone/scratch" });
+    const world = makeWorld("someone/scratch");
+    world.github.add("autogpt-platform-v9.9.1");
+    await tick(world);
+    expect(world.github.requests).toEqual([]);
+    expect(world.reddit.own()).toEqual([]);
+  });
+
+  test("changes nothing in any other subreddit", async ({ mocks }) => {
+    mocks.settings.update({ releasesAutoPost: false, testSubreddit: "elsewhere", testRepository: "someone/scratch" });
     const world = makeWorld();
     world.github.add(TAG);
     await tick(world);
     expect(world.github.requests).toEqual([]);
+  });
+});
+
+describe("the team's pause", () => {
+  test("stops the schedule, Check releases now and Sync, and leaves Remove working", async ({ mocks }) => {
+    const world = makeWorld();
+    const post = await posted(world);
+    mocks.settings.update({ paused: "on" });
+    world.github.add(TAG_2);
+    const requests = world.github.requests.length;
+    await tick(world);
+    expect(world.github.requests).toHaveLength(requests);
+    expect((await menu(world, ENDPOINTS.checkMenu)).showToast).toBe(PAUSED);
+    expect((await menu(world, ENDPOINTS.syncForm, { tag: TAG_2 })).showToast).toBe(PAUSED);
+    expect(world.reddit.own()).toHaveLength(1);
+    expect((await menu(world, ENDPOINTS.removeForm, { tag: TAG })).showToast).toContain("Removed the post");
+    expect(post.removed).toBe(true);
+  });
+
+  inTestSubreddit("is the word on, in any case, and holds in the test subreddit too", async ({ mocks }) => {
+    mocks.settings.update({ paused: " ON " });
+    const world = makeWorld("someone/scratch");
+    world.github.add("autogpt-platform-v9.9.1");
+    await tick(world);
+    expect(world.reddit.own()).toEqual([]);
+    mocks.settings.update({ paused: "off" });
+    await tick(world);
+    expect(world.reddit.own()).toHaveLength(1);
+  });
+});
+
+describe("post flair", () => {
+  test("a missing one is told to modmail once, apart from any post, and again only after it has existed", async () => {
+    const world = makeWorld();
+    const missing = () => world.reddit.notes.filter((note) => note.subject === 'Release posts have no "Release" flair');
+    world.reddit.postFlairs = [];
+    const post = await posted(world, TAG);
+    await posted(world, TAG_2);
+    expect(post.flairId).toBeUndefined();
+    expect(missing()).toHaveLength(1);
+    expect(world.reddit.notes).toHaveLength(1);
+    world.reddit.postFlairs = [{ id: "flair-release", text: "Release" }];
+    await posted(world, "autogpt-platform-beta-v0.12.7");
+    world.reddit.postFlairs = [];
+    await posted(world, "autogpt-platform-beta-v0.12.8");
+    expect(missing()).toHaveLength(2);
   });
 });
 
@@ -505,8 +643,22 @@ describe("GitHub", () => {
     for (const request of world.github.requests) {
       expect(request.url).toBe("https://api.github.com/repos/Significant-Gravitas/AutoGPT/releases?per_page=30");
       expect(Object.keys(request.headers).map((key) => key.toLowerCase())).not.toContain("authorization");
-      expect(request.headers["User-Agent"]).toBe("autogpt-reddit-releases");
+      expect(request.headers["User-Agent"]).toBe("autogpt-reddit-app");
     }
+  });
+
+  test("gets the team's token when one is set, and the read is made without it when GitHub rejects it", async ({ mocks }) => {
+    mocks.settings.update({ githubToken: "token-from-the-team" });
+    const world = makeWorld();
+    world.github.add(TAG);
+    await tick(world);
+    expect(world.github.requests[0].headers.Authorization).toBe("Bearer token-from-the-team");
+
+    world.github.rejectTokens = true;
+    world.github.release(TAG).body = highlightsNotes("**Changed.** Text.");
+    await tick(world);
+    expect(world.github.requests.map((request) => "Authorization" in request.headers)).toEqual([true, true, false]);
+    expect(world.reddit.own()[0].body).toContain("**Changed.**");
   });
 });
 
@@ -574,19 +726,6 @@ describe("the menu items", () => {
   test("remove says when there's no post", async () => {
     const world = makeWorld();
     expect((await menu(world, ENDPOINTS.removeForm, { tag: TAG })).showToast).toBe("No post is recorded for AutoGPT Platform v0.12.5.");
-  });
-});
-
-describe("any subreddit", () => {
-  inAutoGPT("gets the default footer's link tagged with its own name, in lowercase, and the notes in its own modmail", async () => {
-    const world = makeWorld();
-    world.reddit.postFlairs = [];
-    const post = await posted(world);
-    expect(post.subredditName).toBe("AutoGPT");
-    expect(post.body).toContain(
-      "(https://agpt.co/?utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-autogpt)",
-    );
-    expect(world.reddit.notes.map((note) => note.subredditId)).toEqual(["t5_autogpt"]);
   });
 });
 

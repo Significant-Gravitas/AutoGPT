@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
+import { REPOSITORY } from "../github";
 
 // The rules here are the Discord script's (.github/workflows/scripts/
 // release_discord_post.py), written again for Node. A change to them changes
 // both; docs/engineering/release-announcements.md says so.
 
-export const REPOSITORY = "Significant-Gravitas/AutoGPT";
 // Reddit allows 40,000 characters; a release post is kept far shorter.
 export const BODY_LIMIT = 10_000;
 // How much of a Highlights section is read, in code points.

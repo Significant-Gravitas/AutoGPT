@@ -1,6 +1,6 @@
 {
   "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
-  "name": "autogpt-releases",
+  "name": "autogpt-official-bot",
   "server": {
     "dir": "dist/server",
     "entry": "index.cjs"
@@ -57,14 +57,14 @@
       "releasesAutoPost": {
         "type": "boolean",
         "label": "Post releases automatically",
-        "helpText": "Off: the app posts nothing by itself. Sync a release post works either way.",
+        "helpText": "Off: the app posts nothing by itself. Sync a release post works either way. Outside r/AutoGPT the posts are crossposts of r/AutoGPT's.",
         "defaultValue": false
       },
       "releasesHighlightDays": {
         "type": "number",
         "label": "Highlight each release post for this many days",
-        "helpText": "0 turns highlighting off.",
-        "defaultValue": 14
+        "helpText": "0 turns highlighting off. The app never adds a seventh highlight, which would push one of yours out.",
+        "defaultValue": 0
       },
       "releasesFlair": {
         "type": "string",
@@ -74,22 +74,34 @@
       },
       "releasesFooter": {
         "type": "string",
-        "label": "Release post footer",
-        "helpText": "Markdown, below the release notes link. {subreddit} becomes this subreddit's name, in lowercase.",
+        "label": "Release post footer, used in r/AutoGPT only",
+        "helpText": "Markdown, below the release notes link. Only r/AutoGPT writes release posts; other subreddits crosspost them. {subreddit} becomes the subreddit's name, in lowercase.",
         "defaultValue": "Try it on [agpt.co](https://agpt.co/?utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-{subreddit}), or self-host from [GitHub](https://github.com/Significant-Gravitas/AutoGPT)."
       }
     },
     "global": {
+      "githubToken": {
+        "type": "string",
+        "label": "GitHub token",
+        "helpText": "Developer only. A GitHub token with no permissions, for GitHub's higher rate limit. Leave it unset unless GitHub refuses reads.",
+        "isSecret": true
+      },
+      "paused": {
+        "type": "string",
+        "label": "Paused",
+        "helpText": "Developer only. on stops the app in every subreddit; anything else lets it run.",
+        "defaultValue": ""
+      },
       "testSubreddit": {
         "type": "string",
         "label": "Test subreddit",
-        "helpText": "Developer only. In this subreddit the app runs in test mode: release posts read the test repository and go up without the moderators' switch.",
+        "helpText": "Developer only. In this subreddit the app runs in test mode: it acts as r/AutoGPT, reads the test repository and posts without the moderators' switch.",
         "defaultValue": ""
       },
-      "releasesTestRepository": {
+      "testRepository": {
         "type": "string",
-        "label": "Test repository for release posts",
-        "helpText": "Developer only. A public repository, as owner/name, with test releases.",
+        "label": "Test repository",
+        "helpText": "Developer only. A public repository, as owner/name, with test data.",
         "defaultValue": ""
       }
     }

@@ -1,5 +1,5 @@
 {
-  "name": "community-reddit-releases",
+  "name": "community-reddit-app",
   "private": true,
   "type": "module",
   "description": "Devvit app that posts each AutoGPT platform release's highlights to the subreddits that install it",

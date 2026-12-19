@@ -131,7 +131,12 @@ New inputs need defaults.
 
 ## Reddit
 
-The same highlights are posted to r/AutoGPT by a Devvit app, `.github/community/reddit-releases/`. The app is listed publicly, so any subreddit can install it and get the same posts. It runs on Reddit as its own account, u/autogpt-releases, and reads GitHub's public API every 15 minutes, so nothing in this repository's workflows calls Reddit and no Reddit login is kept in GitHub. Its [README](../../.github/community/reddit-releases/README.md) says what it posts, what moderators set and what modmail hears; this section is for the team.
+The same highlights go to Reddit through a Devvit app, `autogpt-official-bot`, whose code is in `.github/community/reddit-app/`. It posts as its own account, u/autogpt-official-bot.
+
+- **r/AutoGPT is the home.** Its install reads GitHub's public API every 15 minutes and writes the release posts.
+- **Other subreddits get crossposts.** The app is listed publicly, so any subreddit can install it. Those installs crosspost r/AutoGPT's posts and never read GitHub.
+
+Nothing in this repository's workflows calls Reddit, and no Reddit login is kept in GitHub. The app's [README](../../.github/community/reddit-app/README.md) says what it posts, what moderators set and what modmail hears; this section is for the team.
 
 ### The rules are written twice
 
@@ -149,55 +154,130 @@ Reddit differs in what Reddit needs:
 - The app follows GitHub's 30 newest releases. An edit to an older one needs a sync from the subreddit's moderator menu.
 - A release moved back to draft loses its post until it's published again. On Discord the post stays.
 - There is no ping.
-- Its notes go to the modmail of each subreddit that installs it, not a team channel. Notes with no Highlights section are flagged by the Discord job, and adding the section fixes both.
-- The default footer's agpt.co link is tagged `utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-<subreddit>`, with the installing subreddit's name in lowercase, such as `r-autogpt`.
+- Its notes go to the subreddit's modmail, not a team channel. Notes with no Highlights section are flagged by the Discord job, and adding the section fixes both.
+- When GitHub doesn't answer, nobody is told. The app waits until the time GitHub gives, and a release published meanwhile still posts by itself on the first read that works, up to 7 days after it came out.
+- The footer's agpt.co link is tagged `utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-autogpt`.
 
-### Who runs it
+### Who owns it
 
-The app belongs to the Reddit account u/AutoGPT_Official, whose login is in the team's password manager, and its test data to the `Significant-Gravitas` GitHub organisation. Anyone on the team holding that login can run every step below, from the app's folder on their own machine.
+What Devvit allows:
 
-Reddit offers no credential for CI, so nothing here runs in Actions. `npx devvit login` keeps the account's whole Reddit login, with every scope, in `~/.devvit/token`: it can post as u/AutoGPT_Official. Treat it like the account's password, and run `npx devvit logout` when you're done.
+| Question | Answer |
+| --- | --- |
+| Can an app have several developers? | No. Only the app's one owner can upload or publish it |
+| Can its owner change? | Not in anything Reddit documents |
+| Who changes its developer settings and its secret? | The owner, from the CLI |
+| Who installs, updates and sets it up in a subreddit? | That subreddit's moderators |
+| Who sees review results? | The owner: by email, and on developers.reddit.com |
+
+So the app belongs to the Reddit account u/AutoGPT_Official. The team shares that account through the team's password manager, which holds its password, two-factor seed and recovery codes. Losing the account would orphan the app and its name.
+
+| Task | Who | With |
+| --- | --- | --- |
+| Change the code | Anyone with the repository | A pull request, CI and a merge to `dev` |
+| Upload, test, publish, withdraw | Anyone on the team | `npx devvit login` as u/AutoGPT_Official on their own machine, the steps below, then `npx devvit logout` |
+| Pause the app everywhere | Anyone on the team | The `paused` developer setting |
+| Read Reddit's review mail | Anyone on the team | The account's inbox |
+| On r/AutoGPT: install, update, settings, sync, remove | A moderator of r/AutoGPT | Reddit, signed in |
+| In another subreddit | Its own moderators | Nothing from us |
+
+Once u/AutoGPT_Official is a moderator of r/AutoGPT with full permissions, anyone on the team can do the r/AutoGPT row too.
+
+Reddit offers no credential for CI, so none of this runs in Actions. `npx devvit login` keeps the account's whole Reddit login, with every scope, in `~/.devvit/token`: it can post as u/AutoGPT_Official. Treat it like the account's password, never put it in GitHub, and run `npx devvit logout` when you're done.
 
 ### The first time
 
-1. In a browser, sign in to Reddit as u/AutoGPT_Official. Then `pnpm install` and `npx devvit login`.
-2. Create the app on Reddit. `devvit init`, and `devvit upload` of an app Reddit doesn't know yet, run `git init` and `npm install` and rewrite `package.json` in the folder they run in, so run `init` from a copy:
+Run these in `.github/community/reddit-app/`, signed in to Reddit as u/AutoGPT_Official in your browser.
+
+1. `pnpm install`, then `npx devvit login`.
+2. Create the app on Reddit from a throwaway copy. `devvit init`, and `devvit upload` of an app Reddit doesn't know yet, run `git init` and `npm install` and rewrite `package.json` in the folder they run in. So copy two files to an empty folder outside the repository and run `init` there:
 
    ```sh
    mkdir /tmp/devvit-init && cp devvit.json package.json /tmp/devvit-init && cd /tmp/devvit-init
    npx --yes devvit@0.15.7 init   # the devvit version in package.json
    ```
 
-   The browser page it opens names the app; keep `autogpt-releases`. If Reddit asks for its developer terms, accept them there; the CLI's own link is developers.reddit.com/create-account. Then delete the folder.
-3. Back in the app's folder, `npx devvit upload`. That makes a private build, installs it in a private test subreddit whose name it prints, and sends `api.github.com` to Reddit's domain review. The first upload writes the subreddit into `devvit.json` as `dev.subreddit`; keep that out of commits.
-4. Test it (below).
-5. In the app's developer settings on developers.reddit.com, link `TERMS.md` and `PRIVACY.md` on `dev`. Reddit won't publish an app that uses fetch without them.
-6. From a clean checkout of `dev`: `pnpm install --frozen-lockfile`, then `npx devvit publish --public`. Reddit reviews it, for about a week the first time.
-7. A moderator of r/AutoGPT with full permissions installs it from its page on developers.reddit.com, with posting off, runs **Sync a release post** for the newest release without a post, and turns posting on once that reads right.
+   The browser page it opens names the app. Keep `autogpt-official-bot`: the name is permanent, and it is the account that posts. If Reddit says it's taken, stop and ask the team before picking another. If Reddit asks you to accept its developer terms, accept them; the CLI's own link for that is developers.reddit.com/create-account. Then delete the copy.
+3. Back in the app's folder, `npx devvit upload`. That makes a private build, installs it in a private test subreddit whose name it prints, and sends `api.github.com` to Reddit's domain review, which usually takes 1–2 business days. The first upload writes the subreddit into `devvit.json` as `dev.subreddit`; keep that out of commits.
+4. Test it (see Testing).
+5. In the [app's developer settings](https://developers.reddit.com/apps/autogpt-official-bot/developer-settings), paste the links to the Terms and Privacy pages. Reddit won't publish an app that uses fetch without them.
+   - `https://github.com/Significant-Gravitas/AutoGPT/blob/dev/.github/community/reddit-app/TERMS.md`
+   - `https://github.com/Significant-Gravitas/AutoGPT/blob/dev/.github/community/reddit-app/PRIVACY.md`
+6. Publish it (see Publishing a version). Reddit's first review takes about a week, longer for an app that uses fetch, and pauses over some holidays.
+7. A moderator of r/AutoGPT installs it from its page on developers.reddit.com, with posting off, and sets "Highlight each release post for this many days" to 14. They run **Sync a release post** for the newest release that has no Reddit post, or wait for the next release, and turn posting on once that post reads right.
+8. Watch the first crosspost. A private subreddit's posts can't be crossposted, so crossposts can't be tried before approval. Before any other subreddit hears of the app, sign in as u/AutoGPT_Official, make a small public subreddit, install the app there and turn posting on. The next release's crosspost shows up there within 15 minutes of r/AutoGPT's post.
 
-### Later versions
+### Publishing a version
 
-A code change goes through a pull request, CI (`.github/workflows/community-reddit-releases-ci.yml`, which type-checks, tests and builds it with no secret) and a merge to `dev`. Then, from a clean checkout of that commit:
+A code change goes through a pull request, CI (`.github/workflows/community-reddit-app-ci.yml`, which type-checks, tests and builds it with no secret) and a merge to `dev`. Then, from a clean checkout of that commit:
 
-1. `pnpm install --frozen-lockfile`, then `npx devvit upload`, and check it in the test subreddit.
-2. `npx devvit publish --public`. Reddit reviews every version, usually in 1–2 business days for an update.
-3. An approved version doesn't install itself: a moderator of r/AutoGPT presses Update on the app's page on developers.reddit.com.
+```sh
+pnpm install --frozen-lockfile
+npx devvit upload                    # check it in the test subreddit first
+npx devvit publish --public          # prints the new version, such as 0.0.2
+git tag reddit-app-v0.0.2            # the version it printed, on this commit
+git push origin reddit-app-v0.0.2
+```
+
+- Every published version gets a tag, so the code a subreddit runs can always be found.
+- Reddit reviews every version, usually in 1–2 business days for an update.
+- An approved version doesn't install itself. Each subreddit's moderators press Update, r/AutoGPT's included, and older versions keep running until they do.
+- Version numbers only go up. `publish` takes the next patch number unless it's given `--version`.
 
 A settings change needs no upload: a moderator edits the app's settings on Reddit.
 
+### Order of shipping
+
+Reddit reviews each version whole; there is no review per feature. So:
+
+- **Release posts ship first, alone.** Version 1 is release posts only, and goes live on r/AutoGPT before another feature is added.
+- **A later feature merges to `dev` only when its version is ready to send,** so `dev` can always be published.
+- **A subreddit keeps the version it installed** until a moderator presses Update. A version waiting in review, or refused, changes nothing there.
+- **A release-post fix can jump the queue.** When release posts need a fix while a newer version waits in review:
+  1. `npx devvit publish --withdraw` pulls the waiting request.
+  2. Make the fix on a branch from the tag of the version that's live. Publish it from there with a number above the withdrawn version's, `npx devvit publish --public --version <number>`, and tag it.
+  3. Merge the fix to `dev`, then publish the withdrawn work again on top of it, with a higher number still.
+
+### What must stay stable
+
+Every version Reddit approved may still be running somewhere, because each subreddit updates by hand. Keep these unchanged:
+
+- the release post's title, `AutoGPT Platform v<version> is out`: other subreddits' installs find r/AutoGPT's post by it;
+- the home subreddit, r/AutoGPT (`HOME_SUBREDDIT` in `src/config.ts`);
+- the developer settings' names and meanings: `paused`, `githubToken`, `testSubreddit` and `testRepository`;
+- what older versions wrote to Redis. A new version must still read it, and converts it when it's installed over an older one.
+
 ### Testing
 
-`Significant-Gravitas/reddit-releases-test` is a public repository that holds test releases only, tagged like `autogpt-platform-v9.9.1`. Make them there when a test needs them. Two developer settings point the test subreddit at it:
+`Significant-Gravitas/reddit-releases-test` is a public repository that holds test releases only, tagged like `autogpt-platform-v9.9.1`. Make them there when a test needs them. Two developer settings put the test subreddit in test mode:
 
 ```sh
-npx devvit settings set testSubreddit            # asks for the test subreddit's name
-npx devvit settings set releasesTestRepository   # asks for Significant-Gravitas/reddit-releases-test
+npx devvit settings set testSubreddit    # asks for the test subreddit's name
+npx devvit settings set testRepository   # asks for Significant-Gravitas/reddit-releases-test
 ```
 
-In that subreddit the app reads that repository and posts without the moderators' switch. Everywhere else the two settings change nothing.
+In that subreddit the app acts as r/AutoGPT: it reads that repository, and posts without the moderators' switch. Everywhere else the two settings change nothing. Setting `testRepository` to `off` ends test mode.
 
-`npx devvit logs <subreddit>` streams the app's log: one JSON line per decision, such as `posted`, `edited`, `gone`, `noted` and `github_refused`. Each read of GitHub logs the running count of reads and refusals.
+`npx devvit logs <subreddit>` streams the app's log: one JSON line per decision, such as `posted`, `edited`, `gone`, `crossposted`, `noted` and `github_refused`. Each read of GitHub logs the running count of reads and refusals.
 
-### Turning it off
+Crossposts, a post removed by hand and a reinstall are covered by the unit tests only.
 
-Moderators turn off "Post releases automatically" in the app's settings. Uninstalling also stops it, but deletes its records.
+### Pausing it
+
+Anyone on the team can stop the app in every subreddit, without being a moderator anywhere:
+
+```sh
+npx devvit settings set paused   # answer on to pause it; any other answer lets it run
+```
+
+While it's paused, the schedule, **Check releases now** and **Sync a release post** do nothing, and **Remove a release post** still works. A subreddit's moderators can also turn off "Post releases automatically" there. Uninstalling stops it too, but deletes its records.
+
+### If GitHub limits reads
+
+Only r/AutoGPT's install reads GitHub, 4 times an hour, with no token. If the log shows `github_refused` more than now and then, make a fine-grained token under a team GitHub account, with read-only access to public repositories and nothing else, and give it to the app as its one secret:
+
+```sh
+npx devvit settings set githubToken
+```
+
+A token GitHub rejects is dropped, and the read is made without it.

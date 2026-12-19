@@ -9,6 +9,11 @@ const config = JSON.parse(readFileSync(new URL("../devvit.json", import.meta.url
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
 describe("devvit.json", () => {
+  it("names the app autogpt-official-bot, a name Devvit accepts", () => {
+    expect(config.name).toBe("autogpt-official-bot");
+    expect(config.name).toMatch(/^[a-z][a-z0-9-]{2,19}$/);
+  });
+
   it("asks for Redis, the Reddit API and fetch to api.github.com only", () => {
     expect(config.permissions).toEqual({ http: { enable: true, domains: ["api.github.com"] }, redis: true, reddit: true });
   });
@@ -42,10 +47,14 @@ describe("devvit.json", () => {
     expect(Object.fromEntries(Object.entries(subreddit).map(([key, value]) => [key, (value as { defaultValue: unknown }).defaultValue]))).toEqual(
       DEFAULTS,
     );
-    expect(config.settings.global).toMatchObject({
-      testSubreddit: { type: "string", defaultValue: "" },
-      releasesTestRepository: { type: "string", defaultValue: "" },
+    expect(config.settings.global).toEqual({
+      githubToken: expect.objectContaining({ type: "string", isSecret: true }),
+      paused: expect.objectContaining({ type: "string", defaultValue: "" }),
+      testSubreddit: expect.objectContaining({ type: "string", defaultValue: "" }),
+      testRepository: expect.objectContaining({ type: "string", defaultValue: "" }),
     });
+    // Devvit refuses a secret with a default.
+    expect(config.settings.global.githubToken).not.toHaveProperty("defaultValue");
   });
 
   it("runs the bundle the build writes", () => {

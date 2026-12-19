@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
-import { HOUR, type Deps, type Where } from "../src/env";
-import type { PostState, RedditApi } from "../src/reddit";
-import { REPOSITORY } from "../src/releases/render";
+import { HOUR, type Deps } from "../src/env";
+import type { OwnPost, PostState, RedditApi } from "../src/reddit";
+import { REPOSITORY } from "../src/github";
 import { ENDPOINTS, handle } from "../src/router";
 
-// GitHub's REST API and one subreddit, in memory.
+// GitHub's REST API and Reddit, in memory.
 
 export const NOW = Date.parse("2026-12-19T12:00:00Z");
 export const TAG = "autogpt-platform-beta-v0.12.5";
@@ -30,8 +30,8 @@ export interface FakeRelease {
   published_at: string | null;
 }
 
-function json(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+function json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", ...headers } });
 }
 
 export class FakeGitHub {
@@ -39,6 +39,10 @@ export class FakeGitHub {
   releases: FakeRelease[] = [];
   // An HTTP status every request gets, or "timeout" for no answer.
   failing: number | "timeout" | null = null;
+  // Headers sent with a failing status, such as when to try again.
+  failingHeaders: Record<string, string> = {};
+  // Answer any request that has a token with 401.
+  rejectTokens = false;
   // Tags the list leaves out while a read by tag still finds them.
   unlisted = new Set<string>();
   requests: { url: string; headers: Record<string, string> }[] = [];
@@ -75,9 +79,11 @@ export class FakeGitHub {
   }
 
   fetch = async (input: string, init?: RequestInit): Promise<Response> => {
-    this.requests.push({ url: input, headers: { ...(init?.headers as Record<string, string>) } });
+    const headers = { ...(init?.headers as Record<string, string>) };
+    this.requests.push({ url: input, headers });
     if (this.failing === "timeout") throw new TypeError("fetch failed");
-    if (this.failing !== null) return json({ message: "API rate limit exceeded" }, this.failing);
+    if (this.failing !== null) return json({ message: "API rate limit exceeded" }, this.failing, this.failingHeaders);
+    if (this.rejectTokens && headers.Authorization) return json({ message: "Bad credentials" }, 401);
     const url = new URL(input);
     if (url.host !== "api.github.com") throw new Error(`unexpected host ${url.host}`);
     // Without a token GitHub shows no drafts.
@@ -103,12 +109,16 @@ export interface FakePost {
   title: string;
   body: string;
   flairId?: string;
+  createdAt: number;
   removed: boolean;
   removedBy?: string;
+  // The post this one is a crosspost of.
+  crosspostOf?: string;
   edits: number;
 }
 
 export class FakeReddit implements RedditApi {
+  // Oldest first.
   posts = new Map<string, FakePost>();
   // In display order.
   highlights: { postId: string; until: Date }[] = [];
@@ -117,13 +127,29 @@ export class FakeReddit implements RedditApi {
   userFlairs = [{ id: "flair-bot", text: "Bot" }];
   userFlair = new Map<string, string>();
   moderators = new Set(["t2_testuser"]);
-  username = "autogpt-releases";
+  username = "autogpt-official-bot";
   // Calls that throw. "submit-lost" posts, then throws, as if the answer was lost.
   failures = new Set<string>();
   // How a new post arrives: up, or held by a filter.
   heldBy: string | null = null;
   calls: string[] = [];
   #nextPost = 1;
+
+  constructor(readonly clock: { now: number }) {}
+
+  #add(post: { subredditName: string; title: string; body: string; flairId?: string; crosspostOf?: string }): string {
+    const id = `t3_p${this.#nextPost++}`;
+    this.posts.set(id, {
+      ...post,
+      id,
+      author: this.username,
+      createdAt: this.clock.now,
+      removed: this.heldBy !== null,
+      removedBy: this.heldBy ?? undefined,
+      edits: 0,
+    });
+    return id;
+  }
 
   #step(call: string): void {
     this.calls.push(call);
@@ -167,27 +193,24 @@ export class FakeReddit implements RedditApi {
 
   async submit(subredditName: string, title: string, body: string, flairId?: string): Promise<string> {
     this.#step("submit");
-    const id = `t3_p${this.#nextPost++}`;
-    this.posts.set(id, {
-      id,
-      subredditName,
-      author: this.username,
-      title,
-      body,
-      flairId,
-      removed: this.heldBy !== null,
-      removedBy: this.heldBy ?? undefined,
-      edits: 0,
-    });
+    const id = this.#add({ subredditName, title, body, flairId });
     if (this.failures.has("submit-lost")) throw new Error("no answer");
     return id;
   }
 
-  async findOwnPost(subredditName: string, username: string, title: string): Promise<string | undefined> {
-    this.#step("findOwnPost");
+  async crosspost(subredditName: string, postId: string, title: string, flairId?: string): Promise<string> {
+    this.#step("crosspost");
+    this.post(postId);
+    return this.#add({ subredditName, title, body: "", flairId, crosspostOf: postId });
+  }
+
+  async ownPosts(username: string): Promise<OwnPost[]> {
+    this.#step("ownPosts");
     return [...this.posts.values()]
+      .filter((post) => post.author === username)
       .reverse()
-      .find((post) => post.author === username && post.subredditName.toLowerCase() === subredditName.toLowerCase() && post.title === title)?.id;
+      .slice(0, 100)
+      .map(({ id, subredditName, title, createdAt, removed, crosspostOf }) => ({ id, subredditName, title, createdAt, removed, crosspostOf }));
   }
 
   async readPost(postId: string): Promise<PostState> {
@@ -252,15 +275,14 @@ export interface World {
   github: FakeGitHub;
   reddit: FakeReddit;
   deps: Deps;
-  where: Where;
 }
 
 export function makeWorld(repository = REPOSITORY): World {
   const clock = { now: NOW };
   const github = new FakeGitHub(clock, repository);
-  const reddit = new FakeReddit();
+  const reddit = new FakeReddit(clock);
   const deps: Deps = { fetch: github.fetch, now: () => clock.now, reddit };
-  return { clock, github, reddit, deps, where: { subredditName: "testsub", subredditId: "t5_testsub" } };
+  return { clock, github, reddit, deps };
 }
 
 // One run of the schedule, the given minutes after the last.
