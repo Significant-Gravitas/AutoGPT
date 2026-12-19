@@ -1,6 +1,6 @@
 import { fonts } from "@/components/styles/fonts";
 import type { Metadata, Viewport } from "next";
-import React from "react";
+import React, { Suspense } from "react";
 
 import "./globals.css";
 
@@ -117,10 +117,14 @@ export default async function RootLayout({
         ) : null}
         <ErrorBoundary context="application">
           <Providers>
-            <SetupAnalytics
-              host={host}
-              ga={{ gaId: environment.getGAMeasurementID() }}
-            />
+            {/* It reads the search params, which asks for a boundary of its
+                own wherever this layout is prerendered. */}
+            <Suspense fallback={null}>
+              <SetupAnalytics
+                host={host}
+                ga={{ gaId: environment.getGAMeasurementID() }}
+              />
+            </Suspense>
             <div className="flex min-h-screen flex-col items-stretch justify-items-stretch supports-[min-height:100dvh]:min-h-dvh">
               {children}
 
