@@ -29,6 +29,7 @@ from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_server import (
     EXTERNAL_USE_EXCLUSIONS,
     META_KEY_REQUIRED_SCOPES,
+    OPEN_TO_ANY_ROLE,
     UNSCOPED_EXTERNAL_TOOLS,
     WELL_KNOWN_PROTECTED_RESOURCE_PATH,
     TenantedAccessToken,
@@ -459,21 +460,23 @@ ROLE_CHECKED_TOOLS = {
     "resume_schedule",
     "run_agent",
     "setup_agent_webhook_trigger",
+    "share_run",
     "view_agent_output",
 }
 
 
 def test_the_tools_on_workflows_runs_library_and_schedules_check_the_role():
-    checked = {
+    on_resources = {
         name
         for name, tool in TOOL_REGISTRY.items()
         if tool.allow_external_use[0]
         and acts_on_resources([p.value for p in tool.allow_external_use[1] or []])
     }
 
-    assert checked == ROLE_CHECKED_TOOLS
+    assert on_resources - set(OPEN_TO_ANY_ROLE) == ROLE_CHECKED_TOOLS
+    assert set(OPEN_TO_ANY_ROLE) <= on_resources
     # Every tool that names one of the organization's rows is among them.
-    assert set(TENANTED_ARGS) <= checked
+    assert set(TENANTED_ARGS) <= on_resources
 
 
 async def test_a_role_that_covers_only_billing_cannot_call_a_tool_on_workflows(
