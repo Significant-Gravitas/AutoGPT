@@ -4,6 +4,14 @@ import base64
 import re
 from typing import Any, Literal
 
+from aiohttp import (
+    ClientConnectionError,
+    ClientHandlerType,
+    ClientOSError,
+    ClientRequest,
+    ClientResponse,
+    ServerDisconnectedError,
+)
 from pydantic import ValidationError, field_validator
 
 from backend.blocks.zendesk._config import ZendeskCredentials
@@ -76,8 +84,8 @@ class ZendeskClient:
         self._requests = Requests(
             raise_for_status=False, retry_max_attempts=MAX_ATTEMPTS
         )
-        # A comment or a new ticket goes out once: a 5xx after Zendesk saved it
-        # would otherwise post it twice.
+        # A comment or a new ticket goes out once: a 5xx or a dropped connection
+        # after Zendesk saved it would otherwise post it twice (see _no_resend).
         self._once = Requests(raise_for_status=False, retry_max_attempts=1)
 
     async def search_tickets(
@@ -159,8 +167,8 @@ class ZendeskClient:
         params: dict[str, Any] | None = None,
         retry: bool = False,
     ) -> Any:
-        transport = self._requests if method == "GET" or retry else self._once
-        response = await transport.request(
+        once = method != "GET" and not retry
+        response = await (self._once if once else self._requests).request(
             method,
             f"{self._base}{path}",
             headers={
@@ -170,6 +178,8 @@ class ZendeskClient:
             },
             json=json,
             params=params,
+            # Requests passes this on to aiohttp, whose own resend it stops.
+            **({"middlewares": (_no_resend,)} if once else {}),
         )
         if response.ok:
             return response.json() if response.content else None
@@ -196,6 +206,25 @@ def account_host(scope: str | None) -> str:
             "yourcompany.zendesk.com."
         )
     return host
+
+
+async def _no_resend(
+    request: ClientRequest, handler: ClientHandlerType
+) -> ClientResponse:
+    """Send a request once, even over a connection that drops.
+
+    aiohttp sends an idempotent method again after a dropped connection
+    (``ServerDisconnectedError`` or ``ClientOSError``), PUT included, and
+    ``retry_max_attempts`` does not reach that. A comment rides on a PUT, so
+    when Zendesk saves it and the response is lost, the resend posts it twice.
+    Raised as a plain ``ClientConnectionError``, the drop is not resent.
+    """
+    try:
+        return await handler(request)
+    except (ServerDisconnectedError, ClientOSError) as error:
+        raise ClientConnectionError(
+            f"Zendesk's connection dropped before it answered: {error}"
+        ) from error
 
 
 def _error_message(status: int, body: bytes) -> str:
