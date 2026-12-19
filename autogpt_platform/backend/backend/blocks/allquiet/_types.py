@@ -5,9 +5,47 @@ validated straight off the wire.
 """
 
 from enum import Enum
-from typing import Optional
+from typing import Any, Optional
+
+from pydantic import model_validator
+from pydantic.fields import FieldInfo
+from pydantic_core import PydanticUndefined
 
 from backend.sdk import BaseModel, Field
+
+
+class _ResponseModel(BaseModel):
+    """Base for All Quiet response models.
+
+    The Public API documents many fields as nullable, but the blocks'
+    output contract types them as plain ``str`` / ``list[...]`` with
+    defaults. A default only covers a missing key, so an explicit
+    ``null`` (e.g. ``"avatarUrl": null`` for a user with no profile
+    photo) failed validation and took down the whole response. Map
+    ``null`` to the field's default instead; fields whose default is
+    ``None`` (genuinely optional) keep ``None``.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def _nulls_to_defaults(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        for name, field in cls.model_fields.items():
+            key = field.alias if field.alias in data else name
+            if key not in data or data[key] is not None:
+                continue
+            default = _field_default(field)
+            if default is not PydanticUndefined:
+                data[key] = default
+        return data
+
+
+def _field_default(field: FieldInfo) -> Any:
+    if field.default_factory is not None:
+        return field.default_factory()  # type: ignore[call-arg]
+    return field.default
 
 
 class AllQuietRegion(str, Enum):
@@ -63,7 +101,7 @@ class IncidentSortBy(str, Enum):
     TITLE = "Title"
 
 
-class AllQuietEntity(BaseModel):
+class AllQuietEntity(_ResponseModel):
     """A named reference to a team, service or integration."""
 
     id: str = ""
@@ -72,7 +110,7 @@ class AllQuietEntity(BaseModel):
     model_config = {"populate_by_name": True}
 
 
-class AllQuietUser(BaseModel):
+class AllQuietUser(_ResponseModel):
     id: str = ""
     display_name: str = Field(default="", alias="displayName")
     email: str = ""
@@ -81,7 +119,7 @@ class AllQuietUser(BaseModel):
     model_config = {"populate_by_name": True}
 
 
-class IncidentAttribute(BaseModel):
+class IncidentAttribute(_ResponseModel):
     """A key/value pair carried on an incident, e.g. `host: web-01`."""
 
     name: str = ""
@@ -93,7 +131,7 @@ class IncidentAttribute(BaseModel):
     model_config = {"populate_by_name": True}
 
 
-class Incident(BaseModel):
+class Incident(_ResponseModel):
     """An All Quiet incident.
 
     Status and severity live on the incident's event history rather than the
@@ -118,7 +156,7 @@ class Incident(BaseModel):
     model_config = {"populate_by_name": True}
 
 
-class OnCallAvailability(BaseModel):
+class OnCallAvailability(_ResponseModel):
     """One escalation tier a user covers for a team."""
 
     tier: int = 0
@@ -128,7 +166,7 @@ class OnCallAvailability(BaseModel):
     model_config = {"populate_by_name": True}
 
 
-class OnCallShift(BaseModel):
+class OnCallShift(_ResponseModel):
     """A user's on-call coverage for one team at the requested point in time."""
 
     user: Optional[AllQuietUser] = None
@@ -136,7 +174,7 @@ class OnCallShift(BaseModel):
     availabilities: list[OnCallAvailability] = Field(default_factory=list)
 
 
-class Team(BaseModel):
+class Team(_ResponseModel):
     id: str = ""
     display_name: str = Field(default="", alias="displayName")
     time_zone_id: str = Field(default="", alias="timeZoneId")
