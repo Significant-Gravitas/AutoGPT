@@ -1470,9 +1470,11 @@ still closed at once, with or without a renewal.
 
 The shim tries again every 30 seconds until the old token runs out when it
 can't get a new token (a keychain that is locked, the token endpoint out of
-reach), when no answer comes within 30 seconds, and after `INTERNAL_ERROR`. An
-answer that comes after the shim stopped waiting for it is still that
-`REAUTH`'s, and the shim drops it. A platform without `token_refresh` sends no
+reach), when no answer comes within 30 seconds, and after `INTERNAL_ERROR`. The
+30 seconds count from when the last try began, so a `REAUTH` that got no
+answer is sent again as soon as the wait for one is over. An answer that comes
+after the shim stopped waiting for it is still that `REAUTH`'s, and the shim
+drops it. A platform without `token_refresh` sends no
 expiry, and the shim reconnects at 4401, as before.
 
 ---

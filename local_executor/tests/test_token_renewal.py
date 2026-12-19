@@ -12,6 +12,7 @@ import asyncio
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -217,6 +218,75 @@ async def test_a_platform_that_never_could_check_is_asked_until_the_old_token_en
 
     assert renewed is None
     assert ws.reauths
+
+
+# The daemon's own times, read before any test shortens them.
+ANSWER_SECONDS = daemon_module.REAUTH_ANSWER_SECONDS
+RETRY_SECONDS = daemon_module.REAUTH_RETRY_SECONDS
+
+
+def _the_daemons_clock(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The daemon's clock, the test's own: it moves when the daemon sleeps,
+    by as long as it sleeps, and when the test moves it."""
+    clock = SimpleNamespace(now=1_000_000.0)
+    real_sleep = asyncio.sleep
+
+    async def sleep(seconds: float) -> None:
+        clock.now += max(0.0, seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr(
+        daemon_module,
+        "time",
+        SimpleNamespace(time=lambda: clock.now, strftime=time.strftime, localtime=time.localtime),
+    )
+    monkeypatch.setattr(daemon_module.asyncio, "sleep", sleep)
+    return clock
+
+
+class _PlatformOnTheClock(_Socket):
+    """`_Socket` on the daemon's clock: it notes when each REAUTH came, and
+    one it leaves unanswered moves the clock on by the time the daemon waits
+    for an answer, which runs out in a moment of real time."""
+
+    def __init__(self, daemon: ShimDaemon, answer: Any, clock: SimpleNamespace) -> None:
+        super().__init__(daemon, answer)
+        self.clock = clock
+        self.sent_at: list[float] = []
+
+    async def send(self, raw: str) -> None:
+        if json.loads(raw)["type"] == MessageType.REAUTH:
+            self.sent_at.append(self.clock.now)
+            if self.answer is None:
+                self.clock.now += ANSWER_SECONDS
+        await super().send(raw)
+
+
+@pytest.mark.parametrize("platform", ["answers nothing", "cannot check the token"])
+async def test_a_renewal_is_tried_once_a_retry_interval_until_the_old_token_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    """Tries are REAUTH_RETRY_SECONDS apart, from when each began. A try the
+    platform never answered had already waited REAUTH_ANSWER_SECONDS for it,
+    and the whole interval after that put such tries twice as far apart:
+    half as many before the old token ran out, and the last one could be
+    lost. One the platform answers at once still waits out the interval."""
+    clock = _the_daemons_clock(monkeypatch)
+    monkeypatch.setattr(daemon_module, "REAUTH_RETRY_SECONDS", RETRY_SECONDS)
+    monkeypatch.setattr(daemon_module, "REAUTH_ANSWER_SECONDS", 0.01)
+    daemon = _daemon(tmp_path)
+    answer = None if platform == "answers nothing" else _could_not_check
+    ws = _PlatformOnTheClock(daemon, answer, clock)
+    daemon._ws = ws
+    _tokens(daemon, monkeypatch, "new-token")
+    start = clock.now
+
+    renewed = await asyncio.wait_for(
+        daemon._renew_access_token(ws, int(start + 4 * RETRY_SECONDS)), timeout=10
+    )
+
+    assert renewed is None
+    assert [at - start for at in ws.sent_at] == [n * RETRY_SECONDS for n in range(4)]
 
 
 async def test_an_answer_that_comes_after_the_wait_goes_nowhere(

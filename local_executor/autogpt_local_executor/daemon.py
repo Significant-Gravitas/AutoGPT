@@ -163,9 +163,10 @@ STATUS_INTERVAL_SECONDS: float = 30.0
 # so that a fleet signed in together does not refresh together.
 REAUTH_LEAD_SECONDS: float = 300.0
 REAUTH_SPREAD_SECONDS: float = 60.0
-# How long the platform has to answer a REAUTH, and how long to wait before
-# trying again when the new token could not be had (a locked keychain, the
-# token endpoint out of reach).
+# How long the platform has to answer a REAUTH, and how far apart tries at a
+# renewal are, each counted from when the last began: when the new token could
+# not be had (a locked keychain, the token endpoint out of reach), no answer
+# came, or the platform could not check the token.
 REAUTH_ANSWER_SECONDS: float = 30.0
 REAUTH_RETRY_SECONDS: float = 30.0
 
@@ -684,6 +685,14 @@ def _folder_not_answering(request_id: str, exc: FolderCheckTimeout) -> ErrorMess
         str(exc),
         details={"reason": "not_answering"},
     )
+
+
+def _until_the_next_reauth(tried_at: float) -> float:
+    """How long to wait before the next try at a renewal: REAUTH_RETRY_SECONDS
+    from when the last try began, so what that try waited for (the token, the
+    platform's answer) counts toward it. Never longer, should the clock have
+    been set back meanwhile."""
+    return min(REAUTH_RETRY_SECONDS, max(0.0, tried_at + REAUTH_RETRY_SECONDS - time.time()))
 
 
 @dataclass
@@ -2567,11 +2576,14 @@ class ShimDaemon:
     async def _renew_access_token(self, ws: Any, expires_at: int) -> int | None:
         """One renewal: the next token (refreshed, or what another session of
         this computer already refreshed), sent as REAUTH, and when the platform
-        says that token runs out. What can pass is tried again every
-        REAUTH_RETRY_SECONDS while the old token lasts: a token that can't be
-        had yet, and a platform that didn't answer in time or couldn't check
-        the token (any ERROR but AUTH_FAILED). None when it can't be done."""
+        says that token runs out. What can pass is tried again while the old
+        token lasts, REAUTH_RETRY_SECONDS after the last try began: a token that
+        can't be had yet, and a platform that didn't answer in time or couldn't
+        check the token (any ERROR but AUTH_FAILED). A try's own wait counts
+        toward that, so one the platform never answered is sent again as soon
+        as the wait for its answer is over. None when it can't be done."""
         while time.time() < expires_at and self._ws is ws:
+            tried_at = time.time()
             try:
                 token = await self._get_access_token(
                     refresh_on_fail=True, rejected_token=self._connection_token
@@ -2583,12 +2595,13 @@ class ShimDaemon:
                 logger.warning("The access token could not be renewed early: %s", exc)
                 return None
             except Exception as exc:
+                wait = _until_the_next_reauth(tried_at)
                 logger.warning(
                     "The access token could not be renewed yet (%s); trying again in %ds",
                     type(exc).__name__,
-                    int(REAUTH_RETRY_SECONDS),
+                    round(wait),
                 )
-                await asyncio.sleep(REAUTH_RETRY_SECONDS)
+                await asyncio.sleep(wait)
                 continue
             if not token or self._ws is not ws:
                 return None
@@ -2614,14 +2627,15 @@ class ShimDaemon:
                     answer.payload.message,
                 )
                 return None
+            wait = _until_the_next_reauth(tried_at)
             logger.warning(
                 "The platform %s; trying again in %ds",
                 "did not answer the access token renewal in time"
                 if answer is None
                 else f"could not take the renewed access token yet ({answer.payload.message})",
-                int(REAUTH_RETRY_SECONDS),
+                round(wait),
             )
-            await asyncio.sleep(REAUTH_RETRY_SECONDS)
+            await asyncio.sleep(wait)
         return None
 
     async def _send_reauth(self, ws: Any, token: str) -> AckMessage | ErrorMessage | None:
