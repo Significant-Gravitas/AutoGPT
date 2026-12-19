@@ -1,5 +1,6 @@
 import type { UIDataTypes, UIMessage, UITools } from "ai";
 import { useMemo } from "react";
+import { getChatReport, getReportText } from "../../../../chatReport";
 import {
   getSentFromMetadata,
   isSessionOpeningMessage,
@@ -43,11 +44,14 @@ export function useMessageRow({
     ? null
     : (getSentFromMetadata(metadata) ??
       (isSessionOpeningMessage(message) ? sessionSentFrom : null));
+  const report = getChatReport(metadata);
 
   return {
     runMetadata,
     runPreview,
     notice,
+    report,
+    reportText: report ? getReportText(message) : "",
     ...rowParts,
     ...compaction,
     sentFrom,

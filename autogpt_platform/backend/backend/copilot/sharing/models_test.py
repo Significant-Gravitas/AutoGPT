@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import pytest
 
 from backend.copilot.model import ChatMessage as ChatMessageDomain
+from backend.copilot.pending_messages import PendingReport, report_block
 from backend.copilot.sharing.models import sanitize_chat_message
 from backend.copilot.sharing.redaction import _redact_secret_keys
 
@@ -206,11 +207,29 @@ class TestSanitizeChatMessage:
             metadata={"file_ids": ["secret-file"], "model": "claude"},
         )
         sanitized = sanitize_chat_message(msg)
-        # SharedChatMessage has no refusal/metadata fields, so they
-        # cannot be exposed via the public payload.
         dumped = sanitized.model_dump()
         assert "refusal" not in dumped
-        assert "metadata" not in dumped
+        assert dumped["metadata"] is None
+
+    def test_a_report_keeps_only_its_sender_title_and_held_flag(self):
+        report = PendingReport(
+            from_session_id="chat-bit", from_name="Bit", title="Bit finished"
+        )
+        block = report_block("Bit finished: the PR is open.")
+        msg = _msg(
+            role="user",
+            content=block,
+            metadata={"report": report.model_dump(), "file_ids": ["secret-file"]},
+        )
+        sanitized = sanitize_chat_message(msg)
+        assert sanitized.metadata == {
+            "report": {"from_name": "Bit", "title": "Bit finished", "held": False}
+        }
+        assert sanitized.content == block
+
+    def test_a_malformed_report_marker_crosses_as_nothing(self):
+        msg = _msg(role="user", content="x", metadata={"report": {"title": 1}})
+        assert sanitize_chat_message(msg).metadata is None
 
     def test_redacts_tool_call_arguments(self):
         msg = _msg(

@@ -59,6 +59,8 @@ While a reply is in progress you can keep sending follow-up messages, which Otto
 
 Neither is configurable.
 
+Reports that an Expert leaves for Otto when it finishes some work don't count toward these. Up to 50 can wait per chat, each for a day, until Otto reads them.
+
 ### Workflows Otto runs for you
 
 In one chat, Otto can run each workflow up to 30 times and set up to 30 schedules for it. Past that, Otto tells you it has reached the maximum for this chat. Self-hosters can change both with `CHAT_MAX_AGENT_RUNS` and `CHAT_MAX_AGENT_SCHEDULES` (default `30` each).

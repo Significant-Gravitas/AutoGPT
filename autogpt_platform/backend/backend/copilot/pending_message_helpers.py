@@ -36,6 +36,7 @@ from backend.copilot.pending_messages import (
     claim_client_message,
     drain_pending_messages,
     drain_pending_or_close,
+    drain_pending_reports,
     finish_despite_cancellation,
     peek_pending_count,
     pending_message_text,
@@ -630,6 +631,7 @@ async def drain_pending_safe(
                     session_id, limit=min(MAX_PENDING_MESSAGES, count - offset)
                 )
             )
+        messages.extend(await drain_pending_reports(session_id))
     except Exception:
         logger.warning(
             "%s drain_pending_messages failed, skipping",
@@ -912,7 +914,7 @@ def drained_rows_entry(
         drainedCount=len(pending),
         messages=[
             StreamPendingDrainedMessage(
-                id=pm.id, content=content_of(pm), metadata=pm.metadata or None
+                id=pm.id, content=content_of(pm), metadata=pm.row_metadata()
             )
             for pm in pending
         ],

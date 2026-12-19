@@ -24,6 +24,7 @@ from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
+from backend.copilot.pending_messages import is_report_row
 from backend.data.db_accessors import chat_db, chat_db_is_local, experts_db, library_db
 from backend.data.graph import GraphSettings
 from backend.data.redis_client import get_redis_async
@@ -459,6 +460,10 @@ class ChatMessage(BaseModel):
     # per-row state can land here without a migration.
     session_id: str | None = None
     metadata: dict | None = None
+
+    def is_typed_by_user(self) -> bool:
+        """A user-role row the user wrote, not a report another chat left."""
+        return self.role == "user" and not is_report_row(self.metadata)
 
     @staticmethod
     def from_db(prisma_message: PrismaChatMessage) -> "ChatMessage":

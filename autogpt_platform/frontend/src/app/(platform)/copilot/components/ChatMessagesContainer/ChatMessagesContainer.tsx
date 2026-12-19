@@ -57,6 +57,7 @@ import {
 } from "./components/PendingUploadMessage";
 import { ThinkingIndicator } from "./components/ThinkingIndicator";
 import { getThinkerHex } from "./thinkerColor";
+import { isTypedByUser } from "../../chatReport";
 import { isSessionOpeningMessage, type SentFrom } from "../../sentFrom";
 import type { PendingUploadSend } from "../../copilotStreamStore";
 import { Clock01Icon } from "@hugeicons/core-free-icons";
@@ -363,8 +364,11 @@ export function ChatMessagesContainer({
   // While a send is still uploading, the placeholder is the last user row.
   const lastUserMessageID = showPendingSend
     ? PENDING_UPLOAD_MESSAGE_ID
-    : (renderRows.findLast((row) => row.role === "user")?.id ?? null);
+    : (renderRows.findLast(isTypedByUser)?.id ?? null);
   const reviewTargets = extractReviewTargets(messages);
+  const reportRecipient = isResolvingExpertIdentity
+    ? null
+    : (expertIdentity?.name ?? "Otto");
 
   // The backend appends a persisted error marker to ``session.messages`` AND
   // yields a ``StreamError`` SSE event on final-failure paths. Both surface
@@ -544,6 +548,7 @@ export function ChatMessagesContainer({
         fileUrlBuilder={fileUrlBuilder}
         onRetry={isLastAssistant ? onRetry : undefined}
         expert={isLastAssistant ? expertIdentity : undefined}
+        reportRecipient={reportRecipient}
       />
     );
   }

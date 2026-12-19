@@ -13,6 +13,11 @@ from typing import Any
 from backend.copilot.expert_kickoff import is_hidden_chat_message
 from backend.copilot.hidden_rows import is_hidden_from_model
 from backend.copilot.model import ChatMessage, ChatSession
+from backend.copilot.pending_messages import (
+    REPORT_METADATA_KEY,
+    PendingReport,
+    is_report_row,
+)
 from backend.copilot.service import strip_injected_context_for_display
 from backend.data.db_accessors import chat_db, experts_db
 from backend.util.truncate import truncate
@@ -365,6 +370,15 @@ def _render(
     if not content.strip():
         return None
 
+    if message.metadata is not None and is_report_row(message.metadata):
+        report = PendingReport.model_validate(message.metadata[REPORT_METADATA_KEY])
+        return ExpertChatMessage(
+            sequence=message.sequence,
+            role="report",
+            content=truncate(content, _MAX_MESSAGE_CHARS),
+            created_at=message.created_at,
+            from_name=report.from_name,
+        )
     return ExpertChatMessage(
         sequence=message.sequence,
         role=message.role,

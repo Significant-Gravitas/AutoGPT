@@ -175,7 +175,7 @@ def user_turn_watermark(session: ChatSession) -> int:
         (
             message.sequence
             for message in session.messages
-            if message.role == "user" and message.sequence is not None
+            if message.is_typed_by_user() and message.sequence is not None
         ),
         default=-1,
     )

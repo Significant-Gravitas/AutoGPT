@@ -252,6 +252,13 @@ async def test_older_rows_and_unstamped_rows_dont_supersede_a_resume(
         _row("assistant", KEEP_GOING_NOTE, SET_AT - timedelta(minutes=20)),
         _row("assistant", "Here is where I got to.", SET_AT + timedelta(minutes=1)),
         _row("user", "no timestamp", None),
+        # A report another chat left is not the user carrying on.
+        ChatMessage(
+            role="user",
+            content="Bit finished.",
+            created_at=SET_AT + timedelta(minutes=2),
+            metadata={"report": {"from_session_id": "bit", "from_name": "Bit"}},
+        ),
     )
     verdict = await fire_verdict("resume", chat, SET_AT)
     assert verdict == FireVerdict(action="fire")

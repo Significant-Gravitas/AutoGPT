@@ -39854,6 +39854,13 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "metadata": {
+            "anyOf": [
+              { "additionalProperties": true, "type": "object" },
+              { "type": "null" }
+            ],
+            "title": "Metadata"
           }
         },
         "type": "object",

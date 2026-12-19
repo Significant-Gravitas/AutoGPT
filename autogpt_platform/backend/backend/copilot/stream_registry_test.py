@@ -31,6 +31,14 @@ def test_tool_display_roundtrips_redis_and_sse():
 def _clear_listener_sessions(mocker):
     mocker.patch("backend.copilot.gate.held.wake", new=AsyncMock())
     mocker.patch.object(stream_registry._notification_bus, "publish", new=AsyncMock())
+    # The turn end's report reads the database; delegation_report_test drives it.
+    mocker.patch.object(
+        stream_registry, "is_result_awaited", new=AsyncMock(return_value=False)
+    )
+    mocker.patch(
+        "backend.copilot.delegation_report.draft_report",
+        new=AsyncMock(return_value=None),
+    )
     stream_registry._listener_sessions.clear()
     yield
     stream_registry._listener_sessions.clear()
