@@ -245,6 +245,23 @@ async def get_spend(
         return 0
 
 
+async def get_reset_count(
+    expert_id: str, window: SpendWindow, now: datetime | None = None
+) -> int:
+    """How many times the owner has reset the window *now* falls in, so far;
+    0 on any read failure."""
+    try:
+        redis = await get_redis_async()
+        value = await redis.get(_resets_key(spend_key(expert_id, window, now)))
+        return int(value or 0)
+    except Exception as e:
+        logger.warning(
+            f"Failed to read the {window} reset count for expert #{expert_id}: "
+            f"{type(e).__name__}: {e}"
+        )
+        return 0
+
+
 def _spend_writes(
     expert_id: str, amount: float, refund_of: SpendReceipt | None
 ) -> list[tuple[str, tuple[str, str, str]]]:

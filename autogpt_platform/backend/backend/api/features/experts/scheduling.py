@@ -22,12 +22,13 @@ from backend.copilot import db as chat_db
 from backend.copilot.dream.registry import sync_expert_scope
 from backend.data.expert_spend import (
     SpendWindow,
+    get_reset_count,
     get_spend,
     get_weekly_spend,
     reset_weekly_spend,
-    spend_key,
     spend_now,
     window_end,
+    window_start,
 )
 from backend.data.model import CredentialsMetaInput
 from backend.data.user import get_user_by_id
@@ -630,7 +631,8 @@ async def _enforce_short_windows(user_id: str, expert: prisma.models.Expert) -> 
     pause the schedules: the counter restarts on its own when the window
     rolls over, so runs resume then (or at once on the owner's reset), and
     the blocked fires are simply skipped. A run already started isn't
-    checked here. One thread message per window.
+    checked here. One thread message per window, and one more each time the
+    owner resets it.
 
     The spend and the message read one clock, taken before the reads, so a
     read that runs past the end of a window is reported as that window's."""
@@ -663,12 +665,18 @@ async def _post_window_message(
     now: datetime,
 ) -> None:
     """Tell the owner a short limit stopped a run, in the window *now* falls
-    in, the one its spend was read from. Deduped per expert per window bucket
-    via the deterministic message id; never raises."""
+    in, the one its spend was read from. Deduped via the deterministic
+    message id: once per expert per window, and once more each time the
+    owner resets it there, so a limit reset and used up again in the same
+    window is said again. Never raises."""
     label = _WINDOW_LABELS[window]
-    bucket = spend_key(expert.id, window, now).rsplit(":", 1)[-1]
+    bucket = window_start(window, now).isoformat()
+    resets_so_far = await get_reset_count(expert.id, window, now)
     message_id = str(
-        uuid.uuid5(_POST_NAMESPACE, f"budget-{window}:{expert.id}:{bucket}")
+        uuid.uuid5(
+            _POST_NAMESPACE,
+            f"budget-{window}:{expert.id}:{bucket}:{resets_so_far}",
+        )
     )
     resets = window_end(window, now).strftime("%H:%M UTC")
     content = (

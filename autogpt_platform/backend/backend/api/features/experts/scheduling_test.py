@@ -482,6 +482,7 @@ def _gate_mocks(mocker, row, spends: dict[str, int]):
         "get_weekly_spend",
         new=AsyncMock(return_value=spends.get("week", 0)),
     )
+    mocker.patch.object(scheduling, "get_reset_count", new=AsyncMock(return_value=0))
     pause = mocker.patch.object(
         scheduling, "pause_expert_schedules", new=AsyncMock(return_value=True)
     )
