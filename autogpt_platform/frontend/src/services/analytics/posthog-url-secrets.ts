@@ -22,9 +22,10 @@ type LandingStore = Pick<PostHogInterface, "get_property" | "on" | "register">;
  * token, a one-time code, an address or password a form put in its URL) in
  * every property of the event, its person properties and initial-URL ones
  * included, wherever they appear: `$current_url`, `$referrer`,
- * `$initial_current_url`, an element's `attr__href`. The rest of each URL is
- * kept (url-secrets.ts). A replay's recording is masked as it is recorded
- * (posthog-replay-masking.ts), so it is passed on as it is.
+ * `$initial_current_url`, an element's `attr__href`, and the page URLs that
+ * key a heatmap's data. The rest of each URL is kept (url-secrets.ts). A
+ * replay's recording is masked as it is recorded (posthog-replay-masking.ts),
+ * so it is passed on as it is.
  */
 export function scrubURLSecrets(
   event: CaptureResult | null,
@@ -93,9 +94,20 @@ function scrub(value: unknown, depth = 0): unknown {
   }
   if (Array.isArray(value)) return value.map((item) => scrub(item, depth + 1));
   if (!isPlainObject(value)) return value;
-  return Object.fromEntries(
-    Object.entries(value).map(([name, item]) => [name, scrub(item, depth + 1)]),
-  );
+  // Two URLs that mask to one key are the same page, so their values are
+  // joined: a heatmap's click lists would otherwise keep only the last.
+  const scrubbed = new Map<string, unknown>();
+  for (const [name, item] of Object.entries(value)) {
+    const key = redactURLSecrets(name);
+    const masked = scrub(item, depth + 1);
+    const taken = scrubbed.get(key);
+    if (Array.isArray(taken) && Array.isArray(masked)) {
+      for (const entry of masked) taken.push(entry);
+    } else {
+      scrubbed.set(key, masked);
+    }
+  }
+  return Object.fromEntries(scrubbed);
 }
 
 function isPlainObject(value: object) {
