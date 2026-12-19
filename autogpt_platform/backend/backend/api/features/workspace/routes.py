@@ -100,10 +100,18 @@ async def get_chat_link_org_id(
 
     The workspace is the user's own, in every organization, so listing and
     renaming files never needed one. Only the files' chat links do: a refusal
-    here costs the links, never the request."""
+    here, or a lookup that failed, costs the links, never the request. Signing
+    in is checked apart from this, by ``get_unbanned_jwt_payload``."""
     try:
         context = await get_rollout_request_context(request, jwt_payload)
     except fastapi.HTTPException:
+        return None
+    except Exception:
+        logger.warning(
+            "Could not resolve the organization for the files' chat links; "
+            "listing them without links",
+            exc_info=True,
+        )
         return None
     return context.org_id
 

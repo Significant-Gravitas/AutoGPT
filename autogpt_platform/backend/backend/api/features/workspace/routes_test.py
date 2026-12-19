@@ -1688,6 +1688,34 @@ def test_list_files_without_an_organization_names_experts_and_links_no_chat(
     mock_sources.assert_not_called()
 
 
+@pytest.mark.asyncio
+async def test_chat_links_use_the_organization_the_chat_page_resolves():
+    context = MagicMock(org_id="org-1")
+    with patch(
+        f"{_ROUTES}.get_rollout_request_context", AsyncMock(return_value=context)
+    ):
+        assert await get_chat_link_org_id(MagicMock(), {"sub": "u-1"}) == "org-1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        fastapi.HTTPException(status_code=403, detail="Not a member"),
+        RuntimeError("the organization lookup failed"),
+    ],
+    ids=["refused", "lookup failed"],
+)
+async def test_files_never_wait_on_the_organization_their_chat_links_need(failure):
+    """Listing and renaming files never needed an organization, so neither a
+    refusal nor a lookup that failed may fail them: the files get no chat
+    links instead."""
+    with patch(
+        f"{_ROUTES}.get_rollout_request_context", AsyncMock(side_effect=failure)
+    ):
+        assert await get_chat_link_org_id(MagicMock(), {"sub": "u-1"}) is None
+
+
 @patch("backend.api.features.workspace.routes.get_chat_session_sources")
 @patch("backend.api.features.workspace.routes.get_or_create_workspace")
 @patch("backend.api.features.workspace.routes.WorkspaceManager")
