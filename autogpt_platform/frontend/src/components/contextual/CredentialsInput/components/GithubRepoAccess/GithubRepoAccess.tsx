@@ -16,7 +16,7 @@ interface Props {
 // installs, and for servers set up without an app.
 export function GithubRepoAccess({ credentialId, className }: Props) {
   const { data } = useGetV1ListGithubInstallations(credentialId, {
-    query: { select: okData, retry: false },
+    query: { select: okData, retry: false, refetchOnWindowFocus: "always" },
   });
 
   if (!data?.is_app_connection || !data.install_url) return null;

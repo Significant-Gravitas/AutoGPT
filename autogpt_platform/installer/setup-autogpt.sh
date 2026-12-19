@@ -367,30 +367,46 @@ init_env() {
 }
 
 # Set KEY=VALUE in an env file: replace the first KEY= line, else append one.
-# The value goes in through the environment, so no character in it is special.
+# The value is written double-quoted with \ and " escaped, which Docker Compose
+# and python-dotenv both read back as the same text. A value with a $ (both
+# would expand it differently) or a line break cannot be stored faithfully, so
+# it is refused. The file is replaced in one step, so a failed write leaves the
+# old one untouched, and the new one is owner-only.
 set_env_value() {
     local file="$1" key="$2" value="$3" tmp
-    tmp="$(mktemp)" || return 1
+    case "$value" in
+        *'$'* | *$'\n'* | *$'\r'*)
+            echo "The value for $key has a \$ or a line break, which a .env file cannot hold safely." >&2
+            return 1 ;;
+    esac
+    tmp="$(mktemp "$file.XXXXXX")" || return 1
     if SET_ENV_KEY="$key" SET_ENV_VALUE="$value" awk '
-        BEGIN { key = ENVIRON["SET_ENV_KEY"]; value = ENVIRON["SET_ENV_VALUE"] }
+        BEGIN {
+            key = ENVIRON["SET_ENV_KEY"]; value = ENVIRON["SET_ENV_VALUE"]
+            gsub(/\\/, "\\\\", value); gsub(/"/, "\\\"", value)
+        }
         !done && index($0, key "=") == 1 { print key "=\"" value "\""; done = 1; next }
         { print }
         END { if (!done) print key "=\"" value "\"" }
-    ' "$file" > "$tmp"; then
-        cat "$tmp" > "$file" && rm -f "$tmp"
-    else
-        rm -f "$tmp"
-        return 1
+    ' "$file" > "$tmp" && mv -f "$tmp" "$file"; then
+        return 0
     fi
+    rm -f "$tmp"
+    return 1
 }
 
-# Read KEY from an env file; empty when it is missing or blank.
+# Read KEY from an env file as a dotenv reader would; empty when it is missing,
+# blank or an empty pair of quotes.
 get_env_value() {
     local file="$1" key="$2" line
     line="$(grep -m1 "^${key}=" "$file" 2>/dev/null)" || return 0
     line="${line#*=}"
-    line="${line#\"}"; line="${line%\"}"
-    printf '%s' "$line"
+    case "$line" in
+        \"*\") line="${line#\"}"; line="${line%\"}"
+            printf '%s' "$line" | sed -e 's/\\\(["\\]\)/\1/g' ;;
+        \'*\') line="${line#\'}"; printf '%s' "${line%\'}" ;;
+        *) printf '%s' "$line" ;;
+    esac
 }
 
 configure_github_app() {
@@ -438,10 +454,16 @@ configure_github_app() {
         return 0
     fi
 
-    set_env_value "$env_file" GITHUB_CLIENT_ID "$client_id" \
-        && set_env_value "$env_file" GITHUB_CLIENT_SECRET "$client_secret" \
-        && set_env_value "$env_file" GITHUB_APP_SLUG "$slug" \
-        || handle_error "Failed to write the GitHub App settings to $env_file"
+    # Stage all three in a copy and swap it in only when every one is written,
+    # so a failure part-way leaves the old file for a clean retry.
+    local staged
+    staged="$(mktemp "$env_file.XXXXXX")" \
+        && cp -p "$env_file" "$staged" \
+        && set_env_value "$staged" GITHUB_CLIENT_ID "$client_id" \
+        && set_env_value "$staged" GITHUB_CLIENT_SECRET "$client_secret" \
+        && set_env_value "$staged" GITHUB_APP_SLUG "$slug" \
+        && mv -f "$staged" "$env_file" \
+        || { rm -f "$staged"; handle_error "Failed to write the GitHub App settings to $env_file"; }
     print_color "GREEN" "✓ GitHub App wired in backend/.env"
 }
 

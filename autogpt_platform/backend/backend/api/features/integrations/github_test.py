@@ -52,9 +52,14 @@ def _github(token: str = "ghu_secret") -> OAuth2Credentials:
     )
 
 
-def _answer(status: int, payload: dict | None = None) -> MagicMock:
+def _answer(
+    status: int, payload: dict | None = None, headers: dict | None = None
+) -> MagicMock:
     return MagicMock(
-        status=status, ok=200 <= status < 300, json=MagicMock(return_value=payload)
+        status=status,
+        ok=200 <= status < 300,
+        json=MagicMock(return_value=payload),
+        headers=headers or {},
     )
 
 
@@ -187,6 +192,56 @@ def test_github_errors_say_what_helps(status, expected):
     assert resp.status_code == expected
     if expected == 409:
         assert "Reconnect GitHub" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "status, headers",
+    [
+        (429, {}),
+        (403, {"retry-after": "30"}),
+        (403, {"x-ratelimit-remaining": "0"}),
+    ],
+)
+def test_rate_limits_are_retryable_not_a_reason_to_reconnect(status, headers):
+    with (
+        patch(_CREDS) as creds,
+        patch(_REQUESTS, _requests(_answer(status, headers=headers))),
+    ):
+        creds.get = AsyncMock(return_value=_github())
+        resp = client.get(URL)
+
+    assert resp.status_code == 429
+    assert "Reconnect" not in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_a_throttled_token_refresh_is_retryable(status):
+    with patch(_CREDS) as creds:
+        creds.get = AsyncMock(side_effect=HTTPClientError("slow down", status))
+        resp = client.get(URL)
+
+    assert resp.status_code == 429
+    assert "Reconnect" not in resp.json()["detail"]
+
+
+def test_every_page_of_installations_is_fetched():
+    def install(n: int) -> dict:
+        return {"id": n, "account": {"login": f"a{n}"}, "repository_selection": "all"}
+
+    first = _answer(
+        200, {"total_count": 101, "installations": [install(n) for n in range(100)]}
+    )
+    second = _answer(200, {"total_count": 101, "installations": [install(100)]})
+    http = MagicMock()
+    http.get = AsyncMock(side_effect=[first, second])
+    with patch(_CREDS) as creds, patch(_REQUESTS, MagicMock(return_value=http)):
+        creds.get = AsyncMock(return_value=_github())
+        resp = client.get(URL)
+
+    assert resp.status_code == 200
+    assert [i["id"] for i in resp.json()["installations"]] == list(range(101))
+    pages = [c.kwargs["params"]["page"] for c in http.get.await_args_list]
+    assert pages == ["1", "2"]
 
 
 def test_a_refused_token_refresh_says_to_reconnect():

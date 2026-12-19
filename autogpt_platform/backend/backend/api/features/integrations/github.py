@@ -26,6 +26,24 @@ _INSTALLATIONS_URL = "https://api.github.com/user/installations"
 # GitHub App user tokens start with this; OAuth App and personal tokens do not.
 _APP_TOKEN_PREFIX = "ghu_"
 _UNREACHABLE = (HTTPServerError, aiohttp.ClientError, TimeoutError)
+_PAGE_SIZE = 100
+# A user is never installed on this many accounts; the cap only stops a loop
+# if GitHub keeps answering with full pages.
+_MAX_PAGES = 10
+_RECONNECT = "GitHub didn't accept this connection. Reconnect GitHub and try again."
+_THROTTLED = "GitHub is limiting requests right now. Try again in a minute."
+
+
+def _throttled(response) -> bool:
+    """GitHub signals a primary or secondary rate limit with a 429, or a 403
+    that carries a retry delay or no requests remaining. A plain 403 is a
+    refused credential."""
+    if response.status == 429:
+        return True
+    return response.status == 403 and (
+        response.headers.get("retry-after") is not None
+        or response.headers.get("x-ratelimit-remaining") == "0"
+    )
 
 
 class GithubInstallation(BaseModel):
@@ -68,34 +86,43 @@ async def list_github_installations(
             install_url=url, is_app_connection=False, installations=[]
         )
     assert isinstance(credential, OAuth2Credentials)
-    try:
-        response = await Requests(raise_for_status=False).get(
-            _INSTALLATIONS_URL,
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {credential.access_token.get_secret_value()}",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-            params={"per_page": "100"},
-        )
-    except _UNREACHABLE as e:
-        logger.warning(f"GitHub is unreachable: {type(e).__name__}")
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="GitHub isn't answering right now. Try again in a minute.",
-        )
-    if response.status in (401, 403):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="GitHub didn't accept this connection. Reconnect GitHub and "
-            "try again.",
-        )
-    if not response.ok:
-        logger.warning(f"GitHub refused to list installations ({response.status})")
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Couldn't load your GitHub installations. Try again.",
-        )
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {credential.access_token.get_secret_value()}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    items: list[dict] = []
+    for page in range(1, _MAX_PAGES + 1):
+        try:
+            response = await Requests(raise_for_status=False).get(
+                _INSTALLATIONS_URL,
+                headers=headers,
+                params={"per_page": str(_PAGE_SIZE), "page": str(page)},
+            )
+        except _UNREACHABLE as e:
+            logger.warning(f"GitHub is unreachable: {type(e).__name__}")
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="GitHub isn't answering right now. Try again in a minute.",
+            )
+        if _throttled(response):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=_THROTTLED
+            )
+        if response.status in (401, 403):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_RECONNECT)
+        if not response.ok:
+            logger.warning(f"GitHub refused to list installations ({response.status})")
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Couldn't load your GitHub installations. Try again.",
+            )
+        body = response.json()
+        batch = body.get("installations", [])
+        items.extend(batch)
+        total = body.get("total_count")
+        if len(batch) < _PAGE_SIZE or (isinstance(total, int) and len(items) >= total):
+            break
     return GithubInstallationsResponse(
         install_url=url,
         is_app_connection=True,
@@ -105,7 +132,7 @@ async def list_github_installations(
                 account=str((item.get("account") or {}).get("login") or "unknown"),
                 repository_selection=str(item.get("repository_selection") or "all"),
             )
-            for item in response.json().get("installations", [])
+            for item in items
             if item.get("id") is not None
         ],
     )
@@ -124,13 +151,14 @@ async def _github_credential(user_id: str, cred_id: str) -> Credentials:
             if is_sdk_default(cred_id)
             else await creds_manager.get(user_id, cred_id)
         )
-    except HTTPClientError:
+    except HTTPClientError as e:
+        if e.status_code in (403, 429):
+            # Throttled, not refused: reconnecting would not help.
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=_THROTTLED
+            )
         # Refreshing the token failed: GitHub no longer accepts this sign-in.
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="GitHub didn't accept this connection. Reconnect GitHub and "
-            "try again.",
-        )
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_RECONNECT)
     except _UNREACHABLE:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,

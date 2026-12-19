@@ -14,7 +14,7 @@ done
 print_color() { printf '%s\n' "$2"; }
 handle_error() {
 	printf 'handle_error: %s\n' "$1" >&2
-	return 1
+	exit 1 # like the installer's, which stops the run
 }
 
 failures=0
@@ -33,9 +33,8 @@ new_repo() {
 	mkdir -p "${REPO_DIR}/autogpt_platform/backend"
 	ENV_FILE="${REPO_DIR}/autogpt_platform/backend/.env"
 	printf 'A=1\nGITHUB_CLIENT_ID=\nGITHUB_CLIENT_SECRET=\nGITHUB_APP_SLUG=\nB=2\n' >"${ENV_FILE}"
-	GITHUB_CLIENT_ID_ARG=""
-	GITHUB_CLIENT_SECRET_ARG=""
-	GITHUB_APP_SLUG_ARG=""
+	# Exported because configure_github_app, loaded through eval above, reads them.
+	export GITHUB_CLIENT_ID_ARG="" GITHUB_CLIENT_SECRET_ARG="" GITHUB_APP_SLUG_ARG=""
 }
 
 # set_env_value replaces a blank line in place and leaves the rest alone.
@@ -54,10 +53,26 @@ set_env_value "${ENV_FILE}" GITHUB_CLIENT_ID "second"
 check "matches the whole key" 'GITHUB_CLIENT_ID_OLD=keep' "$(tail -n1 "${ENV_FILE}")"
 check "reads the value back" 'second' "$(get_env_value "${ENV_FILE}" GITHUB_CLIENT_ID)"
 
-# A secret with characters that are special to sed, awk and the shell is kept as is.
-tricky='p&ss\w/ord$1 "q" #x'
+# A secret with quotes, backslashes and other awkward characters reads back as
+# the same text, from a line a dotenv reader decodes the same way.
+tricky='p&ss\w/ord "q" \\n #x'
 set_env_value "${ENV_FILE}" GITHUB_CLIENT_SECRET "${tricky}"
-check "keeps awkward characters" "\"${tricky}\"" "$(grep '^GITHUB_CLIENT_SECRET=' "${ENV_FILE}" | cut -d= -f2-)"
+check "keeps awkward characters" "${tricky}" "$(get_env_value "${ENV_FILE}" GITHUB_CLIENT_SECRET)"
+check "escapes quotes and backslashes" 'GITHUB_CLIENT_SECRET="p&ss\\w/ord \"q\" \\\\n #x"' \
+	"$(grep '^GITHUB_CLIENT_SECRET=' "${ENV_FILE}")"
+
+# A value that cannot be stored faithfully is refused and the file is left alone.
+before="$(cat "${ENV_FILE}")"
+if set_env_value "${ENV_FILE}" GITHUB_CLIENT_SECRET 'has$dollar' 2>/dev/null; then rc=0; else rc=1; fi
+check "a dollar sign is refused" 1 "${rc}"
+check "a refused value changes nothing" "${before}" "$(cat "${ENV_FILE}")"
+check "no temporary file is left behind" 1 "$(find "$(dirname "${ENV_FILE}")" -type f | wc -l | tr -d ' ')"
+
+# Empty quotes are an empty value, whichever quote is used.
+printf "ONE=''\nTWO=\"\"\nTHREE='x y'\n" >"${ENV_FILE}"
+check "single-quoted empty is empty" '' "$(get_env_value "${ENV_FILE}" ONE)"
+check "double-quoted empty is empty" '' "$(get_env_value "${ENV_FILE}" TWO)"
+check "single-quoted value is unwrapped" 'x y' "$(get_env_value "${ENV_FILE}" THREE)"
 
 # Flags wire all three settings in.
 new_repo flags
@@ -75,6 +90,26 @@ GITHUB_CLIENT_SECRET_ARG="other"
 GITHUB_APP_SLUG_ARG="other"
 configure_github_app </dev/null >/dev/null
 check "an existing setup is left alone" 'Iv1.abc' "$(get_env_value "${ENV_FILE}" GITHUB_CLIENT_ID)"
+
+# Empty quotes in the file do not count as already set up.
+new_repo emptyquotes
+printf "GITHUB_CLIENT_ID=''\n" >"${ENV_FILE}"
+GITHUB_CLIENT_ID_ARG="Iv1.abc"
+GITHUB_CLIENT_SECRET_ARG="s3cret"
+GITHUB_APP_SLUG_ARG="my-autogpt"
+configure_github_app </dev/null >/dev/null
+check "empty quotes are filled in" 'Iv1.abc' "$(get_env_value "${ENV_FILE}" GITHUB_CLIENT_ID)"
+
+# If the last of the three cannot be written, none of them is.
+new_repo atomic
+GITHUB_CLIENT_ID_ARG="Iv1.abc"
+GITHUB_CLIENT_SECRET_ARG="s3cret"
+GITHUB_APP_SLUG_ARG='bad$slug'
+before="$(cat "${ENV_FILE}")"
+if (configure_github_app </dev/null >/dev/null 2>&1); then rc=0; else rc=1; fi
+check "a failed write is reported" 1 "${rc}"
+check "a failed write leaves the old file" "${before}" "$(cat "${ENV_FILE}")"
+check "so a retry is still possible" '' "$(get_env_value "${ENV_FILE}" GITHUB_CLIENT_ID)"
 
 # Nothing is asked, and nothing written, when there is no terminal.
 new_repo quiet

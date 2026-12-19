@@ -44,6 +44,14 @@ function renderIt() {
 }
 
 describe("GithubRepoAccess", () => {
+  it("looks again when the user comes back from installing the app", () => {
+    respondWith(undefined);
+    renderIt();
+    const options = vi.mocked(useGetV1ListGithubInstallations).mock
+      .calls[0][1] as { query?: { refetchOnWindowFocus?: unknown } };
+    expect(options.query?.refetchOnWindowFocus).toBe("always");
+  });
+
   it("links to the install page and lists where the app is installed", () => {
     respondWith({
       install_url: "https://github.com/apps/my-app/installations/new",
