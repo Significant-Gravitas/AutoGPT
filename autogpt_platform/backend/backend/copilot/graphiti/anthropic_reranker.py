@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 from typing import Any
 
 import anthropic
@@ -65,7 +64,10 @@ _SYSTEM = (
 
 def _scores_from(tool_input: Any, count: int) -> list[float]:
     """The ``count`` scores in a tool answer, by passage index; zero for any
-    passage that is missing, repeated badly, out of range or not a number."""
+    passage that is missing, repeated badly, out of range or not a number.
+
+    A score outside 0 to 1 is rejected, not clamped: clamping would rank a
+    malformed ``7`` ahead of a valid ``0.8``."""
     scores = [0.0] * count
     items = tool_input.get("scores") if isinstance(tool_input, dict) else None
     if not isinstance(items, list):
@@ -80,10 +82,12 @@ def _scores_from(tool_input: Any, count: int) -> list[float]:
             or not 0 <= index < count
             or isinstance(score, bool)
             or not isinstance(score, (int, float))
-            or not math.isfinite(score)
+            # Compared as given, never converted first: a huge integer would
+            # overflow ``float`` and NaN/inf fail the range test on their own.
+            or not 0 <= score <= 1
         ):
             continue
-        scores[index] = min(1.0, max(0.0, float(score)))
+        scores[index] = float(score)
     return scores
 
 

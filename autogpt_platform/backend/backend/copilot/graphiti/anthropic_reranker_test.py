@@ -35,11 +35,24 @@ class TestScoresFrom:
     def test_missing_passages_score_zero(self) -> None:
         assert _scores_from({"scores": [{"index": 2, "score": 1}]}, 3) == [0, 0, 1.0]
 
-    def test_scores_are_clamped_to_unit_range(self) -> None:
+    def test_out_of_range_scores_are_zero_not_clamped(self) -> None:
         got = _scores_from(
-            {"scores": [{"index": 0, "score": 7}, {"index": 1, "score": -3}]}, 2
+            {
+                "scores": [
+                    {"index": 0, "score": 7},
+                    {"index": 1, "score": -3},
+                    {"index": 2, "score": 0.8},
+                ]
+            },
+            3,
         )
-        assert got == [1.0, 0.0]
+        assert got == [0.0, 0.0, 0.8]
+
+    def test_boundary_scores_are_kept(self) -> None:
+        got = _scores_from(
+            {"scores": [{"index": 0, "score": 0}, {"index": 1, "score": 1}]}, 2
+        )
+        assert got == [0.0, 1.0]
 
     @pytest.mark.parametrize(
         "item",
@@ -52,6 +65,9 @@ class TestScoresFrom:
             {"index": 0, "score": None},
             {"index": 0, "score": float("nan")},
             {"index": 0, "score": float("inf")},
+            {"index": 0, "score": 10**309},
+            {"index": 0, "score": -(10**309)},
+            {"index": 0, "score": 7},
             {"index": 0},
             "nonsense",
         ],
