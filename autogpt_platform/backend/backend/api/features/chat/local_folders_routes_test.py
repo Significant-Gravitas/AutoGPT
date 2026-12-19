@@ -137,7 +137,12 @@ class _World:
             expected_connection_id="connection-1",
             browse_id="browse-1",
             directory_ref=first,
-            extra_directory_refs=list(extra),
+            extra_directories=[
+                chat_routes.ExtraDirectoryRequest(
+                    browse_id=f"browse-{n}", directory_ref=ref
+                )
+                for n, ref in enumerate(extra, start=2)
+            ],
         )
 
     async def create(self, *extra: str, user_id: str = "user-1"):
@@ -241,7 +246,10 @@ def test_too_many_folders_at_start_is_refused_by_the_request_model():
             expected_connection_id="connection-1",
             browse_id="browse-1",
             directory_ref="dir-1",
-            extra_directory_refs=["a"] * MAX_LOCAL_FOLDERS,
+            extra_directories=[
+                chat_routes.ExtraDirectoryRequest(browse_id="b", directory_ref="a")
+            ]
+            * MAX_LOCAL_FOLDERS,
         )
 
 

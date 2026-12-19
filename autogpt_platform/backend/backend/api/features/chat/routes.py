@@ -591,6 +591,14 @@ class CloudExecutionTargetRequest(BaseModel):
     kind: Literal["cloud"] = "cloud"
 
 
+class ExtraDirectoryRequest(BaseModel):
+    """A folder picked in its own browse, as the folder picker opens a new
+    browse each time."""
+
+    browse_id: str = Field(min_length=1, max_length=256)
+    directory_ref: str = Field(min_length=1, max_length=256)
+
+
 class LocalExecutionTargetRequest(BaseModel):
     kind: Literal["local"] = "local"
     machine_id: str = Field(
@@ -601,15 +609,13 @@ class LocalExecutionTargetRequest(BaseModel):
     expected_connection_id: str = Field(min_length=1, max_length=128)
     browse_id: str = Field(min_length=1, max_length=256)
     directory_ref: str = Field(min_length=1, max_length=256)
-    extra_directory_refs: list[Annotated[str, Field(min_length=1, max_length=256)]] = (
-        Field(
-            default_factory=list,
-            max_length=MAX_LOCAL_FOLDERS - 1,
-            description=(
-                "More folders to start the chat with, picked in the same "
-                "browse as directory_ref, which stays the chat's first folder."
-            ),
-        )
+    extra_directories: list[ExtraDirectoryRequest] = Field(
+        default_factory=list,
+        max_length=MAX_LOCAL_FOLDERS - 1,
+        description=(
+            "More folders to start the chat with. directory_ref stays the "
+            "chat's first folder."
+        ),
     )
 
 
@@ -909,8 +915,7 @@ async def _attach_extra_folders(
     presence: RelayPresence,
     *,
     chat_id: str,
-    browse_id: str,
-    directory_refs: Sequence[str],
+    directories: Sequence[ExtraDirectoryRequest],
     taken_roots: list[str],
     attempted_session_ids: list[str],
 ) -> list[LocalFolderGrant]:
@@ -922,7 +927,7 @@ async def _attach_extra_folders(
     is refused rather than held twice.
     """
     grants: list[LocalFolderGrant] = []
-    for index, directory_ref in enumerate(directory_refs, start=1):
+    for index, directory in enumerate(directories, start=1):
         folder_id = f"f{index}"
         extra_session_id = folder_session_id(chat_id, folder_id)
         attempted_session_ids.append(extra_session_id)
@@ -930,8 +935,8 @@ async def _attach_extra_folders(
             presence,
             session_id=extra_session_id,
             folder_id=folder_id,
-            browse_id=browse_id,
-            directory_ref=directory_ref,
+            browse_id=directory.browse_id,
+            directory_ref=directory.directory_ref,
         )
         if grant.allowed_root in taken_roots:
             raise MachineControlError(
@@ -1036,8 +1041,7 @@ async def _create_local_chat_session(
         extra_grants = await _attach_extra_folders(
             presence,
             chat_id=session_id,
-            browse_id=target.browse_id,
-            directory_refs=target.extra_directory_refs,
+            directories=target.extra_directories,
             taken_roots=[attached.allowed_root],
             attempted_session_ids=extra_session_ids,
         )
