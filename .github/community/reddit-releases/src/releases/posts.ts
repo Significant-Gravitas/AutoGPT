@@ -1,10 +1,13 @@
+import { DAY, HOUR, errorText, log, type Deps, type Where } from "../env";
+import { GitHubError } from "../github";
+import { releaseLock, takeLock } from "../lock";
+import type { PostState } from "../reddit";
 import type { Config } from "./config";
-import { DAY, HOUR, errorText, log, type Deps, type Where } from "./env";
-import { GitHubError, PAGE_SIZE, listReleases, releaseByTag, type Release } from "./github";
+import { PAGE_SIZE, listReleases, releaseByTag, type Release } from "./github";
 import * as notes from "./notes";
-import type { PostState } from "./reddit";
 import { isPlatformTag, render, versionOf, type Rendered } from "./render";
 import {
+  LOCK,
   botFlairSet,
   countRead,
   lastGoodRead,
@@ -13,10 +16,8 @@ import {
   markOutageNoted,
   outageNoted,
   readRecords,
-  releaseLock,
   saveRecord,
   startOutageClock,
-  takeLock,
   type ReleaseRecord,
 } from "./store";
 
@@ -84,7 +85,7 @@ async function appUsername(run: Run): Promise<string> {
 }
 
 async function withLock<T>(deps: Deps, where: Where, config: Config, busy: T, work: (run: Run) => Promise<T>): Promise<T> {
-  const token = await takeLock();
+  const token = await takeLock(LOCK);
   if (!token) {
     log("busy");
     return busy;
@@ -94,7 +95,7 @@ async function withLock<T>(deps: Deps, where: Where, config: Config, busy: T, wo
     const stored = new Map([...records].map(([tag, record]) => [tag, JSON.stringify(record)]));
     return await work({ deps, where, config, records, stored, done: [] });
   } finally {
-    await releaseLock(token);
+    await releaseLock(LOCK, token);
   }
 }
 

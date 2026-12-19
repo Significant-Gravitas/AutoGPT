@@ -1,13 +1,13 @@
 import { redis } from "@devvit/web/server";
 import { createDevvitTest } from "@devvit/test/server/vitest";
 import { describe, expect } from "vitest";
-import { DAY } from "../src/env";
-import { readRecords, saveRecord, type ReleaseRecord } from "../src/store";
-import { ENDPOINTS } from "../src/router";
-import { NOTES, TAG, highlightsNotes, makeWorld, menu, tick, type World } from "./world";
+import { DAY } from "../../src/env";
+import { readRecords, saveRecord, type ReleaseRecord } from "../../src/releases/store";
+import { ENDPOINTS } from "../../src/router";
+import { NOTES, TAG, highlightsNotes, makeWorld, menu, tick, type World } from "../world";
 
-const test = createDevvitTest({ settings: { autoPost: true } });
-const inAutoGPT = createDevvitTest({ subredditName: "AutoGPT", subredditId: "t5_autogpt", settings: { autoPost: true } });
+const test = createDevvitTest({ settings: { releasesAutoPost: true } });
+const inAutoGPT = createDevvitTest({ subredditName: "AutoGPT", subredditId: "t5_autogpt", settings: { releasesAutoPost: true } });
 const TAG_2 = "autogpt-platform-beta-v0.12.6";
 const NO_HIGHLIGHTS = "## 🔥 What's New?\n\n- **#3** - Fix a typo\n";
 
@@ -291,7 +291,7 @@ describe("when something goes wrong", () => {
       await menu(world, ENDPOINTS.syncForm, { tag: TAG });
       expect(post, removedBy).toMatchObject({ removed: false, edits: 1 });
       expect((await record())?.status).toBe("posted");
-      await redis.del("releases");
+      await redis.del("releases:records");
     }
   });
 
@@ -421,11 +421,11 @@ describe("no double posts", () => {
   test("another run holding the lock stops this one before it reads GitHub", async () => {
     const world = makeWorld();
     world.github.add(TAG);
-    await redis.set("lock", "another run");
+    await redis.set("releases:lock", "another run");
     await tick(world);
     expect(world.github.requests).toEqual([]);
     expect((await menu(world, ENDPOINTS.syncForm, { tag: TAG })).showToast).toBe("Another check is running. Try again in a minute.");
-    await redis.del("lock");
+    await redis.del("releases:lock");
     await tick(world);
     expect(world.reddit.own()).toHaveLength(1);
   });
@@ -449,7 +449,7 @@ describe("highlights", () => {
   });
 
   test("are off at 0 days", async ({ mocks }) => {
-    mocks.settings.update({ highlightDays: 0 });
+    mocks.settings.update({ releasesHighlightDays: 0 });
     const world = makeWorld();
     await posted(world);
     expect(world.reddit.count("highlight")).toBe(0);
@@ -459,7 +459,7 @@ describe("highlights", () => {
 
 describe("settings", () => {
   test("posting off reads nothing and posts nothing", async ({ mocks }) => {
-    mocks.settings.update({ autoPost: false });
+    mocks.settings.update({ releasesAutoPost: false });
     const world = makeWorld();
     world.github.add(TAG);
     await tick(world);
@@ -471,7 +471,7 @@ describe("settings", () => {
   });
 
   test("the footer and flair come from the moderators' settings", async ({ mocks }) => {
-    mocks.settings.update({ footer: "Ask in [our thread](https://agpt.co/?from=r-{subreddit}).", postFlair: "release" });
+    mocks.settings.update({ releasesFooter: "Ask in [our thread](https://agpt.co/?from=r-{subreddit}).", releasesFlair: "release" });
     const world = makeWorld();
     const post = await posted(world);
     expect(post.body).toContain("\n\nAsk in [our thread](https://agpt.co/?from=r-testsub).\n\n");
@@ -479,7 +479,7 @@ describe("settings", () => {
   });
 
   test("in the test subreddit the app reads the scratch repository and posts without the switch", async ({ mocks }) => {
-    mocks.settings.update({ autoPost: false, testSubreddit: "r/TestSub", testRepository: "someone/scratch" });
+    mocks.settings.update({ releasesAutoPost: false, testSubreddit: "r/TestSub", releasesTestRepository: "someone/scratch" });
     const world = makeWorld("someone/scratch");
     const post = await posted(world, "autogpt-platform-v9.9.1");
     expect(post.body).toContain("(https://github.com/someone/scratch/releases/tag/autogpt-platform-v9.9.1)");
@@ -487,7 +487,7 @@ describe("settings", () => {
   });
 
   test("anywhere else the test settings change nothing", async ({ mocks }) => {
-    mocks.settings.update({ autoPost: false, testSubreddit: "elsewhere", testRepository: "someone/scratch" });
+    mocks.settings.update({ releasesAutoPost: false, testSubreddit: "elsewhere", releasesTestRepository: "someone/scratch" });
     const world = makeWorld();
     world.github.add(TAG);
     await tick(world);

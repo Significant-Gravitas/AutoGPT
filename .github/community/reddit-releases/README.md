@@ -29,8 +29,8 @@ Moderators change these in the app's settings for their subreddit.
 | --- | --- | --- |
 | Post releases automatically | Off | Off: the app posts nothing by itself, and installing it posts nothing. |
 | Highlight each release post for this many days | 14 | 0 turns highlighting off. |
-| Post flair | `Release` | The text of an existing post flair. |
-| Footer | "Try it on agpt.co, or self-host from GitHub", with links | Markdown, shown below the release notes link. `{subreddit}` becomes the subreddit's name, in lowercase. |
+| Release post flair | `Release` | The text of an existing post flair. |
+| Release post footer | "Try it on agpt.co, or self-host from GitHub", with links | Markdown, shown below the release notes link. `{subreddit}` becomes the subreddit's name, in lowercase. |
 
 The default footer's link to agpt.co is tagged `utm_content=r-<subreddit>`, so AutoGPT can count visits from each subreddit. It names the subreddit, not anyone in it. Edit the footer to drop the tag.
 
@@ -69,9 +69,9 @@ The app keeps, in its own storage on Reddit, one record per release: the release
 
 [Terms](TERMS.md) · [Privacy](PRIVACY.md)
 
-## For developers
+## For the AutoGPT team
 
-The code is in `src/`; `src/render.ts` turns release notes into a post with the same rules as the AutoGPT repository's Discord announcement script. The team's runbook, with how the app is uploaded and tested, is `docs/engineering/release-announcements.md` in the AutoGPT repository.
+**The code.** `src/` holds what any feature of the app shares: the server (`index.ts`, `router.ts`), the Reddit and GitHub clients and a lock. Each feature has a folder beside it; release posts are `src/releases/`, where `render.ts` turns release notes into a post with the same rules as the AutoGPT repository's Discord announcement script. Each feature's Redis keys and settings start with its name.
 
 ```sh
 pnpm install
@@ -82,4 +82,13 @@ pnpm build       # dist/server/index.cjs, which devvit upload runs for itself
 
 The tests also read the Discord script's release-note fixtures, in `.github/workflows/scripts/fixtures/release_notes/`.
 
-**Test mode.** Two developer settings, set with `npx devvit settings set testSubreddit` and `npx devvit settings set testRepository`, name a test subreddit and a public repository, as `owner/name`, with test releases. In that one subreddit the app reads that repository and posts without the moderators' switch. Everywhere else they change nothing.
+**Running it.** The app belongs to the Reddit account u/AutoGPT_Official, whose login is in the team's password manager. Anyone on the team holding that login runs these, from this folder, on their own machine; no Reddit credential goes into GitHub. The runbook, `docs/engineering/release-announcements.md` in the AutoGPT repository, says more about each step.
+
+1. In a browser, sign in to Reddit as u/AutoGPT_Official. Then `pnpm install` and `npx devvit login`.
+2. The first time only, create the app on Reddit from a copy outside the repository, because `devvit init` runs `git init` and `npm install` and rewrites `package.json` wherever it runs. Copy `devvit.json` and `package.json` into a new empty folder, run `npx --yes devvit@<version in package.json> init` there, accept Reddit's developer terms if asked, keep the name, then delete the folder.
+3. `npx devvit upload` makes a private build and installs it in a private test subreddit, whose name it prints. The first upload writes that name into `devvit.json` as `dev.subreddit`; keep that out of commits.
+4. Test mode: `npx devvit settings set testSubreddit` and `npx devvit settings set releasesTestRepository` each ask for a value: the test subreddit, and `Significant-Gravitas/reddit-releases-test`, a public repository that holds test releases only. In that one subreddit the app reads that repository and posts without the moderators' switch; everywhere else the two settings change nothing. `npx devvit logs <test subreddit>` shows each decision.
+5. In the app's developer settings on developers.reddit.com, link the [Terms](TERMS.md) and [Privacy](PRIVACY.md) pages on GitHub.
+6. From a clean checkout of `dev`: `pnpm install --frozen-lockfile`, then `npx devvit publish --public`. Reddit reviews every version.
+7. An approved version doesn't install itself: a moderator of r/AutoGPT with full permissions installs the app, or presses Update, on its page on developers.reddit.com.
+8. `npx devvit logout` when you're done: the login it keeps can post as u/AutoGPT_Official.

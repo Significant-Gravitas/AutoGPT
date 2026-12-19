@@ -1,8 +1,8 @@
 import { context } from "@devvit/web/server";
 import type { Form, UiResponse } from "@devvit/web/shared";
-import { readConfig } from "./config";
 import { errorText, log, type Deps, type Where } from "./env";
-import { checkReleases, removeRelease, syncRelease } from "./releases";
+import { readConfig } from "./releases/config";
+import { checkReleases, removeRelease, syncRelease } from "./releases/posts";
 
 // The endpoints devvit.json names. Each answers a POST with JSON.
 export const ENDPOINTS = {

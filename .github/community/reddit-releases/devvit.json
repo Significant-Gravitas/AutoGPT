@@ -54,27 +54,27 @@
   },
   "settings": {
     "subreddit": {
-      "autoPost": {
+      "releasesAutoPost": {
         "type": "boolean",
         "label": "Post releases automatically",
         "helpText": "Off: the app posts nothing by itself. Sync a release post works either way.",
         "defaultValue": false
       },
-      "highlightDays": {
+      "releasesHighlightDays": {
         "type": "number",
         "label": "Highlight each release post for this many days",
         "helpText": "0 turns highlighting off.",
         "defaultValue": 14
       },
-      "postFlair": {
+      "releasesFlair": {
         "type": "string",
-        "label": "Post flair",
+        "label": "Release post flair",
         "helpText": "The text of an existing post flair. The app never creates flair.",
         "defaultValue": "Release"
       },
-      "footer": {
+      "releasesFooter": {
         "type": "string",
-        "label": "Footer",
+        "label": "Release post footer",
         "helpText": "Markdown, below the release notes link. {subreddit} becomes this subreddit's name, in lowercase.",
         "defaultValue": "Try it on [agpt.co](https://agpt.co/?utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-{subreddit}), or self-host from [GitHub](https://github.com/Significant-Gravitas/AutoGPT)."
       }
@@ -83,12 +83,12 @@
       "testSubreddit": {
         "type": "string",
         "label": "Test subreddit",
-        "helpText": "Developer only. In this subreddit the app reads the test repository and posts without the moderators' switch.",
+        "helpText": "Developer only. In this subreddit the app runs in test mode: release posts read the test repository and go up without the moderators' switch.",
         "defaultValue": ""
       },
-      "testRepository": {
+      "releasesTestRepository": {
         "type": "string",
-        "label": "Test repository",
+        "label": "Test repository for release posts",
         "helpText": "Developer only. A public repository, as owner/name, with test releases.",
         "defaultValue": ""
       }

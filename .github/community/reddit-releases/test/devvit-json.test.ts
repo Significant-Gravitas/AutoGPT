@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { DEFAULTS } from "../src/config";
+import { DEFAULTS } from "../src/releases/config";
 import { ENDPOINTS, REMOVE_FORM, SYNC_FORM } from "../src/router";
 
 // devvit.json is what Reddit runs and reviews; the code has to agree with it.
@@ -44,7 +44,7 @@ describe("devvit.json", () => {
     );
     expect(config.settings.global).toMatchObject({
       testSubreddit: { type: "string", defaultValue: "" },
-      testRepository: { type: "string", defaultValue: "" },
+      releasesTestRepository: { type: "string", defaultValue: "" },
     });
   });
 

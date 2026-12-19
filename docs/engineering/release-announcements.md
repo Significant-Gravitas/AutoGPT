@@ -135,7 +135,7 @@ The same highlights are posted to r/AutoGPT by a Devvit app, `.github/community/
 
 ### The rules are written twice
 
-The Discord script is Python and Devvit runs Node, so the app has its own copy of the rules in `src/render.ts`: which section is copied, headings, links and `ALLOWED_LINKS`, the breaking-change line and the cut at a bullet. Both are tested against the fixtures in `.github/workflows/scripts/fixtures/release_notes/`. **A change to the rules changes both.**
+The Discord script is Python and Devvit runs Node, so the app has its own copy of the rules in `src/releases/render.ts`: which section is copied, headings, links and `ALLOWED_LINKS`, the breaking-change line and the cut at a bullet. Both are tested against the fixtures in `.github/workflows/scripts/fixtures/release_notes/`. **A change to the rules changes both.**
 
 Reddit differs in what Reddit needs:
 
@@ -152,28 +152,49 @@ Reddit differs in what Reddit needs:
 - Its notes go to the modmail of each subreddit that installs it, not a team channel. Notes with no Highlights section are flagged by the Discord job, and adding the section fixes both.
 - The default footer's agpt.co link is tagged `utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-<subreddit>`, with the installing subreddit's name in lowercase, such as `r-autogpt`.
 
-### Shipping
+### Who runs it
 
-Reddit offers no credential for CI, so the app ships by hand from the team's desktop, signed in to Devvit as u/AutoGPT_Official. `npx devvit login` keeps that account's whole Reddit login in `~/.devvit/token`. Treat it like the account's password: keep it on that machine, and run `npx devvit logout` when you're done.
+The app belongs to the Reddit account u/AutoGPT_Official, whose login is in the team's password manager, and its test data to the `Significant-Gravitas` GitHub organisation. Anyone on the team holding that login can run every step below, from the app's folder on their own machine.
 
-A code change goes through a pull request, CI (`.github/workflows/community-reddit-releases-ci.yml`, which type-checks, tests and builds it with no secret) and a merge to `dev`. Then, from a clean checkout of that commit, in the app's folder:
+Reddit offers no credential for CI, so nothing here runs in Actions. `npx devvit login` keeps the account's whole Reddit login, with every scope, in `~/.devvit/token`: it can post as u/AutoGPT_Official. Treat it like the account's password, and run `npx devvit logout` when you're done.
 
-1. `pnpm install`, then `npx devvit upload`. That makes a private build and installs it in the private test subreddit.
-2. Check it there (below), then `npx devvit publish --public`. Reddit reviews every version, usually in 1–2 business days for an update.
-3. An approved version doesn't install itself: press Update for r/AutoGPT in the app's page on developers.reddit.com.
+### The first time
+
+1. In a browser, sign in to Reddit as u/AutoGPT_Official. Then `pnpm install` and `npx devvit login`.
+2. Create the app on Reddit. `devvit init`, and `devvit upload` of an app Reddit doesn't know yet, run `git init` and `npm install` and rewrite `package.json` in the folder they run in, so run `init` from a copy:
+
+   ```sh
+   mkdir /tmp/devvit-init && cp devvit.json package.json /tmp/devvit-init && cd /tmp/devvit-init
+   npx --yes devvit@0.15.7 init   # the devvit version in package.json
+   ```
+
+   The browser page it opens names the app; keep `autogpt-releases`. If Reddit asks for its developer terms, accept them there; the CLI's own link is developers.reddit.com/create-account. Then delete the folder.
+3. Back in the app's folder, `npx devvit upload`. That makes a private build, installs it in a private test subreddit whose name it prints, and sends `api.github.com` to Reddit's domain review. The first upload writes the subreddit into `devvit.json` as `dev.subreddit`; keep that out of commits.
+4. Test it (below).
+5. In the app's developer settings on developers.reddit.com, link `TERMS.md` and `PRIVACY.md` on `dev`. Reddit won't publish an app that uses fetch without them.
+6. From a clean checkout of `dev`: `pnpm install --frozen-lockfile`, then `npx devvit publish --public`. Reddit reviews it, for about a week the first time.
+7. A moderator of r/AutoGPT with full permissions installs it from its page on developers.reddit.com, with posting off, runs **Sync a release post** for the newest release without a post, and turns posting on once that reads right.
+
+### Later versions
+
+A code change goes through a pull request, CI (`.github/workflows/community-reddit-releases-ci.yml`, which type-checks, tests and builds it with no secret) and a merge to `dev`. Then, from a clean checkout of that commit:
+
+1. `pnpm install --frozen-lockfile`, then `npx devvit upload`, and check it in the test subreddit.
+2. `npx devvit publish --public`. Reddit reviews every version, usually in 1–2 business days for an update.
+3. An approved version doesn't install itself: a moderator of r/AutoGPT presses Update on the app's page on developers.reddit.com.
 
 A settings change needs no upload: a moderator edits the app's settings on Reddit.
 
 ### Testing
 
-In the private test subreddit the app can read a public scratch repository with fake `autogpt-platform-v9.9.x` releases. Two developer settings switch that on:
+`Significant-Gravitas/reddit-releases-test` is a public repository that holds test releases only, tagged like `autogpt-platform-v9.9.1`. Make them there when a test needs them. Two developer settings point the test subreddit at it:
 
 ```sh
-npx devvit settings set testSubreddit    # the test subreddit's name
-npx devvit settings set testRepository   # owner/name of the scratch repository
+npx devvit settings set testSubreddit            # asks for the test subreddit's name
+npx devvit settings set releasesTestRepository   # asks for Significant-Gravitas/reddit-releases-test
 ```
 
-There the app reads that repository and posts without the moderators' switch. Everywhere else the two settings change nothing.
+In that subreddit the app reads that repository and posts without the moderators' switch. Everywhere else the two settings change nothing.
 
 `npx devvit logs <subreddit>` streams the app's log: one JSON line per decision, such as `posted`, `edited`, `gone`, `noted` and `github_refused`. Each read of GitHub logs the running count of reads and refusals.
 

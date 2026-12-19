@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULTS } from "../src/config";
+import { DEFAULTS } from "../../src/releases/config";
 import {
   AUTOMATIC_LINE,
   BODY_LIMIT,
@@ -15,8 +15,8 @@ import {
   render,
   sectionAfter,
   titleOf,
-} from "../src/render";
-import { NOTES, fixture, highlightsNotes } from "./world";
+} from "../../src/releases/render";
+import { NOTES, fixture, highlightsNotes } from "../world";
 
 // The Discord script's rendering tests (test_release_discord_post.py), on the
 // same fixtures, with Reddit's limit and mentions.
@@ -25,7 +25,7 @@ const TAG = "autogpt-platform-beta-v0.12.1";
 const LINK = `https://github.com/${REPOSITORY}/releases/tag/${TAG}`;
 const PLAIN = { repository: REPOSITORY, footer: "" };
 // The default footer as r/AutoGPT gets it.
-const FOOTER = DEFAULTS.footer.replaceAll("{subreddit}", "autogpt");
+const FOOTER = DEFAULTS.releasesFooter.replaceAll("{subreddit}", "autogpt");
 const WITH_FOOTER = { repository: REPOSITORY, footer: FOOTER };
 const ZWSP = "\u200b";
 const VERSIONS = ["v0.8.3", "v0.9.0", "v0.10.0", "v0.11.1", "v0.11.3", "v0.12.0", "v0.12.1", "v0.12.2"];

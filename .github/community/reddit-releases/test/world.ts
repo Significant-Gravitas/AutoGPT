@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { HOUR, type Deps, type Where } from "../src/env";
 import type { PostState, RedditApi } from "../src/reddit";
-import { REPOSITORY } from "../src/render";
+import { REPOSITORY } from "../src/releases/render";
 import { ENDPOINTS, handle } from "../src/router";
 
 // GitHub's REST API and one subreddit, in memory.

@@ -1,9 +1,8 @@
-import { randomUUID } from "node:crypto";
 import { redis } from "@devvit/web/server";
-import { MINUTE } from "./env";
 
-// The app's Redis, private to this installation. One record per release tag;
-// nothing about any redditor.
+// The release posts' part of the app's Redis, private to this installation:
+// one record per release tag, and nothing about any redditor. Every key
+// starts with "releases:".
 
 // seen: on GitHub, not posted. pending: about to post. unknown: the app
 // can't tell whether it posted. gone: removed because the release went.
@@ -30,16 +29,15 @@ export interface ReleaseRecord {
   note?: string;
 }
 
-const RECORDS = "releases";
-const LOCK = "lock";
-const LOCK_TTL = 5 * MINUTE;
+export const LOCK = "releases:lock";
+const RECORDS = "releases:records";
 // When a read of GitHub last worked, and whether modmail heard that it hasn't
 // for a while.
-const LAST_READ = "github:last-read";
-const OUTAGE_NOTED = "github:outage-noted";
+const LAST_READ = "releases:github:last-read";
+const OUTAGE_NOTED = "releases:github:outage-noted";
 // How many reads GitHub answered and refused since the app was installed.
-const READS = "github:reads";
-const REFUSED = "github:refused";
+const READS = "releases:github:reads";
+const REFUSED = "releases:github:refused";
 // The app's account has put on its Bot user flair.
 const BOT_FLAIR_SET = "bot-flair-set";
 
@@ -50,18 +48,6 @@ export async function readRecords(): Promise<Map<string, ReleaseRecord>> {
 
 export async function saveRecord(tag: string, record: ReleaseRecord): Promise<void> {
   await redis.hSet(RECORDS, { [tag]: JSON.stringify(record) });
-}
-
-// One run at a time, whether it's the schedule or a moderator's menu item.
-// Returns the lock's token, or null when another run holds it.
-export async function takeLock(): Promise<string | null> {
-  const token = randomUUID();
-  await redis.set(LOCK, token, { nx: true, expiration: new Date(Date.now() + LOCK_TTL) });
-  return (await redis.get(LOCK)) === token ? token : null;
-}
-
-export async function releaseLock(token: string): Promise<void> {
-  if ((await redis.get(LOCK)) === token) await redis.del(LOCK);
 }
 
 export async function countRead(refused: boolean): Promise<{ reads: number; refused: number }> {
