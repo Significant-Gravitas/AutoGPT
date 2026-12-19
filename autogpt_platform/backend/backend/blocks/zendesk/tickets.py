@@ -349,7 +349,7 @@ class ZendeskUpdateTicketBlock(Block):
             },
             test_output=[("ticket", _TEST_TICKET)],
             test_mock={"update": lambda credentials, ticket_id, changes: _TEST_TICKET},
-            effect=BlockEffect.EXTERNAL_JUDGED,
+            # Decided by its status input: copilot/gate/effects.py, _INPUT_DECIDED.
         )
 
     @staticmethod
