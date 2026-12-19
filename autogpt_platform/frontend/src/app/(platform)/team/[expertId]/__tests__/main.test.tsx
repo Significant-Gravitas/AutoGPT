@@ -1582,6 +1582,42 @@ describe("ExpertDetailPage", () => {
     await waitFor(() => expect(bodies).toEqual([{ window: "fivehour" }]));
   });
 
+  test("resets the week's spend from the budget section", async () => {
+    const bodies: unknown[] = [];
+    let weeklySpend = 2500;
+    server.use(
+      getGetExpertMockHandler(() => ({
+        ...maria,
+        weekly_budget: 2500,
+        weekly_spend: weeklySpend,
+      })),
+      getResetExpertBudgetWindowMockHandler(async ({ request }) => {
+        bodies.push(await request.clone().json());
+        weeklySpend = 0;
+        return { ...maria, weekly_budget: 2500, weekly_spend: 0 };
+      }),
+    );
+    const user = userEvent.setup();
+    render(<ExpertDetailPage />);
+
+    expect(await screen.findByText("$25 / $25")).toBeDefined();
+    await user.click(
+      screen.getByRole("button", { name: "Reset weekly spend" }),
+    );
+
+    await waitFor(() => expect(bodies).toEqual([{ window: "week" }]));
+    expect(await screen.findByText("$0 / $25")).toBeDefined();
+  });
+
+  test("offers no weekly reset without a weekly budget", async () => {
+    render(<ExpertDetailPage />);
+
+    await screen.findByRole("region", { name: "Maria budget" });
+    expect(
+      screen.queryByRole("button", { name: "Reset weekly spend" }),
+    ).toBeNull();
+  });
+
   test("hides the daily and 5-hour meters when no limit is set", async () => {
     render(<ExpertDetailPage />);
 

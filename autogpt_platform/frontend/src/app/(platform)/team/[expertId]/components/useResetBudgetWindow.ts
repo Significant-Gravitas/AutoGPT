@@ -6,9 +6,9 @@ import {
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
-import { ShortSpendWindow } from "../../helpers";
+import { SpendWindow } from "../../helpers";
 
-export function useResetBudgetWindow(expert: Expert, window: ShortSpendWindow) {
+export function useResetBudgetWindow(expert: Expert, window: SpendWindow) {
   const queryClient = useQueryClient();
   const { mutate, isPending } = useResetExpertBudgetWindow({
     mutation: {

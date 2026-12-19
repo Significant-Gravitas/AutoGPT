@@ -180,6 +180,9 @@ export function getWeeklySpendLabel(expert: Expert) {
 
 export type ShortSpendWindow = "day" | "fivehour";
 
+/** Each window an owner can restart the count of with its Reset button. */
+export type SpendWindow = "week" | ShortSpendWindow;
+
 // The optional daily and 5-hour caps. Null when the cap is not set (the
 // backend treats a null or 0 cap as no limit).
 export function getShortWindowSpend(expert: Expert, window: ShortSpendWindow) {

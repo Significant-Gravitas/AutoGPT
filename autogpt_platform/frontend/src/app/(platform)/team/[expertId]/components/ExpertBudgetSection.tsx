@@ -10,6 +10,7 @@ import { SpendMeter } from "../../components/ExpertTeamCard/components/SpendMete
 import { getWeeklySpend, getWeeklySpendLabel } from "../../helpers";
 import { EditBudgetDialog } from "./EditBudgetDialog/EditBudgetDialog";
 import { ShortWindowMeter } from "./ShortWindowMeter";
+import { useResetBudgetWindow } from "./useResetBudgetWindow";
 
 interface Props {
   expert: Expert;
@@ -21,6 +22,10 @@ interface Props {
 export function ExpertBudgetSection({ expert, color, className }: Props) {
   const weeklySpend = getWeeklySpend(expert);
   const [isEditOpen, setIsEditOpen] = useState(false);
+  const { reset: resetWeek, isPending: isResettingWeek } = useResetBudgetWindow(
+    expert,
+    "week",
+  );
 
   return (
     <section
@@ -57,13 +62,29 @@ export function ExpertBudgetSection({ expert, color, className }: Props) {
             onClick={() => setIsEditOpen(true)}
           />
         </div>
-        <Text
-          variant="body"
-          weight="medium"
-          tone={color ? "inherit" : "secondary"}
-        >
-          {getWeeklySpendLabel(expert)}
-        </Text>
+        <div className="flex items-center gap-1">
+          <Text
+            variant="body"
+            weight="medium"
+            tone={color ? "inherit" : "secondary"}
+          >
+            {getWeeklySpendLabel(expert)}
+          </Text>
+          {weeklySpend ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="small"
+              aria-label="Reset weekly spend"
+              tone={color ? "inherit" : undefined}
+              loading={isResettingWeek}
+              disabled={weeklySpend.spent === 0}
+              onClick={resetWeek}
+            >
+              Reset
+            </Button>
+          ) : null}
+        </div>
       </div>
       <SpendMeter
         spent={weeklySpend?.spent ?? 0}

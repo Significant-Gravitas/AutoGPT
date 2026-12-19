@@ -71,6 +71,7 @@ Each Expert you hire has a weekly budget for the work it runs on its own: its sc
 
 - At 80% of the budget, the Expert posts a warning in its chat.
 - At the budget, the Expert pauses its schedules and says so in its chat. Its scheduled and triggered runs are skipped, and starting one of its runs by hand is refused with `409 Conflict`. The pause doesn't lift when the week ends: resume the Expert's schedules to continue, which also starts its count for the week over.
+- The Expert's page shows what the week has used, with a Reset button that starts the week's count over and, if the budget paused the Expert, resumes it. Its daily and 5-hour counts stay as they are.
 
 **Self-hosting:** `EXPERT_WEEKLY_CREDIT_BUDGET_DEFAULT` sets the default budget, in credits (100 credits = $1; default `500`; `0` turns it off).
 
