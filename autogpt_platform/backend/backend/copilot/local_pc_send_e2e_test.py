@@ -244,8 +244,10 @@ class _Pod:
 
 @asynccontextmanager
 async def _computer_connected(user_id: str, chat: str) -> AsyncIterator[None]:
-    """The person's computer with this chat open: its socket, served on the
-    real relay the way the platform's API serves the computer's own."""
+    """The person's computer with this chat open: its socket for the chat,
+    served on the real relay the way the platform's API serves the computer's
+    own. Its machine connection, which only restores and detaches chats, is
+    not played, so the turn's closing detach just logs that it can't."""
     relay = RedisShimRelay()
     socket = FakeWebSocket()
     serving = asyncio.create_task(
