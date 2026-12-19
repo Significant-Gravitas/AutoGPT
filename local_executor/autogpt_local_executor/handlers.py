@@ -161,6 +161,7 @@ from .recording import (
 from .recording.consent import CONSENT_TOKEN_TTL_SECONDS
 from .recording.crypto import RecordingCipher
 from .task_ends import cancel_and_wait
+from .work_limits import WorkLimits
 
 logger = logging.getLogger(__name__)
 
@@ -732,21 +733,6 @@ async def _start_with_command_line(
     return asyncio.subprocess.Process(transport, protocol, loop)
 
 
-class _CommandConcurrency:
-    def __init__(self, limit: int) -> None:
-        self.limit = limit
-        self.active = 0
-
-    def acquire(self) -> bool:
-        if self.active >= self.limit:
-            return False
-        self.active += 1
-        return True
-
-    def release(self) -> None:
-        self.active = max(self.active - 1, 0)
-
-
 class CommandHandler:
     def __init__(
         self,
@@ -756,7 +742,11 @@ class CommandHandler:
         self.config = config
         self.audit = audit
         self._command_rate = _SlidingWindowRateLimiter(config.max_commands_per_minute)
-        self._concurrency = _CommandConcurrency(config.max_concurrent_commands)
+        self._concurrency = WorkLimits(
+            config.max_concurrent_commands,
+            wait_seconds=config.command_wait_seconds,
+            max_cpu_percent=config.max_cpu_percent,
+        )
         # The reads of what commands left running write (_keep_draining),
         # each held with its command's process until its pipes close, at
         # most _MAX_OUTPUT_DRAINS of them.
@@ -832,7 +822,8 @@ class CommandHandler:
                 ErrorCode.SHIM_OVERLOADED,
                 f"Command rate limit exceeded ({self.config.max_commands_per_minute}/minute).",
             )
-        if not self._concurrency.acquire():
+        turned = await self._concurrency.acquire()
+        if turned is not None:
             await self._audit(
                 msg.id,
                 msg.payload,
@@ -842,7 +833,8 @@ class CommandHandler:
             return make_error(
                 msg.id,
                 ErrorCode.SHIM_OVERLOADED,
-                "Concurrent command limit exceeded.",
+                turned.message,
+                details={"reason": f"command_{turned.reason}_limit"},
             )
         try:
             return await self._execute(msg)

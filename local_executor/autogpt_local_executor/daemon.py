@@ -1071,6 +1071,9 @@ class ShimDaemon:
         while True:
             await asyncio.sleep(TICK_SECONDS)
             try:
+                limits = self._command_handler._concurrency
+                running, waiting, load = limits.snapshot()
+                state.set_command_load(running, waiting, load, limits.max_cpu_percent)
                 await self._do_as_asked(state, await state.tick())
             except Exception:
                 logger.warning("Keeping the local state failed; trying again", exc_info=True)
