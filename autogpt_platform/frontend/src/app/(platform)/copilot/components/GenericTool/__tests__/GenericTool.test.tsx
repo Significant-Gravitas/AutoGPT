@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { ToolUIPart } from "ai";
-import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+} from "@/tests/integrations/test-utils";
 import { GenericTool } from "../GenericTool";
 
 function makePart(overrides: Record<string, unknown> = {}): ToolUIPart {
@@ -535,5 +540,51 @@ describe("GenericTool icons", () => {
 
     expect(screen.getAllByText("Nothing found.").length).toBeGreaterThan(0);
     expect(document.body.textContent).not.toContain("[]");
+  });
+});
+
+describe("GenericTool full command on hover", () => {
+  const LONG =
+    "docker compose -f docker-compose.platform.yml up -d --build --force-recreate backend rest_server";
+
+  async function hover(el: HTMLElement) {
+    await act(async () => {
+      fireEvent.pointerMove(el, { pointerType: "mouse" });
+      fireEvent.focus(el);
+    });
+  }
+
+  it.each([
+    ["input-streaming", "Running"],
+    ["output-available", "Ran"],
+  ])("shows the whole command for a long one while %s", async (state, verb) => {
+    render(
+      <GenericTool
+        part={makePart({
+          state,
+          input: { command: LONG },
+          output: { stdout: "ok", exit_code: 0 },
+        })}
+      />,
+    );
+    const text = screen.getByText(new RegExp(`^${verb}: .+\\u2026$`));
+    expect(text.textContent).not.toContain("rest_server");
+    await hover(text.parentElement as HTMLElement);
+    const tip = await screen.findByTestId("tool-full-text");
+    expect(tip.textContent).toBe(`${verb}: ${LONG}`);
+  });
+
+  it("adds no hover for a command that already fits", async () => {
+    render(<GenericTool part={makePart()} />);
+    await hover(screen.getByText(/Running:/).parentElement as HTMLElement);
+    expect(screen.queryByTestId("tool-full-text")).toBeNull();
+  });
+
+  it("cuts a very long command in the hover at 2000 characters", async () => {
+    const huge = "x".repeat(5000);
+    render(<GenericTool part={makePart({ input: { command: huge } })} />);
+    await hover(screen.getByText(/Running:/).parentElement as HTMLElement);
+    const tip = await screen.findAllByTestId("tool-full-text");
+    expect(tip[0].textContent?.length).toBe(2001);
   });
 });
