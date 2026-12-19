@@ -55,9 +55,12 @@ class UnresolvableHostError(ValueError):
 class ResponseTooLargeError(ValueError):
     """The response body is over the caller's size limit."""
 
-    def __init__(self, limit: int):
+    def __init__(self, limit: int, status_code: int | None = None):
         super().__init__(f"Response body is larger than {limit} bytes")
         self.limit = limit
+        # The status is known before the body is read, and a refusal stays a
+        # refusal however big its body: callers that key on it still need it.
+        self.status_code = status_code
 
 
 # Default User-Agent for all requests
@@ -1320,11 +1323,11 @@ async def _read_body(
     declared = response.content_length
     if declared is not None and declared > limit and _carries_a_body(response):
         response.close()
-        raise ResponseTooLargeError(limit)
+        raise ResponseTooLargeError(limit, response.status)
     body = await _read_up_to(response, limit + 1)
     if len(body) > limit:
         response.close()
-        raise ResponseTooLargeError(limit)
+        raise ResponseTooLargeError(limit, response.status)
     return body
 
 

@@ -132,6 +132,17 @@ def test_sanitize_provider_message_drops_secrets(raw: str, expected: str):
         f"client_secret={_SECRET}",
         f'{{"client_secret": "{_SECRET}"}}',
         f'{{"id_token": "{_SECRET}"}}',
+        # A provider can echo its own JSON back inside a JSON string, where
+        # every quote arrives escaped.
+        f'{{"error": "headers: {{\\"Authorization\\": \\"Basic {_SECRET}\\"}}"}}',
+        f'{{"error": "{{\\"api_key\\": \\"{_SECRET}\\"}}"}}',
+        f'{{"error": "{{\\"password\\": \\"{_SECRET}\\"}}"}}',
+        # A quoted value with spaces: the whole value goes, not its first word.
+        # The secret sits after that word, so a match that stops at the space
+        # leaves it standing.
+        f'{{"password": "correct horse {_SECRET}"}}',
+        f"{{'password': 'correct horse {_SECRET}'}}",
+        f'{{"error": "{{\\"password\\": \\"correct horse {_SECRET}\\"}}"}}',
     ],
 )
 def test_sanitize_provider_message_leaves_no_secret(raw: str):

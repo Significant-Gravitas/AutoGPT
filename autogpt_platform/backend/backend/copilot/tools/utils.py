@@ -788,16 +788,21 @@ def _status_code_of(exc: BaseException) -> int | None:
 
 _BEARER_TOKEN_RE = re.compile(r"(?i)\bbearer\s+\S+")
 _URL_QUERY_RE = re.compile(r"(https?://[^\s\"'?]+)\?\S*")
+# Optional quotes around the key and value cover the JSON and dict shapes a
+# provider echoes back, and the backslash the shapes it echoes back inside a
+# JSON string, where every quote arrives escaped.
+_Q = r"\\?['\"]?"
 # An Authorization value is a scheme plus its token, so a bare \S+ would eat
 # only the scheme and leave the credential sitting behind "[redacted]".
 _AUTH_HEADER_RE = re.compile(
-    r"(?i)['\"]?\bauthorization\b['\"]?\s*[=:]\s*['\"]?(?:\w[\w-]*\s+)?\S+"
+    rf"(?i){_Q}\bauthorization\b{_Q}\s*[=:]\s*{_Q}(?:\w[\w-]*\s+)?\S+"
 )
-# Optional quotes around the key and value cover the JSON and dict shapes a
-# provider echoes back; without them the quote before the colon defeats the match.
 _SECRET_PARAM_RE = re.compile(
-    r"(?i)['\"]?\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token"
-    r"|client[_-]?secret|token|secret|password)\b['\"]?\s*[=:]\s*(?:\"[^\"]*\"|'[^']*'|\S+)"
+    rf"(?i){_Q}\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token"
+    rf"|client[_-]?secret|token|secret|password)\b{_Q}\s*[=:]\s*"
+    # The escape goes inside each quoted branch: before them it eats the opening
+    # quote, and the bare \S+ left behind stops a multi-word value at its space.
+    rf"(?:\\?\"[^\"]*\"|\\?'[^']*'|{_Q}\S+)"
 )
 
 

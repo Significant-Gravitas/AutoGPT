@@ -4,14 +4,24 @@ dual-era behaviour (era detection, version negotiation, header mirroring,
 MRTR handling).  No network: HTTP replies are faked at ``MCPClient._post``.
 """
 
+import ast
 import base64
 import json
+import logging
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from backend.blocks.mcp.client import MCPClient, MCPClientError
+from backend.blocks.mcp.client import (
+    MAX_CONTENT_ITEMS,
+    MAX_REPLY_BYTES,
+    MAX_TOOL_RESULT_BYTES,
+    MAX_TOOLS_PER_SERVER,
+    MCPClient,
+    MCPClientError,
+)
 from backend.blocks.mcp.protocol import (
     ERROR_HEADER_MISMATCH,
     ERROR_METHOD_NOT_FOUND,
@@ -22,6 +32,7 @@ from backend.blocks.mcp.protocol import (
     HEADER_PROTOCOL_VERSION,
     HEADER_SESSION_ID,
     LEGACY_PROTOCOL_VERSION,
+    MAX_HEADER_PARAMS,
     META_CLIENT_CAPABILITIES,
     META_CLIENT_INFO,
     META_PROTOCOL_VERSION,
@@ -42,7 +53,12 @@ from backend.blocks.mcp.protocol import (
     name_header_for,
     negotiate_version,
 )
-from backend.util.request import HTTPClientError, HTTPServerError, Response
+from backend.util.request import (
+    HTTPClientError,
+    HTTPServerError,
+    Response,
+    ResponseTooLargeError,
+)
 from backend.util.text_limits import MAX_URL_LENGTH
 
 SERVER_URL = "https://mcp.example.com/mcp"
@@ -197,11 +213,27 @@ class TestHeaderParams:
             },
             {"oneOf": [{"properties": {"a": {"type": "string", "x-mcp-header": "A"}}}]},
             {"$defs": {"x": {"type": "string", "x-mcp-header": "A"}}},
+            # more annotated parameters than a tool may have
+            {
+                "properties": {
+                    f"p{n}": {"type": "string", "x-mcp-header": f"P{n}"}
+                    for n in range(MAX_HEADER_PARAMS + 1)
+                }
+            },
         ],
     )
     def test_invalid_annotations_are_rejected(self, schema: dict[str, Any]):
         with pytest.raises(InvalidHeaderAnnotation):
             collect_header_params(schema)
+
+    def test_a_tool_may_have_as_many_annotations_as_the_limit(self):
+        schema = {
+            "properties": {
+                f"p{n}": {"type": "string", "x-mcp-header": f"P{n}"}
+                for n in range(MAX_HEADER_PARAMS)
+            }
+        }
+        assert len(collect_header_params(schema)) == MAX_HEADER_PARAMS
 
     def test_schema_without_annotations(self):
         assert collect_header_params({"type": "object", "properties": {}}) == []
@@ -378,6 +410,17 @@ def _client(transport: _Transport, **kwargs) -> MCPClient:
     patch.object(client, "_post", side_effect=transport).start()
     patch.object(client, "_send_notification").start()
     return client
+
+
+def _limit_hits(
+    caplog: pytest.LogCaptureFixture,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Every limit hit Sentry would file: one ERROR record's message and fields."""
+    return [
+        (r.getMessage(), vars(r)["json_fields"])
+        for r in caplog.records
+        if r.name == "backend.blocks.mcp.client" and r.levelno >= logging.ERROR
+    ]
 
 
 @pytest.fixture(autouse=True)
@@ -753,6 +796,177 @@ class TestSloppyServerPayloads:
         assert result.content == [{"type": "text", "text": "plain"}, {"type": "text"}]
         assert result.is_error is False
 
+    async def test_non_object_content_items_are_logged_once(self, caplog):
+        transport = _Transport(
+            {
+                "server/discover": [_FakeResponse(200, _rpc_result(DISCOVER_RESULT))],
+                "tools/call": [_FakeResponse(200, _rpc_result({"content": [1, 2, 3]}))],
+            }
+        )
+        with caplog.at_level(logging.WARNING, logger="backend.blocks.mcp.client"):
+            result = await _client(transport).call_tool("echo", {})
+        assert len(result.content) == 3
+        assert [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "backend.blocks.mcp.client" and r.levelno == logging.WARNING
+        ] == [
+            "MCP server mcp.example.com returned 3 content item(s) that are not "
+            "objects; treating them as text"
+        ]
+        # Repaired per call with nothing lost, so it is not a limit hit and files
+        # no Sentry event.
+        assert _limit_hits(caplog) == []
+
+    @pytest.mark.parametrize(
+        ("items", "refused"),
+        [(MAX_CONTENT_ITEMS, False), (MAX_CONTENT_ITEMS + 1, True)],
+    )
+    async def test_a_tool_result_is_read_up_to_its_item_limit(
+        self, items: int, refused: bool, caplog
+    ):
+        content = [{"type": "text", "text": "x"}] * items
+        transport = _Transport(
+            {
+                "server/discover": [_FakeResponse(200, _rpc_result(DISCOVER_RESULT))],
+                "tools/call": [_FakeResponse(200, _rpc_result({"content": content}))],
+            }
+        )
+        with caplog.at_level(logging.ERROR, logger="backend.blocks.mcp.client"):
+            if refused:
+                with pytest.raises(MCPClientError, match="content items") as raised:
+                    await _client(transport).call_tool("echo", {})
+                # The tool ran before its result was refused.
+                assert "may already have applied its side effects" in str(raised.value)
+            else:
+                result = await _client(transport).call_tool("echo", {})
+                assert len(result.content) == items
+        assert [fields for _, fields in _limit_hits(caplog)] == (
+            [
+                {
+                    "limit": "MAX_CONTENT_ITEMS",
+                    "mcp_server_host": "mcp.example.com",
+                    "cap": MAX_CONTENT_ITEMS,
+                    "items": items,
+                }
+            ]
+            if refused
+            else []
+        )
+
+    async def test_a_tool_list_is_kept_to_its_first_tools(self, caplog):
+        listed = [
+            {"name": f"tool{n}", "inputSchema": {"type": "object"}}
+            for n in range(MAX_TOOLS_PER_SERVER + 1)
+        ]
+        transport = _Transport(
+            {
+                "server/discover": [_FakeResponse(200, _rpc_result(DISCOVER_RESULT))],
+                "tools/list": [_FakeResponse(200, _rpc_result({"tools": listed}))],
+            }
+        )
+        with caplog.at_level(logging.ERROR, logger="backend.blocks.mcp.client"):
+            tools = await _client(transport).list_tools()
+        assert [t.name for t in tools] == [t["name"] for t in listed[:-1]]
+        # The user silently loses a tool, so the hit has to reach Sentry.
+        ((message, fields),) = _limit_hits(caplog)
+        assert message == "MCP server limit hit"
+        assert fields == {
+            "limit": "MAX_TOOLS_PER_SERVER",
+            "mcp_server_host": "mcp.example.com",
+            "cap": MAX_TOOLS_PER_SERVER,
+            "listed": MAX_TOOLS_PER_SERVER + 1,
+        }
+
+    async def test_a_tool_over_the_annotation_cap_is_logged_as_a_limit_hit(
+        self, caplog
+    ):
+        """The cap is a limit the user hit, so it reports like the other caps.
+
+        A malformed annotation drops a tool too (the test below), and both raise
+        ``InvalidHeaderAnnotation``; only the cap's own subclass separates them.
+        """
+        over_cap = {
+            "type": "object",
+            "properties": {
+                f"p{n}": {"type": "string", "x-mcp-header": f"P{n}"}
+                for n in range(MAX_HEADER_PARAMS + 1)
+            },
+        }
+        transport = _Transport(
+            {
+                "server/discover": [_FakeResponse(200, _rpc_result(DISCOVER_RESULT))],
+                "tools/list": [
+                    _FakeResponse(
+                        200,
+                        _rpc_result(
+                            {
+                                "tools": [
+                                    {"name": "greedy", "inputSchema": over_cap},
+                                    {"name": "good", "inputSchema": {"type": "object"}},
+                                ]
+                            }
+                        ),
+                    )
+                ],
+            }
+        )
+        with caplog.at_level(logging.WARNING, logger="backend.blocks.mcp.client"):
+            tools = await _client(transport).list_tools()
+        assert [t.name for t in tools] == ["good"]
+        ((message, fields),) = _limit_hits(caplog)
+        assert message == "MCP server limit hit"
+        assert fields == {
+            "limit": "MAX_HEADER_PARAMS",
+            "mcp_server_host": "mcp.example.com",
+            "cap": MAX_HEADER_PARAMS,
+            "tools_dropped": 1,
+        }
+        # The cap's own report, not the malformed-annotation warning.
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "backend.blocks.mcp.client" and r.levelno == logging.WARNING
+        ]
+
+    async def test_tools_dropped_for_their_annotations_are_logged_once(self, caplog):
+        bad = {
+            "type": "object",
+            "properties": {"a": {"type": "number", "x-mcp-header": "A"}},
+        }
+        transport = _Transport(
+            {
+                "server/discover": [_FakeResponse(200, _rpc_result(DISCOVER_RESULT))],
+                "tools/list": [
+                    _FakeResponse(
+                        200,
+                        _rpc_result(
+                            {
+                                "tools": [
+                                    {"name": "bad1", "inputSchema": bad},
+                                    {"name": "good", "inputSchema": {"type": "object"}},
+                                    {"name": "bad2", "inputSchema": bad},
+                                ]
+                            }
+                        ),
+                    )
+                ],
+            }
+        )
+        with caplog.at_level(logging.WARNING, logger="backend.blocks.mcp.client"):
+            tools = await _client(transport).list_tools()
+        assert [t.name for t in tools] == ["good"]
+        assert [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "backend.blocks.mcp.client" and r.levelno == logging.WARNING
+        ] == [
+            "Dropped 2 MCP tool(s) from mcp.example.com with an invalid "
+            "x-mcp-header, first 'bad1'"
+        ]
+        # The server's own bug, under no cap, so it files no Sentry event.
+        assert _limit_hits(caplog) == []
+
 
 class TestHttpRetries:
     """Retries are bounded, and never applied to tool execution."""
@@ -769,6 +983,152 @@ class TestHttpRetries:
             )
             await client._post({"jsonrpc": "2.0", "id": 1, "method": method}, {})
         assert MockRequests.call_args.kwargs["retry_max_attempts"] == attempts
+
+
+class TestReplySize:
+    """Every reply is read up to a size that fits what is done with it."""
+
+    @pytest.mark.parametrize(
+        ("method", "limit"),
+        [
+            ("tools/call", MAX_TOOL_RESULT_BYTES),
+            ("tools/list", MAX_REPLY_BYTES),
+            ("server/discover", MAX_REPLY_BYTES),
+        ],
+    )
+    async def test_reply_size_per_method(self, method: str, limit: int):
+        client = MCPClient(SERVER_URL)
+        with patch("backend.blocks.mcp.client.Requests") as MockRequests:
+            MockRequests.return_value.post = AsyncMock(
+                return_value=_FakeResponse(200, _rpc_result({}))
+            )
+            await client._post({"jsonrpc": "2.0", "id": 1, "method": method}, {})
+        assert MockRequests.call_args.kwargs["max_response_bytes"] == limit
+
+    @pytest.mark.parametrize(
+        ("method", "may_have_run"), [("tools/call", True), ("tools/list", False)]
+    )
+    async def test_a_reply_over_the_limit_is_a_client_error(
+        self, method: str, may_have_run: bool
+    ):
+        client = MCPClient(SERVER_URL)
+        with patch("backend.blocks.mcp.client.Requests") as MockRequests:
+            MockRequests.return_value.post = AsyncMock(
+                side_effect=ResponseTooLargeError(MAX_REPLY_BYTES)
+            )
+            with pytest.raises(MCPClientError, match="too large") as raised:
+                await client._post({"jsonrpc": "2.0", "id": 1, "method": method}, {})
+        assert ("may already have applied its side effects" in str(raised.value)) is (
+            may_have_run
+        )
+
+    @pytest.mark.parametrize("status", [401, 503])
+    @pytest.mark.parametrize(
+        ("method", "may_have_run"), [("initialize", False), ("tools/call", True)]
+    )
+    async def test_an_oversized_rejection_keeps_its_status(
+        self, status: int, method: str, may_have_run: bool, caplog
+    ):
+        """A refusal stays a refusal, so a credential probe still sees it.
+
+        Without this the probe reads an oversized 401 as "could not verify"
+        and stores the rejected credential over a working one.  A refused
+        ``tools/call`` still says the server may have run the tool first.
+        """
+        client = MCPClient(SERVER_URL)
+        with patch("backend.blocks.mcp.client.Requests") as MockRequests:
+            MockRequests.return_value.post = AsyncMock(
+                side_effect=ResponseTooLargeError(MAX_REPLY_BYTES, status)
+            )
+            with caplog.at_level(logging.ERROR, logger="backend.blocks.mcp.client"):
+                with pytest.raises((HTTPClientError, HTTPServerError)) as raised:
+                    await client._post(
+                        {"jsonrpc": "2.0", "id": 1, "method": method}, {}
+                    )
+        ((message, fields),) = _limit_hits(caplog)
+        assert message == "MCP server limit hit"
+        assert fields == {
+            "limit": "MAX_TOOL_RESULT_BYTES" if may_have_run else "MAX_REPLY_BYTES",
+            "mcp_server_host": "mcp.example.com",
+            "cap_bytes": MAX_REPLY_BYTES,
+            "method": method,
+            "status": status,
+        }
+        assert raised.value.status_code == status
+        assert isinstance(
+            raised.value, HTTPClientError if status < 500 else HTTPServerError
+        )
+        assert ("may already have applied its side effects" in str(raised.value)) is (
+            may_have_run
+        )
+
+    async def test_an_oversized_notification_reply_is_a_client_error(self):
+        client = MCPClient(SERVER_URL)
+        with patch("backend.blocks.mcp.client.Requests") as MockRequests:
+            MockRequests.return_value.post = AsyncMock(
+                side_effect=ResponseTooLargeError(MAX_REPLY_BYTES)
+            )
+            with pytest.raises(MCPClientError, match="too large"):
+                await client._send_notification("notifications/initialized")
+
+    async def test_an_oversized_notification_reply_logs_the_hit_and_keeps_status(
+        self, caplog
+    ):
+        """The notification sender reports a hit the way ``_post`` does.
+
+        It raised a bare ``MCPClientError`` and logged nothing, so a handshake
+        refused for its size was the one cap hit that passed unnoticed.
+        """
+        client = MCPClient(SERVER_URL)
+        with patch("backend.blocks.mcp.client.Requests") as MockRequests:
+            MockRequests.return_value.post = AsyncMock(
+                side_effect=ResponseTooLargeError(MAX_REPLY_BYTES, 401)
+            )
+            with caplog.at_level(logging.ERROR, logger="backend.blocks.mcp.client"):
+                with pytest.raises(HTTPClientError) as raised:
+                    await client._send_notification("notifications/initialized")
+        assert raised.value.status_code == 401
+        ((message, fields),) = _limit_hits(caplog)
+        assert message == "MCP server limit hit"
+        assert fields == {
+            "limit": "MAX_REPLY_BYTES",
+            "mcp_server_host": "mcp.example.com",
+            "cap_bytes": MAX_REPLY_BYTES,
+            "method": "notifications/initialized",
+            "status": 401,
+        }
+
+    async def test_an_oversized_tool_list_reaches_the_caller_as_a_client_error(self):
+        client = MCPClient(SERVER_URL)
+        with patch("backend.blocks.mcp.client.Requests") as MockRequests:
+            MockRequests.return_value.post = AsyncMock(
+                side_effect=ResponseTooLargeError(MAX_REPLY_BYTES)
+            )
+            with pytest.raises(MCPClientError):
+                await client.list_tools()
+
+    @pytest.mark.parametrize(
+        "module",
+        ["blocks/mcp/client.py", "blocks/mcp/oauth.py", "api/features/mcp/routes.py"],
+    )
+    def test_every_request_to_an_mcp_server_sets_a_size_limit(self, module: str):
+        source = Path(__file__).parents[2].joinpath(module).read_text()
+        calls = [
+            node
+            for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Call)
+            and (
+                (isinstance(node.func, ast.Name) and node.func.id == "Requests")
+                or (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "Requests"
+                )
+            )
+        ]
+        assert calls
+        assert all(
+            any(k.arg == "max_response_bytes" for k in call.keywords) for call in calls
+        )
 
 
 # ───────────────────────── legacy requests ─────────────────────────

@@ -1133,10 +1133,12 @@ async def test_an_error_body_over_the_limit_is_refused_too():
     runner, base = await serve(app)
 
     try:
-        with pytest.raises(ResponseTooLargeError):
+        with pytest.raises(ResponseTooLargeError) as raised:
             await local_requests(max_response_bytes=4096, retry_max_attempts=1).get(
                 base
             )
+        # The status is read before the body, so refusing the body keeps it.
+        assert raised.value.status_code == 500
     finally:
         await runner.cleanup()
 
