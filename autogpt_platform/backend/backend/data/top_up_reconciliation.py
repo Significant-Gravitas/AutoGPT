@@ -4,11 +4,12 @@ An off-session top-up writes its transaction inactive, charges the card with
 metadata naming the transaction (`backend.data.top_up_payment`), then
 activates it. When that activation fails for good, the payment is taken and
 the credits are not there. Every `stripe_top_up_reconcile_interval_minutes`
-this job takes the inactive top-ups past the grace, asks Stripe for their
-customers' payments, and activates, once, each one whose tagged payment
-succeeded and stayed with us. Towards Stripe it only reads; it never closes a
-top-up or takes credits. A refunded payment, or one under a chargeback open
-or lost, is left to the webhooks (`UserCredit._settle_unactivated_top_up`).
+this job takes the inactive top-ups past the grace
+(`backend.data.top_up_candidates`), asks Stripe for their customers'
+payments, and activates, once, each one whose tagged payment succeeded and
+stayed with us. Towards Stripe it only reads; it never closes a top-up or
+takes credits. A refunded payment, or one under a chargeback open or lost, is
+left to the webhooks (`UserCredit._settle_unactivated_top_up`).
 
 Customers are taken newest candidate first, within `RUN_BUDGET_SECONDS`. A run
 cut short records where it stopped, and the next run starts there and wraps
@@ -20,16 +21,19 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 import stripe
-from prisma.enums import CreditTransactionType
 from prisma.models import CreditTransaction, User
 from pydantic import BaseModel
 
 from backend.data.credit import UserCredit
-from backend.data.db import query_raw_with_schema
+from backend.data.top_up_candidates import (
+    GRACE_MINUTES,
+    WINDOW_DAYS,
+    Window,
+    candidates_of,
+    users_newest_first,
+)
 from backend.data.top_up_payment import (
-    NEVER_ACTIVATED_KEY_PREFIX,
     TOP_UP_TYPE_METADATA,
-    TRANSACTION_KEY_METADATA,
     money_went_back,
     paid_for,
     tagged_payments,
@@ -54,28 +58,17 @@ from backend.util.posthog_events import PostHogEvent
 
 logger = logging.getLogger(__name__)
 
-# A top-up still in progress writes its transaction before its charge, so a
-# transaction younger than this may be one whose charge has not been answered.
-GRACE_MINUTES = 10
-# An inactive transaction older than this is left alone: a declined card's
-# stays inactive for good, and every run would ask Stripe about it again.
-WINDOW_DAYS = 30
 # A run stops at the first customer, page of payments or candidate it reaches
-# past this. After that last check a candidate can still make two Stripe reads
-# (its charge and its disputes, 30 s each) and the alert takes up to 15 s:
-# 285 s, inside the database manager client's read timeout (300 s), past which
-# the scheduler's call would be sent again while this run is still going.
-RUN_BUDGET_SECONDS = 210
+# past this, bar the run's very first candidate. After that last check a run
+# can still do one candidate and its alert: two Stripe reads (30 s each), an
+# activation tried while the database is out of reach (66 s, the comment above
+# `credit.ENABLE_TRANSACTION_ATTEMPTS`) and the alert (15 s). 140 + 141 = 281 s,
+# inside the database manager client's read timeout (300 s), past which the
+# scheduler's call would be sent again while this run is still going.
+RUN_BUDGET_SECONDS = 140
 # A customer's payments are listed from this long before their oldest
 # candidate's transaction, which is written just before its charge.
 _LISTED_BEFORE_OLDEST = timedelta(hours=1)
-
-
-class _Window(BaseModel):
-    """The candidates' creation times: past the grace, inside the window."""
-
-    since: datetime
-    until: datetime
 
 
 class _Stop(BaseModel):
@@ -85,6 +78,11 @@ class _Stop(BaseModel):
     inside: bool
 
 
+async def run_top_up_reconciliation() -> None:
+    """One run at the job's own budget, as the scheduler starts it."""
+    await reconcile_paid_top_ups()
+
+
 async def reconcile_paid_top_ups(
     budget_seconds: float = RUN_BUDGET_SECONDS,
 ) -> TopUpReconciliationSummary:
@@ -92,11 +90,11 @@ async def reconcile_paid_top_ups(
     us, once, within *budget_seconds*; the next run starts with any left."""
     deadline = RunDeadline(budget_seconds)
     now = datetime.now(timezone.utc)
-    window = _Window(
+    window = Window(
         since=now - timedelta(days=WINDOW_DAYS),
         until=now - timedelta(minutes=GRACE_MINUTES),
     )
-    customers = resumed(await _users_newest_first(window), await resume_position())
+    customers = resumed(await users_newest_first(window), await resume_position())
     summary = TopUpReconciliationSummary()
     stop = await _reconcile_customers(customers, window, deadline, summary)
     await _remember(customers, stop)
@@ -117,7 +115,7 @@ async def reconcile_paid_top_ups(
 
 async def _reconcile_customers(
     customers: list[RunPosition],
-    window: _Window,
+    window: Window,
     deadline: RunDeadline,
     summary: TopUpReconciliationSummary,
 ) -> _Stop | None:
@@ -126,12 +124,20 @@ async def _reconcile_customers(
         if reached and deadline.passed():
             summary.not_reached = len(customers) - reached
             return _Stop(index=reached, inside=False)
+        transactions: list[CreditTransaction] = []
         try:
-            transactions = await _candidates_of(customer.user_id, window)
+            transactions = await candidates_of(customer.user_id, window)
             summary.candidates += len(transactions)
-            await _reconcile_user(customer.user_id, transactions, summary, deadline)
-        except OutOfTime:
+            await _reconcile_user(
+                customer.user_id, transactions, summary, deadline, reached == 0
+            )
+        except OutOfTime as cut:
             summary.not_reached = len(customers) - reached
+            if reached == 0:
+                # It had the whole budget and didn't finish: a person's.
+                summary.unchecked = [
+                    t.transactionKey for t in transactions[cut.checked :]
+                ]
             return _Stop(index=reached, inside=True)
         except Exception:
             summary.errors += 1
@@ -154,57 +160,12 @@ async def _remember(customers: list[RunPosition], stop: _Stop | None) -> None:
     await save_resume_position(customers[index], timedelta(days=WINDOW_DAYS))
 
 
-async def _users_newest_first(window: _Window) -> list[RunPosition]:
-    """The users with candidates, newest candidate first, then by id: inactive
-    top-ups in *window*, Checkout's (its own webhooks') and closed ones out."""
-    rows = await query_raw_with_schema(
-        """
-        SELECT "userId" AS user_id,
-               to_char(MAX("createdAt"), 'YYYY-MM-DD"T"HH24:MI:SS.US') AS newest
-        FROM {schema_prefix}"CreditTransaction"
-        WHERE "type" = 'TOP_UP'
-          AND "isActive" = false
-          AND "amount" > 0
-          AND "createdAt" >= ($1::timestamptz AT TIME ZONE 'UTC')
-          AND "createdAt" <= ($2::timestamptz AT TIME ZONE 'UTC')
-          AND NOT starts_with("transactionKey", 'cs_')
-          AND NOT starts_with("transactionKey", $3)
-        GROUP BY "userId"
-        ORDER BY MAX("createdAt") DESC, "userId" COLLATE "C" DESC
-        """,
-        window.since,
-        window.until,
-        NEVER_ACTIVATED_KEY_PREFIX,
-    )
-    return [
-        RunPosition(newest=str(row["newest"]), user_id=str(row["user_id"]))
-        for row in rows
-    ]
-
-
-async def _candidates_of(user_id: str, window: _Window) -> list[CreditTransaction]:
-    """*user_id*'s inactive top-ups in *window*, as `_users_newest_first`'s."""
-    return await CreditTransaction.prisma().find_many(
-        where={
-            "userId": user_id,
-            "type": CreditTransactionType.TOP_UP,
-            "isActive": False,
-            "amount": {"gt": 0},
-            "createdAt": {"gte": window.since, "lte": window.until},
-            "NOT": [
-                {"transactionKey": {"startswith": "cs_"}},
-                {"transactionKey": {"startswith": NEVER_ACTIVATED_KEY_PREFIX}},
-            ],
-        },
-        order={"createdAt": "asc"},
-    )
-
-
 async def _reconcile_user(
     user_id: str,
     transactions: list[CreditTransaction],
     summary: TopUpReconciliationSummary,
     deadline: RunDeadline,
+    first_of_run: bool,
 ) -> None:
     user = await User.prisma().find_unique(where={"id": user_id})
     if not transactions or user is None or not user.stripeCustomerId:
@@ -215,8 +176,11 @@ async def _reconcile_user(
         deadline,
     )
     for checked, transaction in enumerate(transactions):
-        if checked and deadline.passed():
-            raise OutOfTime(f"User {user_id[:8]}'s top-ups were not all checked")
+        # Only the run's very first candidate goes unchecked: some progress.
+        if (checked or not first_of_run) and deadline.passed():
+            raise OutOfTime(
+                f"User {user_id[:8]}'s top-ups were not all checked", checked=checked
+            )
         paid = [
             payment
             for payment in payments
@@ -249,9 +213,7 @@ async def _reconcile_transaction(
         return
     summary.activated.append(
         ActivatedTopUp(
-            # The key the payment names, even when the row was claimed first.
-            transaction_key=payment.metadata.get(TRANSACTION_KEY_METADATA)
-            or transaction.transactionKey,
+            transaction_key=transaction.transactionKey,
             payment_intent_id=str(payment.id),
             amount=transaction.amount,
         )

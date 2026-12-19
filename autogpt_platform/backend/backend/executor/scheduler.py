@@ -2477,7 +2477,7 @@ def reconcile_paid_top_ups():
 
     async def _reconcile():
         db = get_database_manager_async_client()
-        return await db.reconcile_paid_top_ups()
+        return await db.run_top_up_reconciliation()
 
     run_async(_reconcile(), timeout=TOP_UP_RECONCILE_TIMEOUT_SECONDS)
 

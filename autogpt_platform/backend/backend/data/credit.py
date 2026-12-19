@@ -42,6 +42,7 @@ from backend.data.model import User as AppUser
 from backend.data.model import UserCreditTransactionAdminView
 from backend.data.notifications import NotificationEventModel, OpsData
 from backend.data.posthog_lifecycle_sync import schedule_posthog_lifecycle_sync
+from backend.data.refund_notice import notice_sent, remember_notice
 from backend.data.stripe_authentication import requires_authentication
 from backend.data.stripe_client import (
     api_base_override,
@@ -71,11 +72,7 @@ from backend.data.subscription_upgrade_models import (
     StoredUpgradePreview,
     UpgradePreviewUnavailable,
 )
-from backend.data.top_up_ledger import (
-    claim_for_payment,
-    close_unactivated_top_up,
-    closed_without_credits,
-)
+from backend.data.top_up_ledger import close_unactivated_top_up, closed_without_credits
 from backend.data.top_up_payment import (
     ATTEMPT_ID_METADATA,
     DisputeRule,
@@ -487,20 +484,19 @@ class UserCreditBase(ABC):
     ) -> int | None:
         """Activate the inactive top-up *payment_intent* paid for, as the
         top-up itself does once its charge succeeds: its credits added, keyed
-        by the payment, the payment stored. The row is first claimed for the
-        payment (`claim_for_payment`), which matches only the attempt the
-        payment names, then activated under the payment's id, so a later
-        top-up that reused *transaction_key* is never touched. A claim an
-        earlier call made and didn't finish is finished here. The balance;
-        None when nothing was left inactive for this payment."""
-        payment_id = str(payment_intent.id)
-        if transaction_key != payment_id:
-            await claim_for_payment(user_id, transaction_key, payment_intent)
+        by the payment, the payment stored. Only the row of the attempt the
+        payment names is activated, so a later top-up that reused
+        *transaction_key* is never touched. The balance; None when nothing of
+        that attempt was left inactive under *transaction_key*."""
+        attempt_id = (payment_intent.get("metadata") or {}).get(ATTEMPT_ID_METADATA)
+        if not attempt_id:
+            return None
         return await self._enable_transaction(
-            transaction_key=payment_id,
+            transaction_key=transaction_key,
             user_id=user_id,
             metadata=SafeJson({"payment_intent": payment_intent}),
-            new_transaction_key=payment_id,
+            new_transaction_key=str(payment_intent.id),
+            attempt_id=attempt_id,
         )
 
     @staticmethod
@@ -542,15 +538,22 @@ class UserCreditBase(ABC):
         user_id: str,
         metadata: SafeJson,
         new_transaction_key: str | None = None,
+        attempt_id: str | None = None,
     ):
         """Make an inactive transaction active, its amount added to the
-        balance; None when it is missing or already active. Tried again while
-        the database is out of reach (`_tried_while_the_database_is_out_of_reach`),
-        then `TopUpActivationUnconfirmedError`, naming the payment and the
+        balance; None when it is missing or already active, or, given
+        *attempt_id*, when the row under the key was written by another
+        top-up attempt. Tried again while the database is out of reach
+        (`_tried_while_the_database_is_out_of_reach`), then
+        `TopUpActivationUnconfirmedError`, naming the payment and the
         transaction."""
         try:
             return await self._enable_inactive_transaction(
-                transaction_key, user_id, metadata, new_transaction_key
+                transaction_key,
+                user_id,
+                metadata,
+                new_transaction_key,
+                attempt_id=attempt_id,
             )
         except Exception as error:
             if not database_out_of_reach(error):
@@ -574,6 +577,7 @@ class UserCreditBase(ABC):
         user_id: str,
         metadata: SafeJson,
         new_transaction_key: str | None,
+        attempt_id: str | None = None,
     ):
         # First check if transaction exists and is inactive (safety check)
         transaction = await CreditTransaction.prisma().find_first(
@@ -613,9 +617,12 @@ class UserCreditBase(ABC):
                 -- Locked, so of several fulfilments racing for one payment only
                 -- the first sees the row inactive: the others wait, re-check the
                 -- row as the first left it (active, re-keyed) and select nothing,
-                -- which makes the rest of this statement a no-op for them.
-                SELECT * FROM {schema_prefix}"CreditTransaction" 
+                -- which makes the rest of this statement a no-op for them. Given
+                -- an attempt ($5), only that top-up attempt's row: a later top-up
+                -- that reused the key is never selected.
+                SELECT * FROM {schema_prefix}"CreditTransaction"
                 WHERE "transactionKey" = $1 AND "userId" = $2 AND "isActive" = false
+                  AND ($5::text IS NULL OR "metadata"->>'top_up_attempt_id' = $5)
                 FOR UPDATE
             ),
             balance_update AS (
@@ -648,6 +655,7 @@ class UserCreditBase(ABC):
             user_id,  # $2
             dumps(metadata.data),  # $3 - use pre-serialized JSON string for JSONB
             new_transaction_key,  # $4
+            attempt_id,  # $5
         )
 
         if result:
@@ -1151,8 +1159,6 @@ class UserCredit(UserCreditBase):
                 f"Invalid amount to deduct ${request.amount / 100} from ${transaction.amount / 100} top-up"
             )
 
-        # Whether this delivery settled it, which only one delivery does.
-        settled_now = True
         if isinstance(request, stripe.Refund) and await self._settle_refund_hold(
             transaction.userId,
             transaction.transactionKey,
@@ -1172,12 +1178,12 @@ class UserCredit(UserCreditBase):
                     fail_insufficient_credits=False,
                 )
             except UniqueViolationError:
-                # Taken already: on approval, or by an earlier delivery, which
-                # may have settled a hold without returning its surplus.
+                # Taken already: on approval, when a chargeback opened, or by an
+                # earlier delivery, which may have settled a hold without
+                # returning its surplus.
                 if isinstance(request, stripe.Refund):
                     await self._return_unheld(transaction, request.id, credits)
                 balance = await self.get_credits(transaction.userId)
-                settled_now = False
 
         # Update the result of the refund request if it exists.
         await CreditRefundRequest.prisma().update_many(
@@ -1191,9 +1197,10 @@ class UserCredit(UserCreditBase):
                 "result": "The refund request has been approved, the amount will be credited back to your account.",
             },
         )
-        if not settled_now:
-            return  # The delivery that settled it sent the notice.
-
+        # One notice a refund or dispute, marked only once it went: a failed
+        # send is sent by the next delivery, a stop after it only repeats it.
+        if await notice_sent(request.id):
+            return
         user_data = await get_user_by_id(transaction.userId)
         await self._send_refund_notification(
             kind="processed",
@@ -1204,12 +1211,15 @@ class UserCredit(UserCreditBase):
             amount_cents=transaction.amount,
             balance_cents=balance,
         )
+        await remember_notice(request.id)
 
     async def handle_dispute(self, dispute: stripe.Dispute):
-        dispute = await current_dispute(dispute)
         transaction = await self._find_top_up(dispute)
         if not transaction or await _top_up_of_an_erased_account(transaction, dispute):
             return
+        # Read after the lookup, which may have settled the top-up on its own
+        # read: this one is never the older of the two.
+        dispute = await current_dispute(dispute)
         if not str(dispute.status).endswith("needs_response"):
             # No longer ours to answer; its closing event settles the credits.
             logger.warning(
@@ -1615,6 +1625,7 @@ class UserCredit(UserCreditBase):
                 new_transaction_key=new_transaction_key,
                 user_id=user_id,
                 metadata=successful_transaction,
+                attempt_id=attempt_id,
             )
         except Exception as error:
             # The card was charged, so the credits are owed: reported once,

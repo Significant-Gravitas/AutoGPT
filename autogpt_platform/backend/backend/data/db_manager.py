@@ -227,7 +227,7 @@ from backend.data.subscription_trial import (
     list_trials_ending_unrenewed,
     record_subscription_trial_cost,
 )
-from backend.data.top_up_reconciliation import reconcile_paid_top_ups
+from backend.data.top_up_reconciliation import run_top_up_reconciliation
 from backend.data.understanding import (
     get_business_understanding,
     upsert_business_understanding,
@@ -671,7 +671,7 @@ class DatabaseManager(AppService):
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = _(reconcile_all_stripe_tiers)
-    reconcile_paid_top_ups = _(reconcile_paid_top_ups)
+    run_top_up_reconciliation = _(run_top_up_reconciliation)
     # Per-user lazy reconcile, exposed so Prisma-less processes
     # (scheduler-server, copilot-executor) can self-heal a stale NO_TIER
     # row via db_accessors.credit_db() instead of crashing on direct Prisma.
@@ -1324,7 +1324,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = d.reconcile_all_stripe_tiers
-    reconcile_paid_top_ups = d.reconcile_paid_top_ups
+    run_top_up_reconciliation = d.run_top_up_reconciliation
     reconcile_stripe_tier_for_user = d.reconcile_stripe_tier_for_user
     start_posthog_lifecycle_sweep = d.start_posthog_lifecycle_sweep
     start_account_erasure_sweep = d.start_account_erasure_sweep

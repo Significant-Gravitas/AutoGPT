@@ -11,6 +11,7 @@ import json
 import time
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import fastapi
 import pytest
@@ -1096,7 +1097,8 @@ async def test_a_refund_reported_succeeded_by_an_update_is_settled_once(
     )
     refund = {
         "object": "refund",
-        "id": "re_test_settles_later",
+        # Its own id each run: the processed notice is sent once per refund.
+        "id": f"re_test_settles_later_{uuid4().hex[:12]}",
         "payment_intent": topup_tx.transactionKey,
         "amount": 1000,
         "status": "pending",

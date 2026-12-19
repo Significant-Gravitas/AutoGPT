@@ -3,11 +3,14 @@ never activated (`top_up_reconciliation_e2e_test`), served over HTTP from the
 test's own process at the API base the Stripe SDK is pointed at.
 
 It models what those flows call: each customer's one card, off-session
-charges (succeeded, or declined for a customer the test marks), listing and
-reading payments and their charges, listing a payment's disputes, reading a
-dispute, and accepting one. It keeps every request, so a test reads "one
+charges (succeeded, or declined for a customer the test marks), listing a
+customer's payments a page at a time, reading payments and their charges,
+listing a payment's disputes, reading a dispute, and accepting one. It keeps every request, so a test reads "one
 charge" and "nothing written" from it. Anything else is answered 404 "Not
-modelled", and kept too."""
+modelled", and kept too. A test can hold a charge's answer, a read or a
+customer's payment list, to force an order.
+
+`RefundNotices` records what the refunds team is sent instead."""
 
 import json
 import threading
@@ -46,8 +49,16 @@ class FakeStripe:
         self._lock = threading.Lock()
         # The kinds of read held until `release`: "charge", "dispute".
         self._holding: set[str] = set()
+        # Customers whose payment lists are held until `release`.
+        self._held_lists: set[str] = set()
         self._held = threading.Event()
         self._released = threading.Event()
+        # Disputes that move on after some reads: id -> [reads left, status].
+        self._moves: dict[str, list[Any]] = {}
+        # Charges whose answers are held, each until `release_charge`.
+        self._holding_charges = False
+        self._charge_gates: dict[str, threading.Event] = {}
+        self._gates_changed = threading.Condition()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(self))
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self.url = f"http://127.0.0.1:{self._server.server_port}"
@@ -57,6 +68,9 @@ class FakeStripe:
 
     def close(self) -> None:
         self._released.set()
+        with self._gates_changed:
+            for gate in self._charge_gates.values():
+                gate.set()
         self._server.shutdown()
         self._server.server_close()
         self._thread.join(timeout=10)
@@ -111,6 +125,12 @@ class FakeStripe:
         with self._lock:
             self._disputes[dispute_id]["status"] = status
 
+    def dispute_moves_after(self, dispute_id: str, reads: int, status: str) -> None:
+        """Move a dispute on to *status* once it has been read *reads* times:
+        its bank deciding between two of the platform's reads."""
+        with self._lock:
+            self._moves[dispute_id] = [reads, status]
+
     def name_another_payer(self, payment_id: str, user_id: str) -> None:
         """Make a payment's metadata name *user_id* as its payer."""
         with self._lock:
@@ -133,11 +153,36 @@ class FakeStripe:
         with self._lock:
             self._holding.add("dispute")
 
+    def hold_payment_lists(self, customer: str) -> None:
+        """Answer each list of *customer*'s payments only once `release` is
+        called, with the payments as they were when the list was asked for."""
+        with self._lock:
+            self._held_lists.add(customer)
+
     def wait_until_a_read_is_held(self, timeout: float = HELD_SECONDS) -> bool:
         return self._held.wait(timeout)
 
     def release(self) -> None:
         self._released.set()
+
+    def hold_charges(self) -> None:
+        """Make each charge, then hold its answer until `release_charge`."""
+        with self._lock:
+            self._holding_charges = True
+
+    def wait_until_charges_held(
+        self, count: int, timeout: float = HELD_SECONDS
+    ) -> bool:
+        with self._gates_changed:
+            return self._gates_changed.wait_for(
+                lambda: len(self._charge_gates) >= count, timeout
+            )
+
+    def release_charge(self, payment_id: str) -> None:
+        with self._gates_changed:
+            gate = self._charge_gates.get(payment_id)
+        if gate is not None:
+            gate.set()
 
     # ---- What the test reads ---- #
 
@@ -148,6 +193,18 @@ class FakeStripe:
                 r
                 for r in self.requests
                 if r.method == "POST"
+                and r.path == "/v1/payment_intents"
+                and r.fields.get("customer") == customer
+            ]
+
+    def pages_listed(self, customer: str) -> list[str]:
+        """Each page of *customer*'s payments asked for: "first", or "next"
+        for one after a page."""
+        with self._lock:
+            return [
+                "next" if "starting_after" in r.fields else "first"
+                for r in self.requests
+                if r.method == "GET"
                 and r.path == "/v1/payment_intents"
                 and r.fields.get("customer") == customer
             ]
@@ -233,6 +290,13 @@ class FakeStripe:
                 "requires_payment_method" if declined else "succeeded",
             )
             self._charged.append((customer, payment["id"]))
+            holding = self._holding_charges
+        if holding:
+            gate = threading.Event()
+            with self._gates_changed:
+                self._charge_gates[payment["id"]] = gate
+                self._gates_changed.notify_all()
+            gate.wait(HELD_SECONDS)
         if declined:
             error = _error("card_error", "Your card has insufficient funds.")
             error["error"].update(
@@ -276,14 +340,26 @@ class FakeStripe:
         return self._payments[payment_id]
 
     def _list_payments(self, fields: dict[str, str]) -> dict[str, Any]:
+        """A page of a customer's payments, newest first, as Stripe pages
+        them: at most `limit`, after the one `starting_after` names."""
         since = int(fields.get("created[gte]", "0"))
         with self._lock:
             listed = [
-                p
-                for p in self._payments.values()
+                json.loads(json.dumps(p))
+                for p in reversed(self._payments.values())
                 if p["customer"] == fields.get("customer") and p["created"] >= since
             ]
-        return _listed("/v1/payment_intents", listed)
+            holding = fields.get("customer") in self._held_lists
+        after = fields.get("starting_after")
+        if after:
+            listed = listed[[p["id"] for p in listed].index(after) + 1 :]
+        limit = int(fields.get("limit", "10"))
+        if holding:
+            self._held.set()
+            self._released.wait(HELD_SECONDS)
+        page = _listed("/v1/payment_intents", listed[:limit])
+        page["has_more"] = len(listed) > limit
+        return page
 
     def _read(self, store: dict[str, dict[str, Any]], key: str) -> tuple[int, Any]:
         with self._lock:
@@ -297,14 +373,40 @@ class FakeStripe:
         self, kind: str, store: dict[str, dict[str, Any]], key: str
     ) -> tuple[int, Any]:
         """A read the test may hold: answered as the object was when it came
-        in, once `release` is called."""
+        in, once `release` is called. A dispute set to move on does so once
+        it has been read enough times."""
         status, found = self._read(store, key)
         with self._lock:
             holding = kind in self._holding
+            move = self._moves.get(key) if kind == "dispute" else None
+            if move is not None:
+                move[0] -= 1
+                if move[0] <= 0:
+                    self._disputes[key]["status"] = move[1]
+                    del self._moves[key]
         if holding:
             self._held.set()
             self._released.wait(HELD_SECONDS)
         return status, found
+
+
+class RefundNotices:
+    """The notices the refunds team is sent, as (kind, refund or dispute id),
+    recorded where the platform queues them. A refused send raises, as a
+    queue that can't be reached does, and records nothing."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str]] = []
+        self._refusing = False
+
+    def refuse_next(self) -> None:
+        self._refusing = True
+
+    async def queue(self, event: Any) -> None:
+        if self._refusing:
+            self._refusing = False
+            raise RuntimeError("The notification queue refused the notice")
+        self.sent.append((event.data.kind, event.data.refund_request_id))
 
 
 def _card(customer: str) -> dict[str, Any]:

@@ -92,16 +92,15 @@ def top_up_payment_metadata(
 
 
 def paid_for(payment: stripe.PaymentIntent, transaction: CreditTransaction) -> bool:
-    """Whether *payment*'s metadata names *transaction*: its key (or, once the
-    row is claimed for the payment, the payment's own id), its user and the
-    attempt that wrote it, which a later top-up reusing the key can't share."""
+    """Whether *payment*'s metadata names *transaction*: its key, its user and
+    the attempt that wrote it, which a later top-up reusing the key can't
+    share."""
     metadata = payment.get("metadata") or {}
     written = transaction.metadata if isinstance(transaction.metadata, dict) else {}
     attempt_id = metadata.get(ATTEMPT_ID_METADATA)
-    keys = (metadata.get(TRANSACTION_KEY_METADATA), payment.get("id"))
     return bool(
         attempt_id
-        and transaction.transactionKey in keys
+        and metadata.get(TRANSACTION_KEY_METADATA) == transaction.transactionKey
         and metadata.get(USER_ID_METADATA) == transaction.userId
         and written.get(ATTEMPT_ID_METADATA) == attempt_id
     )
@@ -176,9 +175,7 @@ async def unactivated_top_up(payment_intent_id: str) -> UnactivatedTopUp | None:
     """The inactive top-up *payment_intent_id* paid for, if it is one: a
     succeeded payment that paid for (`paid_for`) a transaction of the same
     amount, still inactive, of a user who is its Stripe customer (or whose
-    account was erased). Looked for under the key the payment names and under
-    the payment's own id, which an activation that stopped after its claim
-    leaves it keyed by."""
+    account was erased)."""
     payment_intent = await stripe_call(
         stripe.PaymentIntent.retrieve_async, payment_intent_id
     )
@@ -196,24 +193,19 @@ async def unactivated_top_up(payment_intent_id: str) -> UnactivatedTopUp | None:
     user = await User.prisma().find_unique(where={"id": user_id})
     if user is not None and user.stripeCustomerId != payment_intent.customer:
         return None
-    # Not find_first: a later top-up can sit under the key beside a claimed one.
-    inactive = await CreditTransaction.prisma().find_many(
+    transaction = await CreditTransaction.prisma().find_first(
         where={
-            "transactionKey": {"in": [transaction_key, payment_intent_id]},
+            "transactionKey": transaction_key,
             "userId": user_id,
             "isActive": False,
             "type": CreditTransactionType.TOP_UP,
         }
     )
-    transaction = next(
-        (
-            t
-            for t in inactive
-            if t.amount == payment_intent.amount and paid_for(payment_intent, t)
-        ),
-        None,
-    )
-    if transaction is None:
+    if (
+        transaction is None
+        or transaction.amount != payment_intent.amount
+        or not paid_for(payment_intent, transaction)
+    ):
         return None
     return UnactivatedTopUp(
         payment_intent=payment_intent,

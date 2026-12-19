@@ -1,11 +1,12 @@
 """How a run of `reconcile_paid_top_ups` keeps to its time budget, and where
 the next run starts when one ran out of it.
 
-Each kind of work checks the budget before every unit after its first: the
-customers, a customer's pages of payments, a customer's candidates. So a run
-always makes progress, even on a budget of 0. A run cut short records the
-customer the next run starts with (`save_resume_position`); the next run takes
-the customers in the same order, newest first, from there, and wraps around.
+The budget is checked before every customer after the run's first, every page
+of a customer's payments after its first, and every candidate but the run's
+very first, so a run always does some work, even on a budget of 0. A run cut
+short records the customer the next run starts with (`save_resume_position`);
+the next run takes the customers in the same order, newest first, from there,
+and wraps around.
 
 `backend.data.credit` and `backend.data.top_up_payment` may import this
 module, so it imports neither.
@@ -25,7 +26,12 @@ RESUME_KEY = "top_up_reconciliation:resume"
 
 
 class OutOfTime(Exception):
-    """The run's budget ended inside a customer's work."""
+    """The run's budget ended inside a customer's work, after *checked* of its
+    candidates."""
+
+    def __init__(self, message: str, checked: int = 0):
+        super().__init__(message)
+        self.checked = checked
 
 
 class RunDeadline:

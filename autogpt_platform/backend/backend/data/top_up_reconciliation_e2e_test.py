@@ -15,8 +15,9 @@ What the platform owes such a payment, test by test:
 2. Through every dispute its credits follow the money, as Stripe has the
    dispute when its event arrives: a chargeback for all of it closes the
    top-up without credits, one for part of it takes that part, and an inquiry
-   or a won chargeback leaves the credits; nothing is ever contested, and an
-   event that arrives late is ruled on as the dispute stands.
+   or a won chargeback leaves the credits; nothing is ever contested, an
+   event that arrives late is ruled on as the dispute stands, and the refunds
+   team is told once of each dispute that took credits.
 3. A chargeback landing while the job is activating it still closes it
    without credits.
 4. A refund of it activates it and takes the refund back, as for any top-up.
@@ -26,15 +27,20 @@ What the platform owes such a payment, test by test:
 7. Older unpaid top-ups can't keep a paid one waiting.
 8. A later top-up in the same run, under the same key, is finished with its
    own payment, whatever became of the first.
-9. A refund or lost dispute whose delivery stopped part-way is finished by
-   its redelivery, once, and the refunds team is told once.
+9. A refund or lost dispute whose delivery stopped part-way, or whose notice
+   failed, is finished by its redelivery, once, and the refunds team is told
+   once.
 10. A write for one payment that lands late never touches a later top-up
     that took its key.
-11. An activation that stopped after claiming its top-up is finished by the
-    next run, a refund or a chargeback.
-12. A run out of time stops inside a customer's work; the next run goes on.
+11. Nor does the top-up's own activation, when Stripe's answer to its charge
+    comes late.
+12. A run out of time stops inside a customer's work, says which top-ups a
+    person must see to, and the next run goes on.
 13. Newer customers that use up every run can't keep an older paid top-up
-    waiting.
+    waiting, and a run that only ran out of time is a warning.
+14. A run that runs out of time while listing a customer's payments leaves
+    that customer's top-ups to the next run.
+15. A customer's payments are judged only once every page of them is listed.
 
 The stand-ins for the platform's own code are what it sends to people: the
 Discord post (delivery is a gateway login with no API base to point a fake
@@ -69,8 +75,15 @@ from backend.data import credit, db, top_up_payment, top_up_reconciliation_run
 from backend.data.credit import UsageTransactionMetadata, UserCredit, set_auto_top_up
 from backend.data.model import AutoTopUpConfig, TopUpType
 from backend.data.redis_client import get_redis_async
-from backend.data.top_up_reconciliation import reconcile_paid_top_ups
-from backend.data.top_up_reconciliation_e2e_test_support import STRIPE_KEY, FakeStripe
+from backend.data.top_up_reconciliation import (
+    reconcile_paid_top_ups,
+    run_top_up_reconciliation,
+)
+from backend.data.top_up_reconciliation_e2e_test_support import (
+    STRIPE_KEY,
+    FakeStripe,
+    RefundNotices,
+)
 from backend.data.top_up_reconciliation_report import TopUpReconciliationSummary
 from backend.data.user import get_or_create_user_with_status, get_user_by_id
 from backend.util.json import SafeJson
@@ -80,6 +93,7 @@ TOP_UP = 1000
 COST = 100
 WEBHOOK_SECRET = "whsec_paid_top_ups_test_only"  # pragma: allowlist secret
 ALERTING_LOGGER = top_up_payment.__name__
+JOB_LOGGER = "backend.data.top_up_reconciliation"
 
 
 class Account(BaseModel):
@@ -127,16 +141,11 @@ def discord(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 @pytest.fixture
-def refund_notices(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
-    """The notices the refunds team is sent, as (kind, refund or dispute id),
-    recorded instead of queued."""
-    queued: list[tuple[str, str]] = []
-
-    async def queue(event: Any) -> None:
-        queued.append((event.data.kind, event.data.refund_request_id))
-
-    monkeypatch.setattr(credit, "queue_notification_async", queue)
-    return queued
+def refund_notices(monkeypatch: pytest.MonkeyPatch) -> RefundNotices:
+    """The notices the refunds team is sent, recorded instead of queued."""
+    notices = RefundNotices()
+    monkeypatch.setattr(credit, "queue_notification_async", notices.queue)
+    return notices
 
 
 @pytest.fixture
@@ -200,9 +209,11 @@ async def test_a_paid_top_up_left_inactive_is_reported_once_and_activated_once(
 
         await _past_the_grace(account.id)
         mark = fake_stripe.mark()
-        await reconcile_paid_top_ups()
+        # As the scheduler starts it: no budget in, no summary out.
+        ran = await run_top_up_reconciliation()
         [reconciled] = await _top_ups(account.id)
         finished = {
+            "the scheduler's call returned": ran,
             "top-up": _state(reconciled, payment_id),
             "payment stored": _stored_payment(reconciled),
             "balance": await UserCredit().get_credits(account.id),
@@ -236,6 +247,7 @@ async def test_a_paid_top_up_left_inactive_is_reported_once_and_activated_once(
         "personal data in them": [],
     }
     assert finished == {
+        "the scheduler's call returned": None,
         "top-up": "active, keyed by its payment",
         "payment stored": payment_id,
         "balance": before + TOP_UP,
@@ -268,6 +280,10 @@ class DisputeCase(BaseModel):
     at_stripe: str | None = None
     # The created event is delivered again, as a new event, once accepted.
     delivered_again: bool = False
+    # Where Stripe moves the dispute once the platform has read it once.
+    moves_after: str | None = None
+    # The closed event is delivered again, as a new event.
+    closed_again: bool = False
 
 
 DISPUTE_CASES = {
@@ -277,7 +293,11 @@ DISPUTE_CASES = {
     # Nothing left after the spend, so the dispute handling's own take would
     # be refused by its balance floor and answered with evidence instead.
     "partial chargeback": DisputeCase(
-        created="needs_response", amount=600, closed="lost", granted=COST
+        created="needs_response",
+        amount=600,
+        closed="lost",
+        granted=COST,
+        closed_again=True,
     ),
     "inquiry, closed": DisputeCase(
         created="warning_needs_response", amount=TOP_UP, closed="warning_closed"
@@ -294,11 +314,20 @@ DISPUTE_CASES = {
     "created delivered after it was won": DisputeCase(
         created="needs_response", amount=TOP_UP, closed="won", at_stripe="won"
     ),
+    "an inquiry closed between our two reads": DisputeCase(
+        created="warning_needs_response",
+        amount=TOP_UP,
+        closed="warning_closed",
+        moves_after="warning_closed",
+    ),
 }
 
 
 async def test_a_disputed_top_up_left_inactive_keeps_the_credits_its_payment_kept(
-    fake_stripe: FakeStripe, discord: list[str], client: httpx.AsyncClient
+    fake_stripe: FakeStripe,
+    discord: list[str],
+    refund_notices: RefundNotices,
+    client: httpx.AsyncClient,
 ):
     """Each dispute, end to end: its created event, a job run, its closed
     event, a job run. Where each top-up stands after every step: the credits
@@ -306,7 +335,8 @@ async def test_a_disputed_top_up_left_inactive_keeps_the_credits_its_payment_kep
     credits, one for part of it takes that part, and an inquiry or a won
     chargeback leaves them; nothing is ever contested. The fake holds each
     dispute as Stripe has it, and each event what its delivery carries: one
-    that arrives after the dispute moved on is ruled on as it stands."""
+    that arrives after the dispute moved on is ruled on as it stands. The
+    refunds team is told once of each dispute that took credits, at its close."""
     accounts = {case: await _an_account() for case in DISPUTE_CASES}
     try:
         payments = await _paid_but_left_inactive(
@@ -317,6 +347,10 @@ async def test_a_disputed_top_up_left_inactive_keeps_the_credits_its_payment_kep
             for case, d in DISPUTE_CASES.items()
         }
         steps = await _dispute_steps(fake_stripe, client, accounts, payments, disputes)
+        told = {
+            case: [n for n in refund_notices.sent if n[1] == disputes[case]]
+            for case in DISPUTE_CASES
+        }
     finally:
         for account in accounts.values():
             await _delete(account)
@@ -338,6 +372,7 @@ async def test_a_disputed_top_up_left_inactive_keeps_the_credits_its_payment_kep
             "created": (200, part + TOP_UP - 600, active, [-600]),
             "job": (part + TOP_UP - 600, active, [-600]),
             "closed": (200, part + TOP_UP - 600, active, [-600]),
+            "closed again": (200, part + TOP_UP - 600, active, [-600]),
             "job again": (part + TOP_UP - 600, active, [-600]),
             "at Stripe": accepted["partial chargeback"],
         },
@@ -376,6 +411,18 @@ async def test_a_disputed_top_up_left_inactive_keeps_the_credits_its_payment_kep
             "job again": (full + TOP_UP, active, []),
             "at Stripe": [],
         },
+        "an inquiry closed between our two reads": {
+            "created": (200, full + TOP_UP, active, []),
+            "job": (full + TOP_UP, active, []),
+            "closed": (200, full + TOP_UP, active, []),
+            "job again": (full + TOP_UP, active, []),
+            "at Stripe": [],
+        },
+    }
+    took_credits = {"partial chargeback", "inquiry, lost"}
+    assert told == {
+        case: [("processed", disputes[case])] if case in took_credits else []
+        for case in DISPUTE_CASES
     }
 
 
@@ -385,11 +432,16 @@ async def test_a_disputed_top_up_left_inactive_keeps_the_credits_its_payment_kep
 
 
 async def test_a_dispute_landing_while_the_job_activates_still_closes_it_without_credits(
-    fake_stripe: FakeStripe, discord: list[str], client: httpx.AsyncClient
+    fake_stripe: FakeStripe,
+    discord: list[str],
+    client: httpx.AsyncClient,
+    caplog: pytest.LogCaptureFixture,
 ):
     """The order is forced: the job has read the payment as succeeded and asks
     for its charge, which the fake holds; the dispute lands and is handled;
-    only then does the job hear the charge was clean, and goes on to activate."""
+    only then does the job hear the charge was clean, and goes on to activate.
+    It got its answer: a held read that timed out would log a failure."""
+    caplog.set_level(logging.ERROR, logger=JOB_LOGGER)
     account = await _an_account()
     try:
         payment_id = await _one_paid_but_left_inactive(fake_stripe, account)
@@ -407,6 +459,7 @@ async def test_a_dispute_landing_while_the_job_activates_still_closes_it_without
             await asyncio.wait_for(job, 120)
         outcome = {
             "the job was held at the charge": held,
+            "the job failed for it": _job_failed_for(caplog, account),
             "answered": disputed.status_code,
             "dispute accepted": _dispute_writes(fake_stripe, dispute_id),
             "balance": await UserCredit().get_credits(account.id),
@@ -417,6 +470,7 @@ async def test_a_dispute_landing_while_the_job_activates_still_closes_it_without
 
     assert outcome == {
         "the job was held at the charge": True,
+        "the job failed for it": False,
         "answered": 200,
         "dispute accepted": [f"/v1/disputes/{dispute_id}/close"],
         "balance": TOP_UP - COST,
@@ -686,15 +740,27 @@ async def test_a_settlement_that_stopped_part_way_is_finished_by_its_redelivery(
     event: str,
     fake_stripe: FakeStripe,
     discord: list[str],
-    refund_notices: list[tuple[str, str]],
+    refund_notices: RefundNotices,
     client: httpx.AsyncClient,
 ):
     """The first delivery activates the top-up and stops before the debit,
-    keeping its claim, as a stopped process would. The same event delivered
-    again finishes the debit, once, and the refunds team is told once; a
-    third delivery and a job run change nothing and tell nobody again."""
+    keeping its claim, as a stopped process would. The next takes the debit
+    and fails to tell the refunds team. The one after tells them, once; a
+    fourth delivery and a job run change nothing and tell nobody again."""
     account = await _an_account()
     event_id = f"evt_{uuid4().hex}"
+    redis = await get_redis_async()
+
+    async def redelivered() -> httpx.Response:
+        # The one stand-in: a stopped process keeps its claim, while a 500
+        # released it.
+        await redis.set(webhook_routes._stripe_event_dedup_key(event_id), "1")
+        return await _stripe_event(client, kind, data, event_id)
+
+    async def standing(answer: httpx.Response) -> tuple[Any, ...]:
+        state = await _standing(account, payment_id, taken_by)
+        return (answer.status_code, *state, list(refund_notices.sent))
+
     try:
         payment_id = await _one_paid_but_left_inactive(fake_stripe, account)
         mark = fake_stripe.mark()
@@ -707,45 +773,37 @@ async def test_a_settlement_that_stopped_part_way_is_finished_by_its_redelivery(
                 taken_by, payment_id, "lost", 400
             )
         async with _refunds_refused(account.id):
-            stopped = await _stripe_event(client, kind, data, event_id)
-        half = await _standing(account, payment_id, taken_by)
-        told_when_stopped = list(refund_notices)
-        # The one stand-in: a stopped process keeps its claim, while the 500
-        # above released it.
-        redis = await get_redis_async()
-        await redis.set(webhook_routes._stripe_event_dedup_key(event_id), "1")
-        again = await _stripe_event(client, kind, data, event_id)
-        finished = await _standing(account, payment_id, taken_by)
-        told_when_finished = list(refund_notices)
+            debit_refused = await standing(
+                await _stripe_event(client, kind, data, event_id)
+            )
+        refund_notices.refuse_next()
+        notice_refused = await standing(await redelivered())
+        finished = await standing(await redelivered())
         ledger = await _ledger(account.id)
-        third = await _stripe_event(client, kind, data, event_id)
+        fourth = await redelivered()
         await _past_the_grace(account.id)
         await reconcile_paid_top_ups()
         outcome = {
-            "stopped": (stopped.status_code, *half),
-            "told when stopped": told_when_stopped,
-            "delivered again": (again.status_code, *finished),
-            "told when finished": told_when_finished,
-            "delivered a third time": third.status_code,
+            "debit refused": debit_refused,
+            "notice refused": notice_refused,
+            "delivered again": finished,
+            "delivered a fourth time": fourth.status_code,
             "then unchanged": await _ledger(account.id) == ledger,
-            "told in all": list(refund_notices),
+            "told in all": list(refund_notices.sent),
             "written at Stripe": fake_stripe.writes_since(mark),
         }
     finally:
-        await (await get_redis_async()).delete(
-            webhook_routes._stripe_event_dedup_key(event_id)
-        )
+        await redis.delete(webhook_routes._stripe_event_dedup_key(event_id))
         await _delete(account)
 
-    active = "active, keyed by its payment"
+    active, told = "active, keyed by its payment", [("processed", taken_by)]
     assert outcome == {
-        "stopped": (500, TOP_UP - COST + TOP_UP, active, []),
-        "told when stopped": [],
-        "delivered again": (200, TOP_UP - COST + TOP_UP - 400, active, [-400]),
-        "told when finished": [("processed", taken_by)],
-        "delivered a third time": 200,
+        "debit refused": (500, TOP_UP - COST + TOP_UP, active, [], []),
+        "notice refused": (500, TOP_UP - COST + TOP_UP - 400, active, [-400], []),
+        "delivered again": (200, TOP_UP - COST + TOP_UP - 400, active, [-400], told),
+        "delivered a fourth time": 200,
         "then unchanged": True,
-        "told in all": [("processed", taken_by)],
+        "told in all": told,
         "written at Stripe": [],
     }
 
@@ -761,12 +819,15 @@ async def test_a_late_write_for_one_payment_never_touches_the_top_up_that_took_i
     fake_stripe: FakeStripe,
     discord: list[str],
     client: httpx.AsyncClient,
+    caplog: pytest.LogCaptureFixture,
 ):
     """A run's first top-up is paid and left inactive. A write for its payment
     is held at Stripe while the first top-up is settled another way and the
     run's next top-up takes its key, paid and left inactive too. The held
-    write lands and leaves the second top-up alone; the job then finishes the
+    write lands (it got its answer: a held read that timed out would log a
+    failure) and leaves the second top-up alone; the job then finishes the
     second with its own payment, once."""
+    caplog.set_level(logging.ERROR, logger=JOB_LOGGER)
     account = await _an_account()
     run = f"run-{uuid4()}"
     key = f"AUTO-TOP-UP-{account.id}-{run}"
@@ -782,6 +843,7 @@ async def test_a_late_write_for_one_payment_never_touches_the_top_up_that_took_i
             else _a_refund_while_a_close_is_held
         )
         landed = await force(fake_stripe, client, account, run, first)
+        landed["the job failed for it"] = _job_failed_for(caplog, account)
         landed["second top-up left alone"] = await _left_alone(
             fake_stripe, account, key
         )
@@ -817,6 +879,7 @@ async def test_a_late_write_for_one_payment_never_touches_the_top_up_that_took_i
         "when the late write landed": {
             "held": True,
             "events answered": answered,
+            "the job failed for it": False,
             "second top-up left alone": (True, True),
             "first top-up": [first_end],
             "taken back": taken,
@@ -830,87 +893,102 @@ async def test_a_late_write_for_one_payment_never_touches_the_top_up_that_took_i
 
 
 # ---------------------------------------------------------------------------
-# 11. An activation that stopped after its claim
+# 11. A top-up's own activation, late
 # ---------------------------------------------------------------------------
 
 
-FINISHERS = ["the next run", "a refund", "a full chargeback"]
-
-
-async def test_an_activation_that_stopped_after_its_claim_is_finished(
-    fake_stripe: FakeStripe, discord: list[str], client: httpx.AsyncClient
+async def test_a_top_ups_own_late_activation_never_touches_the_top_up_that_took_its_key(
+    fake_stripe: FakeStripe,
+    discord: list[str],
+    client: httpx.AsyncClient,
+    caplog: pytest.LogCaptureFixture,
 ):
-    """The job claims each paid top-up for its payment, and the database then
-    refuses the activation: each is left inactive, keyed by its payment. The
-    next run, a refund or a chargeback for all of it finishes it, once; a
-    run after that changes nothing."""
-    accounts = {finisher: await _an_account() for finisher in FINISHERS}
+    """Stripe's answer to a run's first charge is held, so its top-up waits
+    for its own activation. Meanwhile a chargeback for all of it closes that
+    top-up, and the run's next spend starts a second one under the freed key,
+    its answer held too. The first answer then comes and its activation goes
+    on: it leaves the second alone, which its own answer activates, once.
+    Neither answer timed out, which would log a failed top-up."""
+    caplog.set_level(logging.ERROR)
+    account = await _an_account()
+    run = f"run-{uuid4()}"
+    key = f"AUTO-TOP-UP-{account.id}-{run}"
+    spends: list[asyncio.Task[int]] = []
     try:
-        payments = await _paid_but_left_inactive(fake_stripe, accounts)
-        keys = {
-            f: (await _top_ups(a.id))[0].transactionKey for f, a in accounts.items()
+        await _ready_for_an_automatic_top_up(account)
+        fake_stripe.hold_charges()
+        spends.append(asyncio.create_task(_spend(account, run=run)))
+        held = [await asyncio.to_thread(fake_stripe.wait_until_charges_held, 1)]
+        [first] = fake_stripe.payments_charged(account.customer)
+        dispute_id = fake_stripe.dispute(first)
+        answered = await _stripe_event(
+            client, "charge.dispute.created", _dispute(dispute_id, first)
+        )
+        chargeback = {
+            "answered": answered.status_code,
+            "top-ups": [_state(t, first) for t in await _top_ups(account.id)],
+            "at Stripe": _dispute_writes(fake_stripe, dispute_id),
         }
-        for account in accounts.values():
-            await _past_the_grace(account.id)
-        before = {f: await UserCredit().get_credits(a.id) for f, a in accounts.items()}
-        async with _activation_refused(*(a.id for a in accounts.values())):
-            cut = await reconcile_paid_top_ups()
-        left = {
-            f: [_state(t, payments[f]) for t in await _top_ups(a.id)]
-            for f, a in accounts.items()
+        spends.append(asyncio.create_task(_spend(account, run=run)))
+        held.append(await asyncio.to_thread(fake_stripe.wait_until_charges_held, 2))
+        second = fake_stripe.payments_charged(account.customer)[-1]
+        fake_stripe.release_charge(first)
+        await asyncio.wait_for(spends[0], 120)
+        first_landed = {
+            "second top-up left alone": await _left_alone(fake_stripe, account, key),
+            "balance": await UserCredit().get_credits(account.id),
         }
-        refund_id = fake_stripe.refund(payments["a refund"], 400)
-        dispute_id = fake_stripe.dispute(payments["a full chargeback"])
-        answered = [
-            (await _stripe_event(client, kind, data)).status_code
-            for kind, data in [
-                ("refund.created", _refund(refund_id, payments["a refund"], 400)),
-                (
-                    "charge.dispute.created",
-                    _dispute(dispute_id, payments["a full chargeback"]),
-                ),
-            ]
-        ]
-        posted = len(discord)
-        await reconcile_paid_top_ups()
-        finished = {
-            f: (
-                await UserCredit().get_credits(a.id) - before[f],
-                [_state(t, payments[f]) for t in await _top_ups(a.id)],
-                await _refunds(a.id),
-            )
-            for f, a in accounts.items()
-        }
-        ledgers = {f: await _ledger(a.id) for f, a in accounts.items()}
-        await reconcile_paid_top_ups()
+        fake_stripe.release_charge(second)
+        await asyncio.wait_for(spends[1], 120)
+        top_ups = await _top_ups(account.id)
         outcome = {
-            "the cut run had errors": cut.errors >= len(FINISHERS),
-            "left": left,
-            "events answered": answered,
-            "finished": finished,
-            "run alert names": _alerts_naming(discord[posted:], keys["the next run"]),
-            "dispute accepted": _dispute_writes(fake_stripe, dispute_id),
-            "changed by another run": [
-                f for f, a in accounts.items() if await _ledger(a.id) != ledgers[f]
+            "both answers held": held,
+            "chargeback": chargeback,
+            "when the first answer landed": first_landed,
+            "top-ups by payment": {
+                name: [
+                    (_state(t, payment), _stored_payment(t))
+                    for t in top_ups
+                    if t.transactionKey.endswith(payment)
+                ]
+                for name, payment in (("first", first), ("second", second))
+            },
+            "balance": await UserCredit().get_credits(account.id),
+            "charges name": _charges_name(fake_stripe, account),
+            "critical": [
+                r.getMessage() for r in caplog.records if r.levelno >= logging.CRITICAL
+            ],
+            "top-ups failed": [
+                r.getMessage()
+                for r in caplog.records
+                if f"Auto top-up failed for user {account.id}" in r.getMessage()
             ],
         }
     finally:
-        for account in accounts.values():
-            await _delete(account)
+        for payment_id in fake_stripe.payments_charged(account.customer):
+            fake_stripe.release_charge(payment_id)
+        await asyncio.gather(*spends, return_exceptions=True)
+        await _delete(account)
 
-    active = "active, keyed by its payment"
     assert outcome == {
-        "the cut run had errors": True,
-        "left": {f: ["inactive, claimed by its payment"] for f in FINISHERS},
-        "events answered": [200, 200],
-        "finished": {
-            "the next run": (TOP_UP, [active], []),
-            "a refund": (TOP_UP - 400, [active], [(refund_id, -400)]),
-            "a full chargeback": (0, ["closed without credits"], []),
+        "both answers held": [True, True],
+        "chargeback": {
+            "answered": 200,
+            "top-ups": ["closed without credits"],
+            "at Stripe": [f"/v1/disputes/{dispute_id}/close"],
         },
-        "run alert names": [payments["the next run"]],
-        "dispute accepted": [f"/v1/disputes/{dispute_id}/close"],
-        "changed by another run": [],
+        "when the first answer landed": {
+            "second top-up left alone": (True, True),
+            "balance": TOP_UP - 2 * COST,
+        },
+        "top-ups by payment": {
+            "first": [("closed without credits", None)],
+            "second": [("active, keyed by its payment", second)],
+        },
+        "balance": TOP_UP - 2 * COST + TOP_UP,
+        "charges name": {"keys": [key, key], "attempts": 2},
+        "critical": [],
+        "top-ups failed": [],
     }
 
 
@@ -920,13 +998,17 @@ async def test_an_activation_that_stopped_after_its_claim_is_finished(
 
 
 async def test_a_run_out_of_time_stops_inside_a_customer_and_the_next_run_goes_on(
-    fake_stripe: FakeStripe, discord: list[str]
+    fake_stripe: FakeStripe,
+    discord: list[str],
+    caplog: pytest.LogCaptureFixture,
 ):
     """One account with two paid top-ups left inactive, from two runs. With
-    no time to spare, a run of the job does one unit of work: the run that
-    reaches the account finishes one top-up, stops before the other without
-    calling it an error, and says the account was not reached; a later run
-    finishes the other, once."""
+    no time to spare, a run of the job does one unit of work. The run that
+    reaches the account begins with it, finishes one top-up and stops before
+    the other. The account had that whole run, so the run's alert names the
+    other top-up for a person, at ERROR, without counting it an error; a
+    later run finishes it, once."""
+    caplog.set_level(logging.WARNING, logger=ALERTING_LOGGER)
     account = await _an_account()
     try:
         await _ready_for_an_automatic_top_up(account)
@@ -938,7 +1020,8 @@ async def test_a_run_out_of_time_stops_inside_a_customer_and_the_next_run_goes_o
         before = await UserCredit().get_credits(account.id)
         cut = (await _runs_with_no_time(account.id, active=1))[-1]
         at_the_cut = await _states(account.id, payments)
-        said = discord[-1] if discord else ""
+        left = [t.transactionKey for t in await _top_ups(account.id) if not t.isActive]
+        level, said = _last_run_alert(caplog)
         await _runs_with_no_time(account.id, active=2)
         outcome = {
             "at the cut": at_the_cut,
@@ -946,6 +1029,9 @@ async def test_a_run_out_of_time_stops_inside_a_customer_and_the_next_run_goes_o
                 "left some unreached": cut.not_reached >= 1,
                 "errors": cut.errors,
                 "said so": "not reached this run" in said,
+                "not checked": _not_checked(said),
+                "for a person": "need a person" in said,
+                "level": level,
             },
             "at the end": await _states(account.id, payments),
             "credited": await UserCredit().get_credits(account.id) - before,
@@ -957,7 +1043,14 @@ async def test_a_run_out_of_time_stops_inside_a_customer_and_the_next_run_goes_o
 
     assert outcome == {
         "at the cut": ["active, keyed by its payment", "inactive, keyed as the top-up"],
-        "the cut run": {"left some unreached": True, "errors": 0, "said so": True},
+        "the cut run": {
+            "left some unreached": True,
+            "errors": 0,
+            "said so": True,
+            "not checked": left,
+            "for a person": True,
+            "level": "ERROR",
+        },
         "at the end": ["active, keyed by its payment"] * 2,
         "credited": 2 * TOP_UP,
         "charges": 2,
@@ -970,15 +1063,21 @@ async def test_a_run_out_of_time_stops_inside_a_customer_and_the_next_run_goes_o
 
 
 async def test_newer_customers_using_up_every_run_cannot_keep_an_older_paid_top_up_waiting(
-    fake_stripe: FakeStripe, discord: list[str]
+    fake_stripe: FakeStripe,
+    discord: list[str],
+    caplog: pytest.LogCaptureFixture,
 ):
     """A newer customer has two top-ups that stay candidates on every run,
     never paid; an older one has a paid top-up left inactive. With no time to
     spare, each run stops inside the newer customer's work, and the next one
-    starts past it: the older paid top-up is finished, once."""
+    starts past it: the older paid top-up is finished, once. The run that
+    finishes it only ran out of time before its next customer, which is no
+    one's to see to: its alert says the next run starts there, at WARNING."""
+    caplog.set_level(logging.WARNING, logger=ALERTING_LOGGER)
     crowd, payer = await _an_account(), await _an_account()
     try:
         payment_id = await _one_paid_but_left_inactive(fake_stripe, payer)
+        [key] = [t.transactionKey for t in await _top_ups(payer.id)]
         await _past_the_grace(payer.id)
         await _past_the_grace(payer.id)
         await _unpaid_top_ups(crowd, 2, timedelta(hours=1))
@@ -986,6 +1085,7 @@ async def test_newer_customers_using_up_every_run_cannot_keep_an_older_paid_top_
         before = await UserCredit().get_credits(payer.id)
         mark = fake_stripe.mark()
         await _runs_with_no_time(payer.id, active=1)
+        level, said = _last_run_alert(caplog)
         outcome = {
             "payer": (
                 [_state(t, payment_id) for t in await _top_ups(payer.id)],
@@ -993,6 +1093,14 @@ async def test_newer_customers_using_up_every_run_cannot_keep_an_older_paid_top_
             ),
             "crowd unchanged": await _ledger(crowd.id) == crowd_ledger,
             "written at Stripe": fake_stripe.writes_since(mark),
+            "the run that finished it": {
+                "names it": _alerts_naming([said], key),
+                "says the next run starts with the rest": (
+                    "not reached this run; the next run starts with them" in said
+                ),
+                "for a person": "need a person" in said,
+                "level": level,
+            },
         }
     finally:
         await _delete(crowd)
@@ -1003,6 +1111,136 @@ async def test_newer_customers_using_up_every_run_cannot_keep_an_older_paid_top_
         "payer": (["active, keyed by its payment"], TOP_UP),
         "crowd unchanged": True,
         "written at Stripe": [],
+        "the run that finished it": {
+            "names it": [payment_id],
+            "says the next run starts with the rest": True,
+            "for a person": False,
+            "level": "WARNING",
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# 14. A run out of time while listing a customer's payments
+# ---------------------------------------------------------------------------
+
+
+async def test_a_run_out_of_time_while_listing_a_customers_payments_leaves_its_top_ups_to_the_next_run(
+    fake_stripe: FakeStripe,
+    discord: list[str],
+    caplog: pytest.LogCaptureFixture,
+):
+    """Two customers each have a paid top-up left inactive; the newer one's
+    is a run's first. The older one's payment list is held past the run's
+    budget, then given in full: the run stops before that customer's top-up,
+    without calling it a failure or a person's, and the next run finishes it,
+    once. The budget is about twenty times what the newer customer's work
+    takes: a runner slower than that fails at "held", never passes."""
+    caplog.set_level(logging.ERROR, logger=JOB_LOGGER)
+    caplog.set_level(logging.WARNING, logger=ALERTING_LOGGER)
+    older, newer = await _an_account(), await _an_account()
+    try:
+        paid_by_older = await _one_paid_but_left_inactive(fake_stripe, older)
+        paid_by_newer = await _one_paid_but_left_inactive(fake_stripe, newer)
+        await _past_the_grace(older.id)
+        await _past_the_grace(older.id)
+        await _past_the_grace(newer.id)
+        await _forget_where_the_job_stopped()
+        older_ledger = await _ledger(older.id)
+        fake_stripe.hold_payment_lists(older.customer)
+        run = asyncio.create_task(reconcile_paid_top_ups(budget_seconds=10))
+        try:
+            held = await asyncio.to_thread(fake_stripe.wait_until_a_read_is_held)
+            # Past the run's budget, whenever the run began.
+            await asyncio.sleep(10)
+        finally:
+            fake_stripe.release()
+            await asyncio.wait_for(run, 120)
+        level, said = _last_run_alert(caplog)
+        cut = {
+            "held": held,
+            "newer": [_state(t, paid_by_newer) for t in await _top_ups(newer.id)],
+            "older untouched": await _ledger(older.id) == older_ledger,
+            "the job failed for older": _job_failed_for(caplog, older),
+            "says the next run starts with the rest": (
+                "not reached this run; the next run starts with them" in said
+            ),
+            "level": level,
+        }
+        before = await UserCredit().get_credits(older.id)
+        await reconcile_paid_top_ups()
+        next_run = {
+            "older": [_state(t, paid_by_older) for t in await _top_ups(older.id)],
+            "credited": await UserCredit().get_credits(older.id) - before,
+        }
+    finally:
+        await _delete(older)
+        await _delete(newer)
+        await _forget_where_the_job_stopped()
+
+    assert cut == {
+        "held": True,
+        "newer": ["active, keyed by its payment"],
+        "older untouched": True,
+        "the job failed for older": False,
+        "says the next run starts with the rest": True,
+        "level": "WARNING",
+    }
+    assert next_run == {"older": ["active, keyed by its payment"], "credited": TOP_UP}
+
+
+# ---------------------------------------------------------------------------
+# 15. A customer whose payments take two pages
+# ---------------------------------------------------------------------------
+
+
+async def test_a_customers_payments_on_two_pages_are_judged_only_once_both_are_listed(
+    fake_stripe: FakeStripe, discord: list[str]
+):
+    """A paid top-up left inactive, then 100 newer payments of the same
+    customer that are not top-ups: its payment is on the second page of the
+    customer's payments, newest first. With no time to spare, the run that
+    begins with the customer lists the first page and stops before the
+    second, judging nothing on a list in part, and names the top-up for a
+    person. A run with time lists both pages and finishes it, once."""
+    account = await _an_account()
+    try:
+        payment_id = await _one_paid_but_left_inactive(fake_stripe, account)
+        [key] = [t.transactionKey for t in await _top_ups(account.id)]
+        for _ in range(100):
+            fake_stripe.add_payment(account.customer, COST, {})
+        await _past_the_grace(account.id)
+        ledger = await _ledger(account.id)
+        cut = await _a_run_with_no_time_that_lists(fake_stripe, account)
+        at_the_cut = {
+            "pages listed": fake_stripe.pages_listed(account.customer),
+            "ledger unchanged": await _ledger(account.id) == ledger,
+            "named for a person": cut.unchecked,
+        }
+        listed = len(fake_stripe.pages_listed(account.customer))
+        before = await UserCredit().get_credits(account.id)
+        await reconcile_paid_top_ups()
+        outcome = {
+            "at the cut": at_the_cut,
+            "pages listed with time": fake_stripe.pages_listed(account.customer)[
+                listed:
+            ],
+            "top-up": [_state(t, payment_id) for t in await _top_ups(account.id)],
+            "credited": await UserCredit().get_credits(account.id) - before,
+        }
+    finally:
+        await _delete(account)
+        await _forget_where_the_job_stopped()
+
+    assert outcome == {
+        "at the cut": {
+            "pages listed": ["first"],
+            "ledger unchanged": True,
+            "named for a person": [key],
+        },
+        "pages listed with time": ["first", "next"],
+        "top-up": ["active, keyed by its payment"],
+        "credited": TOP_UP,
     }
 
 
@@ -1229,6 +1467,20 @@ async def _runs_with_no_time(
     return runs
 
 
+async def _a_run_with_no_time_that_lists(
+    fake: FakeStripe, account: Account
+) -> TopUpReconciliationSummary:
+    """Runs of the job with no time to spare until one lists *account*'s
+    payments, which only a run that begins with it does: that run. At most
+    two more than the first run left unreached."""
+    runs = [await reconcile_paid_top_ups(budget_seconds=0)]
+    while not fake.pages_listed(account.customer) and (
+        len(runs) < runs[0].not_reached + 2
+    ):
+        runs.append(await reconcile_paid_top_ups(budget_seconds=0))
+    return runs[-1]
+
+
 async def _states(user_id: str, payments: list[str]) -> list[str]:
     """Each of *user_id*'s top-ups' state, against the payment it is keyed
     by, if any."""
@@ -1268,6 +1520,8 @@ async def _dispute_steps(
 
     for case, dispute in DISPUTE_CASES.items():
         fake.set_dispute_status(disputes[case], dispute.at_stripe or dispute.created)
+        if dispute.moves_after:
+            fake.dispute_moves_after(disputes[case], 1, dispute.moves_after)
         steps[case]["created"] = await event(
             case, "charge.dispute.created", dispute.created
         )
@@ -1285,6 +1539,10 @@ async def _dispute_steps(
         steps[case]["closed"] = await event(
             case, "charge.dispute.closed", dispute.closed
         )
+        if dispute.closed_again:
+            steps[case]["closed again"] = await event(
+                case, "charge.dispute.closed", dispute.closed
+            )
     await reconcile_paid_top_ups()
     for case in DISPUTE_CASES:
         steps[case]["job again"] = await stand(case)
@@ -1500,8 +1758,6 @@ def _attempt_of(top_up: CreditTransaction) -> str | None:
 def _state(top_up: CreditTransaction, payment_id: str) -> str:
     if top_up.isActive and top_up.transactionKey == payment_id:
         return "active, keyed by its payment"
-    if not top_up.isActive and top_up.transactionKey == payment_id:
-        return "inactive, claimed by its payment"
     if not top_up.isActive and top_up.transactionKey == (
         top_up_payment.never_activated_key(payment_id)
     ):
@@ -1509,6 +1765,30 @@ def _state(top_up: CreditTransaction, payment_id: str) -> str:
     if not top_up.isActive and top_up.transactionKey != payment_id:
         return "inactive, keyed as the top-up"
     return f"active: {top_up.isActive}, keyed {top_up.transactionKey}"
+
+
+def _job_failed_for(caplog: pytest.LogCaptureFixture, account: Account) -> bool:
+    """Whether the job logged a failure for *account*'s customer, as a read it
+    gave up on does."""
+    failed = f"reconcile_paid_top_ups: failed for user {account.id[:8]}"
+    return any(failed in r.getMessage() for r in caplog.records)
+
+
+def _last_run_alert(caplog: pytest.LogCaptureFixture) -> tuple[str, str]:
+    """The last run alert logged, as posted: its level and its text."""
+    alerts = [
+        r
+        for r in caplog.records
+        if r.name == ALERTING_LOGGER and "Paid top-ups reconciled" in r.getMessage()
+    ]
+    return (alerts[-1].levelname, alerts[-1].getMessage()) if alerts else ("", "")
+
+
+def _not_checked(alert: str) -> list[str]:
+    """The top-ups *alert* names as not checked, for a person."""
+    return [
+        line.split("`")[1] for line in alert.splitlines() if "`: not checked;" in line
+    ]
 
 
 def _stored_payment(top_up: CreditTransaction) -> str | None:

@@ -7,6 +7,9 @@ from pydantic import BaseModel
 
 from backend.data.top_up_payment import send_top_up_alert
 
+# Unchecked top-ups named in one alert; the rest are counted.
+_UNCHECKED_NAMED = 10
+
 
 class ActivatedTopUp(BaseModel):
     transaction_key: str
@@ -30,14 +33,17 @@ class TopUpReconciliationSummary(BaseModel):
     needs_attention: list[TopUpNeedingAttention] = []
     errors: int = 0
     not_reached: int = 0
+    # Top-ups of a customer a whole run could not finish: a person's.
+    unchecked: list[str] = []
 
 
 async def alert_run(summary: TopUpReconciliationSummary) -> None:
-    """One message a run: what was activated, and what needs a person."""
+    """One message a run: what was activated, what needs a person, and how
+    many customers wait for the next run, which is no one's to do."""
     needs_a_person = bool(
-        summary.needs_attention or summary.errors or summary.not_reached
+        summary.needs_attention or summary.errors or summary.unchecked
     )
-    if not (summary.activated or needs_a_person):
+    if not (summary.activated or needs_a_person or summary.not_reached):
         return
     lines = [
         f"- `{a.transaction_key}` paid by `{a.payment_intent_id}`: activated"
@@ -47,13 +53,23 @@ async def alert_run(summary: TopUpReconciliationSummary) -> None:
         + ", ".join(f"`{p}`" for p in n.payment_intent_ids)
         for n in summary.needs_attention
     ]
+    lines += [
+        f"- `{key}`: not checked; its customer took a whole run. Settle it by"
+        " hand if this repeats"
+        for key in summary.unchecked[:_UNCHECKED_NAMED]
+    ]
+    if len(summary.unchecked) > _UNCHECKED_NAMED:
+        lines.append(f"- and {len(summary.unchecked) - _UNCHECKED_NAMED} more")
     if summary.errors:
         lines.append(
             f"- {summary.errors} user(s) could not be reconciled; see the logs"
             " for reconcile_paid_top_ups"
         )
     if summary.not_reached:
-        lines.append(f"- {summary.not_reached} customer(s) not reached this run")
+        lines.append(
+            f"- {summary.not_reached} customer(s) not reached this run; the next"
+            " run starts with them"
+        )
     await send_top_up_alert(
         f"💳 **Paid top-ups reconciled: {len(summary.activated)} activated"
         + (", some need a person**\n" if needs_a_person else "**\n")
