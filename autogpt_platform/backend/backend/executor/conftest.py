@@ -4,7 +4,41 @@ Note: Common fixtures like ``test_user_id`` are defined in the parent
 conftest.py (``backend/conftest.py``) and are available here automatically.
 """
 
+import asyncio
+import threading
+from collections.abc import Iterator
+
 import pytest
+
+from backend.executor import manager
+from backend.executor.manager import ExecutionProcessor
+from backend.integrations.creds_manager import IntegrationCredentialsManager
+
+
+@pytest.fixture
+def processor() -> Iterator[ExecutionProcessor]:
+    """An executor worker with its node-execution and node-evaluation loops
+    and its credentials manager, as `on_graph_executor_start` sets it up."""
+    proc = ExecutionProcessor()
+    proc.creds_manager = IntegrationCredentialsManager()
+    loops = [asyncio.new_event_loop() for _ in range(2)]
+    threads = [threading.Thread(target=loop.run_forever, daemon=True) for loop in loops]
+    for thread in threads:
+        thread.start()
+    proc.node_execution_loop, proc.node_evaluation_loop = loops
+    yield proc
+    for loop, thread in zip(loops, threads):
+        # Closes the async Redis clients the loop's code opened, as asyncio.run
+        # does; loop.close() alone leaves them open (#17087).
+        asyncio.run_coroutine_threadsafe(loop.shutdown_asyncgens(), loop).result(10)
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=10)
+        loop.close()
+
+
+@pytest.fixture
+def _no_credit_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(manager.settings.config, "enable_credit", False)
 
 
 @pytest.fixture(autouse=True)
