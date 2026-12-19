@@ -62,6 +62,7 @@ from backend.copilot.llm_attribution import (
     set_turn_impersonated,
     set_turn_origin,
     set_turn_trace_id,
+    start_turn_prompt,
 )
 from backend.copilot.load_test import LoadTestEngine, load_test_engine
 from backend.copilot.model import maybe_append_user_message
@@ -110,7 +111,7 @@ from backend.util.exceptions import (
 from backend.util.logging import TruncatedLogger, configure_logging
 from backend.util.process import set_service_name
 from backend.util.retry import func_retry
-from backend.util.service import RETRYABLE_SERVICE_ERRORS
+from backend.util.service import UNANSWERED_CALL_ERRORS
 from backend.util.workspace_storage import shutdown_workspace_storage
 
 from .scheduled_turn_alert import ScheduledTurnWatch
@@ -284,6 +285,18 @@ async def _building_mode_forces_sdk(session_id: str) -> bool:
     return session is not None and session_entered_building_mode(session)
 
 
+async def _as_stored(session: "ChatSession") -> "ChatSession":
+    """*session* with its metadata as the database holds it, as turn
+    admission reads it: the cached copy can trail a stage a close recorded a
+    moment ago."""
+    from backend.copilot.model import get_chat_session_metadata
+
+    stored = await get_chat_session_metadata(session.session_id, session.user_id)
+    if stored is None:
+        return session
+    return session.model_copy(update={"metadata": stored.metadata})
+
+
 async def _normalize_private_expert_session_tenancy(
     session: "ChatSession",
 ) -> "ChatSession":
@@ -357,10 +370,10 @@ async def _read_private_expert_check(user_id: str, expert_id: str) -> CheckedExp
         raise ExpertSessionUnavailableError(EXPERT_SESSION_MISSING_MESSAGE) from error
     except ExpertPrivateTenancyNotFoundError as error:
         raise ExpertSessionUnavailableError(EXPERT_SESSION_TEMPORARY_MESSAGE) from error
-    except RETRYABLE_SERVICE_ERRORS as error:
+    except UNANSWERED_CALL_ERRORS as error:
         # A database manager still on the release before check_private_expert
-        # has no such route, or the first read failed with a retryable service
-        # error: use the separate reads that every manager serves.
+        # has no such route, or the first read got no answer of its own: use
+        # the separate reads that every manager serves.
         logger.warning(
             f"Expert #{expert_id} check read separately: {type(error).__name__}"
         )
@@ -527,6 +540,18 @@ async def _tag_load_test_account(
     if engine is not None:
         turn.load_test_account(engine)
     return engine, True
+
+
+def _is_plain_user_turn(entry: CoPilotExecutionEntry) -> bool:
+    """Whether *entry* is a message its owner sent: not fired by the
+    scheduler, a user message, and not sent from another session."""
+    sent_from = (entry.message_metadata or {}).get("from_session_id")
+    return (
+        entry.scheduled is None
+        and not entry.unattended
+        and entry.is_user_message
+        and not sent_from
+    )
 
 
 class CoPilotProcessor:
@@ -799,6 +824,13 @@ class CoPilotProcessor:
 
         try:
             from backend.copilot.model import get_chat_session
+            from backend.copilot.onboarding_interview import (
+                INTERVIEW_CLOSED,
+                INTERVIEW_PLAIN_USER_TURNS_ONLY,
+                analytics_surface,
+                interview_is_over,
+                is_onboarding_interview,
+            )
 
             # Known before anything can end the turn, so a load-test
             # account's turn is told apart from people's however it ends.
@@ -825,6 +857,9 @@ class CoPilotProcessor:
                 # A refused account is not a failed schedule worth alerting on.
                 scheduled_watch = None
                 return
+
+            if scheduled_watch is not None:
+                await scheduled_watch.start()
 
             # Executor picked the turn up — replace the route's "Message
             # received…" status while feature-flag resolution and service
@@ -871,11 +906,34 @@ class CoPilotProcessor:
             )
 
             session = await _normalize_private_expert_session_tenancy(session)
+            # An onboarding interview runs before the plan step, on bounds of
+            # its own (``onboarding_dump.interview``) instead of the
+            # allowance. The bounds that hold whatever queued the turn are
+            # here: an interview that is over takes no turn, and one that is
+            # open takes only its owner's own messages. Whether it is over is
+            # read as stored.
+            interview = is_onboarding_interview(session)
+            turn.set_surface(analytics_surface(session))
+            if interview and interview_is_over(await _as_stored(session)):
+                log.info("Turn not started: the onboarding interview is over")
+                error_msg = "The interview is over."
+                error_code = INTERVIEW_CLOSED
+                scheduled_watch = None
+                return
+            if interview and not _is_plain_user_turn(entry):
+                log.info(
+                    "Turn not started: an onboarding interview takes only "
+                    "its owner's own messages"
+                )
+                error_msg = "This message can't be added to the interview."
+                error_code = INTERVIEW_PLAIN_USER_TURNS_ONLY
+                scheduled_watch = None
+                return
             # The allowance, budget and tier checks that set up the turn share
             # one read of the trial and one of the usage state; closed at the
             # model's first output, so tools running after it read afresh.
             trial_reads = cost_context_stack.enter_context(trial_reads_shared())
-            if entry.llm_auth_provider == "platform":
+            if entry.llm_auth_provider == "platform" and not interview:
                 # Every platform-billed turn passes the allowance here, from
                 # whichever path queued it (see backend.copilot.budget_gate).
                 # An AutoPilot block turn the allowance can't cover may run on
@@ -1027,7 +1085,7 @@ class CoPilotProcessor:
             else:
                 if entry.llm_credential_id is not None:
                     raise RuntimeError("codex_session_route_mismatch")
-                # Choose service based on PostHog flag.
+                # Choose service based on config.
                 # Claude Code subscription forces SDK mode (CLI subprocess auth).
                 if config.test_mode:
                     stream_fn = stream_chat_completion_dummy
@@ -1053,9 +1111,14 @@ class CoPilotProcessor:
                     log.info(
                         "Using SDK service on the scripted model: load-test account"
                     )
+                elif interview:
+                    # An interview is pinned to the fast path, whatever the
+                    # engine flags say: its model is its own route's.
+                    stream_fn = stream_chat_completion_baseline
+                    engine = "baseline"
+                    log.info("Using baseline service: onboarding interview")
                 else:
-                    use_sdk = await resolve_use_sdk(
-                        entry.user_id,
+                    use_sdk = resolve_use_sdk(
                         use_claude_code_subscription=(
                             config.use_claude_code_subscription
                         ),
@@ -1105,6 +1168,7 @@ class CoPilotProcessor:
             # A subtask's calls join the trace of the reply it works for.
             set_turn_trace_id(trace_id_for(entry))
             set_turn_origin(origin)
+            start_turn_prompt()
             set_turn_span(entry.turn_id)
             set_turn_credential_pins(entry.credential_pins)
             turn.engine_started(engine)

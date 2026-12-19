@@ -1,10 +1,11 @@
 ---
+description: A list of every AutoGPT block, grouped by what it does, with a one-line summary of each and a link to its inputs, outputs and use cases.
 layout:
   width: default
   title:
     visible: true
   description:
-    visible: true
+    visible: false
   tableOfContents:
     visible: false
   outline:
@@ -250,7 +251,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [AI Image Editor](block-integrations/llm.md#ai-image-editor) | Edit images using Flux Kontext or Google Nano Banana models |
 | [AI Image Generator](block-integrations/llm.md#ai-image-generator) | Generate images using various AI models through a unified interface |
 | [AI List Generator](block-integrations/llm.md#ai-list-generator) | A block that creates lists of items based on prompts using a Large Language Model (LLM), with optional source data for context |
-| [AI Music Generator](block-integrations/llm.md#ai-music-generator) | This block generates music using Meta's MusicGen model on Replicate |
+| [AI Music Generator](block-integrations/llm.md#ai-music-generator) | This block makes a music track from a description, with Google's Lyria or Stability AI's Stable Audio on Replicate |
 | [AI Screenshot To Video Ad](block-integrations/llm.md#ai-screenshot-to-video-ad) | Turns a screenshot into an engaging, avatar‑narrated video advert |
 | [AI Shortform Video Creator](block-integrations/llm.md#ai-shortform-video-creator) | Creates a shortform video using revid |
 | [AI Structured Response Generator](block-integrations/llm.md#ai-structured-response-generator) | A block that generates structured JSON responses using a Large Language Model (LLM), with schema validation and format enforcement |
@@ -261,6 +262,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Bannerbear Text Overlay](block-integrations/bannerbear/text_overlay.md#bannerbear-text-overlay) | Add text overlay to images using Bannerbear templates |
 | [Claude Code](block-integrations/llm.md#claude-code) | Execute tasks using Claude Code in an E2B sandbox |
 | [Code Generation](block-integrations/llm.md#code-generation) | Generate or refactor code using an OpenAI API key or a connected ChatGPT plan through Codex App Server |
+| [Create HeyGen Avatar Video](block-integrations/heygen/avatar_video.md#create-heygen-avatar-video) | Creates a video of a HeyGen avatar speaking your script |
 | [Create Talking Avatar Video](block-integrations/llm.md#create-talking-avatar-video) | This block integrates with D-ID to create video clips and retrieve their URLs |
 | [Exa Agent Run](block-integrations/exa/agent.md#exa-agent-run) | Run Exa Agent, Exa's research agent, for deep research, list building and enrichment |
 | [Exa Answer](block-integrations/exa/answers.md#exa-answer) | Get an LLM answer to a question informed by Exa search results, with citations; optionally as structured JSON |
@@ -369,7 +371,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Firecrawl Search](block-integrations/firecrawl/search.md#firecrawl-search) | Firecrawl searches the web for the given query |
 | [Get Person Detail](block-integrations/apollo/person.md#get-person-detail) | Get detailed person data with Apollo API, including email reveal |
 | [Get Wikipedia Summary](block-integrations/search.md#get-wikipedia-summary) | This block fetches the summary of a given topic from Wikipedia |
-| [Google Maps Search](block-integrations/search.md#google-maps-search) | This block searches for local businesses using Google Maps API |
+| [Google Maps Search](block-integrations/search.md#google-maps-search) | Search Google Maps for businesses and other places that match a text query |
 | [Hacker News Get Item](block-integrations/hacker_news/items.md#hacker-news-get-item) | Get a Hacker News story, comment, poll or job by its id or link, with its comments as a list in reading order |
 | [Hacker News Get Stories](block-integrations/hacker_news/stories.md#hacker-news-get-stories) | Get the top (front page), new, best, Ask HN, Show HN or job stories from Hacker News, in the order Hacker News ranks them |
 | [Hacker News Get User](block-integrations/hacker_news/users.md#hacker-news-get-user) | Get a Hacker News user's profile by username: karma, when the account was created, the about text and how many items they have posted |
@@ -685,6 +687,20 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 
 | Block Name | Description |
 |------------|-------------|
+| [Asana Add Comment](block-integrations/asana/comments.md#asana-add-comment) | Add a comment to an Asana task |
+| [Asana Complete Task](block-integrations/asana/tasks.md#asana-complete-task) | Mark an Asana task complete, or reopen a completed one |
+| [Asana Create Subtask](block-integrations/asana/tasks.md#asana-create-subtask) | Create a subtask under an Asana task, with a title, description, assignee and due date |
+| [Asana Create Task](block-integrations/asana/tasks.md#asana-create-task) | Create an Asana task with a title, description, assignee and due date, in a project (and section) or in a workspace |
+| [Asana Get Task](block-integrations/asana/tasks.md#asana-get-task) | Get an Asana task: its title, description, assignee, due date, projects, parent and whether it is done |
+| [Asana List Projects](block-integrations/asana/projects.md#asana-list-projects) | List the projects in an Asana workspace, with their IDs |
+| [Asana List Sections](block-integrations/asana/projects.md#asana-list-sections) | List the sections of an Asana project: the columns of its board or the headings of its list |
+| [Asana List Subtasks](block-integrations/asana/task_lists.md#asana-list-subtasks) | List the subtasks of an Asana task, done or not |
+| [Asana List Tasks](block-integrations/asana/task_lists.md#asana-list-tasks) | List the open tasks in an Asana project or section, or the tasks assigned to someone in a workspace |
+| [Asana List Users](block-integrations/asana/workspaces.md#asana-list-users) | List the people in an Asana workspace with their user IDs and emails, for choosing who a task is assigned to |
+| [Asana List Workspaces](block-integrations/asana/workspaces.md#asana-list-workspaces) | List the Asana workspaces and organizations you belong to, with the IDs the other Asana blocks ask for |
+| [Asana Move Task To Section](block-integrations/asana/projects.md#asana-move-task-to-section) | Move an Asana task to another section of its project, such as another column of a board |
+| [Asana Search Tasks](block-integrations/asana/task_lists.md#asana-search-tasks) | Search an Asana workspace's tasks by text, assignee, project or section |
+| [Asana Update Task](block-integrations/asana/tasks.md#asana-update-task) | Update an Asana task's title, description, assignee or due date, leaving the fields you leave blank as they are |
 | [Google Calendar Create Event](block-integrations/google/calendar.md#google-calendar-create-event) | This block creates a new event in Google Calendar with customizable parameters |
 | [Notion Append To Page](block-integrations/notion/append_to_page.md#notion-append-to-page) | Add content to the end of an existing Notion page |
 | [Notion Create Page](block-integrations/notion/create_page.md#notion-create-page) | Create a new page in Notion |
@@ -767,8 +783,13 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Company Enrichment](block-integrations/dataforb2b/enrich.md#company-enrichment) | Look up and enrich a company using DataForB2B's B2B database — firmographics, headcount/size, industry, domain and social profiles from a company domain, name or LinkedIn URL |
 | [Company Search](block-integrations/dataforb2b/search.md#company-search) | Search companies and accounts by structured filters — industry, headcount/size, location, funding, keywords — using DataForB2B's database |
 | [Create Campaign](block-integrations/smartlead/campaign.md#create-campaign) | Create a campaign in SmartLead |
+| [Hub Spot Associate Deal](block-integrations/hubspot/deal.md#hub-spot-associate-deal) | Associates a HubSpot deal with a contact or a company |
 | [Hub Spot Company](block-integrations/hubspot/company.md#hub-spot-company) | Manages HubSpot companies - create, update, and retrieve company information |
 | [Hub Spot Contact](block-integrations/hubspot/contact.md#hub-spot-contact) | Manages HubSpot contacts - create, update, and retrieve contact information |
+| [Hub Spot Deal](block-integrations/hubspot/deal.md#hub-spot-deal) | Creates or updates a HubSpot deal |
+| [Hub Spot Deal Pipelines](block-integrations/hubspot/deal.md#hub-spot-deal-pipelines) | Lists the HubSpot deal pipelines and their stages |
+| [Hub Spot Get Deal](block-integrations/hubspot/deal.md#hub-spot-get-deal) | Gets a HubSpot deal by ID, with its contacts and companies |
+| [Hub Spot Search Deals](block-integrations/hubspot/deal.md#hub-spot-search-deals) | Searches HubSpot deals by text, pipeline, stage or any deal property; HubSpot's search trails writes by a few seconds, so a deal created or changed just before may not be found yet |
 | [People Search](block-integrations/dataforb2b/search.md#people-search) | Search people and B2B leads by structured filters — job title, company, location, industry, seniority, skills — using DataForB2B's database |
 | [Profile Enrichment](block-integrations/dataforb2b/enrich.md#profile-enrichment) | Look up and enrich a professional profile from a LinkedIn URL using DataForB2B's B2B database — returns the full profile (current role, experience and skills) plus work email, personal email and GitHub |
 | [Save Campaign Sequences](block-integrations/smartlead/campaign.md#save-campaign-sequences) | Save sequences within a campaign |

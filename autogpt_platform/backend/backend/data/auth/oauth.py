@@ -1271,10 +1271,13 @@ async def cleanup_expired_oauth_tokens() -> dict[str, int]:
     - Expired access tokens (1 hour TTL)
     - Expired refresh tokens (30 day TTL)
     - Clients that registered themselves and went 30 days without an authorization
-      or a token
+      or a token (never the deployment's own Local PC app)
 
     Returns a dict with counts of deleted tokens by type.
     """
+    # Imported here: the copilot config pulls in far more than this module.
+    from backend.copilot.config import ChatConfig
+
     now = datetime.now(timezone.utc)
 
     # Delete expired authorization codes
@@ -1295,6 +1298,10 @@ async def cleanup_expired_oauth_tokens() -> dict[str, int]:
     unused_clients_result = await PrismaOAuthApplication.prisma().delete_many(
         where={
             "ownerId": None,
+            # The deployment's own Local PC app has no owner when an install
+            # registers it before any account exists. A computer may not sign
+            # in for months, and the app must still be there when it does.
+            "clientId": {"not": ChatConfig().local_pc_executor_oauth_client_id},
             "lastUsedAt": {"lt": now - IDLE_REGISTERED_CLIENT_TTL},
             "AuthorizationCodes": {"none": {}},
             "AccessTokens": {"none": {}},

@@ -150,7 +150,12 @@ function journeyEmailDomain() {
   return isLoopbackHost(appOrigin()) ? "example.com" : "previews.agpt.co";
 }
 
-async function signUp(page: Page, user: JourneyUser) {
+/**
+ * Signs a user up through Better Auth alone: signed in, with no account set
+ * up yet (POST /auth/user), the state an OAuth or email-link sign-up hands
+ * /auth/callback. Nothing else may call the API as them before that runs.
+ */
+export async function signUp(page: Page, user: JourneyUser) {
   const response = await page.request.post("/api/auth/sign-up/email", {
     headers: authHeaders(),
     data: user,

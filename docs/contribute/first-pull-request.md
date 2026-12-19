@@ -72,7 +72,7 @@ If your pull request changes `autogpt_platform` and you haven't signed the CLA y
 ## Checks and review bots
 
 - **Checks:** GitHub Actions runs the linters, type checks and tests for the parts you changed. If one fails, open its **Details**, fix the cause and push again. `Check PR Status` passes once every other check has, and a pull request can't merge without it.
-- **Review bots:** AI review bots, such as CodeRabbit, comment on your pull request within a few minutes. A maintainer may also ask our own review bot, `autogpt-pr-reviewer`, for a review. Fix what a bot finds, or reply to say why not.
+- **Review bots:** [CodeRabbit](https://coderabbit.link/autogpt) reviews your pull request within a few minutes, and other AI review bots may comment too. CodeRabbit doesn't review a draft until you mark it **Ready for review**; for an earlier review, tick **Trigger a manual review** in its comment. A maintainer may also ask our own review bot, `autogpt-pr-reviewer`, for a review. Fix what a bot finds, or reply to say why not. Thanks to CodeRabbit for reviewing our pull requests.
 - **Conflicts:** if your branch conflicts with `dev`, a bot labels the pull request `conflicts` and says so in a comment. Fetch `upstream/dev`, merge it into your branch, resolve the conflicts and push.
 
 ## Get it reviewed

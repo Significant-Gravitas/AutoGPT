@@ -25,7 +25,7 @@ def get_default_model() -> str:
     Returns the model preset name for the first available API key,
     preferring Claude > OpenAI > Groq.
     """
-    if os.environ.get("ANTHROPIC_API_KEY"):
+    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
         return "claude"
     elif os.environ.get("OPENAI_API_KEY"):
         return "openai"

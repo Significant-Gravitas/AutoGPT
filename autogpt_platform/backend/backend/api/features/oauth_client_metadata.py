@@ -22,6 +22,7 @@ from prisma.enums import APIKeyPermission
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
+from backend.api.features.local_executor.oauth_app import is_local_pc_app
 from backend.api.features.oauth_client_metadata_cache import (
     mark_fresh,
     recent_refusal,
@@ -92,7 +93,12 @@ class ClientMetadataDocument(BaseModel):
     )
     grant_types: list[NameText] = Field(default=["authorization_code"], max_length=10)
     response_types: list[NameText] = Field(default=["code"], max_length=10)
+    # The method the client prefers, and every method it can use (MCP
+    # SEP-3149). It picks one this server advertises.
     token_endpoint_auth_method: NameText = "none"
+    token_endpoint_auth_methods_supported: list[NameText] = Field(
+        default=[], max_length=10
+    )
 
 
 def metadata_documents_enabled() -> bool:
@@ -149,10 +155,25 @@ def is_verified_client_host(host: str) -> bool:
     return on_domain(host, tuple(h.strip().lower() for h in verified if h.strip()))
 
 
-def open_client_refusal(app: OAuthApplicationInfo) -> Optional[str]:
-    """Why the server won't sign in this app, or None. An app with no owner
-    stops with the setting that admits its kind."""
+def is_self_registered(app: OAuthApplicationInfo) -> bool:
+    """Whether the app registered itself or is described by a metadata
+    document, so nobody reviewed it: an app with no owner, except this
+    deployment's own Local PC app, which an install registers before any
+    account exists. That app is known by its stored client ID being the one the
+    settings name. No registrant chooses that ID: a registration is given a
+    generated one, and an ID that is a document's URL stays the document's,
+    whatever the settings say."""
     if app.owner_id is not None:
+        return False
+    return is_metadata_document_client_id(app.client_id) or not is_local_pc_app(
+        app.client_id
+    )
+
+
+def open_client_refusal(app: OAuthApplicationInfo) -> Optional[str]:
+    """Why the server won't sign in this app, or None. An app that registered
+    or described itself stops with the setting that admits its kind."""
+    if not is_self_registered(app):
         return None
     if is_metadata_document_client_id(app.client_id):
         if metadata_documents_enabled():
@@ -201,7 +222,8 @@ async def find_metadata_document_client(
         client_id=client_id,
         name=_name(document, client_id),
         redirect_uris=document.redirect_uris,
-        grant_types=document.grant_types,
+        # Only grant types the token endpoint supports are stored.
+        grant_types=[g for g in SUPPORTED_GRANT_TYPES if g in document.grant_types],
         scopes=[APIKeyPermission(s) for s in mcp_scopes()],
     )
     await mark_fresh(client_id, max_age)
@@ -309,14 +331,19 @@ def _document_problem(
     """Why the document can't be used, or None."""
     if document.client_id != client_id:
         return "its client_id isn't the URL it was fetched from"
-    if document.token_endpoint_auth_method != "none":
+    # A client here has no secret, so it can sign in only with none: as its
+    # preferred method, or as one it lists when it prefers a method this
+    # server doesn't advertise.
+    if "none" not in (
+        document.token_endpoint_auth_method,
+        *document.token_endpoint_auth_methods_supported,
+    ):
         return (
-            "only public clients can use one: token_endpoint_auth_method must be none"
+            "only public clients can use one: none must be its "
+            "token_endpoint_auth_method or in token_endpoint_auth_methods_supported"
         )
-    if "authorization_code" not in document.grant_types or not set(
-        document.grant_types
-    ) <= set(SUPPORTED_GRANT_TYPES):
-        return "grant_types must include authorization_code and may add refresh_token"
+    if "authorization_code" not in document.grant_types:
+        return "grant_types must include authorization_code"
     if document.response_types != ["code"]:
         return 'response_types must be ["code"]'
     for uri in document.redirect_uris:
