@@ -698,12 +698,11 @@ def _until_the_next_reauth(tried_at: float) -> float:
 def _until_the_renewal(expires_at: float, *, first: bool) -> float:
     """How long to wait before renewing the token that runs out at
     *expires_at*: until REAUTH_LEAD_SECONDS before then, less a random share
-    of the spread. A connection's first renewal goes by that alone. Each one
-    after it waits at least REAUTH_RETRY_SECONDS, and at least half of what is
-    left of the token: a token that lasts no longer than the lead, or a clock
-    that runs ahead, had each renewal start the next at once, a refresh of the
-    sign-in and a check on the platform every time, until the connection
-    ended."""
+    of the spread, and no wait once that time has passed. That alone sets a
+    connection's first renewal. Each one after it waits at least
+    REAUTH_RETRY_SECONDS, and at least half of what is left of the token, so
+    renewals stay apart however short the token or however far ahead the
+    clock."""
     left = expires_at - time.time()
     wait = left - REAUTH_LEAD_SECONDS - random.uniform(0, REAUTH_SPREAD_SECONDS)
     if not first:
