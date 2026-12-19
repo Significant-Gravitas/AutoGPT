@@ -160,7 +160,9 @@ class AsanaMoveTaskToSectionBlock(Block):
             id="a3916b6a-9fc5-4dde-b3f5-244d28bad6b2",
             description=(
                 "Move an Asana task to another section of its project, such as "
-                "another column of a board. It goes to the top of that section."
+                "another column of a board. It goes to the top of that section. "
+                "Given a section of another project, Asana adds the task to that "
+                "project too and keeps it in its own."
             ),
             categories={BlockCategory.PRODUCTIVITY},
             input_schema=AsanaMoveTaskToSectionBlock.Input,

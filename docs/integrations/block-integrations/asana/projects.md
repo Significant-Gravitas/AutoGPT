@@ -75,7 +75,7 @@ Find the ID of a board column, such as "Doing", before moving a task into it.
 ## Asana Move Task To Section
 
 ### What it is
-Move an Asana task to another section of its project, such as another column of a board. It goes to the top of that section.
+Move an Asana task to another section of its project, such as another column of a board. It goes to the top of that section. Given a section of another project, Asana adds the task to that project too and keeps it in its own.
 
 ### How it works
 <!-- MANUAL: how_it_works -->

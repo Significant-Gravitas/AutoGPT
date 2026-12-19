@@ -227,7 +227,9 @@ class AsanaUpdateTaskBlock(Block):
             description="Remove the assignee", default=False, advanced=True
         )
         clear_due_date: bool = SchemaField(
-            description="Remove the due date", default=False, advanced=True
+            description="Remove the due date, and the start date if the task has one",
+            default=False,
+            advanced=True,
         )
 
     class Output(BlockSchemaOutput):

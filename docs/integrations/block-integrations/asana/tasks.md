@@ -164,7 +164,7 @@ Calls [`PUT /tasks/{task_gid}`](https://developers.asana.com/reference/updatetas
 | assignee | Who does it: 'me', an email address, or a user ID from List Asana Users; blank keeps it | str | No |
 | due_on | New due date; blank keeps it | str (date) | No |
 | unassign | Remove the assignee | bool | No |
-| clear_due_date | Remove the due date | bool | No |
+| clear_due_date | Remove the due date, and the start date if the task has one | bool | No |
 
 ### Outputs
 
