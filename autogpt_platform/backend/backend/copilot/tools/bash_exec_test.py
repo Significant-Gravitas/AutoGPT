@@ -49,8 +49,11 @@ def picked_credentials():
 
 @pytest.fixture(autouse=True)
 def proxy_off():
-    """No swap proxy unless a test says so: the behaviour before it existed."""
-    with patch("backend.copilot.tools.bash_exec.proxy_address", return_value=None):
+    """No box pinned to the swap proxy unless a test says so: the behaviour
+    before it existed."""
+    with patch(
+        "backend.copilot.tools.bash_exec.box_pinned", AsyncMock(return_value=False)
+    ):
         yield
 
 
@@ -874,7 +877,7 @@ class TestBashExecOnAnExpertsBox:
     @pytest.mark.asyncio(loop_scope="session")
     async def test_behind_the_proxy_only_the_granted_credential_is_granted(self):
         with patch(
-            "backend.copilot.tools.bash_exec.proxy_address", return_value="proxy:1080"
+            "backend.copilot.tools.bash_exec.box_pinned", AsyncMock(return_value=True)
         ):
             envs = await self._envs(SandboxOwner(kind="expert", id="expert-1"))
         assert envs["GH_TOKEN"] == "hsurr:github:cred-granted"
@@ -903,7 +906,7 @@ class TestBashExecBehindTheSwapProxy:
     @pytest.fixture(autouse=True)
     def proxy_on(self):
         with patch(
-            "backend.copilot.tools.bash_exec.proxy_address", return_value="proxy:1080"
+            "backend.copilot.tools.bash_exec.box_pinned", AsyncMock(return_value=True)
         ):
             yield
 
@@ -1089,7 +1092,10 @@ class TestBashExecUnderAProviderCeiling:
         sandbox = _make_sandbox(stdout="ok")
         session = make_session(user_id=_USER)
         with (
-            patch("backend.copilot.tools.bash_exec.proxy_address", return_value=proxy),
+            patch(
+                "backend.copilot.tools.bash_exec.box_pinned",
+                AsyncMock(return_value=proxy is not None),
+            ),
             patch(
                 "backend.copilot.tools.bash_exec.get_integration_env_vars",
                 new=AsyncMock(return_value={}),
@@ -1116,6 +1122,40 @@ class TestBashExecUnderAProviderCeiling:
         # Nor is the GitHub account read for the commit identity.
         identity.assert_not_awaited()
         assert "GIT_AUTHOR_NAME" not in sandbox.commands.run.call_args[1]["envs"]
+
+
+class TestABoxPinnedWhileTheCommandIsPrepared:
+    """Another turn sharing the box can pin it while this command's real
+    tokens are fetched: the command is refused rather than run with them."""
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_real_tokens_never_reach_a_box_pinned_meanwhile(self):
+        sandbox = _make_sandbox(stdout="ok")
+        session = make_session(user_id=_USER)
+        with (
+            patch(
+                "backend.copilot.tools.bash_exec.box_pinned",
+                AsyncMock(side_effect=[False, True]),
+            ),
+            patch(
+                "backend.copilot.tools.bash_exec.get_integration_env_vars",
+                new=AsyncMock(return_value={"GH_TOKEN": "ghp_the_real_value"}),
+            ),
+            patch(
+                "backend.copilot.tools.bash_exec.get_github_user_git_identity",
+                new=AsyncMock(return_value={}),
+            ),
+        ):
+            result = await _make_tool()._execute_on_e2b(
+                sandbox=sandbox,
+                command="gh repo list",
+                timeout=10,
+                session_id=session.session_id,
+                user_id=_USER,
+            )
+        assert isinstance(result, ErrorResponse)
+        assert result.error == "egress_changed"
+        sandbox.commands.run.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
