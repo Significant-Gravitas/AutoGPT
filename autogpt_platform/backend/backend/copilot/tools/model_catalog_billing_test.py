@@ -1,6 +1,8 @@
 """Exercise discovery through settlement via the same block runner as an expert."""
 
 import asyncio
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -147,7 +149,7 @@ async def test_lost_redis_reply_after_registration_does_not_refund_twice(
     ("status", "held"), [(400, 0), (429, 0), (503, 21), (408, 21), (200, 21)]
 )
 async def test_only_definitive_submission_rejections_release_credits(
-    service, monkeypatch, status, held
+    service, monkeypatch, status, held, caplog
 ):
     token = (await service.run(**PREPARE))["request_id"]
     respond = service.respond
@@ -160,6 +162,11 @@ async def test_only_definitive_submission_rejections_release_credits(
     monkeypatch.setattr(service, "respond", submit)
     assert "error" in await service.run(action="run", request_id=token)
     assert service.wallet.paid == held
+    if held:
+        (key,) = await service.store.hkeys(jobs.ACCEPTED)
+        assert f"Unconfirmed model dispatch: {key}" in caplog.text
+    else:
+        assert "Unconfirmed model dispatch" not in caplog.text
 
 
 async def test_cancellation_after_dispatch_keeps_quote(service, monkeypatch):
@@ -208,8 +215,23 @@ async def test_replicate_duration_quotes_reject_media_edits(service):
     service.metric = "video_output_duration_seconds"
     args = {"action": "prepare", "model_id": "test/images"}
     inputs = {"num_outputs": 1, "duration": 1}
-    assert (await service.run(**args, inputs=inputs))["credits"] == 8
+    for settings in [
+        {},
+        {"video_codec": "h264"},
+        {"source": "https://cdn.example/ref.jpg?token=x"},
+        {"source": "data:image/png;base64,YQ=="},
+    ]:
+        assert (await service.run(**args, inputs={**inputs, **settings}))[
+            "credits"
+        ] == 8
     for field, value in [
+        ("source", "https://cdn.example/asset?signature=x"),
+        ("source", "data:application/octet-stream;base64,YQ=="),
+        ("source", "movie.avi"),
+        ("source", "sound.aac"),
+        ("source", "input.bin"),
+        ("voice", "relative-id"),
+        ("reference_files", [{"input": ["https://cdn.example/media"]}]),
         ("video", "https://cdn.example/video"),
         ("audio_url", "https://cdn.example/file"),
         ("reference_files", ["https://cdn.example/clip.mp4?ref=1"]),
@@ -337,3 +359,45 @@ async def test_personal_key_receipt_interruption_never_resubmits(
     assert len(service.submissions) == 1 and not service.wallet.debits
     assert not await service.store.hlen(jobs.ACCEPTED)
     assert not await service.store.zcard(jobs.PENDING)
+
+
+async def test_late_fal_lookup_includes_the_original_request(service, monkeypatch):
+    submitted = datetime(2025, 1, 12, 12, tzinfo=UTC)
+    monkeypatch.setattr(jobs, "time", SimpleNamespace(time=submitted.timestamp))
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state = "FAILED"
+    monkeypatch.setattr(settlement, "BILLING_WINDOW_SECONDS", 0)
+    respond = service.respond
+
+    def delayed(request):
+        if request.url.path.endswith("/billing-events"):
+            assert request.url.params["request_id"] == "abc"
+            start = datetime.fromisoformat(request.url.params["start"])
+            assert 0 < (submitted - start).total_seconds() <= 600
+        return respond(request)
+
+    monkeypatch.setattr(service, "respond", delayed)
+    await service.reconcile()
+    assert service.wallet.debits == [21, -6]
+
+
+@pytest.mark.parametrize(
+    ("state", "credits"), [("canceled", 2), ("aborted", 0), ("failed", 0)]
+)
+async def test_replicate_terminal_billing(service, monkeypatch, state, credits):
+    service.block = ReplicateModelCatalogBlock
+    service.credential = replicate_credentials
+    quote = await service.run(
+        action="prepare", model_id="test/images", inputs={"num_outputs": 3}
+    )
+    assert "full quote" in quote["billing_notice"]
+    token = quote["request_id"]
+    await service.run(action="run", request_id=token)
+    monkeypatch.setattr(service, "respond", lambda request: {"status": state})
+    await service.reconcile()
+    result = await service.run(action="status", request_id=token)
+    assert result["status"] == state and result["credits_charged"] == credits
+    assert service.wallet.paid == credits
+    assert not await service.store.zcard(jobs.PENDING)
+    service.stored.assert_not_awaited()

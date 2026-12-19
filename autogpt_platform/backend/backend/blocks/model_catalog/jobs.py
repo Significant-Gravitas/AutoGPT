@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import secrets
 import time
 from collections.abc import Callable
@@ -39,7 +40,12 @@ from .settlement import (
     save_record,
 )
 
+logger = logging.getLogger(__name__)
 QUOTE_TTL = 600
+
+
+class AlreadySubmitted(ValueError):
+    """A repeat run should collect the existing job, even after quote expiry."""
 
 
 class Quote(BaseModel):
@@ -51,8 +57,10 @@ class Quote(BaseModel):
 
 
 def _key(
-    context: ExecutionContext, credential_id: str, provider: str, token: str
+    context: ExecutionContext, credential_id: str, provider: str, token: object
 ) -> str:
+    if not context.session_id or not isinstance(token, str) or len(token) != 32:
+        raise ValueError("Use the request ID returned by prepare in this chat.")
     scope = digest(
         [
             context.user_id,
@@ -90,9 +98,16 @@ class Jobs:
     async def quote_price(
         context: ExecutionContext, credential_id: str, provider: str, token: object
     ) -> int:
-        if not context.session_id or not isinstance(token, str) or len(token) != 32:
-            raise ValueError("Use the request ID returned by prepare in this chat.")
         key = _key(context, credential_id, provider, token)
+        redis = await get_redis_async()
+        if (
+            await redis.exists(key + ":submitted")
+            or await redis.hexists(ACCEPTED, job_key(key))
+            or await redis.exists(job_key(key))
+        ):
+            raise AlreadySubmitted(
+                "Already submitted. Use status with the same request ID."
+            )
         return credits(Quote.model_validate(await read_record(key)).usd)
 
     @staticmethod
@@ -103,22 +118,13 @@ class Jobs:
             raise ValueError(
                 "New model runs are paused. You can still check an existing request."
             )
-        price = await Jobs.quote_price(context, credential_id, provider, token)
-        assert isinstance(token, str)
         key = _key(context, credential_id, provider, token)
         redis = await get_redis_async()
         lock = redis.lock(key + ":debit", timeout=300, blocking=False)
         if not await lock.acquire():
             raise ValueError("Already running. Check status with the same request ID.")
         try:
-            if (
-                await redis.get(key + ":submitted")
-                or await redis.hexists(ACCEPTED, job_key(key))
-                or await redis.exists(job_key(key))
-            ):
-                raise ValueError(
-                    "Already submitted. Use status with the same request ID."
-                )
+            price = await Jobs.quote_price(context, credential_id, provider, token)
             return price, lock
         except BaseException:
             await lock.release()
@@ -160,7 +166,7 @@ class Jobs:
         _, _, quote = await self._validate(model, inputs)
         token = secrets.token_hex(16)
         await save_record(self.key(token), quote, QUOTE_TTL)
-        return {
+        result: Schema = {
             "status": "prepared",
             "model": model,
             "request_id": token,
@@ -168,6 +174,11 @@ class Jobs:
             "payment": "platform" if self.funded else "personal key",
             "expires_in_seconds": QUOTE_TTL,
         }
+        if self.funded and self.catalog.provider == "replicate":
+            result["billing_notice"] = (
+                "Canceling a running prediction costs the full quote. Failed predictions and those aborted before starting are refunded."
+            )
+        return result
 
     async def submit(
         self, token: str, debited: int, record: Callable[[Decimal], None]
@@ -239,6 +250,7 @@ class Jobs:
         # A lost response or an interruption after dispatch does not prove
         # the provider rejected the work. Keep the debit through registration.
         may_have_run = True
+        request_id = None
         try:
             request_id = await self.catalog.submit(spec, inputs, webhook=webhook)
         except (ClientConnectorError, UnresolvableHostError):
@@ -252,6 +264,8 @@ class Jobs:
             raise ValueError(self._unconfirmed()) from None
         finally:
             if may_have_run:
+                if debited and not request_id:
+                    logger.error(f"Unconfirmed model dispatch: {dispatch.key}")
                 record(quote.usd)
             else:
                 if debited and self.reservation:

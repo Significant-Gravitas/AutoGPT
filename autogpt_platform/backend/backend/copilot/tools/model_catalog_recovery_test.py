@@ -379,3 +379,14 @@ async def test_workspace_write_survives_lost_checkpoint(service, monkeypatch):
         "workspace://1#video/mp4"
     ]
     assert len(files) == 2
+
+
+async def test_unreadable_receipt_yields_its_place_to_other_jobs(service):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state = "COMPLETED"
+    await service.store.set("broken", "invalid")
+    await service.store.zadd(jobs.PENDING, {"broken": 0})
+    await service.reconcile()
+    assert await service.store.zscore(jobs.PENDING, "broken") > 1
+    assert service.wallet.debits == [21, -6]

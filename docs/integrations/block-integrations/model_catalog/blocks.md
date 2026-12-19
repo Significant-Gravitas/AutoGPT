@@ -71,7 +71,9 @@ Use `search` to find a public model, then `describe` to check its input names, t
 
 Use `run` with the prepared `request_id` within 10 minutes. If the job is still running, use `status` in the same chat to retrieve the result without starting another job. The result can contain workspace files, text and structured data.
 
-For models priced by output duration, use your own key when supplying video or audio. The input media can determine the output length even if you request a shorter duration. For runs paid with platform credits, the catalog saves completed files to the original workspace even if you close the chat.
+For platform credit runs, a prediction canceled after it starts costs the full quote. A failed prediction or one aborted before it starts gets a full credit refund.
+
+For models priced by output duration, use your own key when supplying video, audio or a file the catalog cannot identify as an image. The input media can determine the output length even if you request a shorter duration. For runs paid with platform credits, the catalog saves completed files to the original workspace even if you close the chat.
 <!-- END MANUAL -->
 
 ### Inputs

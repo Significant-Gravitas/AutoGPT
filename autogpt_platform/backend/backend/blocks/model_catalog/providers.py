@@ -1,4 +1,5 @@
 import re
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Literal
 
@@ -18,7 +19,7 @@ REPLICATE = "https://api.replicate.com/v1"
 
 class Prediction(BaseModel):
     request_id: str
-    status: Literal["pending", "failed", "succeeded"]
+    status: Literal["pending", "failed", "succeeded", "canceled", "aborted"]
     output: object = None
 
 
@@ -157,8 +158,8 @@ class Catalog:
         result = Prediction(request_id=request_id, status="pending")
         if self.provider == "replicate":
             data = await self.request("GET", f"{REPLICATE}/predictions/{request_id}")
-            if data["status"] in ("failed", "canceled"):
-                result.status = "failed"
+            if data["status"] in ("failed", "canceled", "aborted"):
+                result.status = data["status"]
             elif data["status"] == "succeeded":
                 result.status = "succeeded"
                 if "output" in data:
@@ -189,11 +190,20 @@ class Catalog:
             raise ValueError("Prediction output unavailable.")
         return prediction.output
 
-    async def billed(self, model: str, request_id: str) -> Decimal | None:
+    async def billed(
+        self, model: str, request_id: str, submitted_at: float
+    ) -> Decimal | None:
         billing_key = Settings().secrets.fal_billing_api_key
         billing = Catalog("fal", SecretStr(billing_key)) if billing_key else self
+        # Fal defaults to the last 24h. Include the original request even
+        # after an outage, allowing five minutes for clock skew.
+        start = datetime.fromtimestamp(submitted_at - 300, UTC).isoformat(
+            timespec="seconds"
+        )
         data = await billing.request(
-            "GET", FAL + "/billing-events", params={"request_id": request_id}
+            "GET",
+            FAL + "/billing-events",
+            params={"request_id": request_id, "start": start},
         )
         events = data.get("billing_events")
         if (

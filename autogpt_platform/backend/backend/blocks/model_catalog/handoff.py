@@ -114,7 +114,7 @@ class Dispatch:
                     f"Your provider accepted request {request_id}. Check your provider account for the result. Do not resubmit."
                 ) from None
             # The dispatch stays recoverable by the provider's signed callback.
-            logger.exception("Model acceptance awaiting callback for %s", self.key)
+            logger.error(f"Unconfirmed model dispatch: {self.key} (awaiting callback)")
             raise ValueError(
                 "Submission is unconfirmed. Check status with the original request ID. Do not resubmit."
             ) from None

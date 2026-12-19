@@ -693,3 +693,23 @@ async def test_expired_catalog_quote_gives_recovery_instead_of_approval_failure(
     assert "approval settings" not in str(refusal.output)
     gate.open_review.assert_not_called()
     assert not service.wallet.debits and not service.submissions
+
+
+async def test_expired_submitted_quote_directs_both_paths_to_status(
+    gate, chat, service
+):
+    await _open(chat, ceiling=0)
+    token = (await service.run(**PREPARE))["request_id"]
+    (key,) = await service.store.keys("model-run:*")
+    run = {"action": "run", "request_id": token}
+    await service.run(**run)
+    await service.store.delete(key)
+    refusal, decision = await RunCapabilityTool()._gate(
+        "user",
+        service.session,
+        "repeat",
+        {"id": service.block().id, "input": run},
+    )
+    assert decision is None and refusal and "Use status" in str(refusal.output)
+    assert "Use status" in (await service.run(**run))["error"]
+    assert service.wallet.debits == [21] and len(service.submissions) == 1

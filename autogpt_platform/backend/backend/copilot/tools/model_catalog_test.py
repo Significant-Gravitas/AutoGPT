@@ -4,6 +4,7 @@ import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
+from prometheus_client import REGISTRY
 
 from backend.blocks import get_block
 from backend.blocks.fal._auth import TEST_CREDENTIALS
@@ -203,7 +204,9 @@ async def test_late_fal_bill_only_returns_the_difference(service):
     service.stored.assert_awaited_once()
 
 
-async def test_fal_cannot_spend_more_than_the_quote(service):
+async def test_fal_cannot_spend_more_than_the_quote(service, caplog):
+    metric = "model_catalog_fal_quote_overages_total"
+    before = REGISTRY.get_sample_value(metric) or 0
     token = (await service.run(**PREPARE))["request_id"]
     await service.run(action="run", request_id=token)
     service.state = "COMPLETED"
@@ -212,6 +215,9 @@ async def test_fal_cannot_spend_more_than_the_quote(service):
         "credits_charged"
     ] == 21
     assert service.wallet.debits == [21]
+    await service.run(action="status", request_id=token)
+    assert REGISTRY.get_sample_value(metric) == before + 1
+    assert f"model={MODEL} quote_usd=0.14 billed_usd=0.15" in caplog.text
 
 
 async def test_lost_submission_response_is_never_retried(service, monkeypatch):

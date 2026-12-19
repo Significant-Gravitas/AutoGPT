@@ -10,6 +10,7 @@ from decimal import Decimal
 
 from aiohttp import ClientError
 from jsonschema import Draft7Validator
+from prometheus_client import Counter
 from pydantic import BaseModel
 
 from backend.data.execution import ExecutionContext
@@ -32,6 +33,10 @@ BILLING_WINDOW_SECONDS = 900
 PENDING = "model-run:unsettled"
 ACCEPTED = f"{{{PENDING}}}:accepted"
 logger = logging.getLogger(__name__)
+fal_quote_overages = Counter(
+    "model_catalog_fal_quote_overages_total",
+    "Fal catalog jobs billed above the quoted USD amount",
+)
 
 
 class Receipt(BaseModel):
@@ -87,10 +92,17 @@ async def _settle(key: str, receipt: Receipt, catalog: Catalog, refund: Refund) 
     assert receipt.result is not None
     held = credits(receipt.usd)
     if receipt.settlement is None:
-        actual = Decimal(0) if receipt.result["status"] == "failed" else receipt.usd
+        # Replicate can bill canceled work. Aborted predictions never started.
+        actual = (
+            Decimal(0)
+            if receipt.result["status"] in ("failed", "aborted")
+            else receipt.usd
+        )
         if held and catalog.provider == "fal":
             try:
-                billed = await catalog.billed(receipt.model, receipt.request_id)
+                billed = await catalog.billed(
+                    receipt.model, receipt.request_id, receipt.submitted_at
+                )
             except (
                 ClientError,
                 HTTPClientError,
@@ -105,6 +117,11 @@ async def _settle(key: str, receipt: Receipt, catalog: Catalog, refund: Refund) 
                 return
             if billed is not None:
                 actual = billed
+                if billed > receipt.usd:
+                    fal_quote_overages.inc()
+                    logger.warning(
+                        f"Fal quote exceeded: model={receipt.model} quote_usd={receipt.usd} billed_usd={billed} job={key}"
+                    )
             elif (
                 time.time() - (receipt.completed_at or receipt.submitted_at)
                 < BILLING_WINDOW_SECONDS
@@ -231,8 +248,9 @@ async def reconcile_jobs(catalogs: dict[Provider, Catalog], refund: Refund) -> N
                     logger.error("Missing model receipt before settlement: %s", key)
                     await redis.zrem(PENDING, key)
                     return
+                # Unreadable receipts must also yield their place in the batch.
+                await redis.zadd(PENDING, {key: time.time() + 60}, xx=True)
                 receipt = Receipt.model_validate(await read_record(key))
-                await redis.zadd(PENDING, {key: time.time() + 60})
                 async with asyncio.timeout(90):
                     await advance_job(key, receipt, catalogs[receipt.provider], refund)
             except Exception:

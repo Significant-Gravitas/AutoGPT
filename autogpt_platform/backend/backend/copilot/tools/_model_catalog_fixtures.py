@@ -182,6 +182,13 @@ class Service:
                                     "video": {"type": "string"},
                                     "audio_url": {"type": "string"},
                                     "reference_files": {"type": "array"},
+                                    "source": {"type": "string"},
+                                    "voice": {"type": "string", "format": "uri"},
+                                    "video_codec": {"type": "string"},
+                                    "audio_format": {
+                                        "type": "string",
+                                        "default": "wav",
+                                    },
                                 }
                             },
                             "Output": {

@@ -4,6 +4,7 @@ import json
 import re
 from decimal import ROUND_CEILING, Decimal
 from typing import Any
+from urllib.parse import urlsplit
 
 from .schema import ModelSpec, Schema
 
@@ -57,7 +58,7 @@ def replicate_price(page: str, spec: ModelSpec, inputs: Schema) -> Decimal:
     prices = matching[0]["prices"]
     if any(
         line["metric"].endswith("_output_duration_seconds") for line in prices
-    ) and _has_media_input(values):
+    ) and _has_media_input(values, {"properties": fields}):
         # Editing and dubbing can ignore duration and follow the source length.
         raise ValueError(UNPRICED)
     if any(
@@ -77,28 +78,27 @@ def replicate_price(page: str, spec: ModelSpec, inputs: Schema) -> Decimal:
     return sum((_line(item, values) for item in prices), Decimal(0))
 
 
-def _has_media_input(values: Schema) -> bool:
-    def media(name: str, value: Any) -> bool:
-        if isinstance(value, dict):
-            return _has_media_input(value)
-        if isinstance(value, list):
-            return any(media(name, item) for item in value)
-        if not isinstance(value, str) or not value.strip():
-            return False
-        return bool(
-            re.search(
-                r"(?:^|_)(?:audio|video|videos|file|files|clip|clips)(?:_|$)",
-                name.lower(),
-            )
-            or value.lower().startswith(("data:video/", "data:audio/"))
-            or re.search(
-                r"\.(?:mp4|webm|mov|m4v|mkv|mp3|m4a|wav|ogg|flac)(?:[?#]|$)",
-                value,
-                re.I,
-            )
-        )
-
-    return any(media(name, value) for name, value in values.items())
+def _has_media_input(value: Any, schema: Schema) -> bool:
+    """Decline duration pricing when a source could dictate output length."""
+    if isinstance(value, dict):
+        properties = schema.get("properties", {})
+        return any(_has_media_input(v, properties.get(k, {})) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_has_media_input(item, schema.get("items", {})) for item in value)
+    if not isinstance(value, str) or not value.strip():
+        return False
+    ref = value.strip().lower()
+    if ref.startswith("data:"):
+        return not ref.startswith("data:image/")
+    path = urlsplit(ref).path
+    if path.endswith((".jpg", ".jpeg", ".png", ".webp", ".avif", ".bmp", ".gif")):
+        return False
+    return (
+        "://" in ref
+        or ref.startswith(("//", "/", "./", "../", "file:"))
+        or schema.get("format") in ("uri", "url", "binary", "data-uri")
+        or bool(re.fullmatch(r"\S+\.[a-z][a-z0-9]{1,9}", path))
+    )
 
 
 def _published_tiers(page: str, model: str) -> list[Schema]:
