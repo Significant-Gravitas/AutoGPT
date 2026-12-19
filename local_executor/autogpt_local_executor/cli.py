@@ -695,8 +695,10 @@ def _cmd_status(config, args, taken_from: Path | None = None) -> None:
             # says so: a plain `status` asks about the hosted AutoGPT
             # where no start-at-login entry names another
             # (_status_options), on a computer that may be connected to
-            # another.
-            described = f"Not running for {config.platform_url}, the AutoGPT this was asked about."
+            # another. A WebSocket address, where one is set, is the one the
+            # state was read for.
+            asked = config.platform_ws_url or config.platform_url
+            described = f"Not running for {asked}, the AutoGPT this was asked about."
         print(_printable(f"This computer: {described}"))
         if others:
             how = "; ".join(local_state.describe(other) for other in others)

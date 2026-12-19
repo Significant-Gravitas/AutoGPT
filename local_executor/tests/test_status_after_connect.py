@@ -567,6 +567,28 @@ def test_a_status_with_a_websocket_address_names_it_not_the_default(
     assert f"  It connects to {OTHER_WS}.\n" in out
 
 
+def test_not_running_names_the_websocket_address_the_state_was_read_for(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    started: Callable[..., None],
+) -> None:
+    """With a WebSocket address set, status reads the state kept for that
+    address, so "Not running for" names it, not the platform address."""
+    world = _a_world(home, "linux", monkeypatch)
+    world.options = ("--platform-url", SELF_HOSTED)
+    world.connected_before()
+    started(*world.options)
+    monkeypatch.setenv("AUTOGPT_SHIM_PLATFORM_WS_URL", OTHER_WS)
+
+    out = _the_whole_of_status(world, tmp_path, monkeypatch, capsys)
+
+    assert out.startswith(
+        f"This computer: Not running for {OTHER_WS}, the AutoGPT this was asked about.\n"
+    )
+
+
 def test_a_status_names_the_websocket_address_beside_a_given_platform(
     home: Path,
     tmp_path: Path,
