@@ -1436,7 +1436,7 @@ describe("ExpertDetailPage", () => {
     await waitFor(() => expect(bodies).toEqual([{ weekly_budget: 2500 }]));
   });
 
-  test("hides a paused label once the reset time has passed", async () => {
+  test("hides the limit-reached label once the reset time has passed", async () => {
     server.use(
       getGetExpertMockHandler(() => ({
         ...maria,
@@ -1452,7 +1452,7 @@ describe("ExpertDetailPage", () => {
     expect(
       await screen.findByRole("progressbar", { name: "Daily spend" }),
     ).toBeDefined();
-    expect(screen.queryByText(/paused until/)).toBeNull();
+    expect(screen.queryByText(/limit reached/)).toBeNull();
   });
 
   test("a full 5-hour meter starts its next window when this one ends", async () => {
@@ -1475,7 +1475,9 @@ describe("ExpertDetailPage", () => {
         }),
       );
       render(<ExpertDetailPage />);
-      expect(await screen.findByText(/5-hour · paused until/)).toBeDefined();
+      expect(
+        await screen.findByText(/5-hour · limit reached, resets at/),
+      ).toBeDefined();
 
       // No reload, focus or click: the page reads the expert again once the
       // window has ended.
@@ -1602,9 +1604,9 @@ describe("ExpertDetailPage", () => {
     expect(
       screen.getByRole("progressbar", { name: "Daily spend" }),
     ).toBeDefined();
-    // The full 5-hour cap is paused; the daily cap still has room, so it
+    // The full 5-hour cap says so; the daily cap still has room, so it
     // only says when it resets.
-    expect(screen.getByText(/5-hour · paused until/)).toBeDefined();
+    expect(screen.getByText(/5-hour · limit reached, resets at/)).toBeDefined();
     expect(screen.getByText(/Daily · resets at/)).toBeDefined();
 
     await user.click(

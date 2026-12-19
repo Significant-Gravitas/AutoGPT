@@ -51,7 +51,7 @@ export function ShortWindowMeter({ expert, window, color }: Props) {
         >
           {copy.title}
           {resetTime
-            ? ` · ${isFull ? "paused until" : "resets at"} ${resetTime}`
+            ? ` · ${isFull ? "limit reached, resets at" : "resets at"} ${resetTime}`
             : null}
         </Text>
         <div className="flex items-center gap-1">
