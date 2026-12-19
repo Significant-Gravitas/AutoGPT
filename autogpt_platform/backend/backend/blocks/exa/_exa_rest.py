@@ -115,5 +115,13 @@ def add_param(params: QueryParams, name: str, value: Any) -> None:
 
 
 def path_segment(value: str) -> str:
-    """Quote one URL path segment, so an ID can't change the route it is sent to."""
+    """Quote one URL path segment, so an ID can't change the route it is sent to.
+
+    Dot segments are rejected outright: quoting leaves "." and ".."
+    unchanged, and HTTP clients normalize them away, which would retarget
+    the request at the parent route (e.g. deleting a whole webset instead
+    of one enrichment).
+    """
+    if value in (".", ".."):
+        raise ValueError(f"Invalid ID: {value!r} is not a valid path segment")
     return quote(value, safe="")
