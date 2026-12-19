@@ -27,7 +27,9 @@
 # This is a tripwire for a worker that follows a planted instruction, not a
 # sandbox. It does not see programs that interpreters or scripts start themselves
 # (python3 -c "subprocess.run(...)", bash script.sh, a script piped to sh,
-# find -exec, git aliases, make), words xargs reads from its input, other ways to
+# find -exec, git aliases, make), files a command writes (a redirection, cp or tee
+# into this hook's folder or Claude Code's settings is not refused; the deny list
+# only keeps the file tools off them), words xargs reads from its input, other ways to
 # print the environment (export -p, declare -p, set, echo "$VAR",
 # /proc/self/environ), or gh api routes other than DELETE (a PUT to pulls/N/merge,
 # GraphQL mergePullRequest).

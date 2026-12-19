@@ -644,12 +644,13 @@ class WorkerFlagsTest(unittest.TestCase):
         self.assertEqual(res.returncode, 2, res.stderr)
 
     def stuck_git(self):
-        """A PATH whose git never answers in time: it exits after 5 s, and adds its
-        process id to the file STUCK_GIT_PIDS names, if set."""
+        """A PATH whose git never answers in time: it exits after 60 s, far past any
+        limit set here, and adds its process id to the file STUCK_GIT_PIDS names,
+        if set."""
         stuck = self.tmp / "stuck"
         stuck.mkdir(exist_ok=True)
         (stuck / "git").write_text(
-            '#!/bin/sh\n[ -z "$STUCK_GIT_PIDS" ] || echo $$ >> "$STUCK_GIT_PIDS"\nexec sleep 5\n'
+            '#!/bin/sh\n[ -z "$STUCK_GIT_PIDS" ] || echo $$ >> "$STUCK_GIT_PIDS"\nexec sleep 60\n'
         )
         (stuck / "git").chmod(0o755)
         return f"{stuck}{os.pathsep}{os.environ['PATH']}"
@@ -660,18 +661,22 @@ class WorkerFlagsTest(unittest.TestCase):
         # and while it reads a big command.
         pids = self.tmp / "git-pids"
         stuck = {
-            **os.environ, "PATH": self.stuck_git(), "WORKER_GUARD_TIME_LIMIT": "0.5",
+            **os.environ, "PATH": self.stuck_git(), "WORKER_GUARD_TIME_LIMIT": "5",
             "STUCK_GIT_PIDS": str(pids),
         }
         start = time.monotonic()
         res = self._run_hook(bash_payload("git push"), env=stuck)
-        # Below the stub git's 5 s, so the check ended at its own limit rather than
-        # waiting for git to finish.
-        self.assertLess(time.monotonic() - start, 4)
+        # Far below the stub git's 60 s, so the check ended at its own 5 s limit
+        # rather than waiting for git to finish; a loaded runner adds seconds, not
+        # a minute. The 5 s leaves git time to start even when the hook is slow to.
+        self.assertLess(time.monotonic() - start, 30)
         self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
-        self.assertIn("took longer than 0.5 s, so it is refused", res.stderr)
+        self.assertIn("took longer than 5 s, so it is refused", res.stderr)
         # The git it waited on was stopped too, not left running on its own.
-        self.assertTrue(pids.read_text().split())
+        self.assertTrue(
+            pids.exists() and pids.read_text().split(),
+            "the stub git never started: the check ran out of time before it read the repository",
+        )
         for pid in map(int, pids.read_text().split()):
             with self.subTest(pid=pid), self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
