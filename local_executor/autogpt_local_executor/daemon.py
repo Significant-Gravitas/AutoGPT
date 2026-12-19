@@ -3322,16 +3322,32 @@ class ShimDaemon:
         # One deadline for both looks at the folder: the platform waits ten
         # seconds for the answer.
         deadline = self._folder_deadline()
+        parent_session_id = msg.payload.parent_session_id
+        parent_root_grant = msg.payload.parent_root_grant
         try:
-            async with self._browser_lock:
-                root = await self._browse(
-                    msg.payload.browse_id,
-                    msg.payload.directory_ref,
-                    lambda browser: browser.resolve_and_consume(
-                        msg.payload.browse_id, msg.payload.directory_ref
-                    ),
-                    deadline,
+            if parent_session_id is not None and parent_root_grant is not None:
+                # The folder of a chat this computer already granted: the
+                # grant's signature says it is, so nothing the platform makes
+                # up gets as far as being looked at. The new chat gets a grant
+                # of its own, bound to its own id.
+                parent_folder = self._root_grants.folder(parent_root_grant, parent_session_id)
+                parent = await self._folder_checks.run(
+                    parent_folder,
+                    lambda: self._root_grants.verify(parent_root_grant, parent_session_id),
+                    deadline=deadline,
                 )
+                root = parent.allowed_root
+            else:
+                browse_id = msg.payload.browse_id
+                directory_ref = msg.payload.directory_ref
+                assert browse_id is not None and directory_ref is not None
+                async with self._browser_lock:
+                    root = await self._browse(
+                        browse_id,
+                        directory_ref,
+                        lambda browser: browser.resolve_and_consume(browse_id, directory_ref),
+                        deadline,
+                    )
             previous = self._session_bindings.get(msg.payload.session_id)
             revision = previous.revision + 1 if previous is not None else 1
             binding = await self._folder_checks.run(
@@ -3341,6 +3357,8 @@ class ShimDaemon:
             )
         except (DirectoryBrowseError, RootGrantError, FolderCheckTimeout) as exc:
             code = getattr(exc, "code", ErrorCode.DIRECTORY_UNAVAILABLE)
+            if parent_session_id is not None and isinstance(exc, RootGrantError):
+                code = ErrorCode.ROOT_GRANT_INVALID
             await self._audit_control_failure(
                 "ATTACH_SESSION",
                 msg.id,
@@ -3364,6 +3382,7 @@ class ShimDaemon:
                 "allowed_root": str(binding.allowed_root),
                 "fingerprint": binding.fingerprint,
                 "revision": binding.revision,
+                **({"parent_session_id": parent_session_id} if parent_session_id else {}),
             },
         )
         self._remember_binding(binding)

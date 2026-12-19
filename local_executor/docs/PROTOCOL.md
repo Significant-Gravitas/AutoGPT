@@ -369,6 +369,15 @@ references fail closed.
 }
 ```
 
+A chat that another chat opens for its work (a delegated or background task)
+works in the same folder. It sends `parent_session_id` and `parent_root_grant`
+(the opener's grant) in place of `browse_id` and `directory_ref`; exactly one of
+the two pairs is allowed. The shim verifies the grant as `RESTORE_SESSION`
+does, so only a folder this computer already granted to that chat can be passed
+on, and answers `SESSION_ATTACHED` with a grant bound to the new session id. A
+bad grant is `ROOT_GRANT_INVALID`. A shim that predates this refuses the
+payload, and the platform tells the person to update the app.
+
 The shim strictly re-resolves the directory, fingerprints its canonical path
 and filesystem identity, audits the change, consumes the browse, and signs a
 grant with a key derived from the machine-only audit key. The global config is
