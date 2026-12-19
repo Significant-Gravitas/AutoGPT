@@ -241,9 +241,11 @@ def raise_for_quickbooks_error(response: Response) -> None:
     if response.ok:
         return
     message = _error_message(response.status, response.content)
+    # The reply itself rides on `body`, where a caller reads a structured error
+    # code; only QuickBooks' own fault text goes into the message.
     if response.status >= 500:
-        raise HTTPServerError(message, response.status)
-    raise QuickBooksError(message, response.status)
+        raise HTTPServerError(message, response.status, body=response.content)
+    raise QuickBooksError(message, response.status, body=response.content)
 
 
 class QuickBooksClient:
@@ -323,7 +325,9 @@ class QuickBooksClient:
         )
 
     async def company_name(self) -> str:
-        data = await self._call("GET", f"/companyinfo/{self._realm_id}")
+        # Read only at sign-in, for the label: once, so a failing QuickBooks
+        # can't hold up the sign-in's callback with retries.
+        data = await self._call("GET", f"/companyinfo/{self._realm_id}", retry=False)
         info = _EntityReply.model_validate(data).entity("CompanyInfo")
         return _CompanyInfo.model_validate(info).company_name
 
@@ -355,9 +359,11 @@ class QuickBooksClient:
 
 
 def _path_id(entity_id: str) -> str:
-    if not entity_id.strip().isdigit():
+    digits = entity_id.strip()
+    # isdigit() alone also takes other scripts' digits, such as "١٣٠".
+    if not (digits.isascii() and digits.isdigit()):
         raise ValueError(f"A QuickBooks id is a number, e.g. '130', not {entity_id!r}.")
-    return entity_id.strip()
+    return digits
 
 
 def _error_message(status: int, body: bytes) -> str:

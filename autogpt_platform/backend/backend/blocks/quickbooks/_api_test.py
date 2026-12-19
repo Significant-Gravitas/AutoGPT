@@ -246,7 +246,8 @@ async def test_a_validation_fault_says_what_quickbooks_said():
             "type": "ValidationFault",
         }
     }
-    client, _ = _client(_response(400, fault))
+    reply = _response(400, fault)
+    client, _ = _client(reply)
 
     with pytest.raises(QuickBooksError) as caught:
         await client.create_invoice({"CustomerRef": {"value": "99"}, "Line": []})
@@ -255,17 +256,20 @@ async def test_a_validation_fault_says_what_quickbooks_said():
         "QuickBooks error 400: Object Not Found: Something you're trying to use "
         "has been made inactive."
     )
-    assert caught.value.status_code == 400
+    assert (caught.value.status_code, caught.value.body) == (400, reply.content)
 
 
 async def test_a_quickbooks_outage_is_a_server_error():
-    client, _ = _client(_response(503, {"error": "unavailable"}))
+    reply = _response(503, {"error": "unavailable"})
+    client, _ = _client(reply)
 
-    with pytest.raises(HTTPServerError):
+    with pytest.raises(HTTPServerError) as caught:
         await client.query(QuickBooksInvoice, "Invoice", [], "DueDate", 5)
 
+    assert (caught.value.status_code, caught.value.body) == (503, reply.content)
 
-async def test_only_reads_and_queries_are_retried():
+
+async def test_reads_and_queries_are_retried_and_the_rest_go_out_once():
     replies = {
         "invoice": _response(200, {"Invoice": INVOICE}),
         "query": _response(200, {"QueryResponse": {}}),
@@ -276,6 +280,7 @@ async def test_only_reads_and_queries_are_retried():
         side_effect=[
             _response(200, {"Invoice": INVOICE}),
             _response(200, {"Invoice": INVOICE}),
+            _response(200, {"CompanyInfo": {"CompanyName": "Craig's Design"}}),
         ]
     )
     with patch.object(
@@ -288,14 +293,17 @@ async def test_only_reads_and_queries_are_retried():
         await client.query(QuickBooksInvoice, "Invoice", [], "DueDate", 5)
         await client.create_invoice({"CustomerRef": {"value": "24"}})
         await client.send_invoice("130", "")
+        # Only the sign-in reads it, for a label; retries would hold up its callback.
+        assert await client.company_name() == "Craig's Design"
 
     assert [c.args[0] for c in retried.request.await_args_list] == ["GET", "POST"]
     assert [
-        urlsplit(c.args[1]).path.rsplit("/", 1)[-1]
+        urlsplit(c.args[1]).path.removeprefix("/v3/company/9341453050298464/")
         for c in once.request.await_args_list
     ] == [
         "invoice",
-        "send",
+        "invoice/130/send",
+        "companyinfo/9341453050298464",
     ]
     assert QuickBooksClient.raw_requests().retry_max_attempts == 3
     assert QuickBooksClient.raw_requests(attempts=1).retry_max_attempts == 1
@@ -330,7 +338,9 @@ async def test_a_connection_without_a_company_asks_to_reconnect():
     assert credential_rejection_status(caught.value) == 401
 
 
-@pytest.mark.parametrize("entity_id", ["130/send", "../companyinfo/1", "abc", ""])
+@pytest.mark.parametrize(
+    "entity_id", ["130/send", "../companyinfo/1", "abc", "", "١٣٠", "１３０"]
+)
 async def test_an_id_that_is_not_a_number_is_refused_before_any_request(
     entity_id: str,
 ):
@@ -580,12 +590,15 @@ def test_an_invoice_with_no_lines_is_refused():
 
 
 async def test_an_error_body_that_is_no_fault_is_not_quoted():
-    client, _ = _client(_response(400, {"message": "echoed: Bearer secret-ish"}))
+    reply = _response(400, {"message": "echoed: Bearer secret-ish"})
+    client, _ = _client(reply)
 
     with pytest.raises(QuickBooksError) as caught:
         await client.read(QuickBooksInvoice, "Invoice", "130")
 
     assert str(caught.value) == "QuickBooks error 400"
+    # Kept for a caller that reads a structured code, which str() leaves out.
+    assert caught.value.body == reply.content
 
 
 async def test_a_rejected_token_in_a_block_run_is_the_users_to_fix():

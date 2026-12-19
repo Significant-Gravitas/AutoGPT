@@ -2,6 +2,7 @@
 
 import base64
 import time
+from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -59,6 +60,23 @@ def _http(*responses: Mock) -> Mock:
     return http
 
 
+def _signing_in(tokens: list[Mock], books: list[Mock]) -> tuple[Mock, Any]:
+    """Intuit as a sign-in reaches it, on single-attempt transports only: the
+    token endpoint by POST and the company's books by request. A retrying
+    transport refuses to be used, and the company-name lookup swallows that."""
+    http = Mock()
+    http.post = AsyncMock(side_effect=tokens)
+    http.request = AsyncMock(side_effect=books)
+    retrying = Mock()
+    retrying.request = AsyncMock(side_effect=AssertionError("the sign-in retried"))
+    patcher = patch.object(
+        QuickBooksClient,
+        "raw_requests",
+        side_effect=lambda attempts=3: http if attempts == 1 else retrying,
+    )
+    return http, patcher
+
+
 def _handler() -> QuickBooksOAuthHandler:
     return QuickBooksOAuthHandler(
         "client-id",
@@ -91,15 +109,11 @@ async def test_code_exchange_stores_the_company_from_the_id_token(
     monkeypatch: pytest.MonkeyPatch, use_sandbox: str, environment: str, claim: str
 ):
     monkeypatch.setenv("QUICKBOOKS_USE_SANDBOX", use_sandbox)
-    token_http = _http(_response(200, _tokens(id_token=_id_token(**{claim: REALM}))))
-    company_http = _http(
-        _response(200, {"CompanyInfo": {"Id": "1", "CompanyName": "Craig's Design"}})
+    http, signing_in = _signing_in(
+        [_response(200, _tokens(id_token=_id_token(**{claim: REALM})))],
+        [_response(200, {"CompanyInfo": {"Id": "1", "CompanyName": "Craig's Design"}})],
     )
-    with patch.object(
-        QuickBooksClient,
-        "raw_requests",
-        side_effect=lambda attempts=3: token_http if attempts == 1 else company_http,
-    ):
+    with signing_in:
         credentials = await _handler().exchange_code_for_tokens("code-1", [], None)
 
     assert credentials.metadata == {"realm_id": REALM, "environment": environment}
@@ -110,7 +124,7 @@ async def test_code_exchange_stores_the_company_from_the_id_token(
     assert credentials.access_token.get_secret_value() == "new-access-token"
     assert credentials.refresh_token_expires_at is not None
     assert credentials.refresh_token_expires_at - int(time.time()) > 8_000_000
-    token_call = token_http.post.await_args
+    token_call = http.post.await_args
     assert token_call.args == (TOKEN_URL,)
     assert token_call.kwargs["headers"]["Authorization"] == BASIC
     assert token_call.kwargs["allow_redirects"] is False
@@ -120,7 +134,7 @@ async def test_code_exchange_stores_the_company_from_the_id_token(
         "redirect_uri": "https://app.example/auth/integrations/oauth_callback",
     }
     host = "sandbox-quickbooks" if environment == "sandbox" else "quickbooks"
-    assert company_http.request.await_args.args == (
+    assert http.request.await_args.args == (
         "GET",
         f"https://{host}.api.intuit.com/v3/company/{REALM}/companyinfo/{REALM}",
     )
@@ -141,13 +155,10 @@ async def test_an_exchange_whose_id_token_names_no_company_refuses_to_guess(id_t
 
 
 async def test_a_company_name_that_cannot_be_read_never_fails_the_sign_in():
-    token_http = _http(_response(200, _tokens()))
-    company_http = _http(_response(500, {"error": "boom"}))
-    with patch.object(
-        QuickBooksClient,
-        "raw_requests",
-        side_effect=lambda attempts=3: token_http if attempts == 1 else company_http,
-    ):
+    _, signing_in = _signing_in(
+        [_response(200, _tokens())], [_response(500, {"error": "boom"})]
+    )
+    with signing_in:
         credentials = await _handler().exchange_code_for_tokens("code-1", [], None)
 
     assert credentials.metadata["realm_id"] == REALM
@@ -209,24 +220,18 @@ async def test_books_that_refuse_a_new_token_fail_the_sign_in_and_revoke_it(
     """A sandbox company called on the production host answers 403 (seen on
     2026-12-19). Every block would fail the same way, so the sign-in says why
     instead of saving a connection that can't work."""
-    token_http = _http(_response(200, _tokens()), _response(200, {}))
-    company_http = _http(
-        _response(status, {"Fault": {"Error": [{"Message": "Refused"}]}})
+    http, signing_in = _signing_in(
+        [_response(200, _tokens()), _response(200, {})],
+        [_response(status, {"Fault": {"Error": [{"Message": "Refused"}]}})],
     )
     with (
-        patch.object(
-            QuickBooksClient,
-            "raw_requests",
-            side_effect=lambda attempts=3: (
-                token_http if attempts == 1 else company_http
-            ),
-        ),
+        signing_in,
         pytest.raises(QuickBooksError, match="QUICKBOOKS_USE_SANDBOX") as caught,
     ):
         await _handler().exchange_code_for_tokens("code-1", [], None)
 
     assert caught.value.status_code == status
-    revoke = token_http.post.await_args_list[1]
+    revoke = http.post.await_args_list[1]
     assert revoke.args == (REVOKE_URL,)
     assert revoke.kwargs["json"] == {"token": "new-refresh-token"}
 
@@ -262,13 +267,11 @@ async def test_the_stored_scopes_are_the_ones_intuit_granted(
     scope: str | None, stored: list[str]
 ):
     tokens = _tokens() if scope is None else _tokens(scope=scope)
-    token_http = _http(_response(200, tokens))
-    company_http = _http(_response(200, {"CompanyInfo": {"CompanyName": "Craig's"}}))
-    with patch.object(
-        QuickBooksClient,
-        "raw_requests",
-        side_effect=lambda attempts=3: token_http if attempts == 1 else company_http,
-    ):
+    _, signing_in = _signing_in(
+        [_response(200, tokens)],
+        [_response(200, {"CompanyInfo": {"CompanyName": "Craig's"}})],
+    )
+    with signing_in:
         credentials = await _handler().exchange_code_for_tokens("code-1", [], None)
     # From the full grant, so the refresh's own reading of the reply shows.
     refresh_http = _http(_response(200, tokens))
@@ -293,7 +296,7 @@ async def test_the_stored_scopes_are_the_ones_intuit_granted(
     ids=["malformed-success", "outage", "odd-error-field"],
 )
 async def test_a_token_reply_never_reaches_the_error_text(
-    status: int, body: dict, error: type[Exception]
+    status: int, body: dict, error: type[HTTPServerError | QuickBooksError]
 ):
     """The sign-in route logs the exchange's error text and shows it to the
     user. A failure on Intuit's side is a server error, not the user's."""
@@ -307,3 +310,23 @@ async def test_a_token_reply_never_reaches_the_error_text(
     # Not even the start: pydantic shows a cut-short input ('leaked-...).
     chain = [caught.value, caught.value.__cause__, caught.value.__context__]
     assert not any("leaked" in str(e) for e in chain if e)
+    # An error reply rides on `body` for its code; a reply with tokens never does.
+    assert caught.value.body == (None if status < 300 else json.dumps(body).encode())
+
+
+async def test_a_refusal_hands_the_platform_its_oauth_code_on_the_body():
+    """The message names only a code; the platform finds the codes it knows by
+    name there, and any other, like this one, on `body`."""
+    reply = _response(400, {"error": "temporarily_unavailable"})
+    with (
+        patch.object(QuickBooksClient, "raw_requests", return_value=_http(reply)),
+        pytest.raises(QuickBooksError) as caught,
+    ):
+        await _handler().refresh_tokens(TEST_CREDENTIALS)
+
+    failure = describe_refresh_failure(caught.value, "quickbooks")
+    assert (caught.value.body, failure.error_code, failure.definitive) == (
+        reply.content,
+        "temporarily_unavailable",
+        False,
+    )

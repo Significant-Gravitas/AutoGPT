@@ -101,6 +101,7 @@ class QuickBooksFindPaymentsBlock(Block):
                 "find_payments": lambda credentials, where, limit: [_TEST_PAYMENT]
             },
             effect=BlockEffect.READ,
+            display_name="Find QuickBooks Payments",
             disabled=not QUICKBOOKS_OAUTH_IS_CONFIGURED,
         )
 

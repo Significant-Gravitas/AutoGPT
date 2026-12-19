@@ -27,6 +27,9 @@ logger = logging.getLogger(__name__)
 AUTHORIZE_URL = "https://appcenter.intuit.com/connect/oauth2"
 TOKEN_URL = "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer"
 REVOKE_URL = "https://developer.api.intuit.com/v2/oauth2/tokens/revoke"
+# `openid` makes Intuit return an ID token, whose `realmid` claim names the
+# company the user picked; the token endpoint says nothing else about it.
+SCOPES = ["com.intuit.quickbooks.accounting", "openid"]
 
 
 class _TokenResponse(BaseModel):
@@ -52,7 +55,7 @@ class QuickBooksOAuthHandler(BaseOAuthHandler):
     PROVIDER_NAME = ProviderName("quickbooks")
     # Each refresh hands back a new refresh token; refresh under the lock.
     ROTATES_REFRESH_TOKEN: ClassVar[bool] = True
-    DEFAULT_SCOPES: ClassVar[list[str]] = ["com.intuit.quickbooks.accounting", "openid"]
+    DEFAULT_SCOPES: ClassVar[list[str]] = SCOPES
 
     def __init__(self, client_id: str, client_secret: str, redirect_uri: str):
         self.client_id = client_id
@@ -204,8 +207,9 @@ _BOOKS_REFUSED = (
 )
 
 # Intuit's token endpoint gives its reason as an OAuth error code. Each message
-# keeps the code, which the platform's refresh-failure handling reads:
-# invalid_grant marks the connection for a reconnect.
+# names the code, and the reply rides on the error's `body`, where the
+# platform's refresh-failure handling reads it: invalid_grant marks the
+# connection for a reconnect.
 _TOKEN_ERRORS = {
     "invalid_grant": (
         "QuickBooks no longer accepts this connection (invalid_grant). "
@@ -227,7 +231,9 @@ class _TokenError(BaseModel):
 
 
 def _raise_for_token_error(response: Response) -> None:
-    """Never quote the body: this endpoint's errors reach the user and the logs."""
+    """Never quote the reply in the message, which reaches the user and the
+    logs. It goes on `body`, which str() and Sentry leave out and only
+    refresh_failure reads, for the OAuth error code."""
     if response.ok:
         return
     if response.status >= 500:
@@ -235,6 +241,7 @@ def _raise_for_token_error(response: Response) -> None:
             f"QuickBooks' sign-in service failed (HTTP {response.status}). "
             "Try again in a few minutes.",
             response.status,
+            body=response.content,
         )
     try:
         code = _TokenError.model_validate_json(response.content).error
@@ -245,7 +252,7 @@ def _raise_for_token_error(response: Response) -> None:
     message = _TOKEN_ERRORS.get(
         code, f"QuickBooks refused the sign-in ({code or response.status})."
     )
-    raise QuickBooksError(message, response.status)
+    raise QuickBooksError(message, response.status, body=response.content)
 
 
 def _realm_id(id_token: str | None) -> str:

@@ -120,6 +120,7 @@ class QuickBooksFindBillsBlock(Block):
             ],
             test_mock={"find_bills": lambda credentials, where, limit: [_TEST_BILL]},
             effect=BlockEffect.READ,
+            display_name="Find QuickBooks Bills",
             disabled=not QUICKBOOKS_OAUTH_IS_CONFIGURED,
         )
 
@@ -183,6 +184,7 @@ class QuickBooksGetBillBlock(Block):
             test_output=[("bill", _TEST_BILL)],
             test_mock={"get_bill": lambda credentials, bill_id: _TEST_BILL},
             effect=BlockEffect.READ,
+            display_name="Get QuickBooks Bill",
             disabled=not QUICKBOOKS_OAUTH_IS_CONFIGURED,
         )
 

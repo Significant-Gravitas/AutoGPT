@@ -16,11 +16,7 @@ from backend.sdk import (
 )
 from backend.util.settings import Secrets
 
-from ._oauth import QuickBooksOAuthHandler
-
-# `openid` makes Intuit return an ID token, whose `realmid` claim names the
-# company the user picked; the token endpoint says nothing else about it.
-SCOPES = ["com.intuit.quickbooks.accounting", "openid"]
+from ._oauth import SCOPES, QuickBooksOAuthHandler
 
 secrets = Secrets()
 QUICKBOOKS_OAUTH_IS_CONFIGURED = bool(

@@ -26,6 +26,23 @@ async def test_block_runs_its_own_test(block: type[Block]):
     await execute_block_test(block())
 
 
+def test_every_block_is_named_as_people_read_it():
+    # Without a display_name the name is the class name split at capitals,
+    # which reads "Quick Books Create Invoice".
+    assert sorted(cls().display_name for cls in BLOCKS) == [
+        "Create QuickBooks Invoice",
+        "Find QuickBooks Bills",
+        "Find QuickBooks Customers",
+        "Find QuickBooks Invoices",
+        "Find QuickBooks Payments",
+        "Find QuickBooks Products and Services",
+        "Find QuickBooks Vendors",
+        "Get QuickBooks Bill",
+        "Get QuickBooks Invoice",
+        "Send QuickBooks Invoice",
+    ]
+
+
 def test_only_creating_and_sending_are_writes():
     writes = {
         "QuickBooksCreateInvoiceBlock": BlockEffect.EXTERNAL_JUDGED,

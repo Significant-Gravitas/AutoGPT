@@ -96,6 +96,7 @@ class QuickBooksFindCustomersBlock(Block):
                 "find_customers": lambda credentials, where, limit: [_TEST_CUSTOMER]
             },
             effect=BlockEffect.READ,
+            display_name="Find QuickBooks Customers",
             disabled=not QUICKBOOKS_OAUTH_IS_CONFIGURED,
         )
 
@@ -163,6 +164,7 @@ class QuickBooksFindVendorsBlock(Block):
                 "find_vendors": lambda credentials, where, limit: [_TEST_VENDOR]
             },
             effect=BlockEffect.READ,
+            display_name="Find QuickBooks Vendors",
             disabled=not QUICKBOOKS_OAUTH_IS_CONFIGURED,
         )
 

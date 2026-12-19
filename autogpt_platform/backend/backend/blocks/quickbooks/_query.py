@@ -41,7 +41,12 @@ def equals(field: str, value: str) -> list[str]:
 
 
 def contains(field: str, value: str) -> list[str]:
-    """A LIKE filter matching `value` anywhere in `field`, or none when blank."""
+    """A LIKE filter matching `value` anywhere in `field`, or none when blank.
+
+    QuickBooks also reads `_` as a wildcard for any one character (measured on
+    a sandbox company, though its docs name only `%`). It is let through,
+    because refusing it would leave a name with an underscore unsearchable;
+    such a search can also find names that differ only at that character."""
     if "%" in value:
         raise ValueError(
             "QuickBooks reads % in a name search as a wildcard; search without it."

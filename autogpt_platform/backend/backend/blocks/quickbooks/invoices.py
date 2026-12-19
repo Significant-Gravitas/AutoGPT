@@ -134,6 +134,7 @@ class QuickBooksFindInvoicesBlock(Block):
                 "find_invoices": lambda credentials, where, limit: [_TEST_INVOICE]
             },
             effect=BlockEffect.READ,
+            display_name="Find QuickBooks Invoices",
             disabled=not QUICKBOOKS_OAUTH_IS_CONFIGURED,
         )
 
@@ -196,6 +197,7 @@ class QuickBooksGetInvoiceBlock(Block):
             test_output=[("invoice", _TEST_INVOICE)],
             test_mock={"get_invoice": lambda credentials, invoice_id: _TEST_INVOICE},
             effect=BlockEffect.READ,
+            display_name="Get QuickBooks Invoice",
             disabled=not QUICKBOOKS_OAUTH_IS_CONFIGURED,
         )
 
@@ -291,6 +293,7 @@ class QuickBooksCreateInvoiceBlock(Block):
             ],
             test_mock={"create": lambda credentials, invoice: _TEST_INVOICE},
             effect=BlockEffect.EXTERNAL_JUDGED,
+            display_name="Create QuickBooks Invoice",
             disabled=not QUICKBOOKS_OAUTH_IS_CONFIGURED,
         )
 
@@ -373,6 +376,7 @@ class QuickBooksSendInvoiceBlock(Block):
                 "send": lambda credentials, invoice_id, send_to: _TEST_SENT_INVOICE
             },
             effect=BlockEffect.EXTERNAL,
+            display_name="Send QuickBooks Invoice",
             disabled=not QUICKBOOKS_OAUTH_IS_CONFIGURED,
         )
 
