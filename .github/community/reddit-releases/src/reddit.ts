@@ -1,0 +1,122 @@
+import { reddit } from "@devvit/web/server";
+import type { T2, T3, T5 } from "@devvit/web/shared";
+
+// The Reddit calls the app makes, all as its own account. Tests replace this
+// with a fake; @devvit/test doesn't fake moderation, flair or modmail.
+
+export interface PostState {
+  // Removed by anyone, held by a filter, or marked as spam.
+  removed: boolean;
+  // Who removed it, as Reddit's removedByCategory names it, such as
+  // "moderator" or "automod_filtered".
+  removedBy?: string;
+  permalink: string;
+}
+
+export interface RedditApi {
+  appUsername(): Promise<string>;
+  postFlairId(subredditName: string, text: string): Promise<string | undefined>;
+  userFlairId(subredditName: string, text: string): Promise<string | undefined>;
+  setUserFlair(subredditName: string, username: string, flairTemplateId: string): Promise<void>;
+  // Returns the new post's id.
+  submit(subredditName: string, title: string, body: string, flairId?: string): Promise<string>;
+  // The app's own post in this subreddit with exactly this title, among its
+  // newest 100.
+  findOwnPost(subredditName: string, username: string, title: string): Promise<string | undefined>;
+  readPost(postId: string): Promise<PostState>;
+  edit(postId: string, body: string): Promise<void>;
+  approve(postId: string): Promise<void>;
+  remove(postId: string): Promise<void>;
+  highlightedPostIds(): Promise<string[]>;
+  highlight(postId: string, until: Date): Promise<void>;
+  unhighlight(postId: string): Promise<void>;
+  canManagePosts(subredditName: string, userId: string): Promise<boolean>;
+  sendModNote(subredditId: string, subject: string, body: string): Promise<void>;
+}
+
+function t3(postId: string): T3 {
+  return (postId.startsWith("t3_") ? postId : `t3_${postId}`) as T3;
+}
+
+async function flairId(templates: Promise<{ id: string; text: string }[]>, text: string): Promise<string | undefined> {
+  const wanted = text.trim().toLowerCase();
+  return (await templates).find((template) => template.text.trim().toLowerCase() === wanted)?.id;
+}
+
+export const devvitReddit: RedditApi = {
+  async appUsername() {
+    const user = await reddit.getAppUser();
+    if (!user) throw new Error("the app account could not be read");
+    return user.username;
+  },
+
+  postFlairId(subredditName, text) {
+    return flairId(reddit.getPostFlairTemplates(subredditName), text);
+  },
+
+  userFlairId(subredditName, text) {
+    return flairId(reddit.getUserFlairTemplates(subredditName), text);
+  },
+
+  async setUserFlair(subredditName, username, flairTemplateId) {
+    await reddit.setUserFlair({ subredditName, username, flairTemplateId });
+  },
+
+  async submit(subredditName, title, body, flairId) {
+    const post = await reddit.submitPost({ subredditName, title, text: body, flairId });
+    return post.id;
+  },
+
+  async findOwnPost(subredditName, username, title) {
+    const posts = await reddit.getPostsByUser({ username, sort: "new", limit: 100 }).all();
+    const here = subredditName.toLowerCase();
+    return posts.find((post) => post.subredditName.toLowerCase() === here && post.title === title)?.id;
+  },
+
+  async readPost(postId) {
+    const post = await reddit.getPostById(t3(postId));
+    return {
+      removed: post.removed || post.spam || Boolean(post.removedByCategory),
+      removedBy: post.removedByCategory || undefined,
+      permalink: `https://www.reddit.com${post.permalink}`,
+    };
+  },
+
+  async edit(postId, body) {
+    const post = await reddit.getPostById(t3(postId));
+    await post.edit({ text: body });
+  },
+
+  async approve(postId) {
+    await reddit.approve(t3(postId));
+  },
+
+  async remove(postId) {
+    await reddit.remove(t3(postId), false);
+  },
+
+  async highlightedPostIds() {
+    const subreddit = await reddit.getCurrentSubreddit();
+    return (await subreddit.getHighlightedPosts()).map((item) => item.postId);
+  },
+
+  async highlight(postId, until) {
+    const post = await reddit.getPostById(t3(postId));
+    await post.highlight({ highlightLabelType: "ANNOUNCEMENT", highlightUntil: until });
+  },
+
+  async unhighlight(postId) {
+    const post = await reddit.getPostById(t3(postId));
+    await post.unhighlight();
+  },
+
+  async canManagePosts(subredditName, userId) {
+    const user = await reddit.getUserById(userId as T2);
+    const permissions = (await user?.getModPermissionsForSubreddit(subredditName)) ?? [];
+    return permissions.some((permission) => permission === "all" || permission === "posts");
+  },
+
+  async sendModNote(subredditId, subject, body) {
+    await reddit.modMail.createModNotification({ subject, bodyMarkdown: body, subredditId: subredditId as T5 });
+  },
+};

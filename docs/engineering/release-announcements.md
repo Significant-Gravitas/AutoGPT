@@ -1,4 +1,4 @@
-# Release announcements in Discord
+# Release announcements in Discord and on Reddit
 
 Each platform release's highlights are posted to #announcements in the public AutoGPT Discord, and that one message follows the release:
 
@@ -128,3 +128,54 @@ New inputs need defaults.
 - **`ALLOWED_LINKS`:** the link shapes a post may contain. A link survives only if the whole URL matches one of them. Add a shape with a test.
 - **`MIN_VERSION`:** the oldest release the job posts.
 - **`ALLOWED_PING_ROLE_IDS`:** the roles a post may ping, per environment. Setting the environment variable `DISCORD_PING_ROLE_ID` to one of them makes each release's first post ping that role when it goes out by itself within 24 hours of publishing. Edits and manual runs never ping.
+
+## Reddit
+
+The same highlights are posted to r/AutoGPT by a Devvit app, `.github/community/reddit-releases/`. It runs on Reddit as its own account, u/autogpt-releases, and reads GitHub's public API every 15 minutes, so nothing in this repository's workflows calls Reddit and no Reddit login is kept in GitHub. Its [README](../../.github/community/reddit-releases/README.md) says what it posts, what moderators set and what modmail hears; this section is for the team.
+
+### The rules are written twice
+
+The Discord script is Python and Devvit runs Node, so the app has its own copy of the rules in `src/render.ts`: which section is copied, headings, links and `ALLOWED_LINKS`, the breaking-change line and the cut at a bullet. Both are tested against the fixtures in `.github/workflows/scripts/fixtures/release_notes/`. **A change to the rules changes both.**
+
+Reddit differs in what Reddit needs:
+
+- `u/name` is broken with a zero-width space, so nobody is pinged.
+- A bare `www.` domain is dropped like any link outside `ALLOWED_LINKS`, because Reddit links it.
+- A heading's bold line gets a blank line on each side, because Reddit runs lines together otherwise.
+- The post is cut at 10,000 characters, and the title is `AutoGPT Platform v0.12.5 is out`, which never quotes the notes.
+
+### What differs from Discord
+
+- The app follows GitHub's 30 newest releases. An edit to an older one needs a sync from the subreddit's moderator menu.
+- A release moved back to draft loses its post until it's published again. On Discord the post stays.
+- There is no ping.
+- Its notes go to r/AutoGPT's modmail, not a team channel. Notes with no Highlights section are flagged by the Discord job, and adding the section fixes both.
+
+### Shipping
+
+Reddit offers no credential for CI, so the app ships by hand from the team's desktop, signed in to Devvit as u/AutoGPT_Official. `npx devvit login` keeps that account's whole Reddit login in `~/.devvit/token`. Treat it like the account's password: keep it on that machine, and run `npx devvit logout` when you're done.
+
+A code change goes through a pull request, CI (`.github/workflows/community-reddit-releases-ci.yml`, which type-checks, tests and builds it with no secret) and a merge to `dev`. Then, from a clean checkout of that commit, in the app's folder:
+
+1. `pnpm install`, then `npx devvit upload`. That makes a private build and installs it in the private test subreddit.
+2. Check it there (below), then `npx devvit publish`. Reddit reviews every version, usually in 1–2 business days for an update.
+3. An approved version doesn't install itself: press Update for r/AutoGPT in the app's page on developers.reddit.com.
+
+A settings change needs no upload: a moderator edits the app's settings on Reddit.
+
+### Testing
+
+In the private test subreddit the app can read a public scratch repository with fake `autogpt-platform-v9.9.x` releases. Two developer settings switch that on:
+
+```sh
+npx devvit settings set testSubreddit    # the test subreddit's name
+npx devvit settings set testRepository   # owner/name of the scratch repository
+```
+
+There the app reads that repository and posts without the moderators' switch. Everywhere else the two settings change nothing.
+
+`npx devvit logs <subreddit>` streams the app's log: one JSON line per decision, such as `posted`, `edited`, `gone`, `noted` and `github_refused`. Each read of GitHub logs the running count of reads and refusals.
+
+### Turning it off
+
+Moderators turn off "Post releases automatically" in the app's settings. Uninstalling also stops it, but deletes its records.

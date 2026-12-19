@@ -1,0 +1,4 @@
+onlyBuiltDependencies:
+  - esbuild
+
+trustPolicy: no-downgrade

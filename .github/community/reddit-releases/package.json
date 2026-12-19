@@ -1,0 +1,26 @@
+{
+  "name": "community-reddit-releases",
+  "private": true,
+  "type": "module",
+  "description": "Devvit app that posts each AutoGPT platform release's highlights to r/AutoGPT",
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --platform=node --target=node24 --format=cjs --outfile=dist/server/index.cjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=24.18"
+  },
+  "packageManager": "pnpm@10.34.9+sha512.f49b5a8ea0fdedb44bb3c0c1d6575092a53c2950d95b7ad15df11f17974877a2de3a01c07e934e9b28ce716e51c09a94962c7306d09be2e1e4b18a8c8762fd32",
+  "dependencies": {
+    "@devvit/web": "0.15.7"
+  },
+  "devDependencies": {
+    "@devvit/test": "0.15.7",
+    "@types/node": "24.19.4",
+    "devvit": "0.15.7",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12"
+  }
+}
