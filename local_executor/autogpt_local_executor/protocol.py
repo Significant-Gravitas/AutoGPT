@@ -358,6 +358,8 @@ class DirectoryReferencePayload(_Payload):
     directory_ref: str = Field(min_length=1, max_length=256)
     name: str = Field(min_length=1, max_length=1024)
     path: str = Field(min_length=1, max_length=32767)
+    # Whether this computer's file manager hides the folder until asked.
+    hidden: bool = False
 
 
 class DirectoryListResponsePayload(_Payload):
@@ -368,6 +370,8 @@ class DirectoryListResponsePayload(_Payload):
     next_cursor: str | None = Field(default=None, min_length=1, max_length=256)
     truncated: bool = False
     expires_at: float
+    # In the listing of the roots, the entry that is the person's home folder.
+    home_ref: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class AttachSessionPayload(_Payload):

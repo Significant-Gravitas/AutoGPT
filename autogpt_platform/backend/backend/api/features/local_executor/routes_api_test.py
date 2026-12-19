@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -251,6 +252,91 @@ def test_directory_browse_returns_frontend_contract() -> None:
     assert response.status_code == 200
     assert response.json()["connection_id"] == "connection-1"
     assert response.json()["entries"][0]["path"] == "C:\\Projects"
+
+
+def _browse_with_listing(payload: dict[str, Any]) -> dict[str, Any]:
+    """What the folder chooser is sent for a listing the computer returned."""
+    presence = RelayPresence(
+        session_id="machine-scope",
+        connection_id="connection-1",
+        user_id="owner-1",
+        client_id="autogpt-local-executor",
+        hello={"connection_kind": "machine", "machine_id": "machine-1"},
+        expires_at=9_999_999_999,
+    )
+    with (
+        patch(
+            "backend.api.features.local_executor.routes.get_machine_presence",
+            AsyncMock(return_value=presence),
+        ),
+        patch(
+            "backend.api.features.local_executor.routes.machine_rpc",
+            AsyncMock(
+                return_value={"type": "DIRECTORY_LIST_RESPONSE", "payload": payload}
+            ),
+        ),
+    ):
+        response = _make_client().post(
+            "/api/copilot/executors/machine-1/directories",
+            json={"expected_connection_id": "connection-1"},
+        )
+    assert response.status_code == 200
+    return response.json()
+
+
+def test_directory_browse_passes_on_what_is_hidden_and_where_home_is() -> None:
+    listing = _browse_with_listing(
+        {
+            "browse_id": "browse-1",
+            "current": None,
+            "parent_ref": None,
+            "entries": [
+                {
+                    "directory_ref": "home-1",
+                    "name": "ada",
+                    "path": "/Users/ada",
+                    "hidden": False,
+                },
+                {
+                    "directory_ref": "dir-2",
+                    "name": ".Trashes",
+                    "path": "/Volumes/Data/.Trashes",
+                    "hidden": True,
+                },
+            ],
+            "truncated": False,
+            "expires_at": 9_999_999_999,
+            "home_ref": "home-1",
+        }
+    )
+
+    assert listing["home_ref"] == "home-1"
+    assert [entry["hidden"] for entry in listing["entries"]] == [False, True]
+
+
+def test_directory_browse_says_nothing_for_a_computer_that_said_nothing() -> None:
+    """A computer whose app is from before either field sends neither. That
+    reaches the chooser as null, never as "not hidden" or "no home folder":
+    the chooser then goes by what it can tell itself."""
+    listing = _browse_with_listing(
+        {
+            "browse_id": "browse-1",
+            "current": None,
+            "parent_ref": None,
+            "entries": [
+                {
+                    "directory_ref": "home-1",
+                    "name": "ada",
+                    "path": "/Users/ada",
+                }
+            ],
+            "truncated": False,
+            "expires_at": 9_999_999_999,
+        }
+    )
+
+    assert listing["home_ref"] is None
+    assert listing["entries"][0]["hidden"] is None
 
 
 def test_directory_browse_never_echoes_an_invalid_listing() -> None:

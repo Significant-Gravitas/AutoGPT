@@ -57,6 +57,11 @@ class DirectoryEntry(BaseModel):
     directory_ref: str = Field(min_length=1, max_length=256)
     name: str = Field(min_length=1, max_length=1024)
     path: str = Field(min_length=1, max_length=32_767)
+    hidden: bool | None = Field(
+        default=None,
+        description="Whether the computer's file manager hides the folder. "
+        "Null from a computer whose app doesn't say yet.",
+    )
 
 
 class DirectoryListResponse(BaseModel):
@@ -68,6 +73,13 @@ class DirectoryListResponse(BaseModel):
     next_cursor: str | None = Field(default=None, min_length=1, max_length=256)
     truncated: bool = False
     expires_at: float
+    home_ref: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=256,
+        description="Among the roots, the entry that is the person's home "
+        "folder. Null in a folder's listing, or where the computer names none.",
+    )
 
 
 class SessionBindingPayload(BaseModel):

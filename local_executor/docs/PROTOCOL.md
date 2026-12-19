@@ -262,12 +262,14 @@ is no platform path, recursive flag, glob, offset, or caller-controlled limit.
     "parent_ref": null,
     "entries": [{
       "directory_ref": "host-opaque-ref",
-      "name": "Home",
-      "path": "/Users/alice"
+      "name": "alice",
+      "path": "/Users/alice",
+      "hidden": false
     }],
     "next_cursor": null,
     "truncated": false,
-    "expires_at": 1234568190.0
+    "expires_at": 1234568190.0,
+    "home_ref": "host-opaque-ref"
   }
 }
 ```
@@ -276,8 +278,34 @@ Each page contains at most 200 immediate real directories and a browse scans at
 most 1,000 entries. `truncated` is true only when that hard scan/reference bound
 omits entries; `next_cursor` indicates that another safe page is available.
 Files, symlinks/junctions, inaccessible entries, and special roots are skipped.
-Responses carry only display name, canonical absolute path, and opaque
-reference—never content, size, timestamps, permissions, or recursive metadata.
+Responses carry only display name, canonical absolute path, opaque
+reference, and whether the folder is hidden—never content, size, timestamps,
+permissions, or recursive metadata.
+
+`hidden` says whether the computer's own file manager leaves the folder out
+until it is asked to show hidden ones, so that a folder chooser can do as it
+does. Each system goes by its own mark and no other
+([CROSS_PLATFORM.md](CROSS_PLATFORM.md#hidden-folders)): on Windows the
+hidden attribute; everywhere else a name that begins with a dot, and on macOS
+also the `hidden` flag, which `~/Library` carries. A hidden folder is listed
+like any other, in its place in the order and counted in the page, and can be
+opened and chosen: what to show is the chooser's to decide, and it can show
+hidden folders again without another request. It is said of the folder alone,
+so a folder inside a hidden one is not hidden for that; a root never is, nor
+is `current`.
+
+`home_ref` is in the listing of the roots only: the reference of the entry
+that is the person's home folder, where a folder chooser starts, or null
+where the home folder is not among the roots (it can't be opened). The roots
+are still what both reference fields null return, and the way back up from
+the home folder.
+
+Both are sent from the first release after `autogpt-platform-beta-v0.12.2`.
+A shim from that release or before sends neither. Their absence means "not
+said", never "not hidden" or "no home folder": the platform passes it on as
+null, and the folder chooser then goes by what it can tell itself (a name
+that begins with a dot, on a computer that isn't Windows; the first root,
+which is the home folder whenever it can be opened).
 
 A folder is listed, and can be opened, when the person's account can read
 and search it. Choosing one for a chat (`ATTACH_SESSION`) takes write access

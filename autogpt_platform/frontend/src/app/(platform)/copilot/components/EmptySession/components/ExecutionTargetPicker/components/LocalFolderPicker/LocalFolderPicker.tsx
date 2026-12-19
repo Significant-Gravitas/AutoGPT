@@ -5,6 +5,7 @@ import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMac
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
+import { Switch } from "@/components/atoms/Switch/Switch";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import {
@@ -14,6 +15,7 @@ import {
   Home01Icon,
   Alert02Icon,
 } from "@hugeicons/core-free-icons";
+import { useId } from "react";
 import { LocalExecutorSetup } from "../LocalExecutorSetup/LocalExecutorSetup";
 import { useLocalFolderPicker } from "./useLocalFolderPicker";
 
@@ -51,6 +53,11 @@ export function LocalFolderPicker({
   const machine =
     machines.find((item) => item.machine_id === selectedMachineID) ?? null;
   const browser = useLocalFolderPicker({ isOpen, machine, onStale });
+  const showHiddenID = useId();
+  const showsFolders = !isLoadingMachines && !isMachinesError && !!machine;
+  // Nothing is hidden at Computer, so the switch is off there, as it is
+  // wherever no folder is open. It stays in the bar, which keeps its shape.
+  const canSwitchHidden = !!browser.directory?.current;
   const canSelectDirectory =
     !!machine &&
     !!browser.directory?.current &&
@@ -171,19 +178,22 @@ export function LocalFolderPicker({
                       Retry
                     </Button>
                   </div>
-                ) : (browser.directory?.entries.length ?? 0) === 0 ? (
+                ) : browser.folders.length === 0 &&
+                  !browser.directory?.next_cursor ? (
                   <div
                     role="status"
                     className="flex min-h-48 items-center justify-center p-6 text-center text-body text-foreground-tertiary"
                   >
-                    This folder has no subfolders.
+                    {(browser.directory?.entries.length ?? 0) === 0
+                      ? "This folder has no subfolders."
+                      : "This folder has only hidden folders."}
                   </div>
                 ) : (
                   <ul
                     aria-label="Folders"
                     className="max-h-[22rem] overflow-y-auto p-2"
                   >
-                    {browser.directory?.entries.map((entry) => (
+                    {browser.folders.map((entry) => (
                       <li key={entry.directory_ref}>
                         <button
                           type="button"
@@ -238,26 +248,46 @@ export function LocalFolderPicker({
           )}
         </div>
 
-        <Dialog.Footer className="flex-wrap justify-end">
-          <Button
-            type="button"
-            variant="secondary"
-            size="small"
-            onClick={() => onOpenChange(false)}
-          >
-            Cancel
-          </Button>
-          {machine ? (
+        <Dialog.Footer className="flex-wrap items-center justify-between">
+          {showsFolders && browser.canShowHidden ? (
+            <div className="flex items-center gap-2">
+              <Switch
+                id={showHiddenID}
+                checked={browser.showHidden}
+                disabled={!canSwitchHidden}
+                onCheckedChange={browser.setShowHidden}
+              />
+              <Text
+                as="label"
+                htmlFor={showHiddenID}
+                variant="small"
+                tone={canSwitchHidden ? "secondary" : "disabled"}
+              >
+                Show hidden folders
+              </Text>
+            </div>
+          ) : null}
+          <div className="ml-auto flex items-center gap-4">
             <Button
               type="button"
-              variant="primary"
+              variant="secondary"
               size="small"
-              disabled={!canSelectDirectory}
-              onClick={handleUseFolder}
+              onClick={() => onOpenChange(false)}
             >
-              Use This Folder
+              Cancel
             </Button>
-          ) : null}
+            {machine ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="small"
+                disabled={!canSelectDirectory}
+                onClick={handleUseFolder}
+              >
+                Use This Folder
+              </Button>
+            ) : null}
+          </div>
         </Dialog.Footer>
       </Dialog.Content>
     </Dialog>
