@@ -1,18 +1,18 @@
-import {
-  useImportCollectionCsv,
-  usePreviewCollectionImport,
-} from "@/app/api/__generated__/endpoints/collections/collections";
 import type { FieldType } from "@/app/api/__generated__/models/fieldType";
 import type { ImportPreview } from "@/app/api/__generated__/models/importPreview";
-import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
-import { useQueryClient } from "@tanstack/react-query";
+import {
+  importCollectionCSVDirect,
+  previewCollectionImportDirect,
+} from "@/lib/direct-upload";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import {
   NO_KEY,
   changedTypes,
   importToast,
+  keyOptions,
   nameFromFile,
   pickedType,
 } from "./helpers";
@@ -26,13 +26,23 @@ export function useImportCSV({ collectionID, collectionName }: Args) {
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [name, setName] = useState("");
-  const [key, setKey] = useState(NO_KEY);
+  const [pickedKey, setKey] = useState(NO_KEY);
   const [types, setTypes] = useState<Record<string, FieldType>>({});
   // A preview answers for the file still open, never one closed or replaced since.
   const showing = useRef<File | null>(null);
-  const previewing = usePreviewCollectionImport();
-  const importing = useImportCollectionCsv();
+  // Straight to the backend, past the proxy's body size and response time limits.
+  const previewing = useMutation({
+    mutationFn: (chosen: File) =>
+      previewCollectionImportDirect(chosen, collectionID),
+  });
+  const importing = useMutation({
+    mutationFn: (args: { file: File; settings: string }) =>
+      importCollectionCSVDirect(args.file, args.settings),
+  });
   const queryClient = useQueryClient();
+  const keys = preview ? keyOptions(preview, types) : [];
+  // A key whose column was changed to a type that can't be one is dropped.
+  const key = keys.includes(pickedKey) ? pickedKey : NO_KEY;
   const router = useRouter();
   const { toast } = useToast();
 
@@ -53,10 +63,8 @@ export function useImportCSV({ collectionID, collectionName }: Args) {
     setKey(NO_KEY);
     setTypes({});
     try {
-      const response = await previewing.mutateAsync({
-        data: { file: chosen, collection_id: collectionID },
-      });
-      if (showing.current === chosen) setPreview(okData(response) ?? null);
+      const answer = await previewing.mutateAsync(chosen);
+      if (showing.current === chosen) setPreview(answer);
     } catch (error) {
       if (showing.current !== chosen) return;
       setFile(null);
@@ -77,18 +85,25 @@ export function useImportCSV({ collectionID, collectionName }: Args) {
       ? { collection_id: collectionID, columns }
       : { name: name.trim(), key: key === NO_KEY ? null : key, columns };
     try {
-      const response = await importing.mutateAsync({
-        data: { file, settings: JSON.stringify(settings) },
+      const result = await importing.mutateAsync({
+        file,
+        settings: JSON.stringify(settings),
       });
-      const result = okData(response);
-      if (!result) return;
       toast(importToast(result, collectionName ?? result.collection.name));
-      close();
+      // A file chosen while this one imported stays open.
+      const current = showing.current === file;
+      if (current) close();
       await queryClient.invalidateQueries({
-        predicate: (query) =>
-          String(query.queryKey[0]).startsWith("/api/collections"),
+        predicate: (query) => {
+          const key = String(query.queryKey[0]);
+          return (
+            key.startsWith("/api/pages") || key.startsWith("/api/collections")
+          );
+        },
       });
-      if (!collectionID) router.push(`/collections/${result.collection.id}`);
+      if (!collectionID && current && showing.current === null) {
+        router.push(`/collections/${result.collection.id}`);
+      }
     } catch (error) {
       failed("Couldn't import that file", error);
     }
@@ -103,6 +118,7 @@ export function useImportCSV({ collectionID, collectionName }: Args) {
     name,
     setName,
     key,
+    keyOptions: keys,
     setKey,
     typeOf: (column: string, guessed: FieldType) =>
       pickedType(types, column) ?? guessed,

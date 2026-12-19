@@ -25,7 +25,7 @@ from prisma.models import (
     LibraryAgent,
 )
 
-from backend.data.db import query_raw_with_schema
+from backend.data.db import query_raw_with_schema, transaction
 from backend.data.db_errors import sqlstate_of
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
@@ -432,6 +432,31 @@ async def test_a_formula_collection_made_during_a_retype_of_its_source_waits_for
             )
 
 
+async def test_a_formula_collection_whose_link_target_is_deleted_meanwhile_is_refused(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    """Vendors is deleted after the create resolved its link to it and before
+    the create's formulas are checked."""
+    vendors = [FieldSpec(name="employees", type=NUMBER)]
+    await db.create_collection(user_id, "Vendors", vendors, writer=OWNER)
+
+    with pytest.raises(CollectionError, match="no longer exists"):
+        async with _racing(
+            monkeypatch,
+            "lock_schema_changes",
+            lambda: db.delete_collection(user_id, "Vendors"),
+        ):
+            await db.create_collection(
+                user_id,
+                "Accounts",
+                [
+                    FieldSpec(name="vendor", type=LINK, target="Vendors"),
+                    _formula("double", "vendor.employees * 2"),
+                ],
+                writer=OWNER,
+            )
+
+
 async def test_a_collection_deleted_while_a_formula_on_it_is_added_refuses_one(
     user_id: str, monkeypatch: pytest.MonkeyPatch
 ):
@@ -481,6 +506,7 @@ async def test_a_value_read_through_a_link_follows_the_linked_row(
         ("size", "headcount", True),
         ("size", "headcount, company links back", True),
         ("size", "company deleted", True),
+        ("size", "company deleted, company links back", True),
         ("total", "line added", False),
         ("total", "line deleted", False),
         ("weighted", "own amount", False),
@@ -822,6 +848,32 @@ async def test_changes_to_two_collections_that_read_each_other_both_land(
     assert len(passed) == 2
 
 
+async def test_a_schema_change_by_a_respaced_name_locks_the_collections_reading_it(
+    user_id: str,
+):
+    lines = [FieldSpec(name="amount", type=NUMBER)]
+    await db.create_collection(user_id, "Order Lines", lines, writer=OWNER)
+    orders = await db.create_collection(
+        user_id,
+        "Orders",
+        [
+            FieldSpec(name="line", type=LINK, target="Order Lines"),
+            _formula("amount", "line.amount"),
+        ],
+        writer=OWNER,
+    )
+
+    async with transaction() as tx:
+        await computed.lock_for_change(tx, user_id, "order  lines")
+        with pytest.raises(RawQueryError) as locked:
+            await query_raw_with_schema(
+                'SELECT "id" FROM {schema_prefix}"Collection" '
+                'WHERE "id" = $1 FOR UPDATE NOWAIT',
+                orders.id,
+            )
+    assert sqlstate_of(locked.value) == "55P03"
+
+
 async def test_a_renamed_field_still_feeds_the_formulas_that_named_it(
     user_id: str, crm: dict[str, str]
 ):
@@ -852,6 +904,26 @@ async def test_a_formula_declared_with_a_new_collection_takes_its_type(user_id: 
         await db.create_collection(
             user_id, "Broken", [_formula("bad", "nope + 1")], writer=OWNER
         )
+
+
+async def test_a_formula_turned_from_a_number_to_a_checkbox_rewrites_its_values(
+    user_id: str,
+):
+    long = [
+        FieldSpec(name="hours", type=NUMBER),
+        _formula("long", "if(hours > 8, 1, 0)"),
+    ]
+    await db.create_collection(user_id, "Tasks", long, writer=OWNER)
+    await db.write_rows(user_id, "Tasks", [{"hours": 10}], writer=SYNC)
+    flag = FormulaChange(field="long", formula="hours > 8")
+
+    await db.change_schema(
+        user_id, "Tasks", SchemaChange(change_formulas=[flag]), writer=OWNER
+    )
+
+    checked = Condition(field="long", op="is", value=True)
+    page = await db.query_rows(user_id, "Tasks", RowQuery(conditions=[checked]))
+    assert [row.values["long"] is True for row in page.rows] == [True]
 
 
 async def test_a_rows_formulas_dont_count_toward_its_size(user_id: str):
@@ -961,7 +1033,7 @@ async def _change(user_id: str, change: str) -> None:
             await db.update_row(
                 user_id, "Companies", {"employees": 55}, writer=SYNC, key="tidewell.com"
             )
-        case "headcount, company links back":
+        case "headcount, company links back" | "company deleted, company links back":
             # A link to the deal that no roll-up of Deals reads.
             back = FieldSpec(name="lead", type=LINK, target="Deals")
             await db.change_schema(
@@ -974,7 +1046,7 @@ async def _change(user_id: str, change: str) -> None:
                 writer=SYNC,
                 key="tidewell.com",
             )
-            await _change(user_id, "headcount")
+            await _change(user_id, change.split(", ")[0])
         case "company deleted":
             await db.delete_rows(
                 user_id, "Companies", keys=["tidewell.com"], writer=SYNC

@@ -55,5 +55,6 @@ backend/backend/monitoring/instrumentation.py: function record_rabbitmq_message
 backend/backend/monitoring/instrumentation.py: function record_user_operation
 backend/backend/sdk/provider.py: method handle_error
 backend/backend/util/clients.py: function get_anthropic_client
+backend/backend/util/rpc_metrics.py: function count_busy_answer
 backend/backend/util/service_unloaded_error_test_support.py: class Refusal
 backend/backend/util/text.py: function _serve_renders

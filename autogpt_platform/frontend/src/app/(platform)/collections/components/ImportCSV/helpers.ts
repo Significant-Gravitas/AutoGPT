@@ -1,4 +1,5 @@
 import type { ImportColumn } from "@/app/api/__generated__/models/importColumn";
+import type { ImportPreview } from "@/app/api/__generated__/models/importPreview";
 import type { ImportResult } from "@/app/api/__generated__/models/importResult";
 import { FieldType } from "@/app/api/__generated__/models/fieldType";
 
@@ -10,6 +11,7 @@ export const IMPORT_TYPES: FieldType[] = [
   FieldType.checkbox,
   FieldType.texturl,
   FieldType.textemail,
+  FieldType.textphone,
 ];
 
 export const NO_KEY = "__none__";
@@ -30,6 +32,18 @@ export function changedTypes(
   });
 }
 
+/** The candidates whose type, as picked or guessed, can be a key. */
+export function keyOptions(
+  preview: ImportPreview,
+  chosen: Record<string, FieldType>,
+) {
+  return (preview.key_candidates ?? []).filter((name) => {
+    const guessed = preview.columns.find((c) => c.name === name)?.type;
+    const type = pickedType(chosen, name) ?? guessed;
+    return type !== undefined && preview.key_types.includes(type);
+  });
+}
+
 /** The type the person picked for a column; a column named like an object's
  *  built-in key ("constructor") has none until they pick. */
 export function pickedType(chosen: Record<string, FieldType>, column: string) {
@@ -44,7 +58,7 @@ export function importToast(result: ImportResult, into: string) {
   const held = result.held ?? 0;
   if (held) {
     parts.push(
-      `${counted(held, "value", "values")} kept your own edit and wait for your review`,
+      `${counted(held, "imported value waits", "imported values wait")} for your review; your own ${held === 1 ? "edit stays" : "edits stay"} until then`,
     );
   }
   const skipped = result.skipped ?? 0;
