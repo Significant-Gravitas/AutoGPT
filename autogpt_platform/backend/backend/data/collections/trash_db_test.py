@@ -313,17 +313,23 @@ async def test_rows_kept_past_30_days_are_purged_with_their_history(
     )
     # Still counted toward the limit, so still listed to delete for good.
     assert (await db.deleted_rows(user_id, ledger["invoices"])).total == 1
-    # A restore under way holds the row, so the purge passes it by.
+    # A restore under way holds the collection, then the row: the purge passes the
+    # row by, rather than wait on the restore while the restore waits on it.
     async with transaction() as tx:
         (me,) = await query_raw_with_schema("SELECT pg_backend_pid() AS pid", client=tx)
+        await query_raw_with_schema(
+            'SELECT "id" FROM {schema_prefix}"Collection" WHERE "id" = $1 FOR UPDATE',
+            ledger["invoices"],
+            client=tx,
+        )
+        purging = asyncio.create_task(trash.purge_collection_trash())
+        await asyncio.wait_for(_blocked_by(me["pid"], purging), timeout=10)
         await query_raw_with_schema(
             'SELECT "id" FROM {schema_prefix}"CollectionDeletedRow" WHERE "id" = $1 '
             "FOR UPDATE",
             invoice.id,
             client=tx,
         )
-        purging = asyncio.create_task(trash.purge_collection_trash())
-        await asyncio.wait_for(_blocked_by(me["pid"], purging), timeout=10)
     await asyncio.wait_for(purging, timeout=10)
     assert await CollectionRowChange.prisma().count(where={"rowId": invoice.id}) > 0
 
