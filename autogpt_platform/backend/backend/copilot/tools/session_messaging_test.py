@@ -35,6 +35,7 @@ from backend.copilot.tools.models import (
     ErrorResponse,
     SessionListResponse,
     SessionMessageResponse,
+    SessionSummary,
 )
 from backend.copilot.tree import TurnEnvelope
 from backend.copilot.turn_queue import InflightCapExceeded
@@ -200,6 +201,28 @@ class TestFindSessionScoping:
             )
         assert isinstance(result, SessionListResponse)
         assert [s.session_id for s in result.sessions] == ["a"]
+
+    async def test_a_listed_session_carries_every_field_of_its_row(self) -> None:
+        """Otto picks whom to message, and whether to wake them, from these."""
+        updated = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
+        row = _info(
+            "target", expert_id="expert-7", purpose="quarterly report", status="running"
+        ).model_copy(update={"title": "Q3 numbers", "updated_at": updated})
+        with patch(
+            f"{_DB}.list_recent_chat_sessions", new=AsyncMock(return_value=[row])
+        ):
+            result = await FindSessionTool()._execute(OWNER, _session())
+        assert isinstance(result, SessionListResponse)
+        assert result.sessions == [
+            SessionSummary(
+                session_id="target",
+                expert_id="expert-7",
+                title="Q3 numbers",
+                purpose="quarterly report",
+                status="running",
+                updated_at=updated,
+            )
+        ]
 
     async def test_a_match_behind_a_full_page_is_still_found(self) -> None:
         """``task`` is matched in Python, so one page of non-matching rows would
