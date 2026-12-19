@@ -115,7 +115,7 @@ beforeEach(() => {
 });
 
 describe("ConnectToolsPanel — picking a provider", () => {
-  it("excludes MCP presets from the native-method picker", async () => {
+  it("includes hosted MCP presets with 1-click sign-in and excludes local MCP presets", async () => {
     stubPanel();
     server.use(
       http.get(PROVIDERS_URL, () =>
@@ -133,16 +133,41 @@ describe("ConnectToolsPanel — picking a provider", () => {
               auth_methods: ["oauth"],
             },
           },
+          {
+            name: "mcp_local_tool",
+            display_name: "Local CLI",
+            supported_auth_types: [],
+            mcp_server: {
+              server_url: "",
+              documentation_url: "",
+              setup_instructions: "Run locally.",
+              connection_mode: "local",
+              auth_methods: ["none"],
+            },
+          },
         ]),
       ),
     );
     renderPanel();
     await screen.findByRole("button", { name: /GitHub/ });
 
-    await userEvent.type(screen.getByLabelText("Search services"), "Notion");
+    const user = userEvent.setup();
+    const searchInput = screen.getByLabelText("Search services");
 
-    expect(await screen.findByText('No services match "Notion"')).toBeDefined();
-    expect(screen.queryByRole("button", { name: /Notion/ })).toBeNull();
+    await user.type(searchInput, "Local CLI");
+    expect(
+      await screen.findByText('No services match "Local CLI"'),
+    ).toBeDefined();
+
+    await user.clear(searchInput);
+    await user.type(searchInput, "Notion");
+    await user.click(await screen.findByRole("button", { name: /Notion/ }));
+
+    expect(await screen.findByText("Sign in to Notion.")).toBeDefined();
+    expect(
+      await screen.findByRole("button", { name: "Connect" }),
+    ).toBeDefined();
+    // McpFirstPanel renders its own Connect + Back buttons, so the panel footer stays hidden.
     expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
   });
 

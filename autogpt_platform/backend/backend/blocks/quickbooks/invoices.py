@@ -364,7 +364,6 @@ class QuickBooksSendInvoiceBlock(Block):
                 "send": lambda credentials, invoice_id, send_to: _TEST_SENT_INVOICE
             },
             effect=BlockEffect.EXTERNAL,
-            is_irreversible_action=True,
             disabled=not QUICKBOOKS_OAUTH_IS_CONFIGURED,
         )
 

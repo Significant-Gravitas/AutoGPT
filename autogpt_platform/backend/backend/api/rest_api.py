@@ -24,6 +24,7 @@ import backend.api.features.admin.execution_analytics_routes
 import backend.api.features.admin.impersonation_admin_routes
 import backend.api.features.admin.memory_admin_routes
 import backend.api.features.admin.oauth_admin_routes
+import backend.api.features.admin.org_access_admin_routes
 import backend.api.features.admin.platform_cost_routes
 import backend.api.features.admin.rate_limit_admin_routes
 import backend.api.features.admin.store_admin_routes
@@ -63,6 +64,7 @@ import backend.api.features.memory.routes as memory_routes
 import backend.api.features.oauth
 import backend.api.features.onboarding.routes as onboarding_routes
 import backend.api.features.onboarding_dump.routes as onboarding_dump_routes
+import backend.api.features.onboarding_dump.voice_handoff as voice_handoff
 import backend.api.features.orgs.invitation_routes
 import backend.api.features.orgs.routes as org_routes
 import backend.api.features.orgs.team_routes
@@ -80,7 +82,6 @@ import backend.api.features.store.routes
 import backend.api.features.store.skill_routes
 import backend.api.features.subscription_activation_routes as subscription_activation_routes
 import backend.api.features.subscription_trial_routes as subscription_trial_routes
-import backend.api.features.transfers.routes as transfer_routes
 import backend.api.features.user.routes as user_routes
 import backend.api.features.workspace.folder_routes as workspace_folder_routes
 import backend.api.features.workspace.routes as team_routes
@@ -95,16 +96,17 @@ import backend.data.user
 import backend.integrations.webhooks.utils
 import backend.util.service
 import backend.util.settings
+from backend.api.org_rollout import install_org_rollout_boundary
 from backend.api.session_auth import require_active_auth_session
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.api.utils.uvicorn_options import rest_api_uvicorn_options
-from backend.blocks.llm import DEFAULT_LLM_MODEL
 from backend.copilot.bot.adapters.base import WebhookAdapter
 from backend.copilot.bot.bot_backend import BotBackend
 from backend.copilot.bot.webhook_routes import (
     register_webhook_adapters,
     run_webhook_adapter_startup,
 )
+from backend.data.llm_registry.llm_models import DEFAULT_LLM_MODEL
 from backend.data.model import Credentials
 from backend.executor.direct_block_execution import start_run_parent, stop_run_parent
 from backend.integrations.providers import ProviderName
@@ -208,7 +210,9 @@ async def lifespan_context(app: fastapi.FastAPI):
     )
 
     try:
-        async with mcp_mount.running():
+        # Voice calls' hand-offs nobody is polling, where this deployment has
+        # a relay; stopped before Redis and the database close.
+        async with mcp_mount.running(), voice_handoff.sweeping():
             yield
     finally:
         webhook_startup.cancel()
@@ -340,6 +344,7 @@ app = fastapi.FastAPI(
     docs_url=docs_url,
     generate_unique_id_function=custom_generate_unique_id,
 )
+install_org_rollout_boundary(app)
 
 for authenticated_app in (app, external_api, v1_app, v2_app):
     authenticated_app.state.jwt_payload_validator = require_active_auth_session
@@ -529,6 +534,11 @@ app.include_router(
     prefix="/api",
 )
 app.include_router(
+    backend.api.features.admin.org_access_admin_routes.router,
+    tags=["admin"],
+    prefix="/api",
+)
+app.include_router(
     backend.api.features.admin.access_block_admin_routes.router,
     tags=["admin"],
     prefix="/api",
@@ -657,11 +667,6 @@ app.include_router(
     backend.api.features.orgs.invitation_routes.router,
     tags=["v2", "invitations"],
     prefix="/api/invitations",
-)
-app.include_router(
-    transfer_routes.router,
-    tags=["v2", "transfers"],
-    prefix="/api/transfers",
 )
 app.include_router(
     feedback_prompt_routes.router,

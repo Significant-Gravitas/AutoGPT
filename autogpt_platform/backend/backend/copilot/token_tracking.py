@@ -20,12 +20,13 @@ from openai.types.completion_usage import PromptTokensDetails
 from backend.copilot.credit_billing import credit_billed_turn, record_credit_billed_cost
 from backend.copilot.trial_cost_context import get_trial_cost_context
 from backend.data.db_accessors import platform_cost_db
+from backend.data.expert_spend import add_weekly_spend
 from backend.data.platform_cost import PlatformCostEntry, usd_to_microdollars
 
 from .context import get_current_envelope
 from .model import ChatSession, Usage
 from .rate_limit import record_cost_usage
-from .tree import charge_turn
+from .tree import MICRODOLLARS_PER_CREDIT, charge_turn
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,30 @@ def _schedule_cost_log(entry: PlatformCostEntry) -> None:
     task.add_done_callback(_remove)
 
 
+async def drain_pending_cost_logs(timeout: float = 5.0) -> None:
+    """Await the cost log tasks in flight on the running loop, up to *timeout*.
+
+    Call it during graceful shutdown, so pending INSERTs land before the
+    process exits. Tasks still running at the timeout are abandoned; their
+    failures are logged by ``_safe_log``.
+    """
+    # asyncio.wait() requires all tasks to belong to the running event loop,
+    # and the set is shared by every loop in the process.
+    current_loop = asyncio.get_running_loop()
+    with _pending_log_tasks_lock:
+        pending = [t for t in _pending_log_tasks if t.get_loop() is current_loop]
+    if not pending:
+        return
+    logger.info("Draining %d copilot cost log task(s)", len(pending))
+    _, still_pending = await asyncio.wait(pending, timeout=timeout)
+    if still_pending:
+        logger.warning(
+            "%d copilot cost log task(s) did not complete within %.1fs",
+            len(still_pending),
+            timeout,
+        )
+
+
 # Identifiers used by PlatformCostLog for copilot turns (not tied to a real
 # block/credential in the block_cost_config or credentials_store tables).
 COPILOT_BLOCK_ID = "copilot"
@@ -131,6 +156,7 @@ async def persist_and_record_usage(
     skip_daily: bool = False,
     execution_path: str = "sync",
     expert_id: str | None = None,
+    charge_plan: bool = True,
 ) -> int:
     """Persist token usage to session and record generation cost for rate limiting.
 
@@ -155,6 +181,10 @@ async def persist_and_record_usage(
         provider: Cost provider name (e.g. "anthropic", "open_router").
         expert_id: The expert the spend is attributed to on the cost log
             row (``PlatformCostLog.expertId``); ``None`` for the account's own.
+        charge_plan: ``False`` for spend the platform pays for, such as the
+            onboarding voice interview: the cost log row is still written,
+            and the user's plan windows, credit balance and turn tree are
+            left alone.
 
     Returns:
         The computed total_tokens (prompt + completion; cache excluded).
@@ -229,7 +259,23 @@ async def persist_and_record_usage(
 
     cost_microdollars = usd_to_microdollars(cost_float)
 
-    if cost_microdollars is not None and cost_microdollars > 0:
+    # With no expert named, the chat's own expert is charged.
+    if expert_id is None and session is not None:
+        expert_id = session.expert_id
+
+    if (
+        charge_plan
+        and expert_id
+        and cost_microdollars is not None
+        and cost_microdollars > 0
+    ):
+        # The expert's spend counters track what its work costs, not what the
+        # user's plan allows: they are fed whether the global limits are
+        # on, off (-1) or the install has no credits at all. add_weekly_spend
+        # never raises.
+        await add_weekly_spend(expert_id, cost_microdollars / MICRODOLLARS_PER_CREDIT)
+
+    if charge_plan and cost_microdollars is not None and cost_microdollars > 0:
         # A turn billed to credits is charged to the credit balance as its cost
         # lands, and spends nothing from the plan's daily and weekly windows.
         if user_id and not await record_credit_billed_cost(user_id, cost_microdollars):

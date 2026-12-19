@@ -44,6 +44,7 @@ import type { ExpertIdentity } from "../../useExpertMap";
 import { ChatMinimap } from "../ChatMinimap/ChatMinimap";
 import { getWorkRunMetadata } from "../WorkCard/helpers";
 import { TailSpacer } from "./components/TailSpacer";
+import { assignStableRowKeys } from "./stableRowKeys";
 import { VirtualTranscript } from "./components/VirtualTranscript/VirtualTranscript";
 import type { TranscriptRow } from "./components/VirtualTranscript/helpers";
 import type { JumpToMessage } from "./components/VirtualTranscript/useVirtualTranscript";
@@ -208,8 +209,11 @@ export function LoadMoreSentinel({
     if (!sentinelRef.current || !hasMore || isLoading) return;
     if (autoFillRoundsRef.current >= MAX_AUTO_FILL_ROUNDS) return;
     const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry.isIntersecting) return;
+      // A busy page can hand over several queued reports in one call,
+      // oldest first, and no later report repeats them while the sentinel
+      // stays put, so only the newest says where the list is now.
+      (entries) => {
+        if (!entries.at(-1)?.isIntersecting) return;
         if (autoFillRoundsRef.current >= MAX_AUTO_FILL_ROUNDS) return;
         captureAndLoad(true);
       },
@@ -310,9 +314,16 @@ export function ChatMessagesContainer({
   // Hide the container for one frame when messages first load so
   // StickToBottom can scroll to the bottom before the user sees it.
   const [settled, setSettled] = useState(false);
+  // Where each tool call's row was last keyed; see `assignStableRowKeys`.
+  // Keying writes to it during render, which is safe because a repeated
+  // render writes the same keys. Each session starts with an empty map.
+  const [knownRowKeys, setKnownRowKeys] = useState(
+    () => new Map<string, string>(),
+  );
   const [prevSessionID, setPrevSessionID] = useState(sessionID);
   if (sessionID !== prevSessionID) {
     setPrevSessionID(sessionID);
+    setKnownRowKeys(new Map());
     if (settled) setSettled(false);
   }
   const messagesReady = messages.length > 0 || !isLoading;
@@ -336,8 +347,8 @@ export function ChatMessagesContainer({
   );
   const messageIndexById = buildMessageIndexById(messages);
   const transcriptRows = useMemo(
-    () => toTranscriptRows(renderRows),
-    [renderRows],
+    () => toTranscriptRows(renderRows, knownRowKeys),
+    [renderRows, knownRowKeys],
   );
   // The minimap scrolls to rows by their DOM node; one the windowed
   // transcript has unmounted is reached through the transcript instead.
@@ -473,7 +484,7 @@ export function ChatMessagesContainer({
   }, [isRestoringActiveSession]);
   const restoreClock = useElapsedAnchor(showRestoreFallback);
 
-  function renderRow({ message, rowIndex }: TranscriptRow) {
+  function renderRow({ message, rowIndex, renderKey }: TranscriptRow) {
     if (getRowHeldCallKind(message) === "answered") {
       return (
         <Text tone="muted" variant="small" className="py-1 text-center">
@@ -504,6 +515,7 @@ export function ChatMessagesContainer({
     return (
       <MessageRow
         message={message}
+        renderKey={renderKey}
         isLastAssistant={isLastAssistant}
         isLatestAnswer={isLatestAnswer}
         isCurrentlyStreaming={isCurrentlyStreaming}
@@ -710,15 +722,20 @@ function getRowHeldCallKind(message: ChatMessage) {
 }
 
 // A held call's result row renders nothing, so it stays out of the list: an
-// empty row would still take a gap.
-function toTranscriptRows(renderRows: ChatMessage[]): TranscriptRow[] {
-  const rows: TranscriptRow[] = [];
-  renderRows.forEach((message, rowIndex) => {
-    if (getRowHeldCallKind(message) !== "result") {
-      rows.push({ message, rowIndex });
-    }
-  });
-  return rows;
+// empty row would still take a gap. The rows' keys are made here, and only
+// here (see `assignStableRowKeys`).
+function toTranscriptRows(
+  renderRows: ChatMessage[],
+  knownRowKeys: Map<string, string>,
+): TranscriptRow[] {
+  const shown = renderRows.flatMap((message, rowIndex) =>
+    getRowHeldCallKind(message) === "result" ? [] : [{ message, rowIndex }],
+  );
+  const keys = assignStableRowKeys(
+    shown.map((row) => row.message),
+    knownRowKeys,
+  );
+  return shown.map((row, index) => ({ ...row, renderKey: keys[index] }));
 }
 
 /** Whether the last assistant message's last text part is a persisted error

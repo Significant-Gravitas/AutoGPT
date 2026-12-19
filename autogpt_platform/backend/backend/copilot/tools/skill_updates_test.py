@@ -459,9 +459,6 @@ async def test_the_next_turn_is_told_which_bodies_changed():
         patch.object(
             skills_module, "_consume_updated", AsyncMock(return_value=["cold-email"])
         ),
-        patch.object(
-            skills_module, "is_skills_feature_enabled", AsyncMock(return_value=True)
-        ),
     ):
         await _install(v1)
         prior = [
