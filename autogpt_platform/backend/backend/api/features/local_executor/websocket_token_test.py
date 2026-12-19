@@ -749,6 +749,40 @@ async def test_a_response_reaches_its_worker_while_a_reauth_is_checked() -> None
 
 
 @pytest.mark.asyncio
+async def test_a_response_that_names_reauth_still_reaches_its_worker() -> None:
+    """The reader parses a frame as a REAUTH only once it finds the type's
+    name in it, quotes and all, as it is in a file whose contents are just
+    that word. Such a response is still the answer to a request: it goes to
+    the worker that asked for it, and nothing in it is checked as a token."""
+    checked: list[str] = []
+
+    async def on_reauth(token: str) -> int:
+        checked.append(token)
+        return 1_234
+
+    relay = RedisShimRelay(FakeRedis())
+    async with _relay_serving(on_reauth, relay) as (websocket, serve):
+        presence = await relay.get_presence("session-1")
+        assert presence is not None
+        worker = await relay.open_transport(presence)
+        await worker.send_text(_envelope("FILE_READ", "read-1", {"path": "notes.txt"}))
+        sent = json.loads(await asyncio.wait_for(websocket.outbound.get(), 5))
+        assert sent["id"] == "read-1"
+
+        contents = _envelope("FILE_CONTENTS", "read-1", {"content": "REAUTH"})
+        # It passes the reader's first look, as a REAUTH frame does.
+        assert '"REAUTH"' in contents
+        await websocket.inbound.put(contents)
+        async with contextlib.aclosing(worker.iter_text()) as responses:
+            response = await asyncio.wait_for(anext(responses), 5)
+
+        assert response == contents
+        assert checked == []
+        assert websocket.outbound.empty()
+        assert not serve.done()
+
+
+@pytest.mark.asyncio
 @pytest.mark.usefixtures("_checks_without_a_limit")
 async def test_reauths_are_checked_one_at_a_time() -> None:
     """Each check may swap the token the connection is held to, so a REAUTH
