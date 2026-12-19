@@ -82,6 +82,11 @@ const TOAST_BY_BACKEND_CODE: Record<
     fallbackDescription:
       "The folder this chat uses on your computer was moved or replaced, or can't be reached. Start a new chat and pick the folder again.",
   },
+  local_pc_executor_unavailable: {
+    title: "Your computer isn't connected",
+    fallbackDescription:
+      "Your Local PC executor isn't connected. Start it on your computer, then try again.",
+  },
   max_budget_exhausted: {
     title: "Turn budget reached",
     fallbackDescription:

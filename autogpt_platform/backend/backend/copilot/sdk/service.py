@@ -4987,6 +4987,11 @@ _LOCAL_PC_FOLDER_CHANGED = (
     f"can't be reached, so {AUTOPILOT_NAME} can't work in it. Start a new chat "
     "and pick the folder again."
 )
+# What a Local PC chat says when its turn finds no computer to run on.
+_LOCAL_PC_NOT_CONNECTED = (
+    "Your Local PC executor isn't connected. Start it on your computer, then "
+    "try again."
+)
 
 
 async def _setup_local_pc_executor(
@@ -5845,11 +5850,13 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 errorText=_LOCAL_PC_FOLDER_CHANGED, code="local_pc_folder_changed"
             )
         elif execution_target.kind == "local" and e2b_sandbox is None:
+            # Saved like the folder's marker, so a reloaded chat still says why
+            # the message has no reply. Retryable, as the web shows this error
+            # live: Try Again sends the message again, which works once the
+            # computer is connected.
+            _append_error_marker(session, _LOCAL_PC_NOT_CONNECTED, retryable=True)
             setup_failure = StreamError(
-                errorText=(
-                    "Your Local PC executor is not connected. Start it for this "
-                    "chat session and try again."
-                ),
+                errorText=_LOCAL_PC_NOT_CONNECTED,
                 code="local_pc_executor_unavailable",
             )
         if setup_failure is not None:

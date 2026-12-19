@@ -1,6 +1,7 @@
 import type { UIMessage } from "ai";
 
 import { deduplicateMessages } from "../helpers";
+import { parseSpecialMarkers } from "./messageMarkers";
 
 /**
  * Strip replayed leading text from assistant messages.
@@ -126,8 +127,20 @@ function reuseReplayMatches(texts: string[]): (ReplayMatch | undefined)[] {
 
 function concatText(msg: UIMessage): string {
   return (msg.parts ?? [])
-    .map((p) => ("text" in p && typeof p.text === "string" ? p.text : ""))
+    .map((p) => (isComparedText(p) ? p.text : ""))
     .join("");
+}
+
+// A marker (an error card, a system note) is a row the backend writes, never
+// text `--resume` replays: the same card after a retry is a second failure.
+function isComparedText(
+  part: UIMessage["parts"][number],
+): part is Extract<UIMessage["parts"][number], { text: string }> {
+  return (
+    "text" in part &&
+    typeof part.text === "string" &&
+    parseSpecialMarkers(part.text).markerType === null
+  );
 }
 
 /**
@@ -170,7 +183,7 @@ function stripLeadingTextChars(msg: UIMessage, n: number): UIMessage | null {
       trimmed.push(part);
       continue;
     }
-    if ("text" in part && typeof part.text === "string") {
+    if (isComparedText(part)) {
       if (part.text.length <= remaining) {
         remaining -= part.text.length;
         continue; // drop entire part
