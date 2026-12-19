@@ -558,12 +558,102 @@ async def test_sign_in_stores_the_refresh_token_and_the_users_email():
             "code-1", [], "verifier-1"
         )
 
-    form = transport.post.await_args.kwargs["data"]
-    assert form["grant_type"] == "authorization_code"
-    assert form["code_verifier"] == "verifier-1"
+    sent = transport.post.await_args.kwargs
+    assert sent["data"]["grant_type"] == "authorization_code"
+    assert sent["data"]["code_verifier"] == "verifier-1"
+    assert sent["allow_redirects"] is False
     assert credentials.refresh_token is not None
     assert credentials.refresh_token.get_secret_value() == "r1"
     assert credentials.username == "robin@example.com"
+    # Asana's reply names no scope, so the stored ones are those asked for.
+    assert credentials.scopes == sorted(AsanaOAuthHandler.DEFAULT_SCOPES)
+
+
+async def test_sign_in_stores_the_scopes_asana_says_it_granted():
+    tokens = {
+        "access_token": "a1",
+        "refresh_token": "r1",
+        "expires_in": 3600,
+        "scope": "tasks:read projects:read",
+        "data": {"gid": "u1", "email": "robin@example.com"},
+    }
+    transport = Mock(post=AsyncMock(return_value=_response(200, tokens)))
+    with patch("backend.blocks.asana._oauth.Requests", return_value=transport):
+        credentials = await _oauth_handler().exchange_code_for_tokens(
+            "code-1", [], "verifier-1"
+        )
+
+    assert credentials.scopes == ["tasks:read", "projects:read"]
+
+
+@pytest.mark.parametrize(
+    "user, username",
+    [
+        (
+            {"gid": "u1", "name": "Robin", "email": "robin@example.com"},
+            "robin@example.com",
+        ),
+        ({"gid": "u1", "name": "Robin", "email": None}, "Robin (u1)"),
+        ({"gid": "u2", "name": "Robin"}, "Robin (u2)"),
+        ({"gid": "u3"}, "u3"),
+    ],
+    ids=["email", "null-email", "no-email", "gid-only"],
+)
+async def test_the_username_names_one_asana_user(user, username):
+    """The platform matches a returning sign-in to its connection by username,
+    so two people with one display name must not share it."""
+    tokens = {"access_token": "a", "refresh_token": "r", "expires_in": 1, "data": user}
+    transport = Mock(post=AsyncMock(return_value=_response(200, tokens)))
+    with patch("backend.blocks.asana._oauth.Requests", return_value=transport):
+        credentials = await _oauth_handler().exchange_code_for_tokens("c", [], "v")
+
+    assert credentials.username == username
+
+
+async def test_a_refused_token_request_quotes_only_the_error_code():
+    reply = _response(
+        400,
+        {"error": "invalid_grant", "error_description": "Token r0 was revoked"},
+    )
+    transport = Mock(post=AsyncMock(return_value=reply))
+    with patch("backend.blocks.asana._oauth.Requests", return_value=transport):
+        with pytest.raises(HTTPClientError) as caught:
+            await _oauth_handler().refresh_tokens(_signed_in())
+
+    assert str(caught.value) == "Asana sign-in failed (400): invalid_grant"
+    assert describe_refresh_failure(caught.value, "asana").definitive
+
+
+async def test_a_token_request_answered_in_html_quotes_nothing_of_it():
+    transport = Mock(post=AsyncMock(return_value=_raw(502, b"<html>r0 a0</html>")))
+    with patch("backend.blocks.asana._oauth.Requests", return_value=transport):
+        with pytest.raises(HTTPServerError) as caught:
+            await _oauth_handler().refresh_tokens(_signed_in())
+
+    assert str(caught.value) == "Asana sign-in failed (502)"
+
+
+async def test_a_malformed_sign_in_reply_never_quotes_the_tokens():
+    reply = _response(200, {"access_token": "secret-a1", "refresh_token": "secret-r1"})
+    transport = Mock(post=AsyncMock(return_value=reply))
+    with patch("backend.blocks.asana._oauth.Requests", return_value=transport):
+        with pytest.raises(ValueError) as caught:
+            await _oauth_handler().exchange_code_for_tokens("c", [], "v")
+
+    assert "secret" not in str(caught.value)
+    assert caught.value.__cause__ is None
+    assert "secret" not in str(caught.value.__context__)
+
+
+async def test_revoking_sends_the_refresh_token_and_follows_no_redirect():
+    transport = Mock(post=AsyncMock(return_value=_response(200, {})))
+    with patch("backend.blocks.asana._oauth.Requests", return_value=transport):
+        revoked = await _oauth_handler().revoke_tokens(_signed_in())
+
+    sent = transport.post.await_args.kwargs
+    assert revoked
+    assert sent["data"]["token"] == "r0"
+    assert sent["allow_redirects"] is False
 
 
 async def test_a_refresh_without_a_new_refresh_token_keeps_the_old_one():
@@ -578,6 +668,8 @@ async def test_a_refresh_without_a_new_refresh_token_keeps_the_old_one():
     assert refreshed.refresh_token is not None
     assert refreshed.refresh_token.get_secret_value() == "r0"
     assert refreshed.username == "robin@example.com"
+    assert refreshed.scopes == old.scopes
+    assert transport.post.await_args.kwargs["allow_redirects"] is False
 
 
 @pytest.mark.parametrize(
@@ -596,10 +688,10 @@ async def test_a_failed_refresh_keeps_its_status_and_kind(status, error):
     assert caught.value.status_code == status
 
 
-def test_a_refresh_needs_no_lock_because_asana_keeps_the_refresh_token():
-    # Live, a refresh reply carried no refresh token and the same one kept
-    # working, so concurrent refreshes cannot strand a rotated token.
-    assert AsanaOAuthHandler.ROTATES_REFRESH_TOKEN is False
+def test_refreshes_take_the_credential_lock():
+    # Asana reuses its refresh token, but a lock-free refresh saves its copy
+    # without re-reading storage and would overwrite a reconnect made meanwhile.
+    assert AsanaOAuthHandler.ROTATES_REFRESH_TOKEN is True
 
 
 def _signed_in() -> OAuth2Credentials:
