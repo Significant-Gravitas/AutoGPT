@@ -126,13 +126,19 @@ class ZendeskOAuthHandler(ServerScopedOAuthHandler):
         if self.needs_refresh(credentials) and credentials.refresh_token:
             credentials = await self._refresh_tokens(credentials)
         try:
-            await Requests().delete(
+            response = await Requests().delete(
                 f"https://{server}/api/v2/oauth/tokens/current.json",
                 headers=_bearer(credentials.access_token.get_secret_value()),
                 allow_redirects=False,
             )
         except (HTTPClientError, HTTPServerError) as error:
             raise _refusal("token revocation", error) from None
+        if not response.ok:
+            # A redirect, which is not followed: nothing was revoked.
+            raise ZendeskTokenError(
+                f"Zendesk did not revoke the token ({response.status})",
+                response.status,
+            )
         return True
 
     async def _request_tokens(

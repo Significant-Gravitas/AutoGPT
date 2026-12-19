@@ -44,7 +44,9 @@ class _Wire:
         answer = self._answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
-        return Mock(status=200, json=Mock(return_value=answer))
+        if isinstance(answer, Mock):  # a whole response, status and all
+            return answer
+        return Mock(status=200, ok=True, json=Mock(return_value=answer))
 
     async def post(self, url: str, **kwargs: Any) -> Mock:
         return await self._send("POST", url, kwargs)
@@ -257,6 +259,16 @@ async def test_a_refused_revoke_quotes_nothing(monkeypatch):
 
     with pytest.raises(
         ZendeskTokenError, match=r"^Zendesk refused the token revocation \(401\)$"
+    ):
+        await _handler().revoke_tokens(_connection())
+
+
+async def test_a_revoke_answered_with_a_redirect_is_not_reported_done(monkeypatch):
+    """Redirects are not followed, so a 302 revoked nothing."""
+    _wire(monkeypatch, Mock(status=302, ok=False))
+
+    with pytest.raises(
+        ZendeskTokenError, match=r"^Zendesk did not revoke the token \(302\)$"
     ):
         await _handler().revoke_tokens(_connection())
 

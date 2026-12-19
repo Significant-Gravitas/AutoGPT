@@ -26,6 +26,14 @@ def test_what_a_person_types_or_pastes_names_the_account(typed: str):
     assert account_host(typed) == "acme.zendesk.com"
 
 
+@pytest.mark.parametrize("label", ["12345", "0x1f", "1-2"])
+def test_a_label_that_looks_like_a_number_is_an_account_too(label: str):
+    """The connect step's mirror of this rule must read these the same way:
+    a browser's URL parser takes a bare 12345 or 0x1f for an IPv4 address."""
+    assert account_host(label) == f"{label}.zendesk.com"
+    assert account_host(f"{label}.zendesk.com") == f"{label}.zendesk.com"
+
+
 @pytest.mark.parametrize(
     "typed",
     [
