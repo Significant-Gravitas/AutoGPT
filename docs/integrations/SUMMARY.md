@@ -61,6 +61,7 @@
 * [Conductor Sections](block-integrations/conductor/sections.md)
 * [Conductor Send Message](block-integrations/conductor/send_message.md)
 * [Data](block-integrations/data.md)
+* [Datacircle Best API](block-integrations/datacircle/best_api.md)
 * [DataForB2B Enrich](block-integrations/dataforb2b/enrich.md)
 * [DataForB2B Reasoning](block-integrations/dataforb2b/reasoning.md)
 * [DataForB2B Search](block-integrations/dataforb2b/search.md)
