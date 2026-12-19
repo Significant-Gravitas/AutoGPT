@@ -3277,7 +3277,7 @@ async def test_expert_requeue_keeps_persisted_expert_and_personal_tenancy(
     expert_store.resolve_private_expert_tenancy.assert_awaited_once_with(
         "owner", "expert-1"
     )
-    enforce_budget.assert_awaited_once_with("owner", "expert-1")
+    enforce_budget.assert_awaited_once_with("owner", "expert-1", short_windows=False)
     context = captured["execution_context"]
     assert context.organization_id == "personal-org"
     assert context.team_id == "personal-team"
@@ -3410,7 +3410,7 @@ async def test_expert_requeue_uses_current_tenancy_after_conversion(
     expert_store.resolve_private_expert_tenancy.assert_awaited_once_with(
         "owner", "expert-1"
     )
-    enforce_budget.assert_awaited_once_with("owner", "expert-1")
+    enforce_budget.assert_awaited_once_with("owner", "expert-1", short_windows=False)
     context = captured["execution_context"]
     assert context.organization_id == "current-personal-org"
     assert context.team_id == "current-personal-team"
