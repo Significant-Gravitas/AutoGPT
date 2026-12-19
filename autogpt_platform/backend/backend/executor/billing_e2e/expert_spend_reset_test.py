@@ -48,8 +48,8 @@ LIMIT = 300
 # Wednesday afternoon every counter here is keyed to.
 DAILY_LIMIT_REACHED = (
     "I've reached my daily credit limit (300 of 300 credits), so new runs are "
-    "skipped until it resets at 00:00 UTC. You can also reset it from the "
-    "Team page."
+    "skipped until it resets at 00:00 UTC. You can also reset it on my page, "
+    "which you can open from the Team page."
 )
 DAILY_LIMIT_REFUSED = (
     r"daily credit limit \(300/300\); new runs can start again when it resets"

@@ -497,6 +497,9 @@ async def pause_expert_schedules(user_id: str, expert_id: str, reason: str) -> b
     return True
 
 
+# has_open_weekly_budget_pause finds a weekly-budget pause by this prefix,
+# in pause rows already stored as well as new ones. Changing it would leave
+# every stored weekly pause one the weekly Reset can't lift.
 WEEKLY_PAUSE_REASON_PREFIX = "Weekly credit budget reached"
 
 
@@ -696,7 +699,7 @@ async def _post_window_message(
     content = (
         f"I've reached my {label} credit limit ({spent} of {cap} credits), "
         f"so new runs are skipped until it resets at {resets}. You can also "
-        "reset it from the Team page."
+        "reset it on my page, which you can open from the Team page."
     )
     try:
         await chat_db.append_expert_run_message(
