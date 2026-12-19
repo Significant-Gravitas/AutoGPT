@@ -588,6 +588,24 @@ async def test_each_five_hour_window_posts_one_limit_message(mocker) -> None:
     assert "resets at 01:00 UTC" in next_window["content"]
 
 
+@pytest.mark.asyncio
+async def test_a_weekly_breach_pauses_while_a_short_limit_is_spent(mocker) -> None:
+    """The daily limit lifts on its own at midnight, but a weekly breach
+    pauses the schedules until the owner resumes them. With both spent, the
+    run is refused for the weekly budget and the schedules pause, as they did
+    before there were short limits."""
+    pause, _post = _gate_mocks(
+        mocker,
+        _budget_row(dailyBudget=100, weeklyBudget=100),
+        {"day": 100, "week": 150},
+    )
+
+    with pytest.raises(ExpertRunPausedError, match="weekly"):
+        await scheduling.enforce_expert_run_budget("owner", "expert-1")
+
+    pause.assert_awaited_once()
+
+
 def _utc(hour: int, minute: int, second: int = 0) -> datetime:
     """A time on Wednesday 2026-09-09. Its 5-hour windows run from 15:00 to
     20:00 and from 20:00 to 01:00 UTC."""

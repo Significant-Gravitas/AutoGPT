@@ -261,6 +261,40 @@ async def test_a_spent_five_hour_limit_lifts_when_the_next_window_starts(
     await _start_expert_run(graph, user_id, expert_id, monkeypatch)
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_spent_weekly_budget_pauses_the_expert_while_its_daily_limit_is_spent(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch, experts: list[str]
+):
+    """One workflow run uses the expert's whole daily limit and its whole
+    weekly budget. The daily limit would lift on its own at midnight, but the
+    weekly budget pauses the expert's schedules until the owner resumes
+    them, so the next run is refused for the weekly budget and the Team page
+    shows the expert paused."""
+    _bill_credits_on_the_platform_key(monkeypatch)
+    user_id = await _user_with_credits()
+    expert_id = await _expert_of(
+        user_id,
+        experts,
+        weekly_budget=CREDITS_PER_RUN,
+        daily_budget=CREDITS_PER_RUN,
+    )
+    graph = await server.agent_server.test_create_graph(
+        CreateGraph(graph=_text_nodes(1)), user_id
+    )
+
+    async with FakeOpenRouter() as openrouter:
+        run_entry = await _start_expert_run(graph, user_id, expert_id, monkeypatch)
+        await _run_on_an_executor_pod(
+            run_entry, openrouter.url, EXECUTOR_POD_AT_SPEND_NOW
+        )
+
+    card = await _team_card(user_id, expert_id)
+    assert (card.daily_spend, card.weekly_spend) == (CREDITS_PER_RUN, CREDITS_PER_RUN)
+    with pytest.raises(ExpertRunPausedError, match="weekly credit budget"):
+        await _start_expert_run(graph, user_id, expert_id, monkeypatch)
+    assert (await _team_card(user_id, expert_id)).schedules_paused_at is not None
+
+
 async def _user_with_credits() -> str:
     user_id = await _new_user()
     await UserCredit().grant_credits(user_id, 1_000, "expert spend e2e")

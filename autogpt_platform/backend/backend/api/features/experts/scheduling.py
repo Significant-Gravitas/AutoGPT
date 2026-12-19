@@ -555,9 +555,10 @@ async def enforce_expert_run_budget(user_id: str, expert_id: str) -> None:
     and agent runs launched from an expert's chat (``run_agent`` passes the
     session's expert_id). Chat turns and ``run_block`` are not executions.
 
-    Raises ExpertRunPausedError when the expert is archived, paused, or has
+    Raises ExpertRunPausedError when the expert is archived, paused, has
     hit her weekly credit budget — breaching pauses her and posts an
-    in-thread message. Approaching the budget posts a once-per-week warning.
+    in-thread message — or has spent a daily or 5-hour limit, which only
+    blocks the run. Approaching the budget posts a once-per-week warning.
 
     The spend read is a snapshot, not an atomic reservation: N runs firing
     in the same instant can each pass the check before any of them meters
@@ -582,22 +583,29 @@ async def enforce_expert_run_budget(user_id: str, expert_id: str) -> None:
         )
     if expert.schedulesPausedAt is not None:
         raise ExpertRunPausedError(f"{expert.name}'s schedules are paused.", expert_id)
+    # The weekly budget first: its breach pauses the schedules until the
+    # owner resumes them, which a spent daily or 5-hour limit, lifting on its
+    # own, must not hide.
+    await _enforce_weekly_budget(user_id, expert)
     await _enforce_short_windows(user_id, expert)
+
+
+async def _enforce_weekly_budget(user_id: str, expert: prisma.models.Expert) -> None:
     budget = effective_weekly_budget(expert)
     if budget is None:
         return
-    spent = await get_weekly_spend(expert_id)
+    spent = await get_weekly_spend(expert.id)
     if spent >= budget:
         await pause_expert_schedules(
             user_id,
-            expert_id,
+            expert.id,
             reason=f"{WEEKLY_PAUSE_REASON_PREFIX} ({spent}/{budget})",
         )
         await _post_budget_message(user_id, expert, spent, budget, breached=True)
         raise ExpertRunPausedError(
             f"{expert.name} hit her weekly credit budget ({spent}/{budget}); "
             "schedules are paused until you resume them.",
-            expert_id,
+            expert.id,
         )
     if spent >= int(budget * _BUDGET_WARN_FRACTION):
         await _post_budget_message(user_id, expert, spent, budget, breached=False)
