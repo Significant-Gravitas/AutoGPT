@@ -2,6 +2,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from backend.data.skill_version_store import SkillVersionFilesMissingError
+
 from . import publish_test, revocation
 from .publish_test import EXPERT, KIND, NAME, USER, _seed
 
@@ -59,6 +61,35 @@ async def test_revocation_finds_old_current_and_fallback_beyond_history_cap(
         )
         == 601
     )
+
+
+@pytest.mark.asyncio
+async def test_withdrawal_restores_the_fallback_without_the_replaced_package(
+    fake_store, workspace
+):
+    """A withdrawal turns behaviour suppression off, so it must not need the
+    package of the version it replaces: those bytes can be gone while the
+    fallback it has to publish is intact."""
+    source, current, independent = await _seed_dependent(fake_store)
+    real_get_version = fake_store.get_version
+
+    async def refuse_the_replaced_package(user_id, version_id):
+        if version_id == current.id:
+            raise SkillVersionFilesMissingError(f"version {version_id} lists a file")
+        return await real_get_version(user_id, version_id)
+
+    fake_store.get_version = refuse_the_replaced_package
+
+    affected = await revocation.invalidate_versions_for_source(
+        USER, source, "withdrawn"
+    )
+
+    assert current.id in affected
+    head = await fake_store.get_head(USER, EXPERT, NAME)
+    restored = await fake_store.get_version_summary(USER, head.current_version_id)
+    assert restored is not None
+    assert restored.restored_from_version_id == independent.id
+    assert restored.state == "ready" and head.use_paused_at is None
 
 
 @pytest.mark.asyncio
