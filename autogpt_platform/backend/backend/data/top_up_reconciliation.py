@@ -14,9 +14,9 @@ left to the webhooks (`UserCredit._settle_unactivated_top_up`).
 Customers are taken newest candidate first, within `RUN_BUDGET_SECONDS`. A run
 cut short records where it stopped, and the next run starts there and wraps
 around (`backend.data.top_up_reconciliation_run`), so every customer is
-reached within one cycle however many newer ones there are. A customer with
-more payments than a run lists has its top-ups named for a person once, and
-later runs leave them to that person.
+reached within one cycle however many newer ones there are. A top-up the job
+can't settle on its own is named for a person once, and later runs leave it to
+that person (`name_for_a_person`).
 """
 
 import logging
@@ -45,9 +45,9 @@ from backend.data.top_up_payment import (
 )
 from backend.data.top_up_reconciliation_report import (
     ActivatedTopUp,
-    TopUpNeedingAttention,
     TopUpReconciliationSummary,
     alert_run,
+    name_for_a_person,
 )
 from backend.data.top_up_reconciliation_run import (
     OutOfTime,
@@ -55,7 +55,6 @@ from backend.data.top_up_reconciliation_run import (
     RunPosition,
     clear_resume_position,
     named_before,
-    remember_named,
     resume_position,
     resumed,
     save_resume_position,
@@ -78,8 +77,7 @@ RUN_BUDGET_SECONDS = 110
 # candidate's transaction, which is written just before its charge.
 _LISTED_BEFORE_OLDEST = timedelta(hours=1)
 _TOO_MANY_PAYMENTS = (
-    f"its customer has more than {MAX_PAYMENTS_LISTED:,} payments to look"
-    " through; named this once, settle it by hand"
+    f"its customer has more than {MAX_PAYMENTS_LISTED:,} payments to look through"
 )
 
 
@@ -140,10 +138,11 @@ async def _reconcile_customers(
             return _Stop(index=reached, inside=False)
         transactions: list[CreditTransaction] = []
         try:
-            transactions = await candidates_of(customer.user_id, window)
-            summary.candidates += len(transactions)
+            transactions, named = await _not_named_before(
+                customer.user_id, window, summary
+            )
             await _reconcile_user(
-                customer.user_id, transactions, summary, deadline, reached == 0
+                customer.user_id, transactions, named, summary, deadline, reached == 0
             )
         except OutOfTime as cut:
             summary.not_reached = len(customers) - reached
@@ -175,19 +174,29 @@ async def _remember(customers: list[RunPosition], stop: _Stop | None) -> bool:
     return await save_resume_position(customers[index], timedelta(days=WINDOW_DAYS))
 
 
+async def _not_named_before(
+    user_id: str, window: Window, summary: TopUpReconciliationSummary
+) -> tuple[list[CreditTransaction], set[str]]:
+    """*user_id*'s candidates, bar those an earlier run named for a person,
+    which are left to that person; and the attempts named so far."""
+    candidates = await candidates_of(user_id, window)
+    summary.candidates += len(candidates)
+    named = await named_before(user_id)
+    left = [t for t in candidates if attempt_of(t) not in named]
+    summary.left_for_a_person += len(candidates) - len(left)
+    return left, named
+
+
 async def _reconcile_user(
     user_id: str,
     transactions: list[CreditTransaction],
+    named: set[str],
     summary: TopUpReconciliationSummary,
     deadline: RunDeadline,
     first_of_run: bool,
 ) -> None:
     user = await User.prisma().find_unique(where={"id": user_id})
     if not transactions or user is None or not user.stripeCustomerId:
-        return
-    named = await named_before(user_id)
-    if named.issuperset(attempt_of(t) for t in transactions):
-        summary.left_for_a_person += len(transactions)
         return
     try:
         payments = await tagged_payments(
@@ -196,7 +205,7 @@ async def _reconcile_user(
             deadline,
         )
     except TooManyPayments:
-        await _name_once(user_id, transactions, named, summary)
+        await name_for_a_person(transactions, named, _TOO_MANY_PAYMENTS, summary)
         return
     for checked, transaction in enumerate(transactions):
         # Only the run's very first candidate goes unchecked: some progress.
@@ -209,39 +218,17 @@ async def _reconcile_user(
             for payment in payments
             if payment.status == "succeeded" and paid_for(payment, transaction)
         ]
-        await _reconcile_transaction(transaction, paid, summary)
-
-
-async def _name_once(
-    user_id: str,
-    transactions: list[CreditTransaction],
-    named: set[str],
-    summary: TopUpReconciliationSummary,
-) -> None:
-    """*user_id*'s customer has more payments than a run lists, so none of its
-    top-ups can be judged: each not named before is named for a person, and
-    later runs leave them all to that person."""
-    new = [t for t in transactions if attempt_of(t) not in named]
-    summary.needs_attention.extend(
-        TopUpNeedingAttention(
-            transaction_key=t.transactionKey,
-            payment_intent_ids=[],
-            reason=_TOO_MANY_PAYMENTS,
-        )
-        for t in new
-    )
-    summary.left_for_a_person += len(transactions) - len(new)
-    attempts = named | {attempt for t in new if (attempt := attempt_of(t))}
-    await remember_named(user_id, attempts, timedelta(days=WINDOW_DAYS))
+        await _reconcile_transaction(transaction, paid, named, summary)
 
 
 async def _reconcile_transaction(
     transaction: CreditTransaction,
     paid: list[stripe.PaymentIntent],
+    named: set[str],
     summary: TopUpReconciliationSummary,
 ) -> None:
     """Act on one inactive top-up, given its succeeded tagged payments."""
-    payment = _the_payment(transaction, paid, summary)
+    payment = await _the_payment(transaction, paid, named, summary)
     if payment is None:
         return
     if await money_went_back(payment):
@@ -278,31 +265,38 @@ async def _reconcile_transaction(
     )
 
 
-def _the_payment(
+async def _the_payment(
     transaction: CreditTransaction,
     paid: list[stripe.PaymentIntent],
+    named: set[str],
     summary: TopUpReconciliationSummary,
 ) -> stripe.PaymentIntent | None:
     """The one payment that paid for *transaction* in full, or None, counted
-    as unpaid or as needing a person."""
+    as unpaid or named for a person, once."""
     if not paid:
         summary.unpaid += 1
         return None
-    payment = paid[0]
-    reason = None
-    if len(paid) > 1:
-        reason = "more than one payment names it"
-    elif payment.amount != transaction.amount or payment.currency != "usd":
-        reason = "its payment's amount differs"
-    elif not payment.latest_charge:
-        reason = "its payment has no charge to check"
+    reason = _needs_a_person(transaction, paid)
     if reason is None:
-        return payment
-    summary.needs_attention.append(
-        TopUpNeedingAttention(
-            transaction_key=transaction.transactionKey,
-            payment_intent_ids=[str(p.id) for p in paid],
-            reason=reason,
-        )
+        return paid[0]
+    await name_for_a_person(
+        [transaction], named, reason, summary, [str(p.id) for p in paid]
     )
+    return None
+
+
+def _needs_a_person(
+    transaction: CreditTransaction, paid: list[stripe.PaymentIntent]
+) -> str | None:
+    """Why the payments that name *transaction* can't settle it on their own,
+    if they can't."""
+    payment = paid[0]
+    if len(paid) > 1:
+        return "more than one payment names it"
+    if payment.currency != "usd":
+        return "its payment is not in dollars"
+    if payment.amount != transaction.amount:
+        return "its payment's amount differs"
+    if not payment.latest_charge:
+        return "its payment has no charge to check"
     return None

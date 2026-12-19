@@ -56,14 +56,20 @@ What the platform owes such a payment, test by test:
     dead card's declines can't keep a paid top-up waiting, and nothing is
     listed for them again. One whose charge was still processing when it gave
     up is finished once the charge goes through.
-21. A customer with more payments than a run lists has its top-ups named for
-    a person once each, which is no failure, and later runs leave them to
-    that person without listing its payments.
+21. A top-up the job can't settle on its own (its customer has more payments
+    than a run lists, or two payments name it) is named for a person once,
+    which is no failure; later runs leave it to that person, listing nothing
+    and alerting nothing about it.
+22. A run cut short whose stopping place Redis won't keep doesn't promise
+    that the next run starts there.
+23. A run with a backlog alerts in one message Discord takes: what needs a
+    person first, and how many more lines the log holds.
 
 The stand-ins for the platform's own code are what it sends to people: the
 Discord post (delivery is a gateway login with no API base to point a fake
 at) and the refunds team's notice, recorded where they are sent instead, in
-every test. The Redis keys a test's events leave are removed when it ends.
+every test. Test 22 also has Redis refuse one write, answered as a full Redis
+answers it. The Redis keys a test's events leave are removed when it ends.
 """
 
 import asyncio
@@ -86,6 +92,7 @@ from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from prisma.enums import CreditTransactionType
 from prisma.models import CreditTransaction, Organization, OrgMember, User, UserBalance
 from pydantic import BaseModel
+from redis.exceptions import ResponseError as RedisResponseError
 
 from backend.api import org_rollout
 from backend.api.features.billing.subscriptions import routes as webhook_routes
@@ -127,6 +134,7 @@ COST = 100
 WEBHOOK_SECRET = "whsec_paid_top_ups_test_only"  # pragma: allowlist secret
 ALERTING_LOGGER = top_up_payment.__name__
 JOB_LOGGER = "backend.data.top_up_reconciliation"
+REPORT_LOGGER = "backend.data.top_up_reconciliation_report"
 CREDIT_LOGGER = credit.__name__
 
 
@@ -641,7 +649,7 @@ async def test_the_job_leaves_alone_every_top_up_it_must_not_activate(
             {"amount": TOP_UP - 1},
         ),
         "its payment is in another currency": (
-            "its payment's amount differs",
+            "its payment is not in dollars",
             {"currency": "eur"},
         ),
         "its payment has no charge to read": (
@@ -1769,38 +1777,38 @@ async def test_a_top_up_that_charged_nothing_is_no_work_for_the_job(
 
 
 # ---------------------------------------------------------------------------
-# 21. More payments than a run lists: named for a person, once
+# 21. A top-up needing a person: named once
 # ---------------------------------------------------------------------------
 
+# Each way a top-up gets stuck, and the reason it is named for a person with.
+STUCK = {
+    "its customer has more payments than a run lists": (
+        "its customer has more than 2,000 payments to look through"
+    ),
+    "two payments name it": "more than one payment names it",
+}
 
-async def test_a_customer_with_more_payments_than_a_run_lists_is_named_for_a_person_once(
-    fake_stripe: FakeStripe, discord: list[str], caplog: pytest.LogCaptureFixture
+
+@pytest.mark.parametrize("stuck", list(STUCK))
+async def test_a_top_up_needing_a_person_is_named_once(
+    stuck: str,
+    fake_stripe: FakeStripe,
+    discord: list[str],
+    caplog: pytest.LogCaptureFixture,
 ):
-    """A paid top-up left inactive, then more declined charges of its
-    customer's card than a run lists: no run can judge it. The first run
-    names it for a person, with its reason, which is no failure; the next
-    leaves it to that person without listing a payment. A later top-up of the
-    same customer, paid and left inactive, is named in turn, alone."""
+    """A top-up the job can't settle on its own: a paid one left inactive,
+    then more declined charges of its customer's card than a run lists; or one
+    two payments name. The first run names it for a person, with its reason,
+    which is no failure; the next leaves it to that person, listing no payment
+    and alerting nothing about it. A later top-up of the same customer, stuck
+    the same way, is named in turn, alone."""
     caplog.set_level(logging.ERROR, logger=JOB_LOGGER)
     account = await _an_account()
     try:
-        await _one_paid_but_left_inactive(fake_stripe, account)
-        [first_key] = [t.transactionKey for t in await _top_ups(account.id)]
-        fake_stripe.add_declined_payments(
-            account.customer,
-            TOP_UP,
-            _declined_tags(account, top_up_payment.MAX_PAYMENTS_LISTED + 1),
-            int(time.time()),
-        )
+        first_key = await _a_stuck_top_up(fake_stripe, account, stuck)
         await _past_the_grace(account.id)
         runs = [await _a_run_about(fake_stripe, account, caplog) for _ in range(2)]
-        async with _activation_refused(account.id):
-            await _spend(account)
-        [second_key] = [
-            t.transactionKey
-            for t in await _top_ups(account.id)
-            if t.transactionKey != first_key
-        ]
+        second_key = await _a_stuck_top_up(fake_stripe, account, stuck, later=True)
         await _past_the_grace(account.id)
         runs.append(await _a_run_about(fake_stripe, account, caplog))
         run_alerts = [m for m in discord if "Paid top-ups reconciled" in m]
@@ -1808,14 +1816,11 @@ async def test_a_customer_with_more_payments_than_a_run_lists_is_named_for_a_per
             "first": len([m for m in run_alerts if first_key in m]),
             "second": len([m for m in run_alerts if second_key in m]),
         }
-        balance = await UserCredit().get_credits(account.id)
+        activated = [t.transactionKey for t in await _top_ups(account.id) if t.isActive]
     finally:
         await _delete(account)
 
-    reason = (
-        "its customer has more than 2,000 payments to look through;"
-        " named this once, settle it by hand"
-    )
+    reason = STUCK[stuck]
     assert runs == [
         {
             "named": [(first_key, reason)],
@@ -1836,9 +1841,122 @@ async def test_a_customer_with_more_payments_than_a_run_lists_is_named_for_a_per
             "failed": False,
         },
     ]
-    assert {"run alerts naming each": posted, "balance": balance} == {
+    assert {"run alerts naming each": posted, "activated": activated} == {
         "run alerts naming each": {"first": 1, "second": 1},
-        "balance": TOP_UP - 2 * COST,
+        "activated": [],
+    }
+
+
+# ---------------------------------------------------------------------------
+# 22. A stopping place Redis won't keep is not promised
+# ---------------------------------------------------------------------------
+
+
+async def test_a_run_whose_stopping_place_is_not_kept_does_not_promise_it(
+    fake_stripe: FakeStripe,
+    discord: list[str],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Two customers each with a paid top-up left inactive, and a run with no
+    time to spare: it finishes one and stops before the other. Redis refuses
+    to keep where it stopped, as a full Redis refuses a write, so the alert
+    says the next run may start from the top, not that it starts there. The
+    next run finishes the other."""
+    caplog.set_level(logging.INFO, logger=ALERTING_LOGGER)
+    accounts = {"one": await _an_account(), "other": await _an_account()}
+    try:
+        await _paid_but_left_inactive(fake_stripe, accounts)
+        for account in accounts.values():
+            await _past_the_grace(account.id)
+        await _redis_refuses(top_up_reconciliation_run.RESUME_KEY, monkeypatch)
+        cut = await reconcile_paid_top_ups(budget_seconds=0)
+        level, said = _last_run_alert(caplog)
+        await reconcile_paid_top_ups()
+        balances = [await UserCredit().get_credits(a.id) for a in accounts.values()]
+    finally:
+        await _forget_where_the_job_stopped()
+        for account in accounts.values():
+            await _delete(account)
+
+    assert {
+        "the cut run": (len(cut.activated), cut.not_reached > 0, cut.resume_saved),
+        "its alert": level,
+        "says the next run may start from the top": (
+            "where it stopped could not be saved, so the next run may start from"
+            " the top" in said
+        ),
+        "promises where it starts": "the next run starts with them" in said,
+        "balances": balances,
+    } == {
+        "the cut run": (1, True, False),
+        "its alert": "WARNING",
+        "says the next run may start from the top": True,
+        "promises where it starts": False,
+        "balances": [TOP_UP - COST + TOP_UP] * 2,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 23. A backlog's alert fits one Discord message
+# ---------------------------------------------------------------------------
+
+
+async def test_a_run_with_a_backlog_alerts_in_one_message_discord_takes(
+    fake_stripe: FakeStripe, discord: list[str], caplog: pytest.LogCaptureFixture
+):
+    """Forty paid top-ups left inactive, each on its own account, and five
+    that two payments name: one run activates the forty and names the five.
+    Its alert names the five first and fits one Discord message (under 2,000
+    characters), ending with how many more lines there are, which the log
+    holds."""
+    caplog.set_level(logging.INFO, logger=REPORT_LOGGER)
+    paid = {f"paid {n}": await _an_account() for n in range(40)}
+    stuck = [await _an_account() for _ in range(5)]
+    try:
+        await _paid_but_left_inactive(fake_stripe, paid)
+        named = [await _a_top_up_paid_by(fake_stripe, a, payments=2) for a in stuck]
+        for account in [*paid.values(), *stuck]:
+            await _past_the_grace(account.id)
+        posted_before = len(discord)
+        summary = await reconcile_paid_top_ups()
+        [alert] = [m for m in discord[posted_before:] if "Paid top-ups reconciled" in m]
+        logged = "\n".join(
+            r.getMessage()
+            for r in caplog.records
+            if r.name == REPORT_LOGGER and "the alert's other lines" in r.getMessage()
+        )
+        balances = {await UserCredit().get_credits(a.id) for a in paid.values()}
+    finally:
+        for account in [*paid.values(), *stuck]:
+            await _delete(account)
+
+    lines = alert.splitlines()
+    ends_with_more = lines[-1].startswith("- and ") and lines[-1].endswith(
+        " more; see the logs for reconcile_paid_top_ups"
+    )
+    more = int(lines[-1].split()[2]) if ends_with_more else 0
+    shown = len(lines) - 1 - ends_with_more
+    assert {
+        "under Discord's limit": len(alert) < 2000,
+        "ends with how many more": ends_with_more,
+        "names the five first": [
+            any(key in line for key in named) for line in lines[1:6]
+        ],
+        "shown and counted": shown + more
+        == len(summary.activated) + len(summary.needs_attention),
+        "each activated one in the alert or the log": all(
+            a.transaction_key in alert or a.transaction_key in logged
+            for a in summary.activated
+        ),
+        "balances": balances,
+    } == {
+        "under Discord's limit": True,
+        "ends with how many more": True,
+        "names the five first": [True] * 5,
+        "shown and counted": True,
+        "each activated one in the alert or the log": True,
+        "balances": {TOP_UP - COST + TOP_UP},
     }
 
 
@@ -1998,6 +2116,52 @@ async def _made_ago(fake: FakeStripe, account: Account, age: timedelta) -> None:
     fake.date_payments(
         fake.payments_charged(account.customer), int(time.time() - age.total_seconds())
     )
+
+
+async def _a_stuck_top_up(
+    fake: FakeStripe, account: Account, stuck: str, later: bool = False
+) -> str:
+    """A top-up of *account* the job can't settle on its own, as *stuck*
+    says (`STUCK`), and its key. More payments than a run lists: a paid one
+    left inactive, then the card's declined charges past the cap (a *later*
+    one: paid and left inactive, the declines standing). Or one two
+    payments name."""
+    if stuck == "two payments name it":
+        return await _a_top_up_paid_by(fake, account, payments=2)
+    before = {t.transactionKey for t in await _top_ups(account.id)}
+    if later:
+        async with _activation_refused(account.id):
+            await _spend(account)
+    else:
+        await _one_paid_but_left_inactive(fake, account)
+        fake.add_declined_payments(
+            account.customer,
+            TOP_UP,
+            _declined_tags(account, top_up_payment.MAX_PAYMENTS_LISTED + 1),
+            int(time.time()),
+        )
+    [key] = [
+        t.transactionKey
+        for t in await _top_ups(account.id)
+        if t.transactionKey not in before
+    ]
+    return key
+
+
+async def _redis_refuses(key: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Redis refuses to write *key* for the rest of the test, answering as a
+    full Redis answers a write."""
+    client = await get_redis_async()
+    write = client.set
+
+    async def refusing(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == key:
+            raise RedisResponseError(
+                "OOM command not allowed when used memory > 'maxmemory'."
+            )
+        return await write(name, *args, **kwargs)
+
+    monkeypatch.setattr(client, "set", refusing)
 
 
 def _declined_tags(account: Account, count: int) -> list[dict[str, str]]:

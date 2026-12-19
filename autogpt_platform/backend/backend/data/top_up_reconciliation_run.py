@@ -9,9 +9,8 @@ short records the customer the next run starts with (`save_resume_position`);
 the next run takes the customers in the same order, newest first, from there,
 and wraps around.
 
-A customer with more payments than a run lists can't be judged by any run, so
-its top-ups are named for a person once (`remember_named`), by the attempts
-that wrote them, and left to that person.
+A top-up the job can't settle on its own is named for a person once
+(`remember_named`), by the attempt that wrote it, and left to that person.
 
 `backend.data.credit` and `backend.data.top_up_payment` may import this
 module, so it imports neither.
@@ -107,8 +106,7 @@ async def clear_resume_position() -> None:
 
 async def named_before(user_id: str) -> set[str]:
     """The attempts whose top-ups of *user_id* an earlier run named for a
-    person, as its customer has more payments than a run lists. Unread, none:
-    they are named again."""
+    person. Unread, none: they are named again."""
     try:
         stored = await (await get_redis_async()).get(NAMED_KEY.format(user_id=user_id))
         return set(json.loads(stored)) if stored else set()
