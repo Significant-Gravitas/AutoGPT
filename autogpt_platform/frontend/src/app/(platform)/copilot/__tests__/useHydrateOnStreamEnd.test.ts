@@ -986,6 +986,30 @@ describe("useHydrateOnStreamEnd — rows saved in another tab", () => {
     ]);
   });
 
+  it("keeps a follow-up sent behind a stopped answer when the window slides past both", () => {
+    // This tab stopped its answer to row 3, then sent a follow-up the backend
+    // writes only once the stopped turn has torn down. Another tab's turns
+    // then slid the latest rows to 58-103, past both, and none of them is the
+    // follow-up, so it goes just before them.
+    let shown: Messages = [
+      ...hydrate(1, 3),
+      local("live-answer", "assistant", "Half an answer"),
+    ];
+    sdkStopStream(
+      () => {},
+      (stop) => {
+        shown = stop(shown) as Messages;
+      },
+    )();
+    const followUp = local("local-send", "user", "Use the staging cluster");
+
+    expect(applyIdleRefetch([...shown, followUp], hydrate(58, 103))).toEqual([
+      ...hydrate(1, 3),
+      followUp,
+      ...hydrate(58, 103),
+    ]);
+  });
+
   it("keeps the screen when the refetch holds nothing newer", () => {
     const shown = range(51, 102);
 

@@ -56,7 +56,8 @@ function replaceWithStored(
  * are in ascending DB-sequence order, so those messages are the leading run
  * before the first one whose last stored row reaches the window's first row —
  * a single slice. A send sent before the window (`keptSends`) stays in that
- * run. Other streaming / idx-fallback rows (no `-seq-N` id) carry no sequence
+ * run; one the run ends before goes just before the window, so none is lost.
+ * Other streaming / idx-fallback rows (no `-seq-N` id) carry no sequence
  * and mark the end of that run; they are excluded because they already live
  * inside the refetched window. The message that ends the run can still hold
  * rows from before the window; `withRowsBeforeWindow` keeps them.
@@ -80,9 +81,15 @@ function retainOlderHistory(
     hydrated,
     windowStart,
   );
-  if (olderCount === 0) return refreshed;
+  // A stopped answer this tab streamed ends the run; a follow-up sent behind
+  // it still goes above the window.
+  const older = [
+    ...prev.slice(0, olderCount),
+    ...prev.slice(olderCount).filter((message) => keptSends.has(message)),
+  ];
+  if (older.length === 0) return refreshed;
 
-  return [...prev.slice(0, olderCount), ...refreshed];
+  return [...older, ...refreshed];
 }
 
 /**
@@ -167,7 +174,7 @@ function preservePromotedUserBubbles(
 }
 
 interface LocalSends {
-  /** Sent before the window's first row: each stays where it is, above it. */
+  /** Sent before the window's first row: each stays above it. */
   aboveWindow: ReadonlySet<UIMessage>;
   /** Not written yet, where the window would hold their rows: below it. */
   belowWindow: UIMessage[];
@@ -181,7 +188,7 @@ const NO_LOCAL_SENDS: LocalSends = { aboveWindow: new Set(), belowWindow: [] };
  * SECRT-2843) stays until a user row with its text lands after the row it was
  * sent behind; each row answers for one bubble. One sent before the window's
  * first row may have been written before it, where the window cannot say, so
- * it stays where it is rather than vanish.
+ * it stays above the window rather than vanish.
  */
 function localSends(prev: UIMessage[], stored: UIMessage[]): LocalSends {
   // With no stored row drawn yet, nothing says which sends the backend took;
