@@ -22,6 +22,8 @@ Run Replicate models synchronously. Files a model makes are saved to your Files 
 This block runs any model hosted on Replicate using their API. Specify the model name in owner/model format, provide inputs as a dictionary, and optionally pin to a specific version.
 
 The block waits for completion and returns the model output along with status information. Files the model makes are also saved to your Files and returned as `files`, because Replicate deletes its own copies after an hour. A file that can't be saved is left out of `files`.
+
+A run of an official Replicate model is charged at that model's published price, for the quantity Replicate reports or, when it reports none, an estimate from the run's inputs (a language model's prompt length and output-token limit); a community model is charged by its run time. On the platform's Replicate key, a run the block can't price that way is refused before it starts: an official model Replicate bills by a quantity the block can't measure (such as image megapixels), an input the model bills in a way the block can't count (such as an image sent to a language model), or a language model with no default output-token limit, run without a positive one. A run on your own Replicate key is never refused for its price. A pinned version must belong to the named model.
 <!-- END MANUAL -->
 
 ### Inputs
