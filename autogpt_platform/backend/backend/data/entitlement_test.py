@@ -133,7 +133,7 @@ async def test_personal_pro_does_not_count_in_a_team_org_without_a_plan(world):
     ],
     ids=["past-its-end-date", "not-active"],
 )
-async def test_a_plan_that_doesnt_count_paywalls_the_org(world, plan):
+async def test_a_plan_that_doesnt_count_paywalls_the_org(world, grace_days, plan):
     world.snapshot = _team(plan)
     assert await entitlement.is_user_paywalled("u", "team-org")
 
@@ -276,7 +276,7 @@ async def test_a_team_orgs_plan_covers_an_active_member_without_a_plan(
     ],
 )
 async def test_no_cover_without_a_counting_plan_a_live_team_org_and_an_active_membership(
-    world, memberships, snapshot, active, payments
+    world, memberships, grace_days, snapshot, active, payments
 ):
     world.payments = payments
     _belong(memberships, "team-org", snapshot, active=active)
