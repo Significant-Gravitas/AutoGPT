@@ -59,7 +59,6 @@ from backend.data.execution import (
 from backend.data.graph import GraphModel, Node
 from backend.data.model import (
     PLATFORM_FUNDED_COST_KEY,
-    USER_TIMEZONE_NOT_SET,
     APIKeyCredentials,
     CredentialsFieldInfo,
     CredentialsMetaInput,
@@ -2224,9 +2223,10 @@ async def _add_graph_execution(
             human_in_the_loop_safe_mode=settings.human_in_the_loop_safe_mode,
             dry_run=dry_run,
             # User settings
-            user_timezone=(
-                user.timezone if user.timezone != USER_TIMEZONE_NOT_SET else "UTC"
-            ),
+            # Pass the raw value through: blocks that opt into the user's
+            # timezone must be able to tell "not set" apart from UTC so they
+            # can fall back to their own timezone instead.
+            user_timezone=user.timezone,
             # Execution hierarchy
             root_execution_id=graph_exec.id,
             # File-storage workspace (UserWorkspace) — enables
