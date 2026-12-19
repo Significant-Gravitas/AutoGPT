@@ -7,7 +7,7 @@ layout:
 
 # Zendesk Tickets
 <!-- MANUAL: file_description -->
-Blocks for finding, reading, opening and changing tickets in a Zendesk Support account. Connect Zendesk with your account's server (yourcompany.zendesk.com), your agent email as the username and an API token as the password; an admin creates tokens in Admin Center under Apps and integrations > APIs > Zendesk API. The login is only ever sent to that server.
+Blocks for finding, reading, opening and changing tickets in a Zendesk Support account. Connect Zendesk through Zendesk's own sign-in: enter your account's address (yourcompany.zendesk.com, or just yourcompany), then approve access as a Zendesk agent or admin. The connection is only ever used on that account's server. Self-hosted AutoGPT needs a Zendesk OAuth client first (`ZENDESK_CLIENT_ID` and `ZENDESK_CLIENT_SECRET`; see the backend's `.env.default`).
 <!-- END MANUAL -->
 
 ## Zendesk Create Ticket
@@ -17,7 +17,7 @@ Create a Zendesk ticket with a subject and first message, for a requester by ema
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Sends one create request to Zendesk's Tickets API with the subject and the body as the ticket's first comment. A requester email attaches the ticket to that customer, and Zendesk adds them as a user if they are new; with no email the connected agent is the requester. The request is never retried, so a server error after Zendesk saved the ticket cannot open a second one.
+Sends one create request to Zendesk's Tickets API with the subject and the body as the ticket's first comment. A requester email attaches the ticket to that customer, and Zendesk adds them as a user if they are new; with no email the connected agent is the requester. It carries an idempotency key tied to the block run, so when a throttled or failed request is retried, Zendesk returns the ticket the first request opened rather than opening a second one.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -165,7 +165,7 @@ Set a Zendesk ticket's status, priority or assignee. The account's triggers may 
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Sets only the fields you give: status, priority or assignee. Setting the same values twice changes nothing, so a throttled or failed request is retried. Solving a ticket may email the requester, depending on the account's triggers.
+Sets only the fields you give: status, priority or assignee. Setting the same values twice changes nothing, so a throttled or failed request is retried. Solving a ticket may email the requester, depending on the account's triggers, so Otto asks before an update that solves one; a priority, assignee or other status change goes to its supervisor.
 <!-- END MANUAL -->
 
 ### Inputs

@@ -1,6 +1,5 @@
 """Client for the Zendesk Support API (https://developer.zendesk.com/api-reference/)."""
 
-import base64
 import re
 from typing import Any, Literal
 
@@ -14,12 +13,12 @@ from aiohttp import (
 )
 from pydantic import ValidationError, field_validator
 
+from backend.blocks.zendesk._account import account_host
 from backend.blocks.zendesk._config import ZendeskCredentials
-from backend.data.credential_scope import SCOPE_RULES
+from backend.integrations.oauth.server_scoped import stored_server
 from backend.sdk import BaseModel, Field, Requests
 from backend.util.request import HTTPClientError, HTTPServerError
 
-TOKEN_PAGE = "Admin Center > Apps and integrations > APIs > Zendesk API"
 # Throttling and 5xx are retried; without a cap a sustained one never ends.
 MAX_ATTEMPTS = 3
 # Zendesk's page size limit for search, views and comments.
@@ -74,13 +73,11 @@ class ZendeskUser(BaseModel):
 
 class ZendeskClient:
     def __init__(self, credentials: ZendeskCredentials):
-        self._base = f"https://{account_host(credentials.scope)}/api/v2"
-        email = credentials.username.get_secret_value().strip()
-        # Zendesk's own form for a token login is "{email}/token"; accept both.
-        if not email.endswith("/token"):
-            email = f"{email}/token"
-        token = credentials.password.get_secret_value().strip()
-        self._auth = "Basic " + base64.b64encode(f"{email}:{token}".encode()).decode()
+        # The account the connection was granted on, checked again: a token
+        # only ever goes to that account's own server.
+        host = account_host(stored_server(credentials.metadata))
+        self._base = f"https://{host}/api/v2"
+        self._auth = f"Bearer {credentials.access_token.get_secret_value()}"
         self._requests = Requests(
             raise_for_status=False, retry_max_attempts=MAX_ATTEMPTS
         )
@@ -203,25 +200,6 @@ class ZendeskClient:
         raise ZendeskError(message, response.status)
 
 
-def account_host(scope: str | None) -> str:
-    """The account's server, from the login's scope (``https://acme.zendesk.com``).
-
-    A bare subdomain means ``<subdomain>.zendesk.com``; any other host is
-    refused, so a login only ever goes to a Zendesk account.
-    """
-    target = SCOPE_RULES["zendesk"].parse(scope or "")
-    host = target.host if target and target.port in (None, 443) else ""
-    if host and "." not in host:
-        host = f"{host}.zendesk.com"
-    if not _ACCOUNT_HOST.fullmatch(host):
-        raise ValueError(
-            f"This Zendesk login's server ({scope or 'none'}) is not a Zendesk "
-            "account. Connect Zendesk again with your account's server, like "
-            "yourcompany.zendesk.com."
-        )
-    return host
-
-
 async def _no_resend(
     request: ClientRequest, handler: ClientHandlerType
 ) -> ClientResponse:
@@ -244,8 +222,8 @@ async def _no_resend(
 def _error_message(status: int, body: bytes) -> str:
     if status == 401:
         return (
-            "Zendesk did not accept this login. Check the email, and create a new "
-            f"API token in {TOKEN_PAGE}, then connect Zendesk again."
+            "Zendesk did not accept this connection: it was signed out, or its "
+            "access was removed in Zendesk. Connect Zendesk again."
         )
     if status == 403:
         return (
@@ -261,11 +239,12 @@ def _error_message(status: int, body: bytes) -> str:
 
 
 def _detail(body: bytes) -> str:
-    """The most specific reason Zendesk gave, from its ``error`` object."""
+    """The most specific reason Zendesk gave, from its ``error`` object. An
+    answer in any other shape (an HTML page, plain text) is not quoted."""
     try:
         error = _ErrorBody.model_validate_json(body)
     except ValidationError:
-        return body.decode(errors="replace")[:300]
+        return ""
     fields = "; ".join(
         f"{name} {problem.description}"
         for name, problems in error.details.items()

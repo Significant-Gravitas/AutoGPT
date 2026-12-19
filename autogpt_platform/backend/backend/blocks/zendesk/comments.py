@@ -1,11 +1,10 @@
 from backend.blocks.zendesk._api import ZendeskClient, ZendeskTicket
 from backend.blocks.zendesk._config import (
-    CREDENTIALS_DESCRIPTION,
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
     ZendeskCredentials,
     ZendeskCredentialsInput,
-    zendesk,
+    zendesk_credentials_field,
 )
 from backend.sdk import (
     Block,
@@ -33,9 +32,7 @@ class ZendeskReplyToTicketBlock(Block):
     """Send the requester a public reply on a Zendesk ticket."""
 
     class Input(BlockSchemaInput):
-        credentials: ZendeskCredentialsInput = zendesk.credentials_field(
-            description=CREDENTIALS_DESCRIPTION
-        )
+        credentials: ZendeskCredentialsInput = zendesk_credentials_field()
         ticket_id: int = SchemaField(description="The ticket's number")
         body: str = SchemaField(description="The reply the requester reads")
 
@@ -79,9 +76,7 @@ class ZendeskAddInternalNoteBlock(Block):
     """Add a note to a Zendesk ticket that only agents see."""
 
     class Input(BlockSchemaInput):
-        credentials: ZendeskCredentialsInput = zendesk.credentials_field(
-            description=CREDENTIALS_DESCRIPTION
-        )
+        credentials: ZendeskCredentialsInput = zendesk_credentials_field()
         ticket_id: int = SchemaField(description="The ticket's number")
         body: str = SchemaField(description="The note, for Zendesk agents only")
 

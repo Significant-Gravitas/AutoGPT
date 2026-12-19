@@ -12,12 +12,11 @@ from backend.blocks.zendesk._api import (
     ZendeskTicket,
 )
 from backend.blocks.zendesk._config import (
-    CREDENTIALS_DESCRIPTION,
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
     ZendeskCredentials,
     ZendeskCredentialsInput,
-    zendesk,
+    zendesk_credentials_field,
 )
 from backend.data.execution import ExecutionContext
 from backend.sdk import (
@@ -46,9 +45,7 @@ class ZendeskSearchTicketsBlock(Block):
     """Find Zendesk tickets with a Zendesk search."""
 
     class Input(BlockSchemaInput):
-        credentials: ZendeskCredentialsInput = zendesk.credentials_field(
-            description=CREDENTIALS_DESCRIPTION
-        )
+        credentials: ZendeskCredentialsInput = zendesk_credentials_field()
         query: str = SchemaField(
             description="Zendesk search terms, e.g. 'status:open refund'; empty "
             "finds every ticket",
@@ -124,9 +121,7 @@ class ZendeskListViewTicketsBlock(Block):
     """List the tickets in one Zendesk view, such as a team's queue."""
 
     class Input(BlockSchemaInput):
-        credentials: ZendeskCredentialsInput = zendesk.credentials_field(
-            description=CREDENTIALS_DESCRIPTION
-        )
+        credentials: ZendeskCredentialsInput = zendesk_credentials_field()
         view_id: int = SchemaField(
             description="The view's id: the number at the end of its address in "
             "Zendesk (/agent/filters/<id>)"
@@ -176,9 +171,7 @@ class ZendeskGetTicketBlock(Block):
     """Read one Zendesk ticket and its conversation."""
 
     class Input(BlockSchemaInput):
-        credentials: ZendeskCredentialsInput = zendesk.credentials_field(
-            description=CREDENTIALS_DESCRIPTION
-        )
+        credentials: ZendeskCredentialsInput = zendesk_credentials_field()
         ticket_id: int = SchemaField(description="The ticket's number")
 
     class Output(BlockSchemaOutput):
@@ -231,9 +224,7 @@ class ZendeskCreateTicketBlock(Block):
     """Open a Zendesk ticket for a customer."""
 
     class Input(BlockSchemaInput):
-        credentials: ZendeskCredentialsInput = zendesk.credentials_field(
-            description=CREDENTIALS_DESCRIPTION
-        )
+        credentials: ZendeskCredentialsInput = zendesk_credentials_field()
         subject: str = SchemaField(description="The ticket's subject")
         body: str = SchemaField(
             description="The first message on the ticket, which the requester sees"
@@ -330,9 +321,7 @@ class ZendeskUpdateTicketBlock(Block):
     """Change a Zendesk ticket's status, priority or assignee."""
 
     class Input(BlockSchemaInput):
-        credentials: ZendeskCredentialsInput = zendesk.credentials_field(
-            description=CREDENTIALS_DESCRIPTION
-        )
+        credentials: ZendeskCredentialsInput = zendesk_credentials_field()
         ticket_id: int = SchemaField(description="The ticket's number")
         status: TicketStatus | None = SchemaField(
             description="New status; empty leaves it as it is", default=None

@@ -1,11 +1,10 @@
 from backend.blocks.zendesk._api import ZendeskClient, ZendeskUser
 from backend.blocks.zendesk._config import (
-    CREDENTIALS_DESCRIPTION,
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
     ZendeskCredentials,
     ZendeskCredentialsInput,
-    zendesk,
+    zendesk_credentials_field,
 )
 from backend.sdk import (
     Block,
@@ -26,9 +25,7 @@ class ZendeskGetUserBlock(Block):
     """Look up a Zendesk user, such as a ticket's requester."""
 
     class Input(BlockSchemaInput):
-        credentials: ZendeskCredentialsInput = zendesk.credentials_field(
-            description=CREDENTIALS_DESCRIPTION
-        )
+        credentials: ZendeskCredentialsInput = zendesk_credentials_field()
         user_id: int = SchemaField(
             description="The user's id, e.g. a ticket's requester_id or assignee_id"
         )

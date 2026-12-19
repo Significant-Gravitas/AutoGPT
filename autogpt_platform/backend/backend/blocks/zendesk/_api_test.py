@@ -1,17 +1,11 @@
 """Zendesk client and blocks against a mocked HTTP layer (no real API calls)."""
 
-import base64
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from pydantic import ValidationError
 
-from backend.blocks.zendesk._api import (
-    ZendeskClient,
-    ZendeskError,
-    ZendeskTicket,
-    account_host,
-)
+from backend.blocks.zendesk._api import ZendeskClient, ZendeskError, ZendeskTicket
 from backend.blocks.zendesk._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from backend.blocks.zendesk.comments import (
     ZendeskAddInternalNoteBlock,
@@ -25,7 +19,7 @@ from backend.blocks.zendesk.tickets import (
 )
 from backend.copilot.tools.utils import credential_rejection_status
 from backend.data.execution import ExecutionContext
-from backend.sdk import BlockEffect, SecretStr
+from backend.sdk import BlockEffect
 from backend.util import json
 from backend.util.exceptions import BlockExecutionError
 from backend.util.request import HTTPServerError
@@ -48,62 +42,26 @@ def _client(*responses: Mock, credentials=TEST_CREDENTIALS):
     return client, request
 
 
-async def test_requests_go_to_the_logins_account_with_a_token_login():
+async def test_requests_go_to_the_connections_account_with_its_access_token():
     client, request = _client(_response(200, {"ticket": _TICKET}))
 
     await client.get_ticket(7)
 
     call = request.await_args
     assert call.args == ("GET", "https://acme.zendesk.com/api/v2/tickets/7")
-    sent = call.kwargs["headers"]["Authorization"].removeprefix("Basic ")
-    assert base64.b64decode(sent).decode() == (
-        "agent@example.com/token:mock-zendesk-token"
-    )
-
-
-async def test_a_login_already_in_token_form_is_not_suffixed_twice():
-    credentials = TEST_CREDENTIALS.model_copy(
-        update={"username": SecretStr("agent@example.com/token")}
-    )
-    client, request = _client(
-        _response(200, {"ticket": _TICKET}), credentials=credentials
-    )
-
-    await client.get_ticket(7)
-
-    sent = request.await_args.kwargs["headers"]["Authorization"].removeprefix("Basic ")
-    assert base64.b64decode(sent).decode().startswith("agent@example.com/token:")
+    assert call.kwargs["headers"]["Authorization"] == "Bearer mock-zendesk-access-token"
 
 
 @pytest.mark.parametrize(
-    "scope, host",
-    [
-        ("https://acme.zendesk.com", "acme.zendesk.com"),
-        ("https://ACME.zendesk.com:443", "acme.zendesk.com"),
-        ("https://acme", "acme.zendesk.com"),
-    ],
+    "metadata",
+    [{}, {"server": "evil.com"}, {"server": "www.zendesk.com"}, {"server": 7}],
+    ids=["none", "another-domain", "zendesks-own-site", "not-text"],
 )
-def test_the_account_server_comes_from_the_logins_scope(scope: str, host: str):
-    assert account_host(scope) == host
+def test_a_connection_without_a_zendesk_account_sends_nothing(metadata: dict):
+    credentials = TEST_CREDENTIALS.model_copy(update={"metadata": metadata})
 
-
-@pytest.mark.parametrize(
-    "scope",
-    [
-        None,
-        "",
-        "https://zendesk.example.com",
-        "https://acme.zendesk.com.example.com",
-        "https://acme.zendesk.com:8443",
-        "https://a.b.zendesk.com",
-        "smtp://acme.zendesk.com",
-    ],
-)
-def test_a_login_is_never_sent_to_a_server_that_is_not_a_zendesk_account(
-    scope: str | None,
-):
-    with pytest.raises(ValueError, match="yourcompany.zendesk.com"):
-        account_host(scope)
+    with pytest.raises(ValueError, match="Zendesk"):
+        ZendeskClient(credentials)
 
 
 async def test_search_is_limited_to_tickets():
@@ -260,7 +218,7 @@ async def test_an_update_sends_only_the_fields_set_and_refuses_none():
 
 @pytest.mark.parametrize(
     "status, says, rejected",
-    [(401, "Admin Center", 401), (404, "no such record", None)],
+    [(401, "Connect Zendesk again", 401), (404, "no such record", None)],
     ids=["rejected-login", "missing-ticket"],
 )
 async def test_a_refusal_is_the_users_to_fix_and_a_rejected_login_reaches_reconnect(

@@ -7,7 +7,7 @@ layout:
 
 # Zendesk Comments
 <!-- MANUAL: file_description -->
-Blocks for adding to a Zendesk ticket's conversation: a public reply the requester sees, or an internal note only agents see. Connect Zendesk with your account's server (yourcompany.zendesk.com), your agent email as the username and an API token as the password; an admin creates tokens in Admin Center under Apps and integrations > APIs > Zendesk API. The login is only ever sent to that server.
+Blocks for adding to a Zendesk ticket's conversation: a public reply the requester sees, or an internal note only agents see. Connect Zendesk through Zendesk's own sign-in: enter your account's address (yourcompany.zendesk.com, or just yourcompany), then approve access as a Zendesk agent or admin. The connection is only ever used on that account's server. Self-hosted AutoGPT needs a Zendesk OAuth client first (`ZENDESK_CLIENT_ID` and `ZENDESK_CLIENT_SECRET`; see the backend's `.env.default`).
 <!-- END MANUAL -->
 
 ## Zendesk Add Internal Note
@@ -52,7 +52,7 @@ Post a public reply on a Zendesk ticket. The requester sees it, and the account'
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Adds a public comment through an update of the ticket. The requester sees it, and the account's triggers may email it to them. The request is sent once, so a server error cannot post the reply twice.
+Adds a public comment through an update of the ticket. The requester sees it, and the account's triggers may email it to them. The request is sent once, so a server error or a dropped connection cannot post the reply twice.
 <!-- END MANUAL -->
 
 ### Inputs
