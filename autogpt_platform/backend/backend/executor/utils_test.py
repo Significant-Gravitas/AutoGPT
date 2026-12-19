@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import time
 from datetime import datetime, timezone
 from typing import Optional, cast
@@ -28,6 +29,7 @@ from backend.data.execution import (
     ExecutionContext,
     ExecutionStatus,
     ExecutionTrigger,
+    GraphExecutionMeta,
     GraphExecutionWithNodes,
 )
 from backend.data.graph import GraphSettings, Link, Node
@@ -46,6 +48,7 @@ from backend.executor.utils import (
     _validate_node_input_credentials,
     add_graph_execution,
     is_credential_validation_error_message,
+    stop_graph_execution,
     validate_exec,
 )
 from backend.integrations.credentials_store import (
@@ -1114,10 +1117,15 @@ async def test_stop_graph_execution_in_review_status_cancels_pending_reviews(
     )
 
     mock_execution_db = mocker.patch("backend.executor.utils.execution_db")
+    mock_execution_db.get_graph_execution_status = mocker.AsyncMock(
+        return_value=ExecutionStatus.REVIEW
+    )
     mock_execution_db.get_graph_execution_meta = mocker.AsyncMock(
         return_value=mock_graph_exec
     )
-    mock_execution_db.update_graph_execution_stats = mocker.AsyncMock()
+    mock_execution_db.update_graph_execution_status = mocker.AsyncMock(
+        return_value=True
+    )
 
     mock_get_event_bus = mocker.patch(
         "backend.executor.utils.get_async_execution_event_bus"
@@ -1145,10 +1153,9 @@ async def test_stop_graph_execution_in_review_status_cancels_pending_reviews(
     )
 
     # Verify execution status was updated to TERMINATED
-    mock_execution_db.update_graph_execution_stats.assert_called_once()
-    call_kwargs = mock_execution_db.update_graph_execution_stats.call_args[1]
-    assert call_kwargs["graph_exec_id"] == graph_exec_id
-    assert call_kwargs["status"] == ExecutionStatus.TERMINATED
+    mock_execution_db.update_graph_execution_status.assert_awaited_once_with(
+        graph_exec_id=graph_exec_id, status=ExecutionStatus.TERMINATED
+    )
 
 
 @pytest.mark.asyncio
@@ -1181,13 +1188,16 @@ async def test_stop_graph_execution_with_database_manager_when_prisma_disconnect
         "backend.executor.utils.get_database_manager_async_client"
     )
     mock_db_manager = mocker.AsyncMock()
+    mock_db_manager.get_graph_execution_status = mocker.AsyncMock(
+        return_value=ExecutionStatus.REVIEW
+    )
     mock_db_manager.get_graph_execution_meta = mocker.AsyncMock(
         return_value=mock_graph_exec
     )
     mock_db_manager.cancel_pending_reviews_for_execution = mocker.AsyncMock(
         return_value=3  # 3 reviews cancelled
     )
-    mock_db_manager.update_graph_execution_stats = mocker.AsyncMock()
+    mock_db_manager.update_graph_execution_status = mocker.AsyncMock(return_value=True)
     mock_get_db_manager.return_value = mock_db_manager
 
     mock_get_event_bus = mocker.patch(
@@ -1216,7 +1226,143 @@ async def test_stop_graph_execution_with_database_manager_when_prisma_disconnect
     )
 
     # Verify execution status was updated via database manager
-    mock_db_manager.update_graph_execution_stats.assert_called_once()
+    mock_db_manager.update_graph_execution_status.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_waits_on_the_status_alone(mocker: MockerFixture):
+    """However long the wait, a stop reads the run's whole row once, for the
+    event it publishes when the run has ended."""
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_queue",
+        return_value=mocker.AsyncMock(),
+    )
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
+    execution_store = mocker.patch("backend.executor.utils.execution_db")
+    execution_store.get_graph_execution_status = mocker.AsyncMock(
+        side_effect=[
+            ExecutionStatus.RUNNING,
+            ExecutionStatus.RUNNING,
+            ExecutionStatus.TERMINATED,
+        ]
+    )
+    ended = mocker.MagicMock(spec=GraphExecutionMeta)
+    execution_store.get_graph_execution_meta = mocker.AsyncMock(return_value=ended)
+    event_bus = mocker.MagicMock(publish=mocker.AsyncMock())
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_event_bus",
+        return_value=event_bus,
+    )
+
+    await stop_graph_execution(
+        user_id="test-user", graph_exec_id="run-1", wait_timeout=10.0, cascade=False
+    )
+
+    assert execution_store.get_graph_execution_status.await_count == 3
+    execution_store.get_graph_execution_meta.assert_awaited_once_with(
+        execution_id="run-1", user_id="test-user", include_deleted=True
+    )
+    event_bus.publish.assert_awaited_once_with(ended)
+
+
+@pytest.mark.asyncio
+async def test_a_run_the_stop_ends_itself_is_published_as_terminated(
+    mocker: MockerFixture,
+):
+    """The event is read after the write, so the page and a waiting block see
+    the run TERMINATED."""
+    stored = {"status": ExecutionStatus.QUEUED}
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_queue",
+        return_value=mocker.AsyncMock(),
+    )
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
+    store = mocker.patch("backend.executor.utils.execution_db")
+    store.get_graph_execution_status = mocker.AsyncMock(
+        side_effect=lambda **_: stored["status"]
+    )
+
+    def write(*, graph_exec_id: str, status: ExecutionStatus) -> bool:
+        stored["status"] = status
+        return True
+
+    def read(**_) -> GraphExecutionMeta:
+        run = mocker.MagicMock(spec=GraphExecutionMeta)
+        run.status = stored["status"]
+        return run
+
+    store.update_graph_execution_status = mocker.AsyncMock(side_effect=write)
+    store.get_graph_execution_meta = mocker.AsyncMock(side_effect=read)
+    bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
+    bus.return_value.publish = mocker.AsyncMock()
+
+    await stop_graph_execution(user_id="u", graph_exec_id="run-1", cascade=False)
+
+    bus.return_value.publish.assert_awaited_once()
+    assert bus.return_value.publish.await_args.args[0].status == (
+        ExecutionStatus.TERMINATED
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_run_resumed_before_the_event_read_is_published_as_stopped(
+    mocker: MockerFixture,
+):
+    """A resume can queue a stopped run again under the same ID before the stop
+    reads it for its event; the event still reports the stop."""
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_queue",
+        return_value=mocker.AsyncMock(),
+    )
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
+    store = mocker.patch("backend.executor.utils.execution_db")
+    store.get_graph_execution_status = mocker.AsyncMock(
+        return_value=ExecutionStatus.QUEUED
+    )
+    store.update_graph_execution_status = mocker.AsyncMock(return_value=True)
+    resumed = mocker.MagicMock(spec=GraphExecutionMeta)
+    resumed.status = ExecutionStatus.QUEUED
+    store.get_graph_execution_meta = mocker.AsyncMock(return_value=resumed)
+    bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
+    bus.return_value.publish = mocker.AsyncMock()
+
+    await stop_graph_execution(user_id="u", graph_exec_id="run-1", cascade=False)
+
+    bus.return_value.publish.assert_awaited_once()
+    assert bus.return_value.publish.await_args.args[0].status == (
+        ExecutionStatus.TERMINATED
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_ends_before_the_stops_write_is_published_as_it_ended(
+    mocker: MockerFixture,
+):
+    """The stop's write is refused once the run has ended on its own; the event
+    then reports how it ended."""
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_queue",
+        return_value=mocker.AsyncMock(),
+    )
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
+    store = mocker.patch("backend.executor.utils.execution_db")
+    reads = iter([ExecutionStatus.QUEUED, ExecutionStatus.COMPLETED])
+    store.get_graph_execution_status = mocker.AsyncMock(
+        side_effect=lambda **_: next(reads)
+    )
+    store.update_graph_execution_status = mocker.AsyncMock(return_value=False)
+    completed = mocker.MagicMock(spec=GraphExecutionMeta)
+    completed.status = ExecutionStatus.COMPLETED
+    store.get_graph_execution_meta = mocker.AsyncMock(return_value=completed)
+    bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
+    bus.return_value.publish = mocker.AsyncMock()
+
+    await stop_graph_execution(user_id="u", graph_exec_id="run-1", cascade=False)
+
+    bus.return_value.publish.assert_awaited_once()
+    assert bus.return_value.publish.await_args.args[0].status == (
+        ExecutionStatus.COMPLETED
+    )
 
 
 @pytest.mark.asyncio
@@ -1260,22 +1406,30 @@ async def test_stop_graph_execution_cascades_to_child_with_reviews(
     # Track call count to simulate status transition
     call_count = {"count": 0}
 
-    async def get_exec_meta_side_effect(execution_id, user_id):
+    async def get_exec_status_side_effect(user_id, execution_id):
         call_count["count"] += 1
         if execution_id == parent_exec_id:
             # After a few calls (child processing happens), transition parent to TERMINATED
             # This simulates the executor service processing the stop request
             if call_count["count"] > 3:
                 mock_parent_exec.status = ExecutionStatus.TERMINATED
-            return mock_parent_exec
+            return mock_parent_exec.status
         elif execution_id == child_exec_id:
-            return mock_child_exec
+            return mock_child_exec.status
         return None
 
-    mock_execution_db.get_graph_execution_meta = mocker.AsyncMock(
-        side_effect=get_exec_meta_side_effect
+    mock_execution_db.get_graph_execution_status = mocker.AsyncMock(
+        side_effect=get_exec_status_side_effect
     )
-    mock_execution_db.update_graph_execution_stats = mocker.AsyncMock()
+    mock_execution_db.get_graph_execution_meta = mocker.AsyncMock(
+        side_effect=lambda execution_id, user_id, **_: {
+            parent_exec_id: mock_parent_exec,
+            child_exec_id: mock_child_exec,
+        }.get(execution_id)
+    )
+    mock_execution_db.update_graph_execution_status = mocker.AsyncMock(
+        return_value=True
+    )
 
     mock_get_event_bus = mocker.patch(
         "backend.executor.utils.get_async_execution_event_bus"
@@ -1310,7 +1464,7 @@ async def test_stop_graph_execution_cascades_to_child_with_reviews(
     )
 
     # Verify both parent and child status updates
-    assert mock_execution_db.update_graph_execution_stats.call_count >= 1
+    assert mock_execution_db.update_graph_execution_status.call_count >= 1
 
 
 @pytest.fixture
@@ -1386,10 +1540,13 @@ async def test_a_child_stop_waits_at_most_briefly(
     mocker.patch.object(utils, "stop_graph_execution", side_effect=record_child)
     mocker.patch.object(
         utils.execution_db,
+        "get_graph_execution_status",
+        new=mocker.AsyncMock(return_value=ExecutionStatus.TERMINATED),
+    )
+    mocker.patch.object(
+        utils.execution_db,
         "get_graph_execution_meta",
-        new=mocker.AsyncMock(
-            return_value=mocker.MagicMock(status=ExecutionStatus.TERMINATED)
-        ),
+        new=mocker.AsyncMock(return_value=None),
     )
     bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
     bus.return_value.publish = mocker.AsyncMock()
@@ -1404,8 +1561,9 @@ async def test_a_queued_child_stopped_by_its_parent_is_cancelled_again_once_writ
     mocker: MockerFixture,
 ):
     """A child the cascade stops gets the same stop as a run stopped directly:
-    written TERMINATED, then cancelled again, before the parent's cancel."""
-    from backend.data.execution import ExecutionStatus, GraphExecutionMeta
+    written TERMINATED, then cancelled again, after the parent's own cancel,
+    which nothing about its children holds up."""
+    from backend.data.execution import ExecutionStatus
     from backend.executor import utils
 
     statuses = {"parent": ExecutionStatus.TERMINATED, "child": ExecutionStatus.QUEUED}
@@ -1424,29 +1582,28 @@ async def test_a_queued_child_stopped_by_its_parent_is_cancelled_again_once_writ
     queue.publish_message.side_effect = publish_message
     mocker.patch("backend.executor.utils.get_async_execution_queue", return_value=queue)
 
-    def read(*, execution_id: str, user_id: str) -> GraphExecutionMeta:
-        run = mocker.MagicMock(spec=GraphExecutionMeta)
-        run.id = execution_id
-        run.status = statuses[execution_id]
-        return run
+    def read(*, execution_id: str, user_id: str) -> ExecutionStatus:
+        return statuses[execution_id]
 
-    def write(*, graph_exec_id: str, status: ExecutionStatus) -> None:
+    def write(*, graph_exec_id: str, status: ExecutionStatus) -> bool:
         statuses[graph_exec_id] = status
         events.append((status.value, graph_exec_id))
+        return True
 
     execution_db = mocker.patch("backend.executor.utils.execution_db")
-    execution_db.get_graph_execution_meta = mocker.AsyncMock(side_effect=read)
-    execution_db.update_graph_execution_stats = mocker.AsyncMock(side_effect=write)
+    execution_db.get_graph_execution_status = mocker.AsyncMock(side_effect=read)
+    execution_db.update_graph_execution_status = mocker.AsyncMock(side_effect=write)
+    execution_db.get_graph_execution_meta = mocker.AsyncMock(return_value=None)
     bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
     bus.return_value.publish = mocker.AsyncMock()
 
     await utils.stop_graph_execution(user_id="u", graph_exec_id="parent")
 
     assert events == [
+        ("cancel", "parent"),
         ("cancel", "child"),
         ("TERMINATED", "child"),
         ("cancel", "child"),
-        ("cancel", "parent"),
     ]
 
 
@@ -4701,3 +4858,40 @@ async def test_an_expert_run_on_the_retired_ideogram_key_reaches_validation(
             )
         },
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["QUEUED", "COMPLETED"])
+async def test_a_failed_read_for_the_closing_event_does_not_fail_the_stop(
+    mocker: MockerFixture, caplog: pytest.LogCaptureFixture, status: str
+):
+    """The run has ended once its status reads or is written as such, so a read
+    that fails after that loses only the event, and is logged."""
+    from backend.data.execution import ExecutionStatus
+    from backend.executor import utils
+
+    mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_queue",
+        return_value=mocker.AsyncMock(),
+    )
+    store = mocker.patch("backend.executor.utils.execution_db")
+    store.get_graph_execution_status = mocker.AsyncMock(
+        return_value=ExecutionStatus(status)
+    )
+    store.update_graph_execution_status = mocker.AsyncMock(return_value=True)
+    store.get_graph_execution_meta = mocker.AsyncMock(
+        side_effect=ConnectionError("database unavailable")
+    )
+    bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
+    bus.return_value.publish = mocker.AsyncMock()
+
+    with caplog.at_level(logging.WARNING, logger=utils.__name__):
+        await utils.stop_graph_execution(
+            user_id="u", graph_exec_id="run-1", cascade=False
+        )
+
+    bus.return_value.publish.assert_not_awaited()
+    assert [r.levelno for r in caplog.records if "run-1" in r.getMessage()] == [
+        logging.WARNING
+    ]
