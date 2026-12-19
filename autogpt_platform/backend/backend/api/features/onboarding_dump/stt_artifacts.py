@@ -26,6 +26,19 @@ STT_ARTIFACT_PHRASES = frozenset(
         "music",
         "applause",
         "subtitles by the amara org community",
+        "vielen dank fürs zuschauen",
+        "danke fürs zuschauen",
+        "谢谢观看",
+        "感謝收看",
+        "感谢观看",
+        "中文字幕由 amara org 社区提供",
+        "おやすみなさい",
+        "ご視聴ありがとうございました",
+        "dziękuję za uwagę",
+        "merci d avoir regardé",
+        "gracias por ver el video",
+        "grazie per la visione",
+        "시청해 주셔서 감사합니다",
     }
 )
 _NON_WORD = re.compile(r"[\W_]+")
