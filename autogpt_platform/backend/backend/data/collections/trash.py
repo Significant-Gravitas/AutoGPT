@@ -14,7 +14,7 @@ from prisma.models import (
     CollectionRowNote,
 )
 
-from backend.data.db import query_raw_with_schema, transaction
+from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
 from backend.util.json import SafeJson
 
 from . import paging, titles
@@ -154,6 +154,19 @@ async def forget(tx: Any, user_id: str, ids: list[str], *, keep_record: bool) ->
     )
     await CollectionDeletedRow.prisma(tx).delete_many(
         where={"userId": user_id, "id": {"in": ids}}
+    )
+
+
+async def stand_alone(tx: Any, user_id: str, collection_id: str) -> None:
+    """Kept rows elsewhere that went with a row of the collection, each made a
+    deleted row of its own, as the collection and its kept rows go."""
+    await execute_raw_with_schema(
+        'UPDATE {schema_prefix}"CollectionDeletedRow" SET "topId" = "id", "top" = true '
+        'WHERE "userId" = $1 AND "collectionId" <> $2 AND "topId" IN (SELECT "id" '
+        'FROM {schema_prefix}"CollectionDeletedRow" WHERE "collectionId" = $2)',
+        user_id,
+        collection_id,
+        client=tx,
     )
 
 

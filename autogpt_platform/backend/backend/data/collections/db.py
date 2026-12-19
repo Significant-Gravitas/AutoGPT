@@ -950,6 +950,7 @@ async def delete_collection(user_id: str, collection: str) -> bool:
                 f"{', '.join(pointing)} link to '{found.name}'; remove "
                 f"{'that field' if len(pointing) == 1 else 'those fields'} first"
             )
+        await trash.stand_alone(tx, user_id, found.id)
         deleted = await Collection.prisma(tx).delete_many(
             where={"id": found.id, "userId": user_id}
         )

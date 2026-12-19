@@ -286,6 +286,14 @@ async def test_a_row_that_went_with_another_comes_back_only_with_it(
     with pytest.raises(CollectionError, match="restore that one instead"):
         await db.restore_deleted(user_id, ledger["invoices"], line.id)
     assert (await db.deleted_rows(user_id, ledger["lines"])).total == 0
+    # Once that row's collection is deleted, each comes back on its own.
+    for collection, name in (("Lines", "invoice"), ("Payments", "invoices")):
+        await db.change_schema(
+            user_id, collection, SchemaChange(remove_fields=[name]), writer=OWNER
+        )
+    assert await db.delete_collection(user_id, "Invoices") is True
+    assert (await db.deleted_rows(user_id, ledger["lines"])).total == 2
+    assert (await db.restore_deleted(user_id, ledger["lines"], line.id)).restored == 1
 
 
 async def test_rows_kept_past_30_days_are_purged_with_their_history(
