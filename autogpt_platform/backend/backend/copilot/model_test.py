@@ -1975,7 +1975,11 @@ async def test_save_session_to_db_backfill_failure_keeps_flag_set(
 
 
 def _make_paginated_response(
-    *, has_more: bool, message_count: int, loaded_bytes: int = 0
+    *,
+    has_more: bool,
+    message_count: int,
+    loaded_bytes: int = 0,
+    cut_by: str | None = None,
 ):
     """Build a PaginatedMessages stub for _get_session_from_db tests."""
     from datetime import UTC, datetime
@@ -2000,19 +2004,27 @@ def _make_paginated_response(
         oldest_sequence=messages[0].sequence if messages else None,
         session=info,
         loaded_bytes=loaded_bytes,
+        cut_by=cut_by,
     )
 
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
-    ("row_cap", "loaded_bytes", "limit", "size"),
-    [(3, 1_000, "chat_history_rows", 3), (1_000, 4_194_304, "chat_history_bytes", 0)],
+    ("row_cap", "loaded_bytes", "cut_by", "limit", "size"),
+    [
+        (3, 1_000, "rows", "chat_history_rows", 3),
+        (1_000, 4_194_304, "bytes", "chat_history_bytes", 0),
+        # A byte-cut page an expansion carried up to the row cap: the row count
+        # says rows and the recorded cap says bytes, which is the true one.
+        (3, 2_000, "bytes", "chat_history_bytes", 0),
+    ],
 )
 async def test_get_session_from_db_reports_the_cap_that_cut_the_page(
     mocker: MockerFixture,
     caplog: pytest.LogCaptureFixture,
     row_cap: int,
     loaded_bytes: int,
+    cut_by: str,
     limit: str,
     size: int,
 ) -> None:
@@ -2023,7 +2035,7 @@ async def test_get_session_from_db_reports_the_cap_that_cut_the_page(
     from .model import _get_session_from_db
 
     page = _make_paginated_response(
-        has_more=True, message_count=3, loaded_bytes=loaded_bytes
+        has_more=True, message_count=3, loaded_bytes=loaded_bytes, cut_by=cut_by
     )
     mock_db = mocker.MagicMock()
     mock_db.get_chat_messages_paginated = mocker.AsyncMock(return_value=page)

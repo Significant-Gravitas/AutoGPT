@@ -522,6 +522,40 @@ async def test_expansions_fetch_within_what_the_page_left_of_the_budget(
 
 
 @pytest.mark.asyncio
+async def test_a_scan_that_stops_part_way_is_charged_for_its_kept_rows(
+    mock_db: tuple[AsyncMock, AsyncMock],
+):
+    """A batch the scan stops part-way through pays for the rows it keeps: the
+    page must not be charged for the rows left behind the stopping one."""
+    find_first, find_many = mock_db
+    find_first.return_value = _make_session(messages=[_make_msg(9, role="tool")])
+    find_many.side_effect = [
+        [
+            _make_msg(8, role="tool"),
+            _make_msg(7, role="assistant"),
+            _make_msg(6, role="user"),
+        ]
+    ]
+    # The page, then the batch of three, then that same window bounded to the two
+    # rows the scan keeps.
+    sized = AsyncMock(
+        side_effect=[
+            _Fit(51, True, 1_000),
+            _Fit(3, False, 3_000),
+            _Fit(3, False, 2_000),
+        ]
+    )
+
+    with patch("backend.copilot.db._newest_rows_within", sized):
+        page = await get_chat_messages_paginated(SESSION_ID, limit=50)
+
+    assert page is not None
+    assert [m.sequence for m in page.messages] == [7, 8, 9]
+    assert [call.kwargs.get("keep") for call in sized.await_args_list] == [50, None, 2]
+    assert page.loaded_bytes == 3_000
+
+
+@pytest.mark.asyncio
 async def test_boundary_scan_reaches_the_owner_once_the_budget_is_spent(
     mock_db: tuple[AsyncMock, AsyncMock],
 ):

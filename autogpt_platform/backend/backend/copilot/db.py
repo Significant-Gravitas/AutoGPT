@@ -62,9 +62,11 @@ class PaginatedMessages(BaseModel):
     has_more: bool
     oldest_sequence: int | None
     session: ChatSessionInfo
-    # Stored bytes of the rows loaded. At or over MAX_LOADED_CHAT_MESSAGE_BYTES
-    # the byte cap cut the page; below it the row cap did.
+    # Stored bytes of the rows loaded.
     loaded_bytes: int = 0
+    # Which cap ended the page, read before any expansion: an expansion reads on
+    # past a spent budget, so it can carry a byte-cut page up to the row cap.
+    cut_by: Literal["rows", "bytes"] | None = None
 
 
 # Cap on messages eagerly loaded with a session. Set above the realistic p99
@@ -280,8 +282,10 @@ async def get_chat_messages_paginated(
     harmlessly populated.
 
     Every pattern is also capped at ``MAX_LOADED_CHAT_MESSAGE_BYTES`` of stored
-    messages, expansions included: only the newest rows that fit are fetched,
-    so the byte cap engaging looks to callers exactly like the row cap engaging.
+    messages: only the newest rows that fit are fetched, so the byte cap
+    engaging looks to callers exactly like the row cap engaging.  The two
+    expansions are the exception: each reads on past a spent budget to reach its
+    stopping row, so an expanded page can exceed that cap.
 
     ``message_sequences`` selects exact message numbers within any bounds;
     tool-pair and visibility expansion are disabled for this selection.
@@ -327,6 +331,7 @@ async def get_chat_messages_paginated(
     session_info = ChatSessionInfo.from_db(session)
     results = list(session.Messages) if session.Messages else []
     has_more = fit.cut or len(results) > limit
+    cut_by = "bytes" if fit.cut else "rows" if len(results) > limit else None
     results = results[:limit]
     # Reverse DESC → ASC so callers see oldest-first.
     results.reverse()
@@ -352,6 +357,7 @@ async def get_chat_messages_paginated(
         oldest_sequence=messages[0].sequence if messages else None,
         session=session_info,
         loaded_bytes=MAX_LOADED_CHAT_MESSAGE_BYTES - budget_left,
+        cut_by=cut_by,
     )
 
 
@@ -440,7 +446,8 @@ async def _scan_back(
     Fetched a budget's worth at a time, and on past an exhausted budget: a page
     that stops mid-tool-group, or that renders no message at all, is malformed
     whatever it cost, so reaching *stop* outranks the byte cap the way the
-    one-row floor in :func:`_newest_rows_within` already does.
+    one-row floor in :func:`_newest_rows_within` already does.  A batch *stop*
+    ends part-way is charged for its kept rows alone.
     """
     where: ChatMessageWhereInput = {"sessionId": session_id}
     if user_id is not None:
@@ -451,7 +458,6 @@ async def _scan_back(
         fit = await _newest_rows_within(
             session_id, limit - len(scanned), {"lt": oldest}, budget
         )
-        budget -= fit.size
         rows = await PrismaChatMessage.prisma().find_many(
             where={**where, "sequence": {"lt": oldest}},
             order={"sequence": "desc"},
@@ -459,10 +465,20 @@ async def _scan_back(
         )
         if not rows:
             return scanned, budget
-        for row in rows:
-            scanned.append(row)
-            if stop(row):
-                return scanned, budget
+        hit = next((i for i, row in enumerate(rows, 1) if stop(row)), 0)
+        kept = hit or len(rows)
+        scanned += rows[:kept]
+        if kept == len(rows):
+            budget -= fit.size
+        else:
+            # One more sizing over the same window, bounded to the rows kept:
+            # the batch's own total would charge the page for rows left behind.
+            prefix = await _newest_rows_within(
+                session_id, len(rows), {"lt": oldest}, budget, keep=kept
+            )
+            budget -= prefix.size
+        if hit:
+            return scanned, budget
         oldest = rows[-1].sequence
     return scanned, budget
 

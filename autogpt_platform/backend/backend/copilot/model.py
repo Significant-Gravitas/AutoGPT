@@ -1187,8 +1187,9 @@ async def _get_session_from_db(session_id: str) -> ChatSession | None:
         return None
 
     if page.has_more:
-        # A page short of the row cap was cut by the byte budget instead.
-        at_row_cap = len(page.messages) >= MAX_LOADED_CHAT_MESSAGES
+        # The cap the loader recorded, not the row count: an expansion can
+        # carry a byte-cut page up to the row cap after the cut.
+        at_row_cap = page.cut_by == "rows"
         report_limit_hit(
             "chat_history_rows" if at_row_cap else "chat_history_bytes",
             len(page.messages) if at_row_cap else page.loaded_bytes,
