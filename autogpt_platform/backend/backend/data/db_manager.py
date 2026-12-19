@@ -1,7 +1,7 @@
 import logging
 import time
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager
 from typing import TYPE_CHECKING, Concatenate, ParamSpec, TypeVar, cast
 
 from prisma.enums import ContentType
@@ -130,6 +130,7 @@ from backend.data.briefing_data import (
     get_briefing_credit_balance,
     get_top_scored_runs,
 )
+from backend.data.cookie_consent import get_cookie_marketing_consent
 from backend.data.credit import (
     UsageTransactionMetadata,
     get_recent_daily_spend,
@@ -137,6 +138,7 @@ from backend.data.credit import (
     reconcile_stripe_tier_for_user,
     sync_subscription_from_stripe,
 )
+from backend.data.db_errors import tracking_writes
 from backend.data.execution import (
     create_graph_execution,
     get_block_error_stats,
@@ -370,6 +372,7 @@ class DatabaseManager(AppService):
     async def lifespan(self, app: "FastAPI"):
         async with super().lifespan(app):
             logger.info(f"[{self.service_name}] ⏳ Connecting to Database...")
+            db.bound_pool_wait(db.DATABASE_MANAGER_POOL_WAIT_SECONDS)
             await db.connect()
 
             # Load the block registry before serving. The first RPC that needs a
@@ -401,6 +404,12 @@ class DatabaseManager(AppService):
             raise UnhealthyServiceError(f"Database health check failed: {e}")
 
         return await super().health_check()
+
+    def answering_a_call(self) -> AbstractContextManager[None]:
+        """Each call is answered tracking its writes: once one has landed, a
+        busy pool is the call's error rather than "ask again", since sent
+        again the call would write it twice (`db_errors.tracking_writes`)."""
+        return tracking_writes()
 
     @classmethod
     def get_port(cls) -> int:
@@ -479,6 +488,8 @@ class DatabaseManager(AppService):
     list_trials_ending_unrenewed = _(list_trials_ending_unrenewed)
     sync_subscription_from_stripe = _(sync_subscription_from_stripe)
     record_subscription_trial_cost = _(record_subscription_trial_cost)
+    # The trial notices re-assert it on the events Meta is sent.
+    get_cookie_marketing_consent = _(get_cookie_marketing_consent)
     # Exposed so Prisma-less workers (scheduler, copilot-executor) can build a
     # full flag context — see backend/util/feature_flag/__init__.py.
     get_auth_user_flag_fields = _(get_auth_user_flag_fields)
@@ -1118,6 +1129,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     list_trials_ending_unrenewed = d.list_trials_ending_unrenewed
     sync_subscription_from_stripe = d.sync_subscription_from_stripe
     record_subscription_trial_cost = d.record_subscription_trial_cost
+    get_cookie_marketing_consent = d.get_cookie_marketing_consent
     get_auth_user_flag_fields = d.get_auth_user_flag_fields
     is_auth_user_banned = d.is_auth_user_banned
     is_account_closed = d.is_account_closed
