@@ -1,0 +1,246 @@
+"""Tests for the memory health checks (``health.py``)."""
+
+import logging
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import openai
+import pytest
+
+from backend.copilot.graphiti import health
+
+
+@pytest.fixture(autouse=True)
+def _fresh_state():
+    health.reset_for_tests()
+    yield
+    health.reset_for_tests()
+
+
+def _config(
+    *,
+    embedder_key: str = "",
+    embedder_url: str | None = None,
+    llm_key: str = "llm-key",
+    model: str = "text-embedding-3-small",
+) -> MagicMock:
+    cfg = MagicMock()
+    cfg.resolve_embedder_api_key.return_value = embedder_key
+    cfg.resolve_embedder_base_url.return_value = embedder_url
+    cfg.resolve_llm_api_key.return_value = llm_key
+    cfg.embedder_model = model
+    return cfg
+
+
+def _rejected() -> openai.AuthenticationError:
+    return openai.AuthenticationError(
+        "bad key",
+        response=httpx.Response(401, request=httpx.Request("POST", "http://x")),
+        body=None,
+    )
+
+
+class TestSetupProblem:
+    def test_no_embedder_key_against_openai_is_a_problem(self):
+        with patch.object(health, "graphiti_config", _config()):
+            assert health.embedder_setup_problem() == health.MISSING_EMBEDDER_KEY
+            assert health.setup_problem() == health.MISSING_EMBEDDER_KEY
+
+    def test_an_embedder_key_is_fine(self):
+        with patch.object(health, "graphiti_config", _config(embedder_key="k")):
+            assert health.embedder_setup_problem() is None
+            assert health.setup_problem() is None
+
+    def test_a_local_embeddings_server_needs_no_key(self):
+        with patch.object(
+            health, "graphiti_config", _config(embedder_url="http://localhost:11434/v1")
+        ):
+            assert health.embedder_setup_problem() is None
+
+    def test_no_extraction_key_is_a_problem(self):
+        cfg = _config(embedder_key="k", llm_key="")
+        with patch.object(health, "graphiti_config", cfg):
+            assert health.llm_setup_problem() == health.MISSING_LLM_KEY
+            assert health.setup_problem() == health.MISSING_LLM_KEY
+
+    def test_the_messages_name_the_setting_to_change(self):
+        assert "OPENAI_API_KEY" in health.MISSING_EMBEDDER_KEY
+        assert "OPEN_ROUTER_API_KEY" in health.MISSING_LLM_KEY
+
+
+class TestRejectedKey:
+    def test_a_401_is_recognised(self):
+        assert health.is_rejected_key(_rejected())
+
+    def test_a_401_that_was_wrapped_is_recognised(self):
+        try:
+            try:
+                raise _rejected()
+            except openai.AuthenticationError as inner:
+                raise RuntimeError("search failed") from inner
+        except RuntimeError as outer:
+            assert health.is_rejected_key(outer)
+
+    def test_another_failure_is_not(self):
+        assert not health.is_rejected_key(RuntimeError("down"))
+
+    def test_a_cyclic_chain_ends(self):
+        a, b = RuntimeError("a"), RuntimeError("b")
+        a.__cause__, b.__cause__ = b, a
+        assert not health.is_rejected_key(a)
+
+
+class TestFailureMessage:
+    def test_setup_problem_wins(self):
+        with patch.object(health, "graphiti_config", _config()):
+            assert health.failure_message(RuntimeError("x")) == (
+                health.MISSING_EMBEDDER_KEY
+            )
+
+    def test_a_rejected_key_is_named(self):
+        with patch.object(health, "graphiti_config", _config(embedder_key="k")):
+            assert health.failure_message(_rejected()) == health.REJECTED_KEY
+
+    def test_anything_else_stays_generic(self):
+        with patch.object(health, "graphiti_config", _config(embedder_key="k")):
+            assert health.failure_message(RuntimeError("x")) == (
+                health.GENERIC_UNAVAILABLE
+            )
+            assert health.failure_message() == health.GENERIC_UNAVAILABLE
+
+
+class TestLogging:
+    def test_a_key_problem_is_logged_once_per_interval(self, caplog):
+        with patch.object(health, "graphiti_config", _config()):
+            with caplog.at_level(logging.ERROR, logger=health.logger.name):
+                health.log_ingest_failure(RuntimeError("x"))
+                health.log_ingest_failure(RuntimeError("x"))
+        assert len(caplog.records) == 1
+        assert "OPENAI_API_KEY" in caplog.records[0].getMessage()
+
+    def test_it_logs_again_after_the_interval(self, caplog):
+        with (
+            patch.object(health, "graphiti_config", _config()),
+            patch.object(health.time, "monotonic", side_effect=[0.0, 1000.0]),
+            caplog.at_level(logging.ERROR, logger=health.logger.name),
+        ):
+            health.log_ingest_failure(RuntimeError("x"))
+            health.log_ingest_failure(RuntimeError("x"))
+        assert len(caplog.records) == 2
+
+    def test_other_failures_are_not_added(self, caplog):
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            caplog.at_level(logging.ERROR, logger=health.logger.name),
+        ):
+            health.log_ingest_failure(RuntimeError("x"))
+        assert caplog.records == []
+
+    def test_a_rejected_key_is_logged(self, caplog):
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            caplog.at_level(logging.ERROR, logger=health.logger.name),
+        ):
+            health.log_ingest_failure(_rejected())
+        assert len(caplog.records) == 1
+
+    def test_startup_logs_a_missing_key_and_stays_quiet_when_set(self, caplog):
+        with caplog.at_level(logging.ERROR, logger=health.logger.name):
+            with patch.object(health, "graphiti_config", _config(embedder_key="k")):
+                health.log_startup_problem()
+            assert caplog.records == []
+            with patch.object(health, "graphiti_config", _config()):
+                health.log_startup_problem()
+        assert len(caplog.records) == 1
+
+
+def _openai_client(create: AsyncMock) -> MagicMock:
+    client = MagicMock()
+    client.embeddings.create = create
+    client.close = AsyncMock()
+    return client
+
+
+class TestProbeEmbedder:
+    @pytest.mark.asyncio
+    async def test_no_key_answers_without_a_request(self):
+        with (
+            patch.object(health, "graphiti_config", _config()),
+            patch.object(health.openai, "AsyncOpenAI") as factory,
+        ):
+            result = await health.probe_embedder()
+        assert result.status == "missing_key"
+        factory.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_working_key_is_ok(self):
+        client = _openai_client(AsyncMock(return_value=object()))
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(health.openai, "AsyncOpenAI", return_value=client),
+        ):
+            result = await health.probe_embedder()
+        assert (result.status, result.message) == ("ok", None)
+        client.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_rejected_key_is_reported(self):
+        client = _openai_client(AsyncMock(side_effect=_rejected()))
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="bad")),
+            patch.object(health.openai, "AsyncOpenAI", return_value=client),
+        ):
+            result = await health.probe_embedder()
+        assert result.status == "rejected"
+        assert result.message == health.REJECTED_KEY
+
+    @pytest.mark.asyncio
+    async def test_an_unreachable_service_is_reported_not_raised(self):
+        client = _openai_client(AsyncMock(side_effect=ConnectionError("no route")))
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(health.openai, "AsyncOpenAI", return_value=client),
+        ):
+            result = await health.probe_embedder()
+        assert result.status == "unreachable"
+        assert "ConnectionError" in (result.message or "")
+        assert "no route" not in (result.message or "")
+
+    @pytest.mark.asyncio
+    async def test_the_result_is_reused_for_a_minute(self):
+        create = AsyncMock(return_value=object())
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(
+                health.openai, "AsyncOpenAI", return_value=_openai_client(create)
+            ),
+        ):
+            first = await health.probe_embedder()
+            second = await health.probe_embedder()
+        assert first is second
+        create.assert_awaited_once()
+
+
+class TestProbeDatabase:
+    @pytest.mark.asyncio
+    async def test_a_database_that_answers_is_fine(self):
+        client = MagicMock()
+        client.list_graphs = AsyncMock(return_value=[])
+        client.aclose = AsyncMock()
+        with patch(
+            "backend.copilot.graphiti.falkordb_connect.build_off_loop",
+            AsyncMock(return_value=client),
+        ):
+            assert await health.probe_database() is None
+        client.aclose.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_database_that_does_not_answer_gets_a_plain_message(self):
+        with patch(
+            "backend.copilot.graphiti.falkordb_connect.build_off_loop",
+            AsyncMock(side_effect=ConnectionError("refused")),
+        ):
+            message = await health.probe_database()
+        assert message is not None
+        assert "FalkorDB" in message
+        assert "refused" not in message

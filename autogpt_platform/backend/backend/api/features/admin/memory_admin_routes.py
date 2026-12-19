@@ -10,6 +10,7 @@ accepts ``user_id="me"`` and resolves to the caller's user id via
 ``X-Act-As-User-Id`` header for cross-user inspection).
 """
 
+import asyncio
 import logging
 import uuid as _uuid
 from datetime import datetime
@@ -38,6 +39,11 @@ from backend.copilot.dream.ratification import RatificationResult
 from backend.copilot.dream.schemas import DreamPassResult
 from backend.copilot.dream.store import read_dream_pass, read_user_passes
 from backend.copilot.graphiti.falkordb_driver import open_driver
+from backend.copilot.graphiti.health import (
+    llm_setup_problem,
+    probe_database,
+    probe_embedder,
+)
 from backend.copilot.graphiti.recall import live_fact_predicate
 from backend.copilot.graphiti.scope import MemoryScope
 from backend.data.dream_pass_models import DreamPassRecord
@@ -56,6 +62,21 @@ router = APIRouter(
 # ---------------------------------------------------------------------------
 # Response models
 # ---------------------------------------------------------------------------
+
+
+class MemoryHealthCheck(BaseModel):
+    """One thing memory needs, and whether it works."""
+
+    name: str
+    ok: bool
+    message: str | None = None
+
+
+class MemoryHealthResponse(BaseModel):
+    """Whether memory can save and search right now."""
+
+    healthy: bool
+    checks: list[MemoryHealthCheck]
 
 
 class MemoryOverview(BaseModel):
@@ -390,6 +411,37 @@ async def _get_memory_overview_impl(
         mentions_edges=mentions,
         communities=communities,
     )
+
+
+@router.get("/health", response_model=MemoryHealthResponse)
+async def get_memory_health() -> MemoryHealthResponse:
+    """Can memory work? Checks the database, the embeddings key (with one
+    tiny real request, cached for a minute) and the extraction key.
+
+    The keys are read from this process's settings; the copilot executor
+    that runs memory is configured from the same environment.
+    """
+    database_problem, embedder = await asyncio.gather(
+        probe_database(), probe_embedder()
+    )
+    checks = [
+        MemoryHealthCheck(
+            name="Memory database",
+            ok=database_problem is None,
+            message=database_problem,
+        ),
+        MemoryHealthCheck(
+            name="Embeddings (search and saving)",
+            ok=embedder.status == "ok",
+            message=embedder.message,
+        ),
+        MemoryHealthCheck(
+            name="Fact extraction",
+            ok=llm_setup_problem() is None,
+            message=llm_setup_problem(),
+        ),
+    ]
+    return MemoryHealthResponse(healthy=all(c.ok for c in checks), checks=checks)
 
 
 @router.get("/{user_id}/overview", response_model=MemoryOverview)

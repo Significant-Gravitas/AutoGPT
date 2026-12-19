@@ -25,6 +25,7 @@ from backend.util.background import spawn_background_task
 
 from . import marked_write
 from .client import ensure_indices_once, get_graphiti_client
+from .health import log_ingest_failure
 from .memory_model import MemoryStatus
 from .recall_citations import Citations, rests_on_a_forget
 from .recall_ingest import previous_episode_uuids
@@ -368,13 +369,14 @@ async def _ingestion_worker(user_id: str, group_id: str, queue: asyncio.Queue) -
                     payload.get("group_id"),
                     group_id,
                 )
-            except Exception:
+            except Exception as exc:
                 _count_failed(completion)
                 logger.warning(
                     "Graphiti ingestion failed for user %s",
                     user_id[:12],
                     exc_info=True,
                 )
+                log_ingest_failure(exc)
             finally:
                 queue.task_done()
                 # Signal completion for the enqueuer's drain barrier even on
