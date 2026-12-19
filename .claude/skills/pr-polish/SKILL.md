@@ -63,6 +63,8 @@ while round < _MAX_ROUNDS:
     if findings.total == 0:
         break  # no new findings → go to polish polling
     invoke_skill("pr-address", PR)  # resolves every unresolved thread + CI failure
+    if pr-address stopped on a check it cannot clear:
+        stop and report that check to the user
 # Post-loop: polish polling (see below).
 polish_polling(PR)
 ```
@@ -148,6 +150,8 @@ while clean_polls < required_clean:
     ci = fetch_check_runs(PR)
     if any ci.conclusion in NON_SUCCESS_TERMINAL:
         invoke_skill("pr-address", PR)  # address failures + any new comments
+        if pr-address stopped on a check it cannot clear:
+            stop and report that check to the user
         baseline = snapshot_state(PR)   # reset — push during address invalidates old baseline
         clean_polls = 0
         continue
@@ -160,6 +164,8 @@ while clean_polls < required_clean:
     new_reviews = diff_against_baseline(reviews)
     if threads or new_issue_comments or new_reviews:
         invoke_skill("pr-address", PR)
+        if pr-address stopped on a check it cannot clear:
+            stop and report that check to the user
         baseline = snapshot_state(PR)   # reset — the address loop just dealt with these,
                                         # otherwise they stay "new" relative to the old baseline forever
         clean_polls = 0

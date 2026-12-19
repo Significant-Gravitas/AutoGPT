@@ -283,7 +283,7 @@ After pushing, poll for **both** CI status and new comments in a single loop. Do
 ```bash
 gh pr checks {N} --repo Significant-Gravitas/AutoGPT --json bucket,name,link
 ```
-   Parse the results: if every check has `bucket` of `"pass"` or `"skipping"`, CI is green. If any has `"fail"`, CI has failed. Otherwise CI is still pending.
+   Parse the results: if every check has `bucket` of `"pass"` or `"skipping"`, CI is green. If any has `"fail"`, CI has failed. If any has `"cancel"`, a check was cancelled; waiting does not make it successful. Otherwise CI is still pending.
 
 2. Check for merge conflicts:
 ```bash
@@ -321,6 +321,7 @@ gh pr view {N} --repo Significant-Gravitas/AutoGPT --json mergeable --jq '.merge
 | Mergeability is `UNKNOWN` | GitHub is still computing mergeability. Sleep 30 seconds, then restart polling from the top. |
 | New comments detected | Address them (fix → commit → push → reply). After pushing, re-fetch all comments to update your baseline, then restart this polling loop from the top (new commits invalidate CI status). |
 | CI failed (bucket == "fail") | Get failed check links: `gh pr checks {N} --repo Significant-Gravitas/AutoGPT --json bucket,link --jq '.[] \| select(.bucket == "fail") \| .link'`. Extract run ID from link (format: `.../actions/runs/<run-id>/job/...`), read logs with `gh run view <run-id> --repo Significant-Gravitas/AutoGPT --log-failed`. Fix → commit → push → restart polling. |
+| A check was cancelled (bucket == "cancel") | Cancellation alone does not identify a code failure. Get its link with the command above, using `select(.bucket == "cancel")`. Once its run has completed, rerun it one time with `gh run rerun <run-id> --repo Significant-Gravitas/AutoGPT`, then restart polling. If the check is cancelled again, the rerun is refused, or the link is not an Actions run, stop and tell the user which check is blocking the PR. |
 | CI green + no new comments, but a requested `/review` is unanswered | The bot is still working — quiet polls are exactly what that looks like. Keep polling; do **not** count these as the quiet polls below. See "Waiting on a requested review". |
 | CI green + no new comments | **Do not exit immediately.** Bots (coderabbitai, sentry) often post reviews shortly after CI settles. Continue polling for **2 more cycles (60s)** after CI goes green. Only exit after 2 consecutive green+quiet polls. |
 | CI pending + no new comments | Sleep 30 seconds, then poll again. |
