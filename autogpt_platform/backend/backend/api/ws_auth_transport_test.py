@@ -118,7 +118,7 @@ async def test_auth_failure_reaches_the_client_as_a_close_frame(
     track_connection = Mock()
     monkeypatch.setattr(ws_api, "update_websocket_connections", track_connection)
 
-    async with connect(url, open_timeout=3, close_timeout=1) as websocket:
+    async with connect(url, open_timeout=_HANG_SECONDS, close_timeout=1) as websocket:
         if failure == "missing-token":
             await websocket.send(json.dumps({"method": "heartbeat", "data": "ping"}))
         elif failure == "binary-frame":
@@ -126,7 +126,7 @@ async def test_auth_failure_reaches_the_client_as_a_close_frame(
         else:
             await websocket.send(_auth_frame())
         with pytest.raises(ConnectionClosedError) as closed:
-            await asyncio.wait_for(websocket.recv(), timeout=3)
+            await asyncio.wait_for(websocket.recv(), timeout=_HANG_SECONDS)
         assert closed.value.rcvd is not None
         assert closed.value.rcvd.code == code
         assert closed.value.rcvd.reason == reason
@@ -207,11 +207,12 @@ async def test_valid_socket_is_accepted_once_and_serves_heartbeats(
     monkeypatch.setattr(ws_api, "parse_jwt_token_async", parse)
     monkeypatch.setattr(ws_api, "require_active_auth_session", AsyncMock())
     target = url if token_in == "first-message" else f"{url}?token=wire-test"
-    async with connect(target, open_timeout=3) as websocket:
+    async with connect(target, open_timeout=_HANG_SECONDS) as websocket:
         if token_in == "first-message":
             await websocket.send(_auth_frame())
         await websocket.send(json.dumps({"method": "heartbeat"}))
-        response = json.loads(await asyncio.wait_for(websocket.recv(), timeout=3))
+        frame = await asyncio.wait_for(websocket.recv(), timeout=_HANG_SECONDS)
+        response = json.loads(frame)
         assert response == {"method": "heartbeat", "data": "pong", "success": True}
         assert len(manager.active_connections) == 1
         parse.assert_awaited_once_with("wire-test")
@@ -220,7 +221,7 @@ async def test_valid_socket_is_accepted_once_and_serves_heartbeats(
         while manager.active_connections:
             await asyncio.sleep(0.01)
 
-    await asyncio.wait_for(wait_until_disconnected(), timeout=3)
+    await asyncio.wait_for(wait_until_disconnected(), timeout=_HANG_SECONDS)
 
 
 async def test_a_full_server_refuses_a_first_message_sign_in_with_1013(
