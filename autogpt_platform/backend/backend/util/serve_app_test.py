@@ -156,8 +156,6 @@ async def serve(
     monkeypatch.setattr(
         uvicorn, "run", lambda app, **kwargs: runs.append((app, kwargs))
     )
-    # AgentServer.run() turns asyncio debug on for local runs; undo it after.
-    monkeypatch.setenv("PYTHONASYNCIODEBUG", "")
     # Nor a metrics listener of its own, which would outlive the test.
     monkeypatch.setenv(METRICS_ENV_VAR, "false")
     process.run()
