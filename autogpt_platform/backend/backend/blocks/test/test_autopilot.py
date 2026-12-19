@@ -21,7 +21,11 @@ from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
 from backend.data.execution import ExecutionContext
 
 
-def _make_context(user_id: str = "test-user-123") -> ExecutionContext:
+def _make_context(
+    user_id: str = "test-user-123",
+    organization_id: str | None = None,
+    team_id: str | None = None,
+) -> ExecutionContext:
     """Helper to build an ExecutionContext for tests."""
     return ExecutionContext(
         user_id=user_id,
@@ -30,6 +34,8 @@ def _make_context(user_id: str = "test-user-123") -> ExecutionContext:
         graph_version=1,
         node_id="node-1",
         node_exec_id="nexec-1",
+        organization_id=organization_id,
+        team_id=team_id,
     )
 
 
@@ -394,7 +400,9 @@ class TestRecoveryEnqueue:
             tools=["web_fetch"],
             tools_exclude=False,
         )
-        ctx = _make_context()
+        # A real pair, so the assertion below pins the run's tenancy instead of
+        # passing for a call site that hardcoded two Nones.
+        ctx = _make_context(organization_id="run-org", team_id="run-team")
 
         with patch("backend.blocks.autopilot._enqueue_for_recovery") as mock_enqueue:
             mock_enqueue.return_value = None
@@ -409,6 +417,8 @@ class TestRecoveryEnqueue:
             "do work",
             False,
             permissions=CopilotPermissions(tools=["web_fetch"], tools_exclude=False),
+            organization_id=ctx.organization_id,
+            team_id=ctx.team_id,
         )
 
     @pytest.mark.asyncio
@@ -612,9 +622,14 @@ async def test_a_recovered_turn_starts_like_any_turn_under_the_blocks_filter():
     filter the first run had, ``render_ui`` still withheld."""
     schedule_turn = AsyncMock()
     session = AsyncMock(return_value=MagicMock())
+    # Unstubbed, the membership read on the entry's pair reaches the live
+    # database manager, whose retries hold the suite for the best part of an hour.
+    orgs = MagicMock()
+    orgs.is_active_member = AsyncMock(return_value=True)
     with (
         patch("backend.copilot.executor.utils.schedule_turn", schedule_turn),
         patch("backend.copilot.model.get_chat_session", session),
+        patch("backend.copilot.model.orgs_db", return_value=orgs),
     ):
         await _enqueue_for_recovery(
             "sess-1",
@@ -622,6 +637,8 @@ async def test_a_recovered_turn_starts_like_any_turn_under_the_blocks_filter():
             "resume",
             dry_run=False,
             permissions=CopilotPermissions(tools=["web_fetch"], tools_exclude=False),
+            organization_id="run-org",
+            team_id="run-team",
         )
     call = schedule_turn.await_args
     assert call is not None

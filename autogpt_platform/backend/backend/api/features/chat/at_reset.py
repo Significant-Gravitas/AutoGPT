@@ -26,7 +26,7 @@ from backend.copilot.at_reset import (
 )
 from backend.copilot.at_reset_lock import at_reset_job_lock
 from backend.copilot.continuation import RESUMED_AT_RESET_NOTE, as_model_prompt
-from backend.copilot.model import ChatSessionInfo
+from backend.copilot.model import ChatSessionInfo, resolve_session_tenancy
 from backend.copilot.rate_limit import RateLimitUnavailable, enforce_payment_paywall
 from backend.executor.scheduler import CopilotTurnJobInfo, SchedulerClient
 from backend.util.clients import get_scheduler_client
@@ -110,6 +110,9 @@ async def schedule_at_reset(
     session = await _validate_and_get_writable_session(session_id, user_id)
     run_at = await _run_at(user_id, session, request.kind)
     job_id = at_reset_schedule_id(request.kind, session_id)
+    turn_org_id, turn_team_id = await resolve_session_tenancy(
+        session, ctx.org_id, ctx.team_id
+    )
     async with _holding(job_id):
         message = (
             await _joined_with_waiting_send(user_id, session_id, request.message)
@@ -124,8 +127,8 @@ async def schedule_at_reset(
             # The budget windows reset in UTC.
             user_timezone="UTC",
             # Anchored on the session, as for a message sent now.
-            organization_id=session.organization_id or ctx.org_id,
-            team_id=session.team_id if session.organization_id else ctx.team_id,
+            organization_id=turn_org_id,
+            team_id=turn_team_id,
             expert_id=session.expert_id,
             purpose=request.kind,
             schedule_id=job_id,

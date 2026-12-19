@@ -33,6 +33,7 @@ from .model import (
     LocalExecutionTargetMetadata,
     PublicChatSessionMetadata,
     Usage,
+    _get_session_from_cache,
     _get_session_from_db,
     _save_session_to_db,
     append_and_save_message,
@@ -354,6 +355,74 @@ async def test_an_unreadable_stored_mode_leaves_the_cache_empty(
         await upsert_chat_session(s)
 
     assert await _get_session_from_cache(s.session_id) is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_turns_own_tenancy_does_not_become_the_cached_anchor(
+    setup_test_user, test_user_id
+):
+    """The row is the tenancy anchor, so a turn running in the owner's default
+    pair must not leave that pair in the cache, which is where the next turn
+    reads the session from."""
+    s = ChatSession.new(
+        user_id=test_user_id, dry_run=False, organization_id="org-anchor"
+    )
+    s.messages = messages
+    s = await upsert_chat_session(s)
+    assert s.organization_id == "org-anchor"
+
+    # What the executor hands the engines once the owner has left org-anchor.
+    turn = s.model_copy(update={"organization_id": None, "team_id": None})
+    returned = await upsert_chat_session(turn)
+    assert returned.organization_id is None, "the turn keeps the pair it runs in"
+
+    cached = await _get_session_from_cache(s.session_id)
+    assert cached is not None
+    assert (cached.organization_id, cached.team_id) == ("org-anchor", None)
+
+    # And with no cached copy to take it from, the row still decides.
+    await invalidate_session_cache(s.session_id)
+    await upsert_chat_session(turn)
+    cached = await _get_session_from_cache(s.session_id)
+    assert cached is not None
+    assert (cached.organization_id, cached.team_id) == ("org-anchor", None)
+
+    # So the next turn resolves against the organization the chat is in.
+    next_turn = await get_chat_session(s.session_id, test_user_id)
+    assert next_turn is not None
+    assert next_turn.organization_id == "org-anchor"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_rejoined_owner_runs_in_the_chats_organization_again(
+    setup_test_user, test_user_id, mocker: MockerFixture
+):
+    """The whole sequence: the owner leaves, a turn runs in their default pair
+    and saves, they are added back, and the next turn — which reads the session
+    from the cache that turn wrote — resolves to the chat's organization."""
+    from unittest.mock import AsyncMock
+
+    orgs = MagicMock()
+    orgs.is_active_member = AsyncMock(return_value=False)
+    orgs.resolve_default_tenancy = AsyncMock(return_value=("personal-org", None))
+    mocker.patch("backend.copilot.model.orgs_db", return_value=orgs)
+
+    s = ChatSession.new(
+        user_id=test_user_id, dry_run=False, organization_id="org-rejoin"
+    )
+    s.messages = messages
+    s = await upsert_chat_session(s)
+
+    assert await chat_model.resolve_session_tenancy(s) == ("personal-org", None)
+    # Saved the way the engines save the turn they were handed.
+    await upsert_chat_session(
+        s.model_copy(update={"organization_id": "personal-org", "team_id": None})
+    )
+
+    orgs.is_active_member = AsyncMock(return_value=True)
+    next_turn = await get_chat_session(s.session_id, test_user_id)
+    assert next_turn is not None
+    assert await chat_model.resolve_session_tenancy(next_turn) == ("org-rejoin", None)
 
 
 @pytest.mark.asyncio(loop_scope="session")

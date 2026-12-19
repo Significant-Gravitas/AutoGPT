@@ -12,6 +12,7 @@ either. The waiter reports that as ``refused`` with the not-started pause,
 which the block turns into an out-of-budget error that skips recovery.
 """
 
+import asyncio
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -159,28 +160,91 @@ async def test_where_credits_cant_pay_the_refusal_doesnt_send_the_user_to_top_up
 @pytest.mark.asyncio
 async def test_a_recovery_run_is_still_the_blocks_turn():
     """So it may run on the credit balance as the first run could."""
+    kwargs = await _recovery_entry(_recovery_orgs(member=True))
+
+    assert kwargs["tool_name"] == "autopilot_block"
+    # Charged where the run is, not where the chat's row says.
+    assert (kwargs["organization_id"], kwargs["team_id"]) == ("run-org", "run-team")
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_run_drops_an_organization_its_owner_has_left():
+    """The run's pair was checked when the run was queued, which was then: a
+    recovery neither runs nor charges where its owner no longer belongs."""
+    orgs = _recovery_orgs(member=False)
+
+    kwargs = await _recovery_entry(orgs)
+
+    assert (kwargs["organization_id"], kwargs["team_id"]) == ("personal-org", None)
+    orgs.is_active_member.assert_awaited_once_with("user-1", "run-org", "run-team")
+    orgs.resolve_default_tenancy.assert_awaited_once_with("user-1")
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_membership_read_does_not_hold_the_blocks_error():
+    """The block yields its own error after this returns, so every await the
+    enqueue makes is bounded, not only the scheduling one."""
+
+    async def never_answers(*_args) -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    orgs = _recovery_orgs(member=True)
+    orgs.is_active_member = never_answers
+    schedule_turn = AsyncMock()
+
+    with patch("backend.blocks.autopilot._RECOVERY_ENQUEUE_TIMEOUT_SECONDS", 0.05):
+        kwargs = await _recovery_entry(
+            orgs, schedule_turn=schedule_turn, scheduled=False
+        )
+
+    assert kwargs is None
+    schedule_turn.assert_not_awaited()
+
+
+def _recovery_orgs(*, member: bool) -> MagicMock:
+    store = MagicMock()
+    store.is_active_member = AsyncMock(return_value=member)
+    store.resolve_default_tenancy = AsyncMock(return_value=("personal-org", None))
+    return store
+
+
+async def _recovery_entry(
+    orgs: MagicMock,
+    *,
+    schedule_turn: AsyncMock | None = None,
+    scheduled: bool = True,
+) -> dict | None:
+    """The kwargs one recovery enqueue hands ``schedule_turn``, or None when
+    *scheduled* says it should never get that far."""
     session = MagicMock()
     session.metadata.llm_auth_provider = "platform"
     session.metadata.llm_credential_id = None
     session.organization_id = "org-1"
     session.team_id = "team-1"
-    enqueue = AsyncMock()
+    enqueue = schedule_turn or AsyncMock()
 
     with (
         patch(
             "backend.copilot.model.get_chat_session", AsyncMock(return_value=session)
         ),
+        patch("backend.copilot.model.orgs_db", return_value=orgs),
         patch("backend.copilot.executor.utils.schedule_turn", enqueue),
     ):
         await _enqueue_for_recovery(
-            "sess-1", "user-1", "do the thing", dry_run=False, permissions=None
+            "sess-1",
+            "user-1",
+            "do the thing",
+            dry_run=False,
+            permissions=None,
+            organization_id="run-org",
+            team_id="run-team",
         )
 
+    if not scheduled:
+        return None
     enqueue.assert_awaited_once()
-    assert enqueue.await_args.kwargs["tool_name"] == "autopilot_block"
-    # Billed to the same wallet: the organization's in an organization's run.
-    kwargs = enqueue.await_args.kwargs
-    assert (kwargs["organization_id"], kwargs["team_id"]) == ("org-1", "team-1")
+    return enqueue.await_args.kwargs
 
 
 @pytest.mark.asyncio
