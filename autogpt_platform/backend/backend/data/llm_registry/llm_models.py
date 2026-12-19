@@ -229,6 +229,7 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     GEMINI_3_8_FLASH = "google/gemini-3.8-flash"
     GEMINI_4_ARGON = "google/gemini-4-argon"
     GEMINI_4_HYDROGEN = "google/gemini-4-hydrogen"
+    GEMINI_HELIUM = "google/gemini-helium"
     GEMINI_4_CARBON = "google/gemini-4-carbon"
     GEMINI_4_NEON = "google/gemini-4-neon"
     GEMINI_2_5_FLASH_LITE = "google/gemini-2.5-flash-lite"

@@ -635,6 +635,7 @@ AUTHENTICATED = {
     ("get", "/api/auth/user/timezone"),
     ("post", "/api/auth/user/timezone"),
     ("post", "/api/auth/user/consent"),
+    ("post", "/api/auth/user/cookie-consent"),
     ("get", "/api/auth/user/preferences"),
     ("post", "/api/auth/user/preferences"),
 }
