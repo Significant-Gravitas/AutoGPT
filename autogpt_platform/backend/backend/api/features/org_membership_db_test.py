@@ -4,6 +4,7 @@ Outside `orgs/`, whose conftest replaces the `server` fixture with a no-op.
 """
 
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from unittest.mock import AsyncMock
@@ -216,6 +217,55 @@ async def test_a_removal_whose_runs_never_stop_answers_at_the_deadline(
     assert not await prisma.models.OrgMember.prisma().find_unique(
         where={"orgId_userId": {"orgId": org.id, "userId": member}}
     )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("broker_takes_cancels", [True, False], ids=["sent", "unsent"])
+async def test_the_deadline_warning_claims_only_the_cancels_that_went_out(
+    server: SpinTestServer,
+    users: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    broker_takes_cancels: bool,
+):
+    """A run that never ends keeps the removal waiting until the deadline,
+    whose warning then says the listed runs were sent their cancels only if
+    they were: a deleted run gets no stop to send its cancel again."""
+    owner, member = await _user(users), await _user(users)
+    org = await _create_org(owner)
+    await _create_org(member)
+    await orgs_db.add_org_member(org.id, member)
+    run = await _run(member, org.id, ExecutionStatus.RUNNING)
+    never = asyncio.Event()
+
+    async def stop(**_) -> None:
+        await never.wait()
+
+    queue = AsyncMock()
+    if not broker_takes_cancels:
+        queue.publish_message.side_effect = ConnectionError("broker down")
+    monkeypatch.setattr(member_runs, "stop_graph_execution", stop)
+    monkeypatch.setattr(member_runs, "RUN_STOPS_DEADLINE_SECONDS", 0.5)
+    monkeypatch.setattr(
+        "backend.executor.utils.get_async_execution_queue",
+        AsyncMock(return_value=queue),
+    )
+
+    with caplog.at_level(logging.WARNING, logger=member_runs.__name__):
+        async with _as_owner(owner, org.id) as client:
+            response = await asyncio.wait_for(
+                client.delete(f"/orgs/{org.id}/members/{member}"), timeout=30
+            )
+
+    assert response.status_code == 204, response.text
+    [warning] = [
+        record.message
+        for record in caplog.records
+        if record.message.startswith("Stopped waiting")
+    ]
+    assert run in warning
+    claims = "Every listed run was sent its cancel" in warning
+    assert claims is broker_takes_cancels, warning
 
 
 @pytest.mark.asyncio(loop_scope="session")

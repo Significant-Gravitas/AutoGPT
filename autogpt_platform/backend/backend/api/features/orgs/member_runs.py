@@ -67,7 +67,7 @@ async def stop_member_runs(
     listed = [*visible, *deleted]
     # A deleted run gets its cancel and nothing more: a stop can't read it to
     # wait for it, and nothing resumes a deleted run.
-    await send_graph_execution_cancels(listed)
+    listed_cancelled = await send_graph_execution_cancels(listed)
     unconfirmed = set(visible)
     # The waits get what is left of the deadline, which may be nothing.
     deadline = asyncio.timeout_at(started + RUN_STOPS_DEADLINE_SECONDS)
@@ -83,9 +83,8 @@ async def stop_member_runs(
     if deadline.expired():
         logger.warning(
             f"Stopped waiting after {RUN_STOPS_DEADLINE_SECONDS:.0f}s on the runs "
-            f"of user {user_id}, who was removed from org {org_id}. Every listed "
-            "run was sent its cancel"
-            + (", and so was each unfinished child" if children_cancelled else "")
+            f"of user {user_id}, who was removed from org {org_id}. "
+            + _cancels_sent(listed_cancelled, children_cancelled)
             + f"; {len(unconfirmed)} weren't seen to end: "
             + ", ".join(sorted(unconfirmed))
         )
@@ -94,6 +93,19 @@ async def stop_member_runs(
         f"Finished stopping the {len(listed)} listed runs, and their children, of "
         f"user {user_id}, who was removed from org {org_id}"
     )
+
+
+def _cancels_sent(listed: bool, children: bool) -> str:
+    """The deadline warning's account of the cancels: only those known to have
+    gone out. Deleted runs and the children's last pass get no stop to send
+    theirs again, so a failed send isn't covered; it was logged as it failed."""
+    if listed and children:
+        return "Every listed run was sent its cancel, and so was each unfinished child"
+    if listed:
+        return "Every listed run was sent its cancel"
+    if children:
+        return "Each unfinished child was sent its cancel, but not every listed run"
+    return "Not every listed run was sent its cancel"
 
 
 async def _wait_for_runs(
@@ -124,17 +136,18 @@ async def _cancel_unfinished_children(
     org_id: str, user_id: str, runs: list[str]
 ) -> bool:
     """Send each unfinished child of *runs* its cancel, without waiting for it
-    to end, within ``CHILD_CANCELS_TIMEOUT_SECONDS``; whether every lookup and
-    send was done by then."""
+    to end, within ``CHILD_CANCELS_TIMEOUT_SECONDS``; whether every lookup
+    answered and every cancel was sent by then."""
 
-    async def cancel_children_of(run_id: str) -> None:
-        await send_graph_execution_cancels(
-            await _unfinished_children(org_id, user_id, run_id)
-        )
+    async def cancel_children_of(run_id: str) -> bool:
+        children = await _unfinished_children(org_id, user_id, run_id)
+        if children is None:
+            return False
+        return await send_graph_execution_cancels(children)
 
     try:
         async with asyncio.timeout(CHILD_CANCELS_TIMEOUT_SECONDS):
-            await gather_bounded(
+            sent = await gather_bounded(
                 (cancel_children_of(run_id) for run_id in runs), STOP_CONCURRENCY
             )
     except TimeoutError:
@@ -144,7 +157,7 @@ async def _cancel_unfinished_children(
             f"{CHILD_CANCELS_TIMEOUT_SECONDS:.0f}s"
         )
         return False
-    return True
+    return all(sent)
 
 
 async def _unfinished_runs(
@@ -167,7 +180,11 @@ async def _unfinished_runs(
         return []
 
 
-async def _unfinished_children(org_id: str, user_id: str, run_id: str) -> list[str]:
+async def _unfinished_children(
+    org_id: str, user_id: str, run_id: str
+) -> list[str] | None:
+    """The unfinished children of *run_id*, or None when the lookup failed,
+    which is logged."""
     try:
         return await execution_db.get_unfinished_child_graph_execution_ids(
             run_id, user_id=user_id
@@ -178,13 +195,13 @@ async def _unfinished_children(org_id: str, user_id: str, run_id: str) -> list[s
             f"who was removed from org {org_id}, to stop them",
             exc_info=True,
         )
-        return []
+        return None
 
 
 async def _stop_unfinished_children(
     org_id: str, user_id: str, run_id: str, unconfirmed: set[str]
 ) -> None:
-    children = await _unfinished_children(org_id, user_id, run_id)
+    children = await _unfinished_children(org_id, user_id, run_id) or []
     await send_graph_execution_cancels(children)
     unconfirmed.update(children)
     for child_id in children:
