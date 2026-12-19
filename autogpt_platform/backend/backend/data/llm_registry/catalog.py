@@ -1119,6 +1119,28 @@ def _build_catalog() -> CatalogPayload:
                 ),
             ),
             CatalogModel(
+                slug="google/gemini-helium",
+                display_name="Gemini Helium",
+                provider="open_router",
+                creator="google",
+                context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
+                max_output_tokens=65536,
+                price_tier=2,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Live OpenRouter listing 2026-12-18, Google's successor to
+                # Gemini 4 Hydrogen: $1.50/$7.50 per Mtok, cache read $0.075/1M.
+                cost=CatalogModelCost(
+                    run_credits=4,
+                    input_credits_per_1m=225.0,
+                    output_credits_per_1m=1125.0,
+                    cache_read_credits_per_1m=11.25,
+                ),
+            ),
+            CatalogModel(
                 slug="google/gemini-4-carbon",
                 display_name="Gemini 4 Carbon",
                 provider="open_router",
@@ -1520,6 +1542,52 @@ def _build_catalog() -> CatalogPayload:
                     input_credits_per_1m=105.0,
                     output_credits_per_1m=315.0,
                     cache_read_credits_per_1m=10.5,
+                ),
+            ),
+            CatalogModel(
+                slug="mistralai/mistral-5-flash",
+                display_name="Mistral 5 Flash",
+                provider="open_router",
+                creator="mistral-ai",
+                context_window=1048576,
+                supports_image_input=True,
+                max_output_tokens=262144,
+                price_tier=1,
+                # Reasons by default (mandatory on OpenRouter); a small call
+                # asks for low effort (``small_call_reasoning``).
+                supports_reasoning=True,
+                # Live OpenRouter rate as of 2026-12-17: $0.105/$0.30 per 1M, cache read $0.0125.
+                # OpenRouter applies a 50% launch discount on the Mistral
+                # route, so the list rate may double when it ends; 150 credits
+                # per USD.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=15.75,
+                    output_credits_per_1m=45.0,
+                    cache_read_credits_per_1m=1.875,
+                ),
+            ),
+            CatalogModel(
+                slug="mistralai/mistral-5-nano",
+                display_name="Mistral 5 Nano",
+                provider="open_router",
+                creator="mistral-ai",
+                context_window=1048576,
+                supports_image_input=True,
+                max_output_tokens=262144,
+                price_tier=1,
+                # Reasons by default (mandatory on OpenRouter); a small call
+                # asks for low effort (``small_call_reasoning``).
+                supports_reasoning=True,
+                # Live OpenRouter rate as of 2026-12-17: $0.0525/$0.15 per 1M, cache read $0.00625.
+                # OpenRouter applies a 50% launch discount on the Mistral
+                # route, so the list rate may double when it ends; 150 credits
+                # per USD.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=7.875,
+                    output_credits_per_1m=22.5,
+                    cache_read_credits_per_1m=0.9375,
                 ),
             ),
             CatalogModel(

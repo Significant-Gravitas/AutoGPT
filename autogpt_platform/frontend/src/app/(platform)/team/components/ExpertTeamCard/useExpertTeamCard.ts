@@ -25,6 +25,7 @@ export function useExpertTeamCard(expert: Expert) {
         onError: () => {
           toast({
             title: "Could not resume schedules",
+            description: "Please try again.",
             variant: "destructive",
           });
         },

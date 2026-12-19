@@ -10,7 +10,7 @@ import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { getExpertSchedules } from "../helpers";
+import { getExpertSchedules, msUntilLimitReset } from "../helpers";
 
 interface Args {
   expertId: string;
@@ -22,7 +22,11 @@ export function useExpertDetailPage({ expertId }: Args) {
   const [isPickerOpen, setIsPickerOpen] = useState(false);
 
   const expertQuery = useGetExpert(expertId, {
-    query: { select: (res) => okData(res) ?? null },
+    query: {
+      select: (res) => okData(res) ?? null,
+      // A daily or 5-hour meter starts its new window when the old one ends.
+      refetchInterval: (query) => msUntilLimitReset(okData(query.state.data)),
+    },
   });
   const schedulesQuery = useGetV1ListExecutionSchedulesForAUser({
     query: { select: (res) => okData(res) ?? [] },
@@ -55,6 +59,7 @@ export function useExpertDetailPage({ expertId }: Args) {
         onError: () => {
           toast({
             title: "Could not resume schedules",
+            description: "Please try again.",
             variant: "destructive",
           });
         },
