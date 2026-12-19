@@ -144,5 +144,11 @@ def describe_workspace(sandbox: object | None) -> str:
             "wsl2": "Windows (WSL2)",
         }.get(sandbox.platform, sandbox.platform or "local machine")
         root = sandbox.allowed_root or "<unconfigured workspace>"
+        extra = [
+            f.allowed_root for f in sandbox.folder_shims.values() if f.allowed_root
+        ]
+        if extra:
+            roots = ", ".join([root, *extra])
+            return f"local workspace on {platform_display} (folders: {roots})"
         return f"local workspace on {platform_display} ({root})"
     return "cloud sandbox (/home/user or /tmp)"

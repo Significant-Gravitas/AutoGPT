@@ -31,6 +31,7 @@ from .model import (
     ChatSession,
     ChatSessionMetadata,
     LocalExecutionTargetMetadata,
+    LocalFolderGrant,
     PublicChatSessionMetadata,
     Usage,
     _get_session_from_db,
@@ -120,6 +121,8 @@ def test_public_local_session_metadata_redacts_restore_credentials() -> None:
         "machine_id": "machine-1",
         "allowed_root": "/workspace",
         "revision": 2,
+        # A chat with one folder lists one.
+        "folders": [{"folder_id": "f0", "allowed_root": "/workspace"}],
     }
     assert public["llm_auth_provider"] == "codex"
     assert public["llm_credential_id"] == "credential-1"
@@ -130,6 +133,39 @@ def test_public_local_session_metadata_redacts_restore_credentials() -> None:
     assert "root_grant" not in serialized
     assert "root_fingerprint" not in serialized
     assert "directory_ref" not in serialized
+
+
+def test_public_metadata_lists_every_folder_and_never_a_grant() -> None:
+    metadata = ChatSessionMetadata(
+        execution_target=LocalExecutionTargetMetadata(
+            machine_id="machine-1",
+            directory_ref="directory-1",
+            allowed_root="/workspace",
+            root_fingerprint="a" * 64,
+            root_grant="grant-1",
+        ),
+        local_folders=[
+            LocalFolderGrant(
+                folder_id="f1",
+                directory_ref="directory-2",
+                allowed_root="/other",
+                root_fingerprint="b" * 64,
+                root_grant="grant-2",
+            )
+        ],
+    )
+
+    public = PublicChatSessionMetadata.from_internal(metadata).model_dump()
+
+    assert public["execution_target"]["folders"] == [
+        {"folder_id": "f0", "allowed_root": "/workspace"},
+        {"folder_id": "f1", "allowed_root": "/other"},
+    ]
+    assert "grant" not in str(public)
+
+
+def test_a_session_saved_before_folders_existed_has_none() -> None:
+    assert ChatSessionMetadata().local_folders == []
 
 
 def test_public_session_metadata_carries_the_interview_stage() -> None:

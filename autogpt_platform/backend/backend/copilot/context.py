@@ -315,7 +315,16 @@ def get_allowed_dirs(sandbox: ExecutorSandbox | None) -> tuple[str, ...]:
     machine.
     """
     if is_local_pc_executor(sandbox) and sandbox.allowed_root:
-        return (sandbox.allowed_root,)
+        # The chat's other folders are allowed too; each one's own session on
+        # the computer still jails its paths to that folder alone.
+        return (
+            sandbox.allowed_root,
+            *(
+                folder.allowed_root
+                for folder in sandbox.folder_shims.values()
+                if folder.allowed_root
+            ),
+        )
     return E2B_ALLOWED_DIRS
 
 

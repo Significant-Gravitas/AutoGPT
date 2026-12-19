@@ -630,6 +630,24 @@ async def update_chat_session_autopilot_mode(
     return result > 0
 
 
+async def update_chat_session_local_folders(
+    session_id: str, user_id: str, folders: list[dict[str, Any]]
+) -> bool:
+    """Replace only the folders-after-the-first key of stored metadata, scoped
+    to the owner."""
+    result = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "COALESCE(\"metadata\", '{{}}'::jsonb) || "
+        "jsonb_build_object('local_folders', $3::jsonb), "
+        '"updatedAt" = NOW() '
+        'WHERE "id" = $1 AND "userId" = $2',
+        session_id,
+        user_id,
+        dumps(folders),
+    )
+    return result > 0
+
+
 # The stored stage's place in ``INTERVIEW_STAGES``: 0 for none yet, and past
 # the end for a value this code does not know, which it then never moves. Built
 # from our own constants, never from input.
