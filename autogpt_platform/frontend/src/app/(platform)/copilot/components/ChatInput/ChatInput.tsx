@@ -76,6 +76,7 @@ import {
   getFilesFromClipboard,
 } from "./helpers";
 import { useChatInput } from "./useChatInput";
+import { useComposerHandoff } from "./useComposerHandoff";
 import { useChatMentions } from "./useChatMentions";
 import { useConnectedIntegrations } from "./useConnectedIntegrations";
 import { useOnboardingMicGlow } from "./useOnboardingMicGlow";
@@ -155,6 +156,8 @@ interface Props {
   /** For a host whose `onSend` takes text alone: no + menu, and neither a
    *  paste nor `@` adds a file. */
   textOnly?: boolean;
+  /** The page's own composer: it takes over the chat frame's message box. */
+  takesFrameHandoff?: boolean;
 }
 
 // memo-boundary: the chat page re-renders on every streamed flush, and the
@@ -192,6 +195,7 @@ export const ChatInput = memo(function ChatInput({
   canAttachWhileStreaming = false,
   atReset,
   textOnly = false,
+  takesFrameHandoff = false,
 }: Props) {
   const isDryRun = useCopilotUIStore((s) => s.isDryRun);
   const setIsDryRun = useCopilotUIStore((s) => s.setIsDryRun);
@@ -297,6 +301,15 @@ export const ChatInput = memo(function ChatInput({
       autoFocus,
       failureTitle: atReset ? sendAtResetFailureTitle : undefined,
     });
+
+  useComposerHandoff({
+    inputId,
+    draftKey,
+    takesFrame: takesFrameHandoff,
+    value,
+    setValue,
+    autoFocus,
+  });
 
   const integrations = useConnectedIntegrations(expertId);
 
