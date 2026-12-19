@@ -22,6 +22,7 @@ from backend.data.alerts import MaturedAlertPage
 from backend.data.notifications import NotificationPreference
 from backend.data.product_mail_audience import ProductMailStanding
 from backend.notifications import notifications as delivery
+from backend.notifications import trial as trial_notices
 
 NOW = datetime(2026, 8, 3, 7, 30, tzinfo=timezone.utc)
 
@@ -112,6 +113,21 @@ def audience_consent(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         delivery, "get_database_manager_async_client", lambda **_: client
     )
     return client
+
+
+@pytest.fixture(autouse=True)
+def stored_marketing_consent(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """The trial events Meta is sent read the account's cookie marketing
+    answer through the database manager (`trial._marketing_consent_properties`).
+    None stored unless a test says otherwise, so no test reaches for the RPC;
+    set the returned mock's return value or side effect to change it."""
+    read = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        trial_notices,
+        "cookie_consent_db",
+        lambda: SimpleNamespace(get_cookie_marketing_consent=read),
+    )
+    return read
 
 
 @pytest.fixture(autouse=True)

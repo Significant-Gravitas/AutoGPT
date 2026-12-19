@@ -883,6 +883,54 @@ from Stripe's first Checkout Session (set outright, since Stripe holds every
 open) and its billing country or else the browser's timezone. An IP country is
 never backfilled, since it was never stored.
 
+The visitor's Cookiebot answer for marketing cookies is on the person too, so
+PostHog's "Meta Ads Conversions (AutoGPT Ads)" destination forwards
+`signup_completed`, `trial_started` and `trial_converted` only for people who
+allowed marketing (its filter: person property `marketing_consent` equals
+`true`). Only the platform's own Cookiebot answer counts: the banner on
+platform.agpt.co. The marketing site's answer stays on agpt.co.
+
+| Property | Value |
+| --- | --- |
+| `marketing_consent` | `true` when the account's browsers allowed Cookiebot's marketing category, `false` when they didn't; absent until a signed-in browser has answered. |
+
+- **Who sends it:** the backend, never the browser's PostHog, so it is
+  recorded whatever the visitor said about analytics. The browser reports its
+  answer to our backend: with `POST /api/auth/user` at sign-up and sign-in,
+  and with `POST /api/auth/user/cookie-consent` once a page knows the user and
+  whenever the answer changes (`src/services/consent/useReportMarketingConsent.ts`).
+  The backend keeps it on `User.cookieMarketingConsent`, with the answer's
+  time on `cookieMarketingConsentAt`, and sends a `$set` when the value
+  changes and again at every sign-in, so a sign-in puts right a `$set`
+  PostHog dropped (`backend/data/cookie_consent.py`).
+- **The forwarded events carry it themselves.** `signup_completed` has
+  `$set: {marketing_consent}` from the signing-up browser. `trial_started` and
+  `trial_converted` re-assert the stored value, read as each is sent, and
+  `false` when it can't be read within 5 seconds. PostHog
+  takes an event's person properties from its own `$set`, so these events are
+  right whatever order PostHog processes events in.
+- **What each answer records:**
+  - marketing allowed: `true`;
+  - declined, or statistics only: `false`;
+  - Cookiebot asking again over an answer it no longer accepts: `false`, given
+    when the page first saw it ask;
+  - Cookiebot's `-1`, for a visitor outside every region it asks in, who never
+    sees a banner: `true`, without a time, so it never undoes a decline;
+  - nothing while the answer is pending, without a Cookiebot domain group
+    (self-hosted installs), or while an admin acts as the user.
+- **Answers from several browsers settle biased to false.** A `true` replaces
+  a stored `false` only when the visitor gave it after that `false` (Cookiebot's
+  `utc`). A `false` always replaces a stored `true`, even one dated after it:
+  a browser clock running behind can date a newer decline earlier, and a
+  withdrawal must never be lost. A `false` without a time counts as given now. A time in the future, from a
+  browser clock ahead of the server's, counts as none, so such an accept never
+  undoes a decline. An old accept on a laptop can't undo a newer decline on a
+  phone.
+- **Existing accounts** get it on their next signed-in page load on the
+  platform. Nothing can backfill it, since the answer lives in the browser.
+  Accounts that never sign in again, and the mobile app's users, never get it,
+  so the filter leaves them out.
+
 ## Removed
 
 No longer sent (SECRT-2722, SECRT-2723). The names stay reserved: the pin tests fail if
