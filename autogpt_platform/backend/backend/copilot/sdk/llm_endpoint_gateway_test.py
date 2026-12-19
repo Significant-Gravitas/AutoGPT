@@ -2,12 +2,15 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
 from aiohttp import ClientSession, web
 from openai import AsyncOpenAI
 
 from backend.copilot.llm_endpoints import LlmEndpoint
 from backend.copilot.sdk.llm_endpoint_gateway import LlmEndpointGateway
+from backend.copilot.sdk.openai_translate import ToolNames
 
 KEY = "sk-secret-endpoint-key"
 
@@ -142,6 +145,53 @@ async def test_streamed_tool_call():
     assert upstream.requests[0]["stream_options"] == {"include_usage": True}
     assert "event: message_start" in text and "event: message_stop" in text
     assert '"name": "Bash"' in text and '"stop_reason": "tool_use"' in text
+
+
+@pytest.mark.asyncio
+async def test_a_stream_that_stops_early_is_an_error_not_a_finished_answer():
+    upstream = _Upstream()
+    upstream.stream_chunks = [{"choices": [{"delta": {"content": "half an ans"}}]}]
+    async with _running(upstream) as gw, ClientSession() as http:
+        async with http.post(
+            f"{gw.base_url}/v1/messages?beta=true",
+            json={**PAYLOAD, "stream": True},
+            headers=_auth(gw),
+        ) as r:
+            text = await r.text()
+    assert "event: error" in text
+    assert "event: message_stop" not in text
+
+
+@pytest.mark.asyncio
+async def test_the_upstream_stream_is_closed_when_the_cli_has_already_gone():
+    class _Stream:
+        closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+        async def close(self):
+            self.closed = True
+
+    class _GoneResponse:
+        async def prepare(self, _request):
+            raise ConnectionResetError("closing transport")
+
+    stream = _Stream()
+    gw = LlmEndpointGateway.__new__(LlmEndpointGateway)
+    gw._client = MagicMock()
+    gw._client.chat.completions.create = AsyncMock(return_value=stream)
+    gw.model = "m"
+    with patch(
+        "backend.copilot.sdk.llm_endpoint_gateway.web.StreamResponse",
+        return_value=_GoneResponse(),
+    ):
+        with pytest.raises(ConnectionResetError):
+            await gw._stream(MagicMock(), {"messages": []}, ToolNames())
+    assert stream.closed
 
 
 @pytest.mark.asyncio

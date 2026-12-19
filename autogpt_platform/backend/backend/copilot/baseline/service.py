@@ -1021,7 +1021,11 @@ async def _baseline_llm_caller(
     try:
         prune_image_context(messages)
         client = state.endpoint_client or _get_main_client()
-        supports_cache = _supports_prompt_cache_markers(state.model)
+        # An endpoint takes a plain request: no Anthropic cache markers or
+        # beta header, whatever the model's name looks like.
+        supports_cache = state.endpoint_client is None and (
+            _supports_prompt_cache_markers(state.model)
+        )
         if supports_cache:
             # Build cached system message once; splice on each round to avoid O(n) list copy.
             if (
@@ -2973,7 +2977,7 @@ async def stream_chat_completion_baseline(
     # Applies to Anthropic AND Moonshot routes — OpenAI/Grok/Gemini 400
     # on the unknown ``cache_control`` field inside tool definitions, so
     # the gate stays narrow (see :func:`_supports_prompt_cache_markers`).
-    if _supports_prompt_cache_markers(active_model):
+    if endpoint is None and _supports_prompt_cache_markers(active_model):
         tools = cast(
             list[ChatCompletionToolParam], _mark_tools_with_cache_control(tools)
         )
@@ -3615,7 +3619,9 @@ async def stream_chat_completion_baseline(
             cache_read_tokens=state.turn_cache_read_tokens,
             cache_creation_tokens=state.turn_cache_creation_tokens,
             log_prefix="[Baseline]",
-            cost_usd=state.cost_usd,
+            # An endpoint's turns are unmetered: whatever cost it reports is
+            # not charged to the plan or a credit-billed turn. Tokens are kept.
+            cost_usd=None if state.endpoint_client is not None else state.cost_usd,
             model=active_model,
             provider=(
                 "open_router"

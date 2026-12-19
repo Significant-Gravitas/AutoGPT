@@ -60,6 +60,28 @@ async def test_caller_uses_the_endpoint_client_and_plain_request():
 
 
 @pytest.mark.asyncio
+async def test_a_claude_named_endpoint_model_gets_no_anthropic_cache_markers():
+    endpoint_client = MagicMock()
+    endpoint_client.chat.completions.create = AsyncMock(return_value=_stream_mock())
+    state = _BaselineStreamState(
+        model="anthropic/claude-sonnet-4-6", endpoint_client=endpoint_client
+    )
+
+    await _baseline_llm_caller(
+        messages=[
+            {"role": "system", "content": "be brief"},
+            {"role": "user", "content": "hi"},
+        ],
+        tools=[],
+        state=state,
+    )
+
+    kwargs = endpoint_client.chat.completions.create.await_args.kwargs
+    assert not kwargs.get("extra_headers")
+    assert "cache_control" not in str(kwargs["messages"])
+
+
+@pytest.mark.asyncio
 async def test_a_removed_endpoint_stops_the_turn_instead_of_falling_back():
     session = ChatSession.new("user-1", dry_run=False, session_id="session-1")
     session.metadata.llm_endpoint_id = "gone"

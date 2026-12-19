@@ -290,6 +290,10 @@ export const ChatContainer = ({
   // shown is the session's, and the Unsupervised confirm names the expert.
   // A background roster refetch keeps the expert it already knows.
   const isEndpointSelectorVisible = useIsLlmEndpointSelectorVisible(sessionId);
+  // A message sent mid-turn is queued without the endpoint pick, so a change
+  // made then would show as set and not apply. Switching waits for the turn
+  // to end (also while a Stop is still settling).
+  const isTurnActive = status === "streaming" || status === "submitted";
   const modeSelector = useMemo(
     () =>
       isEndpointSelectorVisible || isAutoModeEnabled ? (
@@ -297,7 +301,7 @@ export const ChatContainer = ({
           {isEndpointSelectorVisible && (
             <LlmEndpointSelector
               sessionId={sessionId}
-              disabled={isLoadingSession}
+              disabled={isLoadingSession || isTurnActive}
             />
           )}
           {isAutoModeEnabled && (
@@ -318,6 +322,7 @@ export const ChatContainer = ({
       sessionId,
       initialMode,
       isLoadingSession,
+      isTurnActive,
       isResolvingExpertIdentity,
       expertIdentity,
     ],

@@ -144,6 +144,40 @@ def test_public_session_metadata_carries_the_interview_stage() -> None:
     assert public.onboarding_interview_stage == INTERVIEW_STAGE_CLOSED
 
 
+def test_public_session_metadata_carries_the_llm_endpoint_pair() -> None:
+    metadata = ChatSessionMetadata(llm_endpoint_id="ollama", llm_endpoint_model="qwen3")
+
+    public = PublicChatSessionMetadata.from_internal(metadata)
+
+    assert public.llm_endpoint_id == "ollama"
+    assert public.llm_endpoint_model == "qwen3"
+
+
+@pytest.mark.asyncio
+async def test_stored_metadata_wins_over_a_stale_turn_copys_endpoint(
+    mocker: MockerFixture,
+) -> None:
+    """A cache miss rebuilds the session from the turn's copy, which must not
+    put back an endpoint the user has since changed."""
+    stale = ChatSession.new("user-1", dry_run=False, session_id="session-1")
+    stale.metadata.llm_endpoint_id = "old"
+    stale.metadata.llm_endpoint_model = "old-model"
+    stored = mocker.MagicMock()
+    stored.metadata = ChatSessionMetadata(
+        llm_endpoint_id="ollama", llm_endpoint_model="qwen3"
+    )
+    db = mocker.MagicMock()
+    db.get_chat_session_metadata = mocker.AsyncMock(return_value=stored)
+    mocker.patch("backend.copilot.model.chat_db", return_value=db)
+
+    merged = await chat_model._with_stored_mutable_metadata(stale)
+
+    assert merged is not None
+    assert merged.metadata.llm_endpoint_id == "ollama"
+    assert merged.metadata.llm_endpoint_model == "qwen3"
+    assert stale.metadata.llm_endpoint_id == "old"
+
+
 @pytest.mark.asyncio
 async def test_update_session_llm_route_propagates_database_failures(
     mocker: MockerFixture,

@@ -2526,12 +2526,18 @@ async def _apply_autopilot_mode(
 
 
 async def _apply_llm_endpoint(
-    session: ChatSessionInfo, user_id: str, request: "StreamChatRequest"
+    session: ChatSessionInfo,
+    user_id: str,
+    request: "StreamChatRequest",
+    *,
+    turn_in_flight: bool = False,
 ) -> None:
     """Persist a changed endpoint pick before the turn is scheduled.
 
     Not sent (the field is unset) keeps the chat's current choice; ``null``
-    goes back to the deployment's default transport.
+    goes back to the deployment's default transport. A turn that is already
+    queued or running reads the chat's endpoint when it starts, so a change
+    is refused while one is in flight rather than redirecting that turn.
     """
     if "llm_endpoint_id" not in request.model_fields_set:
         return
@@ -2539,8 +2545,16 @@ async def _apply_llm_endpoint(
     if request.llm_endpoint_id is None:
         if meta.llm_endpoint_id is None:
             return
+        if turn_in_flight:
+            raise HTTPException(
+                status_code=409, detail="llm_endpoint_change_while_turn_in_flight"
+            )
         endpoint_id, model = None, None
     else:
+        # An onboarding interview runs on its own route and cannot be pointed
+        # elsewhere; resetting an existing pick (above) stays available.
+        if is_onboarding_interview(session):
+            raise HTTPException(status_code=409, detail=INTERVIEW_NO_CONNECTION_CHANGE)
         if meta.llm_auth_provider != "platform":
             raise HTTPException(
                 status_code=422,
@@ -2555,6 +2569,10 @@ async def _apply_llm_endpoint(
         endpoint_id = endpoint.id
         if (endpoint_id, model) == (meta.llm_endpoint_id, meta.llm_endpoint_model):
             return
+        if turn_in_flight:
+            raise HTTPException(
+                status_code=409, detail="llm_endpoint_change_while_turn_in_flight"
+            )
     if not await update_session_llm_endpoint(
         session.session_id, user_id, endpoint_id, model
     ):
@@ -2722,7 +2740,6 @@ async def stream_chat_post(
                 }
             )
         await _apply_autopilot_mode(session, user_id, request.autopilot_mode)
-        await _apply_llm_endpoint(session, user_id, request)
 
         await enforce_model_entitlement(request.model, session, user_id)
 
@@ -2829,6 +2846,10 @@ async def stream_chat_post(
         is not None
     ):
         turn_in_flight = False
+
+    # After the in-flight read: a pick must not redirect a turn that is queued
+    # or running, since it reads the chat's endpoint when it starts.
+    await _apply_llm_endpoint(session, user_id, request, turn_in_flight=turn_in_flight)
 
     # The text before the files block below: the queue adds its own.
     follow_up_text = message

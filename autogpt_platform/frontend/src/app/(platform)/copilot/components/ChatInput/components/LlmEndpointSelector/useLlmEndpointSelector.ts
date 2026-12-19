@@ -1,7 +1,10 @@
 import {
   useGetV2GetSession,
   useGetV2ListChatLlmEndpoints,
+  useGetV2ListChatTransports,
 } from "@/app/api/__generated__/endpoints/chat/chat";
+import { useEffect } from "react";
+import { resolveCopilotLLMAuthSelection } from "../../../../helpers/copilotLlmAuth";
 import { useCopilotUIStore } from "../../../../store";
 import {
   useLlmEndpointChoice,
@@ -29,7 +32,12 @@ export function useLlmEndpointSelector(sessionId: string | null) {
   });
   const choice = useLlmEndpointChoice(sessionId);
   const choose = useLlmEndpointStore((state) => state.choose);
+  const discard = useLlmEndpointStore((state) => state.discard);
   const newChatAuth = useCopilotUIStore((s) => s.copilotLlmAuth);
+  // Same query the page runs to create the chat (it shares the cache).
+  const transportQuery = useGetV2ListChatTransports({
+    query: { enabled: !sessionId, refetchOnWindowFocus: false },
+  });
 
   const endpoints =
     endpointsQuery.data?.status === 200
@@ -42,10 +50,27 @@ export function useLlmEndpointSelector(sessionId: string | null) {
 
   // The server turns down chats on a linked account (Codex, Microsoft 365):
   // an endpoint only replaces the platform's own model. Local PC chats are
-  // fine, the backend translates for them.
+  // fine, the backend translates for them. A new chat with no pick of its
+  // own starts on the server's default connection, so that is the one that
+  // counts, resolved as creating the chat will resolve it.
+  const newChatTransports =
+    transportQuery.data?.status === 200
+      ? transportQuery.data.data.transports
+      : undefined;
+  const newChatConnection = resolveCopilotLLMAuthSelection(
+    newChatTransports,
+    newChatAuth,
+  );
   const isUnsupportedChat = sessionId
     ? (metadata?.llm_auth_provider ?? "platform") !== "platform"
-    : newChatAuth !== null && newChatAuth.authProvider !== "platform";
+    : newChatConnection !== null &&
+      newChatConnection.authProvider !== "platform";
+
+  // A pick staged for a connection that cannot use it would be sent, and
+  // refused, on every attempt, with the picker gone and no way to undo it.
+  useEffect(() => {
+    if (isUnsupportedChat && choice?.endpointId) discard(sessionId);
+  }, [isUnsupportedChat, choice?.endpointId, sessionId, discard]);
 
   const value = currentEndpointValue(
     choice,
@@ -61,9 +86,14 @@ export function useLlmEndpointSelector(sessionId: string | null) {
     choose(sessionId, fromEndpointValue(next));
   }
 
+  // With every endpoint removed, a chat still set to one stops with an
+  // "unavailable" error: keep the picker, with Default, so it can be reset.
+  const hasEndpointToLeave = value !== "" || !!metadata?.llm_endpoint_id;
+
   return {
     endpoints,
-    isVisible: endpoints.length > 0 && !isUnsupportedChat,
+    isVisible:
+      (endpoints.length > 0 || hasEndpointToLeave) && !isUnsupportedChat,
     value,
     label: describeEndpointValue(value, endpoints),
     isDefault: value === "",

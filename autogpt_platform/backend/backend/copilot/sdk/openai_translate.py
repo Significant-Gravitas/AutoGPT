@@ -268,15 +268,27 @@ def build_chat_request(
     return body
 
 
-def _arguments(raw: object, name: str) -> dict[str, Any]:
+class EndpointStreamError(Exception):
+    """The endpoint's answer cannot be passed on as a finished one."""
+
+
+def _arguments(raw: object, name: str) -> dict[str, Any] | None:
+    """The call's arguments, or None when they are not a JSON object.
+
+    An empty string or ``"{}"`` is a valid call with no arguments. Anything
+    that does not parse (a cut-off ``{"command":``) is None: it must not
+    become an empty call that would run with different arguments.
+    """
     if isinstance(raw, dict):
         return raw
+    if not raw:
+        return {}
     try:
-        value = json.loads(raw) if raw else {}
+        value = json.loads(raw)
     except (TypeError, ValueError):
         logger.warning("Model sent unparseable arguments for tool %r", name)
-        return {}
-    return value if isinstance(value, dict) else {}
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def _usage(raw: object) -> dict[str, int]:
@@ -287,7 +299,11 @@ def _usage(raw: object) -> dict[str, int]:
     }
 
 
-def _stop_reason(finish: str | None, has_tools: bool) -> str:
+def _stop_reason(finish: str | None, has_tools: bool, truncated: bool = False) -> str:
+    # A tool call that was cut off was dropped, so the turn ended on the
+    # output limit, not on a finished tool call.
+    if truncated:
+        return "max_tokens"
     if has_tools:
         return "tool_use"
     return _STOP_REASONS.get(finish or "stop", "end_turn")
@@ -302,16 +318,25 @@ def message_from_completion(
     content: list[dict[str, Any]] = []
     if message.get("content"):
         content.append({"type": "text", "text": str(message["content"])})
+    truncated = False
     for call in message.get("tool_calls") or []:
         function = call.get("function") or {}
         name = names.inbound(str(function.get("name", "")))
+        arguments = _arguments(function.get("arguments"), name)
+        if arguments is None:
+            truncated = True
+            continue
         content.append(
             {
                 "type": "tool_use",
                 "id": call.get("id") or f"call_{uuid.uuid4().hex[:24]}",
                 "name": name,
-                "input": _arguments(function.get("arguments"), name),
+                "input": arguments,
             }
+        )
+    if truncated and choice.get("finish_reason") != "length":
+        raise EndpointStreamError(
+            "sent a tool call with arguments that are not valid JSON."
         )
     if not content:
         content.append({"type": "text", "text": ""})
@@ -322,7 +347,7 @@ def message_from_completion(
         "role": "assistant",
         "model": model,
         "content": content,
-        "stop_reason": _stop_reason(choice.get("finish_reason"), has_tools),
+        "stop_reason": _stop_reason(choice.get("finish_reason"), has_tools, truncated),
         "stop_sequence": None,
         "usage": _usage(completion.get("usage")),
     }
@@ -355,6 +380,7 @@ class StreamTranslator:
         self._emitted_any = False
         self._calls: dict[int, _PendingCall] = {}
         self._finish: str | None = None
+        self._finished = False
         self._usage = {"input_tokens": 0, "output_tokens": 0}
 
     def start(self) -> list[bytes]:
@@ -389,12 +415,30 @@ class StreamTranslator:
                 self._collect(call, position)
             if choice.get("finish_reason"):
                 self._finish = choice["finish_reason"]
+                self._finished = True
         return events
 
     def finish(self) -> list[bytes]:
-        events = self._close_text()
+        """Closing events. Raises ``EndpointStreamError`` when the stream ended
+        without a finish reason, or sent a finished tool call whose arguments
+        are not valid JSON; neither may pass for a completed answer."""
+        if not self._finished:
+            raise EndpointStreamError("ended its answer before it was complete.")
+        parsed: list[tuple[_PendingCall, str, dict[str, Any]]] = []
+        truncated = False
         for call in self._calls.values():
             name = self._names.inbound(call.name)
+            arguments = _arguments(call.arguments, name)
+            if arguments is None:
+                truncated = True
+            else:
+                parsed.append((call, name, arguments))
+        if truncated and self._finish != "length":
+            raise EndpointStreamError(
+                "sent a tool call with arguments that are not valid JSON."
+            )
+        events = self._close_text()
+        for call, name, arguments in parsed:
             events.extend(
                 self._block(
                     {
@@ -405,7 +449,7 @@ class StreamTranslator:
                     },
                     {
                         "type": "input_json_delta",
-                        "partial_json": json.dumps(_arguments(call.arguments, name)),
+                        "partial_json": json.dumps(arguments),
                     },
                 )
             )
@@ -416,7 +460,7 @@ class StreamTranslator:
                     {"type": "text_delta", "text": ""},
                 )
             )
-        reason = _stop_reason(self._finish, bool(self._calls))
+        reason = _stop_reason(self._finish, bool(parsed), truncated)
         events.append(
             _event(
                 "message_delta",

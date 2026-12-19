@@ -16,6 +16,8 @@ interface LlmEndpointStore {
   choices: Record<string, LlmEndpointChoice>;
   choose: (sessionId: string | null, choice: LlmEndpointChoice) => void;
   bindNewChatToSession: (sessionId: string) => void;
+  /** Drop a chat's pick, so it sends nothing and keeps what it has. */
+  discard: (sessionId: string | null) => void;
   /** Drop a pick left over from a new chat that was never sent. */
   clearNewChatChoice: () => void;
 }
@@ -26,6 +28,15 @@ export const useLlmEndpointStore = create<LlmEndpointStore>((set) => ({
     set((state) => ({
       choices: { ...state.choices, [sessionId ?? NEW_CHAT]: choice },
     }));
+  },
+  discard(sessionId) {
+    const key = sessionId ?? NEW_CHAT;
+    set((state) => {
+      if (!(key in state.choices)) return state;
+      const choices = { ...state.choices };
+      delete choices[key];
+      return { choices };
+    });
   },
   bindNewChatToSession(sessionId) {
     set((state) => {

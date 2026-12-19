@@ -1,6 +1,9 @@
 import json
 
+import pytest
+
 from backend.copilot.sdk.openai_translate import (
+    EndpointStreamError,
     StreamTranslator,
     ToolNames,
     build_chat_request,
@@ -253,26 +256,41 @@ class TestCompletion:
         ]
         assert msg["stop_reason"] == "tool_use"
 
-    def test_bad_arguments_become_empty_input(self):
-        msg = message_from_completion(
-            {
-                "choices": [
-                    {
-                        "message": {
-                            "tool_calls": [
-                                {
-                                    "id": "c",
-                                    "function": {"name": "X", "arguments": "{oops"},
-                                }
-                            ]
-                        }
-                    }
+    @staticmethod
+    def _call(arguments: str, finish: str | None = None) -> dict:
+        choice: dict = {
+            "message": {
+                "tool_calls": [
+                    {"id": "c", "function": {"name": "X", "arguments": arguments}}
                 ]
-            },
-            model="m",
-            names=ToolNames(),
+            }
+        }
+        if finish:
+            choice["finish_reason"] = finish
+        return {"choices": [choice]}
+
+    def test_bad_arguments_are_refused_not_turned_into_an_empty_call(self):
+        with pytest.raises(EndpointStreamError):
+            message_from_completion(
+                self._call("{oops", "tool_calls"), model="m", names=ToolNames()
+            )
+
+    def test_no_argument_calls_stay_valid(self):
+        for raw in ("{}", ""):
+            msg = message_from_completion(
+                self._call(raw, "tool_calls"), model="m", names=ToolNames()
+            )
+            assert msg["content"][0]["input"] == {}
+            assert msg["stop_reason"] == "tool_use"
+
+    def test_a_tool_call_cut_off_by_the_limit_is_dropped_and_reported_as_max_tokens(
+        self,
+    ):
+        msg = message_from_completion(
+            self._call('{"command":', "length"), model="m", names=ToolNames()
         )
-        assert msg["content"][0]["input"] == {}
+        assert [b["type"] for b in msg["content"]] == ["text"]
+        assert msg["stop_reason"] == "max_tokens"
 
     def test_length_maps_to_max_tokens(self):
         msg = message_from_completion(
@@ -414,7 +432,8 @@ class TestStream:
                                 "tool_calls": [
                                     {"index": 0, "function": {"arguments": "}"}}
                                 ]
-                            }
+                            },
+                            "finish_reason": "tool_calls",
                         }
                     ]
                 },
@@ -426,6 +445,66 @@ class TestStream:
         assert [s["name"] for s in starts] == ["A", "B"]
         stops = [e[1]["index"] for e in events if e[0] == "content_block_stop"]
         assert stops == [0, 1]
+
+    def test_a_stream_that_ends_without_a_finish_reason_is_an_error(self):
+        t = StreamTranslator(model="m", names=ToolNames())
+        t.start()
+        t.feed({"choices": [{"delta": {"content": "half an ans"}}]})
+        with pytest.raises(EndpointStreamError):
+            t.finish()
+
+    def test_a_cut_off_tool_call_is_not_sent_as_an_empty_one(self):
+        chunks = [
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "a",
+                                    "function": {"name": "A", "arguments": '{"cmd":'},
+                                }
+                            ]
+                        },
+                        "finish_reason": "length",
+                    }
+                ]
+            }
+        ]
+        events = self._run(chunks)
+        assert not [
+            e
+            for e in events
+            if e[0] == "content_block_start"
+            and e[1]["content_block"]["type"] == "tool_use"
+        ]
+        delta = next(e for e in events if e[0] == "message_delta")
+        assert delta[1]["delta"]["stop_reason"] == "max_tokens"
+
+    def test_malformed_arguments_on_a_finished_call_are_an_error(self):
+        t = StreamTranslator(model="m", names=ToolNames())
+        t.start()
+        t.feed(
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "a",
+                                    "function": {"name": "A", "arguments": "{x"},
+                                }
+                            ]
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ]
+            }
+        )
+        with pytest.raises(EndpointStreamError):
+            t.finish()
 
     def test_empty_stream_emits_one_empty_text_block(self):
         events = self._run([{"choices": [{"delta": {}, "finish_reason": "stop"}]}])

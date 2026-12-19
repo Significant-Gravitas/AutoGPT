@@ -359,3 +359,15 @@ def test_enter_call_satisfies_gate_on_sdk_less_deployment(mocker):
     )
     session = _session_with_messages([_enter_call_message()])
     assert require_guide_read(session, "create_agent") is None
+
+
+def test_enter_call_satisfies_gate_on_a_chat_set_to_an_llm_endpoint(mocker):
+    """An endpoint chat stays on the baseline engine, so the enter tool serves
+    the guide inline and no switch is ever pending."""
+    mocker.patch(
+        "backend.copilot.tools.helpers.chat_config",
+        mocker.MagicMock(transport=mocker.MagicMock(supports_sdk=True)),
+    )
+    session = _session_with_messages([_enter_call_message()])
+    session.metadata.llm_endpoint_id = "ollama"
+    assert require_guide_read(session, "create_agent") is None

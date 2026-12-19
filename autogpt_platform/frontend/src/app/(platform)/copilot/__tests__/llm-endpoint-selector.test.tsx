@@ -7,15 +7,17 @@ import { makeDashboard } from "@/app/(platform)/home/__tests__/heldItems";
 import { server } from "@/mocks/mock-server";
 import {
   assistantTextChunks,
+  createStreamHold,
   streamSseResponse,
 } from "@/tests/integrations/copilot-sse";
 import { focusManager } from "@tanstack/react-query";
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetCopilotChatRegistry } from "../copilotChatRegistry";
 import { useLlmEndpointStore } from "../llmEndpointStore";
+import { useCopilotUIStore } from "../store";
 import {
   renderHost,
   TEST_BACKEND_BASE_URL,
@@ -215,6 +217,155 @@ describe("LLM endpoint selector", { timeout: 15_000 }, () => {
     });
   });
 
+  it("keeps Default available once every endpoint is removed, for a chat still set to one", async () => {
+    server.use(getGetV2ListChatLlmEndpointsMockHandler200({ endpoints: [] }));
+    const bodies = captureStreamBodies();
+
+    renderHost({
+      sessionOverride: {
+        metadata: {
+          dry_run: false,
+          llm_endpoint_id: "ollama",
+          llm_endpoint_model: "qwen2.5",
+        },
+      },
+    });
+    const user = userEvent.setup();
+    await user.click(await findPickerButton(/model source: ollama/i));
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "Default" }),
+    );
+    await typeAndSend("hi");
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toMatchObject({
+      llm_endpoint_id: null,
+      llm_endpoint_model: null,
+    });
+  });
+
+  it("stays hidden with no endpoints for a chat that never had one", async () => {
+    server.use(getGetV2ListChatLlmEndpointsMockHandler200({ endpoints: [] }));
+
+    renderHost();
+    await waitFor(() =>
+      expect(screen.getByLabelText(/chat message input/i)).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+
+    expect(screen.queryByRole("button", { name: /model source/i })).toBeNull();
+  });
+
+  it("cannot be changed while a turn is running", async () => {
+    useEndpoints();
+    const { hold, release } = createStreamHold(1);
+    server.use(
+      http.post(
+        `${TEST_BACKEND_BASE_URL}/api/chat/sessions/${TEST_SESSION_ID}/stream`,
+        async ({ request }) =>
+          streamSseResponse(assistantTextChunks("Done."), {
+            abortSignal: request.signal,
+            hold,
+          }),
+      ),
+    );
+
+    renderHost();
+    await typeAndSend("hi");
+
+    try {
+      const button = await findPickerButton(/model source: default/i);
+      await waitFor(() =>
+        expect((button as HTMLButtonElement).disabled).toBe(true),
+      );
+    } finally {
+      release();
+    }
+    await waitFor(async () =>
+      expect(
+        (
+          (await findPickerButton(
+            /model source: default/i,
+          )) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false),
+    );
+  });
+
+  it("is hidden on a new chat that starts on a linked account", async () => {
+    useEndpoints();
+    server.use(
+      getGetV2ListChatTransportsMockHandler({
+        transports: [
+          {
+            auth_provider: "codex",
+            credential_id: "cred-1",
+            label: "ChatGPT",
+            available: true,
+            default: true,
+          },
+        ],
+      }),
+    );
+
+    renderHost({ searchParams: "" });
+    await waitFor(() =>
+      expect(screen.getByLabelText(/chat message input/i)).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+
+    expect(screen.queryByRole("button", { name: /model source/i })).toBeNull();
+  });
+
+  it("drops a staged pick when the new chat moves to a linked account", async () => {
+    useEndpoints();
+    const bodies = captureStreamBodies();
+    server.use(
+      getGetV2ListChatTransportsMockHandler({
+        transports: [
+          {
+            auth_provider: "platform",
+            credential_id: null,
+            label: "AutoGPT Platform",
+            available: true,
+            default: true,
+          },
+          {
+            auth_provider: "codex",
+            credential_id: "cred-1",
+            label: "ChatGPT",
+            available: true,
+            default: false,
+          },
+        ],
+      }),
+      getPostV2CreateSessionMockHandler({
+        id: TEST_SESSION_ID,
+        created_at: "2026-05-13T00:00:00Z",
+        user_id: "test-user",
+      }),
+    );
+
+    renderHost({ searchParams: "" });
+    await pickModel(/model source: default/i, "qwen2.5");
+    act(() => {
+      useCopilotUIStore
+        .getState()
+        .setCopilotLlmAuth({ authProvider: "codex", credentialId: "cred-1" });
+    });
+    await waitFor(() =>
+      expect(useLlmEndpointStore.getState().choices).toEqual({}),
+    );
+    await typeAndSend("hi");
+
+    await waitFor(() => expect(bodies).toHaveLength(1), { timeout: 5000 });
+    expect(bodies[0]).not.toHaveProperty("llm_endpoint_id");
+  });
+
   it("is shown on a Local PC chat, where the backend translates", async () => {
     useEndpoints();
 
@@ -250,6 +401,17 @@ describe("llmEndpointStore", () => {
 
     expect(useLlmEndpointStore.getState().choices).toEqual({
       "created-1": { endpointId: "ollama", model: "qwen2.5" },
+    });
+  });
+
+  it("discarding a chat's pick leaves the others alone", () => {
+    const store = useLlmEndpointStore.getState();
+    store.choose(null, { endpointId: "ollama", model: "qwen2.5" });
+    store.choose("session-1", { endpointId: "vllm", model: "mistral/7b" });
+    store.discard("session-1");
+
+    expect(useLlmEndpointStore.getState().choices).toEqual({
+      "": { endpointId: "ollama", model: "qwen2.5" },
     });
   });
 

@@ -332,6 +332,8 @@ class PublicChatSessionMetadata(BaseModel):
             llm_auth_provider=metadata.llm_auth_provider,
             llm_credential_id=metadata.llm_credential_id,
             llm_provider_session_ids=metadata.llm_provider_session_ids,
+            llm_endpoint_id=metadata.llm_endpoint_id,
+            llm_endpoint_model=metadata.llm_endpoint_model,
             execution_target=public_target,
             builder_graph_id=metadata.builder_graph_id,
             source_platform=metadata.source_platform,
@@ -2454,6 +2456,10 @@ async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | N
     if stored is None:
         return session
     update = {
+        # Written outside a turn too: a stale turn must not put back the
+        # endpoint the user has since changed.
+        "llm_endpoint_id": stored.metadata.llm_endpoint_id,
+        "llm_endpoint_model": stored.metadata.llm_endpoint_model,
         "autopilot_mode": stored.metadata.autopilot_mode,
         "onboarding_interview_stage": stored.metadata.onboarding_interview_stage,
         "onboarding_interview_ending": stored.metadata.onboarding_interview_ending,

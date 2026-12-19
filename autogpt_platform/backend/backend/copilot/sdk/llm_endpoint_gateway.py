@@ -26,6 +26,7 @@ from openai import AsyncOpenAI
 
 from backend.copilot.llm_endpoints import LlmEndpoint, get_llm_endpoint_client
 from backend.copilot.sdk.openai_translate import (
+    EndpointStreamError,
     StreamTranslator,
     ToolNames,
     build_chat_request,
@@ -152,11 +153,13 @@ class LlmEndpointGateway:
             completion = await self._client.chat.completions.create(**body)
         except Exception as exc:
             return self._upstream_failure(exc)
-        return web.json_response(
-            message_from_completion(
+        try:
+            message = message_from_completion(
                 completion.model_dump(), model=self.model, names=names
             )
-        )
+        except EndpointStreamError as exc:
+            return self._upstream_failure(exc)
+        return web.json_response(message)
 
     async def _read_json(self, request: web.Request) -> dict[str, Any] | web.Response:
         if not self._authorized(request):
@@ -181,9 +184,11 @@ class LlmEndpointGateway:
         response = web.StreamResponse(
             headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
         )
-        await response.prepare(request)
         translator = StreamTranslator(model=self.model, names=names)
+        # Preparing can fail when the CLI has already gone, so it sits inside
+        # the block that closes the upstream stream.
         try:
+            await response.prepare(request)
             for event in translator.start():
                 await response.write(event)
             async for chunk in stream:
@@ -218,6 +223,8 @@ class LlmEndpointGateway:
         as an unknown model) with the key redacted in case a server echoes it.
         """
         name = self._endpoint.name
+        if isinstance(exc, EndpointStreamError):
+            return 502, "api_error", f"{name} {exc}"
         if isinstance(exc, openai.APIStatusError):
             detail = (str(exc.message) or "").replace(
                 self._endpoint.api_key.get_secret_value(), "[REDACTED]"

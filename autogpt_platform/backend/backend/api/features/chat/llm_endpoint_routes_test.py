@@ -12,6 +12,10 @@ from fastapi import HTTPException
 from backend.api.features.chat import routes as chat_routes
 from backend.api.features.chat.routes import StreamChatRequest, _apply_llm_endpoint
 from backend.copilot.llm_endpoints import LlmEndpoint
+from backend.copilot.onboarding_interview import (
+    INTERVIEW_NO_CONNECTION_CHANGE,
+    ONBOARDING_INTERVIEW_KIND,
+)
 from backend.copilot.model import (
     ChatSessionInfo,
     ChatSessionMetadata,
@@ -106,6 +110,61 @@ async def test_null_resets_to_default(persist):
     persist.assert_awaited_once_with("sess-1", USER_ID, None, None)
     assert session.metadata.llm_endpoint_id is None
     assert session.metadata.llm_endpoint_model is None
+
+
+@pytest.mark.asyncio
+async def test_an_interview_cannot_be_pointed_at_an_endpoint(persist):
+    session = _session(kind=ONBOARDING_INTERVIEW_KIND)
+    with pytest.raises(HTTPException) as exc:
+        await _apply_llm_endpoint(
+            session,
+            USER_ID,
+            _request(llm_endpoint_id="ollama", llm_endpoint_model="qwen3"),
+        )
+    assert exc.value.status_code == 409
+    assert exc.value.detail == INTERVIEW_NO_CONNECTION_CHANGE
+    persist.assert_not_awaited()
+    assert session.metadata.llm_endpoint_id is None
+
+
+@pytest.mark.asyncio
+async def test_a_pick_is_refused_while_a_turn_is_in_flight(persist):
+    session = _session()
+    with pytest.raises(HTTPException) as exc:
+        await _apply_llm_endpoint(
+            session,
+            USER_ID,
+            _request(llm_endpoint_id="ollama"),
+            turn_in_flight=True,
+        )
+    assert exc.value.status_code == 409
+    assert exc.value.detail == "llm_endpoint_change_while_turn_in_flight"
+    persist.assert_not_awaited()
+    assert session.metadata.llm_endpoint_id is None
+
+
+@pytest.mark.asyncio
+async def test_a_reset_is_refused_while_a_turn_is_in_flight(persist):
+    session = _session(llm_endpoint_id="ollama", llm_endpoint_model="qwen3")
+    with pytest.raises(HTTPException) as exc:
+        await _apply_llm_endpoint(
+            session, USER_ID, _request(llm_endpoint_id=None), turn_in_flight=True
+        )
+    assert exc.value.status_code == 409
+    persist.assert_not_awaited()
+    assert session.metadata.llm_endpoint_id == "ollama"
+
+
+@pytest.mark.asyncio
+async def test_resending_the_current_pick_in_flight_is_fine(persist):
+    session = _session(llm_endpoint_id="ollama", llm_endpoint_model="qwen3")
+    await _apply_llm_endpoint(
+        session,
+        USER_ID,
+        _request(llm_endpoint_id="ollama", llm_endpoint_model="qwen3"),
+        turn_in_flight=True,
+    )
+    persist.assert_not_awaited()
 
 
 @pytest.mark.asyncio
