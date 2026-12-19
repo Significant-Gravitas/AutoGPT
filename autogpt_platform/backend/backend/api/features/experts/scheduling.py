@@ -550,7 +550,9 @@ async def resume_expert_schedules(
     return True
 
 
-async def enforce_expert_run_budget(user_id: str, expert_id: str) -> None:
+async def enforce_expert_run_budget(
+    user_id: str, expert_id: str, *, short_windows: bool = True
+) -> None:
     """Run-start gate for expert-attributed executions: schedules, triggers,
     and agent runs launched from an expert's chat (``run_agent`` passes the
     session's expert_id). Chat turns and ``run_block`` are not executions.
@@ -559,6 +561,10 @@ async def enforce_expert_run_budget(user_id: str, expert_id: str) -> None:
     hit her weekly credit budget — breaching pauses her and posts an
     in-thread message — or has spent a daily or 5-hour limit, which only
     blocks the run. Approaching the budget posts a once-per-week warning.
+
+    A spent daily or 5-hour limit stops new runs only. A run already started,
+    resumed after its review or requeued, passes ``short_windows=False``: the
+    weekly budget and a pause still stop it, but those limits don't hold it up.
 
     The spend read is a snapshot, not an atomic reservation: N runs firing
     in the same instant can each pass the check before any of them meters
@@ -587,7 +593,8 @@ async def enforce_expert_run_budget(user_id: str, expert_id: str) -> None:
     # owner resumes them, which a spent daily or 5-hour limit, lifting on its
     # own, must not hide.
     await _enforce_weekly_budget(user_id, expert)
-    await _enforce_short_windows(user_id, expert)
+    if short_windows:
+        await _enforce_short_windows(user_id, expert)
 
 
 async def _enforce_weekly_budget(user_id: str, expert: prisma.models.Expert) -> None:
@@ -618,10 +625,11 @@ _WINDOW_LABELS: dict[SpendWindow, str] = {
 
 
 async def _enforce_short_windows(user_id: str, expert: prisma.models.Expert) -> None:
-    """Block the run when a daily or 5-hour cap is spent. These caps never
+    """Block a new run when a daily or 5-hour cap is spent. These caps never
     pause the schedules: the counter restarts on its own when the window
     rolls over, so runs resume then (or at once on the owner's reset), and
-    the blocked fires are simply skipped. One thread message per window.
+    the blocked fires are simply skipped. A run already started isn't
+    checked here. One thread message per window.
 
     The spend and the message read one clock, taken before the reads, so a
     read that runs past the end of a window is reported as that window's."""
