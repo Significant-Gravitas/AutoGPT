@@ -1363,7 +1363,7 @@ async def test_the_allowance_is_the_interview_s_own_turn_budget(
         interview, "enforce_interview_turn_budget", new=AsyncMock()
     )
     platform = mocker.patch(
-        "backend.api.features.chat.routes.enforce_platform_allowance",
+        "backend.copilot.chats.admission.enforce_platform_allowance",
         new=AsyncMock(),
     )
 
