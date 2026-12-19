@@ -405,6 +405,10 @@ def test_the_file_holds_only_what_is_listed(tmp_path: Path) -> None:
         "computer_use_problem",
         "busy",
         "last_work_at",
+        "commands_running",
+        "commands_waiting",
+        "cpu_percent",
+        "max_cpu_percent",
     }
     assert set(_written(tmp_path)) == listed
     # A name of its own for this run of the daemon, and nothing that names

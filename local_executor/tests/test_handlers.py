@@ -1283,6 +1283,79 @@ async def test_concurrent_command_limit_rejects_without_queueing(tmp_path: Path)
     assert second.payload.code == ErrorCode.SHIM_OVERLOADED
 
 
+def _ok_result(msg_id: str) -> CommandResultMessage:
+    return CommandResultMessage(
+        id=msg_id,
+        ts=now_ts(),
+        payload={
+            "stdout": "",
+            "stderr": "",
+            "exit_code": 0,
+            "timed_out": False,
+            "duration_seconds": 0,
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_command_waits_its_turn_when_the_owner_set_a_wait(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    config.max_concurrent_commands = 1
+    config.command_wait_seconds = 5
+    handler = CommandHandler(config)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    order: list[str] = []
+
+    async def execute(msg):
+        order.append(msg.payload.argv[0])
+        entered.set()
+        if msg.payload.argv[0] == "one":
+            await release.wait()
+        return _ok_result(msg.id)
+
+    with patch.object(handler, "_execute", side_effect=execute):
+        first = asyncio.create_task(handler.handle(_cmd_msg(argv=["one"])))
+        await entered.wait()
+        second = asyncio.create_task(handler.handle(_cmd_msg(argv=["two"])))
+        await asyncio.sleep(0.05)
+        assert not second.done() and order == ["one"]
+        release.set()
+        results = await asyncio.gather(first, second)
+
+    assert all(isinstance(r, CommandResultMessage) for r in results)
+    assert order == ["one", "two"]
+
+
+@pytest.mark.asyncio
+async def test_a_command_is_turned_away_with_a_reason_while_the_processor_is_busy(
+    tmp_path: Path,
+) -> None:
+    config = make_config(tmp_path)
+    config.max_cpu_percent = 70
+    handler = CommandHandler(config)
+    handler._concurrency._load = type("Busy", (), {"percent": lambda self: 97.0})()
+
+    with patch.object(handler, "_execute") as execute:
+        response = await handler.handle(_cmd_msg(argv=["make"]))
+
+    execute.assert_not_called()
+    assert isinstance(response, ErrorMessage)
+    assert response.payload.code == ErrorCode.SHIM_OVERLOADED
+    assert response.payload.details == {"reason": "command_load_limit"}
+    assert "over 70%" in response.payload.message
+
+
+@pytest.mark.asyncio
+async def test_chats_share_one_set_of_limits(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    config.max_cpu_percent = 70
+    parent = CommandHandler(config)
+    chat = CommandHandler(config)
+    parent.share_with(chat)
+    assert chat._concurrency is parent._concurrency
+
+
 @pytest.mark.asyncio
 async def test_cancelling_command_handler_terminates_spawned_process(tmp_path: Path) -> None:
     handler = CommandHandler(make_config(tmp_path))
