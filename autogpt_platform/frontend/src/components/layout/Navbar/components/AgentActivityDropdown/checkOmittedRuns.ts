@@ -62,8 +62,8 @@ export function createOmittedRunChecker() {
   // fresh read still has to run. The ask takes no sequence number of its
   // own, so an observation with the same number arrived before it.
   const queued = new Map<string, number>();
-  // Runs whose last read failed (a 500, say), with how many times each has
-  // been retried. A success, or a 404, clears the count.
+  // Runs whose last read failed (a 500, say), with their failed-attempt
+  // count. A success, a 404, or leaving the left-out set clears it.
   const failures = new Map<string, number>();
   const MAX_FAILED_ATTEMPTS = 3;
 
@@ -129,6 +129,9 @@ export function createOmittedRunChecker() {
       const leftOut = new Set(runs.map((run) => run.id));
       for (const id of Array.from(lastRead.keys())) {
         if (!leftOut.has(id)) lastRead.delete(id);
+      }
+      for (const id of Array.from(failures.keys())) {
+        if (!leftOut.has(id)) failures.delete(id);
       }
       const due = runs
         .filter((run) => !reading.has(run.id))
