@@ -1,12 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import {
-  isConsentManagerConfigured,
-  openConsentSettings,
-} from "@/services/consent/consent";
+import { openConsentSettings } from "@/services/consent/consent";
 import {
   useConsent,
+  useConsentManagerConfigured,
   useConsentManagerStatus,
 } from "@/services/consent/useConsent";
 import { getYouTubeLinks } from "./helpers";
@@ -22,7 +20,7 @@ export function useYouTubeEmbed(url: string) {
   const { videoId, embedUrl, watchUrl } = getYouTubeLinks(url);
   // With a banner configured, consent only ever comes from it, even while
   // its script loads or after a blocker stopped it.
-  const hasConsentBanner = isConsentManagerConfigured();
+  const hasConsentBanner = useConsentManagerConfigured();
   const loadedOnRequest =
     !hasConsentBanner && videoId !== null && loadedVideoId === videoId;
 

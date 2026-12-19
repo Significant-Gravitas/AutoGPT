@@ -86,7 +86,7 @@ export function ImportCSV({ collectionID, collectionName }: Props) {
                     onValueChange={flow.setKey}
                     options={[
                       { value: NO_KEY, label: "Nothing, every row is new" },
-                      ...(preview.key_candidates ?? []).map((name) => ({
+                      ...flow.keyOptions.map((name) => ({
                         value: name,
                         label: name,
                       })),

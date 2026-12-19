@@ -39,9 +39,11 @@ const WEIGHTED = "amount * probability";
 function serve({
   recomputing,
   weighted = 250,
+  search,
 }: {
   recomputing: boolean;
   weighted?: number;
+  search?: string;
 }) {
   server.use(
     http.get(API, () =>
@@ -65,8 +67,11 @@ function serve({
         limits: { collections: 50, rows: 5000, fields: 30, row_bytes: 8192 },
       }),
     ),
-    http.get(`${API}/rows`, () =>
-      HttpResponse.json({
+    http.get(`${API}/rows`, ({ request }) => {
+      // With a search, only that search's list; any other falls through.
+      if (search && new URL(request.url).searchParams.get("search") !== search)
+        return;
+      return HttpResponse.json({
         rows: [
           {
             id: "r1",
@@ -86,8 +91,8 @@ function serve({
           },
         ],
         total: 1,
-      }),
-    ),
+      });
+    }),
     http.get(`${API}/rules`, () => HttpResponse.json([])),
   );
 }
@@ -126,14 +131,48 @@ test("a collection recomputing a changed formula says so until it's done", async
       ),
     ).toBe(true);
 
-    serve({ recomputing: false, weighted: 500 });
+    serve({ recomputing: true, weighted: 300, search: "Ann" });
+    await userEvent.type(screen.getByLabelText("Search rows"), "Ann");
+    const table = within(screen.getByRole("table"));
+    expect(await table.findByText("300")).toBeDefined();
+
+    serve({ recomputing: false, weighted: 500, search: "Ann" });
     await act(async () => {
       vi.advanceTimersByTime(RECOMPUTE_POLL_MS);
     });
+    expect(await table.findByText("500")).toBeDefined();
     expect(
-      await within(screen.getByRole("table")).findByText("500"),
-    ).toBeDefined();
+      (screen.getByLabelText("Search rows") as HTMLInputElement).value,
+    ).toBe("Ann");
     expect(screen.queryByRole("status")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a collection that is gone while it recomputes stops being polled", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    serve({ recomputing: true });
+    render(<CollectionViewPage />);
+    await screen.findByRole("status");
+
+    let calls = 0;
+    server.use(
+      http.get(API, () => {
+        calls += 1;
+        return HttpResponse.json({ detail: "Not found" }, { status: 404 });
+      }),
+    );
+    for (let poll = 0; poll < 4; poll++) {
+      await act(async () => {
+        vi.advanceTimersByTime(RECOMPUTE_POLL_MS);
+      });
+    }
+    expect(
+      await screen.findByText("This collection is no longer available"),
+    ).toBeDefined();
+    expect(calls).toBe(1);
   } finally {
     vi.useRealTimers();
   }

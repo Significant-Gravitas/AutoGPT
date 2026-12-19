@@ -1,4 +1,5 @@
 import {
+  getListCollectionRowsQueryKey,
   getListCollectionsQueryKey,
   useDeleteCollection,
   useGetCollection,
@@ -26,9 +27,13 @@ export function useCollectionView(collectionID: string, spec: ViewSpec) {
     query: {
       retry: false,
       select: okData,
-      // A changed formula is worked out in the background, for this page or another.
+      // A changed formula is worked out in the background, for this page or another;
+      // a 404 ends it, whatever the data it last held said.
       refetchInterval: (query) =>
-        okData(query.state.data)?.collection?.recomputing
+        !(
+          query.state.error instanceof ApiError &&
+          query.state.error.status === 404
+        ) && okData(query.state.data)?.collection?.recomputing
           ? RECOMPUTE_POLL_MS
           : false,
     },
@@ -51,12 +56,19 @@ export function useCollectionView(collectionID: string, spec: ViewSpec) {
     },
   );
   const recomputing = collection.data?.collection?.recomputing;
-  const refetchRows = rows.refetch;
   const wasRecomputing = useRef(recomputing);
   useEffect(() => {
-    if (wasRecomputing.current && !recomputing) refetchRows();
+    // Every row list of the collection, a search or filter's included.
+    if (wasRecomputing.current && !recomputing) {
+      const rowsKey = getListCollectionRowsQueryKey(collectionID)[0];
+      queryClient.invalidateQueries({
+        predicate: (query) =>
+          typeof query.queryKey[0] === "string" &&
+          query.queryKey[0].startsWith(rowsKey),
+      });
+    }
     wasRecomputing.current = recomputing;
-  }, [recomputing, refetchRows]);
+  }, [recomputing, queryClient, collectionID]);
   // Only a 404 is a collection that is gone; any other failure is worth a retry.
   const gone =
     collection.error instanceof ApiError && collection.error.status === 404;
