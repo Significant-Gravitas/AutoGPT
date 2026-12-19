@@ -669,14 +669,34 @@ class TestGetPaginated:
 
 
 class TestConvertCommentUrl:
-    def test_api_url_passes_through(self):
+    def test_issue_comment_api_url_passes_through(self):
         url = "https://api.github.com/repos/owner/repo/issues/comments/1"
+        assert convert_comment_url_to_api_endpoint(url) == url
+
+    def test_pr_review_comment_api_url_passes_through(self):
+        url = "https://api.github.com/repos/owner/repo/pulls/comments/77"
         assert convert_comment_url_to_api_endpoint(url) == url
 
     def test_issue_comment_anchor(self):
         assert (
             convert_comment_url_to_api_endpoint(
                 "https://github.com/owner/repo/issues/1#issuecomment-99"
+            )
+            == "https://api.github.com/repos/owner/repo/issues/comments/99"
+        )
+
+    def test_pr_conversation_comment_anchor(self):
+        assert (
+            convert_comment_url_to_api_endpoint(
+                "https://github.com/owner/repo/pull/7#issuecomment-99"
+            )
+            == "https://api.github.com/repos/owner/repo/issues/comments/99"
+        )
+
+    def test_notification_link_comment_anchor(self):
+        assert (
+            convert_comment_url_to_api_endpoint(
+                "https://github.com/owner/repo/issues/42?notification_referrer_id=NT_123#issuecomment-99"
             )
             == "https://api.github.com/repos/owner/repo/issues/comments/99"
         )
@@ -689,23 +709,39 @@ class TestConvertCommentUrl:
             == "https://api.github.com/repos/owner/repo/pulls/comments/77"
         )
 
-    def test_url_without_anchor_falls_back_to_plain_conversion(self):
-        assert (
-            convert_comment_url_to_api_endpoint(
-                "https://github.com/owner/repo/issues/1"
-            )
-            == "https://api.github.com/repos/owner/repo/issues/1"
-        )
-
-    def test_repo_root_url(self):
-        assert (
-            convert_comment_url_to_api_endpoint("https://github.com/owner/repo")
-            == "https://api.github.com/repos/owner/repo"
-        )
-
-    def test_url_without_a_repo_is_rejected(self):
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://github.com/owner/repo/issues/1",
+            "https://github.com/owner/repo/pull/7",
+            "https://github.com/owner/repo",
+            "https://github.com/owner",
+            "https://github.com/owner/repo/issues/1#issuecomment-",
+            "https://github.com/owner/repo/issues/1#issuecomment-abc",
+            "https://github.com/owner/repo/pull/1#discussion_r",
+            "https://api.github.com/repos/owner/repo/issues/42",
+            "https://api.github.com/repos/owner/repo/pulls/7",
+            "https://api.github.com/repos/owner/repo",
+        ],
+    )
+    def test_non_comment_urls_are_rejected(self, url):
         with pytest.raises(ValueError):
-            convert_comment_url_to_api_endpoint("https://github.com/owner")
+            convert_comment_url_to_api_endpoint(url)
+
+    def test_update_comment_rejects_plain_issue_url_without_sending_patch(self):
+        api = _FakeApi({})
+        with mock.patch.object(issues, "get_api", lambda *a, **kw: api):
+            with pytest.raises(
+                ValueError, match="comment_url must be a link to a GitHub comment"
+            ):
+                asyncio.run(
+                    GithubUpdateCommentBlock.update_comment(
+                        TEST_CREDENTIALS,
+                        "https://github.com/owner/repo/issues/42",
+                        "New comment text",
+                    )
+                )
+        assert api.calls == []
 
 
 def test_subject_html_url_of_a_repo_root_is_not_rewritten():

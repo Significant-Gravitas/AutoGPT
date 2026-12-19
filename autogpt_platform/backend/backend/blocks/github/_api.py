@@ -1,3 +1,4 @@
+import re
 from typing import Callable, Optional, overload
 
 from backend.blocks.github._auth import (
@@ -59,6 +60,13 @@ def _get_headers(credentials: GithubCredentials) -> dict[str, str]:
     }
 
 
+_API_COMMENT_PATH_RE = re.compile(
+    r"^/repos/[^/]+/[^/]+/(?:issues|pulls)/comments/\d+/?$"
+)
+_ISSUE_COMMENT_FRAGMENT_RE = re.compile(r"^issuecomment-(\d+)$")
+_REVIEW_COMMENT_FRAGMENT_RE = re.compile(r"^discussion_r(\d+)$")
+
+
 def convert_comment_url_to_api_endpoint(comment_url: str) -> str:
     """
     Converts a GitHub comment URL (web interface) to the appropriate API endpoint URL.
@@ -66,45 +74,46 @@ def convert_comment_url_to_api_endpoint(comment_url: str) -> str:
     Handles:
     1. Issue/PR comments: #issuecomment-{id}
     2. PR review comments: #discussion_r{id}
+    3. Direct GitHub comment API URLs:
+       - https://api.github.com/repos/{owner}/{repo}/issues/comments/{id}
+       - https://api.github.com/repos/{owner}/{repo}/pulls/comments/{id}
 
-    Returns the appropriate API endpoint path for the comment.
+    Raises ValueError if the URL does not point to a specific GitHub comment.
     """
+<<<<<<< HEAD
     # First, check if this is already an API URL
     if _is_api_host(parse_url(comment_url)):
         return comment_url
+=======
+    parsed_url = urlparse(comment_url)
+    if (parsed_url.hostname or "").lower() == "api.github.com":
+        if _API_COMMENT_PATH_RE.match(parsed_url.path):
+            return comment_url
+        raise ValueError(
+            "comment_url must be a link to a GitHub comment "
+            "(API path must be /repos/{owner}/{repo}/issues/comments/{id} "
+            "or /repos/{owner}/{repo}/pulls/comments/{id})."
+        )
+>>>>>>> 5b2a6f2015 (fix(backend/github): reject non-comment URLs in convert_comment_url_to_api_endpoint)
 
-    # Replace pull with issues for comment endpoints
-    if "/pull/" in comment_url:
-        comment_url = comment_url.replace("/pull/", "/issues/")
+    path_parts = [part for part in parsed_url.path.strip("/").split("/") if part]
+    if len(path_parts) < 2:
+        raise ValueError("Invalid GitHub URL format.")
+    owner, repo = path_parts[0], path_parts[1]
 
-    # Handle issue/PR comments (#issuecomment-xxx)
-    if "#issuecomment-" in comment_url:
-        base_url, comment_part = comment_url.split("#issuecomment-")
-        comment_id = comment_part
-
-        # Extract repo information from base URL
-        parsed_url = parse_url(base_url)
-        path_parts = parsed_url.path.strip("/").split("/")
-        owner, repo = path_parts[0], path_parts[1]
-
-        # Construct API URL for issue comments
+    fragment = parsed_url.fragment
+    if match := _ISSUE_COMMENT_FRAGMENT_RE.match(fragment):
+        comment_id = match.group(1)
         return f"{GITHUB_API_URL}/repos/{owner}/{repo}/issues/comments/{comment_id}"
 
-    # Handle PR review comments (#discussion_r)
-    elif "#discussion_r" in comment_url:
-        base_url, comment_part = comment_url.split("#discussion_r")
-        comment_id = comment_part
-
-        # Extract repo information from base URL
-        parsed_url = parse_url(base_url)
-        path_parts = parsed_url.path.strip("/").split("/")
-        owner, repo = path_parts[0], path_parts[1]
-
-        # Construct API URL for PR review comments
+    if match := _REVIEW_COMMENT_FRAGMENT_RE.match(fragment):
+        comment_id = match.group(1)
         return f"{GITHUB_API_URL}/repos/{owner}/{repo}/pulls/comments/{comment_id}"
 
-    # If no specific comment identifiers are found, use the general URL conversion
-    return _convert_to_api_url(comment_url)
+    raise ValueError(
+        "comment_url must be a link to a GitHub comment "
+        "(expected #issuecomment-<id> or #discussion_r<id>)."
+    )
 
 
 def get_api(
