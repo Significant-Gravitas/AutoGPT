@@ -17,6 +17,12 @@ CASES = [
         ("2026-11-02T14:00:00+01:00", "2026-11-02T13:00:00Z"),
         "2 Nov",
     ),
+    (
+        FieldType.DATE,
+        "2026-11-02",
+        ("0999-03-04T05:06:07Z", "0999-03-04T05:06:07Z"),
+        "2 Nov",
+    ),
     (FieldType.SELECT, "Booked", (7, "7"), ["Booked"]),
     (
         FieldType.MULTI_SELECT,

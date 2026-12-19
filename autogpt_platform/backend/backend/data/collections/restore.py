@@ -6,6 +6,7 @@ from typing import Any
 
 from prisma.models import Collection, CollectionDeletedRow, CollectionRow
 
+from backend.data.db import query_raw_with_schema
 from backend.util.json import SafeJson
 
 from . import computed, history, links, titles, trash
@@ -16,11 +17,17 @@ from .undo_model import RestoreResult
 
 
 async def restore(
-    tx: Any, user_id: str, locked: Collection, row_id: str
+    tx: Any,
+    user_id: str,
+    locked: Collection,
+    row_id: str,
+    *,
+    leave: set[tuple[str, str]] | None = None,
 ) -> RestoreResult:
     """The batch *row_id* heads, back in place; refused when a key it held is
     another row's now. Values for fields since removed, or that no longer fit,
-    are left out, as are links to rows that are gone."""
+    are left out, as are links to rows that are gone. The (row, field) cells in
+    *leave* get no link back: the caller sets them itself."""
     kept = await trash.batch(tx, user_id, row_id)
     if kept[0].collectionId != locked.id:
         raise RowNotFoundError(f"'{locked.name}' has no deleted row with id '{row_id}'")
@@ -30,7 +37,11 @@ async def restore(
     }
     await _refuse_taken_keys(tx, kept, owners, keys)
     ids = {k.id for k in kept}
-    alive = ids | await _live(tx, user_id, _linked_ids(kept, owners))
+    # Each row a link may name, by its collection, so a field linking elsewhere now
+    # takes none of them.
+    alive = {k.id: k.collectionId for k in kept} | await _live(
+        tx, user_id, _linked_ids(kept, owners)
+    )
     restored = [
         await _insert(
             tx,
@@ -43,8 +54,11 @@ async def restore(
         if k.collectionId in owners
     ]
     for row in restored:
-        await links.sync(tx, row, stored_fields(owners[row.collectionId].fields))
-    relinked = await _relink(tx, user_id, kept, alive)
+        fields = FieldSet(stored_fields(owners[row.collectionId].fields))
+        # Checked as each row's links go in, so a loop between two of them is found.
+        await links.refuse_ownership_cycles(tx, fields, row.id, _dict(row.data))
+        await links.sync(tx, row, fields.fields)
+    relinked = await _relink(tx, user_id, kept, alive, leave or set())
     for collection_id in {r.collectionId for r in restored}:
         await computed.refresh_rows(
             tx,
@@ -76,7 +90,7 @@ def _key(kept: CollectionDeletedRow, owner: Collection) -> str | None:
     if not owner.keyField:
         return None
     fields = FieldSet(stored_fields(owner.fields))
-    return key_text(_fit(fields, _dict(kept.data), set()).get(owner.keyField))
+    return key_text(_fit(fields, _dict(kept.data), {}).get(owner.keyField))
 
 
 async def _refuse_taken_keys(
@@ -85,15 +99,22 @@ async def _refuse_taken_keys(
     owners: dict[str, Collection],
     keys: dict[str, str | None],
 ) -> None:
+    coming: set[tuple[str, str]] = set()
     for k in kept:
         key = keys.get(k.id)
         if key is None:
             continue
+        owner = owners[k.collectionId]
+        if (k.collectionId, key) in coming:
+            raise CollectionError(
+                f"Two rows coming back to '{owner.name}' have {owner.keyField} "
+                f"'{key}', so '{k.rowTitle}' can't come back"
+            )
+        coming.add((k.collectionId, key))
         clash = await CollectionRow.prisma(tx).find_first(
             where={"collectionId": k.collectionId, "key": key}
         )
         if clash is not None:
-            owner = owners[k.collectionId]
             raise CollectionError(
                 f"'{owner.name}' has a row with {owner.keyField} '{key}' again, so "
                 f"'{k.rowTitle}' can't come back; rename or delete that row first"
@@ -104,7 +125,7 @@ async def _insert(
     tx: Any,
     kept: CollectionDeletedRow,
     fields: FieldSet,
-    alive: set[str],
+    alive: dict[str, str],
     key: str | None,
 ) -> CollectionRow:
     data = _fit(fields, _dict(kept.data), alive)
@@ -144,7 +165,9 @@ async def _insert(
     )
 
 
-def _fit(fields: FieldSet, values: dict[str, Any], alive: set[str]) -> dict[str, Any]:
+def _fit(
+    fields: FieldSet, values: dict[str, Any], alive: dict[str, str]
+) -> dict[str, Any]:
     """*values* the fields as they are now still take."""
     fitted: dict[str, Any] = {}
     for name, value in values.items():
@@ -160,7 +183,7 @@ def _fit(fields: FieldSet, values: dict[str, Any], alive: set[str]) -> dict[str,
         except (TypeError, ValueError):
             continue
         if field.type is FieldType.LINK:
-            typed = _alive(typed, alive)
+            typed = _alive(typed, alive, field.target)
         if field.type in (FieldType.SELECT, FieldType.MULTI_SELECT):
             typed = _offered(field.options, typed)
         if typed is not None:
@@ -173,7 +196,11 @@ def _known(fields: FieldSet, values: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _relink(
-    tx: Any, user_id: str, kept: list[CollectionDeletedRow], alive: set[str]
+    tx: Any,
+    user_id: str,
+    kept: list[CollectionDeletedRow],
+    alive: dict[str, str],
+    leave: set[tuple[str, str]],
 ) -> int:
     """The link cells rows that stayed lost to the delete, put back where the
     cell has only lost links since."""
@@ -184,6 +211,14 @@ async def _relink(
                 cells.setdefault((cell["row_id"], cell["field"]), cell.get("before"))
     relinked = 0
     for (row_id, name), before in cells.items():
+        # Held as the write below holds it, so an edit committed meanwhile is read.
+        await query_raw_with_schema(
+            'SELECT "id" FROM {schema_prefix}"CollectionRow" WHERE "id" = $1 '
+            'AND "userId" = $2 FOR NO KEY UPDATE',
+            row_id,
+            user_id,
+            client=tx,
+        )
         row = await CollectionRow.prisma(tx).find_first(
             where={"id": row_id, "userId": user_id}
         )
@@ -199,14 +234,22 @@ async def _relink(
         )
         if collection is None or field is None or field.type is not FieldType.LINK:
             continue
+        if (row.id, field.name) in leave:
+            continue
         data = _dict(row.data)
         now, was = _ids(data.get(field.name)), _ids(before)
         if not set(now) <= set(was):
             continue
-        back = [i for i in was if i in alive or i in now]
+        back = [i for i in was if alive.get(i) == field.target or i in now]
         if back == now:
             continue
         data[field.name] = back if field.many else (back[0] if back else None)
+        await links.refuse_ownership_cycles(
+            tx,
+            FieldSet(stored_fields(collection.fields)),
+            row.id,
+            {field.name: data[field.name]},
+        )
         updated = await CollectionRow.prisma(tx).update(
             where={"id": row.id},
             data={"data": SafeJson(data), "revision": {"increment": 1}},
@@ -218,13 +261,13 @@ async def _relink(
     return relinked
 
 
-async def _live(tx: Any, user_id: str, ids: set[str]) -> set[str]:
+async def _live(tx: Any, user_id: str, ids: set[str]) -> dict[str, str]:
     if not ids:
-        return set()
+        return {}
     found = await CollectionRow.prisma(tx).find_many(
         where={"id": {"in": sorted(ids)}, "userId": user_id}
     )
-    return {r.id for r in found}
+    return {r.id: r.collectionId for r in found}
 
 
 def _linked_ids(
@@ -244,11 +287,11 @@ def _linked_ids(
     return linked
 
 
-def _alive(value: Any, alive: set[str]) -> Any:
+def _alive(value: Any, alive: dict[str, str], target: str | None) -> Any:
     if isinstance(value, list):
-        kept = [v for v in value if v in alive]
+        kept = [v for v in value if alive.get(v) == target]
         return kept or None
-    return value if value in alive else None
+    return value if alive.get(value) == target else None
 
 
 def _offered(options: list[str], value: Any) -> Any:

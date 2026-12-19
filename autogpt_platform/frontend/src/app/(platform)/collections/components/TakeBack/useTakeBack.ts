@@ -13,9 +13,11 @@ import { putBackToast, restoreToast } from "./helpers";
 export function useTakeBack(collectionID: string) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const putBack = usePutBackCollectionChange();
-  const restore = useRestoreCollectionRow();
-  const forget = useForgetCollectionRow();
+  // Refreshed inside the mutation, so it stays pending until the lists are back.
+  const refreshing = { mutation: { onSuccess: () => refresh() } };
+  const putBack = usePutBackCollectionChange(refreshing);
+  const restore = useRestoreCollectionRow(refreshing);
+  const forget = useForgetCollectionRow(refreshing);
 
   function refresh() {
     return queryClient.invalidateQueries({
@@ -47,7 +49,6 @@ export function useTakeBack(collectionID: string) {
     const result = response ? okData(response) : undefined;
     if (!result) return;
     toast(putBackToast(result));
-    await refresh();
   }
 
   async function restoreRow(rowID: string) {
@@ -57,7 +58,6 @@ export function useTakeBack(collectionID: string) {
     const result = response ? okData(response) : undefined;
     if (!result) return;
     toast(restoreToast(result));
-    await refresh();
   }
 
   async function forgetRow(rowID: string, title: string) {
@@ -66,7 +66,6 @@ export function useTakeBack(collectionID: string) {
       .catch(onError("Couldn't delete that row"));
     if (!response) return;
     toast({ title: `Deleted ${title} for good` });
-    await refresh();
   }
 
   return {
