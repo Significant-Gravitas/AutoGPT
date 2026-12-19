@@ -986,6 +986,19 @@ class FakeLearningStore:
         latest = max(rows, key=lambda v: v.version, default=None)
         return latest.id if latest else None
 
+    async def list_independent_version_ids(
+        self, user_id: str, head_id: str
+    ) -> list[str]:
+        rows = [
+            v
+            for v in self.versions.values()
+            if v.user_id == user_id
+            and v.head_id == head_id
+            and v.state == "ready"
+            and v.content
+        ]
+        return [v.id for v in sorted(rows, key=lambda v: v.version, reverse=True)]
+
     # ---- deletion ------------------------------------------------------
 
     async def record_skill_deletion(
