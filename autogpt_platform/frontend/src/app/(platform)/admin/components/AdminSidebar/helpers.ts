@@ -8,11 +8,11 @@ import {
   ReceiptTextIcon,
   Robot01Icon,
   ShieldKeyIcon,
-  SlidersHorizontalIcon,
   UserIcon,
   UserMultipleIcon,
 } from "@hugeicons/core-free-icons";
 
+import { environment } from "@/services/environment";
 import { isTestDataSurfaceEnabled } from "../../test-data/helpers";
 import type { IconSvgElement } from "@hugeicons/react";
 
@@ -22,17 +22,31 @@ export interface AdminNavItem {
   Icon: IconSvgElement;
 }
 
-// Built per call so the local-only Test Data link follows the live
-// environment check instead of the value at module load.
+// Where an admin lands: the menu entry and the bare /admin route both go here.
+export const ADMIN_HOME_HREF = "/admin/users";
+
+// Built per call so the environment-dependent links follow the live check
+// instead of the value at module load.
 export function getAdminNavItems(): AdminNavItem[] {
+  // Marketplace review and per-user spending are tools for whoever operates
+  // the hosted platform; a self-hosted install has nothing to act on there.
+  const cloudOnly: AdminNavItem[] = environment.isCloud()
+    ? [
+        {
+          label: "Marketplace Management",
+          href: "/admin/marketplace",
+          Icon: UserMultipleIcon,
+        },
+        {
+          label: "User Spending",
+          href: "/admin/spending",
+          Icon: DollarSignIcon,
+        },
+      ]
+    : [];
   return [
-    { label: "Users", href: "/admin/users", Icon: UserIcon },
-    {
-      label: "Marketplace Management",
-      href: "/admin/marketplace",
-      Icon: UserMultipleIcon,
-    },
-    { label: "User Spending", href: "/admin/spending", Icon: DollarSignIcon },
+    { label: "Users", href: ADMIN_HOME_HREF, Icon: UserIcon },
+    ...cloudOnly,
     {
       label: "System Diagnostics",
       href: "/admin/diagnostics",
@@ -56,11 +70,6 @@ export function getAdminNavItems(): AdminNavItem[] {
     },
     { label: "Memory Inspector", href: "/admin/memory", Icon: BrainIcon },
     { label: "OAuth Apps", href: "/admin/oauth-apps", Icon: ShieldKeyIcon },
-    {
-      label: "Admin settings",
-      href: "/admin/settings",
-      Icon: SlidersHorizontalIcon,
-    },
     // Test data seeding only exists on local stacks; hide the entry point
     // everywhere else so cloud admins don't hit a guaranteed 403/404.
     ...(isTestDataSurfaceEnabled()

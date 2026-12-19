@@ -61,7 +61,7 @@ const adminGroups = [
       {
         icon: IconType.Sliders,
         text: "Admin",
-        href: "/admin/marketplace",
+        href: "/admin/users",
       },
     ],
   },

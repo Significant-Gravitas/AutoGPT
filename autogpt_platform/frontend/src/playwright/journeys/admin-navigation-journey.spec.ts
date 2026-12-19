@@ -18,7 +18,6 @@ const ADMIN_LINKS = [
   "/admin/bots",
   "/admin/block-cost-estimates",
   "/admin/memory",
-  "/admin/settings",
 ];
 
 // A dozen admin page loads' worth of prefetches: more role checks in a row
@@ -37,10 +36,8 @@ test.describe("admin navigation journey", () => {
   }) => {
     try {
       await grantAdminRole(page, journeyUser);
-      await page.goto("/admin/settings");
-      await expect(
-        page.getByRole("heading", { name: "Admin Settings" }),
-      ).toBeVisible();
+      await page.goto("/admin/users");
+      await expect(page).toHaveURL(/\/admin\/users/);
 
       // As the router prefetches them, but from an address of this test's
       // own: a check that did look the session up would spend this test's
@@ -80,9 +77,9 @@ test.describe("admin navigation journey", () => {
 
       await page.reload();
       await expect(
-        page.getByRole("heading", { name: "Admin Settings" }),
+        page,
         "the admin should still reach the page they are on",
-      ).toBeVisible();
+      ).toHaveURL(/\/admin\/users/);
     } finally {
       await revokeAdminRole(journeyUser);
     }
