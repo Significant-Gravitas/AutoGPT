@@ -378,6 +378,10 @@ describe("DiagnosticsContent", () => {
   it("shows memory as healthy when every check passes", () => {
     renderContent();
     expect(screen.getByText("Memory: healthy")).toBeDefined();
+    expect(
+      screen.getByText(/an extraction key is set/),
+    ).toBeDefined();
+    expect(screen.queryByText(/fact extraction all answered/)).toBeNull();
   });
 
   it("names what is wrong when memory is not working", () => {

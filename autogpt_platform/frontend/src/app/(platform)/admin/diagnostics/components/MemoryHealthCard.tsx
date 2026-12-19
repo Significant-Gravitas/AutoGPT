@@ -1,4 +1,5 @@
 import type { MemoryHealthResponse } from "@/app/api/__generated__/models/memoryHealthResponse";
+import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
 
 interface Props {
@@ -12,9 +13,11 @@ export function MemoryHealthCard({ health, isLoading, isError }: Props) {
     return (
       <div
         data-testid="memory-health"
-        className="rounded-lg bg-muted p-4 text-foreground-tertiary"
+        className="rounded-lg bg-surface-muted p-4"
       >
-        Checking memory...
+        <Text variant="body-sm" tone="muted">
+          Checking memory...
+        </Text>
       </div>
     );
   }
@@ -23,10 +26,14 @@ export function MemoryHealthCard({ health, isLoading, isError }: Props) {
     return (
       <div
         data-testid="memory-health"
-        className="rounded-lg bg-warning-surface p-4 text-yellow-foreground"
+        className="rounded-lg bg-warning-surface p-4"
       >
-        <p className="font-semibold">Memory: could not be checked</p>
-        <p className="text-sm">The health check itself failed. Try Refresh.</p>
+        <Text variant="body-sm" tone="yellow" weight="semibold">
+          Memory: could not be checked
+        </Text>
+        <Text variant="body-sm" tone="yellow">
+          The health check itself failed. Try Refresh.
+        </Text>
       </div>
     );
   }
@@ -38,24 +45,30 @@ export function MemoryHealthCard({ health, isLoading, isError }: Props) {
       data-testid="memory-health"
       className={cn(
         "rounded-lg p-4",
-        health.healthy
-          ? "bg-accent-surface text-accent-strong"
-          : "bg-error-surface text-error-foreground",
+        health.healthy ? "bg-accent-surface" : "bg-error-surface",
       )}
     >
-      <p className="font-semibold">
+      <Text
+        variant="body-sm"
+        tone={health.healthy ? "accent" : "error"}
+        weight="semibold"
+      >
         {health.healthy ? "Memory: healthy" : "Memory: not working"}
-      </p>
+      </Text>
       {health.healthy ? (
-        <p className="text-sm">
-          The database, embeddings and fact extraction all answered.
-        </p>
+        <Text variant="body-sm" tone="accent">
+          The database and embeddings answered, and an extraction key is set.
+        </Text>
       ) : (
-        <ul className="mt-1 space-y-1 text-sm">
+        <ul className="mt-1 space-y-1">
           {problems.map((check) => (
             <li key={check.name}>
-              <span className="font-medium">{check.name}:</span>{" "}
-              {check.message ?? "Not working."}
+              <Text variant="body-sm" tone="error" as="span" weight="medium">
+                {check.name}:
+              </Text>{" "}
+              <Text variant="body-sm" tone="error" as="span">
+                {check.message ?? "Not working."}
+              </Text>
             </li>
           ))}
         </ul>

@@ -31,8 +31,16 @@ from .config import graphiti_config
 
 logger = logging.getLogger(__name__)
 
-EMBEDDER_KEY_HINT = "OPENAI_API_KEY (or GRAPHITI_EMBEDDER_API_KEY)"
-LLM_KEY_HINT = "OPEN_ROUTER_API_KEY (or GRAPHITI_LLM_API_KEY)"
+# The resolvers in ``config.py`` read these in this order, so a rejected key
+# is only fixed by changing the first one that is set.
+EMBEDDER_KEY_HINT = (
+    "GRAPHITI_EMBEDDER_API_KEY, else CHAT_OPENAI_API_KEY, else OPENAI_API_KEY "
+    "(the first one that is set is used)"
+)
+LLM_KEY_HINT = (
+    "GRAPHITI_LLM_API_KEY, else CHAT_API_KEY, else OPEN_ROUTER_API_KEY "
+    "(the first one that is set is used)"
+)
 
 MISSING_EMBEDDER_KEY = (
     "Memory is not set up: there is no API key for the embeddings model, so "
@@ -173,13 +181,15 @@ async def _run_probe(now: float) -> ProbeResult:
     problem = embedder_setup_problem()
     if problem is not None:
         return ProbeResult("missing_key", problem, now)
-    client = openai.AsyncOpenAI(
-        api_key=graphiti_config.resolve_embedder_api_key() or "not-needed",
-        base_url=graphiti_config.resolve_embedder_base_url(),
-        timeout=_PROBE_TIMEOUT_SECONDS,
-        max_retries=0,
-    )
+    client: openai.AsyncOpenAI | None = None
     try:
+        # Built inside the handler: a malformed base URL raises here.
+        client = openai.AsyncOpenAI(
+            api_key=graphiti_config.resolve_embedder_api_key() or "not-needed",
+            base_url=graphiti_config.resolve_embedder_base_url(),
+            timeout=_PROBE_TIMEOUT_SECONDS,
+            max_retries=0,
+        )
         await asyncio.wait_for(
             client.embeddings.create(
                 model=graphiti_config.embedder_model, input="memory health check"
@@ -198,7 +208,8 @@ async def _run_probe(now: float) -> ProbeResult:
             now,
         )
     finally:
-        await client.close()
+        if client is not None:
+            await client.close()
 
 
 async def probe_database() -> str | None:

@@ -195,6 +195,28 @@ class TestProbeEmbedder:
         assert result.message == health.REJECTED_KEY
 
     @pytest.mark.asyncio
+    async def test_a_malformed_base_url_is_reported_not_raised(self):
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(
+                health.openai,
+                "AsyncOpenAI",
+                side_effect=ValueError("bad url"),
+            ),
+        ):
+            result = await health.probe_embedder()
+        assert result.status == "unreachable"
+        assert "ValueError" in (result.message or "")
+
+    def test_key_hints_name_the_chat_keys_in_precedence_order(self):
+        assert health.EMBEDDER_KEY_HINT.index(
+            "CHAT_OPENAI_API_KEY"
+        ) < health.EMBEDDER_KEY_HINT.index("OPENAI_API_KEY (")
+        assert health.LLM_KEY_HINT.index("CHAT_API_KEY") < health.LLM_KEY_HINT.index(
+            "OPEN_ROUTER_API_KEY"
+        )
+
+    @pytest.mark.asyncio
     async def test_an_unreachable_service_is_reported_not_raised(self):
         client = _openai_client(AsyncMock(side_effect=ConnectionError("no route")))
         with (
