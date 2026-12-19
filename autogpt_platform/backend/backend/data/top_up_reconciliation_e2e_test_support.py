@@ -22,6 +22,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
+from backend.data.notifications import NotificationResult
+
 # `stripe_client.api_base_override` honours an API base only beside a test key.
 STRIPE_KEY = "sk_test_paid_top_ups"  # pragma: allowlist secret
 # The longest a held read waits for the test to let it go.
@@ -49,8 +51,12 @@ class FakeStripe:
         self._lock = threading.Lock()
         # The kinds of read held until `release`: "charge", "dispute".
         self._holding: set[str] = set()
-        # Customers whose payment lists are held until `release`.
+        # Customers whose payment lists are held until `release`: every page,
+        # or only the pages after the first.
         self._held_lists: set[str] = set()
+        self._held_later_pages: set[str] = set()
+        # Disputes whose reads are held until `release`.
+        self._held_disputes: set[str] = set()
         self._held = threading.Event()
         self._released = threading.Event()
         # Disputes that move on after some reads: id -> [reads left, status].
@@ -147,17 +153,26 @@ class FakeStripe:
         with self._lock:
             self._holding.add("charge")
 
-    def hold_dispute_reads(self) -> None:
-        """Answer each dispute read only once `release` is called, with the
-        dispute as it was when the read came in."""
+    def hold_dispute_reads(self, dispute_id: str | None = None) -> None:
+        """Answer each read of *dispute_id*, or of every dispute, only once
+        `release` is called, with the dispute as it was when the read came in."""
         with self._lock:
-            self._holding.add("dispute")
+            if dispute_id is None:
+                self._holding.add("dispute")
+            else:
+                self._held_disputes.add(dispute_id)
 
     def hold_payment_lists(self, customer: str) -> None:
         """Answer each list of *customer*'s payments only once `release` is
         called, with the payments as they were when the list was asked for."""
         with self._lock:
             self._held_lists.add(customer)
+
+    def hold_later_pages(self, customer: str) -> None:
+        """Answer each page of *customer*'s payments after the first only once
+        `release` is called."""
+        with self._lock:
+            self._held_later_pages.add(customer)
 
     def wait_until_a_read_is_held(self, timeout: float = HELD_SECONDS) -> bool:
         return self._held.wait(timeout)
@@ -349,7 +364,10 @@ class FakeStripe:
                 for p in reversed(self._payments.values())
                 if p["customer"] == fields.get("customer") and p["created"] >= since
             ]
-            holding = fields.get("customer") in self._held_lists
+            customer = fields.get("customer")
+            holding = customer in self._held_lists or (
+                customer in self._held_later_pages and "starting_after" in fields
+            )
         after = fields.get("starting_after")
         if after:
             listed = listed[[p["id"] for p in listed].index(after) + 1 :]
@@ -377,7 +395,9 @@ class FakeStripe:
         it has been read enough times."""
         status, found = self._read(store, key)
         with self._lock:
-            holding = kind in self._holding
+            holding = kind in self._holding or (
+                kind == "dispute" and key in self._held_disputes
+            )
             move = self._moves.get(key) if kind == "dispute" else None
             if move is not None:
                 move[0] -= 1
@@ -392,8 +412,9 @@ class FakeStripe:
 
 class RefundNotices:
     """The notices the refunds team is sent, as (kind, refund or dispute id),
-    recorded where the platform queues them. A refused send raises, as a
-    queue that can't be reached does, and records nothing."""
+    recorded where the platform queues them. A refused send is answered as
+    the queue answers one it can't publish, a result that says so, and
+    records nothing."""
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, str]] = []
@@ -402,11 +423,14 @@ class RefundNotices:
     def refuse_next(self) -> None:
         self._refusing = True
 
-    async def queue(self, event: Any) -> None:
+    async def queue(self, event: Any) -> NotificationResult:
         if self._refusing:
             self._refusing = False
-            raise RuntimeError("The notification queue refused the notice")
+            return NotificationResult(
+                success=False, message="The notification queue refused the notice"
+            )
         self.sent.append((event.data.kind, event.data.refund_request_id))
+        return NotificationResult(success=True, message="Queued")
 
 
 def _card(customer: str) -> dict[str, Any]:

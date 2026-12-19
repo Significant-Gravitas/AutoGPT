@@ -60,12 +60,13 @@ logger = logging.getLogger(__name__)
 
 # A run stops at the first customer, page of payments or candidate it reaches
 # past this, bar the run's very first candidate. After that last check a run
-# can still do one candidate and its alert: two Stripe reads (30 s each), an
+# can still finish a page of payments it asked for just before (30 s), then
+# that first candidate and its alert: two Stripe reads (30 s each), an
 # activation tried while the database is out of reach (66 s, the comment above
-# `credit.ENABLE_TRANSACTION_ATTEMPTS`) and the alert (15 s). 140 + 141 = 281 s,
+# `credit.ENABLE_TRANSACTION_ATTEMPTS`) and the alert (15 s). 110 + 171 = 281 s,
 # inside the database manager client's read timeout (300 s), past which the
 # scheduler's call would be sent again while this run is still going.
-RUN_BUDGET_SECONDS = 140
+RUN_BUDGET_SECONDS = 110
 # A customer's payments are listed from this long before their oldest
 # candidate's transaction, which is written just before its charge.
 _LISTED_BEFORE_OLDEST = timedelta(hours=1)
@@ -97,7 +98,7 @@ async def reconcile_paid_top_ups(
     customers = resumed(await users_newest_first(window), await resume_position())
     summary = TopUpReconciliationSummary()
     stop = await _reconcile_customers(customers, window, deadline, summary)
-    await _remember(customers, stop)
+    summary.resume_saved = await _remember(customers, stop)
     logger.info(
         "reconcile_paid_top_ups: candidates=%d activated=%d unpaid=%d"
         " left_to_webhooks=%d needs_attention=%d errors=%d not_reached=%d",
@@ -147,17 +148,18 @@ async def _reconcile_customers(
     return None
 
 
-async def _remember(customers: list[RunPosition], stop: _Stop | None) -> None:
+async def _remember(customers: list[RunPosition], stop: _Stop | None) -> bool:
     """The next run starts at the first customer this run did not finish; at
     the one after it if this run began with it and was cut inside its work, so
-    one slow customer can't hold the position. From the top after a full run."""
+    one slow customer can't hold the position. From the top after a full run.
+    Whether the next run will start where this one says."""
     if stop is None:
         await clear_resume_position()
-        return
+        return True
     index = stop.index
     if stop.inside and index == 0:
         index = 1 % len(customers)
-    await save_resume_position(customers[index], timedelta(days=WINDOW_DAYS))
+    return await save_resume_position(customers[index], timedelta(days=WINDOW_DAYS))
 
 
 async def _reconcile_user(

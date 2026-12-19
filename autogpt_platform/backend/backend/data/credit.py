@@ -40,7 +40,11 @@ from backend.data.model import (
 )
 from backend.data.model import User as AppUser
 from backend.data.model import UserCreditTransactionAdminView
-from backend.data.notifications import NotificationEventModel, OpsData
+from backend.data.notifications import (
+    NotificationEventModel,
+    NotificationResult,
+    OpsData,
+)
 from backend.data.posthog_lifecycle_sync import schedule_posthog_lifecycle_sync
 from backend.data.refund_notice import notice_sent, remember_notice
 from backend.data.stripe_authentication import requires_authentication
@@ -912,13 +916,14 @@ class UserCredit(UserCreditBase):
         reason: str,
         amount_cents: int,
         balance_cents: int,
-    ) -> None:
+    ) -> NotificationResult:
         """Internal mail to the refunds team. The amount leads, because it is
         what the person on call triages by, and every timestamp is absolute —
-        the email is read hours later."""
+        the email is read hours later. Whether the queue took it; a refused
+        one is reported in the result, not raised."""
         now = datetime.now(tz=timezone.utc)
         stamp = f"{now.day} {now.strftime('%b %Y')} at {now.strftime('%H:%M')} UTC"
-        await queue_notification_async(
+        return await queue_notification_async(
             NotificationEventModel[OpsData](
                 user_id=user.id,
                 type=NotificationType.OPS,
@@ -1144,6 +1149,7 @@ class UserCredit(UserCreditBase):
             # Nothing to take, but a paid top-up never activated is now owed.
             if request.payment_intent:
                 await self._settle_unactivated_top_up(request)
+            await _report_won_after_its_take(request)
             logger.warning(
                 f"Skip processing dispute #{request.id} with status {request.status}"
             )
@@ -1197,12 +1203,13 @@ class UserCredit(UserCreditBase):
                 "result": "The refund request has been approved, the amount will be credited back to your account.",
             },
         )
-        # One notice a refund or dispute, marked only once it went: a failed
-        # send is sent by the next delivery, a stop after it only repeats it.
+        # One notice a refund or dispute, marked only once the queue took it:
+        # a refused one fails this delivery, so the next sends it; a stop
+        # after the send only repeats it.
         if await notice_sent(request.id):
             return
         user_data = await get_user_by_id(transaction.userId)
-        await self._send_refund_notification(
+        queued = await self._send_refund_notification(
             kind="processed",
             user=user_data,
             transaction_id=transaction.transactionKey,
@@ -1211,6 +1218,8 @@ class UserCredit(UserCreditBase):
             amount_cents=transaction.amount,
             balance_cents=balance,
         )
+        if not queued.success:
+            raise RuntimeError(f"Refund notice for {request.id} was not queued")
         await remember_notice(request.id)
 
     async def handle_dispute(self, dispute: stripe.Dispute):
@@ -1416,7 +1425,7 @@ class UserCredit(UserCreditBase):
             if closed and isinstance(current, stripe.Dispute):
                 await accept_open_dispute(current)
             return True
-        await self.activate_paid_top_up(
+        activated = await self.activate_paid_top_up(
             top_up.transaction.userId,
             top_up.transaction.transactionKey,
             top_up.payment_intent,
@@ -1424,6 +1433,12 @@ class UserCredit(UserCreditBase):
         if rule == DisputeRule.ACTIVATE_AND_TAKE and isinstance(
             current, stripe.Dispute
         ):
+            # Nothing activated and closed without credits: a close won, so
+            # there is nothing to take. Active already: the take is still owed.
+            if activated is None and await self._settled_before(
+                current, payment_intent_id
+            ):
+                return True
             await self._take_disputed_credits(top_up.transaction.userId, current)
         return True
 
@@ -1913,6 +1928,22 @@ async def _top_up_of_an_erased_account(
         f"{transaction.transactionKey} belongs to an erased account"
     )
     return True
+
+
+async def _report_won_after_its_take(dispute: stripe.Dispute) -> None:
+    """A dispute won after its credits were taken when it opened: the money
+    stayed and nothing returns the credits, so a person must. ERROR reaches
+    Sentry; a redelivery logs it again, which Sentry groups."""
+    if dispute.status != "won":
+        return
+    taken = await CreditTransaction.prisma().find_first(
+        where={"transactionKey": dispute.id, "type": CreditTransactionType.REFUND}
+    )
+    if taken:
+        logger.error(
+            f"Dispute {dispute.id} was won, but its credits were taken when it"
+            " opened; return them by hand"
+        )
 
 
 def _top_up_credits_for_cents(top_up: CreditTransaction, cents: int) -> int:

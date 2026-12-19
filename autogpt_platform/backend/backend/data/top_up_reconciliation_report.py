@@ -35,6 +35,8 @@ class TopUpReconciliationSummary(BaseModel):
     not_reached: int = 0
     # Top-ups of a customer a whole run could not finish: a person's.
     unchecked: list[str] = []
+    # Whether the next run starts where this one stopped (see `not_reached`).
+    resume_saved: bool = True
 
 
 async def alert_run(summary: TopUpReconciliationSummary) -> None:
@@ -67,8 +69,13 @@ async def alert_run(summary: TopUpReconciliationSummary) -> None:
         )
     if summary.not_reached:
         lines.append(
-            f"- {summary.not_reached} customer(s) not reached this run; the next"
-            " run starts with them"
+            f"- {summary.not_reached} customer(s) not reached this run; "
+            + (
+                "the next run starts with them"
+                if summary.resume_saved
+                else "where it stopped could not be saved, so the next run may"
+                " start from the top"
+            )
         )
     await send_top_up_alert(
         f"💳 **Paid top-ups reconciled: {len(summary.activated)} activated"

@@ -21,7 +21,14 @@ def test_personal_keys_are_not_kept(key):
 
 @pytest.mark.parametrize(
     "key",
-    ["payment_intent", "stripe_invoice_id", "amount", "currency", "block_id"],
+    [
+        "payment_intent",
+        "stripe_invoice_id",
+        "amount",
+        "currency",
+        "block_id",
+        "top_up_attempt_id",
+    ],
 )
 def test_ids_and_amounts_are_kept(key):
     assert key in ledger.LEDGER_KEYS

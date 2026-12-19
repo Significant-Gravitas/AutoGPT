@@ -13,8 +13,8 @@ module, so it imports neither.
 """
 
 import logging
-import time
 from datetime import timedelta
+from time import monotonic
 
 from pydantic import BaseModel
 
@@ -38,10 +38,10 @@ class RunDeadline:
     """A run's time budget, from when it was made."""
 
     def __init__(self, budget_seconds: float):
-        self._ends_at = time.monotonic() + budget_seconds
+        self._ends_at = monotonic() + budget_seconds
 
     def passed(self) -> bool:
-        return time.monotonic() >= self._ends_at
+        return monotonic() >= self._ends_at
 
 
 class RunPosition(BaseModel):
@@ -77,13 +77,16 @@ async def resume_position() -> RunPosition | None:
         return None
 
 
-async def save_resume_position(position: RunPosition, kept_for: timedelta) -> None:
+async def save_resume_position(position: RunPosition, kept_for: timedelta) -> bool:
+    """Whether the position was written for the next run."""
     try:
         await (await get_redis_async()).set(
             RESUME_KEY, position.model_dump_json(), ex=kept_for
         )
+        return True
     except Exception:
         logger.warning("reconcile_paid_top_ups: resume position unsaved", exc_info=True)
+        return False
 
 
 async def clear_resume_position() -> None:
