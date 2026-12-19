@@ -32613,6 +32613,27 @@
             "title": "Cooldown Minutes"
           },
           "paused": { "type": "boolean", "title": "Paused" },
+          "count_automation_activity": {
+            "type": "boolean",
+            "title": "Count Automation Activity"
+          },
+          "active_days": {
+            "items": { "type": "integer" },
+            "type": "array",
+            "title": "Active Days"
+          },
+          "active_start_minute": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Active Start Minute"
+          },
+          "active_end_minute": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Active End Minute"
+          },
+          "active_timezone": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Active Timezone"
+          },
           "last_run_at": {
             "anyOf": [
               { "type": "string", "format": "date-time" },
@@ -32648,6 +32669,11 @@
           "idle_minutes",
           "cooldown_minutes",
           "paused",
+          "count_automation_activity",
+          "active_days",
+          "active_start_minute",
+          "active_end_minute",
+          "active_timezone",
           "last_run_at",
           "last_run_session_id",
           "last_skip_reason",
@@ -32683,7 +32709,35 @@
             ],
             "title": "Cooldown Minutes"
           },
-          "paused": { "type": "boolean", "title": "Paused", "default": false }
+          "paused": { "type": "boolean", "title": "Paused", "default": false },
+          "count_automation_activity": {
+            "type": "boolean",
+            "title": "Count Automation Activity",
+            "default": false
+          },
+          "active_days": {
+            "items": { "type": "integer" },
+            "type": "array",
+            "title": "Active Days"
+          },
+          "active_start_minute": {
+            "anyOf": [
+              { "type": "integer", "exclusiveMaximum": 1440.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Active Start Minute"
+          },
+          "active_end_minute": {
+            "anyOf": [
+              { "type": "integer", "exclusiveMaximum": 1440.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Active End Minute"
+          },
+          "active_timezone": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Active Timezone"
+          }
         },
         "type": "object",
         "title": "IdleInstructionInput",

@@ -16,7 +16,12 @@ import {
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { IdleInstruction } from "@/app/api/__generated__/models/idleInstruction";
 import { server } from "@/mocks/mock-server";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import ExpertDetailPage from "../page";
@@ -101,6 +106,11 @@ function makeInstruction(patch: Partial<IdleInstruction> = {}) {
     idle_minutes: 90,
     cooldown_minutes: 240,
     paused: false,
+    count_automation_activity: false,
+    active_days: [],
+    active_start_minute: null,
+    active_end_minute: null,
+    active_timezone: null,
     last_run_at: null,
     last_run_session_id: null,
     last_skip_reason: null,
@@ -140,6 +150,12 @@ beforeEach(() => {
         workflow_id: (body.workflow_id as string | null) ?? null,
         idle_minutes: body.idle_minutes as number,
         cooldown_minutes: (body.cooldown_minutes as number | null) ?? null,
+        count_automation_activity: body.count_automation_activity as boolean,
+        active_days: body.active_days as number[],
+        active_start_minute:
+          (body.active_start_minute as number | null) ?? null,
+        active_end_minute: (body.active_end_minute as number | null) ?? null,
+        active_timezone: (body.active_timezone as string | null) ?? null,
         updated_at: new Date("2026-12-02T00:00:00Z"),
       });
       return stored;
@@ -220,6 +236,11 @@ describe("Expert idle instructions", () => {
           idle_minutes: 30,
           cooldown_minutes: 120,
           paused: false,
+          count_automation_activity: false,
+          active_days: [],
+          active_start_minute: null,
+          active_end_minute: null,
+          active_timezone: null,
         },
       ]),
     );
@@ -248,8 +269,99 @@ describe("Expert idle instructions", () => {
           idle_minutes: 60,
           cooldown_minutes: null,
           paused: false,
+          count_automation_activity: false,
+          active_days: [],
+          active_start_minute: null,
+          active_end_minute: null,
+          active_timezone: null,
         },
       ]),
+    );
+  });
+
+  test("saves active hours in the chosen timezone and counts routine chats", async () => {
+    render(<ExpertDetailPage />);
+    const { user } = await openSettings();
+
+    await user.type(screen.getByLabelText("Prompt"), "Check in.");
+    await user.click(screen.getByLabelText("Mon"));
+    await user.click(screen.getByLabelText("Fri"));
+    await user.click(screen.getByLabelText("Mon")); // off again
+    fireEvent.change(screen.getByLabelText("From"), {
+      target: { value: "09:00" },
+    });
+    fireEvent.change(screen.getByLabelText("Until"), {
+      target: { value: "17:30" },
+    });
+    await user.selectOptions(screen.getByLabelText("Timezone"), [
+      "America/New_York",
+    ]);
+    await user.click(
+      screen.getByLabelText(/Count routines and scheduled chats as activity/),
+    );
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(putBodies).toEqual([
+        {
+          prompt: "Check in.",
+          workflow_id: null,
+          idle_minutes: 60,
+          cooldown_minutes: null,
+          paused: false,
+          count_automation_activity: true,
+          active_days: [4],
+          active_start_minute: 540,
+          active_end_minute: 1050,
+          active_timezone: "America/New_York",
+        },
+      ]),
+    );
+  });
+
+  test("needs both a start and an end time", async () => {
+    render(<ExpertDetailPage />);
+    const { user } = await openSettings();
+
+    await user.type(screen.getByLabelText("Prompt"), "Check in.");
+    fireEvent.change(screen.getByLabelText("From"), {
+      target: { value: "09:00" },
+    });
+
+    expect(await screen.findByText(/Set both a start and an end/)).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Save" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
+
+  test("shows the saved active hours", async () => {
+    stored = makeInstruction({
+      count_automation_activity: true,
+      active_days: [0, 1],
+      active_start_minute: 22 * 60,
+      active_end_minute: 6 * 60,
+      active_timezone: "Europe/London",
+    });
+    render(<ExpertDetailPage />);
+    await openSettings();
+
+    await waitFor(() =>
+      expect((screen.getByLabelText("From") as HTMLInputElement).value).toBe(
+        "22:00",
+      ),
+    );
+    expect((screen.getByLabelText("Until") as HTMLInputElement).value).toBe(
+      "06:00",
+    );
+    expect((screen.getByLabelText("Timezone") as HTMLSelectElement).value).toBe(
+      "Europe/London",
+    );
+    expect((screen.getByLabelText("Mon") as HTMLInputElement).checked).toBe(
+      true,
+    );
+    expect((screen.getByLabelText("Wed") as HTMLInputElement).checked).toBe(
+      false,
     );
   });
 

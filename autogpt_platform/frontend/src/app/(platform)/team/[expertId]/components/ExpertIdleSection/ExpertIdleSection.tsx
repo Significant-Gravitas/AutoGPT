@@ -12,7 +12,9 @@ import {
   MAX_IDLE_MINUTES,
   MAX_PROMPT_CHARS,
   MIN_IDLE_MINUTES,
+  timezoneOptions,
   useExpertIdleSection,
+  WEEKDAYS,
 } from "./useExpertIdleSection";
 
 interface Props {
@@ -31,6 +33,17 @@ export function ExpertIdleSection({ expert }: Props) {
     setIdleMinutes,
     cooldownMinutes,
     setCooldownMinutes,
+    countAutomation,
+    setCountAutomation,
+    activeDays,
+    toggleDay,
+    startTime,
+    setStartTime,
+    endTime,
+    setEndTime,
+    timezone,
+    setTimezone,
+    hoursError,
     idleInvalid,
     cooldownInvalid,
     promptTooLong,
@@ -171,6 +184,105 @@ export function ExpertIdleSection({ expert }: Props) {
               wrapperClassName="!mb-0"
             />
           </div>
+
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={countAutomation}
+              onChange={(event) => setCountAutomation(event.target.checked)}
+            />
+            <span className="flex flex-col">
+              <Text variant="small" weight="medium" as="span">
+                Count routines and scheduled chats as activity
+              </Text>
+              <Text variant="small" tone="secondary" as="span">
+                Off: only chats you start count, so {expert.name} still counts
+                as idle while its routines run. This idle run&apos;s own chat
+                never counts.
+              </Text>
+            </span>
+          </label>
+
+          <fieldset className="flex flex-col gap-3">
+            <legend>
+              <Text variant="small" weight="medium" as="span">
+                Active hours (optional)
+              </Text>
+            </legend>
+            <Text variant="small" tone="secondary">
+              Only start a run on these days and between these times. Leave
+              everything empty to allow any time.
+            </Text>
+            <div className="flex flex-wrap gap-3">
+              {WEEKDAYS.map((day) => (
+                <label key={day.value} className="flex items-center gap-1">
+                  <input
+                    type="checkbox"
+                    checked={activeDays.includes(day.value)}
+                    onChange={() => toggleDay(day.value)}
+                  />
+                  <Text variant="small" as="span">
+                    {day.label}
+                  </Text>
+                </label>
+              ))}
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="expert-idle-start">
+                  <Text variant="small" as="span">
+                    From
+                  </Text>
+                </label>
+                <input
+                  id="expert-idle-start"
+                  type="time"
+                  value={startTime}
+                  onChange={(event) => setStartTime(event.target.value)}
+                  className="agpt-border-input rounded-md border bg-canvas px-3 py-2 text-body"
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="expert-idle-end">
+                  <Text variant="small" as="span">
+                    Until
+                  </Text>
+                </label>
+                <input
+                  id="expert-idle-end"
+                  type="time"
+                  value={endTime}
+                  onChange={(event) => setEndTime(event.target.value)}
+                  className="agpt-border-input rounded-md border bg-canvas px-3 py-2 text-body"
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="expert-idle-timezone">
+                  <Text variant="small" as="span">
+                    Timezone
+                  </Text>
+                </label>
+                <select
+                  id="expert-idle-timezone"
+                  value={timezone}
+                  onChange={(event) => setTimezone(event.target.value)}
+                  className="agpt-border-input rounded-md border bg-canvas px-3 py-2 text-body"
+                >
+                  {timezoneOptions(timezone).map((zone) => (
+                    <option key={zone} value={zone}>
+                      {zone}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            {hoursError ? (
+              <Text variant="small" tone="danger">
+                {hoursError}
+              </Text>
+            ) : null}
+          </fieldset>
         </fieldset>
 
         <div className="flex flex-wrap justify-end gap-2">

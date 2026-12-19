@@ -1894,6 +1894,20 @@ model ExpertIdleInstruction {
   // Minimum gap between two runs. Null means none beyond the idle window.
   cooldownMinutes Int?
 
+  // Whether chats that automation opened (routines, scheduled follow-ups) count
+  // as the expert being active. Off by default: only chats someone is using do.
+  // The idle run's own chat never counts.
+  countAutomationActivity Boolean @default(false)
+
+  // When a run may start, in the owner's timezone. Weekdays are 0 (Monday) to 6
+  // (Sunday); none means every day. The window is minutes after midnight and
+  // may cross midnight (start after end). Both null means all day. A timezone
+  // is required whenever days or a window is set.
+  activeDays        Int[]    @default([])
+  activeStartMinute Int?
+  activeEndMinute   Int?
+  activeTimezone    String?
+
   // Set while the owner has it paused. A paused row keeps its settings.
   pausedAt DateTime?
 

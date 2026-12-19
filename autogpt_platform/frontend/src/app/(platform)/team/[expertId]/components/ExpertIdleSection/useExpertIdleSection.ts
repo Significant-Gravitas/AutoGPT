@@ -18,6 +18,54 @@ export const DEFAULT_IDLE_MINUTES = 60;
 export const MAX_COOLDOWN_MINUTES = 43200;
 export const MAX_PROMPT_CHARS = 4000;
 
+// Matches the API: 0 is Monday, 6 is Sunday.
+export const WEEKDAYS = [
+  { value: 0, label: "Mon" },
+  { value: 1, label: "Tue" },
+  { value: 2, label: "Wed" },
+  { value: 3, label: "Thu" },
+  { value: 4, label: "Fri" },
+  { value: 5, label: "Sat" },
+  { value: 6, label: "Sun" },
+];
+
+function browserTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+export function timezoneOptions(current: string): string[] {
+  let zones: string[] = [];
+  try {
+    zones = Intl.supportedValuesOf("timeZone");
+  } catch {
+    zones = [];
+  }
+  const all = new Set<string>(["UTC", ...zones]);
+  all.add(current);
+  return Array.from(all).sort();
+}
+
+// "HH:MM" to minutes after midnight, and back. Empty means not set.
+function timeToMinutes(text: string): number | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(text.trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours > 23 || minutes > 59) return null;
+  return hours * 60 + minutes;
+}
+
+function minutesToTime(minutes: number | null | undefined): string {
+  if (minutes == null) return "";
+  const h = String(Math.floor(minutes / 60)).padStart(2, "0");
+  const m = String(minutes % 60).padStart(2, "0");
+  return `${h}:${m}`;
+}
+
 interface Args {
   expert: Expert;
 }
@@ -41,6 +89,11 @@ export function useExpertIdleSection({ expert }: Args) {
   const [workflowId, setWorkflowId] = useState("");
   const [idleMinutes, setIdleMinutes] = useState(String(DEFAULT_IDLE_MINUTES));
   const [cooldownMinutes, setCooldownMinutes] = useState("");
+  const [countAutomation, setCountAutomation] = useState(false);
+  const [activeDays, setActiveDays] = useState<number[]>([]);
+  const [startTime, setStartTime] = useState("");
+  const [endTime, setEndTime] = useState("");
+  const [timezone, setTimezone] = useState(browserTimezone);
 
   // Show what is saved, and follow it after every save, pause or removal.
   const savedVersion = saved?.updated_at
@@ -53,6 +106,11 @@ export function useExpertIdleSection({ expert }: Args) {
     setCooldownMinutes(
       saved?.cooldown_minutes != null ? String(saved.cooldown_minutes) : "",
     );
+    setCountAutomation(saved?.count_automation_activity ?? false);
+    setActiveDays(saved?.active_days ?? []);
+    setStartTime(minutesToTime(saved?.active_start_minute));
+    setEndTime(minutesToTime(saved?.active_end_minute));
+    setTimezone(saved?.active_timezone || browserTimezone());
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- reset only when the saved version changes, not on every field of it
   }, [savedVersion, saved === null]);
 
@@ -67,8 +125,30 @@ export function useExpertIdleSection({ expert }: Args) {
   const hasPrompt = prompt.trim().length > 0;
   const hasAction = hasPrompt || workflowId.length > 0;
   const promptTooLong = prompt.length > MAX_PROMPT_CHARS;
+  const start = timeToMinutes(startTime);
+  const end = timeToMinutes(endTime);
+  const startText = startTime.trim();
+  const endText = endTime.trim();
+  const hoursError =
+    startText.length > 0 !== endText.length > 0 ||
+    (startText.length > 0 && (start === null || end === null)) ||
+    (start !== null && start === end)
+      ? "Set both a start and an end time, and make them different, or clear both."
+      : undefined;
   const canSave =
-    hasAction && !idleInvalid && !cooldownInvalid && !promptTooLong;
+    hasAction &&
+    !idleInvalid &&
+    !cooldownInvalid &&
+    !promptTooLong &&
+    !hoursError;
+
+  function toggleDay(day: number) {
+    setActiveDays((current) =>
+      current.includes(day)
+        ? current.filter((d) => d !== day)
+        : [...current, day].sort(),
+    );
+  }
 
   async function refresh(message: string) {
     await queryClient.invalidateQueries({ queryKey });
@@ -114,6 +194,7 @@ export function useExpertIdleSection({ expert }: Args) {
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!canSave || idle === null || isPending) return;
+    const limited = activeDays.length > 0 || start !== null;
     save.mutate({
       expertId: expert.id,
       data: {
@@ -122,6 +203,11 @@ export function useExpertIdleSection({ expert }: Args) {
         idle_minutes: idle,
         cooldown_minutes: cooldownText ? cooldown : null,
         paused: saved?.paused ?? false,
+        count_automation_activity: countAutomation,
+        active_days: activeDays,
+        active_start_minute: start,
+        active_end_minute: end,
+        active_timezone: limited ? timezone : null,
       },
     });
   }
@@ -137,6 +223,17 @@ export function useExpertIdleSection({ expert }: Args) {
     setIdleMinutes,
     cooldownMinutes,
     setCooldownMinutes,
+    countAutomation,
+    setCountAutomation,
+    activeDays,
+    toggleDay,
+    startTime,
+    setStartTime,
+    endTime,
+    setEndTime,
+    timezone,
+    setTimezone,
+    hoursError,
     idleInvalid,
     cooldownInvalid,
     promptTooLong,

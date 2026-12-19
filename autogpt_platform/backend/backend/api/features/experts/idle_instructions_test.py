@@ -50,6 +50,84 @@ def test_an_expert_just_messaged_is_not_interrupted():
     assert _due(last_activity_at=NOW - timedelta(seconds=5)) is False
 
 
+# --- active hours -----------------------------------------------------------
+# NOW is Saturday 2026-12-19 12:00 UTC, which is 07:00 in New York (UTC-5).
+
+NY = "America/New_York"
+NINE = 9 * 60
+SEVENTEEN = 17 * 60
+
+
+def test_without_active_hours_it_runs_at_any_time():
+    assert _due(active_days=[], active_start_minute=None, active_end_minute=None)
+
+
+def test_it_waits_for_the_window_to_open_in_the_owners_timezone():
+    window = dict(
+        active_start_minute=NINE, active_end_minute=SEVENTEEN, active_timezone=NY
+    )
+    assert _due(**window) is False  # 07:00 in New York
+    assert _due(now=NOW + timedelta(hours=3), **window) is True  # 10:00
+    assert _due(now=NOW + timedelta(hours=9), **window) is True  # 16:00
+    assert _due(now=NOW + timedelta(hours=10), **window) is False  # 17:00
+
+
+def test_the_window_end_is_exclusive_and_the_start_inclusive():
+    window = dict(
+        active_start_minute=NINE, active_end_minute=SEVENTEEN, active_timezone=NY
+    )
+    assert _due(now=NOW + timedelta(hours=2), **window) is True  # 09:00
+    assert _due(now=NOW + timedelta(hours=10), **window) is False  # 17:00
+
+
+def test_only_the_chosen_weekdays_are_active():
+    weekdays = dict(active_days=[0, 1, 2, 3, 4], active_timezone="UTC")
+    assert _due(**weekdays) is False  # Saturday
+    assert _due(active_days=[5], active_timezone="UTC") is True
+
+
+def test_the_weekday_is_read_in_the_owners_timezone_not_utc():
+    # 03:00 UTC Saturday is still Friday evening in New York.
+    early = datetime(2026, 12, 19, 3, 0, tzinfo=UTC)
+    quiet = early - timedelta(hours=3)
+    assert _due(now=early, last_activity_at=quiet, active_days=[4], active_timezone=NY)
+    assert not _due(
+        now=early, last_activity_at=quiet, active_days=[5], active_timezone=NY
+    )
+
+
+def test_a_window_across_midnight_belongs_to_the_day_it_opened():
+    night = dict(
+        active_start_minute=22 * 60,
+        active_end_minute=6 * 60,
+        active_timezone="UTC",
+    )
+    early_saturday = datetime(2026, 12, 19, 3, 0, tzinfo=UTC)
+    quiet = early_saturday - timedelta(hours=3)
+    # 03:00 Saturday is the tail of Friday's window.
+    assert _due(now=early_saturday, last_activity_at=quiet, active_days=[4], **night)
+    assert not _due(
+        now=early_saturday, last_activity_at=quiet, active_days=[5], **night
+    )
+    # 12:00 is outside the window whatever the day.
+    assert _due(**night) is False
+
+
+def test_an_unreadable_timezone_never_runs():
+    assert _due(active_days=[5], active_timezone="Not/AZone") is False
+    assert _due(active_days=[5], active_timezone=None) is False
+
+
+def test_active_hours_do_not_start_the_clock_over():
+    # Quiet for two days but outside the window: it runs the moment it opens.
+    window = dict(
+        active_start_minute=NINE, active_end_minute=SEVENTEEN, active_timezone=NY
+    )
+    long_quiet = NOW - timedelta(days=2)
+    assert _due(last_activity_at=long_quiet, **window) is False
+    assert _due(now=NOW + timedelta(hours=3), last_activity_at=long_quiet, **window)
+
+
 # --- not while busy or paused -----------------------------------------------
 
 
@@ -113,6 +191,31 @@ def test_input_needs_a_prompt_or_a_workflow():
     with pytest.raises(ValueError):
         IdleInstructionInput(prompt="   ")
     assert IdleInstructionInput(workflow_id="w").idle_minutes == 60
+
+
+def test_input_checks_the_active_hours():
+    base = dict(prompt="Tidy.")
+    with pytest.raises(ValueError):
+        IdleInstructionInput(**base, active_days=[7], active_timezone="UTC")
+    with pytest.raises(ValueError):
+        IdleInstructionInput(**base, active_start_minute=60)  # end missing
+    with pytest.raises(ValueError):
+        IdleInstructionInput(
+            **base, active_start_minute=60, active_end_minute=60, active_timezone="UTC"
+        )
+    with pytest.raises(ValueError):
+        IdleInstructionInput(**base, active_days=[1])  # no timezone
+    with pytest.raises(ValueError):
+        IdleInstructionInput(**base, active_days=[1], active_timezone="Nowhere/Land")
+
+
+def test_input_tidies_the_active_days():
+    ok = IdleInstructionInput(prompt="Tidy.", active_days=[4, 0, 4], active_timezone=NY)
+    assert ok.active_days == [0, 4]
+    every = IdleInstructionInput(
+        prompt="Tidy.", active_days=list(range(7)), active_timezone=NY
+    )
+    assert every.active_days == [] and every.active_timezone is None
 
 
 def test_input_trims_the_prompt_and_bounds_the_times():
@@ -245,6 +348,35 @@ async def test_editing_keeps_when_it_last_ran():
     assert data["prompt"] == "New words."
 
 
+async def test_the_idle_definition_is_saved_with_the_instruction():
+    experts = _table(find_first=AsyncMock(return_value=SimpleNamespace(id="expert-1")))
+    rows = _table(
+        find_first=AsyncMock(return_value=None), create=AsyncMock(return_value=_row())
+    )
+    with (
+        patch.object(prisma.models.Expert, "prisma", return_value=experts),
+        patch.object(prisma.models.ExpertIdleInstruction, "prisma", return_value=rows),
+    ):
+        await idle.set_idle_instruction(
+            "user-1",
+            "expert-1",
+            IdleInstructionInput(
+                prompt="Tidy.",
+                count_automation_activity=True,
+                active_days=[0, 4],
+                active_start_minute=540,
+                active_end_minute=1020,
+                active_timezone="UTC",
+            ),
+        )
+
+    data = rows.create.await_args.kwargs["data"]
+    assert data["countAutomationActivity"] is True
+    assert data["activeDays"] == [0, 4]
+    assert (data["activeStartMinute"], data["activeEndMinute"]) == (540, 1020)
+    assert data["activeTimezone"] == "UTC"
+
+
 def _row(**overrides) -> SimpleNamespace:
     base = dict(
         id="idle-1",
@@ -256,6 +388,11 @@ def _row(**overrides) -> SimpleNamespace:
         idleMinutes=60,
         cooldownMinutes=None,
         pausedAt=None,
+        countAutomationActivity=False,
+        activeDays=[],
+        activeStartMinute=None,
+        activeEndMinute=None,
+        activeTimezone=None,
         lastRunAt=None,
         lastRunSessionId=None,
         lastSkipReason=None,
@@ -275,9 +412,11 @@ def _sessions(rows: list, busy: int = 0) -> MagicMock:
     )
 
 
-def _session(updated_at: datetime, origin: str | None) -> SimpleNamespace:
+def _session(
+    updated_at: datetime, origin: str | None, id: str = "chat"
+) -> SimpleNamespace:
     return SimpleNamespace(
-        updatedAt=updated_at, metadata={"origin": origin} if origin else {}
+        id=id, updatedAt=updated_at, metadata={"origin": origin} if origin else {}
     )
 
 
@@ -296,6 +435,43 @@ async def test_chats_automation_opened_do_not_count_as_activity():
 
     assert last == NOW - timedelta(hours=3)
     assert busy is False
+
+
+async def test_the_owner_can_count_automation_chats_as_activity():
+    floor = NOW - timedelta(days=30)
+    sessions = _sessions(
+        [
+            _session(NOW - timedelta(minutes=1), "automation", id="routine-chat"),
+            _session(NOW - timedelta(hours=3), None),
+        ]
+    )
+    with patch.object(prisma.models.ChatSession, "prisma", return_value=sessions):
+        last, _ = await idle.expert_activity(
+            "user-1", "expert-1", now=NOW, floor=floor, count_automation=True
+        )
+
+    assert last == NOW - timedelta(minutes=1)
+
+
+async def test_the_idle_runs_own_chat_never_counts_as_activity():
+    floor = NOW - timedelta(days=30)
+    sessions = _sessions(
+        [
+            _session(NOW - timedelta(minutes=1), "automation", id="idle-chat"),
+            _session(NOW - timedelta(hours=3), None),
+        ]
+    )
+    with patch.object(prisma.models.ChatSession, "prisma", return_value=sessions):
+        last, _ = await idle.expert_activity(
+            "user-1",
+            "expert-1",
+            now=NOW,
+            floor=floor,
+            count_automation=True,
+            exclude_session_id="idle-chat",
+        )
+
+    assert last == NOW - timedelta(hours=3)
 
 
 async def test_an_expert_with_no_chats_counts_from_when_it_was_hired():

@@ -38,6 +38,11 @@ _IDLE = IdleInstruction(
     idle_minutes=60,
     cooldown_minutes=None,
     paused=False,
+    count_automation_activity=False,
+    active_days=[],
+    active_start_minute=None,
+    active_end_minute=None,
+    active_timezone=None,
     last_run_at=None,
     last_run_session_id=None,
     last_skip_reason=None,
@@ -135,6 +140,32 @@ def test_put_sets_the_instruction_for_the_caller(
     assert data.cooldown_minutes is None
 
 
+def test_put_passes_the_idle_definition_through(
+    mocker: pytest_mock.MockerFixture,
+):
+    _expert(mocker, SimpleNamespace(is_archived=False))
+    saved = mocker.patch(f"{_DB}.set_idle_instruction", AsyncMock(return_value=_IDLE))
+
+    response = client.put(
+        _URL,
+        json={
+            "prompt": "Tidy.",
+            "count_automation_activity": True,
+            "active_days": [0, 1, 2, 3, 4],
+            "active_start_minute": 540,
+            "active_end_minute": 1020,
+            "active_timezone": "America/New_York",
+        },
+    )
+
+    assert response.status_code == 200
+    data = saved.await_args.args[2]
+    assert data.count_automation_activity is True
+    assert data.active_days == [0, 1, 2, 3, 4]
+    assert (data.active_start_minute, data.active_end_minute) == (540, 1020)
+    assert data.active_timezone == "America/New_York"
+
+
 @pytest.mark.parametrize(
     "body",
     [
@@ -142,6 +173,10 @@ def test_put_sets_the_instruction_for_the_caller(
         {"prompt": "   "},
         {"prompt": "x", "idle_minutes": 1},
         {"prompt": "x", "cooldown_minutes": 0},
+        {"prompt": "x", "active_days": [1]},  # no timezone
+        {"prompt": "x", "active_start_minute": 540},  # no end
+        {"prompt": "x", "active_days": [9], "active_timezone": "UTC"},
+        {"prompt": "x", "active_days": [1], "active_timezone": "Nowhere/Land"},
     ],
 )
 def test_put_rejects_nothing_to_run_and_out_of_range_times(

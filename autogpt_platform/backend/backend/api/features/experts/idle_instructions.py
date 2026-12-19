@@ -18,6 +18,7 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import prisma.enums
 import prisma.models
@@ -31,6 +32,7 @@ MAX_IDLE_MINUTES = 7 * 24 * 60
 DEFAULT_IDLE_MINUTES = 60
 MAX_COOLDOWN_MINUTES = 30 * 24 * 60
 MAX_PROMPT_CHARS = 4000
+_MINUTES_PER_DAY = 24 * 60
 
 # A chat that says "running" and has not changed for this long is not trusted
 # on its own word: a long command (a test suite, a build) leaves the chat
@@ -74,6 +76,16 @@ class IdleInstructionInput(BaseModel):
     # idle, at most once per this many minutes.
     cooldown_minutes: int | None = Field(default=None, ge=1, le=MAX_COOLDOWN_MINUTES)
     paused: bool = False
+    # Whether chats automation opened (routines, scheduled follow-ups) count as
+    # the expert being active. The idle run's own chat never does.
+    count_automation_activity: bool = False
+    # When a run may start, in ``active_timezone``. Days are 0 (Monday) to 6
+    # (Sunday); none means every day. The window is minutes after midnight and
+    # may cross midnight; no window means all day.
+    active_days: list[int] = Field(default_factory=list)
+    active_start_minute: int | None = Field(default=None, ge=0, lt=_MINUTES_PER_DAY)
+    active_end_minute: int | None = Field(default=None, ge=0, lt=_MINUTES_PER_DAY)
+    active_timezone: str | None = None
 
     @model_validator(mode="after")
     def _needs_something_to_run(self) -> "IdleInstructionInput":
@@ -81,6 +93,29 @@ class IdleInstructionInput(BaseModel):
             self.prompt = self.prompt.strip() or None
         if self.prompt is None and not self.workflow_id:
             raise ValueError("Give a prompt or pick an installed workflow.")
+        return self
+
+    @model_validator(mode="after")
+    def _check_active_hours(self) -> "IdleInstructionInput":
+        if any(d < 0 or d > 6 for d in self.active_days):
+            raise ValueError("Active days are 0 (Monday) to 6 (Sunday).")
+        self.active_days = sorted(set(self.active_days))
+        if len(self.active_days) == 7:
+            self.active_days = []  # every day is the same as no limit
+        if (self.active_start_minute is None) != (self.active_end_minute is None):
+            raise ValueError("Give both a start and an end time, or neither.")
+        if self.active_start_minute == self.active_end_minute is not None:
+            raise ValueError("The start and end time must differ.")
+        limited = bool(self.active_days) or self.active_start_minute is not None
+        if limited and not self.active_timezone:
+            raise ValueError("Pick a timezone for the active hours.")
+        if self.active_timezone:
+            try:
+                ZoneInfo(self.active_timezone)
+            except (ZoneInfoNotFoundError, ValueError, OSError):
+                raise ValueError("That timezone is not recognised.")
+        if not limited:
+            self.active_timezone = None
         return self
 
 
@@ -93,6 +128,11 @@ class IdleInstruction(BaseModel):
     idle_minutes: int
     cooldown_minutes: int | None
     paused: bool
+    count_automation_activity: bool
+    active_days: list[int]
+    active_start_minute: int | None
+    active_end_minute: int | None
+    active_timezone: str | None
     # When it last ran, the chat it ran in (which holds what the expert did),
     # and why it last did not run.
     last_run_at: datetime | None
@@ -121,6 +161,45 @@ class DueIdleInstruction(BaseModel):
     stale_in_flight_session_ids: list[str] = []
 
 
+def in_active_hours(
+    now: datetime,
+    days: list[int] | None,
+    start_minute: int | None,
+    end_minute: int | None,
+    tz_name: str | None,
+) -> bool:
+    """Whether ``now`` falls in the owner's active hours.
+
+    No days and no window means always. A window that crosses midnight (start
+    after end) belongs to the day it starts on, so Friday 22:00 to 06:00 covers
+    early Saturday. An unreadable timezone is treated as closed: better a run
+    that waits than one at an hour the owner ruled out.
+    """
+    limited = bool(days) or start_minute is not None
+    if not limited:
+        return True
+    if not tz_name:
+        return False
+    try:
+        local = now.astimezone(ZoneInfo(tz_name))
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return False
+    minute = local.hour * 60 + local.minute
+    weekday = local.weekday()
+    if start_minute is not None and end_minute is not None:
+        if start_minute < end_minute:
+            if not start_minute <= minute < end_minute:
+                return False
+        else:
+            if minute >= start_minute:
+                pass
+            elif minute < end_minute:
+                weekday = (weekday - 1) % 7  # still the day the window opened
+            else:
+                return False
+    return not days or weekday in days
+
+
 def is_due(
     *,
     now: datetime,
@@ -130,11 +209,16 @@ def is_due(
     busy: bool,
     last_activity_at: datetime,
     last_run_at: datetime | None,
+    active_days: list[int] | None = None,
+    active_start_minute: int | None = None,
+    active_end_minute: int | None = None,
+    active_timezone: str | None = None,
 ) -> bool:
     """Whether an idle instruction should run now.
 
-    Never while paused or while the expert is working. Not until the expert has
-    been quiet for ``idle_minutes``. Then:
+    Never while paused, while the expert is working, or outside the owner's
+    active hours (see ``in_active_hours``). Not until the expert has been quiet
+    for ``idle_minutes``. Then:
 
     * first run: go.
     * with a cooldown: run again once the cooldown since the last run has
@@ -143,6 +227,10 @@ def is_due(
       one quiet spell gets one run.
     """
     if paused or busy:
+        return False
+    if not in_active_hours(
+        now, active_days, active_start_minute, active_end_minute, active_timezone
+    ):
         return False
     if now - last_activity_at < timedelta(minutes=idle_minutes):
         return False
@@ -198,6 +286,11 @@ def _to_model(row: prisma.models.ExpertIdleInstruction) -> IdleInstruction:
         idle_minutes=row.idleMinutes,
         cooldown_minutes=row.cooldownMinutes,
         paused=row.pausedAt is not None,
+        count_automation_activity=row.countAutomationActivity,
+        active_days=list(row.activeDays or []),
+        active_start_minute=row.activeStartMinute,
+        active_end_minute=row.activeEndMinute,
+        active_timezone=row.activeTimezone,
         last_run_at=row.lastRunAt,
         last_run_session_id=row.lastRunSessionId,
         last_skip_reason=row.lastSkipReason,
@@ -249,6 +342,11 @@ async def set_idle_instruction(
         "idleMinutes": data.idle_minutes,
         "cooldownMinutes": data.cooldown_minutes,
         "pausedAt": datetime.now(timezone.utc) if data.paused else None,
+        "countAutomationActivity": data.count_automation_activity,
+        "activeDays": data.active_days,
+        "activeStartMinute": data.active_start_minute,
+        "activeEndMinute": data.active_end_minute,
+        "activeTimezone": data.active_timezone,
     }
     table = prisma.models.ExpertIdleInstruction.prisma()
     existing = await table.find_first(where={"expertId": expert_id, "userId": user_id})
@@ -304,16 +402,24 @@ def _origin(metadata: Any) -> str | None:
 
 
 async def expert_activity(
-    user_id: str, expert_id: str, *, now: datetime, floor: datetime
+    user_id: str,
+    expert_id: str,
+    *,
+    now: datetime,
+    floor: datetime,
+    count_automation: bool = False,
+    exclude_session_id: str | None = None,
 ) -> tuple[datetime, bool]:
     """``(last_activity_at, busy)`` for an expert.
 
     Busy means a chat of this expert has a turn queued or running. Last
     activity is the latest change to a chat someone is actually using: chats
     that automation opened (routines, scheduled follow-ups, earlier idle runs)
-    do not count, or an idle run would make the expert look active and push its
-    own next run back. ``floor`` (when the expert was hired) stands in when it
-    has no such chat.
+    do not count by default, or an idle run would make the expert look active
+    and push its own next run back. ``count_automation`` lets the owner count
+    them anyway; the chat of the latest idle run (``exclude_session_id``) never
+    counts. ``floor`` (when the expert was hired) stands in when it has no
+    such chat.
     """
     sessions = prisma.models.ChatSession.prisma()
     busy = (
@@ -341,7 +447,9 @@ async def expert_activity(
             skip=page * _ACTIVITY_PAGE,
         )
         for row in rows:
-            if _origin(row.metadata) != "automation":
+            if row.id == exclude_session_id:
+                continue
+            if count_automation or _origin(row.metadata) != "automation":
                 return max(row.updatedAt, floor), busy
         if len(rows) < _ACTIVITY_PAGE:
             break
@@ -413,7 +521,12 @@ async def list_due_idle_instructions(
                 # The row's owner is not the expert's owner: never run it.
                 continue
             last_activity, busy = await expert_activity(
-                row.userId, row.expertId, now=now, floor=expert.createdAt
+                row.userId,
+                row.expertId,
+                now=now,
+                floor=expert.createdAt,
+                count_automation=row.countAutomationActivity,
+                exclude_session_id=row.lastRunSessionId,
             )
             if not is_due(
                 now=now,
@@ -423,6 +536,10 @@ async def list_due_idle_instructions(
                 busy=busy,
                 last_activity_at=last_activity,
                 last_run_at=row.lastRunAt,
+                active_days=list(row.activeDays or []),
+                active_start_minute=row.activeStartMinute,
+                active_end_minute=row.activeEndMinute,
+                active_timezone=row.activeTimezone,
             ):
                 continue
             workflow = row.Workflow
