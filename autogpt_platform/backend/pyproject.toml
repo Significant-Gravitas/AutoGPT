@@ -45,6 +45,8 @@ jinja2 = "^3.1.6"
 jsonref = "^1.1.0"
 jsonschema = "^4.25.0"
 markdown-it-py = "^4.0.0"
+# Imported directly by the MCP server, api/external/v2/mcp_server.py.
+mcp = "^2.3.0"
 mem0ai = "1.0.8"
 # Pinned to an upstream master commit until a moviepy release allows pillow 13
 # (every release up to 2.2.1 caps pillow below 12). Switch back to the release
@@ -173,6 +175,7 @@ memory-schedule-backfill = "backend.copilot.dream.registry_backfill:main"
 oauth-tool = "backend.cli.oauth_tool:cli"
 publish-skills-catalog = "backend.cli.publish_skills_catalog:main"
 seed-preview-marketplace = "backend.cli.seed_preview_marketplace:main"
+register-local-executor-app = "backend.cli.register_local_executor_app:main"
 
 [tool.isort]
 profile = "black"
