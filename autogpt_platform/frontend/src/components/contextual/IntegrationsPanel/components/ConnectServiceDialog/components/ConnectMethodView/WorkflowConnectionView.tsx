@@ -18,7 +18,7 @@ export interface WorkflowConnectOptions {
   isConnecting: boolean;
   service?: ReturnType<typeof credentialService>;
   /** The account server the sign-in starts on (Zendesk), asked for first. */
-  server?: OAuthServerState;
+  server: OAuthServerState;
 }
 
 interface Props {
@@ -60,7 +60,7 @@ export function WorkflowConnectionView({
             Review the requested access on {provider.name}&apos;s sign-in page
             before connecting.
           </div>
-          {options.server && <OAuthServerField server={options.server} />}
+          <OAuthServerField server={options.server} />
           <Button
             variant="primary"
             size="small"

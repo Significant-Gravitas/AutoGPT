@@ -47,8 +47,9 @@ interface Props {
   /** The host the requesting block will call, when one is in scope. */
   hostScopedHost?: string;
   /** The account server OAuth signs in on, for a provider that has one per
-   *  account (Zendesk): its field opens in the OAuth card. */
-  oauthServer?: OAuthServerState;
+   *  account (Zendesk): its field opens in the OAuth card. Required, so no
+   *  host can forget it: Continue only says what is missing through it. */
+  oauthServer: OAuthServerState;
   /** A method that completes inside this view rather than through the
    *  panel footer's Continue: device auth, host-scoped, user/password. */
   onInlineConnectSuccess: (credential?: CredentialsMetaResponse) => void;
@@ -201,7 +202,7 @@ export function ConnectMethodView({
                 const isSelected = selectedMethod === method;
                 const hasInlineForm =
                   method !== AuthType.oauth2 ||
-                  Boolean(oauthServer?.rule && oauthServer.isRequired);
+                  Boolean(oauthServer.rule && oauthServer.isRequired);
                 return (
                   <div
                     key={method}
@@ -276,7 +277,7 @@ export function ConnectMethodView({
                           className="overflow-hidden"
                         >
                           <div className="px-3 pb-3">
-                            {method === AuthType.oauth2 && oauthServer ? (
+                            {method === AuthType.oauth2 ? (
                               <OAuthServerField server={oauthServer} />
                             ) : method === AuthType.api_key ? (
                               <InlineApiKeyForm
