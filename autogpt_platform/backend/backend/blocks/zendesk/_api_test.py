@@ -20,7 +20,7 @@ from backend.blocks.zendesk.tickets import (
 )
 from backend.copilot.tools.utils import credential_rejection_status
 from backend.data.execution import ExecutionContext
-from backend.sdk import SecretStr
+from backend.sdk import BlockEffect, SecretStr
 from backend.util import json
 from backend.util.exceptions import BlockExecutionError
 from backend.util.request import HTTPServerError
@@ -282,8 +282,10 @@ async def test_a_validation_error_keeps_zendesks_reasons(body: dict, says: str):
     [ZendeskCreateTicketBlock, ZendeskReplyToTicketBlock],
     ids=["create-ticket", "reply"],
 )
-def test_a_block_that_writes_to_the_requester_waits_for_approval(block):
-    assert block().is_irreversible_action
+def test_a_block_that_writes_to_the_requester_asks_first(block):
+    """In chat, an EXTERNAL call waits for the user's OK; a workflow step no
+    longer pauses on its own (a Human In The Loop block does that)."""
+    assert block().effect is BlockEffect.EXTERNAL
 
 
 async def test_a_zendesk_outage_is_a_server_error():

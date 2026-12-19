@@ -62,7 +62,6 @@ class ZendeskReplyToTicketBlock(Block):
             test_mock={
                 "comment": lambda credentials, ticket_id, body, public: _TEST_TICKET
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
