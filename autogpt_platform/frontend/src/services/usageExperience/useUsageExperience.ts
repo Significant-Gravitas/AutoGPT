@@ -21,7 +21,12 @@ export function useUsageExperience() {
         response.status === 200 ? response.data : undefined,
     },
   });
-  const { isPaymentEnabled: isBillingEnabled } = usePlatformPayment();
+  const {
+    isPaymentEnabled: isBillingEnabled,
+    isResolved: isBillingResolved,
+    isError: isBillingError,
+    refetch: refetchBilling,
+  } = usePlatformPayment();
   const experience = getUsageExperience(
     usage.data,
     trial.data,
@@ -36,6 +41,11 @@ export function useUsageExperience() {
     trial: trial.data,
     subscription: subscription.data,
     isBillingEnabled,
+    // Billing is off only when the server said so. A failed config request
+    // (or one still in flight) leaves it unknown, which is not the same.
+    isBillingUnknown:
+      !isBillingEnabled && (!isBillingResolved || isBillingError),
+    isBillingError: !isBillingEnabled && isBillingError,
     isLoading:
       usage.isLoading || (experience.tier === "TRIAL" && trial.isLoading),
     isError:
@@ -45,6 +55,7 @@ export function useUsageExperience() {
         usage.refetch({ throwOnError }),
         trial.refetch({ throwOnError }),
         subscription.refetch({ throwOnError }),
+        isBillingError ? refetchBilling({ throwOnError }) : undefined,
       ]),
   };
 }

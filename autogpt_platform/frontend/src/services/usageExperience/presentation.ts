@@ -10,6 +10,7 @@ import { formatPaymentDue } from "./payment";
 export function usagePresentation(
   experience: UsageExperience,
   usageMultiplier?: number,
+  isBillingEnabled = true,
 ) {
   const { tier, window, isTopTier, isActiveTrial } = experience;
   if (experience.inactiveTrialStatus) {
@@ -53,21 +54,28 @@ export function usagePresentation(
       : window === "weekly"
         ? "You’ve hit this week’s limit"
         : "You’ve hit today’s limit";
+  // Without billing there is no plan to upgrade to or choose, so the copy only
+  // says when the allowance comes back.
+  const withoutBilling = experience.resetsAt
+    ? `${resume}. Your chats, workflows and results are saved.`
+    : "Your chats, workflows and results are saved.";
   return {
     eyebrow: `${formatTierLabel(tier) ?? "Your plan"} · ${trialSpent ? "Trial allowance used" : `${windowLabel.toLowerCase()} usage reached`}`,
     title,
     noticeTitle: title,
-    description: trialSpent
-      ? experience.freshProUsage
-        ? formatTrialStartDescription(experience.trialEndsAt)
-        : "Choose your next plan to continue. Your chats, workflows and results are saved."
-      : isTopTier
-        ? "Your chats, workflows and results are saved."
-        : !experience.resetsAt
-          ? "Choose a plan to continue. Your chats, workflows and results are saved."
-          : tier === "PRO"
-            ? `${resume}, or upgrade to Max for ${usageMultiplier ? `${usageMultiplier} times the usage` : "more usage"}.`
-            : `${resume}, or ${tier === "BASIC" ? "upgrade to Pro" : "start Pro"}.`,
+    description: !isBillingEnabled
+      ? withoutBilling
+      : trialSpent
+        ? experience.freshProUsage
+          ? formatTrialStartDescription(experience.trialEndsAt)
+          : "Choose your next plan to continue. Your chats, workflows and results are saved."
+        : isTopTier
+          ? "Your chats, workflows and results are saved."
+          : !experience.resetsAt
+            ? "Choose a plan to continue. Your chats, workflows and results are saved."
+            : tier === "PRO"
+              ? `${resume}, or upgrade to Max for ${usageMultiplier ? `${usageMultiplier} times the usage` : "more usage"}.`
+              : `${resume}, or ${tier === "BASIC" ? "upgrade to Pro" : "start Pro"}.`,
     supportLabel:
       tier === "ENTERPRISE"
         ? "Contact your account team"

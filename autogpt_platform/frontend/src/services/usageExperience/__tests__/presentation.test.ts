@@ -122,4 +122,20 @@ describe("usage messages", () => {
       "Review your billing details to continue. Your chats, workflows and results are saved.",
     );
   });
+  it("never recommends an upgrade when billing is off", () => {
+    const experience = getUsageExperience(
+      {
+        tier: "PRO",
+        daily: { percent_used: 100, resets_at: "2099-10-07T00:00:00Z" },
+      },
+      undefined,
+      "PRO",
+    );
+    expect(usagePresentation(experience, 5).description).toContain(
+      "upgrade to Max",
+    );
+    const copy = usagePresentation(experience, 5, false);
+    expect(copy.description).not.toMatch(/upgrade|plan|Max|Pro/);
+    expect(copy.description).toContain("You can continue");
+  });
 });

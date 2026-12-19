@@ -79,7 +79,11 @@ export function RateLimitResetDialog({
         resets_at: resetsAt ? new Date(resetsAt).toISOString() : "",
       },
     });
-  const copy = usagePresentation(model, offer?.usageMultiplier);
+  const copy = usagePresentation(
+    model,
+    offer?.usageMultiplier,
+    isBillingEnabled,
+  );
   // A top-tier plan has no upgrade to lead with, so waiting for the reset
   // leads instead.
   const waitTitle =

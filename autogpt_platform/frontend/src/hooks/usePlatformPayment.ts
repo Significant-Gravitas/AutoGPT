@@ -4,7 +4,7 @@ import { useGetPlatformConfig } from "@/app/api/__generated__/endpoints/platform
 // A deployment setting, so it is read once per session; two quick retries keep
 // readiness within ~3 s, and isError says the answer is unknown, not off.
 export function usePlatformPayment() {
-  const { data, isFetched, isError } = useGetPlatformConfig({
+  const { data, isFetched, isError, refetch } = useGetPlatformConfig({
     query: {
       staleTime: Infinity,
       retry: 2,
@@ -13,5 +13,10 @@ export function usePlatformPayment() {
         response.status === 200 && response.data.payment_enabled,
     },
   });
-  return { isPaymentEnabled: data === true, isResolved: isFetched, isError };
+  return {
+    isPaymentEnabled: data === true,
+    isResolved: isFetched,
+    isError,
+    refetch,
+  };
 }

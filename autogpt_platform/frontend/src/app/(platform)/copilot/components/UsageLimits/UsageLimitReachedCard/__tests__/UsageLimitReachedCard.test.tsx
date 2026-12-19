@@ -35,15 +35,23 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
   useGetFlag: () => true,
 }));
 
-const payment = vi.hoisted(() => ({ enabled: true }));
+const payment = vi.hoisted(() => ({
+  enabled: true,
+  failed: false,
+  refetch: vi.fn(),
+}));
 vi.mock("@/hooks/usePlatformPayment", () => ({
   usePlatformPayment: () => ({
     isPaymentEnabled: payment.enabled,
     isResolved: true,
+    isError: payment.failed,
+    refetch: payment.refetch,
   }),
 }));
 afterEach(() => {
   payment.enabled = true;
+  payment.failed = false;
+  payment.refetch.mockReset();
   cleanup();
   setTrialUser(null);
 });
@@ -142,6 +150,35 @@ describe("Usage notice", () => {
       ),
     ).toBeDefined();
     expect(screen.getByText("You can keep editing your draft.")).toBeDefined();
+  });
+  it("does not recommend an upgrade in the description when billing is off", async () => {
+    payment.enabled = false;
+    setup("PRO", 100, 100);
+    render(<UsageLimitReachedCard />);
+    await screen.findByText("You’ve hit this week’s limit");
+    expect(screen.queryByText(/upgrade to Max/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /upgrade/i })).toBeNull();
+    expect(
+      screen.getByText(/Your chats, workflows and results are saved/),
+    ).toBeDefined();
+  });
+  it("offers a retry, not operator guidance, when billing could not be checked", async () => {
+    payment.enabled = false;
+    payment.failed = true;
+    setup("PRO", 100, 100);
+    render(<UsageLimitReachedCard />);
+    await screen.findByText("You’ve hit this week’s limit");
+    expect(screen.queryByRole("link", { name: "View usage" })).toBeNull();
+    expect(
+      screen.queryByText(
+        "Ask whoever runs this server to raise the usage limits.",
+      ),
+    ).toBeNull();
+    expect(
+      screen.getByText("We couldn’t check whether plans are available here."),
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(payment.refetch).toHaveBeenCalled());
   });
   it("does not promote an unavailable self-service tier to Enterprise", async () => {
     setup("ENTERPRISE");

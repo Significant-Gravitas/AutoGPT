@@ -19,15 +19,17 @@ import { useCopilotUIStore } from "../../../../store";
 import { ConnectionPicker } from "../ConnectionPicker/ConnectionPicker";
 import { ConnectionPickerDialog } from "../ConnectionPicker/ConnectionPickerDialog";
 
-const payment = vi.hoisted(() => ({ enabled: true }));
+const payment = vi.hoisted(() => ({ enabled: true, failed: false }));
 vi.mock("@/hooks/usePlatformPayment", () => ({
   usePlatformPayment: () => ({
     isPaymentEnabled: payment.enabled,
     isResolved: true,
+    isError: payment.failed,
   }),
 }));
 afterEach(() => {
   payment.enabled = true;
+  payment.failed = false;
 });
 
 function tier(
@@ -561,6 +563,25 @@ describe("ConnectionPicker", () => {
       ),
     ).toBeDefined();
     expect(screen.queryByRole("link", { name: "See plans" })).toBeNull();
+  });
+
+  it("hides the plans link while billing could not be checked", async () => {
+    payment.enabled = false;
+    payment.failed = true;
+    mockOffers([locked()]);
+
+    render(<ConnectionPicker />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Runs on Choose connection/ }),
+    );
+
+    expect(
+      await screen.findByText(
+        "A Max plan or higher is required to use ChatGPT.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole("link", { name: "See plans" })).toBeNull();
+    expect(screen.queryByText(/whoever runs this server/)).toBeNull();
   });
 
   it("keeps a locked-only offer visible after an underway chat loses access", async () => {
