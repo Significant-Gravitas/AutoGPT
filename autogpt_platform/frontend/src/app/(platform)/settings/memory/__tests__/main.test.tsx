@@ -143,7 +143,7 @@ describe("Settings memory page", () => {
     expect(await screen.findByText(/Nothing remembered yet/)).toBeDefined();
   });
 
-  it("forgets a single fact", async () => {
+  it("forgets the memory its Forget button names", async () => {
     mockHappyPath();
     const forgotten: string[] = [];
     server.use(
@@ -156,9 +156,29 @@ describe("Settings memory page", () => {
 
     await screen.findByText("Runs a DTC candle brand called Emberline");
     const user = userEvent.setup();
-    await user.click(screen.getAllByRole("button", { name: "Forget" })[0]);
+    await user.click(
+      screen.getByRole("button", {
+        name: 'Forget "Prefers weekly summary emails on Monday mornings"',
+      }),
+    );
 
-    await waitFor(() => expect(forgotten).toEqual(["edge-1"]));
+    await waitFor(() => expect(forgotten).toEqual(["edge-2"]));
+  });
+
+  it("names a memory with no text by the two things it connects", async () => {
+    mockHappyPath();
+    server.use(
+      getListMyMemoryFactsMockHandler200({
+        expert_id: null,
+        items: [{ ...FACTS.items[0], fact: "" }],
+      }),
+    );
+    render(<SettingsMemoryPage />);
+
+    expect(await screen.findByText("User → Emberline")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: 'Forget "User → Emberline"' }),
+    ).toBeDefined();
   });
 
   it("gates the scope erase behind typed confirmation", async () => {

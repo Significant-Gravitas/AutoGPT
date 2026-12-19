@@ -148,6 +148,22 @@ describe("Soul drawer — what I've learned", () => {
     ).toBeNull();
   });
 
+  test("names a note with no text by the two things it connects", async () => {
+    server.use(
+      getListMyExpertMemoryFactsMockHandler200({
+        expert_id: "expert-maria",
+        items: [makeFact({ fact: "" })],
+      }),
+    );
+
+    await openSoulDrawer();
+
+    expect(await screen.findByText("Campaign → Friday")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: 'Forget "Campaign → Friday"' }),
+    ).toBeDefined();
+  });
+
   test("forgetting a memory calls the scoped delete, refetches, and leaves the Soul unsaved", async () => {
     const forgotten: string[] = [];
     const soulSaves: unknown[] = [];
@@ -174,7 +190,11 @@ describe("Soul drawer — what I've learned", () => {
 
     await screen.findByText("Q4 campaign brief is due Friday");
     const callsBeforeForget = listCalls;
-    await user.click(screen.getByRole("button", { name: "Forget" }));
+    await user.click(
+      screen.getByRole("button", {
+        name: 'Forget "Q4 campaign brief is due Friday"',
+      }),
+    );
 
     await waitFor(() => expect(forgotten).toEqual(["edge-1"]));
     await waitFor(() => expect(listCalls).toBeGreaterThan(callsBeforeForget));
