@@ -184,8 +184,7 @@ export function useExpertChatDrawer({
       // Another tab (or a turn that finished while this chat was closed) may
       // have saved messages this cache has never seen, so a cached thread is
       // never trusted: it shows at once, then catches up on open, on regaining
-      // focus and on reconnecting. The copilot page waits for its 30 s wake
-      // resync instead; here a quick switch back from the other tab catches up.
+      // focus and on reconnecting.
       staleTime: 0,
       refetchOnMount: "always",
       refetchOnWindowFocus: true,
@@ -197,14 +196,17 @@ export function useExpertChatDrawer({
       ? !!sessionQuery.data.data.active_stream
       : false;
 
-  const hydratedMessages = useMemo<UiMessages | undefined>(() => {
+  // The stats carry each saved turn's own duration, so a turn this tab did
+  // not stream is not labelled with the time of the last one it did.
+  const hydrated = useMemo(() => {
     if (sessionQuery.data?.status !== 200 || !sessionId) return undefined;
     return convertChatSessionMessagesToUiMessages(
       sessionId,
       sessionQuery.data.data.messages ?? [],
       { isComplete: !hasActiveStream },
-    ).messages as UiMessages;
+    );
   }, [sessionQuery.data, sessionId, hasActiveStream]);
+  const hydratedMessages = hydrated?.messages as UiMessages | undefined;
 
   const {
     messages,
@@ -563,6 +565,7 @@ export function useExpertChatDrawer({
     sessionId,
     startNewThread,
     messages,
+    turnStats: hydrated?.stats,
     status,
     error,
     stop,

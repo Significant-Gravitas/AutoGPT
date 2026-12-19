@@ -15,10 +15,17 @@ import {
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { getGetV1ListProvidersMockHandler } from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
 import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
+import type { ActiveStreamInfo } from "@/app/api/__generated__/models/activeStreamInfo";
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import type { SessionDetailResponseMessagesItem } from "@/app/api/__generated__/models/sessionDetailResponseMessagesItem";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
+import {
+  assistantTextChunks,
+  copilotResumeHandler,
+  createStreamHold,
+  streamSseResponse,
+} from "@/tests/integrations/copilot-sse";
 import {
   act,
   render,
@@ -28,8 +35,16 @@ import {
 } from "@/tests/integrations/test-utils";
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
-import { ws } from "msw";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { http, ws } from "msw";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import TeamPage from "../page";
 
 vi.mock("@/lib/auth/actions", async (importOriginal) => ({
@@ -143,8 +158,16 @@ const THREADS = [
   },
 ];
 
+/** A row as saved with the time its turn took. */
+function timed(item: SessionDetailResponseMessagesItem, durationMs: number) {
+  return { ...item, duration_ms: durationMs };
+}
+
 /** The thread as the server has it now; another tab's turn changes it. */
-function serveThread(messages: SessionDetailResponseMessagesItem[]) {
+function serveThread(
+  messages: SessionDetailResponseMessagesItem[],
+  activeStream: ActiveStreamInfo | null = null,
+) {
   server.use(
     getGetV2GetSessionMockHandler200({
       id: SESSION_ID,
@@ -153,10 +176,12 @@ function serveThread(messages: SessionDetailResponseMessagesItem[]) {
       user_id: USER_ID,
       expert_id: ZARA.id,
       messages,
-      active_stream: null,
+      active_stream: activeStream,
     }),
   );
 }
+
+const STREAM_URL = `${TEST_BACKEND_BASE_URL}/api/chat/sessions/${SESSION_ID}/stream`;
 
 // Matches production: a minute of freshness, so only the drawer's own
 // options decide whether a cached thread is trusted.
@@ -269,6 +294,130 @@ describe("TeamPage chat across browser tabs", () => {
       expect(
         await within(panel).findByText(NEW_REPLY, {}, SHOWN),
       ).toBeDefined();
+    },
+    TEST_TIMEOUT,
+  );
+
+  test(
+    "labels a turn another tab saved with its own time, not this tab's last turn's",
+    async () => {
+      const user = userEvent.setup();
+      const plan = turn(1, "Plan my launch", "Here is the plan");
+      serveThread(plan);
+      render(<TeamPage />, { queryClient: productionLikeClient() });
+      await screen.findByRole("link", { name: "View Zara" });
+      const panel = await openChatWith(user, "Zara");
+      await within(panel).findByText("Here is the plan", {}, SHOWN);
+
+      // This tab's own turn takes 24 seconds.
+      const ownTurn = createStreamHold(3);
+      let ownTurnStarted = false;
+      server.use(
+        http.post(STREAM_URL, ({ request }) => {
+          ownTurnStarted = true;
+          return streamSseResponse(assistantTextChunks("Checklist ready"), {
+            hold: ownTurn.hold,
+            abortSignal: request.signal,
+          });
+        }),
+      );
+      const composer = within(panel).getByPlaceholderText("Message Zara…");
+      await waitFor(() => expect(composer).toHaveProperty("disabled", false));
+      await user.type(composer, "Draft the checklist{Enter}");
+      await waitFor(() => expect(ownTurnStarted).toBe(true));
+      const now = Date.now.bind(Date);
+      const clock = vi
+        .spyOn(Date, "now")
+        .mockImplementation(() => now() + 24_000);
+      onTestFinished(() => clock.mockRestore());
+      const own = [
+        ...plan,
+        row(3, "user", "Draft the checklist"),
+        timed(row(4, "assistant", "Checklist ready"), 24_000),
+      ];
+      serveThread(own);
+      ownTurn.release();
+      await waitFor(
+        () =>
+          expect(
+            panel.querySelector(`[data-message-id="${SESSION_ID}-seq-4"]`),
+          ).not.toBeNull(),
+        SHOWN,
+      );
+
+      // Another tab's turn took 13 seconds.
+      serveThread([
+        ...own,
+        row(5, "user", "Now the budget"),
+        timed(row(6, "assistant", NEW_REPLY), 12_987),
+      ]);
+      bringTabToFront();
+
+      expect(
+        await within(panel).findByText(NEW_REPLY, {}, SHOWN),
+      ).toBeDefined();
+      expect(
+        await within(panel).findByText("Done in 13s", {}, SHOWN),
+      ).toBeDefined();
+      expect(within(panel).getAllByText(/^Done in/)).toHaveLength(1);
+    },
+    TEST_TIMEOUT,
+  );
+
+  test(
+    "an open chat follows a turn another tab is still running, below that tab's prompt",
+    async () => {
+      const user = userEvent.setup();
+      const plan = turn(1, "Plan my launch", "Here is the plan");
+      serveThread(plan);
+      render(<TeamPage />, { queryClient: productionLikeClient() });
+      await screen.findByRole("link", { name: "View Zara" });
+      const panel = await openChatWith(user, "Zara");
+      await within(panel).findByText("Here is the plan", {}, SHOWN);
+
+      // Another tab asked about the budget, and its answer is still coming.
+      const answer = createStreamHold(4);
+      server.use(
+        copilotResumeHandler({
+          baseUrl: TEST_BACKEND_BASE_URL,
+          sessionId: SESSION_ID,
+          chunks: assistantTextChunks(NEW_REPLY),
+          hold: answer.hold,
+        }),
+      );
+      serveThread(
+        [
+          ...plan,
+          row(3, "user", "Now the budget"),
+          row(4, "assistant", "Pulling the budget sheet"),
+        ],
+        {
+          turn_id: "turn-other-tab",
+          last_message_id: "0-0",
+          started_at: "2026-09-27T18:00:03Z",
+        },
+      );
+      bringTabToFront();
+
+      expect(
+        await within(panel).findByText(NEW_REPLY, {}, SHOWN),
+      ).toBeDefined();
+      expect(within(panel).getByText("Here is the plan")).toBeDefined();
+      expect(within(panel).getByText("Now the budget")).toBeDefined();
+
+      serveThread([...plan, ...turn(3, "Now the budget", NEW_REPLY)]);
+      answer.release();
+
+      await waitFor(
+        () =>
+          expect(
+            panel.querySelector(`[data-message-id="${SESSION_ID}-seq-4"]`),
+          ).not.toBeNull(),
+        SHOWN,
+      );
+      expect(within(panel).getAllByText(NEW_REPLY)).toHaveLength(1);
+      expect(within(panel).getByText("Here is the plan")).toBeDefined();
+      expect(within(panel).getByText("Now the budget")).toBeDefined();
     },
     TEST_TIMEOUT,
   );
