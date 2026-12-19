@@ -89,6 +89,44 @@ def _pytest_asyncio_major() -> int:
         return 0
 
 
+# A folder whose conftest defines a server, as backend/conftest.py does, and a
+# fixture of the folder's own; and one whose tests see no server, as those
+# under .github/scripts don't.
+TWO_FOLDERS = {
+    "with_server/conftest.py": """import os
+
+import pytest
+
+
+def record(event):
+    with open(os.environ["EVENTS"], "a") as events:
+        events.write(event + "\\n")
+
+
+@pytest.fixture(scope="session")
+def server():
+    record("server")
+
+
+@pytest.fixture
+def own():
+    record("own")
+""",
+    "with_server/a_test.py": "def test_with_its_own_fixture(own):\n    pass\n",
+    "without_server/b_test.py": """import unittest
+
+
+def test_function():
+    pass
+
+
+class Tests(unittest.TestCase):
+    def test_method(self):
+        pass
+""",
+}
+
+
 class RequestTheServerTests(unittest.TestCase):
     # CI runs these with the backend's dependencies, where it never skips;
     # validate_junit.py fails any skip there that isn't allowed.
@@ -154,6 +192,47 @@ class RequestTheServerTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, f"to {item.nodeid}'s fixtures"),
             ):
                 request_the_server([item])
+
+    def run_both_folders_in_one_part(self):
+        """pytest's result for TWO_FOLDERS run as one part with the server
+        first, and the fixtures with_server's conftest set up, in order."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for path, source in TWO_FOLDERS.items():
+                (root / path).parent.mkdir(exist_ok=True)
+                (root / path).write_text(source)
+            (root / "durations.json").write_text("{}")
+            result = subprocess.run(
+                [
+                    *(sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"),
+                    *("-p", "backend_test_split", "--test-part=group:1/1"),
+                    *("--test-durations=durations.json", "--test-part-server"),
+                    *("with_server", "without_server"),
+                ],
+                cwd=root,
+                env={
+                    **os.environ,
+                    "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+                    "PYTHONPATH": str(backend_test_split.SCRIPTS),
+                    "EVENTS": str(root / "events"),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            events = root / "events"
+            return result, events.read_text().splitlines() if events.exists() else []
+
+    def test_a_test_that_sees_no_server_is_left_alone(self):
+        # Given the server, it would fail with "fixture 'server' not found".
+        result, _ = self.run_both_folders_in_one_part()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("3 passed", result.stdout)
+
+    def test_a_test_that_sees_one_gets_it_before_its_own_fixtures(self):
+        result, events = self.run_both_folders_in_one_part()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(events, ["server", "own"])
 
 
 def _report(group, part, parts, files, collected, kept=None, assignment="same"):
