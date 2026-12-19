@@ -40,6 +40,16 @@ def chat_db_is_local() -> bool:
     return db.is_connected()
 
 
+def expert_notifications_db():
+    if db.is_connected():
+        from backend.data import expert_notifications
+
+        return expert_notifications
+    from backend.util.clients import get_database_manager_async_client
+
+    return get_database_manager_async_client()
+
+
 def experts_db():
     if db.is_connected():
         from backend.api.features.experts import experts_db as _experts_db

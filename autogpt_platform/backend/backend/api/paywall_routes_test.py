@@ -120,6 +120,11 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/push/devices",
     "POST /api/push/subscribe",
     "POST /api/push/unsubscribe",
+    # A tab saying it is in use only decides where a notification goes.
+    "POST /api/push/web-presence",
+    # Reading or turning off an expert's notifications sends nothing.
+    "GET /api/experts/{expert_id}/notifications",
+    "PUT /api/experts/{expert_id}/notifications",
     "GET /api/store/profile",
     "POST /api/store/profile",
     # Paying, and seeing what the account is billed.
