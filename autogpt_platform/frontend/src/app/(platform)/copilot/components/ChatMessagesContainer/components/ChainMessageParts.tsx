@@ -62,12 +62,12 @@ export function ChainMessageParts({
   // compiler on, which would rebuild this with the rows below whenever any
   // prop or the outcomes context changes.
   const segments = useMemo(() => {
-    // Segments other than chains are keyed by where they sit (chains by
-    // `chainKey`). A stream opens every step with a `step-start`, which draws
-    // nothing and which the saved copy of the turn does not have, so counting
-    // them would move the keys, and remount the cards, when the saved copy
-    // replaces the streamed one.
-    const drawn = parts.filter((part) => part.type !== "step-start");
+    // Segments are keyed by where they sit among the parts the saved copy of
+    // the turn also has (`leftOutOfSavedCopy`). Counting the others would
+    // move the keys, and remount the cards, when the saved copy replaces the
+    // streamed one. A place stays put while the turn streams, since parts
+    // only ever come after it.
+    const drawn = parts.filter((part) => !leftOutOfSavedCopy(part));
     return isInterview
       ? interviewSegments(drawn)
       : buildChainSegments(drawn, isChainableToolPart);
@@ -88,7 +88,7 @@ export function ChainMessageParts({
     if (segment.kind === "chain") {
       return (
         <ToolChain
-          key={`${messageID}-chain-${chainKey(segment)}`}
+          key={`${messageID}-chain-${segment.index}`}
           parts={segment.parts}
           isStreaming={
             isCurrentlyStreaming && segmentIndex === lastChainSegmentIndex
@@ -134,17 +134,15 @@ export function ChainMessageParts({
   });
 }
 
-/** A chain's key within its message: the first tool call it holds, which the
- *  streamed turn and the saved copy that replaces it share. Its place among
- *  the parts can differ between the two (a stream's whitespace-only text,
- *  which the saved copy drops), and a new key remounts the chain and closes
- *  any dialog open in it. A chain with no tool call keeps its place. */
-function chainKey(segment: { parts: MessagePart[]; index: number }): string {
-  for (const part of segment.parts) {
-    const id = (part as { toolCallId?: unknown }).toolCallId;
-    if (typeof id === "string" && id) return `call-${id}`;
-  }
-  return String(segment.index);
+/** A part that draws nothing and that the saved copy of a turn does not
+ *  have: the `step-start` a stream opens every step with, and text or
+ *  reasoning that is only whitespace, for which
+ *  `convertChatSessionToUiMessages` builds no part. */
+function leftOutOfSavedCopy(part: MessagePart): boolean {
+  if (part.type === "step-start") return true;
+  return (
+    (part.type === "text" || part.type === "reasoning") && !part.text.trim()
+  );
 }
 
 type InterviewSegment =

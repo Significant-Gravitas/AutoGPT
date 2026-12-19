@@ -1454,6 +1454,36 @@ describe("copilot Connect card, an account and an MCP server in one step", () =>
     },
   );
 
+  it("keeps a chain that opens with reasoning mounted when its first tool call arrives", () => {
+    const turn = (parts: MessagePart[]): ChatMessage[] => [
+      {
+        id: "streamed-user-uuid",
+        role: "user",
+        parts: [{ type: "text", text: "Read my latest pull request." }],
+      },
+      { id: "streamed-assistant-uuid", role: "assistant", parts },
+    ];
+    const reasoning = {
+      type: "reasoning",
+      text: "Which account can read it",
+      state: "streaming",
+    } as MessagePart;
+    const { container, showMessages } = renderTranscript(turn([reasoning]), {
+      status: "streaming",
+    });
+    // The chain's header, whose open state the user may have set.
+    const header = container.querySelector("button[aria-controls]");
+    expect(header).not.toBeNull();
+
+    showMessages(turn([reasoning, setupRequirementsPart()]), {
+      status: "streaming",
+    });
+
+    // Remounted, the chain would have built a new header and lost that state.
+    expect(header?.isConnected).toBe(true);
+    expect(container.querySelector("button[aria-controls]")).toBe(header);
+  });
+
   it("keeps the connect dialog open when a follow-up splits the turn", async () => {
     const turn = (parts: MessagePart[]): ChatMessage[] => [
       {
