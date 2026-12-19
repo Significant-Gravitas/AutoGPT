@@ -422,7 +422,7 @@ async def initiate_oauth(
         callback_url=request.callback_url,
         state_metadata=request.state_metadata,
         initiated_by_api_key_id=api_key_id,
-        **({"server": bound_server} if bound_server else {}),
+        server=bound_server,
     )
 
     # Build login URL

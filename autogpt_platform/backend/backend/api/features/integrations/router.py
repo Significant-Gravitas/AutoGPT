@@ -260,7 +260,7 @@ async def login(
         requested_scopes,
         credential_id=credential_id,
         native=client == "native",
-        **({"server": bound_server} if bound_server else {}),
+        server=bound_server,
     )
     login_url = handler.get_login_url(
         requested_scopes, state_token, code_challenge=code_challenge

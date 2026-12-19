@@ -124,9 +124,7 @@ def _zendesk_update_effect(
         return BlockEffect.EXTERNAL_JUDGED
     if not isinstance(status, str):
         return BlockEffect.EXTERNAL
-    return (
-        BlockEffect.EXTERNAL if status == "solved" else BlockEffect.EXTERNAL_JUDGED
-    )
+    return BlockEffect.EXTERNAL if status == "solved" else BlockEffect.EXTERNAL_JUDGED
 
 
 _INPUT_DECIDED: dict[

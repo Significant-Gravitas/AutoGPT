@@ -217,9 +217,13 @@ def _initiate(monkeypatch: pytest.MonkeyPatch, body: dict):
     store = AsyncMock(return_value=("state-1", "pkce"))
     monkeypatch.setattr(integrations_mod, "validate_callback_url", lambda _: True)
     monkeypatch.setattr(
-        integrations_mod, "_get_oauth_handler_for_external", lambda *_: _AccountHandler()
+        integrations_mod,
+        "_get_oauth_handler_for_external",
+        lambda *_: _AccountHandler(),
     )
-    monkeypatch.setattr(integrations_mod.creds_manager.store, "store_state_token", store)
+    monkeypatch.setattr(
+        integrations_mod.creds_manager.store, "store_state_token", store
+    )
     response = client.post(
         "/integrations/zendesk/oauth/initiate",
         json={"callback_url": "https://app.example/cb", **body},
@@ -261,7 +265,9 @@ def test_an_external_sign_in_completes_on_the_states_server(
         AsyncMock(return_value=state),
     )
     monkeypatch.setattr(
-        integrations_mod, "_get_oauth_handler_for_external", lambda *_: _AccountHandler()
+        integrations_mod,
+        "_get_oauth_handler_for_external",
+        lambda *_: _AccountHandler(),
     )
 
     resp = client.post(

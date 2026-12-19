@@ -75,7 +75,10 @@ class ZendeskOAuthHandler(ServerScopedOAuthHandler):
             "state": state,
         }
         if code_challenge:
-            params |= {"code_challenge": code_challenge, "code_challenge_method": "S256"}
+            params |= {
+                "code_challenge": code_challenge,
+                "code_challenge_method": "S256",
+            }
         return f"https://{self.bound_server()}/oauth/authorizations/new?{urlencode(params)}"
 
     async def exchange_code_for_tokens(

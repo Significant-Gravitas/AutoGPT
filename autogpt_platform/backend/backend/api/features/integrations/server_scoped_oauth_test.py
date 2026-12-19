@@ -97,7 +97,9 @@ def test_a_login_signs_in_on_the_named_server_and_keeps_it(typed: str):
     response, store = _login("/zendesk/login", {"server": typed})
 
     assert response.status_code == 200, response.text
-    assert response.json()["login_url"] == "https://acme.example.test/authorize?state=tok"
+    assert (
+        response.json()["login_url"] == "https://acme.example.test/authorize?state=tok"
+    )
     assert store.await_args.kwargs["server"] == "acme.example.test"
 
 
@@ -135,7 +137,7 @@ def test_another_provider_signs_in_as_before():
     response, store = _login("/github/login", {"scopes": "repo"}, handler)
 
     assert response.status_code == 200
-    assert "server" not in store.await_args.kwargs
+    assert store.await_args.kwargs["server"] is None
     assert handler.get_login_url.call_args.args[:2] == (["repo"], "tok")
 
 

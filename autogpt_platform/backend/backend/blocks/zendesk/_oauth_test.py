@@ -108,8 +108,10 @@ def test_a_handler_bound_to_no_account_builds_no_login_url():
 async def test_the_exchange_runs_on_the_bound_account_and_names_it(monkeypatch):
     wire = _wire(monkeypatch, TOKENS, ME)
 
-    credentials = await _handler().for_server("acme").exchange_code_for_tokens(
-        "code-1", ZENDESK_SCOPES, "verifier-1"
+    credentials = (
+        await _handler()
+        .for_server("acme")
+        .exchange_code_for_tokens("code-1", ZENDESK_SCOPES, "verifier-1")
     )
 
     (post, post_url, post_kwargs), (get, get_url, get_kwargs) = wire.calls
@@ -214,8 +216,10 @@ async def test_a_malformed_token_answer_quotes_none_of_it(monkeypatch, answer):
 async def test_a_user_without_an_email_is_named_by_id_and_account(monkeypatch):
     _wire(monkeypatch, TOKENS, {"user": {"id": 42, "name": "Jo Agent"}})
 
-    credentials = await _handler().for_server("acme").exchange_code_for_tokens(
-        "code-1", ZENDESK_SCOPES, None
+    credentials = (
+        await _handler()
+        .for_server("acme")
+        .exchange_code_for_tokens("code-1", ZENDESK_SCOPES, None)
     )
 
     # Never a display name, which two people can share.
@@ -225,8 +229,10 @@ async def test_a_user_without_an_email_is_named_by_id_and_account(monkeypatch):
 async def test_the_granted_scopes_are_stored_not_the_requested(monkeypatch):
     _wire(monkeypatch, {**TOKENS, "scope": "read"}, ME)
 
-    credentials = await _handler().for_server("acme").exchange_code_for_tokens(
-        "code-1", ZENDESK_SCOPES, None
+    credentials = (
+        await _handler()
+        .for_server("acme")
+        .exchange_code_for_tokens("code-1", ZENDESK_SCOPES, None)
     )
 
     assert credentials.scopes == ["read"]
@@ -249,7 +255,9 @@ async def test_revoking_a_live_token_deletes_it(monkeypatch):
 async def test_a_refused_revoke_quotes_nothing(monkeypatch):
     _wire(monkeypatch, HTTPClientError("401: access-1", 401, b"access-1"))
 
-    with pytest.raises(ZendeskTokenError, match=r"^Zendesk refused the token revocation \(401\)$"):
+    with pytest.raises(
+        ZendeskTokenError, match=r"^Zendesk refused the token revocation \(401\)$"
+    ):
         await _handler().revoke_tokens(_connection())
 
 
