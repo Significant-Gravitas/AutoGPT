@@ -45,9 +45,11 @@ async def test_a_file_links_only_to_a_chat_the_chat_page_would_open(
     deleted = await create_chat_session(
         user_id, dry_run=False, organization_id=shared.org_id
     )
-    # A file the user can see from a chat that isn't theirs, as a shared
-    # workspace will hold.
-    theirs = await create_chat_session(someone_else, dry_run=False)
+    # A teammate's chat in the same org: a shared workspace shows its files,
+    # but the chat isn't the user's to open.
+    theirs = await create_chat_session(
+        someone_else, dry_run=False, organization_id=shared.org_id
+    )
     chats = {
         "shared.md": in_shared,
         "personal.md": in_personal,
