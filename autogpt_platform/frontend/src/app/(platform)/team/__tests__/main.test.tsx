@@ -833,7 +833,9 @@ describe("TeamPage", () => {
       await screen.findByRole("menuitem", { name: "Edit budget" }),
     );
 
-    const dialog = await screen.findByRole("dialog", { name: "Weekly budget" });
+    const dialog = await screen.findByRole("dialog", {
+      name: "Budget limits",
+    });
     const input = within(dialog).getByRole("textbox", {
       name: "Weekly budget",
     });
@@ -849,7 +851,7 @@ describe("TeamPage", () => {
     await waitFor(() => expect(bodies).toEqual([{ weekly_budget: 2500 }]));
     await waitFor(() =>
       expect(
-        screen.queryByRole("dialog", { name: "Weekly budget" }),
+        screen.queryByRole("dialog", { name: "Budget limits" }),
       ).toBeNull(),
     );
     expect(screen.getByText("Maria")).toBeDefined();
