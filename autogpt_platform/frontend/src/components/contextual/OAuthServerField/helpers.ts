@@ -1,6 +1,10 @@
 // A provider whose sign-in lives on each account's own server asks for that
 // server before the sign-in window opens. Mirrors the backend's rule for it
 // (backend/blocks/zendesk/_account.py, account_host), which checks it again.
+// Backend tests read this file: blocks/zendesk/_account_test.py compares
+// ZENDESK_LABEL and ZENDESK_OWN_SUBDOMAINS with the backend's, and
+// integrations/oauth/server_scoped_test.py compares OAUTH_SERVER_RULES' keys
+// with the providers whose handler is a ServerScopedOAuthHandler.
 
 export type ServerCheck = { host: string } | { error: string };
 

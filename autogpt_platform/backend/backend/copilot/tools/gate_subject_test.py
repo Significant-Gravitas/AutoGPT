@@ -765,6 +765,8 @@ def test_the_outward_node_names_an_external_workflow(send_first):
             ("status",),
             BlockEffect.EXTERNAL,
         ),
+        # Not text, so it can't be read as harmless: it asks.
+        (ZendeskUpdateTicketBlock(), {"status": ["solved"]}, (), BlockEffect.EXTERNAL),
     ],
     ids=[
         "no method",
@@ -777,6 +779,7 @@ def test_the_outward_node_names_an_external_workflow(send_first):
         "Zendesk pending",
         "Zendesk solve",
         "Zendesk linked status",
+        "Zendesk status not text",
     ],
 )
 def test_input_decided_blocks_follow_their_input(block, inputs, linked, effect):

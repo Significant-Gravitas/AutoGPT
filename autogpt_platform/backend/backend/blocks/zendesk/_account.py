@@ -3,7 +3,9 @@
 One rule for every step that names the account's server: the sign-in (the
 login route checks it before sending anyone to Zendesk), the connection the
 callback saves, and each API request a block makes. The frontend's
-``normalizeZendeskServer`` mirrors it for instant feedback.
+``normalizeZendeskServer`` (``OAuthServerField/helpers.ts``) mirrors it for
+instant feedback; ``_account_test.py`` checks that its name pattern and list
+of Zendesk's own sites match these.
 """
 
 import re

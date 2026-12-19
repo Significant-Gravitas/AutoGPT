@@ -274,8 +274,8 @@ async def test_a_validation_error_keeps_zendesks_reasons(body: dict, says: str):
     ids=["create-ticket", "reply"],
 )
 def test_a_block_that_writes_to_the_requester_asks_first(block):
-    """In chat, an EXTERNAL call waits for the user's OK; a workflow step no
-    longer pauses on its own (a Human In The Loop block does that)."""
+    """In chat, an EXTERNAL call waits for the user's OK; a workflow step does
+    not pause on its own (a Human In The Loop block does that)."""
     assert block().effect is BlockEffect.EXTERNAL
 
 

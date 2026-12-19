@@ -181,6 +181,30 @@ def test_an_upgrade_never_moves_to_another_server(server, existing, says):
     store.assert_not_awaited()
 
 
+def test_an_upgrade_of_a_removed_connection_is_the_404_the_connect_step_reads():
+    """The scope check answers first, with the 404 the connect step turns
+    into asking for the account's address (useOAuthConnect)."""
+    with (
+        patch(f"{ROUTER}._get_provider_oauth_handler", return_value=_AccountHandler()),
+        patch(f"{ROUTER}.creds_manager") as manager,
+    ):
+        manager.store.store_state_token = AsyncMock(return_value=("tok", "pkce"))
+        manager.store.get_creds_by_id = AsyncMock(return_value=None)
+        response = client.get("/zendesk/login", params={"credential_id": "cred-1"})
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Credential to upgrade not found"
+    manager.store.store_state_token.assert_not_awaited()
+
+
+def test_an_upgrade_of_a_connection_removed_after_the_scope_check_stores_nothing():
+    response, store = _login("/zendesk/login", {"credential_id": "cred-1"})
+
+    assert response.status_code == 400
+    assert "doesn't record its server" in response.json()["detail"]
+    store.assert_not_awaited()
+
+
 def _state(server: str | None) -> OAuthState:
     return OAuthState(
         token="tok",

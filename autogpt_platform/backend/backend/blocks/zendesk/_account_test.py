@@ -1,9 +1,41 @@
 """Which servers a Zendesk connection may name: the rule for sign-in, the saved
 connection and every request."""
 
+import re
+from pathlib import Path
+
 import pytest
 
-from backend.blocks.zendesk._account import ZENDESK_OWN_SUBDOMAINS, account_host
+from backend.blocks.zendesk._account import (
+    _LABEL,
+    ZENDESK_OWN_SUBDOMAINS,
+    account_host,
+)
+
+# The connect step's copy of this rule, which shows a mistake before the
+# sign-in window opens.
+CONNECT_STEP_RULE = (
+    Path(__file__).resolve().parents[4]
+    / "frontend/src/components/contextual/OAuthServerField/helpers.ts"
+)
+
+
+def test_the_connect_step_refuses_the_same_zendesk_sites():
+    listed = re.search(
+        r"ZENDESK_OWN_SUBDOMAINS = new Set\(\[(.*?)\]\)",
+        CONNECT_STEP_RULE.read_text(),
+        re.DOTALL,
+    )
+    assert listed, "helpers.ts no longer lists Zendesk's own sites"
+    assert set(re.findall(r'"([^"]+)"', listed.group(1))) == ZENDESK_OWN_SUBDOMAINS
+
+
+def test_the_connect_step_reads_account_names_the_same_way():
+    label = re.search(
+        r"const ZENDESK_LABEL = /\^(.*)\$/;", CONNECT_STEP_RULE.read_text()
+    )
+    assert label, "helpers.ts no longer defines ZENDESK_LABEL"
+    assert label.group(1) == _LABEL.pattern
 
 
 @pytest.mark.parametrize(

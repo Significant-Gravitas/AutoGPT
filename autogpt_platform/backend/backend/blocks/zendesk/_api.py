@@ -189,7 +189,7 @@ class ZendeskClient:
             json=json,
             params=params,
             # Requests passes this on to aiohttp, whose own resend it stops;
-            # None keeps the session's own middlewares (it has none today).
+            # None keeps the session's own middlewares.
             middlewares=(_no_resend,) if once else None,
         )
         if response.ok:
