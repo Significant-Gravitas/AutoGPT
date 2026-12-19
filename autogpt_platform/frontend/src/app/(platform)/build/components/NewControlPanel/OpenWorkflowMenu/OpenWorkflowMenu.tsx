@@ -1,16 +1,18 @@
 "use client";
 
+import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { BaseInput } from "@/components/atoms/Input/BaseInput";
+import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
+import { Separator } from "@/components/atoms/Separator/Separator";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
-import { BaseInput } from "@/components/atoms/Input/BaseInput";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { InfiniteScroll } from "@/components/contextual/InfiniteScroll/InfiniteScroll";
-import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
 import {
   Popover,
   PopoverContent,
@@ -30,6 +32,7 @@ export function OpenWorkflowMenu() {
     workflows,
     isLoading,
     isError,
+    isEmpty,
     refetch,
     hasNextPage,
     isFetchingNextPage,
@@ -37,13 +40,11 @@ export function OpenWorkflowMenu() {
     openWorkflow,
   } = useOpenWorkflowMenu();
 
-  const isEmpty = !isLoading && !isError && workflows.length === 0;
-
   return (
     <Popover open={isOpen} onOpenChange={handleOpenChange}>
       <Tooltip delayDuration={100}>
         <TooltipTrigger asChild>
-          <PopoverTrigger asChild className="hover:cursor-pointer">
+          <PopoverTrigger asChild>
             <ControlPanelButton
               aria-label="Open workflow"
               data-testid="open-workflow-control-button"
@@ -61,10 +62,12 @@ export function OpenWorkflowMenu() {
         side="right"
         align="start"
         sideOffset={16}
-        className="absolute flex h-[60vh] w-[28rem] flex-col overflow-hidden rounded-2xl border-none p-0 shadow-sm"
+        variant="menu"
+        aria-label="Open workflow"
+        className="absolute flex h-[60vh] max-h-[var(--radix-popover-content-available-height)] w-[28rem] max-w-[var(--radix-popover-content-available-width)] flex-col overflow-hidden"
         data-testid="open-workflow-popover"
       >
-        <div className="border-border-subtle flex min-h-[3.5625rem] shrink-0 items-center gap-2.5 border-b px-4">
+        <div className="flex min-h-[3.5625rem] shrink-0 items-center gap-2.5 px-4">
           <Icon
             icon={Search01Icon}
             tone="body"
@@ -81,6 +84,7 @@ export function OpenWorkflowMenu() {
             autoFocus
           />
         </div>
+        <Separator />
 
         {isLoading || isSearching ? (
           <div className="flex flex-col gap-2 p-4">
@@ -93,13 +97,14 @@ export function OpenWorkflowMenu() {
             <Text variant="body" tone="body">
               Your workflows could not be loaded.
             </Text>
-            <button
+            <Button
               type="button"
-              className="text-body font-medium text-accent-strong hover:underline"
+              variant="secondary"
+              size="small"
               onClick={() => refetch()}
             >
               Try again
-            </button>
+            </Button>
           </div>
         ) : isEmpty ? (
           <div className="p-4">
@@ -117,26 +122,31 @@ export function OpenWorkflowMenu() {
             className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-2"
           >
             {workflows.map((workflow) => (
-              <button
+              <Button
                 key={workflow.id}
                 type="button"
+                variant="ghost"
+                size="small"
+                shape="rounded"
+                className="h-auto w-full justify-start"
                 onClick={() => openWorkflow(workflow)}
-                className="flex w-full flex-col items-start gap-0.5 rounded-xl px-3 py-2 text-start hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
               >
-                <Text
-                  variant="body"
-                  weight="medium"
-                  as="span"
-                  tone="emphasis"
-                  className="line-clamp-1"
-                >
-                  {workflow.name}
-                </Text>
-                <Text variant="small" as="span" tone="muted">
-                  Edited{" "}
-                  <RelativeTime date={workflow.updated_at} variant="short" />
-                </Text>
-              </button>
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-start">
+                  <Text
+                    variant="body"
+                    weight="medium"
+                    as="span"
+                    tone="emphasis"
+                    className="truncate"
+                  >
+                    {workflow.name}
+                  </Text>
+                  <Text variant="small" as="span" tone="muted">
+                    Edited{" "}
+                    <RelativeTime date={workflow.updated_at} variant="short" />
+                  </Text>
+                </span>
+              </Button>
             ))}
           </InfiniteScroll>
         )}

@@ -1,15 +1,32 @@
-import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  cleanup,
+  getGetV2ListLibraryAgentsMockHandler,
+  getGetV2ListLibraryAgentsMockHandler422,
+  getGetV2ListLibraryAgentsResponseMock,
+} from "@/app/api/__generated__/endpoints/library/library.msw";
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import type { LibraryAgentResponse } from "@/app/api/__generated__/models/libraryAgentResponse";
+import { server } from "@/mocks/mock-server";
+import {
+  act,
   render,
   screen,
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vitest";
+import { OpenWorkflowMenu } from "../OpenWorkflowMenu";
+import { SEARCH_DELAY_MS } from "../useOpenWorkflowMenu";
 
 const push = vi.fn();
-const listAgents = vi.fn();
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push, replace: vi.fn(), prefetch: vi.fn() }),
@@ -18,136 +35,252 @@ vi.mock("next/navigation", () => ({
   useParams: () => ({}),
 }));
 
-vi.mock("@/app/api/__generated__/endpoints/library/library", () => ({
-  useGetV2ListLibraryAgentsInfinite: (...args: unknown[]) =>
-    listAgents(...args),
-}));
+// The client calls fetch as soon as a query starts, so this records each
+// request at the moment it is made, with no timer in between.
+let fetchSpy: MockInstance<typeof fetch>;
 
-import { OpenWorkflowMenu } from "../OpenWorkflowMenu";
+beforeEach(() => {
+  push.mockReset();
+  fetchSpy = vi.spyOn(globalThis, "fetch");
+});
 
-function workflow(id: string, name: string, graphId = `graph-${id}`) {
+afterEach(() => {
+  fetchSpy.mockRestore();
+  vi.useRealTimers();
+});
+
+function workflow(
+  key: string,
+  name: string,
+  overrides: Partial<LibraryAgent> = {},
+): LibraryAgent {
   return {
-    id,
-    graph_id: graphId,
+    ...getGetV2ListLibraryAgentsResponseMock().agents[0],
+    id: `library-${key}`,
+    graph_id: `graph-${key}`,
     name,
+    can_access_graph: true,
     updated_at: new Date("2026-01-02T00:00:00Z"),
-  };
-}
-
-function result(overrides: Record<string, unknown> = {}) {
-  return {
-    data: {
-      pages: [
-        {
-          status: 200,
-          data: {
-            agents: [
-              workflow("1", "Weekly report"),
-              workflow("2", "Lead sync"),
-            ],
-            pagination: { current_page: 1, total_pages: 1 },
-          },
-        },
-      ],
-    },
-    fetchNextPage: vi.fn(),
-    hasNextPage: false,
-    isFetchingNextPage: false,
-    isLoading: false,
-    isError: false,
-    refetch: vi.fn(),
     ...overrides,
   };
 }
 
-beforeEach(() => {
-  push.mockReset();
-  listAgents.mockReset();
-  listAgents.mockReturnValue(result());
-});
+function listOf(
+  agents: LibraryAgent[],
+  { page = 1, total = agents.length } = {},
+): LibraryAgentResponse {
+  return {
+    agents,
+    pagination: {
+      current_page: page,
+      page_size: 20,
+      total_items: total,
+      total_pages: Math.ceil(total / 20),
+    },
+  };
+}
 
-afterEach(() => {
-  cleanup();
-});
+function serveLibrary(
+  answer: (query: URLSearchParams) => LibraryAgentResponse,
+) {
+  server.use(
+    getGetV2ListLibraryAgentsMockHandler(({ request }) =>
+      answer(new URL(request.url).searchParams),
+    ),
+  );
+}
 
-async function openMenu() {
-  const user = userEvent.setup();
+// Answers each search with only the workflows whose names match it.
+function serveWorkflows(agents: LibraryAgent[]) {
+  serveLibrary((query) => {
+    const term = query.get("search_term")?.toLowerCase();
+    return listOf(
+      term
+        ? agents.filter((agent) => agent.name.toLowerCase().includes(term))
+        : agents,
+    );
+  });
+}
+
+function libraryRequests() {
+  return fetchSpy.mock.calls
+    .map(
+      ([input]) =>
+        new URL(
+          input instanceof Request ? input.url : input,
+          "http://localhost",
+        ),
+    )
+    .filter((url) => url.pathname.endsWith("/api/library/agents"))
+    .map((url) => url.searchParams);
+}
+
+function searchTerms() {
+  return libraryRequests().map((query) => query.get("search_term"));
+}
+
+async function openMenu(user = userEvent.setup()) {
   render(<OpenWorkflowMenu />);
   await user.click(screen.getByRole("button", { name: "Open workflow" }));
   return user;
 }
 
-describe("OpenWorkflowMenu", () => {
-  it("does not load workflows until it is opened", async () => {
-    render(<OpenWorkflowMenu />);
-    expect(listAgents.mock.calls.at(-1)?.[1].query.enabled).toBe(false);
+// Typing never waits on a timer, so the search's own delay is the only one,
+// and the test moves the clock past it.
+function userWithFakeTimers() {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  return userEvent.setup({
+    advanceTimers: vi.advanceTimersByTime,
+    delay: null,
+  });
+}
 
-    await userEvent.click(
-      screen.getByRole("button", { name: "Open workflow" }),
-    );
-    await waitFor(() =>
-      expect(listAgents.mock.calls.at(-1)?.[1].query.enabled).toBe(true),
-    );
+function findRow(name: string) {
+  return screen.findByRole("button", { name: new RegExp(`^${name}`) });
+}
+
+describe("OpenWorkflowMenu", () => {
+  it("loads no workflows until it is opened", async () => {
+    serveWorkflows([workflow("weekly", "Weekly report")]);
+    const user = userEvent.setup();
+    render(<OpenWorkflowMenu />);
+    expect(libraryRequests()).toHaveLength(0);
+
+    await user.click(screen.getByRole("button", { name: "Open workflow" }));
+
+    expect(await findRow("Weekly report")).toBeDefined();
+    expect(libraryRequests()).toHaveLength(1);
   });
 
-  it("lists the user's workflows by name, most recently edited first", async () => {
+  it("lists the workflows the user can edit, most recently edited first", async () => {
+    serveWorkflows([
+      workflow("weekly", "Weekly report"),
+      workflow("digest", "Marketplace digest", { can_access_graph: false }),
+      workflow("lead", "Lead sync"),
+    ]);
     await openMenu();
 
-    const popover = await screen.findByTestId("open-workflow-popover");
-    expect(within(popover).getByText("Weekly report")).toBeDefined();
-    expect(within(popover).getByText("Lead sync")).toBeDefined();
-    expect(listAgents.mock.calls.at(-1)?.[0]).toMatchObject({
-      sort_by: "updatedAt",
-      is_hidden: false,
+    const popover = await screen.findByRole("dialog", {
+      name: "Open workflow",
     });
-    expect(listAgents.mock.calls.at(-1)?.[0]).not.toHaveProperty("search_term");
+    await within(popover).findByRole("button", { name: /^Weekly report/ });
+    expect(
+      within(popover)
+        .getAllByRole("button")
+        .map((row) => row.textContent),
+    ).toEqual([
+      expect.stringMatching(/^Weekly report/),
+      expect.stringMatching(/^Lead sync/),
+    ]);
+    const [query] = libraryRequests();
+    expect(query.get("sort_by")).toBe("updatedAt");
+    expect(query.get("is_hidden")).toBe("false");
+    expect(query.has("search_term")).toBe(false);
+  });
+
+  it("keeps loading pages until it finds a workflow the user can edit", async () => {
+    const added = Array.from({ length: 20 }, (_, index) =>
+      workflow(`listing-${index}`, `Added workflow ${index}`, {
+        can_access_graph: false,
+      }),
+    );
+    serveLibrary((query) =>
+      query.get("page") === "2"
+        ? listOf([workflow("weekly", "Weekly report")], { page: 2, total: 21 })
+        : listOf(added, { total: 21 }),
+    );
+    await openMenu();
+
+    expect(await findRow("Weekly report")).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: /^Added workflow/ }),
+    ).toBeNull();
+    expect(screen.queryByText("You have no saved workflows yet.")).toBeNull();
+    expect(libraryRequests().map((query) => query.get("page"))).toEqual([
+      "1",
+      "2",
+    ]);
   });
 
   it("opens the chosen workflow in the builder", async () => {
+    serveWorkflows([
+      workflow("weekly", "Weekly report"),
+      workflow("lead", "Lead sync"),
+    ]);
     const user = await openMenu();
+    const popover = await screen.findByRole("dialog", {
+      name: "Open workflow",
+    });
 
-    await user.click(await screen.findByText("Lead sync"));
-
-    expect(push).toHaveBeenCalledWith("/build?flowID=graph-2");
-    await waitFor(() =>
-      expect(screen.queryByTestId("open-workflow-popover")).toBeNull(),
+    await user.click(
+      await within(popover).findByRole("button", { name: /^Lead sync/ }),
     );
+
+    expect(push).toHaveBeenCalledWith("/build?flowID=graph-lead");
+    await waitFor(() => expect(popover.isConnected).toBe(false));
   });
 
-  it("searches by name once typing pauses", async () => {
-    const user = await openMenu();
+  it("searches by name once typing pauses, not on every keystroke", async () => {
+    serveWorkflows([
+      workflow("weekly", "Weekly report"),
+      workflow("lead", "Lead sync"),
+    ]);
+    const user = await openMenu(userWithFakeTimers());
+    await findRow("Weekly report");
 
     await user.type(
-      await screen.findByRole("textbox", { name: "Search your workflows" }),
+      screen.getByRole("textbox", { name: "Search your workflows" }),
       "lead",
     );
+    expect(searchTerms()).toEqual([null]);
 
-    await waitFor(() =>
-      expect(listAgents.mock.calls.at(-1)?.[0]).toMatchObject({
-        search_term: "lead",
-      }),
-    );
+    await act(() => vi.advanceTimersByTimeAsync(SEARCH_DELAY_MS));
+
+    expect(await findRow("Lead sync")).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^Weekly report/ })).toBeNull();
+    expect(searchTerms()).toEqual([null, "lead"]);
   });
 
-  it("says so when nothing matches", async () => {
-    listAgents.mockReturnValue(
-      result({ data: { pages: [{ status: 200, data: { agents: [] } }] } }),
+  it("says when nothing matches the search", async () => {
+    serveWorkflows([workflow("weekly", "Weekly report")]);
+    const user = await openMenu(userWithFakeTimers());
+    await findRow("Weekly report");
+
+    await user.type(
+      screen.getByRole("textbox", { name: "Search your workflows" }),
+      "invoice",
     );
+    await act(() => vi.advanceTimersByTimeAsync(SEARCH_DELAY_MS));
+
+    expect(
+      await screen.findByText("No workflows match that search."),
+    ).toBeDefined();
+  });
+
+  it("says when the user has no workflows of their own yet", async () => {
+    serveWorkflows([
+      workflow("digest", "Marketplace digest", { can_access_graph: false }),
+    ]);
     await openMenu();
 
     expect(
       await screen.findByText("You have no saved workflows yet."),
     ).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: /^Marketplace digest/ }),
+    ).toBeNull();
   });
 
-  it("offers a retry when the list fails to load", async () => {
-    const refetch = vi.fn();
-    listAgents.mockReturnValue(
-      result({ data: undefined, isError: true, refetch }),
-    );
+  it("loads the list again when the user retries after a failure", async () => {
+    server.use(getGetV2ListLibraryAgentsMockHandler422());
     const user = await openMenu();
+    expect(
+      await screen.findByText("Your workflows could not be loaded."),
+    ).toBeDefined();
 
-    await user.click(await screen.findByRole("button", { name: "Try again" }));
-    expect(refetch).toHaveBeenCalled();
+    serveWorkflows([workflow("weekly", "Weekly report")]);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(await findRow("Weekly report")).toBeDefined();
   });
 });

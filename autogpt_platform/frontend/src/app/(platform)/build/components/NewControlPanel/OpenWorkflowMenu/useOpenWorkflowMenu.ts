@@ -7,7 +7,7 @@ import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
-const SEARCH_DELAY_MS = 250;
+export const SEARCH_DELAY_MS = 250;
 const PAGE_SIZE = 20;
 
 export function useOpenWorkflowMenu() {
@@ -42,7 +42,12 @@ export function useOpenWorkflowMenu() {
     },
   );
 
-  const workflows: LibraryAgent[] = data ? unpaginate(data, "agents") : [];
+  // Only the user's own: the builder opens anyone else's workflow read-only,
+  // where this control is hidden. The Library's "Edit workflow" link makes the
+  // same check.
+  const workflows: LibraryAgent[] = data
+    ? unpaginate(data, "agents").filter((workflow) => workflow.can_access_graph)
+    : [];
 
   function handleOpenChange(open: boolean) {
     setIsOpen(open);
@@ -63,6 +68,9 @@ export function useOpenWorkflowMenu() {
     workflows,
     isLoading,
     isError,
+    // A page can hold none of the user's own, so the list is empty only once
+    // the last page is in.
+    isEmpty: !isLoading && !isError && workflows.length === 0 && !hasNextPage,
     refetch,
     hasNextPage: Boolean(hasNextPage),
     isFetchingNextPage,
