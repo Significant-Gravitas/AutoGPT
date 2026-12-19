@@ -1764,17 +1764,17 @@ class TestListIndexLinks:
         "sink_name, valid",
         [
             ("config_#_name", True),
-            ("config_@_name", False),
+            ("config_@_name", True),
             ("anything_@_name", True),
             ("anything_@__secret", False),
             ("anything_#_key_@__secret", False),
         ],
     )
-    def test_an_attribute_written_into_an_object_field_fails(
+    def test_an_attribute_written_into_an_input_field_is_checked_by_name(
         self, sink_name: str, valid: bool
     ):
-        """The executor writes ``_@_`` onto a bare object, which replaces the
-        field's dict; an untyped field is left to the run."""
+        """The run writes ``_@_`` into an object field as a key, so only an unsafe
+        attribute name is refused."""
         v = AgentValidator()
         config = {"type": "object", "properties": {"name": {"type": "string"}}}
         block = _make_block(

@@ -4,16 +4,20 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
+from backend.blocks import get_blocks
+from backend.blocks._base import BlockSchemaInput
 from backend.data.dynamic_fields import (
     DICT_SPLIT,
     MAX_DYNAMIC_LIST_INDEX,
     MAX_DYNAMIC_PATH_LENGTH,
     MAX_DYNAMIC_PATH_TOKENS,
+    NODE_INPUT_SCHEMA_FIELDS,
     assert_safe_pin_name,
     get_dynamic_field_description,
     get_dynamic_field_schema,
     is_safe_object_attribute,
     merge_execution_input,
+    object_attributes_as_keys,
     parse_execution_output,
 )
 from backend.util.mock import MockObject
@@ -392,3 +396,70 @@ def test_dynamic_field_schema_returns_a_copy():
         "description"
         not in _TIMING_SCHEMA["oneOf"][1]["properties"]["duration_minutes"]
     )
+
+
+@pytest.mark.parametrize(
+    "pin, expected",
+    [
+        ("person_@_name_@_name", "person_#_name_#_name"),
+        ("people_$_0_@_name", "people_$_0_#_name"),
+        ("mapping_@_key", "mapping_#_key"),
+        ("anything_@_name", "anything_@_name"),
+        ("mapping_#_key_@_name", "mapping_#_key_@_name"),
+    ],
+)
+def test_an_attribute_step_into_an_object_becomes_a_key(pin: str, expected: str):
+    schema = _AttributeInput.jsonschema()
+    assert object_attributes_as_keys({pin: 1}, schema) == {expected: 1}
+
+
+@pytest.mark.parametrize(
+    "pin, expected",
+    [
+        ("tree_@_child_@_child_@_name", "tree_#_child_#_child_#_name"),
+        ("maybe_@_child", "maybe_#_child"),
+    ],
+)
+def test_an_attribute_step_follows_local_refs(pin: str, expected: str):
+    """A recursive model is followed as deep as the pin goes, and an optional one too."""
+    node = {"type": "object", "properties": {"child": {"$ref": "#/$defs/Node"}}}
+    schema = {
+        "properties": {
+            "tree": {"$ref": "#/$defs/Node"},
+            "maybe": {"anyOf": [{"$ref": "#/$defs/Node"}, {"type": "null"}]},
+        },
+        "$defs": {"Node": node},
+    }
+    assert object_attributes_as_keys({pin: 1}, schema) == {expected: 1}
+
+
+def test_node_input_schema_fields_name_every_block_that_defines_its_own_inputs():
+    """A block whose nodes define their own inputs overrides `get_input_schema`;
+    the map must name each such block and the node field its override reads."""
+    schemas = {
+        block_id: block().input_schema for block_id, block in get_blocks().items()
+    }
+    overriding = {
+        block_id: schema
+        for block_id, schema in schemas.items()
+        if "get_input_schema" in vars(schema)
+    }
+    assert set(overriding) == set(NODE_INPUT_SCHEMA_FIELDS)
+    for block_id, schema in overriding.items():
+        field = NODE_INPUT_SCHEMA_FIELDS[block_id]
+        assert schema.get_input_schema({field: {"marker": 1}}) == {"marker": 1}
+
+
+class _Name(BaseModel):
+    name: str
+
+
+class _Person(BaseModel):
+    name: _Name
+
+
+class _AttributeInput(BlockSchemaInput):
+    person: _Person
+    people: list[_Name]
+    mapping: dict[str, Any]
+    anything: Any

@@ -10,10 +10,12 @@ from backend.blocks._base import BlockType
 from backend.data.dynamic_fields import (
     DICT_SPLIT,
     LIST_SPLIT,
+    NODE_INPUT_SCHEMA_FIELDS,
     OBJC_SPLIT,
     assert_safe_pin_name,
     extract_base_field_name,
     is_dynamic_field,
+    node_input_schema,
     parse_dynamic_field,
 )
 
@@ -510,22 +512,13 @@ class AgentValidator:
 
         def get_input_props(node: dict[str, Any]) -> dict[str, Any]:
             block_id = node.get("block_id", "")
-            if block_id in (AGENT_EXECUTOR_BLOCK_ID, MCP_TOOL_BLOCK_ID):
-                input_default = node.get("input_default", {})
-                dynamic_input_schema_field = (
-                    "input_schema"
-                    if block_id == AGENT_EXECUTOR_BLOCK_ID
-                    else "tool_input_schema"  # MCPToolBlock
-                )
-                dynamic_input_schema = input_default.get(dynamic_input_schema_field, {})
-                if not isinstance(dynamic_input_schema, dict):
-                    dynamic_input_schema = {}
-                dynamic_props = dynamic_input_schema.get("properties", {})
-                if not isinstance(dynamic_props, dict):
-                    dynamic_props = {}
-                static_props = block_input_schemas.get(block_id, {})
-                return {**static_props, **dynamic_props}
-            return block_input_schemas.get(block_id, {})
+            input_default = node.get("input_default")
+            schema = node_input_schema(
+                block_id,
+                {"properties": block_input_schemas.get(block_id, {})},
+                input_default if isinstance(input_default, dict) else {},
+            )
+            return schema["properties"]
 
         def check_nested_input(
             input_props: dict[str, Any],
@@ -1274,12 +1267,12 @@ def _check_nested_chain(
     for delimiter, step in steps:
         if not isinstance(schema, dict):
             return None
-        # The run passes an object as a dict: _@_ reads None from it, and a write
-        # replaces it with a bare object.
-        if delimiter == OBJC_SPLIT and "object" in _schema_types(schema):
+        # An output reaches its links as a dict, where _@_ reads None; an input's
+        # _@_ into an object is written as a key (object_attributes_as_keys).
+        if is_output and delimiter == OBJC_SPLIT and "object" in _schema_types(schema):
             return (
-                f"'{path}' is an object, which the run passes as a dict, so "
-                f"'{OBJC_SPLIT}{step}' can't reach it; use '{path}{DICT_SPLIT}{step}'"
+                f"'{path}' is an object, which reaches its links as a dict, so "
+                f"'{OBJC_SPLIT}{step}' can't read it; use '{path}{DICT_SPLIT}{step}'"
             )
         if delimiter == LIST_SPLIT:
             schema, error = _list_item_schema(schema, path, step)
@@ -1394,20 +1387,12 @@ def _resolve_optional_union(schema: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _dynamic_required_inputs(node: dict[str, Any]) -> list[str]:
-    """Required argument names from a node's dynamic input schema.
-
-    AgentExecutorBlock nodes carry the sub-agent's input schema in
-    ``input_default["input_schema"]``; MCPToolBlock nodes carry the MCP
-    tool's schema in ``input_default["tool_input_schema"]``. Their static
-    block schemas say nothing about these per-node requirements.
-    """
-    block_id = node.get("block_id", "")
-    if block_id not in (AGENT_EXECUTOR_BLOCK_ID, MCP_TOOL_BLOCK_ID):
+    """Required argument names from the inputs a sub-agent or MCP tool node defines
+    for itself, which its block's static schema says nothing about."""
+    field = NODE_INPUT_SCHEMA_FIELDS.get(node.get("block_id", ""))
+    if field is None:
         return []
-    schema_field = (
-        "input_schema" if block_id == AGENT_EXECUTOR_BLOCK_ID else "tool_input_schema"
-    )
-    schema = node.get("input_default", {}).get(schema_field, {})
+    schema = node.get("input_default", {}).get(field, {})
     if not isinstance(schema, dict):
         return []
     required = schema.get("required")
