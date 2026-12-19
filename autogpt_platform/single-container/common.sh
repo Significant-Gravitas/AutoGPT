@@ -4,6 +4,7 @@ set -Eeuo pipefail
 
 readonly AUTOGPT_RUNTIME_DIR="${AUTOGPT_RUNTIME_DIR:-/run/autogpt}"
 readonly AUTOGPT_READY_FILE="${AUTOGPT_READY_FILE:-${AUTOGPT_RUNTIME_DIR}/ready}"
+readonly AUTOGPT_ZYGOTE_SOCKET="${AUTOGPT_ZYGOTE_SOCKET:-${AUTOGPT_RUNTIME_DIR}/zygote/zygote.sock}"
 readonly AUTOGPT_RUNTIME_ENV="${AUTOGPT_RUNTIME_ENV:-/data/config/runtime.env}"
 readonly AUTOGPT_ASSET_DIR="${AUTOGPT_ASSET_DIR:-/opt/autogpt/single-container}"
 readonly AUTOGPT_BACKEND_DIR="${AUTOGPT_BACKEND_DIR:-/app/autogpt_platform/backend}"

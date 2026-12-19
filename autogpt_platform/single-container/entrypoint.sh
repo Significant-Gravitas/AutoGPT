@@ -67,6 +67,7 @@ prepare_directories() {
   # unprivileged PostgreSQL, RabbitMQ, FalkorDB, and app users can traverse to
   # their own assets without being able to list or modify sibling state.
   install -d -m 0711 -o root -g root "${AUTOGPT_RUNTIME_DIR}"
+  install -d -m 0700 -o autogpt -g autogpt "${AUTOGPT_RUNTIME_DIR}/zygote"
   install -d -m 0700 -o rabbitmq -g rabbitmq "${AUTOGPT_RUNTIME_DIR}/rabbitmq"
   install -d -m 0711 -o root -g root "${AUTOGPT_RUNTIME_DIR}/valkey"
   install -d -m 0700 -o autogpt_proxy -g autogpt_proxy "${AUTOGPT_RUNTIME_DIR}/nginx"
@@ -217,6 +218,9 @@ configure_environment() {
   # Python imports this directory's sitecustomize module before each service
   # entry point, suppressing HTTP access targets and redacting WS query tokens.
   export PYTHONPATH="${AUTOGPT_ASSET_DIR}/python"
+  # Cap glibc per-thread malloc arenas to curb RSS fragmentation across the
+  # multi-threaded Python backend services.
+  export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 }
 
 configure_backend_cors_origin() {

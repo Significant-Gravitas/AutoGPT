@@ -41,6 +41,7 @@ SHUTDOWN_MARGIN_SECONDS = 1
 # on has stopped.
 RUNTIME_PROGRAMS = {
     "bootstrap",
+    "python-zygote",
     "database-manager",
     "scheduler",
     "batch-executor",
