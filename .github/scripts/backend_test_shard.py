@@ -47,9 +47,11 @@ SHARD_E2E_FLAGS = {
 
 # No test in "copilot-sdk" starts the database manager. Its conftests answer
 # database manager calls with a fake (backend/copilot/database_manager_fixtures.py);
-# this is the backstop for a call that slips past it, so it fails after a few
-# tries instead of retrying until the job's time limit.
+# this is the backstop for a call that slips past it, so it fails within a few
+# seconds instead of being asked again until the client's five-minute deadline:
+# a client is made at most 3 times, and a call is sent again for 5 s at most.
 SHARDS_WITHOUT_DATABASE_MANAGER = {"copilot-sdk"}
+DEADLINE_WITHOUT_DATABASE_MANAGER_SECONDS = "5"
 
 
 def _is_within(path: str, parent: str) -> bool:
@@ -104,6 +106,9 @@ def main() -> int:
         os.environ[flag] = "1"
     if args.shard in SHARDS_WITHOUT_DATABASE_MANAGER:
         os.environ["PYRO_CLIENT_COMM_RETRY"] = "3"
+        os.environ["RPC_CALL_DEADLINE_SECONDS"] = (
+            DEADLINE_WITHOUT_DATABASE_MANAGER_SECONDS
+        )
     return subprocess.run(
         ["poetry", "run", "pytest", *shard_args(args.shard), *pytest_args],
         check=False,
