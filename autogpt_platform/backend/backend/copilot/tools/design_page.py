@@ -329,10 +329,12 @@ def _outside_parts(page: ResolvedPage, sources: PageSources) -> list[Any]:
         elif isinstance(s, PageCollectionTable):
             parts += [p for row in s.rows for p in _outside_row(row, s.key_field)]
             parts += [c.options for c in s.columns if c.options]
+            parts += _outside_formulas(s.columns)
             parts += _outside_names(s, _named_from_outside(sources, s.collection_id))
         elif isinstance(s, PageCollectionCards):
             parts += [p for row in s.rows for p in _outside_row(row, None)]
             parts += [c.options for c in (s.card_title, *s.card_fields) if c.options]
+            parts += _outside_formulas([s.card_title, *s.card_fields])
             parts += _outside_names(s, _named_from_outside(sources, s.collection_id))
         elif isinstance(s, PageCollectionBoard):
             # A column is one of the grouping field's learned options.
@@ -341,6 +343,7 @@ def _outside_parts(page: ResolvedPage, sources: PageSources) -> list[Any]:
                 p for c in s.columns for r in c.rows for p in _outside_row(r, None)
             ]
             parts += [c.options for c in (s.card_title, *s.card_fields) if c.options]
+            parts += _outside_formulas([s.card_title, *s.card_fields])
             parts += _outside_names(s, _named_from_outside(sources, s.collection_id))
         elif isinstance(s, (PageCollectionNumbers, PageCollectionChart)):
             parts.append(s.block)
@@ -348,6 +351,7 @@ def _outside_parts(page: ResolvedPage, sources: PageSources) -> list[Any]:
         elif isinstance(s, PageCollectionActivity):
             parts += _outside_changes(s.changes)
             parts += [c.options for c in s.columns if c.options]
+            parts += _outside_formulas(s.columns)
             # A change keeps the name its field had then, or a removed field's.
             named = {name for change in s.changes for name in change.changes}
             gone = sorted(named - {c.field for c in s.columns})
@@ -412,6 +416,10 @@ def _named_from_outside(sources: PageSources, collection_id: str) -> list[str]:
     collection = sources.collections.get(collection_id)
     fields = collection.fields if collection else []
     return [f.name for f in fields if f.named_from_outside]
+
+
+def _outside_formulas(columns: list[PageTableColumn]) -> list[str]:
+    return [c.formula for c in columns if c.formula and c.named_from_outside]
 
 
 def _outside_row(row: CollectionRowRecord, key_field: str | None) -> list[Any]:

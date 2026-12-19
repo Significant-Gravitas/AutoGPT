@@ -923,6 +923,29 @@ def test_gemini_4_hydrogen_bills_at_authored_rates():
     assert entry.supports_reasoning is True
 
 
+def test_gemini_helium_bills_at_authored_rates():
+    """Gemini Helium (OpenRouter, $1.50/$7.50 per 1M, $0.075/1M cached
+    read, 2026-12-18) must match the authored catalog entry."""
+    helium = LLMModel("google/gemini-helium")
+    assert helium is LLMModel.GEMINI_HELIUM
+    assert MODEL_COST[helium] == 4
+    assert TOKEN_COST[helium].model_dump() == {
+        "input": 225.0,
+        "output": 1125.0,
+        "cache_read": 11.25,
+        "cache_creation": 0.0,
+    }
+    assert MODEL_METADATA[helium].max_output_tokens == 65536
+    entry = next(m for m in CATALOG.models if m.slug == "google/gemini-helium")
+    assert entry.price_tier == 2
+    assert entry.context_window == 1048576
+    assert entry.supports_image_input is True
+    assert entry.supports_pdf_input is True
+    assert entry.supports_tools is True
+    assert entry.supports_json_output is True
+    assert entry.supports_reasoning is True
+
+
 def test_gemini_4_carbon_bills_at_authored_rates():
     """Gemini 4 Carbon (OpenRouter, Google's own endpoint $4/$20 per 1M,
     $0.20/1M cached read, $0.375/1M cache write, 2026-12-02) must match

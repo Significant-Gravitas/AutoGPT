@@ -16,6 +16,8 @@ export type KeepSource =
   | {
       kind: "page";
       title?: string | null;
+      // Its workflow's name, for a table with no title of its own.
+      fallbackTitle?: string | null;
       pageID: string;
       index: number;
       block: number;
@@ -24,7 +26,7 @@ export type KeepSource =
 
 export function useKeepTable(source: KeepSource) {
   const [isOpen, setIsOpen] = useState(false);
-  const [name, setName] = useState(defaultName(source.title));
+  const [name, setName] = useState(defaultName(source));
   const keepShown = useKeepTableAsCollection();
   const keepPage = useKeepPageResultTable();
   const queryClient = useQueryClient();
@@ -77,10 +79,14 @@ export function useKeepTable(source: KeepSource) {
   };
 }
 
-// A page's table title carries how many rows it shows: "Invoices · 20 of 25 rows".
-function defaultName(title?: string | null) {
-  const plain = (title ?? "").replace(/\s*·\s*\d+ of \d+ rows$/, "").trim();
-  return (plain || "Kept table").slice(0, 80);
+// A page's table title carries how many rows it shows: "Invoices · 20 of 25 rows",
+// or "20 of 25 rows" alone for a table with no title.
+function defaultName(source: KeepSource) {
+  const plain = (source.title ?? "")
+    .replace(/(?:^|\s*·\s*)\d+ of \d+ rows$/, "")
+    .trim();
+  const fallback = source.kind === "page" ? source.fallbackTitle : null;
+  return (plain || fallback || "Kept table").slice(0, 80);
 }
 
 function keptToast(result: ImportResult) {
