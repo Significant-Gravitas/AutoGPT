@@ -34,6 +34,7 @@ from backend.util.exceptions import (
     MissingConfigError,
     NotAuthorizedError,
     NotFoundError,
+    OrgAccessRefusedError,
     OrganizationBusyError,
     PreconditionFailed,
     RemovalUnfinishedError,
@@ -98,6 +99,12 @@ def add_exception_handlers(
         # server's perspective — the user just lacks entitlement.
         UserPaywalledError: _handle_error(
             status.HTTP_402_PAYMENT_REQUIRED, log_error=False
+        ),
+        # Refused because the person may not act in the organization at all
+        # (no longer a member, or the organization isn't active): not allowed,
+        # rather than asked to pay.
+        OrgAccessRefusedError: _handle_error(
+            status.HTTP_403_FORBIDDEN, log_error=False
         ),
         PreconditionFailed: _handle_error(status.HTTP_428_PRECONDITION_REQUIRED),
         RequestValidationError: _handle_validation_error,

@@ -256,6 +256,15 @@ class UserPaywalledError(Exception):
         self.org_id = org_id
 
 
+class OrgAccessRefusedError(UserPaywalledError):
+    """Refused in an organization the person isn't an active member of, or
+    one that is no longer active: not allowed there, rather than asked to pay.
+
+    A :class:`UserPaywalledError`, so background work abandons it as it does
+    any refusal; routes answer 403 rather than 402.
+    """
+
+
 class ExecutionFailureReason(str, Enum):
     """Structured reasons for terminal graph execution failures."""
 

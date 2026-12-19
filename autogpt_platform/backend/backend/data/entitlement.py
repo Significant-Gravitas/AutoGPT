@@ -37,7 +37,7 @@ from backend.copilot import rate_limit
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.data.db_accessors import org_plan_db
 from backend.data.org_plan import OrgPlanSnapshot, get_org_plan_snapshot
-from backend.util.exceptions import UserPaywalledError
+from backend.util.exceptions import OrgAccessRefusedError, UserPaywalledError
 from backend.util.platform_payment import is_platform_payment_enabled
 
 logger = logging.getLogger(__name__)
@@ -233,10 +233,8 @@ async def require_entitlement(
     any surface that starts work, so it names nobody."""
     reason = await paywall_reason(user_id, org_id)
     if reason is not None:
-        raise UserPaywalledError(
-            await refusal_message(user_id, org_id, reason, action),
-            reason=reason,
-            org_id=org_id,
+        raise _refusal(
+            await refusal_message(user_id, org_id, reason, action), reason, org_id
         )
 
 
@@ -261,13 +259,24 @@ async def enforce_entitlement(
             headers={"Retry-After": "30"},
         ) from exc
     if reason is not None:
-        raise UserPaywalledError(
+        raise _refusal(
             await refusal_message(
                 user_id, org_id, reason, action, name_the_owner=name_the_owner
             ),
-            reason=reason,
-            org_id=org_id,
+            reason,
+            org_id,
         )
+
+
+def _refusal(
+    message: str, reason: PaywallReason, org_id: str | None
+) -> UserPaywalledError:
+    """The refusal for *reason*: one that says the person may not act in the
+    organization at all is an :class:`OrgAccessRefusedError`, which routes
+    answer 403; a plan refusal is answered 402."""
+    if reason in ("not_member", "org_inactive"):
+        return OrgAccessRefusedError(message, reason=reason, org_id=org_id)
+    return UserPaywalledError(message, reason=reason, org_id=org_id)
 
 
 async def org_plan_has_ended(org_id: str | None) -> bool:

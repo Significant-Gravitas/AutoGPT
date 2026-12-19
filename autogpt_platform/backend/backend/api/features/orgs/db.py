@@ -742,6 +742,9 @@ async def delete_org(org_id: str, actor_user_id: str | None = None) -> None:
             where={"orgId": org_id, "acceptedAt": None, "revokedAt": None},
             data={"revokedAt": now},
         )
+    # Its members are refused as no longer allowed there from now on, not
+    # served by the plan its cached snapshot still holds for up to a minute.
+    forget_org_plan(org_id)
 
 
 async def convert_personal_org(org_id: str, user_id: str) -> OrgResponse:
