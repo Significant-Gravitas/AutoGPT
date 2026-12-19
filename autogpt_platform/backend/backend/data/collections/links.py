@@ -397,12 +397,16 @@ async def _add_by_key(
         target.id,
         client=tx,
     )
-    current = await Collection.prisma(tx).find_unique(where={"id": target.id})
-    limits.refuse_when_full(
-        target.name,
-        current.rowCount if current else 0,
-        await limits.user_rows(tx, target.userId),
-    )
+    # A write that took the lock first may have added this key: its row is reused.
+    if not await CollectionRow.prisma(tx).find_first(
+        where={"collectionId": target.id, "key": key}
+    ):
+        current = await Collection.prisma(tx).find_unique(where={"id": target.id})
+        limits.refuse_when_full(
+            target.name,
+            current.rowCount if current else 0,
+            await limits.user_rows(tx, target.userId),
+        )
     data = json.dumps(values)
     # ON CONFLICT, not a create: a unique violation would abort the transaction.
     inserted = await execute_raw_with_schema(

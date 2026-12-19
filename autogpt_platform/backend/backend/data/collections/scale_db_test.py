@@ -154,8 +154,16 @@ async def test_two_writes_adding_rows_to_each_others_link_targets_both_land(
         assert await _real_count(listed.id) == (2, 2)
 
 
+@pytest.mark.parametrize(
+    "keys, refusals",
+    [(("brightline.io", "tidewell.com"), 1), (("brightline.io", "brightline.io"), 0)],
+    ids=["two new keys", "one new key twice"],
+)
 async def test_two_writes_adding_rows_to_one_full_link_target_take_turns(
-    user_id: str, monkeypatch: pytest.MonkeyPatch
+    user_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+    keys: tuple[str, str],
+    refusals: int,
 ):
     monkeypatch.setattr(limits, "MAX_ROWS", 2)
     key = [FieldSpec(name="key", type=FieldType.TEXT)]
@@ -197,14 +205,15 @@ async def test_two_writes_adding_rows_to_one_full_link_target_take_turns(
         return None
 
     rows = {
-        "Deals": {"title": "Pilot", "company": "brightline.io"},
-        "Leads": {"title": "Ben", "company": "tidewell.com"},
+        "Deals": {"title": "Pilot", "company": keys[0]},
+        "Leads": {"title": "Ben", "company": keys[1]},
     }
     async with asyncio.timeout(60), asyncio.TaskGroup() as group:
         tasks = [group.create_task(write(n, r)) for n, r in rows.items()]
 
     refused = [str(e) for t in tasks if (e := t.result())]
-    assert len(refused) == 1 and "most rows a collection takes" in refused[0]
+    assert len(refused) == refusals
+    assert all("most rows a collection takes" in e for e in refused)
     companies = await db.get_collection(user_id, "Companies")
     assert companies is not None and await _real_count(companies.id) == (2, 2)
 
