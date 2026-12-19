@@ -72,4 +72,12 @@ describe("getAccountMenuItems", () => {
     expect(texts).toContain("Admin");
     expect(texts).toContain("Log out");
   });
+
+  test("opens the Admin entry on Users, a page every install can use", () => {
+    const admin = getAccountMenuItems("admin")
+      .flatMap((group) => group.items)
+      .find((item) => item.text === "Admin");
+
+    expect(admin?.href).toBe("/admin/users");
+  });
 });

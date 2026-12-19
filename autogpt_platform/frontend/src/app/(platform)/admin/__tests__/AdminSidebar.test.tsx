@@ -1,6 +1,7 @@
 import type { AnchorHTMLAttributes, ReactNode } from "react";
 import { render, screen } from "@/tests/integrations/test-utils";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { environment } from "@/services/environment";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type MockLinkProps = AnchorHTMLAttributes<HTMLAnchorElement> & {
   children: ReactNode;
@@ -42,7 +43,12 @@ import { getAdminNavItems } from "../components/AdminSidebar/helpers";
 
 describe("AdminSidebar", () => {
   beforeEach(() => {
+    // The hosted platform's full list, marketplace and spending included.
+    vi.spyOn(environment, "isCloud").mockReturnValue(true);
     usePathnameMock.mockReturnValue("/admin/marketplace");
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("renders a Back link to /copilot and every admin nav item with its href", () => {
