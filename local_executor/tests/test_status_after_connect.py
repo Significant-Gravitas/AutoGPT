@@ -550,6 +550,54 @@ def test_a_status_whose_address_is_given_does_not_call_it_the_default(
     assert "starts it with" not in out
 
 
+def test_a_status_with_a_websocket_address_names_it_not_the_default(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A WebSocket address picks the AutoGPT AutoGPT connects to, and the
+    state status reads, so status does not call that the hosted default."""
+    world = _a_world(home, "linux", monkeypatch)
+    monkeypatch.setenv("AUTOGPT_SHIM_PLATFORM_WS_URL", OTHER_WS)
+
+    out = _the_whole_of_status(world, tmp_path, monkeypatch, capsys)
+
+    assert "hosted default" not in out
+    assert f"  No --platform-url given: it connects to {OTHER_WS}.\n" in out
+
+
+def test_an_entry_path_this_output_can_not_carry_is_shown_escaped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The entry's path under a home folder whose name the output can't
+    carry ended status with a traceback before the rest of its lines."""
+    target = Path("/home/José/.config/systemd/user/autogpt-shim.service")
+    monkeypatch.setattr(install, "_current_platform_for_install", lambda: "linux")
+    monkeypatch.setattr(
+        install,
+        "status_for",
+        lambda platform_name, home=None: install.AutostartStatus(
+            platform="linux",
+            target_path=target,
+            installed=False,
+            enable_command=None,
+            disable_command=None,
+        ),
+    )
+    monkeypatch.setattr(cli, "_asked_of_the_service_manager", lambda: (False, False))
+    written = io.BytesIO()
+    strict = io.TextIOWrapper(written, encoding="ascii", errors="strict", write_through=True)
+    monkeypatch.setattr(sys, "stdout", strict)
+
+    cli._print_autostart_status()
+
+    lines = written.getvalue().decode("ascii").splitlines()
+    escaped = f"  path: {target}".encode("ascii", "backslashreplace").decode("ascii")
+    assert escaped in lines
+    assert lines[-1] == "  set up with: autogpt-shim install"
+
+
 def _the_removal_steps() -> str:
     readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
     removing = readme[readme.index("### Removing it") : readme.index("### Running it")]

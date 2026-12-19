@@ -728,13 +728,28 @@ def _cmd_status(config, args, taken_from: Path | None = None) -> None:
             if shown != says:
                 print(f"  {_NOT_EXACT}")
     print(f"Configured platform: {config.platform_url}")
-    if "platform_url" not in config.model_fields_set:
+    if "platform_url" not in config.model_fields_set and config.platform_ws_url:
+        # A WebSocket address picks the AutoGPT it connects to, and the state
+        # this status read, whatever the configured platform says. Escaped
+        # as the Paused line is: a name this output can't carry must not end
+        # status.
+        source = f", as {taken_from} starts it" if taken_from is not None else ""
+        print(
+            _printable(
+                f"  No --platform-url given: it connects to {config.platform_ws_url}{source}."
+            )
+        )
+    elif "platform_url" not in config.model_fields_set:
         # Whatever was taken from the entry: one that names only the sign-in
         # pages, or a config file without an address, starts it for the
         # hosted AutoGPT too.
         print("  No --platform-url given: this is the hosted default.")
     elif taken_from is not None:
-        print(f"  No --platform-url given: the address is the one {taken_from} starts it with.")
+        print(
+            _printable(
+                f"  No --platform-url given: the address is the one {taken_from} starts it with."
+            )
+        )
     if config.session_id and config.session_id.strip():
         print(f"Legacy session: {config.session_id.strip()}")
         print(f"Configured allowed_root: {config.allowed_root}")
@@ -1109,6 +1124,7 @@ def _print_autostart_status(on: bool | None = None) -> None:
     service manager has it turned on and runs it now, where the caller
     asked already (_asked_of_the_service_manager)."""
     from . import install as _install
+    from .doctor import _printable
 
     plat = _install._current_platform_for_install()
     if on is None:
@@ -1116,7 +1132,8 @@ def _print_autostart_status(on: bool | None = None) -> None:
     status = _install.status_for(plat)
     marker = "installed" if status.installed else "not installed"
     print(f"Autostart entry ({status.platform}): {marker}")
-    print(f"  path: {status.target_path}")
+    # A folder's name this output can't carry must not end status here.
+    print(_printable(f"  path: {status.target_path}"))
     if not status.installed:
         # The enable command names the entry's file, and the notes describe it.
         print("  set up with: autogpt-shim install")
