@@ -1,6 +1,7 @@
 """A turn in a chat with several folders restores each one, and a folder the
 computer cannot give back this turn does not take the others down."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -205,3 +206,91 @@ async def test_the_end_of_a_turn_detaches_the_first_folder_and_each_attached_one
 
     assert [call.args[1] for call in detach.await_args_list] == [CHAT, f"{CHAT}-f1"]
     shim.kill.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_setup_cancelled_midway_releases_what_it_had_connected(restored):
+    """The caller has no shim yet, so the sessions already connected are
+    released here, and the shim is stopped."""
+    _asked, shims = restored
+    session = _session("f1", "f2")
+    real = service._setup_local_folder_executor
+
+    async def _helper(session_id, user_id, chat_config, target):
+        if session_id.endswith("-f2"):
+            raise asyncio.CancelledError()
+        return await real(session_id, user_id, chat_config, target)
+
+    config = MagicMock(local_pc_executor_oauth_client_id="autogpt-local-executor")
+    with (
+        patch.object(service, "_setup_local_folder_executor", _helper),
+        patch(
+            "backend.copilot.sdk.service.detach_machine_session",
+            new_callable=AsyncMock,
+        ) as detach,
+    ):
+        with pytest.raises(asyncio.CancelledError):
+            await _setup_local_pc_executor(
+                CHAT, "user-1", config, _target(), _extras(session)
+            )
+
+    assert {call.args[1] for call in detach.await_args_list} == {
+        CHAT,
+        f"{CHAT}-f1",
+        f"{CHAT}-f2",
+    }
+    shims[CHAT].kill.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_continuation_takes_the_folders_stored_since_its_session_was_read():
+    session = _session("f1")
+    stored = MagicMock()
+    stored.metadata.local_folders = _grants("f1", "f2")
+    with patch.object(
+        service,
+        "get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=stored,
+    ):
+        await service._refresh_local_folders(session, "user-1")
+
+    assert [grant.folder_id for grant in session.metadata.local_folders] == ["f1", "f2"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_folder_read_keeps_the_folders_the_session_has():
+    session = _session("f1")
+    with patch.object(
+        service,
+        "get_chat_session_metadata",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("db down"),
+    ):
+        await service._refresh_local_folders(session, "user-1")
+
+    assert [grant.folder_id for grant in session.metadata.local_folders] == ["f1"]
+
+
+def test_a_follow_up_is_told_of_a_folder_added_since_the_first_message():
+    from backend.copilot.local_executor import build_local_pc_env_context
+    from backend.copilot.model import ChatMessage
+
+    session = _session("f1")
+    env = build_local_pc_env_context(
+        platform="linux", arch="x86_64", allowed_root="/work/one"
+    )
+    session.messages = [
+        ChatMessage(role="user", content=f"<env_context>\n{env}\n</env_context>\nhi")
+    ]
+    shim = _shim("/work/one")
+    extra = _shim("/work/f1")
+    shim.add_folder_shim("f1", extra)
+
+    query = service._maybe_prepend_folder_update(session, True, shim, "next")
+
+    assert query.startswith("<folder_update>")
+    assert "additional_folder: /work/f1" in query
+    assert query.endswith("next")
+    assert service._maybe_prepend_folder_update(session, False, shim, "next") == "next"
+    assert service._maybe_prepend_folder_update(session, True, None, "next") == "next"

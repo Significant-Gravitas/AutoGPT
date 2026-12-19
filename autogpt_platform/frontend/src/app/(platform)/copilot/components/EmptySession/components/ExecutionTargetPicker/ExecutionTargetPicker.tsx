@@ -8,7 +8,7 @@ import {
   Folder01Icon,
   FolderAddIcon,
 } from "@hugeicons/core-free-icons";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ConnectComputerDialog } from "./components/ConnectComputerDialog/ConnectComputerDialog";
 import { LocalFolderPicker } from "./components/LocalFolderPicker/LocalFolderPicker";
 import { ProjectMenu } from "./components/ProjectMenu/ProjectMenu";
@@ -49,6 +49,16 @@ export function ExecutionTargetPicker() {
     isLocal && !!displayPath && extraFolders.length + 1 < MAX_CHAT_FOLDERS;
   const isFolderPickerOpen =
     isFolderDialogOpen || (isLocal && warningResolved && isAddingFolder);
+
+  // The add-folder mode belongs to the primary folder it was opened for: if
+  // that selection or its connection goes, the next pick is a primary again.
+  const connectionKey =
+    target.kind === "local"
+      ? `${target.machineID ?? ""}:${target.connectionID ?? ""}`
+      : "";
+  useEffect(() => {
+    setAddingFolder(false);
+  }, [displayPath, connectionKey]);
 
   function handleFolderPickerOpenChange(open: boolean) {
     picker.setOpen(open);
@@ -117,12 +127,15 @@ export function ExecutionTargetPicker() {
                 key={folder.directoryRef}
                 className="inline-flex min-w-0 shrink items-center"
               >
-                <span
+                <Text
+                  as="span"
+                  variant="small"
+                  tone="secondary"
                   title={folder.displayPath}
-                  className="text-sm min-w-0 truncate text-foreground-secondary"
+                  className="min-w-0 truncate"
                 >
                   + {folderName(folder.displayPath)}
-                </span>
+                </Text>
                 <Button
                   type="button"
                   variant="ghost"
@@ -191,7 +204,7 @@ export function ExecutionTargetPicker() {
         onOpenChange={handleFolderPickerOpenChange}
         onRefreshMachines={() => void picker.retryMachines()}
         onSelectDirectory={(machine, browseID, directory) => {
-          if (isAddingFolder) {
+          if (isAddingFolder && displayPath) {
             setAddingFolder(false);
             picker.addExtraFolder(
               machine,

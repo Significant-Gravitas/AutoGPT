@@ -9,6 +9,7 @@ import { useGetExperimentalListLocalExecutors } from "@/app/api/__generated__/en
 import type { DirectoryEntry } from "@/app/api/__generated__/models/directoryEntry";
 import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -64,7 +65,10 @@ export function useChatFolders({ sessionID, machineID }: Props) {
           toast({
             variant: "destructive",
             title: "Could not add the folder",
-            description: failureText(response.status),
+            description: failureText(
+              response.status,
+              "Check that your computer is connected and try again.",
+            ),
           });
           return;
         }
@@ -74,11 +78,14 @@ export function useChatFolders({ sessionID, machineID }: Props) {
         });
         return refreshSession();
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         toast({
           variant: "destructive",
           title: "Could not add the folder",
-          description: "Check that your computer is connected and try again.",
+          description: refusalText(
+            error,
+            "Check that your computer is connected and try again.",
+          ),
         });
       })
       .finally(() => setBusy(false));
@@ -99,11 +106,11 @@ export function useChatFolders({ sessionID, machineID }: Props) {
         }
         return refreshSession();
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         toast({
           variant: "destructive",
           title: "Could not remove the folder",
-          description: "Try again in a moment.",
+          description: refusalText(error, "Try again in a moment."),
         });
       })
       .finally(() => setBusy(false));
@@ -123,9 +130,19 @@ export function useChatFolders({ sessionID, machineID }: Props) {
   };
 }
 
-function failureText(status: number) {
+// The server's own reason when it refused the request (an ApiError carries
+// the HTTP status), so "already added" or "at the limit" is not reported as a
+// connection problem. A transport failure keeps the generic advice.
+function refusalText(error: unknown, fallback: string) {
+  if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+    return error.message || failureText(error.status, fallback);
+  }
+  return fallback;
+}
+
+function failureText(status: number, fallback: string) {
   if (status === 409) {
     return "That folder is already in this chat, or the chat is at its limit of 4 folders.";
   }
-  return "Check that your computer is connected and try again.";
+  return fallback;
 }
