@@ -93,7 +93,7 @@ def require_paid_permission(*permissions: APIKeyPermission):
     async def check_plan(
         tenant: TenantContext = Security(check_permissions),
     ) -> TenantContext:
-        await enforce_entitlement(tenant.user_id, tenant.organization_id)
+        await enforce_entitlement(tenant.user_id)
         return tenant
 
     return check_plan

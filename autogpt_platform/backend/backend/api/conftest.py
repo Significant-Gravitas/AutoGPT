@@ -30,10 +30,7 @@ from backend.util import posthog_client
 
 # The one check every paywall asks (``backend.data.entitlement``), and the
 # modules that call it by name.
-_PAYWALL_CHECK_SITES = (
-    "backend.data.entitlement.paywall_reason",
-    "backend.api.external.v2.mcp_calls.paywall_reason",
-)
+_PAYWALL_CHECK_SITES = ("backend.data.entitlement.paywall_reason",)
 
 _REAL_PAYWALL_REASON = entitlement.paywall_reason
 # Whether a team organization's plan has ended, which work that needs no plan

@@ -2536,7 +2536,6 @@ async def stream_chat_completion_baseline(
                 if interview
                 else await build_budget_ctx(
                     user_id=user_id,
-                    org_id=session.organization_id,
                     default_daily_cost_limit=config.daily_cost_limit_microdollars,
                     default_weekly_cost_limit=config.weekly_cost_limit_microdollars,
                 )
@@ -2573,7 +2572,6 @@ async def stream_chat_completion_baseline(
                 skills_ctx=skills_ctx,
                 user_id=user_id,
                 expert_id=session.expert_id,
-                organization_id=session.organization_id,
             )
             if prefixed is not None:
                 # Reverse scan so we update the current turn's user message, not
@@ -2681,9 +2679,7 @@ async def stream_chat_completion_baseline(
     # per turn, the same trap the warm-context injection below names. Not on
     # an onboarding interview, which spends no plan's budget.
     budget_status = (
-        ""
-        if interview
-        else await build_turn_budget_block(envelope, user_id, session.organization_id)
+        "" if interview else await build_turn_budget_block(envelope, user_id)
     )
     if e2b_sandbox is not None:
         budget_status += await build_sandbox_replaced_notice(session_id)

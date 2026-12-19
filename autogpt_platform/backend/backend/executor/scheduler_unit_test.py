@@ -3056,22 +3056,12 @@ async def _fire_hourly(session_id: str | None, provider: str) -> dict[str, Async
         "schedule_turn": AsyncMock(),
         "create_chat_session": AsyncMock(
             return_value=MagicMock(
-                archived_at=None,
-                organization_id=None,
-                team_id=None,
-                session_id="new-session",
-                expert_id=None,
+                archived_at=None, session_id="new-session", expert_id=None
             )
         ),
         "_self_delete_copilot_turn_schedule": AsyncMock(),
     }
-    session = MagicMock(
-        archived_at=None,
-        organization_id=None,
-        team_id=None,
-        session_id="session-1",
-        expert_id=None,
-    )
+    session = MagicMock(archived_at=None, session_id="session-1", expert_id=None)
     session.metadata.llm_auth_provider = provider
     with (
         patch(
@@ -3130,8 +3120,7 @@ async def test_a_tick_that_may_start_fires(owner_gate, session_id):
     mocks = await _fire_hourly(session_id, "platform")
 
     mocks["schedule_turn"].assert_awaited_once()
-    # Asked in the organization the scheduled chat runs in: here, none.
-    owner_gate.is_user_paywalled.assert_awaited_once_with("user-1", None)
+    owner_gate.is_user_paywalled.assert_awaited_once_with("user-1")
     owner_gate.check_rate_limit.assert_awaited_once()
 
 

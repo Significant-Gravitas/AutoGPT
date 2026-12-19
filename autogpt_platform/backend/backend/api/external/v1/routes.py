@@ -133,7 +133,7 @@ async def execute_graph_block(
     # of JWT so the JWT-based dep doesn't apply either. Inline strict
     # gate with the same fail-closed (503-on-blip) posture as the dep —
     # consistent with chat / internal block / internal graph routes.
-    await enforce_entitlement(auth.user_id, auth.organization_id)
+    await enforce_entitlement(auth.user_id)
 
     obj = backend.blocks.get_block(block_id)
     if not obj:
@@ -288,7 +288,7 @@ async def execute_graph(
     # Strict route-level paywall: 503 on tier-lookup failure (rather
     # than fail-open via the deep gate inside add_graph_execution).
     # Consistent with the JWT-gated internal graph-execute route.
-    await enforce_entitlement(auth.user_id, auth.organization_id)
+    await enforce_entitlement(auth.user_id)
 
     # The run is attributed to the organization the credential acts in, and to
     # its team when it is restricted to one; it acts only on workflows there.

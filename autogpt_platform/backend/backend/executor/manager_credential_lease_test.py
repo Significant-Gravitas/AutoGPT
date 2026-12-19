@@ -621,8 +621,7 @@ async def test_a_resumed_run_on_a_retired_platform_key_says_what_to_use(
 
 @pytest.mark.asyncio
 async def test_a_dry_run_still_simulates_a_node_on_a_retired_platform_key():
-    async def simulate(block, input_data, user_id, *, org_id):
-        assert org_id is None
+    async def simulate(block, input_data, user_id):
         assert input_data["credentials"] is None
         yield "response", "simulated"
 

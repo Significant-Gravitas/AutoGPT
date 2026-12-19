@@ -56,7 +56,6 @@ from backend.copilot.tools.models import (
     FolderDeletedResponse,
     NoResultsResponse,
 )
-from backend.data import entitlement
 from backend.data.tenancy import BILLING_ONLY_ORG_ROLE
 from backend.util.exceptions import GraphValidationError
 from backend.util.workspace_test import _make_workspace_file
@@ -736,9 +735,9 @@ async def test_only_a_tool_that_spends_platform_money_checks_the_allowance(
         return_value=_token(*_tool_scopes("get_platform_info")),
     )
     mocker.patch(
-        "backend.api.external.v2.mcp_calls.paywall_reason",
+        "backend.api.external.v2.mcp_calls.is_user_paywalled",
         new_callable=mock.AsyncMock,
-        return_value=None,
+        return_value=False,
     )
     mocker.patch(
         "backend.api.external.v2.mcp_calls.get_global_rate_limits",
@@ -765,39 +764,6 @@ async def test_only_a_tool_that_spends_platform_money_checks_the_allowance(
         assert "Usage limits are unavailable" in result.content[0].text
     else:
         run.assert_awaited_once()
-
-
-async def test_an_ended_plans_refusal_on_a_tool_call_names_nobody(
-    mocker: pytest_mock.MockerFixture, caplog: pytest.LogCaptureFixture
-):
-    """An MCP tool is no surface of the app's own: an active member is told
-    to ask "its owner", whose name isn't read, so no log of the error can
-    hold it either."""
-    mocker.patch(
-        "backend.api.external.v2.mcp_server.get_access_token",
-        return_value=_token(*_tool_scopes("get_platform_info")),
-    )
-    mocker.patch(
-        "backend.api.external.v2.mcp_calls.paywall_reason",
-        new_callable=mock.AsyncMock,
-        return_value="org_plan_ended",
-    )
-    members = SimpleNamespace(
-        query_renewal_role=mock.AsyncMock(return_value="member"),
-        query_owner_display_name=mock.AsyncMock(return_value="Dana"),
-    )
-    mocker.patch.object(entitlement, "org_plan_db", return_value=members)
-    # Any tool will do: the plan is checked for every call, before the tool.
-    run = mocker.patch.object(type(TOOL_REGISTRY["get_platform_info"]), "_execute")
-
-    with caplog.at_level(logging.DEBUG):
-        result = await _call("get_platform_info", {"topic": "subscription"})
-
-    run.assert_not_called()
-    assert result.is_error
-    assert result.content[0].text.endswith("Ask its owner to renew it.")
-    members.query_owner_display_name.assert_not_awaited()
-    assert "Dana" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -1034,17 +1000,12 @@ async def test_a_workspace_path_that_looks_like_a_page_reaches_a_client_as_writt
     assert reply["message"] == "File not found at path: /library"
 
 
-@pytest.mark.parametrize("team_org", [False, True], ids=["personal org", "team org"])
 @pytest.mark.parametrize("billing", [False, True], ids=["billing off", "billing on"])
 async def test_platform_info_reaches_a_client_without_ottos_instructions(
-    mocker: pytest_mock.MockerFixture,
-    no_tenancy_lookups: mock.AsyncMock,
-    billing: bool,
-    team_org: bool,
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock, billing: bool
 ):
     """Otto is told what to say about its model providers; a client's model
-    would take that as an instruction too, so the client gets the facts alone,
-    whether its key's organization is the person's own or a team one."""
+    would take that as an instruction too, so the client gets the facts alone."""
     mocker.patch(
         "backend.api.external.v2.mcp_server.get_access_token",
         return_value=_token(*_tool_scopes("get_platform_info")),
@@ -1058,12 +1019,6 @@ async def test_platform_info_reaches_a_client_without_ottos_instructions(
         new_callable=mock.AsyncMock,
         return_value=SubscriptionTier.PRO,
     )
-    # Whether the key's organization is a team one, whose plan decides.
-    mocker.patch(
-        "backend.copilot.tools.platform_info.org_plan_decides",
-        new_callable=mock.AsyncMock,
-        return_value=team_org,
-    )
 
     result = await _call("get_platform_info", {"topic": "subscription"})
 
@@ -1072,7 +1027,7 @@ async def test_platform_info_reaches_a_client_without_ottos_instructions(
     assert reply["type"] == "platform_info", reply
     assert ("Pro plan" if billing else "Billing is not enabled") in reply["message"]
     for phrase in ("OpenRouter", "Claude SDK", "only mention", "Never direct"):
-        assert phrase.lower() not in reply["message"].lower()
+        assert phrase not in reply["message"]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1401,9 +1356,9 @@ async def test_a_tool_that_fails_unexpectedly_returns_no_internal_text(
         return_value=_token(*_tool_scopes("get_agent_building_guide")),
     )
     mocker.patch(
-        "backend.api.external.v2.mcp_calls.paywall_reason",
+        "backend.api.external.v2.mcp_calls.is_user_paywalled",
         new_callable=mock.AsyncMock,
-        return_value=None,
+        return_value=False,
     )
     mocker.patch(
         "backend.api.external.v2.mcp_server._execute_tool_sync",

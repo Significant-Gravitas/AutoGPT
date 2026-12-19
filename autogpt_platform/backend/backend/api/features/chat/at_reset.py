@@ -181,9 +181,7 @@ async def _run_at(
         # waiting on it and can carry on now.
         raise HTTPException(status_code=409, detail="not_out_of_budget")
     try:
-        return await next_reset_run_at(
-            user_id, session.session_id, kind, session.organization_id
-        )
+        return await next_reset_run_at(user_id, session.session_id, kind)
     except NoResetAhead as e:
         raise HTTPException(status_code=409, detail=e.reason) from e
     except RateLimitUnavailable as e:

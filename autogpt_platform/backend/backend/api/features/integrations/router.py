@@ -1610,7 +1610,7 @@ async def webhook_ingress_generic(
     has_triggers = await webhooks_have_triggers([webhook_id])
     # Each run would refuse a paywalled owner anyway. Stop before publishing and
     # the reward, so a retried delivery after a failed lookup repeats neither.
-    if has_triggers and await is_user_paywalled(user_id, webhook.organization_id):
+    if has_triggers and await is_user_paywalled(user_id):
         return
     logger.debug(
         "Publishing %s event for webhook #%s",

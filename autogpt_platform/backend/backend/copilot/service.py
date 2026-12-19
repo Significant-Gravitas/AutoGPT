@@ -756,7 +756,6 @@ async def inject_user_context(
     skills_ctx: str = "",
     user_id: str | None = None,
     expert_id: str | None = None,
-    organization_id: str | None = None,
     expert_blocks: list[ContextBlock] | None = None,
 ) -> str | None:
     """Prepend trusted context blocks to the first user message.
@@ -842,7 +841,6 @@ async def inject_user_context(
         understanding,
         kickoff_turn=kickoff_turn,
         user_id=user_id,
-        organization_id=organization_id,
         expert_blocks=expert_blocks,
         skills=_text_block(SKILLS_CONTEXT_TAG, skills_ctx),
         session_ctx=session_ctx,
@@ -874,7 +872,6 @@ async def first_turn_context_blocks(
     kickoff_turn: bool,
     user_id: str | None,
     expert_blocks: list[ContextBlock],
-    organization_id: str | None = None,
     skills: ContextBlock | None = None,
     session_ctx: str = "",
     budget_ctx: str = "",
@@ -891,11 +888,7 @@ async def first_turn_context_blocks(
     A hire's kickoff turn gets no ``<user_context>``
     (:func:`inject_user_context` says why).
     """
-    user = (
-        None
-        if kickoff_turn
-        else await _user_context_block(understanding, user_id, organization_id)
-    )
+    user = None if kickoff_turn else await _user_context_block(understanding, user_id)
     # Outermost first. The cache breakpoint regex matches at
     # ``</available_skills>\n\n``, so ONLY the skill index sits on the cached
     # side; everything after it is per-session or per-turn dynamic.
@@ -920,9 +913,7 @@ async def first_turn_context_blocks(
 
 
 async def _user_context_block(
-    understanding: BusinessUnderstanding | None,
-    user_id: str | None,
-    organization_id: str | None = None,
+    understanding: BusinessUnderstanding | None, user_id: str | None
 ) -> ContextBlock | None:
     """``<user_context>``: the business understanding, with the user's plan."""
     if understanding is None:
@@ -930,7 +921,7 @@ async def _user_context_block(
     raw_ctx = format_understanding_for_prompt(understanding)
     # Append subscription tier so the agent has ambient awareness.
     if user_id:
-        tier = await get_user_tier(user_id, organization_id)
+        tier = await get_user_tier(user_id)
         tier_line = f"Plan: {tier.value}"
         raw_ctx = f"{raw_ctx}\n{tier_line}" if raw_ctx else tier_line
     if not raw_ctx:

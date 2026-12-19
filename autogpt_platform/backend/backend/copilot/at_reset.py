@@ -162,9 +162,7 @@ async def fire_verdict(
     if session.metadata.llm_auth_provider != "platform":
         # Only the platform route spends this budget.
         return FireVerdict(action="fire")
-    return await _budget_verdict(
-        session.user_id, session.session_id, kind, session.organization_id
-    )
+    return await _budget_verdict(session.user_id, session.session_id, kind, None)
 
 
 def cancel_resume_at_reset_in_background(session_id: str, user_id: str) -> asyncio.Task:

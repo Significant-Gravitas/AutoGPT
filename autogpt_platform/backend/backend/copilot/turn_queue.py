@@ -527,9 +527,7 @@ async def _promote_head(user_id: str) -> bool | None:
         if background and queued_envelope is not None:
             # Background work keeps no clock, so its tree may have expired
             # while it waited; the recheck below would refuse a closed one.
-            await reopen_closed_tree(
-                queued_envelope, user_id=user_id, org_id=head.organization_id
-            )
+            await reopen_closed_tree(queued_envelope, user_id=user_id)
         if spawned and queued_envelope is None:
             # Nothing but that envelope bounds a child its spawner admitted.
             await _refuse_queued_turn(
@@ -705,9 +703,7 @@ class _UserGates:
 
     def __init__(self, user_id: str) -> None:
         self.user_id = user_id
-        self._refusals: dict[
-            tuple[CopilotLlmAuthProvider, str | None], TurnRefusal | None
-        ] = {}
+        self._refusals: dict[CopilotLlmAuthProvider, TurnRefusal | None] = {}
         self._advanced: bool | None = None
 
     async def route_open(
@@ -718,13 +714,12 @@ class _UserGates:
 
         A usage limit keeps the turn queued; PostHog hears of it once per pass,
         for the first turn it held back."""
-        key = (route, head.organization_id)
-        if key not in self._refusals:
-            refusal = await turn_refusal(self.user_id, route, head.organization_id)
-            self._refusals[key] = refusal
+        if route not in self._refusals:
+            refusal = await turn_refusal(self.user_id, route)
+            self._refusals[route] = refusal
             if refusal is not None:
                 await _track_queued_refusal(self.user_id, refusal, head)
-        refusal = self._refusals[key]
+        refusal = self._refusals[route]
         if refusal is None:
             return True
         if refusal.transient:
@@ -935,10 +930,9 @@ class TurnRefusal(BaseModel):
 
 
 async def turn_refusal(
-    user_id: str, llm_auth_provider: CopilotLlmAuthProvider, org_id: str | None
+    user_id: str, llm_auth_provider: CopilotLlmAuthProvider
 ) -> TurnRefusal | None:
-    """Why a turn billed to this route may not start for this user in
-    *org_id*, if so.
+    """Why a turn billed to this route may not start for this user, if so.
 
     A ban or a closed account first, on every route; then access (Codex entitlement, the platform
     paywall), then the platform route's usage: its daily and weekly windows and
@@ -953,7 +947,7 @@ async def turn_refusal(
         return TurnRefusal(reason="lacks Codex entitlement", kind="codex_access")
     if llm_auth_provider != "platform":
         return None
-    if await is_user_paywalled(user_id, org_id):
+    if await is_user_paywalled(user_id):
         return TurnRefusal(reason="paywalled", kind="no_plan")
     cfg = ChatConfig()
     try:
@@ -961,14 +955,12 @@ async def turn_refusal(
             user_id,
             cfg.daily_cost_limit_microdollars,
             cfg.weekly_cost_limit_microdollars,
-            org_id,
         )
         await check_rate_limit(
             user_id=user_id,
             daily_cost_limit=daily_limit,
             weekly_cost_limit=weekly_limit,
             expected_tier=usage_tier,
-            org_id=org_id,
         )
     except RateLimitExceeded as exc:
         return TurnRefusal(

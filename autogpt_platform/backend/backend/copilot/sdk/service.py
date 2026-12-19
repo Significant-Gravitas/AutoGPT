@@ -6121,7 +6121,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 else (
                     credit_turn.budget
                     if credit_turn is not None
-                    else await resolve_turn_budget(user_id, session.organization_id)
+                    else await resolve_turn_budget(user_id)
                 )
             ),
             step_checkin=config.sdk_step_checkin,
@@ -6472,7 +6472,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     skills_ctx=skills_block.body if skills_block else "",
                     user_id=user_id,
                     expert_id=session.expert_id,
-                    organization_id=session.organization_id,
                     expert_blocks=expert_blocks,
                 )
                 if prefixed_message is not None:
@@ -6583,9 +6582,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # never to ``current_message``: that is what the transcript records and
         # the next turn replays, and it must not accumulate one stale figure
         # per turn.
-        budget_status = await build_turn_budget_block(
-            envelope, user_id, session.organization_id
-        )
+        budget_status = await build_turn_budget_block(envelope, user_id)
         # Same rule: true of this turn only, so never in ``current_message``.
         if use_e2b and not is_local_pc:
             budget_status += await build_sandbox_replaced_notice(session_id)

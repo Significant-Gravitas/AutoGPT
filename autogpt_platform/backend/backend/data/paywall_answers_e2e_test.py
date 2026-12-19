@@ -17,6 +17,14 @@ app, served over HTTP, and the real database, with payments on and off:
   for a schedule, trigger or sub-run (``add_graph_execution``), a chat bot's
   turn, a queued Otto turn, and a memory dream pass.
 
+Four more accounts ask in an organization they name with ``X-Org-Id`` (and
+its default team with ``X-Team-Id``), as the app will once a request names
+the active organization: a team organization with no plan, one with a plan,
+one whose plan has ended, and the person's own personal organization. No
+caller passes an organization to the check yet, so each answers by the
+person's own plan, as dev does; their plans are chosen so that a team
+organization's plan would answer otherwise.
+
 It writes each answer down (its status, and the refusal it gives or the shape
 of its body), one a line, and compares them all with ``snapshots/
 paywall_answers.txt``, recorded on dev before the change with
@@ -31,7 +39,7 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 import httpx
 import pytest
@@ -43,13 +51,19 @@ from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from prisma.enums import SubscriptionTier
 from prisma.models import (
+    OrgAccessGrant,
+    Organization,
     OrganizationSubscription,
     PaidUsageActivation,
     SubscriptionTrial,
+    Team,
     User,
 )
 from pytest_snapshot.plugin import Snapshot
 
+from backend.api.features.billing.subscriptions.routes import (
+    SubscriptionStatusResponse,
+)
 from backend.api.features.graphs.routes import CreateGraph
 from backend.api.features.orgs.db import create_org
 from backend.api.rest_api import app
@@ -81,7 +95,24 @@ _TIERS = {
     "trial_ended": SubscriptionTier.TRIAL,
     "activation_processing": SubscriptionTier.PRO,
     "covered_by_a_team_plan": SubscriptionTier.NO_TIER,
+    "team_org_without_a_plan": SubscriptionTier.PRO,
+    "team_org_with_a_plan": SubscriptionTier.NO_TIER,
+    "team_org_whose_plan_ended": SubscriptionTier.PRO,
+    "personal_org_named": SubscriptionTier.PRO,
 }
+
+# The organization each of the last four names on every request: a team one
+# it owns, which an admin's grant lets it use, with no plan, a plan or a plan
+# that has ended; or its own personal one.
+_OrgPlan = Literal["none", "active", "ended", "personal"]
+_ORG_PLANS: dict[str, _OrgPlan] = {
+    "team_org_without_a_plan": "none",
+    "team_org_with_a_plan": "active",
+    "team_org_whose_plan_ended": "ended",
+    "personal_org_named": "personal",
+}
+# Whoever grants them organizations: a staff account, here only named.
+_ADMIN = "paywall-answers-admin"
 
 # A placeholder for every id in a path: the paywall answers before the route
 # reads it, and an entitled account then gets the route's own not-found or
@@ -102,9 +133,20 @@ class _Account:
         self.kind = kind
         self.user_id = user_id
         self.email = email
+        self.org_id: str | None = None
+        self.team_id: str | None = None
 
     def payload(self) -> dict[str, str]:
         return {"sub": self.user_id, "role": "user", "email": self.email}
+
+    def headers(self) -> dict[str, str]:
+        """The scope it names on a request, if any."""
+        if self.org_id is None:
+            return {}
+        named = {"X-Org-Id": self.org_id}
+        if self.team_id is not None:
+            named["X-Team-Id"] = self.team_id
+        return named
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -120,8 +162,13 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
         )
     )
     serving = asyncio.create_task(served.serve())
-    while not served.started:
-        await asyncio.sleep(0.05)
+    # Bounded: an app that can't start fails here, with its own error.
+    async with asyncio.timeout(_REQUEST_SECONDS):
+        while not served.started:
+            if serving.done():
+                serving.result()
+                raise RuntimeError("the app stopped before it started serving")
+            await asyncio.sleep(0.05)
     port = served.servers[0].sockets[0].getsockname()[1]
     try:
         async with httpx.AsyncClient(
@@ -143,6 +190,8 @@ def chat_on_the_platform(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(transports.config, "test_mode", True)
 
 
+# The organization kinds hold real grants, read as the app reads them.
+@pytest.mark.real_org_access
 @pytest.mark.asyncio(loop_scope="session")
 async def test_every_paywalled_answer_is_the_one_dev_gave(
     server: SpinTestServer,
@@ -182,14 +231,17 @@ async def test_every_paywalled_answer_is_the_one_dev_gave(
     ]
     snapshot.snapshot_dir = "snapshots"
     snapshot.assert_match("\n".join(lines) + "\n", "paywall_answers.txt")
-    # Where the status says it (since #18057): the account a team plan covers
-    # is covered, whether payments are on or off, and no other account is.
+    # Where the status says it (since #18057): the accounts a team plan covers
+    # are covered, whether payments are on or off, and no other account is.
     said = {row: value for row, value in covered.items() if value is not None}
-    assert said == {row: row.endswith(_COVERED_KIND) for row in said}
-    assert not said or said[f"payments on | {_COVERED_KIND}"] is True
+    assert said == {row: row.split(" | ")[1] in _COVERED_KINDS for row in said}
+    if "covered_by_org_plan" in SubscriptionStatusResponse.model_fields:
+        assert said[f"payments on | {_COVERED_KIND}"] is True
 
 
 _COVERED_KIND = "covered_by_a_team_plan"
+# Every account in a team organization whose plan counts.
+_COVERED_KINDS = {_COVERED_KIND, "team_org_with_a_plan"}
 
 
 async def _covered(client: httpx.AsyncClient, account: _Account) -> bool | None:
@@ -197,7 +249,7 @@ async def _covered(client: httpx.AsyncClient, account: _Account) -> bool | None:
     None where it doesn't say: on dev, before #18057, or when the status
     can't be read (an activation still processing)."""
     _signed_in(account)
-    response = await client.get("/api/credits/subscription")
+    response = await client.get("/api/credits/subscription", headers=account.headers())
     if response.status_code != 200:
         return None
     return response.json().get("covered_by_org_plan")
@@ -253,6 +305,8 @@ async def _give_plan(account: _Account) -> None:
         )
     if account.kind == "covered_by_a_team_plan":
         await _team_plan_for(account)
+    if account.kind in _ORG_PLANS:
+        await _org_for(account, _ORG_PLANS[account.kind], now)
 
 
 def _trial_offer(now: datetime) -> dict:
@@ -286,6 +340,44 @@ async def _team_plan_for(account: _Account) -> None:
         where={"organizationId": org.id},
         data={"create": {"organizationId": org.id, **plan}, "update": plan},
     )
+
+
+async def _org_for(account: _Account, plan: _OrgPlan, now: datetime) -> None:
+    """The organization the account names on every request, and its default
+    team: its personal one, or a team one it owns with *plan*."""
+    if plan == "personal":
+        org_id = (
+            await Organization.prisma().find_first_or_raise(
+                where={"bootstrapUserId": account.user_id, "isPersonal": True}
+            )
+        ).id
+    else:
+        await OrgAccessGrant.prisma().create(
+            data={"userId": account.user_id, "grantedByUserId": _ADMIN}
+        )
+        org_id = (
+            await create_org(
+                "Asking Co",
+                f"asking-{uuid.uuid4().hex[:8]}",
+                account.user_id,
+                description=None,
+            )
+        ).id
+        if plan != "none":
+            ended = plan == "ended"
+            await OrganizationSubscription.prisma().create(
+                data={
+                    "organizationId": org_id,
+                    "planTier": "BUSINESS",
+                    "status": "active",
+                    "seats": 5,
+                    **({"endsAt": now - timedelta(days=1)} if ended else {}),
+                }
+            )
+    team = await Team.prisma().find_first_or_raise(
+        where={"orgId": org_id, "isDefault": True}
+    )
+    account.org_id, account.team_id = org_id, team.id
 
 
 def _signed_in(account: _Account) -> None:
@@ -323,7 +415,9 @@ def _filled(path: str) -> str:
 async def _route_answers(client: httpx.AsyncClient, account: _Account) -> dict:
     _signed_in(account)
     return {
-        f"{method} {path}": await _ask(client, method, _filled(path))
+        f"{method} {path}": await _ask(
+            client, method, _filled(path), headers=account.headers()
+        )
         for method, path in _paywalled_routes()
     }
 
@@ -332,7 +426,12 @@ async def _handler_answers(client: httpx.AsyncClient, account: _Account) -> dict
     """The routes that decide in their handler, each with a request it would
     take; the chat's run on a chat of the account's own."""
     _signed_in(account)
-    chat = await create_chat_session(account.user_id, dry_run=False)
+    chat = await create_chat_session(
+        account.user_id,
+        dry_run=False,
+        organization_id=account.org_id,
+        team_id=account.team_id,
+    )
     sid = chat.session_id
     calls: list[tuple[str, str, dict]] = [
         ("POST", "/api/chat/sessions", {"json": {}}),
@@ -352,7 +451,9 @@ async def _handler_answers(client: httpx.AsyncClient, account: _Account) -> dict
     answers = {}
     for method, path, kwargs in calls:
         label = f"{method} {path.replace(sid, '{session_id}')}"
-        answers[label] = await _ask(client, method, path, **kwargs)
+        answers[label] = await _ask(
+            client, method, path, headers=account.headers(), **kwargs
+        )
     return answers
 
 

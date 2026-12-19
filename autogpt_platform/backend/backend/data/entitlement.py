@@ -29,8 +29,7 @@ import logging
 from typing import Literal
 
 import fastapi
-from autogpt_libs.auth.dependencies import get_request_context
-from autogpt_libs.auth.models import RequestContext
+from autogpt_libs.auth.dependencies import get_user_id
 from pydantic import BaseModel
 
 from backend.copilot import rate_limit
@@ -319,17 +318,16 @@ async def refuse_if_org_plan_ended(
 
 
 async def enforce_payment_paywall(
-    ctx: RequestContext = fastapi.Security(get_request_context),
+    user_id: str = fastapi.Security(get_user_id),
 ) -> None:
     """Route dependency: ``dependencies=[Depends(enforce_payment_paywall)]``.
 
-    Reads the verified request context, so the organization the request acts
-    in decides. Routes authenticated another way (API keys, the chat routes
-    whose model route decides) call :func:`enforce_entitlement` with the
-    organization they act in. These are the app's own routes, so an ended
-    plan's refusal may name the owner (:func:`refusal_message`).
+    Asks about the signed-in user's own plan, as every caller of the check
+    does until the organization a request acts in is handed in with it.
+    Routes authenticated another way (API keys) call
+    :func:`enforce_entitlement` themselves.
     """
-    await enforce_entitlement(ctx.user_id, ctx.org_id, name_the_owner=True)
+    await enforce_entitlement(user_id, name_the_owner=True)
 
 
 async def team_org_snapshot(org_id: str | None) -> OrgPlanSnapshot | None:

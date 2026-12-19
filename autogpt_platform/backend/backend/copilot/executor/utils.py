@@ -420,7 +420,7 @@ async def enqueue_copilot_turn(
             else tracing.trace_propagation_headers()
         ),
         enqueued_at=time.time(),
-        cost_context=await capture_org_cost_context(user_id, organization_id),
+        cost_context=await capture_org_cost_context(user_id, None),
         tool_name=tool_name,
     )
 
@@ -615,16 +615,10 @@ async def dispatch_turn(
     trace_headers = None if admitted_here and not root else {}
     if envelope is None:
         envelope = await _admitted_turn_envelope(
-            turn_id,
-            session_id,
-            user_id,
-            permissions,
-            spawn,
-            root=root,
-            org_id=organization_id,
+            turn_id, session_id, user_id, permissions, spawn, root=root
         )
     else:
-        await readmit_turn(envelope, user_id=user_id, org_id=organization_id)
+        await readmit_turn(envelope, user_id=user_id)
         envelope = narrowed_by(envelope, permissions)
 
     # Everything after the admit above runs inside the try: the tree's node
@@ -774,11 +768,9 @@ async def _admitted_turn_envelope(
     spawn: SpawnRequest | None,
     *,
     root: bool = False,
-    org_id: str | None = None,
 ) -> TurnEnvelope:
     """Derive this turn's envelope from the running turn's (a child) or mint
-    a root, then admit it against the tree ledger, whose ceiling is the tier
-    the user works under in *org_id*.
+    a root, then admit it against the tree ledger.
 
     The spawner's envelope comes from the executor contextvar, so a caller
     outside any turn — the HTTP route, the scheduler, a graph block — is a
@@ -810,7 +802,7 @@ async def _admitted_turn_envelope(
                 "ai_parent_span_id": current_span_id(),
             }
         )
-    await admit_turn(envelope, user_id=user_id, org_id=org_id)
+    await admit_turn(envelope, user_id=user_id)
     return envelope
 
 
