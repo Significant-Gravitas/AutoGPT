@@ -92,6 +92,41 @@ async def test_dynamic_asset_keys_keep_media_schema(service, monkeypatch):
     assert "error" in await service.run(**{**PREPARE, "inputs": inputs})
 
 
+async def test_dynamic_output_saves_non_cdn_media_and_preserves_text(
+    service, monkeypatch
+):
+    monkeypatch.setitem(
+        OUTPUT_SCHEMA["properties"],
+        "assets",
+        {
+            "type": "object",
+            "properties": {"caption": {"type": "string"}},
+            "additionalProperties": {"type": "string", "format": "uri"},
+        },
+    )
+    clip = "https://example.org/clip"
+    caption = "https://example.org/article"
+    respond = service.respond
+
+    def response(request):
+        if request.url.path.endswith("/requests/abc"):
+            return {"assets": {"preview": clip, "caption": caption}}
+        return respond(request)
+
+    monkeypatch.setattr(service, "respond", response)
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state = "COMPLETED"
+    result = await service.run(action="status", request_id=token)
+    assert result["data"]["assets"] == {
+        "preview": "workspace://movie.mp4",
+        "caption": caption,
+    }
+    assert result["files"] == ["workspace://movie.mp4"]
+    service.stored.assert_awaited_once()
+    assert service.stored.await_args.kwargs["file"] == clip
+
+
 @pytest.mark.parametrize("keyword", ["allOf", "anyOf", "oneOf"])
 async def test_composed_inputs_keep_branch_fields_and_reject_typos(
     service, monkeypatch, keyword
