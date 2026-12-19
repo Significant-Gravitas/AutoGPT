@@ -175,6 +175,7 @@ memory-schedule-backfill = "backend.copilot.dream.registry_backfill:main"
 oauth-tool = "backend.cli.oauth_tool:cli"
 publish-skills-catalog = "backend.cli.publish_skills_catalog:main"
 seed-preview-marketplace = "backend.cli.seed_preview_marketplace:main"
+register-local-executor-app = "backend.cli.register_local_executor_app:main"
 
 [tool.isort]
 profile = "black"

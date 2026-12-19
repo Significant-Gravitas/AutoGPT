@@ -10,7 +10,6 @@ import {
   Video01Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
-import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import { fetchArtifactResource } from "@/app/(platform)/copilot/components/ArtifactPanel/artifactRequest";
 import type { ArtifactRef } from "@/app/(platform)/copilot/store";
 import { getBuilderHref, getCopilotHref } from "@/services/org-team/builder";
@@ -18,6 +17,7 @@ import {
   getGetWorkspaceStorageUsageQueryKey,
   getListWorkspaceFoldersQueryKey,
 } from "@/app/api/__generated__/endpoints/workspace/workspace";
+import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import type { QueryClient } from "@tanstack/react-query";
 import { ARTIFACTS_LIST_QUERY_KEY } from "../../useArtifactsPage";
 
@@ -44,6 +44,60 @@ export function deriveFileOrigin(
   return {
     kind: "builder",
     href: getBuilderHref({ organizationId, teamId }),
+  };
+}
+
+export interface FileSourceInfo {
+  /** Where the file came from, for files no expert badge already names. */
+  label: string | null;
+  /** The chat the file was made in; null when there is none to open. */
+  chat: { title: string; href: string } | null;
+}
+
+export const UNTITLED_CHAT_LABEL = "Untitled chat";
+const UNAVAILABLE_CHAT_LABEL = "Chat unavailable";
+
+/**
+ * Says which chat, or which part of the product, a file came from, so rows
+ * with the same name can be told apart. Files made in an expert's chat are
+ * named by the expert badge, so they only get the chat here.
+ */
+export function getFileSource(
+  file: Pick<
+    WorkspaceFileItem,
+    | "path"
+    | "origin"
+    | "expert_id"
+    | "session_id"
+    | "session_title"
+    | "organization_id"
+    | "team_id"
+  >,
+): FileSourceInfo {
+  if (file.session_id) {
+    return {
+      label: file.expert_id ? null : "Otto",
+      chat: {
+        title: file.session_title?.trim() || UNTITLED_CHAT_LABEL,
+        href: getCopilotHref(
+          file.session_id,
+          file.organization_id ?? null,
+          file.team_id ?? null,
+        ),
+      },
+    };
+  }
+  // The API leaves out a chat the viewer can't open here, whether it was
+  // deleted or belongs to someone else, so the label claims neither.
+  if (deriveFileOrigin(file.path).kind === "session") {
+    return {
+      label: file.expert_id ? null : UNAVAILABLE_CHAT_LABEL,
+      chat: null,
+    };
+  }
+  return {
+    label: file.origin === "uploaded" ? "Upload" : "Builder",
+    chat: null,
   };
 }
 

@@ -20,6 +20,7 @@ from backend.api.features.workspace.routes import (
     rename_workspace_file_route,
     router,
 )
+from backend.copilot.db import ChatSessionSource
 from backend.copilot.tools.skills import (
     ParsedSkill,
     list_user_skills,
@@ -1652,14 +1653,19 @@ def test_list_files_rejects_include_user_files_without_an_expert(mock_get_worksp
     mock_get_workspace.assert_not_called()
 
 
-@patch("backend.api.features.workspace.routes.get_chat_session_expert_ids")
+@patch("backend.api.features.workspace.routes.get_chat_session_sources")
 @patch("backend.api.features.workspace.routes.get_or_create_workspace")
 @patch("backend.api.features.workspace.routes.WorkspaceManager")
 def test_list_files_attributes_each_file_to_its_expert(
     mock_manager_cls, mock_get_workspace, mock_expert_ids, test_user_id
 ):
     mock_get_workspace.return_value = _make_workspace(user_id=test_user_id)
-    mock_expert_ids.return_value = {"sess-a": "expert-a", "sess-p": None}
+    mock_expert_ids.return_value = {
+        "sess-a": ChatSessionSource(
+            expert_id="expert-a", opens=True, title="Plan the launch"
+        ),
+        "sess-p": ChatSessionSource(expert_id=None, opens=True, title=None),
+    }
     mock_instance = AsyncMock()
     mock_instance.list_files.return_value = [
         _make_file(id="f1", path="/sessions/sess-a/plan.md"),
@@ -1675,10 +1681,56 @@ def test_list_files_attributes_each_file_to_its_expert(
         None,
         None,
     ]
-    mock_expert_ids.assert_awaited_once_with(test_user_id, ["sess-a", "sess-p"])
+    # Scoped to the active organization, as the chat page is.
+    mock_expert_ids.assert_awaited_once_with(
+        test_user_id,
+        ["sess-a", "sess-p"],
+        organization_id="test-org",
+        team_id="test-team",
+    )
 
 
-@patch("backend.api.features.workspace.routes.get_chat_session_expert_ids")
+@patch("backend.api.features.workspace.routes.get_chat_session_sources")
+@patch("backend.api.features.workspace.routes.get_or_create_workspace")
+@patch("backend.api.features.workspace.routes.WorkspaceManager")
+def test_list_files_returns_the_source_chat_of_each_file(
+    mock_manager_cls, mock_get_workspace, mock_sources, test_user_id
+):
+    """Two files with the same name in different chats can be told apart."""
+    mock_get_workspace.return_value = _make_workspace(user_id=test_user_id)
+    mock_sources.return_value = {
+        "sess-a": ChatSessionSource(
+            expert_id="expert-a", opens=True, title="Plan the launch"
+        ),
+        "sess-b": ChatSessionSource(expert_id=None, opens=True, title=None),
+        # A reset expert's archived chat: still the expert's, but not opened.
+        "sess-r": ChatSessionSource(expert_id="expert-r"),
+    }
+    mock_instance = AsyncMock()
+    mock_instance.list_files.return_value = [
+        _make_file(id="f1", name="report.md", path="/sessions/sess-a/report.md"),
+        _make_file(id="f2", name="report.md", path="/sessions/sess-b/report.md"),
+        _make_file(id="f3", name="report.md", path="/sessions/sess-r/report.md"),
+        # A chat the lookup left out (deleted, someone else's, or in another
+        # organization) has nothing to link to.
+        _make_file(id="f4", name="report.md", path="/sessions/gone/report.md"),
+        _make_file(id="f5", name="report.md", path="/report.md"),
+    ]
+    mock_manager_cls.return_value = mock_instance
+
+    response = client.get("/files")
+    assert response.status_code == 200
+    files = response.json()["files"]
+    assert [(f["expert_id"], f["session_id"], f["session_title"]) for f in files] == [
+        ("expert-a", "sess-a", "Plan the launch"),
+        (None, "sess-b", None),
+        ("expert-r", None, None),
+        (None, None, None),
+        (None, None, None),
+    ]
+
+
+@patch("backend.api.features.workspace.routes.get_chat_session_sources")
 @patch("backend.api.features.workspace.routes.get_or_create_workspace")
 @patch("backend.api.features.workspace.routes.WorkspaceManager")
 def test_list_files_skips_the_session_lookup_without_session_paths(
@@ -1704,16 +1756,22 @@ def _unique_violation() -> UniqueViolationError:
     )
 
 
-@patch("backend.api.features.workspace.routes.get_chat_session_expert_ids")
+@patch("backend.api.features.workspace.routes.get_chat_session_sources")
 @patch("backend.api.features.workspace.routes.rename_workspace_file")
 @patch("backend.api.features.workspace.routes.get_workspace")
-def test_rename_file_success(mock_get_workspace, mock_rename, mock_expert_ids, mocker):
+def test_rename_file_success(
+    mock_get_workspace, mock_rename, mock_expert_ids, mocker, test_user_id
+):
     _reads_file(mocker, _make_file())
     mock_get_workspace.return_value = _make_workspace()
     mock_rename.return_value = _make_file(
         id="f1", name="plan.md", path="/sessions/sess-a/plan.md"
     )
-    mock_expert_ids.return_value = {"sess-a": "expert-a"}
+    mock_expert_ids.return_value = {
+        "sess-a": ChatSessionSource(
+            expert_id="expert-a", opens=True, title="Plan the launch"
+        )
+    }
 
     response = client.patch("/files/f1", json={"name": "  plan.md "})
     assert response.status_code == 200
@@ -1721,8 +1779,12 @@ def test_rename_file_success(mock_get_workspace, mock_rename, mock_expert_ids, m
     assert data["name"] == "plan.md"
     assert data["path"] == "/sessions/sess-a/plan.md"
     assert data["expert_id"] == "expert-a"
+    assert (data["session_id"], data["session_title"]) == ("sess-a", "Plan the launch")
     mock_rename.assert_awaited_once_with(
         "f1", "ws-001", "plan.md", organization_id="test-org", team_id="test-team"
+    )
+    mock_expert_ids.assert_awaited_once_with(
+        test_user_id, ["sess-a"], organization_id="test-org", team_id="test-team"
     )
 
 

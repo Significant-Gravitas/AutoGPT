@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from backend.api.features.workspace.preview import build_preview_response
 from backend.api.features.workspace.service import store_workspace_upload
-from backend.copilot.db import get_chat_session_expert_ids
+from backend.copilot.db import ChatSessionSource, get_chat_session_sources
 from backend.copilot.tools.skills import invalidate_skills_index_for_path
 from backend.data import workspace as workspace_db
 from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
@@ -221,6 +221,13 @@ class WorkspaceFileItem(BaseModel):
     # Hired expert whose conversation the file lives in; None for personal
     # Otto chats, Builder output and uploads outside a chat.
     expert_id: str | None = None
+    # The chat the file was made in, with its title, so identical-looking rows
+    # can be told apart and linked back to their conversation. None for files
+    # outside a chat (uploads, Builder output), and for a chat the chat page
+    # would not open here: deleted, archived, someone else's, in another
+    # organization, or any chat when the organization could not be resolved.
+    session_id: str | None = None
+    session_title: str | None = None
     # A skill package file or one of Otto's working files; only listed when
     # the caller asks for them with ``include_internal``.
     is_internal: bool = False
@@ -428,8 +435,8 @@ async def rename_workspace_file_route(
         )
     if renamed is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
-    expert_by_session = await _expert_ids_by_session(ctx.user_id, [renamed])
-    return _to_file_item(renamed, expert_by_session)
+    source_by_session = await _sources_by_session(ctx, [renamed])
+    return _to_file_item(renamed, source_by_session)
 
 
 @router.post(
@@ -534,20 +541,29 @@ def _session_id_of(path: str) -> str | None:
     return match.group(1) if match else None
 
 
-async def _expert_ids_by_session(
-    user_id: str, files: list[WorkspaceFile]
-) -> dict[str, str | None]:
-    """Attribute listed files to the expert whose conversation they live in."""
+async def _sources_by_session(
+    ctx: RequestContext, files: list[WorkspaceFile]
+) -> dict[str, ChatSessionSource]:
+    """Attribute listed files to the chat (and expert) they live in, linking
+    each to its chat only where the chat page would open it: in the
+    request's organization and team, where the files were listed."""
     session_ids = sorted({sid for f in files if (sid := _session_id_of(f.path))})
     if not session_ids:
         return {}
-    return await get_chat_session_expert_ids(user_id, session_ids)
+    return await get_chat_session_sources(
+        ctx.user_id, session_ids, organization_id=ctx.org_id, team_id=ctx.team_id
+    )
 
 
 def _to_file_item(
-    f: WorkspaceFile, expert_by_session: dict[str, str | None]
+    f: WorkspaceFile, source_by_session: dict[str, ChatSessionSource]
 ) -> WorkspaceFileItem:
     session_id_of_file = _session_id_of(f.path)
+    source = source_by_session.get(session_id_of_file) if session_id_of_file else None
+    # A chat the chat page would not open here (deleted, someone else's, in
+    # another organization, archived by an expert reset, or any chat when the
+    # organization could not be resolved) gets no link rather than a dead one.
+    linked = source if source is not None and source.opens else None
     return WorkspaceFileItem(
         id=f.id,
         name=f.name,
@@ -560,9 +576,9 @@ def _to_file_item(
         created_at=f.created_at.isoformat(),
         organization_id=f.organization_id,
         team_id=f.team_id,
-        expert_id=(
-            expert_by_session.get(session_id_of_file) if session_id_of_file else None
-        ),
+        expert_id=source.expert_id if source else None,
+        session_id=session_id_of_file if linked else None,
+        session_title=linked.title if linked else None,
         is_internal=f.is_internal,
     )
 
@@ -756,10 +772,10 @@ async def list_workspace_files(
         ) from exc
     has_more = len(files) > limit
     page = files[:limit]
-    expert_by_session = await _expert_ids_by_session(ctx.user_id, page)
+    source_by_session = await _sources_by_session(ctx, page)
 
     return ListFilesResponse(
-        files=[_to_file_item(f, expert_by_session) for f in page],
+        files=[_to_file_item(f, source_by_session) for f in page],
         offset=offset,
         has_more=has_more,
     )
