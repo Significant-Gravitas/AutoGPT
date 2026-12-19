@@ -514,6 +514,36 @@ async def _close_quietly(connection: Any) -> None:
         logger.debug("Closing a stopped chat's connection failed", exc_info=True)
 
 
+# Failures to open a file or a folder say something about this computer, not
+# about the way to AutoGPT.
+_LOCAL_FILE_ERRORS = (
+    FileNotFoundError,
+    FileExistsError,
+    IsADirectoryError,
+    NotADirectoryError,
+    PermissionError,
+)
+
+
+def _nothing_answered(exc: BaseException) -> bool:
+    """Whether a failed connect never got a word from the other end: nothing
+    listens at the address (connection refused, no route, a name that does
+    not resolve), or something accepted the connection and closed it before
+    it said anything, as a port that is forwarded before the program behind
+    it has started does.
+
+    Those cost the platform nothing to retry, and a server on this computer
+    that restarts is back within seconds, so the wait is short for them
+    (ShimDaemon._unanswered_delay). A timeout, an HTTP answer and a close
+    after the handshake are not this: each came from a platform that is
+    there, perhaps overloaded, and keeps the long backoff."""
+    if isinstance(exc, TimeoutError):
+        return False
+    if isinstance(exc, websockets.exceptions.InvalidMessage):
+        return isinstance(exc.__cause__, (EOFError, ConnectionError))
+    return isinstance(exc, OSError) and not isinstance(exc, _LOCAL_FILE_ERRORS)
+
+
 # RFC 6455 §5.5: a control frame carries at most 125 bytes, two of them the
 # close code. A longer reason fails to send, and the close code with it.
 MAX_CLOSE_REASON_BYTES = 123
@@ -792,6 +822,10 @@ class ShimDaemon:
         # When the current session's handshake completed (loop time), or None
         # while it isn't up.
         self._session_up_at: float | None = None
+        # Whether the connection this try made was opened at all: a failure
+        # before that is one of the way to the platform (_nothing_answered),
+        # one after it is the session's.
+        self._connection_opened = False
         # Backpressure / health bookkeeping (#38). _in_flight = tasks
         # currently holding the semaphore; _queue_depth = tasks waiting
         # to acquire it. Maintained explicitly so we don't have to poke
@@ -1318,6 +1352,7 @@ class ShimDaemon:
         try:
             while self._running:
                 self._session_up_at = None
+                self._connection_opened = False
                 if self._paused:
                     # Until the pause is taken away, or the daemon is told
                     # to stop, which wakes this as well: whichever it was,
@@ -1382,6 +1417,8 @@ class ShimDaemon:
                         # reach AutoGPT" is not what is happening.
                         self._report(CONNECTING, why="retrying")
                     delay = self._backoff_delay(attempt)
+                    if not self._connection_opened and _nothing_answered(exc):
+                        delay = min(delay, self._unanswered_delay())
                     logger.warning(
                         "Disconnected (%s). Reconnecting in %.1fs (attempt %d)",
                         exc,
@@ -1484,6 +1521,15 @@ class ShimDaemon:
         jitter = random.uniform(0, self.config.reconnect_jitter_seconds)
         return base + jitter
 
+    def _unanswered_delay(self) -> float:
+        """The longest wait after a connect that nothing answered
+        (_nothing_answered): reconnect_unanswered_max_delay, plus the same
+        jitter, so a fleet that finds the platform back still does not arrive
+        in one moment."""
+        return self.config.reconnect_unanswered_max_delay + random.uniform(
+            0, self.config.reconnect_jitter_seconds
+        )
+
     async def _session(self) -> None:
         url = self._connect_url()
         token = await self._get_access_token(refresh_on_fail=False)
@@ -1564,6 +1610,7 @@ class ShimDaemon:
             # Paused while this connection was being made: it is closed unused.
             return
         self._ws = ws
+        self._connection_opened = True
         self._session_started_at = now_ts()
         if self._control_mode and self._directory_browser is not None:
             await self._stop_the_last_connections_chats()
