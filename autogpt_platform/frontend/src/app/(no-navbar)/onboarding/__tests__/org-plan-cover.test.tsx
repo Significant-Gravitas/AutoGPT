@@ -264,4 +264,20 @@ describe("onboarding for the same person without a team plan", () => {
     expect(screen.queryByTestId("step-connect-tools")).toBeNull();
     expect(completedSteps).toEqual([]);
   });
+
+  it("reads a plan status that comes back empty as no plan, and keeps the plan step", async () => {
+    server.use(
+      http.get(
+        "*/api/credits/subscription",
+        () => new HttpResponse(null, { status: 204 }),
+      ),
+    );
+    render(<OnboardingPage />);
+
+    await walkToThePlanStepsPlace();
+
+    const step = await screen.findByTestId("step-subscription");
+    expect(step.dataset.paywall).toBe("true");
+    expect(screen.queryByTestId("step-connect-tools")).toBeNull();
+  });
 });
