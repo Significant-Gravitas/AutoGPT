@@ -99,6 +99,8 @@ const CustomEdge = ({
       <EdgeLabelRenderer>
         <Button
           onClick={handleRemoveEdge}
+          aria-label="Remove connection"
+          withTooltip={false}
           className={cn(
             "pointer-events-auto absolute top-[var(--label-y)] left-[var(--label-x)] -translate-x-1/2 -translate-y-1/2 transition-opacity",
             isBroken
