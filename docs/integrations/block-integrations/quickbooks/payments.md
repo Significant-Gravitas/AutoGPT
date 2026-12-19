@@ -17,7 +17,7 @@ Find payments QuickBooks Online received from customers, by customer or date, wi
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Runs a QuickBooks query on payments, filtered by customer and date received and sorted newest first; each payment lists the invoices it paid. The total is converted to the company's home currency at each payment's exchange rate.
+Runs a QuickBooks query on payments, filtered by customer and date received and sorted newest first; each payment lists the amount applied to each invoice or other transaction it was linked to, not what that invoice still owes. It returns at most `limit` (100 by default, up to 1,000), so `total_received`, converted to the company's home currency at each payment's exchange rate, counts only the payments returned.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -39,9 +39,11 @@ Runs a QuickBooks query on payments, filtered by customer and date received and 
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-**Month-End Reconciliation**: List last month's payments and the invoices each one settled.
+**Month-End Reconciliation**: List last month's payments and the invoices each was applied to, narrowing the dates if more than `limit` payments match.
 
 **Payment Received**: Confirm a customer's payment arrived before shipping their order.
+
+**Partial Payments**: Read each invoice a payment was applied to with Get QuickBooks Invoice to see what is still owed.
 <!-- END MANUAL -->
 
 ---

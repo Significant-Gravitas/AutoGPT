@@ -43,7 +43,9 @@ Runs a QuickBooks query on bills, filtered by status, vendor and due date and so
 <!-- MANUAL: use_case -->
 **Bills Due Soon**: List the unpaid bills due in the next seven days so they are paid on time.
 
-**Supplier Balance**: Total what is still owed to one vendor before placing a new order.
+**Supplier Balance**: Total what is still owed to one vendor before placing a new order, raising `limit` (100 by default, up to 1,000) when they have more bills, since `total_balance` counts only the bills returned.
+
+**Overdue Alerts**: Post the overdue bills to a team channel each morning.
 <!-- END MANUAL -->
 
 ---
@@ -55,7 +57,7 @@ Get one QuickBooks Online bill, with its lines, expense accounts and what is sti
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Reads one bill by its QuickBooks id, with its lines, the expense account each line is booked to, and its balance.
+Reads one bill by its QuickBooks id, with its lines and its balance. An account-based line names the expense account it is booked to (`account_name`), while an item-based line names its product or service, quantity and unit price instead. The id must be QuickBooks' own number for the bill, such as `130`, not the bill number; anything but digits is refused before QuickBooks is called.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -75,7 +77,9 @@ Reads one bill by its QuickBooks id, with its lines, the expense account each li
 <!-- MANUAL: use_case -->
 **Bill Review**: Read a bill's lines before approving it for payment.
 
-**Expense Coding**: Check which expense account each line was booked to.
+**Expense Coding**: Check which expense account each account-based line was booked to.
+
+**Payment Scheduling**: Read a bill's due date and what is still owed to schedule its payment.
 <!-- END MANUAL -->
 
 ---

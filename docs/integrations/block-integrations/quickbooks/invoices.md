@@ -17,7 +17,7 @@ Create a QuickBooks Online invoice for a customer from product or service lines,
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Creates the invoice through QuickBooks' API, working out each line's amount as quantity times unit price, and does not email it. With multicurrency on, the invoice is booked in the customer's currency at QuickBooks' exchange rate for the day, and the block fails if QuickBooks has no rate for that day.
+Creates the invoice through QuickBooks' API, working out each line's amount as quantity times unit price, and does not email it. `lines` needs at least one entry, each an `item_id` from Find QuickBooks Products and Services and a `unit_price` of 0 or more, with an optional `quantity` above 0 (default 1) and `description`, e.g. `{"item_id": "5", "quantity": 2, "unit_price": 275.00}`. With multicurrency on, the invoice is booked in the customer's currency at QuickBooks' exchange rate for the day, and the block fails if QuickBooks has no rate for that day.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -45,6 +45,8 @@ Creates the invoice through QuickBooks' API, working out each line's amount as q
 **Invoice on Completion**: Bill a customer when a job is marked done in another tool.
 
 **Monthly Services**: Invoice a fixed monthly service from a schedule.
+
+**Accepted Quotes**: Turn an accepted quote's lines into an invoice for the same customer.
 <!-- END MANUAL -->
 
 ---
@@ -56,7 +58,7 @@ Find QuickBooks Online invoices that are unpaid, overdue or paid, for one custom
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Runs a QuickBooks query on invoices, filtered by status, customer and due date and sorted by due date; an invoice number finds that one invoice whatever its status. The total owed is converted to the company's home currency at each invoice's exchange rate.
+Runs a QuickBooks query on invoices, filtered by status, customer and due date and sorted by due date; an invoice number finds that one invoice whatever its status. With no `status` set it finds unpaid invoices, and it returns at most `limit` (100 by default, up to 1,000), so `total_balance`, converted to the company's home currency at each invoice's exchange rate, counts only the invoices returned.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -83,6 +85,8 @@ Runs a QuickBooks query on invoices, filtered by status, customer and due date a
 **Overdue Follow-up**: List overdue invoices each morning and draft a reminder to each customer.
 
 **Receivables Snapshot**: Report what customers still owe, in the home currency.
+
+**Customer Statement**: List one customer's unpaid invoices to tell them what they owe.
 <!-- END MANUAL -->
 
 ---
@@ -115,6 +119,8 @@ Reads one invoice by its QuickBooks id, with its lines and its balance; QuickBoo
 **Customer Questions**: Read an invoice's lines to answer a customer asking what they were billed for.
 
 **Balance Check**: See what is still owed on one invoice before chasing it.
+
+**Repeat Invoices**: Copy an earlier invoice's lines into a new one with Create QuickBooks Invoice.
 <!-- END MANUAL -->
 
 ---
@@ -149,6 +155,8 @@ Asks QuickBooks to email the invoice; an address given here is where it goes, an
 **Create and Send**: Email an invoice as soon as Create QuickBooks Invoice makes it.
 
 **Resend**: Send an invoice again to a new address the customer gives.
+
+**Reminders**: Send an overdue invoice again from a reminder workflow.
 <!-- END MANUAL -->
 
 ---
