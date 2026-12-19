@@ -29,8 +29,9 @@
     "android": {
       "package": "co.agpt.autogpt.app",
       "adaptiveIcon": {
-        "backgroundColor": "#0B0B0D",
-        "foregroundImage": "./assets/images/icon.png"
+        "backgroundColor": "#000131",
+        "foregroundImage": "./assets/images/android-icon-foreground.png",
+        "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
       "permissions": [
