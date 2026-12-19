@@ -100,6 +100,8 @@ test.each([
     "an address in place of a code block's language",
     "```https://example.com/hidden\nconst a = 1;\n```",
   ],
+  // A list counts up from its first number, so "9." would show as "6.".
+  ["list numbers that skip", "5. Transfer the funds\n9. Close the account"],
 ])("markdown with %s shows as written", (_, ending) => {
   const body = `${LONG_MARKDOWN}\n\n${ending}`;
   const { container } = renderBody(body);

@@ -47,6 +47,14 @@ describe("hidesTextWhenRendered", () => {
       "an address in place of a code block's language",
       "```https://example.com/hidden\nconst a = 1;\n```",
     ],
+    ["list numbers that skip", "5. Transfer\n9. Wire"],
+    ["list numbers that repeat", "1. Transfer\n1. Wire"],
+    ["list numbers that skip in a quote", "> 3. Transfer\n> 7. Wire"],
+    [
+      "list numbers that skip in a list item",
+      "- Steps\n  1. Transfer\n  4. Wire",
+    ],
+    ["a first list number written with a zero in front", "05. Transfer"],
     [
       "a word that is no language in place of a code block's language",
       "~~~secret-note\nconst a = 1;\n~~~",
@@ -78,6 +86,9 @@ describe("hidesTextWhenRendered", () => {
       "```TypeScript\nconst a = 1;\n```",
     ],
     ["a code block that names no language", "```\nconst a = 1;\n```"],
+    ["list numbers that count up from one", "1. Transfer\n2. Wire\n3. Done"],
+    ["list numbers that count up from five", "5. Transfer\n6. Wire"],
+    ["list numbers that count up in a quote", "> 3) Transfer\n> 4) Wire"],
     // Raw HTML shows as written, in a table cell as anywhere.
     ["raw HTML", "| a | b |\n| - | - |\n| <!-- note --> | 2 |"],
     ["a row shorter than its header", "| a | b |\n| - | - |\n| 1 |"],
