@@ -77,7 +77,7 @@ def main() -> None:
 
     taken_from = None
     if args.command == "status":
-        args, taken_from = _status_options(args)
+        args, taken_from = _status_options_that_load(args)
     config = _config_or_exit(lambda: _build_config(args))
 
     if args.command == "auth":
@@ -627,6 +627,37 @@ def _already_running(pid: int | None) -> int:
         _print_launchagent_stopped("Stop the other one")
         return 0
     return 78
+
+
+def _status_options_that_load(args) -> tuple[Any, Path | None]:
+    """`_status_options`, where the settings taken from the entry load. Where
+    they don't (its config file no longer parses, or holds a value that is
+    not valid), that is said, naming the entry, and status answers by the
+    run's own options as it did before there was an entry: a report, not a
+    configuration error about a file the run never named."""
+    from .config import ConfigFileError
+    from .doctor import _printable
+
+    taken, taken_from = _status_options(args)
+    if taken_from is None:
+        return args, None
+    try:
+        _build_config(taken)
+    except ValidationError as exc:
+        error = exc.errors(include_input=False, include_context=False, include_url=False)[0]
+        why = f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+    except ConfigFileError as exc:
+        why = str(exc)
+    else:
+        return taken, taken_from
+    print(
+        _printable(
+            f"The start-at-login entry {taken_from} starts AutoGPT with settings that "
+            f"can't be read ({why}), so this answers for the AutoGPT this run names."
+        ),
+        file=sys.stderr,
+    )
+    return args, None
 
 
 def _status_options(args) -> tuple[Any, Path | None]:

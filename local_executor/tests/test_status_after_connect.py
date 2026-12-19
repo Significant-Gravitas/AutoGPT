@@ -491,7 +491,13 @@ def _an_entry_in_place(home: Path, config: Path | None, *before: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "entry", ["not read by this version", "for one chat", "naming a config file that is gone"]
+    "entry",
+    [
+        "not read by this version",
+        "for one chat",
+        "naming a config file that is gone",
+        "naming a config file that does not parse",
+    ],
 )
 def test_status_goes_by_its_own_options_where_the_entry_can_not_be_taken_over(
     home: Path,
@@ -508,13 +514,44 @@ def test_status_goes_by_its_own_options_where_the_entry_can_not_be_taken_over(
         _an_entry_in_place(home, None, *address, "--no-such-option", "x")
     elif entry == "for one chat":
         _an_entry_in_place(home, None, *address, "--session-id", "chat-1")
-    else:
+    elif entry == "naming a config file that is gone":
         _an_entry_in_place(home, tmp_path / "gone.toml", *address)
+    else:
+        broken = tmp_path / "broken.toml"
+        broken.write_text("platform_url = \n", encoding="utf-8")
+        _an_entry_in_place(home, broken)
 
     out = _the_whole_of_status(world, tmp_path, monkeypatch, capsys)
 
     assert f"Configured platform: {HOSTED_PLATFORM_URL}\n" in out
     assert "  No --platform-url given: this is the hosted default.\n" in out
+
+
+def test_status_says_when_the_entrys_settings_can_not_be_read(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An entry whose config file no longer parses ended a bare status with
+    a configuration error about a file the run never named. It now says what
+    is wrong with the entry and reports as before."""
+    world = _a_world(home, "linux", monkeypatch)
+    broken = tmp_path / "broken.toml"
+    broken.write_text("platform_url = \n", encoding="utf-8")
+    _an_entry_in_place(home, broken)
+    monkeypatch.setattr(install, "_current_platform_for_install", lambda: world.platform)
+    monkeypatch.setattr(install, "run_command", world.manager)
+    monkeypatch.setattr(cli.os, "getuid", lambda: UID, raising=False)
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "own"))
+    capsys.readouterr()
+
+    _the_command(monkeypatch, "status")
+
+    said = capsys.readouterr()
+    assert said.err.startswith("The start-at-login entry ")
+    assert "can't be read" in said.err
+    assert "This computer: " in said.out
 
 
 def test_status_says_when_the_address_is_the_hosted_default(
