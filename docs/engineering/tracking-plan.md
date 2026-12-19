@@ -910,6 +910,10 @@ platform.agpt.co. The marketing site's answer stays on agpt.co.
   takes an event's person properties from its own `$set`, so these events are
   right whatever order PostHog processes events in.
 - **What each answer records:**
+  - a browser sending Global Privacy Control (`navigator.globalPrivacyControl`
+    in the page, the `Sec-GPC: 1` header at sign-up and sign-in): `false`,
+    without a time (so as of now), whatever Cookiebot stored or implies, and
+    even before the visitor answers (`src/services/consent/global-privacy-control.ts`);
   - marketing allowed: `true`;
   - declined, or statistics only: `false`;
   - Cookiebot asking again over an answer it no longer accepts: `false`, given
