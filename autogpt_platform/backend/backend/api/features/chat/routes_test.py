@@ -4044,6 +4044,8 @@ def _mock_stream_queue_internals(
         mock_session = mocker.MagicMock()
         mock_session.id = "sess-1"
         mock_session.expert_id = None
+        # A chat in the user's personal organization.
+        mock_session.organization_id = None
         mock_session.archived_at = None
         mocker.patch(
             "backend.api.features.chat.routes._validate_and_get_session",
@@ -7727,9 +7729,10 @@ def _interview_follow_up(
         new_callable=AsyncMock,
     )
     return SimpleNamespace(
+        session=session,
         accepted=mocker.patch(
             f"{_ROUTES}.typed_message_accepted", new_callable=AsyncMock
-        )
+        ),
     )
 
 
