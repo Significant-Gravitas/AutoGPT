@@ -73,7 +73,7 @@ const GREETING = "Hi, I'm Otto, an AI. What do you do?";
 // Any stage of the wait after a call.
 const FINISHING_LINE =
   /^(Saving what you said|Reading it back|Building your plan)$/;
-const VOICE = "/api/proxy/api/onboarding/brain-dump/interview/voice";
+const VOICE = "/api/proxy/api/internal/onboarding/brain-dump/interview/voice";
 // What a call's `interview_ended` says of Otto's speech when no stats of it
 // were read.
 const NOT_LISTENED = {
@@ -285,7 +285,9 @@ vi.mock("@/app/api/__generated__/endpoints/onboarding/onboarding", () => ({
 }));
 
 vi.mock("@/app/api/__generated__/endpoints/credits/credits", () => ({
-  getGetSubscriptionStatusQueryKey: () => ["/api/credits/subscription"],
+  getGetSubscriptionStatusQueryKey: () => [
+    "/api/internal/credits/subscription",
+  ],
   useGetSubscriptionStatus: (opts: {
     query: { select: (res: { status: number; data: unknown }) => unknown };
   }) => ({
@@ -508,7 +510,7 @@ function handlers() {
         return undefined;
       },
     ),
-    http.get("/api/proxy/api/onboarding/brain-dump/interview", () => {
+    http.get("/api/proxy/api/internal/onboarding/brain-dump/interview", () => {
       typedReads += 1;
       return HttpResponse.json(NO_INTERVIEW);
     }),
@@ -519,7 +521,7 @@ function handlers() {
     getGetV2GetSessionMockHandler200(() => session()),
     getGetV2GetPendingMessagesMockHandler200({ messages: [], count: 0 }),
     http.post(
-      `${BACKEND}/api/chat/sessions/${SESSION_ID}/stream`,
+      `${BACKEND}/api/internal/chat/sessions/${SESSION_ID}/stream`,
       async ({ request }) => {
         if (turnAnswer) {
           return HttpResponse.json(turnAnswer.body ?? {}, {
@@ -567,7 +569,7 @@ function refuseCallStartOnce(answer: Answer) {
 function refuseTypedStartOnce(answer: Answer) {
   server.use(
     http.post(
-      "/api/proxy/api/onboarding/brain-dump/interview",
+      "/api/proxy/api/internal/onboarding/brain-dump/interview",
       () => {
         typedStartCount += 1;
         return HttpResponse.json(answer.body ?? {}, { status: answer.status });
@@ -579,8 +581,9 @@ function refuseTypedStartOnce(answer: Answer) {
 
 function refuseTypedFinish(answer: Answer) {
   server.use(
-    http.post("/api/proxy/api/onboarding/brain-dump/interview/finish", () =>
-      HttpResponse.json(answer.body ?? {}, { status: answer.status }),
+    http.post(
+      "/api/proxy/api/internal/onboarding/brain-dump/interview/finish",
+      () => HttpResponse.json(answer.body ?? {}, { status: answer.status }),
     ),
   );
 }
@@ -3101,12 +3104,15 @@ describe("onboarding interview by voice: one interview, typed or spoken", () => 
     "shows the choice with Skip when the person's typed interview %s",
     async (_case, answer: Answer) => {
       server.use(
-        http.get("/api/proxy/api/onboarding/brain-dump/interview", () => {
-          typedReads += 1;
-          return HttpResponse.json(answer.body ?? {}, {
-            status: answer.status,
-          });
-        }),
+        http.get(
+          "/api/proxy/api/internal/onboarding/brain-dump/interview",
+          () => {
+            typedReads += 1;
+            return HttpResponse.json(answer.body ?? {}, {
+              status: answer.status,
+            });
+          },
+        ),
       );
 
       render(<OnboardingPage />);
@@ -3125,10 +3131,13 @@ describe("onboarding interview by voice: one interview, typed or spoken", () => 
   it("opens the typed interview, with no choice and no word about the microphone, where a call cannot be offered", async () => {
     fakes.denyMicrophonePermission();
     server.use(
-      http.get("/api/proxy/api/onboarding/brain-dump/interview", () => {
-        typedReads += 1;
-        return HttpResponse.json({ ...NO_INTERVIEW, voice_available: false });
-      }),
+      http.get(
+        "/api/proxy/api/internal/onboarding/brain-dump/interview",
+        () => {
+          typedReads += 1;
+          return HttpResponse.json({ ...NO_INTERVIEW, voice_available: false });
+        },
+      ),
     );
 
     render(<OnboardingPage />);
@@ -4245,7 +4254,7 @@ describe("onboarding interview by voice: starting over", () => {
 
   it("returns to the typed ending and sends no start-over when the microphone is refused for a call asked for from it", async () => {
     server.use(
-      http.get("/api/proxy/api/onboarding/brain-dump/interview", () =>
+      http.get("/api/proxy/api/internal/onboarding/brain-dump/interview", () =>
         HttpResponse.json({
           ...NO_INTERVIEW,
           session_id: SESSION_ID,
@@ -4291,7 +4300,7 @@ describe("onboarding interview by voice: starting over", () => {
     const typedBodies: string[] = [];
     server.use(
       http.post(
-        "/api/proxy/api/onboarding/brain-dump/interview",
+        "/api/proxy/api/internal/onboarding/brain-dump/interview",
         async ({ request }) => {
           typedBodies.push(await request.text());
           return HttpResponse.json({
@@ -4372,7 +4381,7 @@ describe("onboarding interview by voice: starting over", () => {
 
   it("starts a call over a typed interview that is over", async () => {
     server.use(
-      http.get("/api/proxy/api/onboarding/brain-dump/interview", () =>
+      http.get("/api/proxy/api/internal/onboarding/brain-dump/interview", () =>
         HttpResponse.json({
           ...NO_INTERVIEW,
           session_id: SESSION_ID,
@@ -4411,7 +4420,7 @@ describe("onboarding interview by voice: starting over", () => {
 
   it("returns to the typed ending, with why, when a call asked for from it is refused", async () => {
     server.use(
-      http.get("/api/proxy/api/onboarding/brain-dump/interview", () =>
+      http.get("/api/proxy/api/internal/onboarding/brain-dump/interview", () =>
         HttpResponse.json({
           ...NO_INTERVIEW,
           session_id: SESSION_ID,
@@ -5821,7 +5830,7 @@ describe("onboarding interview by voice: Back from the typed interview", () => {
 
   it("goes to the previous step when the server cannot offer a call", async () => {
     server.use(
-      http.get("/api/proxy/api/onboarding/brain-dump/interview", () =>
+      http.get("/api/proxy/api/internal/onboarding/brain-dump/interview", () =>
         HttpResponse.json({ ...NO_INTERVIEW, voice_available: false }),
       ),
     );
@@ -5835,7 +5844,7 @@ describe("onboarding interview by voice: Back from the typed interview", () => {
 
   it("goes to the previous step once the typed interview is over", async () => {
     server.use(
-      http.get("/api/proxy/api/onboarding/brain-dump/interview", () =>
+      http.get("/api/proxy/api/internal/onboarding/brain-dump/interview", () =>
         HttpResponse.json({
           ...NO_INTERVIEW,
           session_id: SESSION_ID,
@@ -5957,8 +5966,9 @@ describe("onboarding interview by voice: what the step reports", () => {
 
     it("reports nothing when typing opens because the server cannot offer a call", async () => {
       server.use(
-        http.get("/api/proxy/api/onboarding/brain-dump/interview", () =>
-          HttpResponse.json({ ...NO_INTERVIEW, voice_available: false }),
+        http.get(
+          "/api/proxy/api/internal/onboarding/brain-dump/interview",
+          () => HttpResponse.json({ ...NO_INTERVIEW, voice_available: false }),
         ),
       );
       render(<OnboardingPage />);
@@ -6351,7 +6361,7 @@ describe("onboarding interview by voice: a spent voice budget from an ending's C
   // The typed interview, over, with a call offered from its ending.
   function typedInterviewOver() {
     server.use(
-      http.get("/api/proxy/api/onboarding/brain-dump/interview", () =>
+      http.get("/api/proxy/api/internal/onboarding/brain-dump/interview", () =>
         HttpResponse.json({
           ...NO_INTERVIEW,
           session_id: SESSION_ID,

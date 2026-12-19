@@ -45,3 +45,10 @@ def test_a_route_that_timed_out_once_differs():
         "|---|---|---|",
         "| `GET /slow` | None `timeout` | 200 `a` |",
     ]
+
+
+def test_a_route_compares_across_the_move_to_api_internal():
+    before = Recording(answers=[_answer("GET /api/orgs", 200, "a")])
+    after = Recording(answers=[_answer("GET /api/internal/orgs", 200, "a")])
+
+    assert diff(before, after).splitlines() == ["### orgs_off: 0 of 1 routes differ"]

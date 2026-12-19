@@ -57,13 +57,18 @@ describe("DesktopStreamRenderer", () => {
     }
     // The owner-bound preview link is root-relative so it works on any
     // origin the owner is signed in to, plain-http local stacks included.
-    expect(
-      desktopStreamRenderer.canRender({
-        ...streamValue,
-        url: "/api/proxy/api/desktop-preview?token=abc",
-        requires_auth: true,
-      }),
-    ).toBe(true);
+    for (const url of [
+      "/api/proxy/api/desktop-preview?token=abc",
+      "/api/proxy/api/internal/desktop-preview?token=abc",
+    ]) {
+      expect(
+        desktopStreamRenderer.canRender({
+          ...streamValue,
+          url,
+          requires_auth: true,
+        }),
+      ).toBe(true);
+    }
   });
 
   it("renders an interactive iframe pointing at the stream URL", () => {

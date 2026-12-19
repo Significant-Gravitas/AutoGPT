@@ -162,7 +162,7 @@ describe("useExperiment", () => {
 
   it("tells a read that failed from a user it did not enrol", async () => {
     server.use(
-      http.get("*/api/experiments/assignments/:experiment", () =>
+      http.get("*/api/internal/experiments/assignments/:experiment", () =>
         HttpResponse.json({ detail: "unavailable" }, { status: 500 }),
       ),
     );

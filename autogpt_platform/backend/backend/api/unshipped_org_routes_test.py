@@ -10,14 +10,14 @@ from starlette.routing import Match
 from backend.api.rest_api import app
 
 UNSHIPPED_REQUESTS = [
-    ("GET", "/api/transfers"),
-    ("POST", "/api/transfers"),
-    ("POST", "/api/transfers/transfer-1/approve"),
-    ("POST", "/api/transfers/transfer-1/reject"),
-    ("POST", "/api/transfers/transfer-1/execute"),
-    ("POST", "/api/orgs/org-1/convert"),
+    ("GET", "/api/internal/transfers"),
+    ("POST", "/api/internal/transfers"),
+    ("POST", "/api/internal/transfers/transfer-1/approve"),
+    ("POST", "/api/internal/transfers/transfer-1/reject"),
+    ("POST", "/api/internal/transfers/transfer-1/execute"),
+    ("POST", "/api/internal/orgs/org-1/convert"),
 ]
-UNSHIPPED_PATH = re.compile(r"^/api/(transfers(/|$)|orgs/\{[^}]+\}/convert$)")
+UNSHIPPED_PATH = re.compile(r"^/api/internal/(transfers(/|$)|orgs/\{[^}]+\}/convert$)")
 
 
 def test_transfers_and_convert_have_no_route() -> None:

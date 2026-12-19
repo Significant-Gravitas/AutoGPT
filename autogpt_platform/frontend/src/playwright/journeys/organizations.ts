@@ -82,7 +82,7 @@ export async function restoreOrgAccess(
       (owned) => owned.org_id === org.org_id,
     );
     if (!current || current.enabled === org.enabled) continue;
-    const url = `/api/proxy/api/admin/org-access/orgs/${org.org_id}`;
+    const url = `/api/proxy/api/internal/admin/org-access/orgs/${org.org_id}`;
     const problem = await problemOf(
       `switching organization ${org.org_id} back`,
       () =>
@@ -112,7 +112,7 @@ function firstLine(error: unknown) {
 
 function accessURL(user: JourneyUser) {
   if (!user.id) throw new Error(`no user id for ${user.email}`);
-  return `/api/proxy/api/admin/org-access/users/${user.id}`;
+  return `/api/proxy/api/internal/admin/org-access/users/${user.id}`;
 }
 
 export interface Org {
@@ -124,7 +124,7 @@ export interface Org {
 
 /** The organizations the signed-in user is in: what the account menu lists. */
 export async function listOrgs(page: Page) {
-  const response = await page.request.get("/api/proxy/api/orgs");
+  const response = await page.request.get("/api/proxy/api/internal/orgs");
   expect(response.ok(), `listing organizations: ${response.status()}`).toBe(
     true,
   );
@@ -231,7 +231,7 @@ SELECT id, name, slug, "isPersonal" AS is_personal FROM org`;
 /** What the API says to the signed-in user asking it to create a team
  * organization: refused while organizations are off for them. */
 export async function askToCreateOrg(page: Page, stamp: string) {
-  return page.request.post("/api/proxy/api/orgs", {
+  return page.request.post("/api/proxy/api/internal/orgs", {
     data: { name: `Journey org ${stamp}`, slug: `journey-org-${stamp}` },
   });
 }
@@ -266,7 +266,7 @@ export async function inOrg(page: Page, org: Org) {
   );
   const { token } = (await minted.json()) as { token: string };
   const headers = { Authorization: `Bearer ${token}`, "X-Org-Id": org.id };
-  const url = (path: string) => `${backendURL()}/api${path}`;
+  const url = (path: string) => `${backendURL()}/api/internal${path}`;
   return {
     org,
     get: (path: string) => page.request.get(url(path), { headers }),
@@ -317,7 +317,7 @@ export async function addMember(owner: OrgAPI, member: Person) {
   ).toBe(true);
   const { token } = (await invited.json()) as { token: string };
   const accepted = await member.page.request.post(
-    `/api/proxy/api/invitations/${token}/accept`,
+    `/api/proxy/api/internal/invitations/${token}/accept`,
   );
   expect(
     accepted.ok(),

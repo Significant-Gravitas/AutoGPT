@@ -50,14 +50,16 @@ const PRIVATE_TEAM = {
   orgId: COMPANY_ORG.id,
 };
 
-// The flags /api/feature-flags serves: organizations on, off, or no flag
+// The flags /api/internal/feature-flags serves: organizations on, off, or no flag
 // service at all (every flag its default).
 function serveOrgCreation(enabled: boolean | null) {
   const body =
     enabled === null
       ? { flags: {}, configured: false }
       : { flags: { [Flag.SHOW_ORG_SETTINGS]: enabled }, configured: true };
-  server.use(http.get("*/api/feature-flags", () => HttpResponse.json(body)));
+  server.use(
+    http.get("*/api/internal/feature-flags", () => HttpResponse.json(body)),
+  );
 }
 
 // Waits until the served flags are in the cache, so a check that the button

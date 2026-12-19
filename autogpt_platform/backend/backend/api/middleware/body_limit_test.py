@@ -48,7 +48,7 @@ async def test_a_signed_in_body_over_the_limit_is_refused_unparsed():
     limit = _default_limit()
     with _signed_in():
         sent = await _post(
-            "/api/graphs",
+            "/api/internal/graphs",
             [b"{", b" " * limit, b"}"],
             {"content-type": JSON, **CHUNKED, **VALID_TOKEN},
         )
@@ -89,7 +89,7 @@ async def test_an_upload_route_takes_a_multipart_body_above_the_default_limit():
     """Refused for its missing token, not its size: the whole body was let through."""
     body = [b"--x\r\n", b"A" * (_default_limit() + MiB)]
 
-    sent = await _post("/api/files/upload", body, {"content-type": MULTIPART})
+    sent = await _post("/api/internal/files/upload", body, {"content-type": MULTIPART})
 
     assert sent.status == 401
     assert sent.received == sum(map(len, body))
@@ -107,7 +107,7 @@ async def test_a_file_of_exactly_the_largest_allowed_size_fits_with_its_framing(
         b"\r\n--x--\r\n",
     ]
 
-    sent = await _post("/api/files/upload", body, {"content-type": MULTIPART})
+    sent = await _post("/api/internal/files/upload", body, {"content-type": MULTIPART})
 
     assert sent.status == 401
     assert sent.received == sum(map(len, body))
@@ -121,7 +121,7 @@ async def test_an_upload_route_refuses_a_body_that_is_not_multipart_unparsed(
     fields = b"a&" * 1024
     with _signed_in():
         sent = await _post(
-            "/api/files/upload",
+            "/api/internal/files/upload",
             [fields, fields],
             {"content-type": URLENCODED, **framing, **VALID_TOKEN},
         )
@@ -136,7 +136,7 @@ async def test_an_upload_route_refuses_a_body_that_is_not_multipart_unparsed(
 def test_an_upload_route_gives_no_allowance_to_a_type_that_only_starts_as_multipart():
     """``multipart/form-datax`` is not the type an upload takes, so it gets the
     allowance of a body that is not multipart, not the file-sized one."""
-    route = _routes()["/api/files/upload"]
+    route = _routes()["/api/internal/files/upload"]
     assert route_body_limit(_matched(route, MULTIPART)) == upload_body_limit()
     assert route_body_limit(_matched(route, NEARLY_MULTIPART)) == NOT_MULTIPART
 
@@ -145,14 +145,14 @@ def test_an_upload_route_gives_no_allowance_to_a_type_that_only_starts_as_multip
     "path,content_type,body,limit,cap",
     [
         (
-            "/api/oauth/token",
+            "/api/internal/oauth/token",
             URLENCODED,
             b"a&" * TOKEN_REQUEST_BODY_LIMIT,
             "body_bytes",
             TOKEN_REQUEST_BODY_LIMIT,
         ),
         (
-            "/api/files/upload",
+            "/api/internal/files/upload",
             URLENCODED,
             b"a&" * 1024,
             "multipart_required",
@@ -196,11 +196,11 @@ async def test_the_token_endpoint_refuses_a_form_larger_than_a_token_request_unp
     mocker: pytest_mock.MockFixture,
 ):
     parsed_field = mocker.spy(FormParser, "on_field_end")
-    route = _routes()["/api/oauth/token"]
+    route = _routes()["/api/internal/oauth/token"]
     assert route_body_limit(_matched(route, URLENCODED)) == TOKEN_REQUEST_BODY_LIMIT
 
     sent = await _post(
-        "/api/oauth/token",
+        "/api/internal/oauth/token",
         [b"a&" * (TOKEN_REQUEST_BODY_LIMIT // 2 + 1)],
         {"content-type": URLENCODED, **CHUNKED},
     )
@@ -229,12 +229,12 @@ async def test_a_mounted_app_that_bounds_its_own_bodies_answers_in_its_own_shape
 @pytest.mark.parametrize(
     "path",
     [
-        "/api/files/upload",
-        "/api/workspace/files/upload",
-        "/api/store/submissions/media",
-        "/api/skills/package",
-        "/api/oauth/apps/{app_id}/logo/upload",
-        "/api/onboarding/brain-dump/parts",
+        "/api/internal/files/upload",
+        "/api/internal/workspace/files/upload",
+        "/api/internal/store/submissions/media",
+        "/api/internal/skills/package",
+        "/api/internal/oauth/apps/{app_id}/logo/upload",
+        "/api/internal/onboarding/brain-dump/parts",
     ],
 )
 def test_every_upload_route_gets_room_for_its_file(path: str):
@@ -247,7 +247,9 @@ def test_every_upload_route_gets_room_for_its_file(path: str):
 
 
 def test_webhook_ingress_takes_the_largest_provider_payload():
-    route = _routes()["/api/integrations/{provider}/webhooks/{webhook_id}/ingress"]
+    route = _routes()[
+        "/api/internal/integrations/{provider}/webhooks/{webhook_id}/ingress"
+    ]
 
     assert route_body_limit(_matched(route, JSON)) == WEBHOOK_PAYLOAD_LIMIT
 

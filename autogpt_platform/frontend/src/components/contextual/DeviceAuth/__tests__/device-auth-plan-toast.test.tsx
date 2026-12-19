@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DeviceAuthConnectButton } from "../DeviceAuthConnectButton";
 
 const INITIATE_URL =
-  "http://localhost:3000/api/proxy/api/integrations/:provider/device-auth/initiate";
+  "http://localhost:3000/api/proxy/api/internal/integrations/:provider/device-auth/initiate";
 
 beforeEach(() => {
   server.use(

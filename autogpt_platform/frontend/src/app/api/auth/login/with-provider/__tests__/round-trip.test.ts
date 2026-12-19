@@ -145,10 +145,10 @@ async function startApp() {
   vi.stubEnv("AUTH_MICROSOFT_CLIENT_SECRET", "microsoft-client-secret"); // pragma: allowlist secret
   server.use(
     // Sign-in has clients of its own here, so it asks for no data scopes.
-    http.get("*/api/auth/sign-in-connection", () =>
+    http.get("*/api/internal/auth/sign-in-connection", () =>
       HttpResponse.json({ google: null, microsoft: null }),
     ),
-    http.post("*/api/auth/email/ban-record", () =>
+    http.post("*/api/internal/auth/email/ban-record", () =>
       HttpResponse.json({ banned: false }),
     ),
     http.post("https://oauth2.googleapis.com/token", () =>

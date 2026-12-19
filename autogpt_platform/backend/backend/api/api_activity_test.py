@@ -26,9 +26,9 @@ pytestmark = pytest.mark.skipif(
     not is_tcp_port_reachable(HOST, PORT), reason="needs a live Redis"
 )
 
-SESSION_PATH = "/api/experiments/assignments"
+SESSION_PATH = "/api/internal/experiments/assignments"
 # Resolves its caller through `get_optional_user_id`, and answers a signed-out one.
-OPTIONAL_SESSION_PATH = "/api/feature-flags"
+OPTIONAL_SESSION_PATH = "/api/internal/feature-flags"
 
 
 @pytest.fixture

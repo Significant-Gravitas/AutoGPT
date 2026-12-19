@@ -33,11 +33,11 @@ import { LAPTOP, STUDIO, WORKSTATION } from "./computers";
 // The "Run on" row on the real new chat page, with one, two or no computers
 // connected to the account.
 
-const PROXY = "http://localhost:3000/api/proxy/api";
+const PROXY = "http://localhost:3000/api/proxy/api/internal";
 const EXECUTORS_URL = `${PROXY}/copilot/executors`;
 const CREATE_CHAT_URL = `${PROXY}/chat/sessions`;
 const EXECUTOR_STATUS_URL = `${PROXY}/copilot/sessions/:sessionId/executor`;
-const STREAM_URL = `${TEST_BACKEND_BASE_URL}/api/chat/sessions/${TEST_SESSION_ID}/stream`;
+const STREAM_URL = `${TEST_BACKEND_BASE_URL}/api/internal/chat/sessions/${TEST_SESSION_ID}/stream`;
 const CHECK_INTERVAL_MS = 3_000;
 const PROJECTS_PATH = "/Users/ada/Projects";
 const ROOM_LEFT = {

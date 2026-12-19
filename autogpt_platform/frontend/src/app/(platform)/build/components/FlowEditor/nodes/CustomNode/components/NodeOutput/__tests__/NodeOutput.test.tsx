@@ -170,7 +170,7 @@ it("shows the files a block saved as images", () => {
       .getAllByRole("img", { name: "Image" })
       .map((image) => image.getAttribute("src")),
   ).toEqual([
-    "/api/proxy/api/workspace/files/file-1/download",
-    "/api/proxy/api/workspace/files/file-2/download",
+    "/api/proxy/api/internal/workspace/files/file-1/download",
+    "/api/proxy/api/internal/workspace/files/file-2/download",
   ]);
 });

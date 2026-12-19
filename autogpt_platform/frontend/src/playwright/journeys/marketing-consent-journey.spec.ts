@@ -239,7 +239,9 @@ test.describe("marketing consent on the PostHog person", () => {
       // An account set up before this browser answered holds no answer.
       const user = newJourneyUser();
       const userID = await signUpOnly(page, user);
-      const setUp = await page.request.post("/api/proxy/api/auth/user");
+      const setUp = await page.request.post(
+        "/api/proxy/api/internal/auth/user",
+      );
       expect(setUp.ok(), `account setup: ${setUp.status()}`).toBe(true);
       await page.context().clearCookies();
 
@@ -338,7 +340,7 @@ test.describe("marketing consent on the PostHog person", () => {
     // This browser still holds the older accept, and reports it again.
     const reported = page.waitForResponse(
       (response) =>
-        response.url().endsWith("/api/auth/user/cookie-consent") &&
+        response.url().endsWith("/api/internal/auth/user/cookie-consent") &&
         response.request().method() === "POST",
     );
     await page.reload();
@@ -373,7 +375,7 @@ test.describe("marketing consent on the PostHog person", () => {
       await answerBanner(admin.page, ALL);
       // ...and a report it sends as the user is refused.
       const sent = await admin.page.request.post(
-        "/api/proxy/api/auth/user/cookie-consent",
+        "/api/proxy/api/internal/auth/user/cookie-consent",
         {
           headers: { "X-Act-As-User-Id": userID },
           data: { marketing: true, answered_at: new Date().toISOString() },

@@ -20,7 +20,7 @@ import { resetMarketingConsentReportForTests } from "../useReportMarketingConsen
 // What a signed-in page tells the backend about the visitor's Cookiebot
 // marketing answer (marketing-consent-journey.spec.ts runs the same through
 // the whole stack). The request is the boundary: what reaches
-// POST /api/auth/user/cookie-consent, and when.
+// POST /api/internal/auth/user/cookie-consent, and when.
 
 const auth = vi.hoisted(() => ({ user: null as { id: string } | null }));
 
@@ -46,11 +46,14 @@ function storedAnswer(stamp: string, marketing: boolean, utc: number) {
 function captureReports(...statuses: number[]) {
   const bodies: unknown[] = [];
   server.use(
-    http.post("*/api/auth/user/cookie-consent", async ({ request }) => {
-      bodies.push(await request.json());
-      const status = statuses[bodies.length - 1] ?? statuses.at(-1) ?? 204;
-      return new HttpResponse(null, { status });
-    }),
+    http.post(
+      "*/api/internal/auth/user/cookie-consent",
+      async ({ request }) => {
+        bodies.push(await request.json());
+        const status = statuses[bodies.length - 1] ?? statuses.at(-1) ?? 204;
+        return new HttpResponse(null, { status });
+      },
+    ),
   );
   return bodies;
 }

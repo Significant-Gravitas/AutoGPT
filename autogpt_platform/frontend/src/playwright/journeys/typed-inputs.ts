@@ -77,7 +77,7 @@ export async function createTypedInputsAgent(
       sink_name: "value",
     })),
   };
-  const created = await page.request.post("/api/proxy/api/graphs", {
+  const created = await page.request.post("/api/proxy/api/internal/graphs", {
     headers: { "Content-Type": "application/json" },
     data: JSON.stringify({ source: "upload", graph }).replace(
       new RegExp(`"${EXACT_INTEGER}(-?\\d+)"`, "g"),
@@ -87,7 +87,7 @@ export async function createTypedInputsAgent(
   expect(created.ok(), `creating the workflow: ${created.status()}`).toBe(true);
   const { id: graphID } = (await created.json()) as { id: string };
   const library = await page.request.get(
-    `/api/proxy/api/library/agents/by-graph/${graphID}`,
+    `/api/proxy/api/internal/library/agents/by-graph/${graphID}`,
   );
   expect(library.ok(), `reading the Library agent: ${library.status()}`).toBe(
     true,
@@ -206,7 +206,7 @@ export async function uploadFile(
   const uploaded = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
-      new URL(response.url()).pathname.endsWith("/api/files/upload"),
+      new URL(response.url()).pathname.endsWith("/api/internal/files/upload"),
   );
   await dialog.locator('input[type="file"]').setInputFiles(file);
   const response = await uploaded;
@@ -252,7 +252,7 @@ export function isRunStart(graphID: string) {
   return (response: Response) =>
     response.request().method() === "POST" &&
     new URL(response.url()).pathname.includes(
-      `/api/graphs/${graphID}/execute/`,
+      `/api/internal/graphs/${graphID}/execute/`,
     );
 }
 
@@ -272,7 +272,7 @@ async function readRun(page: Page, agent: Agent, runID: string) {
 
 async function readRunText(page: Page, agent: Agent, runID: string) {
   const response = await page.request.get(
-    `/api/proxy/api/graphs/${agent.graphID}/executions/${runID}`,
+    `/api/proxy/api/internal/graphs/${agent.graphID}/executions/${runID}`,
   );
   expect(response.ok(), `reading the run: ${response.status()}`).toBe(true);
   return response.text();

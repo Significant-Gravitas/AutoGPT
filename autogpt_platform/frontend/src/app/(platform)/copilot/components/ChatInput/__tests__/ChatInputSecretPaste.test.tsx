@@ -139,7 +139,7 @@ describe("ChatInput secret warning", () => {
     const requests = { grants: [] as unknown[] };
     server.use(
       getGetV1ListCredentialsMockHandler([]),
-      http.post("*/api/integrations/github/credentials", () =>
+      http.post("*/api/internal/integrations/github/credentials", () =>
         HttpResponse.json(
           {
             id: "cred-github",
@@ -152,10 +152,13 @@ describe("ChatInput secret warning", () => {
           { status: 201 },
         ),
       ),
-      http.post("*/api/experts/:expertId/credentials", async ({ request }) => {
-        requests.grants.push(await request.json());
-        return HttpResponse.json([]);
-      }),
+      http.post(
+        "*/api/internal/experts/:expertId/credentials",
+        async ({ request }) => {
+          requests.grants.push(await request.json());
+          return HttpResponse.json([]);
+        },
+      ),
     );
     const user = userEvent.setup();
     render(
@@ -196,21 +199,24 @@ describe("ChatInput secret warning", () => {
     const saved: string[] = [];
     server.use(
       getGetV1ListCredentialsMockHandler([]),
-      http.post("*/api/integrations/github/credentials", async (info) => {
-        const body = (await info.request.json()) as { api_key: string };
-        saved.push(body.api_key);
-        return HttpResponse.json(
-          {
-            id: `cred-${saved.length}`,
-            provider: "github",
-            type: "api_key",
-            title: `Token ${saved.length}`,
-            scopes: null,
-            username: null,
-          },
-          { status: 201 },
-        );
-      }),
+      http.post(
+        "*/api/internal/integrations/github/credentials",
+        async (info) => {
+          const body = (await info.request.json()) as { api_key: string };
+          saved.push(body.api_key);
+          return HttpResponse.json(
+            {
+              id: `cred-${saved.length}`,
+              provider: "github",
+              type: "api_key",
+              title: `Token ${saved.length}`,
+              scopes: null,
+              username: null,
+            },
+            { status: 201 },
+          );
+        },
+      ),
     );
     const user = userEvent.setup();
     render(<ChatInput onSend={vi.fn()} />);

@@ -21,7 +21,7 @@ from backend.util.test import SpinTestServer
 # These read the real grants (see `no_org_access_grants` in the conftest).
 pytestmark = pytest.mark.real_org_access
 
-ACCESS = "/api/admin/org-access"
+ACCESS = "/api/internal/admin/org-access"
 REFUSED = "Organization collaboration is not enabled for this account"
 
 
@@ -131,7 +131,7 @@ async def test_an_admin_switches_an_account_and_its_organization_on_and_off(
 ):
     owner = await _account("owner")
     admin = await _account("admin", role="admin")
-    orgs_before = await _as(client, owner, "GET", "/api/orgs")
+    orgs_before = await _as(client, owner, "GET", "/api/internal/orgs")
     assert orgs_before.status_code == 200, orgs_before.text
 
     granted = await _as(
@@ -151,7 +151,7 @@ async def test_an_admin_switches_an_account_and_its_organization_on_and_off(
     assert [g["user_id"] for g in listed.json()["grants"]] == [owner.user_id]
 
     # With only its personal organization, it lists that one as before.
-    orgs_after = await _as(client, owner, "GET", "/api/orgs")
+    orgs_after = await _as(client, owner, "GET", "/api/internal/orgs")
     assert orgs_after.json() == orgs_before.json()
 
     # A team organization the granted account makes is switched on at once.
@@ -212,7 +212,7 @@ async def test_a_grant_turns_organizations_on_for_an_account_and_the_people_it_i
     new_org = {"name": "Acme", "slug": f"acme-{uuid.uuid4().hex[:8]}"}
 
     # Off by default: the API refuses to make one.
-    refused = await _as(client, owner, "POST", "/api/orgs", json=new_org)
+    refused = await _as(client, owner, "POST", "/api/internal/orgs", json=new_org)
     assert refused.status_code == 403, refused.text
 
     granted = await _as(
@@ -221,7 +221,7 @@ async def test_a_grant_turns_organizations_on_for_an_account_and_the_people_it_i
     assert granted.status_code == 200, granted.text
 
     # On: the owner makes a team organization and invites someone...
-    created = await _as(client, owner, "POST", "/api/orgs", json=new_org)
+    created = await _as(client, owner, "POST", "/api/internal/orgs", json=new_org)
     assert created.status_code == 200, created.text
     org_id = created.json()["id"]
     in_org = {"X-Org-Id": org_id}
@@ -229,7 +229,7 @@ async def test_a_grant_turns_organizations_on_for_an_account_and_the_people_it_i
         client,
         owner,
         "POST",
-        f"/api/orgs/{org_id}/invitations",
+        f"/api/internal/orgs/{org_id}/invitations",
         json={"email": invitee.email},
         headers=in_org,
     )
@@ -238,19 +238,21 @@ async def test_a_grant_turns_organizations_on_for_an_account_and_the_people_it_i
         client,
         owner,
         "POST",
-        f"/api/orgs/{org_id}/workspaces",
+        f"/api/internal/orgs/{org_id}/workspaces",
         json={"name": "Projects", "join_policy": "OPEN"},
         headers=in_org,
     )
     assert team.status_code == 200, team.text
-    team_url = f"/api/orgs/{org_id}/workspaces/{team.json()['id']}"
+    team_url = f"/api/internal/orgs/{org_id}/workspaces/{team.json()['id']}"
     # ...who gets organizations from it: they join it, and act in it.
     token = invited.json()["token"]
-    accepted = await _as(client, invitee, "POST", f"/api/invitations/{token}/accept")
+    accepted = await _as(
+        client, invitee, "POST", f"/api/internal/invitations/{token}/accept"
+    )
     assert accepted.status_code == 200, accepted.text
     joined = await _as(client, invitee, "POST", f"{team_url}/join", headers=in_org)
     assert joined.status_code == 200, joined.text
-    members = f"/api/orgs/{org_id}/members"
+    members = f"/api/internal/orgs/{org_id}/members"
     seen = await _as(client, invitee, "GET", members, headers=in_org)
     assert seen.status_code == 200, seen.text
 
@@ -261,7 +263,7 @@ async def test_a_grant_turns_organizations_on_for_an_account_and_the_people_it_i
     for account in (owner, invitee):
         off = await _as(client, account, "GET", members, headers=in_org)
         assert (off.status_code, off.json()["detail"]) == (403, REFUSED)
-        listed = await _as(client, account, "GET", "/api/orgs")
+        listed = await _as(client, account, "GET", "/api/internal/orgs")
         assert [org["is_personal"] for org in listed.json()] == [True]
     # ...and the invitee can still leave.
     left = await _as(client, invitee, "POST", f"{team_url}/leave", headers=in_org)
@@ -277,15 +279,15 @@ async def test_a_revoke_turns_an_account_off_at_once(
     is already taken, so the create fails after the gate and makes nothing."""
     owner = await _account("owner")
     admin = await _account("admin", role="admin")
-    listed = await _as(client, owner, "GET", "/api/orgs")
+    listed = await _as(client, owner, "GET", "/api/internal/orgs")
     taken = {"name": "Taken", "slug": listed.json()[0]["slug"]}
 
     await _as(client, admin, "PUT", f"{ACCESS}/users/{owner.user_id}", json={})
-    let_through = await _as(client, owner, "POST", "/api/orgs", json=taken)
+    let_through = await _as(client, owner, "POST", "/api/internal/orgs", json=taken)
     assert let_through.status_code == 400, let_through.text
 
     await _as(client, admin, "DELETE", f"{ACCESS}/users/{owner.user_id}")
-    refused = await _as(client, owner, "POST", "/api/orgs", json=taken)
+    refused = await _as(client, owner, "POST", "/api/internal/orgs", json=taken)
     assert refused.status_code == 403, refused.text
 
 

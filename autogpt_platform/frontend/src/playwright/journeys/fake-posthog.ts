@@ -104,7 +104,7 @@ export async function waitForEvents(
 
 /**
  * Waits until everything the backend sent for the person before now has
- * arrived. Asking for the account again (`POST /api/auth/user`, as a sign-in
+ * arrived. Asking for the account again (`POST /api/internal/auth/user`, as a sign-in
  * does) sends the person's tier, after their stored marketing_consent if they
  * have one, behind anything the backend queued earlier, on the same client
  * and in order, so once that `$set` is in, so is the rest. Not while `page`
@@ -115,7 +115,7 @@ export async function untilReceived(page: Page, userID: string) {
     await receivedEvents(userID),
     "subscription_tier",
   ).length;
-  const response = await page.request.post("/api/proxy/api/auth/user");
+  const response = await page.request.post("/api/proxy/api/internal/auth/user");
   expect(
     response.ok(),
     `asking for the account again: ${response.status()}`,
