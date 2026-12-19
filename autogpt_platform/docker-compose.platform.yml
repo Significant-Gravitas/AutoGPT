@@ -416,6 +416,11 @@ services:
       <<: *backend-env
       CODEX_TEMP_ROOT: /run/autogpt-codex
       PYTHONUNBUFFERED: "1"
+      # glibc keeps memory freed in each heap it gives a thread, so loading
+      # long chats on many threads holds on to far more than is in use. To
+      # change the number of heaps, set this in autogpt_platform/.env; 0 is
+      # glibc's own default.
+      MALLOC_ARENA_MAX: ${COPILOT_MALLOC_ARENA_MAX:-2}
     tmpfs: *codex-tmpfs
     # Metrics only. Reachable from the other containers, not from the host.
     expose:
