@@ -1562,10 +1562,15 @@ async def stop_graph_execution(
     Stop a graph execution and optionally all its child executions.
 
     Mechanism:
-    1. Set the cancel event for this execution
-    2. If cascade=True, recursively stop all child executions
+    1. Read the execution as its user sees it: one they can't see is
+       `NotFoundError`, and gets no cancel. Then send its cancel. It needs
+       nothing but the execution's ID, so nothing about its children can hold
+       it up or keep it from going out.
+    2. If cascade=True, recursively stop the child executions that haven't
+       finished (`_stop_unfinished_children`).
     3. Graph executor's cancel handler thread detects the event, terminates workers,
-       reinitializes worker pool, and returns.
+       reinitializes worker pool, and returns. A node it stops that runs a child
+       execution stops that child too (`AgentExecutorBlock._stop`).
     4. Update execution statuses in DB and set `error` outputs to `"TERMINATED"`.
 
     A run that no executor has started (QUEUED, INCOMPLETE or REVIEW) is
@@ -1585,29 +1590,10 @@ async def stop_graph_execution(
         raise NotFoundError(f"Graph execution #{graph_exec_id} not found.")
     queue_client = await get_async_execution_queue()
 
-    # First, stop the child runs that haven't finished if cascading
-    if cascade:
-        child_ids = await _get_unfinished_child_execution_ids(graph_exec_id)
-        logger.info(
-            f"Stopping {len(child_ids)} unfinished child executions of execution "
-            f"{graph_exec_id}"
-        )
-        await gather_bounded(
-            (
-                stop_graph_execution(
-                    user_id=user_id,
-                    graph_exec_id=child_id,
-                    wait_timeout=min(wait_timeout, CHILD_STOP_WAIT_SECONDS),
-                    cascade=True,  # Recursively cascade to grandchildren
-                )
-                for child_id in child_ids
-            ),
-            CHILD_STOP_CONCURRENCY,
-            return_exceptions=True,  # Don't fail parent stop if child stop fails
-        )
-
-    # Now stop this execution
     await _publish_cancel(queue_client, graph_exec_id)
+
+    if cascade:
+        await _stop_unfinished_children(user_id, graph_exec_id, wait_timeout)
 
     if not wait_timeout:
         return
@@ -1688,6 +1674,43 @@ async def stop_graph_execution(
     raise TimeoutError(
         f"Workflow run #{graph_exec_id} will need to take longer than {wait_timeout} seconds to stop. "
         f"You can check the status of the execution in the UI or try again later."
+    )
+
+
+async def _stop_unfinished_children(
+    user_id: str, graph_exec_id: str, wait_timeout: float
+) -> None:
+    """Stop the run's child runs that haven't finished, running ones first, a
+    few at a time; a child that fails to stop doesn't fail the run's stop.
+    The run's own cancel has gone out by now, so a failure to find its
+    children is reported rather than raised: once the run's executor has the
+    cancel, it stops the children its running nodes started
+    (`AgentExecutorBlock._stop`)."""
+    try:
+        child_ids = await _get_unfinished_child_execution_ids(graph_exec_id)
+    except Exception:
+        logger.warning(
+            f"Could not look up the unfinished child runs of run #{graph_exec_id} "
+            "to stop them; its own cancel has gone out",
+            exc_info=True,
+        )
+        return
+    logger.info(
+        f"Stopping {len(child_ids)} unfinished child executions of execution "
+        f"{graph_exec_id}"
+    )
+    await gather_bounded(
+        (
+            stop_graph_execution(
+                user_id=user_id,
+                graph_exec_id=child_id,
+                wait_timeout=min(wait_timeout, CHILD_STOP_WAIT_SECONDS),
+                cascade=True,  # Recursively cascade to grandchildren
+            )
+            for child_id in child_ids
+        ),
+        CHILD_STOP_CONCURRENCY,
+        return_exceptions=True,  # Don't fail parent stop if child stop fails
     )
 
 

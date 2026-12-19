@@ -38,6 +38,14 @@ def _no_ended_org_plans(mocker):
 
 
 @pytest.fixture(autouse=True)
+def _no_shadow_judges(mocker):
+    """No judge runs beside the action gate's shadow unless a test says so:
+    they call real models in the background, past the test's end. Tests of
+    them patch ``shadow_arms.rates`` back themselves."""
+    mocker.patch("backend.copilot.gate.shadow_arms.rates", return_value={})
+
+
+@pytest.fixture(autouse=True)
 def _no_cli_prelaunch(mocker):
     """No turn spawns a real CLI ahead of its query unless a test says so: a
     mocked ``ClaudeSDKClient`` would take the process and never stop it.

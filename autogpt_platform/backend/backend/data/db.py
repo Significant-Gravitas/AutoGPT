@@ -73,10 +73,11 @@ prisma = _ThreadBoundPrisma(
 
 def bound_pool_wait(seconds: int) -> None:
     """This process's queries wait at most *seconds* for a pooled connection,
-    whatever ``DB_POOL_TIMEOUT`` says, then raise `DatabasePoolBusyError`. For
-    the database manager, whose callers ask again. The client reads its URL as
-    it connects (`Prisma._prepare_connect_args`), so one already connected
-    keeps its wait until it connects again.
+    whatever ``DB_POOL_TIMEOUT`` says, then fail, answered busy while the call
+    has started no write (`backend.data.db_errors`). For the database manager,
+    whose callers ask again on a busy answer. The client reads its URL as it
+    connects (`Prisma._prepare_connect_args`), so one already connected keeps
+    its wait until it connects again.
 
     It sets the client's ``_datasource``, which Prisma keeps private: its
     ``connect`` takes no URL, and this shared client is built at import,

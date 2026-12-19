@@ -45,7 +45,6 @@ _HANG_CAP_COUNTS = {
     "backend/backend/api/features/account_deletion/scheduled_work_test.py": 4,
     "backend/backend/api/features/experts/memory_schedule_hooks_test.py": 1,
     "backend/backend/api/features/onboarding_dump/rate_limit_test.py": 1,
-    "backend/backend/api/features/onboarding_dump/service_test.py": 2,
     "backend/backend/api/middleware/compression_test.py": 1,
     "backend/backend/api/ws_auth_transport_test.py": 3,
     "backend/backend/blocks/conductor/test_account_reads.py": 1,

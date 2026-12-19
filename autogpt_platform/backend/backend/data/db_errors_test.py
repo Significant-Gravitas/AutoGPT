@@ -6,6 +6,7 @@ recorded; the client, the database manager and its RPC client are the real
 ones."""
 
 import asyncio
+import inspect
 import json
 import logging
 from collections.abc import AsyncIterator, Iterator
@@ -14,10 +15,16 @@ from typing import Any, cast
 
 import httpx
 import pytest
+from prisma import Prisma
+from prisma._builder import METHOD_OPERATION_MAPPING
 from prisma.errors import DataError, PrismaError, RawQueryError, UniqueViolationError
 
 from backend.data import db
-from backend.data.db_errors import DatabaseConnectionError, DatabasePoolBusyError
+from backend.data.db_errors import (
+    _WRITE_METHODS,
+    DatabaseConnectionError,
+    RetryablePrisma,
+)
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
 from backend.util import retry as retry_module
 from backend.util import service as service_module
@@ -93,12 +100,6 @@ QUOTES_TERMINATED = _query_failed(
     "22023", f'time zone "{_LOOKS_TERMINATED}" not recognized', "ERROR"
 )
 DUPLICATE = _engine_error("P2002", "Unique constraint failed on the fields: (`id`)")
-POOL_WAITED_OUT = _engine_error(
-    "P2024",
-    "Timed out fetching a new connection from the connection pool. "
-    "(Current connection pool timeout: 10, connection limit: 5)",
-    {"connection_limit": 5, "timeout": 10},
-)
 NO_ROW = {"data": {"result": None}}
 
 
@@ -168,8 +169,6 @@ NO_ROW = {"data": {"result": None}}
             id="statement-timeout-raw",
         ),
         pytest.param(DUPLICATE, UniqueViolationError, id="P2002-null-meta"),
-        # No connection came free: the query never ran.
-        pytest.param(POOL_WAITED_OUT, DatabasePoolBusyError, id="P2024"),
     ],
 )
 async def test_a_query_raises_what_the_engine_answered(answer, raised):
@@ -198,9 +197,6 @@ async def test_an_answer_without_errors_is_returned_as_before():
         # dead pooled connection back (P1017), and the next one a new connection.
         pytest.param([TERMINATED_RAW, CLOSED], id="backend-terminated-raw"),
         pytest.param([TERMINATED_IN_GERMAN, CLOSED], id="backend-terminated-german"),
-        # Not dropped, but never run: the pool had no connection free for it,
-        # and the manager answers it as busy.
-        pytest.param([POOL_WAITED_OUT], id="P2024"),
     ],
 )
 async def test_the_database_manager_client_retries_a_query_the_database_dropped(
@@ -219,24 +215,6 @@ async def test_the_database_manager_client_retries_a_query_the_database_dropped(
     failures = [r for r in service_logs if "failed" in r.getMessage()]
     assert [r.levelno for r in failures] == [logging.WARNING] * len(dropped)
     assert all(r.exc_info is None for r in failures)
-
-
-async def test_the_database_manager_client_stops_asking_a_busy_pool_after_a_few_tries(
-    monkeypatch, no_retry_wait
-):
-    """Each try that finds no pooled connection held the manager for the
-    pool's whole wait: the client asks again only a few times
-    (`SCOPE_LOCKS_BUSY_ATTEMPTS`), as for a busy lock, and then raises."""
-    busy_pool = [POOL_WAITED_OUT] * (service_module.SCOPE_LOCKS_BUSY_ATTEMPTS + 2)
-
-    async with _database_manager_answering(monkeypatch, *busy_pool, NO_ROW) as (
-        client,
-        statuses,
-    ):
-        with pytest.raises(DatabasePoolBusyError):
-            await client.is_auth_session_active("session-1", "user-1")
-
-    assert statuses == [503] * service_module.SCOPE_LOCKS_BUSY_ATTEMPTS
 
 
 @pytest.mark.parametrize(
@@ -348,3 +326,40 @@ async def _database_manager_answering(
         finally:
             db.prisma._internal_engine = previous
             await inner.aclose()
+
+
+def test_the_prisma_internals_the_database_layer_builds_on_are_still_there():
+    """Prisma keeps these private, and an upgrade can change them unannounced:
+    this test fails then, where the database layer would quietly stop doing
+    what rests on them.
+
+    - Every query a client sends goes through ``_execute(method=...)``, where
+      `RetryablePrisma` notes the writes of the call being answered: those of
+      the methods Prisma sends as mutations (``query_first`` is sent as a
+      ``query_raw``).
+    - A client connects with the datasource in ``_datasource``, which
+      `db.bound_pool_wait` sets before the database manager connects."""
+    client = RetryablePrisma()
+    client._datasource = {"url": "postgresql://pinned/db?pool_timeout=10"}
+    _, datasources = client._prepare_connect_args()
+    sent_as_mutations = {
+        method
+        for method, operation in METHOD_OPERATION_MAPPING.items()
+        if operation == "mutation"
+    }
+
+    assert {
+        "_execute's keywords": set(inspect.signature(Prisma._execute).parameters),
+        "the datasource it connects with": [ds["url"] for ds in datasources or ()],
+        "the writes it notes": _WRITE_METHODS,
+    } == {
+        "_execute's keywords": {
+            "self",
+            "method",
+            "arguments",
+            "model",
+            "root_selection",
+        },
+        "the datasource it connects with": ["postgresql://pinned/db?pool_timeout=10"],
+        "the writes it notes": sent_as_mutations - {"query_first"},
+    }

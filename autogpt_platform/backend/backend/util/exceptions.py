@@ -219,6 +219,15 @@ class InsufficientBalanceError(ValueError):
         return self.message
 
 
+class TopUpActivationUnconfirmedError(Exception):
+    """A top-up's payment went through, but whether its credits were made
+    active could not be confirmed: the database stayed out of reach for every
+    try (`backend.data.credit`), and a try whose connection was lost may have
+    made them active all the same. The message names the payment and the
+    transaction, for whoever settles them. Never sent again: a call that
+    raised it has already been given every try it gets."""
+
+
 class UserPaywalledError(Exception):
     """User has no entitlement to run a paywalled feature (NO_TIER tier
     + ``ENABLE_PLATFORM_PAYMENT`` on).

@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from tenacity import (
     RetryCallState,
+    RetryError,
     retry,
     retry_if_exception,
     retry_if_not_exception_type,
@@ -88,6 +89,9 @@ def send_critical_alert_in_background(message: str) -> threading.Thread:
     def send() -> None:
         notifications = None
         try:
+            # Imported here, as `send_rate_limited_discord_alert` does: the
+            # clients import `backend.util.cache_redis` (through
+            # `backend.util.cache`), which imports this module.
             from backend.util.clients import get_notification_manager_client
             from backend.util.metrics import DiscordChannel
 
@@ -228,7 +232,7 @@ def create_retry_decorator(
         retry_on = retry_if_exception(retry_if)
     retry_error_callback = None
     if gave_up is not None:
-        retry_error_callback = _raising_after(gave_up)
+        retry_error_callback = _raising_after(gave_up, reraise)
 
     def decorator(func):
         # Pick the interruptible sleep matching the wrapped function so a
@@ -261,11 +265,12 @@ def create_retry_decorator(
 
 
 def _raising_after(
-    gave_up: Callable[[RetryCallState], None],
+    gave_up: Callable[[RetryCallState], None], reraise: bool
 ) -> Callable[[RetryCallState], NoReturn]:
-    """Tenacity's callback for retries a stop ended: *gave_up*, then the last
-    attempt's error raised as it would have been without the callback. A
-    failure of *gave_up* is logged and never replaces that error."""
+    """Tenacity's callback for retries a stop ended: *gave_up*, then what
+    tenacity raises without the callback: the last attempt's error, or, with
+    *reraise* off, a ``RetryError`` holding it. A failure of *gave_up* is
+    logged and never replaces it."""
 
     def callback(retry_state: RetryCallState) -> NoReturn:
         try:
@@ -273,8 +278,12 @@ def _raising_after(
         except Exception as error:
             logger.warning(f"Reporting a retry that gave up failed: {error}")
         outcome = retry_state.outcome
-        assert outcome is not None and outcome.failed
-        raise outcome.exception()  # type: ignore[misc]
+        last = outcome.exception() if outcome is not None else None
+        if outcome is None or not outcome.failed or last is None:
+            raise RuntimeError("A retry ended by its stop left no error to raise")
+        if reraise:
+            raise last
+        raise RetryError(outcome) from last
 
     return callback
 

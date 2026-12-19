@@ -427,7 +427,7 @@ async def test_a_lock_still_held_is_asked_again_only_a_few_times(probe):
         with acting_for("user-1", "org-1", "team-1", "execute"):
             await probe.client.probe_write(5)
 
-    assert service_module.SCOPE_LOCKS_BUSY_ATTEMPTS == 3
+    assert service_module.BUSY_ANSWER_ATTEMPTS == 3
     assert probe.transport.statuses == [503, 503, 503]
     assert _events.count("write 5") == 0
 

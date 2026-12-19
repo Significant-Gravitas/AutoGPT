@@ -211,6 +211,7 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
     # Reasoning is mandatory; ``minimal`` is the lowest effort each takes.
     "google/gemini-3.5-flash": "minimal",
     "google/gemini-3.5-flash-lite": "minimal",
+    "google/gemini-helium": "minimal",
     "meta/muse-ember": "minimal",
     "meta/muse-spark-1.3": "minimal",
     "meta/muse-spark-1.3-contributor": "minimal",

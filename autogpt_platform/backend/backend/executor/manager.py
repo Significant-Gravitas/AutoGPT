@@ -474,7 +474,7 @@ KNOWN_GRAPH_EXECUTION_ERRORS = (
 )
 
 # What a node says when a change kept its scope's locks held through every try
-# of its pre-flight charge (`SCOPE_LOCKS_BUSY_ATTEMPTS` in backend.util.service).
+# of its pre-flight charge (`BUSY_ANSWER_ATTEMPTS` in backend.util.service).
 # The spend held up never happens, so the run can simply be started again.
 LOCKS_HELD_AT_BILLING = (
     "This step didn't start because a change to this workspace was still being "

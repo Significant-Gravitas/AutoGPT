@@ -2839,9 +2839,11 @@ class TestStreamChatCompletionRetryIntegration:
     async def test_a_database_failure_inside_an_attempt_starts_no_other(self, failure):
         """How the stream loop takes a database failure, raised here by the SDK
         query itself: it ends the turn with a stream error and starts no other
-        attempt, which would send the turn to the model again. Such a failure
-        reaches an attempt once the database manager's client stops sending
-        a call again (`backend.util.service`)."""
+        attempt, which would send the turn to the model again. The database
+        manager's client sends a call again only for a lost answer or an "ask
+        again" (`backend.util.service`), such as busy locks, until its
+        deadline or busy limit; past those, and for any other database
+        failure, the failure reaches the attempt."""
         session = self._make_session()
         attempts = 0
 

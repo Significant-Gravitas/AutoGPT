@@ -22,6 +22,7 @@ import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import {
+  emptyRequiredDates,
   emptyRequiredNumbers,
   missingInputsToast,
   readFormValues,
@@ -172,7 +173,9 @@ export function useSelectedTemplateView({
   function readInputs(mergedOver?: Record<string, unknown>) {
     const missing = [
       ...emptyRequiredNumbers(inputSchema, inputs),
+      ...emptyRequiredDates(inputSchema, inputs),
       ...emptyRequiredNumbers(triggerConfigSchema, triggerConfig),
+      ...emptyRequiredDates(triggerConfigSchema, triggerConfig),
     ];
     if (missing.length > 0) {
       toast(missingInputsToast(missing));

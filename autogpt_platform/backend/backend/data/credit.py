@@ -37,7 +37,7 @@ from backend.data.credit_history import get_credit_history
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.db_errors import (
     UNIQUE_VIOLATION,
-    DatabaseConnectionError,
+    database_out_of_reach,
     sqlstate,
 )
 from backend.data.includes import MAX_CREDIT_REFUND_REQUESTS_FETCH
@@ -90,6 +90,7 @@ from backend.util.exceptions import (
     InsufficientBalanceError,
     NotAuthorizedError,
     NotFoundError,
+    TopUpActivationUnconfirmedError,
 )
 from backend.util.feature_flag import Flag, get_feature_flag_value
 from backend.util.json import SafeJson, dumps
@@ -110,15 +111,28 @@ if api_base := api_base_override(
 ):
     stripe.api_base = api_base
 logger = logging.getLogger(__name__)
-# Enabling a transaction is asked again only when its query's connection
-# was lost, refused or timed out (`DatabaseConnectionError`): a process with
-# its own database calls it with no retrying client around it, and anything
-# else it raises is its answer. It is safe to repeat: it enables only an
-# inactive transaction, so one its first try enabled is left as it is.
-_asked_again_on_a_lost_connection = create_retry_decorator(
-    max_attempts=5,
+# Enabling a credit transaction is safe to repeat: it enables only an inactive
+# transaction, so one an earlier try enabled is left as it is. A top-up enables
+# its transaction after its payment is taken, so it is tried again while the
+# database is out of reach (`database_out_of_reach`): its connection lost, or
+# no pooled connection free, whether answered busy or, after its call's
+# earlier writes, as Prisma's own error. Anything else it raises is its answer.
+# It takes at most `ENABLE_TRANSACTION_ATTEMPTS` tries, each waiting at most
+# its process's pool wait for a connection, with at most
+# `ENABLE_TRANSACTION_MAX_WAIT_SECONDS` between them: in the database manager,
+# whose pool wait is 10 s, 66 s besides the queries' own time, well inside its
+# clients' 300 s call timeout, so none of them sends the call again on top
+# (`credit_enable_retry_test` keeps it inside).
+# Out of tries, it raises `TopUpActivationUnconfirmedError`, which no client
+# sends again: a try whose connection was lost may have made the transaction
+# active all the same, so whether it is active is left to whoever settles it.
+ENABLE_TRANSACTION_ATTEMPTS = 5
+ENABLE_TRANSACTION_MAX_WAIT_SECONDS = 4.0
+_tried_while_the_database_is_out_of_reach = create_retry_decorator(
+    max_attempts=ENABLE_TRANSACTION_ATTEMPTS,
+    max_wait=ENABLE_TRANSACTION_MAX_WAIT_SECONDS,
     context="Enabling a credit transaction",
-    retry_if=lambda error: isinstance(error, DatabaseConnectionError),
+    retry_if=database_out_of_reach,
 )
 base_url = settings.config.frontend_base_url or settings.config.platform_base_url
 
@@ -532,13 +546,44 @@ class UserCreditBase(ABC):
 
         return snapshot_balance, snapshot_time
 
-    @_asked_again_on_a_lost_connection
     async def _enable_transaction(
         self,
         transaction_key: str,
         user_id: str,
         metadata: SafeJson,
         new_transaction_key: str | None = None,
+    ):
+        """Make an inactive transaction active, its amount added to the
+        balance; None when it is missing or already active. Tried again while
+        the database is out of reach (`_tried_while_the_database_is_out_of_reach`),
+        then `TopUpActivationUnconfirmedError`, naming the payment and the
+        transaction."""
+        try:
+            return await self._enable_inactive_transaction(
+                transaction_key, user_id, metadata, new_transaction_key
+            )
+        except Exception as error:
+            if not database_out_of_reach(error):
+                raise
+            payment = (
+                f"Payment {new_transaction_key}"
+                if new_transaction_key
+                else "The payment"
+            )
+            raise TopUpActivationUnconfirmedError(
+                f"{payment} went through, but the activation of credit "
+                f"transaction {transaction_key} of user {user_id} could not be "
+                f"confirmed: the database stayed out of reach for "
+                f"{ENABLE_TRANSACTION_ATTEMPTS} tries ({error})"
+            ) from error
+
+    @_tried_while_the_database_is_out_of_reach
+    async def _enable_inactive_transaction(
+        self,
+        transaction_key: str,
+        user_id: str,
+        metadata: SafeJson,
+        new_transaction_key: str | None,
     ):
         # First check if transaction exists and is inactive (safety check)
         transaction = await CreditTransaction.prisma().find_first(
