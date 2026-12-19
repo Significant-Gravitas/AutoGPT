@@ -613,18 +613,22 @@ async def _enforce_short_windows(user_id: str, expert: prisma.models.Expert) -> 
     """Block the run when a daily or 5-hour cap is spent. These caps never
     pause the schedules: the counter restarts on its own when the window
     rolls over, so runs resume then (or at once on the owner's reset), and
-    the blocked fires are simply skipped. One thread message per window."""
+    the blocked fires are simply skipped. One thread message per window.
+
+    The spend and the message read one clock, taken before the reads, so a
+    read that runs past the end of a window is reported as that window's."""
     caps: list[tuple[SpendWindow, int | None]] = [
         ("fivehour", effective_five_hour_budget(expert)),
         ("day", effective_daily_budget(expert)),
     ]
+    now = spend_now()
     for window, cap in caps:
         if cap is None:
             continue
-        spent = await get_spend(expert.id, window)
+        spent = await get_spend(expert.id, window, now)
         if spent < cap:
             continue
-        await _post_window_message(user_id, expert, window, spent, cap)
+        await _post_window_message(user_id, expert, window, spent, cap, now)
         label = _WINDOW_LABELS[window]
         raise ExpertRunPausedError(
             f"{expert.name} hit her {label} credit limit ({spent}/{cap}); "
@@ -639,10 +643,11 @@ async def _post_window_message(
     window: SpendWindow,
     spent: int,
     cap: int,
+    now: datetime,
 ) -> None:
-    """Tell the owner a short limit stopped a run. Deduped per expert per
-    window bucket via the deterministic message id; never raises."""
-    now = spend_now()
+    """Tell the owner a short limit stopped a run, in the window *now* falls
+    in, the one its spend was read from. Deduped per expert per window bucket
+    via the deterministic message id; never raises."""
     label = _WINDOW_LABELS[window]
     bucket = spend_key(expert.id, window, now).rsplit(":", 1)[-1]
     message_id = str(

@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -472,7 +473,7 @@ def _gate_mocks(mocker, row, spends: dict[str, int]):
     expert_client.find_first = AsyncMock(return_value=row)
     mocker.patch.object(prisma.models.Expert, "prisma", return_value=expert_client)
 
-    async def read(_expert_id: str, window: str) -> int:
+    async def read(_expert_id: str, window: str, _now: datetime | None = None) -> int:
         return spends.get(window, 0)
 
     mocker.patch.object(scheduling, "get_spend", side_effect=read)
@@ -549,6 +550,48 @@ async def test_limits_left_unset_are_never_read(mocker) -> None:
     await scheduling.enforce_expert_run_budget("owner", "expert-1")
 
     scheduling.get_spend.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_each_five_hour_window_posts_one_limit_message(mocker) -> None:
+    """Blocked runs in one 5-hour window post one message, under one id, so
+    the thread shows it once, and the next window gets its own. A spend read
+    that starts before a window ends and returns after counts as that
+    window's: the message gives its reset time and is the same message."""
+    clock = SimpleNamespace(now=_utc(15, 30), read_ends=None)
+    mocker.patch.object(scheduling, "spend_now", side_effect=lambda: clock.now)
+    _pause, post = _gate_mocks(mocker, _budget_row(fiveHourBudget=100), {})
+
+    async def read(_expert_id: str, window: str, _now: datetime | None = None) -> int:
+        if clock.read_ends is not None:
+            clock.now = clock.read_ends
+        return 100 if window == "fivehour" else 0
+
+    mocker.patch.object(scheduling, "get_spend", side_effect=read)
+
+    async def message_of_a_blocked_run(
+        starts: datetime, read_ends: datetime | None = None
+    ) -> dict:
+        clock.now, clock.read_ends = starts, read_ends
+        with pytest.raises(ExpertRunPausedError, match="5-hour"):
+            await scheduling.enforce_expert_run_budget("owner", "expert-1")
+        return post.await_args.kwargs
+
+    early = await message_of_a_blocked_run(_utc(15, 30))
+    late = await message_of_a_blocked_run(_utc(19, 59, 59), read_ends=_utc(20, 0, 1))
+    next_window = await message_of_a_blocked_run(_utc(20, 30))
+
+    assert "resets at 20:00 UTC" in early["content"]
+    assert late["message_id"] == early["message_id"]
+    assert "resets at 20:00 UTC" in late["content"]
+    assert next_window["message_id"] != early["message_id"]
+    assert "resets at 01:00 UTC" in next_window["content"]
+
+
+def _utc(hour: int, minute: int, second: int = 0) -> datetime:
+    """A time on Wednesday 2026-09-09. Its 5-hour windows run from 15:00 to
+    20:00 and from 20:00 to 01:00 UTC."""
+    return datetime(2026, 9, 9, hour, minute, second, tzinfo=timezone.utc)
 
 
 @pytest.mark.asyncio
