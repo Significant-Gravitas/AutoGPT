@@ -42,6 +42,24 @@ COMPUTER_USE = "Computer use"
 COMMANDS = "Commands"
 
 
+class Administrator(StrEnum):
+    """How the program comes to run as an administrator, where it does
+    (an OS's own word for it: windows.administrator)."""
+
+    # Started as one this once, by the person who is signed in to
+    # Windows ("Run as administrator") or by a program that was (Setup,
+    # opened so): started as any program is, it runs as the person.
+    THIS_START = "this-start"
+    # Started as one this once, as another account than the one that is
+    # signed in to Windows: that account's name and password were given to
+    # start it. What Setup installed is then that account's, and so is the
+    # Start menu that has the app.
+    AS_ANOTHER_ACCOUNT = "as-another-account"
+    # Every program of the account runs as one, however it is started:
+    # the account is set up so.
+    ALWAYS = "always"
+
+
 class Icon(StrEnum):
     """Which picture the tray shows. IN_USE is the one to notice."""
 
@@ -220,20 +238,44 @@ def idle(facts: Facts) -> bool:
 
 
 @dataclass(frozen=True)
+class Window:
+    """What a question's text is made of, for an OS's tray that draws a
+    window of its own for it, in the order it is read: a sentence under
+    the heading, a list with the line that leads into it, and notes
+    under the list in smaller letters."""
+
+    lead: str
+    intro: str
+    does: tuple[str, ...]
+    notes: tuple[str, ...]
+    # Said between the sentence and the list, set apart, where there is
+    # something a person should know before they go on.
+    warning: str | None = None
+
+
+@dataclass(frozen=True)
 class Asked:
     """A question for a small dialog: its title, a heading, the text under
-    it and the buttons, the first of which is the one to press."""
+    it and the buttons, the first of which is the one to press. `window`
+    is the same text in its parts, where the question has them."""
 
     title: str
     heading: str
     text: str
     buttons: tuple[str, ...]
+    window: Window | None = None
 
 
-# What the first start after Setup shows. A person has just opened Setup,
-# and nothing else on the screen says that anything happened: Windows keeps
-# a new icon out of sight.
+# What the first start after Setup shows, in a window of the app's own
+# (first_window.py): a person has just opened Setup, and nothing else on
+# the screen says that anything happened, since Windows keeps a new icon
+# out of sight. Under the heading it has the sign-in, what a connected
+# computer lets AutoGPT do as a list (what_is_on.CAN), and notes in
+# smaller letters: where the two switches are, where the icon is, and that
+# the app now starts at login.
 WELCOME_HEADING = f"{NAME} is on this computer"
+# Where the menu is, which the note about the two switches ends with.
+WELCOME_BY_THE_CLOCK = f"choose {NAME}'s icon by the clock"
 WELCOME_ICON = (
     "Its icon is in the notification area, by the clock. Windows may keep a new icon out "
     "of sight: choose the arrow there to see it."
@@ -252,9 +294,29 @@ WELCOME_NOT_AT_LOGIN = (
     f"{NAME} could not be set to start when you sign in to Windows. To try again, choose "
     "its icon, then Start at login."
 )
-WELCOME_SIGN_IN = f"Sign in to connect this computer to your {NAME} account."
+WELCOME_SIGN_IN = f"Sign in to connect it to your {NAME} account."
 WELCOME_SIGNED_IN = f"This computer is signed in to {NAME}."
 SIGN_IN_NOW, NOT_NOW, OK = "Sign in", "Not now", "OK"
+
+# What the program says where it runs as an administrator: at a first
+# start in its window, and at a later start that a person made so. Nothing
+# is refused for it, and nothing else changes: it is the person's own
+# computer to set up. The sentence is the one the command for a Mac or a
+# Linux computer has for root, in Windows' word for it.
+ADMINISTRATOR_WARNING = (
+    f"Warning: you are running this as an administrator, so {NAME} will run as an "
+    "administrator on this computer, and so will anything a chat does on it."
+)
+# How to get back to running it as oneself, where that is a matter of how
+# it was started (Administrator.THIS_START): quit, and open it as any app
+# is opened, under the name the Start menu has for it. Not said of an
+# account whose every program runs as an administrator, nor where the app
+# runs as another account than the person's own, whose Start menu has no
+# such entry: of either it would not be true.
+ADMINISTRATOR_AS_YOURSELF = (
+    f"To run it as yourself instead, choose {NAME}'s icon by the clock, then Quit, and open "
+    f"{LISTED_AS} from the Start menu."
+)
 
 UPDATE_READY = "An update is ready: install now"
 UPDATE_TITLE = "Install the update now?"
@@ -297,54 +359,92 @@ def welcome(
     starts_at_login: bool,
     could_not: bool = False,
     allowed: Allowed = Allowed(),
+    administrator: Administrator | None = None,
 ) -> Asked:
-    """The first start's dialog: that the app is here, where its icon is
-    and what it is called in the Start menu, what it lets AutoGPT do on
-    this computer and where each is turned off, that it now starts at
-    login (when that was turned on) and where to turn it off, and the
-    sign-in, which the first button starts.
+    """The first start's window: that the app is here and the sign-in,
+    which the first button starts; what it lets AutoGPT do on this
+    computer, as a list of what is on; and under the list, in smaller
+    letters, what is off and where each is turned off or on, where the
+    icon is and what the app is called in the Start menu, and that it now
+    starts at login (when that was turned on) and where to turn it off.
 
     What it lets AutoGPT do is on from the start (`allowed`), so a person
-    is told at the start, in the words `autogpt-shim start` has for a
-    terminal (what_is_on). The menu's entries are named only where
-    choosing them changes something.
+    is told at the start, in the lines the page that approves the sign-in
+    has (what_is_on.listed): Sign in opens that page next. The menu's
+    entries are named only where choosing them changes something.
 
     `could_not` where the first start tried to turn start at login on and
-    couldn't: the dialog says so in the same place, and where to try
-    again. Left out, the dialog said nothing of starting at login, and a
-    person took the app for one that does, as an app Setup installed is
-    expected to. In this one dialog, and in no second one."""
-    said = [f"{WELCOME_ICON} {WELCOME_START_MENU}", _what_it_can_do(allowed)]
+    couldn't: the window says so in the same place, and where to try
+    again. Left out, it said nothing of starting at login, and a person
+    took the app for one that does, as an app Setup installed is expected
+    to. In this one window, and in no second one.
+
+    `administrator` where the app runs as one: the window warns of it,
+    under the sign-in and before the list of what AutoGPT can then do
+    (as_administrator).
+
+    `text` is the same, a paragraph for each part, for a dialog of
+    Windows' own where the window can't be made, and for a check that
+    reads what is asked without a mouse."""
+    does = what_is_on.listed(computer_use=allowed.computer_use, commands=allowed.commands)
+    notes = [*_switches(allowed), f"{WELCOME_ICON} {WELCOME_START_MENU}"]
     if starts_at_login:
-        said.append(WELCOME_AT_LOGIN)
+        notes.append(WELCOME_AT_LOGIN)
     elif could_not:
-        said.append(WELCOME_NOT_AT_LOGIN)
-    said.append(WELCOME_SIGNED_IN if signed_in else WELCOME_SIGN_IN)
+        notes.append(WELCOME_NOT_AT_LOGIN)
+    lead = WELCOME_SIGNED_IN if signed_in else WELCOME_SIGN_IN
+    warning = as_administrator(administrator)
+    window = Window(lead, what_is_on.CAN, does, tuple(notes), warning)
+    text = "\n\n".join(
+        [lead, *([warning] if warning else []), "\n".join([what_is_on.CAN, *does]), *notes]
+    )
     buttons = (OK,) if signed_in else (SIGN_IN_NOW, NOT_NOW)
-    return Asked(NAME, WELCOME_HEADING, "\n\n".join(said), buttons)
+    return Asked(NAME, WELCOME_HEADING, text, buttons, window)
 
 
-def _what_it_can_do(allowed: Allowed) -> str:
-    """What AutoGPT can do on this computer, and the menu's entries that
-    turn computer use and commands off or on."""
-    said = what_is_on.can_do(computer_use=allowed.computer_use, commands=allowed.commands)
-    computer_use = (what_is_on.COMPUTER_USE, COMPUTER_USE, allowed.computer_use)
-    commands = (what_is_on.COMMANDS, COMMANDS, allowed.commands)
+def as_administrator(how: Administrator | None) -> str | None:
+    """What the program says where it runs as an administrator: the
+    warning, and how to run it as oneself instead where that is a matter
+    of how the person's own account started it. None where it does not
+    run as one."""
+    if how is None:
+        return None
+    if how is Administrator.THIS_START:
+        return f"{ADMINISTRATOR_WARNING} {ADMINISTRATOR_AS_YOURSELF}"
+    return ADMINISTRATOR_WARNING
+
+
+def _switches(allowed: Allowed) -> list[str]:
+    """What the window says of the menu's two switches, as one note: which
+    of them is off, and where each that the menu can change is turned off
+    or on, by its entry's name. Nothing where both are on and the menu can
+    change neither."""
+    said = []
+    turned_off = [
+        name
+        for name, on in (
+            (what_is_on.COMPUTER_USE, allowed.computer_use),
+            (what_is_on.COMMANDS, allowed.commands),
+        )
+        if not on
+    ]
+    if turned_off:
+        off = what_is_on.off(turned_off)
+        said.append(f"{off[:1].upper()}{off[1:]}.")
     switches = [
-        switch
-        for switch, in_menu in (
-            (computer_use, allowed.computer_use_in_menu),
-            (commands, allowed.commands_in_menu),
+        (entry, on)
+        for entry, on, in_menu in (
+            (COMPUTER_USE, allowed.computer_use, allowed.computer_use_in_menu),
+            (COMMANDS, allowed.commands, allowed.commands_in_menu),
         )
         if in_menu
     ]
-    if not switches:
-        return said
-    turn = what_is_on.to_turn(
-        [name for name, _entry, _on in switches], [on for _name, _entry, on in switches]
-    )
-    entries = " or ".join(entry for _name, entry, _on in switches)
-    return f"{said} {turn}, choose its icon, then {entries}."
+    if switches:
+        turn = what_is_on.to_turn(
+            [entry for entry, _on in switches], [on for _entry, on in switches]
+        )
+        said.append(f"{turn}, {WELCOME_BY_THE_CLOCK}.")
+    return [" ".join(said)] if said else []
 
 
 def settings_not_read(allowed: Allowed) -> str | None:
@@ -520,6 +620,7 @@ __all__ = [
     "LISTED_AS",
     "NAME",
     "Action",
+    "Administrator",
     "Allowed",
     "Asked",
     "Doing",
@@ -527,6 +628,8 @@ __all__ = [
     "Facts",
     "Icon",
     "View",
+    "Window",
+    "as_administrator",
     "by_itself",
     "idle",
     "other_connection",

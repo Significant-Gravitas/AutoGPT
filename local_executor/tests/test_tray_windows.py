@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 
 from autogpt_local_executor import local_state, packaged, windows_jobs
-from autogpt_local_executor.tray import windows
+from autogpt_local_executor.tray import model, windows
 from autogpt_local_executor.tray.app import CantStartAtLogin
 from autogpt_local_executor.tray.model import Action, Entry, Icon, View
 from autogpt_local_executor.tray.windows import (
@@ -724,10 +724,66 @@ def test_the_windows_tray_does_these_through_the_jobs(monkeypatch: pytest.Monkey
 # ── A question with buttons of its own ───────────────────────────────────────
 
 
-def _asked() -> Any:
+def _first() -> Any:
+    """The first start's question, which comes in parts."""
     from autogpt_local_executor.tray import model
 
     return model.welcome(signed_in=False, starts_at_login=True)
+
+
+def _asked() -> Any:
+    """A question with buttons of its own and no parts: asked in a dialog
+    that Windows draws."""
+    return dataclasses.replace(_first(), window=None)
+
+
+@pytest.mark.parametrize(("chosen", "answer"), [(100, "Sign in"), (101, "Not now"), (None, None)])
+def test_a_question_in_parts_is_asked_in_the_apps_own_window(
+    monkeypatch: pytest.MonkeyPatch, chosen: int | None, answer: str | None
+) -> None:
+    """The first start's: in the window of the app's own, with the app's
+    icon, and in no dialog of Windows' as well."""
+    shown: list[tuple[Any, list[int], Path]] = []
+
+    def show(asked: Any, numbers: Any, *, icon: Path) -> int | None:
+        shown.append((asked, list(numbers), icon))
+        return chosen
+
+    shell = WindowsShell()
+    monkeypatch.setattr(windows.first_window, "show", show)
+    monkeypatch.setattr(shell, "_task_dialog", lambda asked: pytest.fail("a second dialog"))
+
+    assert shell.ask(_first()) == answer
+    assert shown == [(_first(), [100, 101], windows.APP_ICON)]
+    assert windows.APP_ICON.is_file()
+
+
+@pytest.mark.parametrize(
+    "why",
+    [OSError("no window"), windows.first_window.NoRoom("no room on this screen")],
+    ids=["could not be made", "no room on the screen"],
+)
+def test_where_the_apps_own_window_cant_be_made_the_question_is_still_asked(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, why: Exception
+) -> None:
+    """In a dialog that Windows draws, with the same words: a first start
+    that showed nothing would offer the sign-in to nobody. So too where
+    the screen has no room for the window, however it is laid out:
+    Windows' own dialog sizes itself."""
+
+    def fails(asked: Any, numbers: Any, *, icon: Path) -> int | None:
+        raise why
+
+    shell = WindowsShell()
+    asked_plainly: list[Any] = []
+    monkeypatch.setattr(windows.first_window, "show", fails)
+    monkeypatch.setattr(shell, "_task_dialog", lambda asked: asked_plainly.append(asked) or 101)
+
+    with caplog.at_level("WARNING", logger="autogpt_local_executor.tray.windows"):
+        assert shell.ask(_first()) == "Not now"
+
+    assert asked_plainly == [_first()]
+    assert "Asked in a dialog of Windows' own" in caplog.text
 
 
 def test_a_task_dialogs_description_is_the_size_windows_goes_by() -> None:
@@ -1024,3 +1080,106 @@ def test_the_programs_running_from_a_folder_are_listed_but_for_the_one_left_out(
     elsewhere = os.path.join(folder, "no-such-folder")
     assert not lists_this(windows.programs_running_from(elsewhere, but=0))
     assert listed == sorted(listed)
+
+
+# ── Run as an administrator ──────────────────────────────────────────────────
+
+
+PERSON, OTHER = "DESKTOP\\person", "DESKTOP\\administrator"
+
+
+@pytest.mark.parametrize(
+    ("elevated", "kind", "signed_in", "how"),
+    [
+        # An account that is no administrator, and an administrator's
+        # program started as any program is.
+        (False, 1, PERSON, None),
+        (False, 3, PERSON, None),
+        # Started as an administrator, by an account that has both ways:
+        # the one that is signed in to Windows.
+        (True, 2, PERSON, model.Administrator.THIS_START),
+        (True, 2, "desktop\\Person", model.Administrator.THIS_START),
+        # And with another account's name and password, at a desktop that
+        # is not that account's, or is nobody's.
+        (True, 2, OTHER, model.Administrator.AS_ANOTHER_ACCOUNT),
+        (True, 2, "\\", model.Administrator.AS_ANOTHER_ACCOUNT),
+        # An account with one way only, which is an administrator's.
+        (True, 1, PERSON, model.Administrator.ALWAYS),
+        (True, 1, OTHER, model.Administrator.ALWAYS),
+    ],
+)
+def test_what_windows_says_of_a_process_is_how_it_runs(
+    elevated: bool, kind: int, signed_in: str, how: Any
+) -> None:
+    own = windows.same_account(PERSON, signed_in)
+
+    assert windows.administrator_from(elevated, kind, own) is how
+    assert windows.administrator(lambda: (elevated, kind), lambda: (PERSON, signed_in)) is how
+
+
+def test_whose_the_desktop_is_is_asked_only_of_a_start_made_as_an_administrator() -> None:
+    """The one case it decides anything for."""
+
+    def never() -> tuple[str, str]:
+        raise AssertionError("asked")
+
+    assert windows.administrator(lambda: (False, 3), never) is None
+    assert windows.administrator(lambda: (True, 1), never) is model.Administrator.ALWAYS
+
+
+def test_where_windows_wont_say_whose_the_desktop_is_the_account_is_not_taken_for_the_persons(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The warning is still true and is still said. How to run the app as
+    oneself is not: it is true only of the person's own account."""
+
+    def no_answer() -> tuple[str, str]:
+        raise OSError("no answer")
+
+    with caplog.at_level("WARNING", logger="autogpt_local_executor.tray.windows"):
+        how = windows.administrator(lambda: (True, 2), no_answer)
+
+    assert how is model.Administrator.AS_ANOTHER_ACCOUNT
+    assert "could not be asked (no answer)" in caplog.text
+
+
+def test_where_windows_cant_be_asked_nothing_is_warned_of(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Said in the log: a warning of something that is not known would be
+    one more thing on the screen that is not true."""
+
+    def no_answer() -> tuple[bool, int]:
+        raise OSError("no answer")
+
+    with caplog.at_level("WARNING", logger="autogpt_local_executor.tray.windows"):
+        assert windows.administrator(no_answer) is None
+
+    assert "could not be asked (no answer)" in caplog.text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows says")
+def test_off_windows_nothing_runs_as_an_administrator() -> None:
+    assert windows.administrator() is None
+    with pytest.raises(OSError, match="Windows only"):
+        windows._what_it_runs_with()
+    with pytest.raises(OSError, match="Windows only"):
+        windows._accounts()
+
+
+@on_windows
+def test_on_windows_how_the_process_runs_is_windows_own_word() -> None:
+    """Held to another answer of Windows' for the same thing: whether the
+    administrators' group is on for this process."""
+    import ctypes
+
+    is_one = bool(ctypes.WinDLL("shell32").IsUserAnAdmin())  # type: ignore[attr-defined]
+
+    assert (windows.administrator() is not None) is is_one
+    elevated, kind = windows._what_it_runs_with()
+    assert elevated is is_one and kind in (1, 2, 3)
+    # The account it runs as, by the name the account's own programs are
+    # given for it; and whoever is signed in to the desktop, if anyone.
+    runs_as, signed_in = windows._accounts()
+    assert runs_as.rpartition("\\")[2].casefold() == os.environ["USERNAME"].casefold()
+    assert "\\" in signed_in

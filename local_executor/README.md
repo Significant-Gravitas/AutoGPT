@@ -452,17 +452,39 @@ to hold a download to (`Get-FileHash AutoGPTLocalPC-win-x64-Setup.exe`).
 
 The app is the [tray program](#in-the-tray-windows): an icon by the clock,
 which Windows may keep behind the arrow there. The first time it starts,
-one dialog says so, and what the Start menu calls the app. It says what
-AutoGPT can do on this computer once it is connected (see the screen and
-control the mouse and keyboard, work with files in the folders you choose,
-run commands) and that the menu's **Computer use** and **Commands** turn
-the first and the last off. **Start at login** is turned on (the dialog
-says where to turn it off), and **Sign in** opens the browser, as the
-menu's entry does. Later starts show nothing. `autogpt-shim.exe` is in
+one window of the app's own says so, and what the Start menu calls the
+app. It lists what AutoGPT can do on this computer once it is connected
+(see your screen and control the mouse and keyboard, read and change files
+in the folders you choose, run commands), in the lines the page that
+approves the sign-in has, and says that the menu's **Computer use** and
+**Commands** turn the first and the last off. **Start at login** is turned
+on (the window says where to turn it off), and **Sign in** opens the
+browser, as the menu's entry does. A screen reader reads the window as it
+reads any dialog, and the keyboard alone answers it: Tab, Enter or Space,
+Escape. On a screen with too little room for it, its two buttons stand
+side by side, and on one with no room even so the same is asked in a
+dialog of Windows' own. Later starts show nothing. `autogpt-shim.exe` is in
 the same folder
 as the tray program, `%LOCALAPPDATA%\AutoGPTLocalPC\current`, for a
 terminal. It is the same build as the `.zip` the command installs, and
 the two share one sign-in and one connection: use one or the other.
+
+**Run as an administrator, it says so and goes on.** Setup asks for no
+administrator, and neither does the app. Opened with **Run as
+administrator**, Setup starts the app as an administrator, and the app
+then runs as one, with everything a chat does on the computer. Nothing
+refuses that. The first window says "Warning: you are running this as an
+administrator, so AutoGPT will run as an administrator on this computer,
+and so will anything a chat does on it.", and a later start that was made
+as an administrator says the same in one message. Where your own account
+started it so, it adds how to run it as yourself: quit it from its icon
+and open **AutoGPT Local PC** from the Start menu. On an account whose
+every program runs as an administrator (User Account Control turned off,
+or Windows' built-in Administrator) the first window says it, and later
+starts say nothing more. Setup installs for the account it runs as: given
+another account's name and password at "Run as administrator", it
+installs the app for that account, in its folders and its Start menu, and
+not for yours.
 
 **It keeps itself up to date.** The app looks for a newer version when it
 starts and about every six hours, at the newest platform release's files.
@@ -1066,10 +1088,12 @@ choice of yours may be in there, and only a computer that has kept
 nothing starts with both on.
 
 The first window the app shows after Setup says the same before anything
-is connected: "While Otto is working for you, AutoGPT can see the screen
-and control the mouse and keyboard, work with files in the folders you
-choose, and run commands on this computer. To turn computer use or
-commands off, choose its icon, then Computer use or Commands."
+is connected: "While Otto is working for you, AutoGPT can:", then a line
+for each thing that is on ("See your screen and control the mouse and
+keyboard", "Read and change files in the folders you choose", "Run
+commands"), and under them "To turn Computer use or Commands off, choose
+AutoGPT's icon by the clock." A line for one that is off is not shown:
+the note says that it is off.
 
 The tray program runs `autogpt-shim start` itself, with no window, and
 starts it again when it exits to be started again. So it is the tray

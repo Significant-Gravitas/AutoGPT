@@ -353,8 +353,15 @@ def test_the_build_installs_only_what_is_pinned_by_hash() -> None:
     script = (ROOT / "scripts" / "build_standalone.py").read_text(encoding="utf-8")
     tools = (PINS / "tools.txt").read_text(encoding="utf-8")
 
-    assert build.count("pip install") == 1
-    assert "pip install --require-hashes -r packaging/standalone/tools.txt" in build
+    # Two installs, each of one file's pins, by hash: uv, which makes the
+    # build, and after the build is made, what the Windows check reads the
+    # app's window with, which is for the check alone.
+    installs = re.findall(r"pip install [^\n]*", build)
+    assert installs == [
+        "pip install --require-hashes -r packaging/standalone/tools.txt",
+        "pip install --require-hashes --no-deps -r packaging/standalone/check-windows.txt",
+    ]
+    assert build.index(installs[1]) > build.index("scripts/build_standalone.py")
     assert re.search(r"^uv==\S+ \\\n    --hash=sha256:", tools, re.MULTILINE)
     for option in ('"--require-hashes"', '"--only-binary"', '"--no-build-isolation"'):
         assert option in script

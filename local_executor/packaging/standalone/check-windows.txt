@@ -1,0 +1,9 @@
+# What scripts/check_windows_setup.py needs on the Windows build machine
+# beside Python itself, pinned by hash. Nothing here goes into a build.
+#
+# comtypes (MIT): calls Windows' own UI Automation client, which is a COM
+# library, so that the check reads the app's first window as a screen
+# reader does (scripts/windows_desktop.py). Pure Python, with no
+# requirements of its own.
+comtypes==1.5.0 \
+    --hash=sha256:c648ed3b243b1eb3b7cb893a873d1b35104ca1c8922061f4b1efafeb255bacb5

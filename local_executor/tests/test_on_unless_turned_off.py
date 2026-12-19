@@ -395,7 +395,7 @@ def test_computer_use_is_the_one_name_in_every_sentence_a_person_is_shown(
             computer_use_in_menu=in_menu,
             commands_in_menu=commands_in_menu,
         )
-        said.append(model._what_it_can_do(allowed))
+        said.append(model.welcome(signed_in=False, starts_at_login=True, allowed=allowed).text)
         said.append(model.settings_not_read(allowed) or "")
         config = _config(
             tmp_path, session_id=None, enable_computer_use=computer_use, enable_shell=commands
@@ -409,12 +409,14 @@ def test_computer_use_is_the_one_name_in_every_sentence_a_person_is_shown(
 
     assert not [text for text in said if _has_the_other_name(text)]
     # And it is named, where it is said to be off or where it is turned off.
-    both_on = model._what_it_can_do(model.Allowed())
-    assert both_on.endswith(
-        "To turn computer use or commands off, choose its icon, then Computer use or Commands."
+    both_on = model.welcome(signed_in=False, starts_at_login=False).text
+    assert (
+        "\n\nTo turn Computer use or Commands off, choose AutoGPT's icon by the clock." in both_on
     )
-    off = model._what_it_can_do(model.Allowed(computer_use=False))
-    assert " Computer use is off. To turn computer use or commands on or off, " in off
+    off = model.welcome(
+        signed_in=False, starts_at_login=False, allowed=model.Allowed(computer_use=False)
+    ).text
+    assert "\n\nComputer use is off. To turn Computer use or Commands on or off, " in off
     assert (
         model.settings_not_read(model.Allowed(commands_in_menu=False))
         == "AutoGPT couldn't read its saved settings, so computer use is off. To turn "

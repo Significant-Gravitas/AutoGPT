@@ -4,7 +4,9 @@ A connected computer has computer use and commands on unless a person
 turned one off (config.ShimConfig.enable_computer_use, enable_shell). The
 two places that say so when the program starts say it in the same words:
 the Windows app's first window (tray.model.welcome) and `autogpt-shim
-start` in a terminal (cli). Each adds where its own switches are.
+start` in a terminal (cli). Each adds where its own switches are. The
+terminal has them as a sentence (can_do) and the window as a list (CAN,
+listed), in the lines of the page that approves the sign-in.
 
 Every word here is read by a person: this computer, AutoGPT, Otto. None
 names a part of the program.
@@ -32,6 +34,16 @@ SEES_AND_CONTROLS = "see the screen and control the mouse and keyboard"
 WORKS_WITH_FILES = "work with files in the folders you choose"
 RUNS_COMMANDS = "run commands"
 
+# The same as a list, for a window: the line that leads into it and a line
+# for each thing. They are the lines of the page that approves the sign-in
+# (ConnectThisComputer.tsx in the platform's frontend, which a test holds
+# these to): a person reads the app's first window, chooses Sign in, and
+# reads that page next.
+CAN = "While Otto is working for you, AutoGPT can:"
+SEES_AND_CONTROLS_LINE = "See your screen and control the mouse and keyboard"
+WORKS_WITH_FILES_LINE = "Read and change files in the folders you choose"
+RUNS_COMMANDS_LINE = "Run commands"
+
 
 def can_do(*, computer_use: bool, commands: bool, files: str = WORKS_WITH_FILES) -> str:
     """What AutoGPT can do on this computer, and what is turned off."""
@@ -46,6 +58,16 @@ def can_do(*, computer_use: bool, commands: bool, files: str = WORKS_WITH_FILES)
     if turned_off:
         said += f" {_sentence(off(turned_off))}."
     return said
+
+
+def listed(*, computer_use: bool, commands: bool) -> tuple[str, ...]:
+    """What AutoGPT can do on this computer as the lines of a list, under
+    CAN: a line for each thing that is on, and none for one that is off."""
+    lines = [SEES_AND_CONTROLS_LINE] if computer_use else []
+    lines.append(WORKS_WITH_FILES_LINE)
+    if commands:
+        lines.append(RUNS_COMMANDS_LINE)
+    return tuple(lines)
 
 
 def off(names: Sequence[str]) -> str:
@@ -95,10 +117,15 @@ def _sentence(text: str) -> str:
 
 
 __all__ = [
+    "CAN",
     "COMMANDS",
     "COMPUTER_USE",
+    "RUNS_COMMANDS_LINE",
+    "SEES_AND_CONTROLS_LINE",
+    "WORKS_WITH_FILES_LINE",
     "beyond_the_folders",
     "can_do",
+    "listed",
     "off",
     "to_turn",
 ]
