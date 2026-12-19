@@ -15,6 +15,7 @@ its process has no Prisma connection of its own.
 """
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -29,6 +30,8 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic_core import PydanticUndefined
 
+from backend.blocks._base import AnyBlockSchema, Block
+from backend.copilot.capabilities.block_meta import is_graph_only_block
 from backend.data.block import BlockInput
 from backend.executor import direct_block_run_parent
 from backend.executor.direct_block_run_parent import (
@@ -39,10 +42,13 @@ from backend.executor.direct_block_run_parent import (
     RUN_ORDER,
 )
 from backend.util import posthog_client
-from backend.util.exceptions import BlockExecutionError, BlockUnknownError
+from backend.util.exceptions import (
+    BlockExecutionError,
+    BlockInputError,
+    BlockUnknownError,
+)
 
 if TYPE_CHECKING:
-    from backend.blocks._base import AnyBlockSchema
     from backend.data.model import CredentialsFieldInfo
 
 logger = logging.getLogger(__name__)
@@ -53,6 +59,49 @@ DIRECT_BLOCK_EXECUTION_KILL_WAIT_SECONDS = 5
 # Documented in docs/platform/rate-limits.md: update it with any change here.
 DIRECT_BLOCK_EXECUTION_MAX_RUNS_PER_USER = 4
 DIRECT_BLOCK_EXECUTION_MAX_RUNS = 32
+
+_GRAPH_RUN_PARAMS = frozenset({"graph_id", "graph_exec_id", "node_exec_id"})
+
+
+def block_requires_graph_run(block: AnyBlockSchema) -> bool:
+    """Return True when *block* cannot run outside a workflow execution.
+
+    Combines ``is_graph_only_block`` (structural graph-only types/IDs) with a
+    signature check for required ``graph_id``, ``graph_exec_id``, or
+    ``node_exec_id`` parameters on ``block.run``, which direct block execution
+    does not supply.
+    """
+    if hasattr(block, "block_type") and is_graph_only_block(block):
+        return True
+    run_fn = getattr(block, "run", None)
+    if not callable(run_fn):
+        return False
+    try:
+        params = inspect.signature(run_fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return any(
+        name in _GRAPH_RUN_PARAMS and param.default is inspect.Parameter.empty
+        for name, param in params.items()
+    )
+
+
+def validate_direct_block_input(block: AnyBlockSchema, input_data: BlockInput) -> None:
+    """Validate *input_data* against *block*'s schema before charging credits.
+
+    Mirrors ``Block._execute``: applies retired-model fallbacks first so a
+    retired model with a fallback validates cleanly, then checks
+    ``input_schema.validate_data``. Raises ``BlockInputError`` on invalid input.
+    """
+    if not isinstance(block, Block):
+        return
+    serving = block.with_retired_models_replaced(input_data, resolved_model=None)
+    if error := block.input_schema.validate_data(serving):
+        raise BlockInputError(
+            message=f"Unable to execute block with invalid input data: {error}",
+            block_name=block.name,
+            block_id=block.id,
+        )
 
 
 class DirectBlockExecutionTimeoutError(Exception):
