@@ -1,0 +1,335 @@
+"""Usage metering for Graphiti memory's own model calls.
+
+Memory makes three kinds of paid calls outside any chat turn: LLM extraction
+(``add_episode``), embeddings (on write and on recall) and the reranker's
+per-candidate classifier. graphiti-core drops what each of them used, so
+without this module none of it reached the cost log, the user's usage or an
+expert's spend counters.
+
+A ``MemoryUsageSink`` is built with each Graphiti client and told which
+memory scope the client serves (``bind``). The three call sites hand it what
+they used; it prices the call and writes one cost row through
+``persist_and_record_usage``, attributed to the account and, for an expert's
+memory, to that expert. Memory work is background work the user did not ask
+for turn by turn, so its spend counts toward the weekly window only
+(``skip_daily``), as the dream's does.
+
+Metering never fails a memory call: every error here is logged and dropped.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Any, Literal
+
+from graphiti_core.embedder import OpenAIEmbedder
+from graphiti_core.llm_client.token_tracker import TokenUsageTracker
+
+from backend.copilot.price_card import compute_cost_usd, price_for
+from backend.copilot.token_tracking import persist_and_record_usage
+from backend.util.background import spawn_background_task
+from backend.util.clients import OPENROUTER_BASE_URL
+
+if TYPE_CHECKING:
+    from .scope import MemoryScope
+
+logger = logging.getLogger(__name__)
+
+MemoryCallKind = Literal["extraction", "embedding", "rerank"]
+
+# The cost row's ``block_name`` per kind, which the admin cost view groups by.
+_BLOCK_NAMES: dict[MemoryCallKind, str] = {
+    "extraction": "copilot:memory_extraction",
+    "embedding": "copilot:memory_embedding",
+    "rerank": "copilot:memory_rerank",
+}
+
+# USD per million input tokens for OpenAI's embedding models. The LLM catalog
+# prices chat models only, so an embedding call would otherwise log tokens
+# with an unknown cost and leave every spend counter alone.
+_EMBEDDING_USD_PER_MTOK: dict[str, float] = {
+    "text-embedding-3-small": 0.02,
+    "text-embedding-3-large": 0.13,
+    "text-embedding-ada-002": 0.10,
+}
+
+
+def provider_for(base_url: str | None) -> str:
+    """The cost row's provider label for an endpoint: OpenAI itself (no base
+    URL), OpenRouter, or ``custom`` for anything else (a self-hosted backend
+    among them, whose calls bill nobody)."""
+    if not base_url:
+        return "openai"
+    if base_url.rstrip("/") == OPENROUTER_BASE_URL.rstrip("/"):
+        return "open_router"
+    if "api.openai.com" in base_url:
+        return "openai"
+    return "custom"
+
+
+def cost_usd_for(
+    kind: MemoryCallKind,
+    *,
+    provider: str,
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+) -> float | None:
+    """What a call cost, or ``None`` when that cannot be known: a ``custom``
+    endpoint may be a local model that bills nobody, and a model neither the
+    catalog nor the embedding table prices is unknown, never zero."""
+    if provider == "custom":
+        return None
+    if kind == "embedding":
+        rate = _EMBEDDING_USD_PER_MTOK.get(model.rsplit("/", 1)[-1])
+        if rate is None:
+            return None
+        return input_tokens * rate / 1_000_000
+    card = price_for(model)
+    if card is None:
+        return None
+    return compute_cost_usd(
+        price=card, input_tokens=input_tokens, output_tokens=output_tokens
+    )
+
+
+class MemoryUsageSink:
+    """Where one Graphiti client reports what its model calls used.
+
+    ``bind`` names the memory scope the client serves; calls before that
+    cannot be attributed to anyone and are dropped with a warning. A client
+    serves one graph, and a graph belongs to one account (and expert), so the
+    first scope bound is the right one for the client's life.
+    """
+
+    def __init__(self, group_id: str) -> None:
+        self.group_id = group_id
+        self._scope: MemoryScope | None = None
+        self._warned = False
+
+    def bind(self, scope: MemoryScope) -> None:
+        if scope.group_id != self.group_id:
+            logger.error(
+                "Memory usage sink for graph %s was given scope for graph %s; "
+                "ignoring it",
+                self.group_id[:16],
+                scope.group_id[:16],
+            )
+            return
+        self._scope = scope
+
+    @property
+    def scope(self) -> MemoryScope | None:
+        return self._scope
+
+    def report(
+        self,
+        kind: MemoryCallKind,
+        *,
+        model: str,
+        base_url: str | None,
+        input_tokens: int,
+        output_tokens: int = 0,
+        provider: str | None = None,
+    ) -> None:
+        """Record a call from synchronous code (graphiti's token tracker):
+        the cost row is written by a background task on the running loop."""
+        if input_tokens <= 0 and output_tokens <= 0:
+            return
+        coro = self.report_async(
+            kind,
+            model=model,
+            base_url=base_url,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            provider=provider,
+        )
+        try:
+            spawn_background_task(coro, name=f"memory-usage-{kind}")
+        except RuntimeError:
+            coro.close()
+            logger.warning("No running loop to record memory %s usage", kind)
+
+    async def report_async(
+        self,
+        kind: MemoryCallKind,
+        *,
+        model: str,
+        base_url: str | None,
+        input_tokens: int,
+        output_tokens: int = 0,
+        provider: str | None = None,
+    ) -> None:
+        """Record a call: one cost row, charged to the scope's account and
+        expert. Never raises."""
+        scope = self._scope
+        if scope is None:
+            if not self._warned:
+                self._warned = True
+                logger.warning(
+                    "Memory usage for graph %s has no scope bound; its "
+                    "model calls are not being metered",
+                    self.group_id[:16],
+                )
+            return
+        if input_tokens <= 0 and output_tokens <= 0:
+            return
+        provider = provider or provider_for(base_url)
+        try:
+            await persist_and_record_usage(
+                session=None,
+                user_id=scope.owner_user_id,
+                prompt_tokens=input_tokens,
+                completion_tokens=output_tokens,
+                log_prefix=f"[memory:{kind}]",
+                cost_usd=cost_usd_for(
+                    kind,
+                    provider=provider,
+                    model=model,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                ),
+                model=model,
+                provider=provider,
+                block_name_override=_BLOCK_NAMES[kind],
+                extra_metadata={"source": "memory", "memory_call": kind},
+                skip_daily=True,
+                expert_id=scope.expert_id,
+            )
+        except Exception:
+            logger.warning(
+                "Failed to record memory %s usage for graph %s",
+                kind,
+                self.group_id[:16],
+                exc_info=True,
+            )
+
+
+class MeteredTokenTracker(TokenUsageTracker):
+    """graphiti's per-client token tracker, reporting each call as it lands.
+
+    The LLM client calls ``record`` once per successful ``generate_response``;
+    the tokens are also kept in the tracker as usual.
+    """
+
+    def __init__(
+        self,
+        sink: MemoryUsageSink,
+        *,
+        model: str,
+        base_url: str | None,
+        provider: str | None = None,
+    ) -> None:
+        super().__init__()
+        self._sink = sink
+        self._model = model
+        self._base_url = base_url
+        self._provider = provider
+
+    def record(
+        self, prompt_name: str | None, input_tokens: int, output_tokens: int
+    ) -> None:
+        super().record(prompt_name, input_tokens, output_tokens)
+        self._sink.report(
+            "extraction",
+            model=self._model,
+            base_url=self._base_url,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            provider=self._provider,
+        )
+
+
+class MeteredOpenAIEmbedder(OpenAIEmbedder):
+    """``OpenAIEmbedder`` that reports the tokens each embedding call used."""
+
+    usage_sink: MemoryUsageSink | None = None
+
+    async def _embed(self, input_data: Any) -> Any:
+        result = await self.client.embeddings.create(
+            input=input_data, model=self.config.embedding_model
+        )
+        sink = self.usage_sink
+        usage = getattr(result, "usage", None)
+        if sink is not None and usage is not None:
+            tokens = getattr(usage, "prompt_tokens", None)
+            if tokens is None:
+                tokens = getattr(usage, "total_tokens", 0)
+            await sink.report_async(
+                "embedding",
+                model=str(self.config.embedding_model),
+                base_url=self.config.base_url,
+                input_tokens=int(tokens or 0),
+            )
+        return result
+
+    async def create(self, input_data: Any) -> list[float]:
+        result = await self._embed(input_data)
+        return result.data[0].embedding[: self.config.embedding_dim]
+
+    async def create_batch(self, input_data_list: list[str]) -> list[list[float]]:
+        result = await self._embed(input_data_list)
+        return [e.embedding[: self.config.embedding_dim] for e in result.data]
+
+
+async def report_rerank(
+    sink: MemoryUsageSink | None,
+    *,
+    model: str,
+    base_url: str | None,
+    responses: list[Any],
+    provider: str | None = None,
+) -> None:
+    """Record one rerank pass: its classifier responses' tokens, summed into a
+    single row so a 40-candidate rerank is one row, not forty."""
+    if sink is None:
+        return
+    input_tokens = 0
+    output_tokens = 0
+    for response in responses:
+        usage = getattr(response, "usage", None)
+        if usage is None:
+            continue
+        input_tokens += int(getattr(usage, "prompt_tokens", 0) or 0)
+        output_tokens += int(getattr(usage, "completion_tokens", 0) or 0)
+    await sink.report_async(
+        "rerank",
+        model=model,
+        base_url=base_url,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        provider=provider,
+    )
+
+
+async def report_rerank_tokens(
+    sink: MemoryUsageSink | None,
+    *,
+    model: str,
+    provider: str,
+    input_tokens: int,
+    output_tokens: int,
+) -> None:
+    """Record one rerank pass whose token totals the caller already summed
+    (Anthropic's ``usage`` counts ``input_tokens``, not ``prompt_tokens``)."""
+    if sink is None:
+        return
+    await sink.report_async(
+        "rerank",
+        model=model,
+        base_url=None,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        provider=provider,
+    )
+
+
+__all__ = [
+    "MemoryUsageSink",
+    "MeteredOpenAIEmbedder",
+    "MeteredTokenTracker",
+    "cost_usd_for",
+    "provider_for",
+    "report_rerank",
+    "report_rerank_tokens",
+]

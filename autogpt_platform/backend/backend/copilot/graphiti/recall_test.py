@@ -295,7 +295,7 @@ class TestSearchFacts:
         with patch.object(recall, "get_graphiti_client", get_client):
             await recall.search_facts(scope, "atlas", limit=7)
 
-        get_client.assert_awaited_once_with(scope.group_id)
+        get_client.assert_awaited_once_with(scope.group_id, scope=scope)
         kwargs = client.search_.await_args.kwargs
         assert kwargs["query"] == "atlas"
         assert kwargs["group_ids"] == [scope.group_id]
@@ -340,7 +340,7 @@ class TestSearchForgottenFacts:
             facts = await recall.search_forgotten_facts(_SCOPE, "the\natlas", limit=2)
 
         assert [f.uuid for f in facts] == ["first", "pre-policy"]
-        get_client.assert_awaited_once_with(_SCOPE.group_id)
+        get_client.assert_awaited_once_with(_SCOPE.group_id, scope=_SCOPE)
         client.embedder.create.assert_awaited_once_with(input_data=["the atlas"])
         query = client.driver.execute_query.await_args.args[0]
         assert f"AND {recall.forgotten_fact_predicate('e')}" in query

@@ -18,6 +18,8 @@ import anthropic
 from graphiti_core.cross_encoder.client import CrossEncoderClient
 from graphiti_core.llm_client import LLMConfig, RateLimitError
 
+from .usage import MemoryUsageSink, report_rerank_tokens
+
 logger = logging.getLogger(__name__)
 
 # Passages scored per call. Small enough that the model's answer stays short
@@ -92,7 +94,14 @@ def _scores_from(tool_input: Any, count: int) -> list[float]:
 
 
 class AnthropicRerankerClient(CrossEncoderClient):
-    """Graphiti cross-encoder that scores passages with a Claude model."""
+    """Graphiti cross-encoder that scores passages with a Claude model.
+
+    ``usage_sink`` (set by ``client._build_graphiti``) is told what each rank
+    pass used, summed over its batches, so the reranker's spend is metered.
+    """
+
+    usage_sink: MemoryUsageSink | None = None
+    usage_provider: str | None = None
 
     def __init__(
         self,
@@ -104,7 +113,10 @@ class AnthropicRerankerClient(CrossEncoderClient):
             api_key=config.api_key, max_retries=2
         )
 
-    async def _score_batch(self, query: str, passages: list[str]) -> list[float]:
+    async def _score_batch(
+        self, query: str, passages: list[str], used: list[int]
+    ) -> list[float]:
+        """Scores for one batch; its tokens are added to ``used`` (input, output)."""
         listing = "\n".join(
             f"<PASSAGE index={i}>\n{p}\n</PASSAGE>" for i, p in enumerate(passages)
         )
@@ -122,6 +134,10 @@ class AnthropicRerankerClient(CrossEncoderClient):
             tools=[_TOOL],  # type: ignore[list-item]
             tool_choice={"type": "tool", "name": _TOOL_NAME},
         )
+        usage = getattr(result, "usage", None)
+        if usage is not None:
+            used[0] += int(getattr(usage, "input_tokens", 0) or 0)
+            used[1] += int(getattr(usage, "output_tokens", 0) or 0)
         for block in result.content:
             if block.type == "tool_use":
                 return _scores_from(block.input, len(passages))
@@ -134,15 +150,25 @@ class AnthropicRerankerClient(CrossEncoderClient):
         batches = [
             passages[i : i + BATCH_SIZE] for i in range(0, len(passages), BATCH_SIZE)
         ]
+        used = [0, 0]
         try:
             batch_scores = await asyncio.gather(
-                *(self._score_batch(query, batch) for batch in batches)
+                *(self._score_batch(query, batch, used) for batch in batches)
             )
         except anthropic.RateLimitError as e:
             raise RateLimitError from e
         except Exception as e:
             logger.error(f"Error in generating LLM response: {e}")
             raise
+        finally:
+            # Batches that finished before another failed were paid for too.
+            await report_rerank_tokens(
+                self.usage_sink,
+                model=self.config.model or "claude-haiku-4-5",
+                provider=self.usage_provider or "anthropic",
+                input_tokens=used[0],
+                output_tokens=used[1],
+            )
         scores = [score for batch in batch_scores for score in batch]
         results = list(zip(passages, scores, strict=True))
         results.sort(reverse=True, key=lambda x: x[1])

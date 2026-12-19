@@ -261,7 +261,12 @@ class TestRebuildCommunitiesForUser:
         expert_group = MemoryScope.for_expert(
             "883cc9da-fe37-4863-839b-acba022bf3ef", "expert-1"
         ).group_id
-        make_client.assert_awaited_once_with(expert_group)
+        make_client.assert_awaited_once_with(
+            expert_group,
+            scope=MemoryScope.for_expert(
+                "883cc9da-fe37-4863-839b-acba022bf3ef", "expert-1"
+            ),
+        )
         lock_key = _free_rebuild_lock.set.call_args.args[0]
         assert lock_key == f"graphiti:community_rebuild_lock:{expert_group}"
 

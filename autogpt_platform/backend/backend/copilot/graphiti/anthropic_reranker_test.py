@@ -138,3 +138,79 @@ class TestRank:
     async def test_other_errors_propagate(self) -> None:
         with pytest.raises(RuntimeError, match="boom"):
             await _client(AsyncMock(side_effect=RuntimeError("boom"))).rank("q", ["a"])
+
+
+class TestUsageMetering:
+    """The rerank pass's tokens reach the memory usage sink (issue #18395)."""
+
+    @staticmethod
+    def _metered(create: AsyncMock) -> tuple[AnthropicRerankerClient, AsyncMock]:
+        client = _client(create)
+        sink = MagicMock()
+        sink.report_async = AsyncMock()
+        client.usage_sink = sink
+        return client, sink.report_async
+
+    @staticmethod
+    def _answer_with_usage(
+        count: int, input_tokens: int, output_tokens: int
+    ) -> SimpleNamespace:
+        answer = _tool_answer([{"index": i, "score": 0.5} for i in range(count)])
+        answer.usage = SimpleNamespace(
+            input_tokens=input_tokens, output_tokens=output_tokens
+        )
+        return answer
+
+    @pytest.mark.asyncio
+    async def test_one_row_sums_every_batch_and_names_anthropic(self) -> None:
+        passages = [f"p{i}" for i in range(BATCH_SIZE + 5)]
+
+        async def create(**kwargs):
+            count = kwargs["messages"][0]["content"].count("<PASSAGE index=")
+            return self._answer_with_usage(count, 100, 10)
+
+        client, report = self._metered(AsyncMock(side_effect=create))
+
+        await client.rank("q", passages)
+
+        report.assert_awaited_once_with(
+            "rerank",
+            model="claude-haiku-4-5",
+            base_url=None,
+            input_tokens=200,
+            output_tokens=20,
+            provider="anthropic",
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_failed_pass_still_reports_what_finished(self) -> None:
+        passages = [f"p{i}" for i in range(BATCH_SIZE + 1)]
+        calls = 0
+
+        async def create(**kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("boom")
+            return self._answer_with_usage(BATCH_SIZE, 70, 7)
+
+        client, report = self._metered(AsyncMock(side_effect=create))
+
+        with pytest.raises(RuntimeError, match="boom"):
+            await client.rank("q", passages)
+
+        assert report.await_args.kwargs["input_tokens"] == 70
+
+    @pytest.mark.asyncio
+    async def test_an_answer_without_usage_reports_nothing_to_count(self) -> None:
+        create = AsyncMock(return_value=_tool_answer([{"index": 0, "score": 0.5}]))
+        client, report = self._metered(create)
+
+        await client.rank("q", ["a"])
+
+        assert report.await_args.kwargs["input_tokens"] == 0
+
+    @pytest.mark.asyncio
+    async def test_without_a_sink_ranking_is_unchanged(self) -> None:
+        create = AsyncMock(return_value=_tool_answer([{"index": 0, "score": 0.5}]))
+        assert await _client(create).rank("q", ["a"]) == [("a", 0.5)]
