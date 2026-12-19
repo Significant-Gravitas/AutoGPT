@@ -238,7 +238,7 @@ async def _refuse_outside(
     stored = await UserWorkspaceFile.prisma(tx).find_many(
         where={"id": {"in": list(found)}}
     )
-    denied = sorted(f.name for f in stored if not scope.allows_path(f.path))
+    denied = sorted(f.id for f in stored if not scope.allows_path(f.path))
     if denied:
         named = ", ".join(f"'{name}'" for name in denied)
         raise CollectionError(f"{named}: {EXPERT_FILE_ACCESS_DENIED}")

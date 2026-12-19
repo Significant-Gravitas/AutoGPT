@@ -266,11 +266,13 @@ async def _run_from_a_chat(
     )
 
 
-async def _run_on_an_executor_pod(run_entry: str, openrouter_url: str) -> None:
+async def _run_on_an_executor_pod(
+    run_entry: str, openrouter_url: str, script: str = EXECUTOR_POD
+) -> None:
     pod = await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
-        EXECUTOR_POD,
+        script,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,

@@ -5,8 +5,9 @@ from prisma.models import CollectionRowChange, CollectionRule
 from pydantic import ValidationError
 
 from . import importing, rule_dispatch
+from .fields import FieldSet
 from .import_model import MAX_IMPORT_BYTES, MAX_IMPORT_ROWS, ImportColumn, KeepTable
-from .model import MAX_FIELDS, CollectionError, FieldType
+from .model import MAX_FIELDS, CollectionError, CollectionField, FieldType
 
 
 def test_a_utf8_file_with_a_bom_reads_its_header_plainly() -> None:
@@ -33,6 +34,8 @@ def test_blank_and_repeated_headers_get_names_of_their_own() -> None:
     parsed = importing.parse_csv(b"name,,Name,name\na,b,c,d\n")
 
     assert parsed.columns == ["name", "column 2", "Name 2", "name 3"]
+    parsed = importing.parse_csv(b"_id,id,name\na,b,c\n")
+    assert parsed.columns == ["id 2", "id", "name"]
 
 
 def test_short_rows_are_padded_and_blank_rows_dropped() -> None:
@@ -46,6 +49,7 @@ def test_the_exports_formula_guard_comes_off_again() -> None:
     parsed = importing.parse_csv(b"note,plain\n'=SUM(A1),'quoted\n")
 
     assert parsed.rows == [["=SUM(A1)", "'quoted"]]
+    assert importing.parse_csv(b"'@handle,note\nx,y\n").columns == ["@handle", "note"]
 
 
 @pytest.mark.parametrize(
@@ -62,12 +66,19 @@ def test_a_file_past_a_limit_is_refused_by_name(raw: bytes, message: str) -> Non
         importing.parse_csv(raw)
 
 
+def test_reading_stops_once_a_file_passes_the_row_limit() -> None:
+    text = "a\n" + "1\n" * (MAX_IMPORT_ROWS * 3)
+    assert len(importing._rows(text, ",")) == MAX_IMPORT_ROWS + 2
+
+
 @pytest.mark.parametrize(
     "values, kind, unit",
     [
         (["$1,200", "$340.50", ""], FieldType.NUMBER, "$"),
         (["12%", "7.5%"], FieldType.NUMBER, "%"),
         (["3", "-4", ".5"], FieldType.NUMBER, None),
+        (["02134", "10001"], FieldType.TEXT, None),
+        (["0.5", "0", "10"], FieldType.NUMBER, None),
         (["$3", "€4"], FieldType.NUMBER, None),
         (["yes", "No", "TRUE"], FieldType.CHECKBOX, None),
         (["2026-11-30", "2026-01-02"], FieldType.DATE, None),
@@ -104,6 +115,7 @@ def test_few_repeated_values_make_a_choice_and_many_make_text() -> None:
         (FieldType.NUMBER, "$1,200", 1200),
         (FieldType.NUMBER, "7.5%", 7.5),
         (FieldType.NUMBER, "9007199254740993", 9007199254740993),
+        pytest.param(FieldType.NUMBER, "1" * 4301, "1" * 4301, id="past-digit-limit"),
         (FieldType.NUMBER, "-12.0", -12),
         (FieldType.CHECKBOX, "Yes", True),
         (FieldType.CHECKBOX, "no", False),
@@ -115,6 +127,11 @@ def test_a_cell_becomes_the_value_its_field_takes(
     kind: FieldType, text: str, value: object
 ) -> None:
     assert importing.typed(ImportColumn(name="c", type=kind), text) == value
+
+
+def test_a_key_that_cleans_to_nothing_skips_its_row() -> None:
+    fields = FieldSet([CollectionField(name="code", type=FieldType.TEXT)])
+    assert importing._refusal(fields, {"code": "\x00"}, "code") == "It has no code"
 
 
 @pytest.mark.parametrize("writer, fires", [("import", False), ("user", True)])

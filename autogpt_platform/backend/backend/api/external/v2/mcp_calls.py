@@ -10,7 +10,7 @@ import logging
 from typing import Any, Sequence
 
 from fastapi import HTTPException
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 from prisma.enums import APIKeyPermission
 from pydantic import ValidationError
 

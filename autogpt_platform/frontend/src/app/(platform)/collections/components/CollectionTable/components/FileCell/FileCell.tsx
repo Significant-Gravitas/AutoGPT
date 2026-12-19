@@ -67,6 +67,7 @@ export function FileCell({
             type="file"
             className="sr-only"
             aria-label={`Choose a file for ${label}`}
+            disabled={cell.isWriting || cell.uploading}
             onChange={(e) => cell.add(e.target.files)}
           />
           <Button

@@ -473,6 +473,20 @@ check_backend_running() {
     print_color "YELLOW" "The backend has not answered yet. It may still be starting: check 'docker compose logs -f rest_server'."
 }
 
+register_local_executor_app() {
+    # `autogpt-shim auth` signs a computer in through an OAuth app this
+    # database has to hold, and nothing else creates it on a fresh install.
+    # Idempotent, so a re-run changes nothing. Not fatal: the platform works
+    # without it, only connecting a computer does not.
+    print_color "BLUE" "Registering the Local PC app..."
+    if $DOCKER_COMPOSE_CMD exec -T rest_server python -m backend.cli.register_local_executor_app; then
+        return 0
+    fi
+    print_color "YELLOW" "Could not register the Local PC app. Connecting a computer will fail until it is."
+    print_color "YELLOW" "Retry with: docker compose exec rest_server python -m backend.cli.register_local_executor_app"
+    print_color "YELLOW" "Or, once signed in as an admin, use Admin > OAuth Apps > Register the Local PC app."
+}
+
 run_docker() {
     cd "$REPO_DIR/autogpt_platform" || handle_error "Failed to navigate to autogpt_platform"
     
@@ -485,6 +499,9 @@ run_docker() {
     
     if $DOCKER_COMPOSE_CMD up -d > "$LOG_FILE" 2>&1; then
         check_backend_running
+        # Tried even when the backend hasn't answered yet: registering needs
+        # only its container and the database, and a failure says how to retry.
+        register_local_executor_app
         print_color "GREEN" "✓ Services started successfully!"
     else
         print_color "RED" "Docker compose failed. Check log file for details: $LOG_FILE"
