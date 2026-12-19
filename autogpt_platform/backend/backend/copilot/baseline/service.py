@@ -138,7 +138,6 @@ from backend.copilot.prompting import (
     get_team_building_supplement,
 )
 from backend.copilot.provider_failure import classify as classify_provider_failure
-from backend.copilot.rate_limit import build_budget_ctx
 from backend.copilot.response_model import (
     StreamBaseResponse,
     StreamCheckpoint,
@@ -227,6 +226,7 @@ from backend.copilot.transcript import (
     validate_transcript,
 )
 from backend.copilot.transcript_builder import TranscriptBuilder
+from backend.data.entitlement_limits import build_budget_ctx
 from backend.util import json as util_json
 from backend.util.exceptions import NotFoundError
 from backend.util.llm.provider_billing import (
@@ -2536,6 +2536,7 @@ async def stream_chat_completion_baseline(
                 if interview
                 else await build_budget_ctx(
                     user_id=user_id,
+                    org_id=session.organization_id,
                     default_daily_cost_limit=config.daily_cost_limit_microdollars,
                     default_weekly_cost_limit=config.weekly_cost_limit_microdollars,
                 )
@@ -2572,6 +2573,7 @@ async def stream_chat_completion_baseline(
                 skills_ctx=skills_ctx,
                 user_id=user_id,
                 expert_id=session.expert_id,
+                organization_id=session.organization_id,
             )
             if prefixed is not None:
                 # Reverse scan so we update the current turn's user message, not
@@ -2679,7 +2681,9 @@ async def stream_chat_completion_baseline(
     # per turn, the same trap the warm-context injection below names. Not on
     # an onboarding interview, which spends no plan's budget.
     budget_status = (
-        "" if interview else await build_turn_budget_block(envelope, user_id)
+        ""
+        if interview
+        else await build_turn_budget_block(envelope, user_id, session.organization_id)
     )
     if e2b_sandbox is not None:
         budget_status += await build_sandbox_replaced_notice(session_id)

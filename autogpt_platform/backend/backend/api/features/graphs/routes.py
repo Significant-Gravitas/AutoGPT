@@ -15,10 +15,10 @@ from backend.api.features.graphs.model import (
 from backend.api.features.library import db as library_db
 from backend.api.features.library import model as library_model
 from backend.api.model import CreateGraph, GraphExecutionSource, SetGraphActiveVersion
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data.credit import get_credit_model
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.graph import GraphSettings
 from backend.data.model import CredentialsMetaInput
 from backend.data.onboarding import OnboardingStep, complete_onboarding_step

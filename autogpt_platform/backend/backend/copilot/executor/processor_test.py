@@ -1850,7 +1850,7 @@ class TestExpertTurnsCheckTheirExpert:
             "output",
             "billing charged",
         ]
-        allowance_check.assert_awaited_once_with("user-1")
+        allowance_check.assert_awaited_once_with("user-1", "personal-org")
         credit_check.assert_awaited_once()
         assert credit_check.await_args.kwargs["organization_id"] == "personal-org"
         assert credit_check.await_args.kwargs["team_id"] == "personal-team"
@@ -2012,7 +2012,7 @@ class TestExpertTurnsCheckTheirExpert:
             [],
         ), change
         assert store.check_private_expert.await_count == 2
-        allowance_check.assert_awaited_once_with("user-1")
+        allowance_check.assert_awaited_once_with("user-1", "personal-org")
         credit_check.assert_awaited_once()
 
 

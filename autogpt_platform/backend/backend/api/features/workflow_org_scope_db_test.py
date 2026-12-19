@@ -25,7 +25,7 @@ from backend.api.features.library.model import LibraryAgentPreset
 from backend.api.features.library.routes.presets import router as presets_router
 from backend.api.features.schedules.routes import router as schedules_router
 from backend.api.utils.exceptions import add_exception_handlers
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data import graph as graph_db
 from backend.data.db import prisma
 from backend.data.execution import ExecutionStatus, GraphExecutionMeta

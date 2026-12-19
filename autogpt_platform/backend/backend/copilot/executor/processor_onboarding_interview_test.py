@@ -177,7 +177,7 @@ async def test_an_ordinary_chat_still_passes_the_allowance_and_the_engine_flags(
 
     await turn.run()
 
-    turn.refusal.assert_awaited_once_with("user-1")
+    turn.refusal.assert_awaited_once_with("user-1", session.organization_id)
     turn.use_sdk.assert_called_once()
     turn.sdk.assert_called_once()
     turn.baseline.assert_not_called()

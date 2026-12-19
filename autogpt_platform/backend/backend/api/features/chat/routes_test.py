@@ -61,6 +61,7 @@ from backend.copilot.tools.local_pc_machine import (
 )
 from backend.copilot.tools.local_pc_shim import ShimHello
 from backend.copilot.tools.models import ExpertSoulUpdatedResponse
+from backend.data.entitlement import paywall_message
 from backend.data.model import HostScopedCredentials, OAuth2Credentials
 from backend.data.workspace_scope import WorkspaceScope
 from backend.integrations.codex.auth_bundle import (
@@ -164,6 +165,10 @@ def setup_app_auth(mock_jwt_user, mocker: pytest_mock.MockerFixture):
     )
     mocker.patch.object(chat_routes.settings.config, "behave_as", BehaveAs.CLOUD)
     mocker.patch.object(chat_transports.settings.config, "behave_as", BehaveAs.CLOUD)
+    # The request's organization is a personal one unless a test says so.
+    mocker.patch.object(
+        chat_routes, "org_plan_decides", new=AsyncMock(return_value=False)
+    )
     yield
     app.dependency_overrides.clear()
 
@@ -401,7 +406,7 @@ def _mock_stream_internals(
         return_value=None,
     )
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
         return_value=None,
     )
@@ -1679,6 +1684,23 @@ def test_stream_chat_platform_still_enforces_paywall(
     mocks.enqueue.assert_not_awaited()
 
 
+def test_stream_chat_on_a_chatgpt_connection_is_refused_once_the_org_plan_ended(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """The person's own connection needs no plan, but an organization whose
+    plan has ended is read-only whatever the connection."""
+    mocks = _mock_stream_internals(mocker, llm_auth_provider="codex")
+    mocker.patch(
+        "backend.data.entitlement.org_plan_has_ended",
+        new=AsyncMock(return_value=True),
+    )
+
+    with pytest.raises(UserPaywalledError, match="you can't send messages until"):
+        client.post("/sessions/sess-1/stream", json={"message": "hello"})
+    mocks.paywall.assert_not_awaited()
+    mocks.enqueue.assert_not_awaited()
+
+
 def test_stream_chat_returns_429_on_weekly_rate_limit(
     mocker: pytest_mock.MockerFixture,
     chat_blocked_events: list[dict],
@@ -1971,6 +1993,7 @@ def test_usage_returns_daily_and_weekly(
         weekly_cost_limit=50000,
         rate_limit_reset_cost=chat_routes.config.rate_limit_reset_cost,
         tier=SubscriptionTier.BASIC,
+        org_id="test-org",
     )
 
 
@@ -1992,6 +2015,7 @@ def test_usage_uses_config_limits(
         weekly_cost_limit=77777,
         rate_limit_reset_cost=500,
         tier=SubscriptionTier.BASIC,
+        org_id="test-org",
     )
 
 
@@ -2519,7 +2543,7 @@ def test_create_session_uses_the_saved_default(
     )
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2545,7 +2569,7 @@ def test_an_explicit_route_still_beats_the_saved_default(
     )
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2567,7 +2591,7 @@ def test_a_saved_default_that_vanished_falls_back_instead_of_failing(
     )
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3422,7 +3446,7 @@ def test_create_session_codex_route_persists_owned_credential(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
         side_effect=fastapi.HTTPException(
             status_code=402,
@@ -3452,7 +3476,7 @@ def test_create_session_microsoft_route_persists_owned_credential(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
     codex_gate = mocker.patch.object(
@@ -3494,7 +3518,7 @@ def test_create_session_hosted_defaults_to_platform_with_codex_connected(
     lookup.return_value = [credential]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3506,7 +3530,7 @@ def test_create_session_hosted_defaults_to_platform_with_codex_connected(
     assert mock_create.call_args.kwargs["llm_auth_provider"] == "platform"
     assert mock_create.call_args.kwargs["llm_credential_id"] is None
     lookup.assert_any_await(test_user_id, "codex")
-    mock_paywall.assert_awaited_once_with(test_user_id)
+    mock_paywall.assert_awaited_once_with(test_user_id, "test-org", name_the_owner=True)
 
 
 def test_create_session_self_hosted_defaults_to_codex_when_unconfigured(
@@ -3520,7 +3544,7 @@ def test_create_session_self_hosted_defaults_to_codex_when_unconfigured(
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3586,7 +3610,7 @@ def test_create_session_self_hosted_rejects_invalid_codex_as_unconfigured(
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3609,7 +3633,7 @@ def test_create_session_self_hosted_requires_selection_for_multiple_codex_routes
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3627,7 +3651,7 @@ def test_create_session_respects_explicit_platform_route(
     lookup = chat_transports.credentials_manager.store.get_creds_by_provider
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3645,7 +3669,7 @@ def test_create_session_platform_route_still_enforces_paywall(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
         side_effect=fastapi.HTTPException(
             status_code=402,
@@ -5522,6 +5546,7 @@ def _mock_reset_internals(
     acquire_lock: bool = True,
     reset_daily: bool = True,
     remaining_balance: int = 9_000,
+    team_org: bool = False,
 ):
     """Set up all dependencies for reset_copilot_usage tests."""
     from backend.copilot.rate_limit import CoPilotUsageStatus, UsageWindow
@@ -5529,6 +5554,11 @@ def _mock_reset_internals(
     mocker.patch.object(chat_routes.config, "rate_limit_reset_cost", cost)
     mocker.patch.object(chat_routes.config, "max_daily_resets", 3)
     mocker.patch.object(chat_routes.settings.config, "enable_credit", enable_credit)
+    mocker.patch(
+        "backend.api.features.chat.routes.org_plan_decides",
+        new_callable=AsyncMock,
+        return_value=team_org,
+    )
 
     mocker.patch(
         "backend.api.features.chat.routes.get_global_rate_limits",
@@ -5765,6 +5795,20 @@ def test_reset_usage_returns_402_when_insufficient_credits(
     response = client.post("/usage/reset")
 
     assert response.status_code == 402
+
+
+def test_reset_usage_returns_409_in_a_team_org(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """A team organization's plan sets each member's limits there, so a reset
+    in one is refused before any credits are charged."""
+    mock_credit = _mock_reset_internals(mocker, team_org=True)
+
+    response = client.post("/usage/reset")
+
+    assert response.status_code == 409
+    assert "team organization" in response.json()["detail"]
+    mock_credit.spend_credits.assert_not_awaited()
 
 
 def test_reset_usage_success(mocker: pytest_mock.MockerFixture) -> None:
@@ -7700,6 +7744,51 @@ def test_a_follow_up_queued_in_an_interview_supersedes_an_ended_call(
 
     assert response.status_code == 200
     mocks.accepted.assert_awaited_once_with(test_user_id)
+
+
+def _interview_message(
+    mocker: pytest_mock.MockerFixture, endpoint: str, org_id: str
+) -> SimpleNamespace:
+    """An interview turn sent to *endpoint* in *org_id*: a new turn on
+    ``stream``, one queued behind the running turn on ``messages/pending``.
+    ``taken`` is what admitting it calls."""
+    if endpoint == "stream":
+        mocks = _interview_turn(mocker)
+        _interview_charge(mocker)
+        mocks.session.organization_id = org_id
+        return SimpleNamespace(taken=mocks.enqueue)
+    mocks = _interview_follow_up(mocker)
+    mocks.session.organization_id = org_id
+    return SimpleNamespace(taken=mocks.accepted)
+
+
+@pytest.mark.parametrize("endpoint", ["stream", "messages/pending"])
+def test_an_interview_turn_is_refused_once_its_org_plan_ended(
+    mocker: pytest_mock.MockerFixture, ended_org_plan: str, endpoint: str
+) -> None:
+    """An interview needs no plan, but an organization whose plan has ended
+    is read-only whatever the turn: refused as every other turn there is."""
+    mocks = _interview_message(mocker, endpoint, ended_org_plan)
+
+    with pytest.raises(UserPaywalledError) as refused:
+        client.post(f"/sessions/sess-1/{endpoint}", json={"message": "We bake."})
+
+    assert str(refused.value) == paywall_message(
+        "org_plan_ended", "send messages", renewal="Ask its owner to renew it."
+    )
+    mocks.taken.assert_not_awaited()
+
+
+@pytest.mark.parametrize("endpoint", ["stream", "messages/pending"])
+def test_an_interview_turn_in_the_personal_org_needs_no_plan(
+    mocker: pytest_mock.MockerFixture, ended_org_plan: str, endpoint: str
+) -> None:
+    mocks = _interview_message(mocker, endpoint, "personal-org")
+
+    response = client.post(f"/sessions/sess-1/{endpoint}", json={"message": "We bake."})
+
+    assert response.status_code == 200
+    mocks.taken.assert_awaited_once()
 
 
 def _interview_send_behind_a_running_turn(

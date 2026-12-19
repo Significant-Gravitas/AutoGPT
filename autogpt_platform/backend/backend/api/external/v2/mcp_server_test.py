@@ -46,6 +46,7 @@ from backend.copilot.gate import gate_active
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.model import ChatSession
 from backend.copilot.rate_limit import RateLimitUnavailable, SubscriptionTier
+from backend.data import entitlement
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools import models as tool_models
 from backend.copilot.tools._test_data import setup_test_data
@@ -735,9 +736,9 @@ async def test_only_a_tool_that_spends_platform_money_checks_the_allowance(
         return_value=_token(*_tool_scopes("get_platform_info")),
     )
     mocker.patch(
-        "backend.api.external.v2.mcp_calls.is_user_paywalled",
+        "backend.api.external.v2.mcp_calls.paywall_reason",
         new_callable=mock.AsyncMock,
-        return_value=False,
+        return_value=None,
     )
     mocker.patch(
         "backend.api.external.v2.mcp_calls.get_global_rate_limits",
@@ -764,6 +765,39 @@ async def test_only_a_tool_that_spends_platform_money_checks_the_allowance(
         assert "Usage limits are unavailable" in result.content[0].text
     else:
         run.assert_awaited_once()
+
+
+async def test_an_ended_plans_refusal_on_a_tool_call_names_nobody(
+    mocker: pytest_mock.MockerFixture, caplog: pytest.LogCaptureFixture
+):
+    """An MCP tool is no surface of the app's own: an active member is told
+    to ask "its owner", whose name isn't read, so no log of the error can
+    hold it either."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("get_platform_info")),
+    )
+    mocker.patch(
+        "backend.api.external.v2.mcp_calls.paywall_reason",
+        new_callable=mock.AsyncMock,
+        return_value="org_plan_ended",
+    )
+    members = SimpleNamespace(
+        query_renewal_role=mock.AsyncMock(return_value="member"),
+        query_owner_display_name=mock.AsyncMock(return_value="Dana"),
+    )
+    mocker.patch.object(entitlement, "org_plan_db", return_value=members)
+    # Any tool will do: the plan is checked for every call, before the tool.
+    run = mocker.patch.object(type(TOOL_REGISTRY["get_platform_info"]), "_execute")
+
+    with caplog.at_level(logging.DEBUG):
+        result = await _call("get_platform_info", {"topic": "subscription"})
+
+    run.assert_not_called()
+    assert result.is_error
+    assert result.content[0].text.endswith("Ask its owner to renew it.")
+    members.query_owner_display_name.assert_not_awaited()
+    assert "Dana" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -1356,9 +1390,9 @@ async def test_a_tool_that_fails_unexpectedly_returns_no_internal_text(
         return_value=_token(*_tool_scopes("get_agent_building_guide")),
     )
     mocker.patch(
-        "backend.api.external.v2.mcp_calls.is_user_paywalled",
+        "backend.api.external.v2.mcp_calls.paywall_reason",
         new_callable=mock.AsyncMock,
-        return_value=False,
+        return_value=None,
     )
     mocker.patch(
         "backend.api.external.v2.mcp_server._execute_tool_sync",

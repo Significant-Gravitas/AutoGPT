@@ -29,7 +29,7 @@ from backend.api.features.orgs.db import resolve_member_tenancy
 from backend.api.features.store import submission_media
 from backend.api.features.store.routes import router as store_router
 from backend.api.utils.exceptions import add_exception_handlers
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data.db import prisma

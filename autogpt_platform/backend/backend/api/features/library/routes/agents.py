@@ -5,7 +5,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security, st
 from fastapi.responses import Response
 
 import backend.api.features.library._get_many as get_many
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.onboarding import OnboardingStep, complete_onboarding_step
 from backend.util.models import MAX_PAGE, MAX_PAGE_SIZE
 

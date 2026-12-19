@@ -46,6 +46,7 @@ from backend.data.credit import (
     sync_subscription_schedule_from_stripe,
     sync_tier_from_checkout_session,
 )
+from backend.data.entitlement import is_covered_by_org_plan
 from backend.data.notifications import PassWorkEvent, PassWorkKind
 from backend.data.pro_activation import get_usage_activation_state
 from backend.data.redis_client import get_redis_async
@@ -165,6 +166,13 @@ class SubscriptionStatusResponse(BaseModel):
         description=(
             "Active workflow schedules that won't run until the user has a plan."
             " Counted only for NO_TIER; 0 for every other tier."
+        ),
+    )
+    covered_by_org_plan: bool = Field(
+        default=False,
+        description=(
+            "True when a team organization's plan covers the user, who may work"
+            " there without a plan of their own. ``tier`` is still their own."
         ),
     )
     pending_tier: Optional[Literal["NO_TIER", "BASIC", "PRO", "MAX", "BUSINESS"]] = None
@@ -300,14 +308,18 @@ async def get_subscription_status(
         multipliers,
         billing_cycle,
         current_period_end,
-        paused_workflow_schedules,
+        (paused_workflow_schedules, covered_by_org_plan),
         pending,
     ) = await asyncio.gather(
         _tier_prices(priceable_tiers),
         get_tier_multipliers(),
         get_user_billing_cycle(user_id),
         get_active_subscription_period_end(user_id),
-        _count_paused_workflow_schedules(user_id, tier),
+        # Paired, since gather's types cover at most six awaitables.
+        asyncio.gather(
+            _count_paused_workflow_schedules(user_id, tier),
+            _covered_by_org_plan(user_id),
+        ),
         _pending_subscription_change(user_id),
     )
 
@@ -360,6 +372,7 @@ async def get_subscription_status(
         has_active_stripe_subscription=current_period_end is not None,
         current_period_end=current_period_end,
         paused_workflow_schedules=paused_workflow_schedules,
+        covered_by_org_plan=covered_by_org_plan,
     )
     if pending is not None:
         pending_tier_enum, pending_effective_at, pending_cycle = pending
@@ -390,6 +403,19 @@ async def _count_paused_workflow_schedules(user_id: str, tier: SubscriptionTier)
         logger.warning(f"Could not count paused workflow schedules for user {user_id}")
         return 0
     return sum(schedule.kind == "graph" for schedule in schedules)
+
+
+async def _covered_by_org_plan(user_id: str) -> bool:
+    # A failed lookup answers no: the person sees what they would without the
+    # team plan, and the rest of their subscription status still loads.
+    try:
+        return await is_covered_by_org_plan(user_id)
+    except Exception:
+        logger.warning(
+            f"Could not check whether an organization's plan covers user {user_id}",
+            exc_info=True,
+        )
+        return False
 
 
 async def _tier_prices(

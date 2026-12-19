@@ -25,7 +25,7 @@ from backend.api.features.library import db as library_db
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.basic import StoreValueBlock
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data import graph as graph_db
 from backend.data.db import prisma
 from backend.data.execution import GraphExecutionEntry

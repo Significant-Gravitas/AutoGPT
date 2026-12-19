@@ -24,12 +24,12 @@ from backend.api.features.library.db import set_preset_webhook, update_preset
 from backend.api.features.library.model import LibraryAgentPreset, split_trigger_inputs
 from backend.api.middleware.body_limit import MiB, request_body_limit
 from backend.blocks.mcp.helpers import is_manual_mcp_credential
-from backend.copilot.rate_limit import enforce_payment_paywall, is_user_paywalled
 from backend.copilot.scheduled_chats.reconnect import (
     resume_after_reconnect_in_background,
 )
 from backend.data.credential_scope import scope_error
 from backend.data.db_accessors import experts_db
+from backend.data.entitlement import enforce_payment_paywall, is_user_paywalled
 from backend.data.execution import ExecutionTrigger
 from backend.data.graph import NodeModel, get_graph
 from backend.data.integrations import (
@@ -1610,7 +1610,7 @@ async def webhook_ingress_generic(
     has_triggers = await webhooks_have_triggers([webhook_id])
     # Each run would refuse a paywalled owner anyway. Stop before publishing and
     # the reward, so a retried delivery after a failed lookup repeats neither.
-    if has_triggers and await is_user_paywalled(user_id):
+    if has_triggers and await is_user_paywalled(user_id, webhook.organization_id):
         return
     logger.debug(
         "Publishing %s event for webhook #%s",

@@ -29,9 +29,9 @@ from pydantic import BaseModel
 from starlette import status
 
 from backend.api.external import middleware
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.db import prisma
+from backend.data.entitlement import enforce_entitlement
 from backend.data.tenancy import resource_role_refusal
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
@@ -93,7 +93,7 @@ def require_paid_permission(*permissions: APIKeyPermission):
     async def check_plan(
         tenant: TenantContext = Security(check_permissions),
     ) -> TenantContext:
-        await enforce_payment_paywall(tenant.user_id)
+        await enforce_entitlement(tenant.user_id, tenant.organization_id)
         return tenant
 
     return check_plan

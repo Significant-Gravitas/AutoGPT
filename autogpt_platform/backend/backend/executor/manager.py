@@ -26,11 +26,11 @@ from backend.blocks import get_block, get_blocks
 from backend.blocks._base import BlockSchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.mcp.block import MCPToolBlock
-from backend.copilot.rate_limit import platform_spend_refusal
 from backend.data import redis_client as redis
 from backend.data.block import BlockInput, BlockOutput, BlockOutputEntry
 from backend.data.db_accessors import experts_db
 from backend.data.dynamic_fields import parse_execution_output, sanitize_pin_name
+from backend.data.entitlement_limits import platform_spend_refusal
 from backend.data.execution import (
     STARTABLE_GRAPH_EXECUTION_STATUSES,
     TERMINAL_GRAPH_EXECUTION_STATUSES,
@@ -708,7 +708,9 @@ async def execute_node(
     # A dry run skips credits, so a block it runs for real on the platform's
     # key is bounded by the user's allowance instead.
     if _dry_run_creds is not None and (
-        refusal := await platform_spend_refusal(user_id, surface="block")
+        refusal := await platform_spend_refusal(
+            user_id, execution_context.organization_id, surface="block"
+        )
     ):
         log_metadata.warning(f"Dry-run block not run: {refusal}")
         yield "error", refusal
@@ -882,7 +884,12 @@ async def execute_node(
 
     try:
         if simulate:
-            block_iter = simulate_block(node_block, input_data, user_id=user_id)
+            block_iter = simulate_block(
+                node_block,
+                input_data,
+                user_id=user_id,
+                org_id=execution_context.organization_id,
+            )
         else:
             block_iter = node_block.execute(input_data, **extra_exec_kwargs)
 
@@ -934,6 +941,7 @@ async def execute_node(
                 model=node_block.with_retired_models_replaced(
                     input_data, node_block.execution_stats.resolved_model
                 ).get("model"),
+                org_id=execution_context.organization_id,
             )
 
 

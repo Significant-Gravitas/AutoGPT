@@ -28,6 +28,7 @@ from pydantic import (
     model_validator,
 )
 
+from backend.api.features.chat.admission import admit_chat_turn
 from backend.api.features.chat.local_create_lock import client_named_local_create
 from backend.api.features.chat.removed_chat import (
     CHAT_REMOVED_RESPONSE,
@@ -153,15 +154,9 @@ from backend.copilot.rate_limit import (
     RateLimitExceeded,
     RateLimitUnavailable,
     acquire_reset_lock,
-    check_rate_limit,
-    enforce_payment_paywall,
     get_daily_reset_count,
-    get_global_rate_limits,
-    get_usage_status,
     increment_daily_reset_count,
-    is_user_paywalled,
     release_reset_lock,
-    reset_daily_usage,
 )
 from backend.copilot.reply_timing import is_answer_text, is_model_output
 from backend.copilot.response_model import (
@@ -249,6 +244,14 @@ from backend.copilot.transports import (
 from backend.copilot.trial_reads import sharing_trial_reads
 from backend.data.credit import UsageTransactionMetadata, get_user_credit_model
 from backend.data.db_accessors import background_task_db
+from backend.data.entitlement import enforce_payment_paywall, is_user_paywalled
+from backend.data.entitlement_limits import (
+    check_rate_limit,
+    get_global_rate_limits,
+    get_usage_status,
+    org_plan_decides,
+    reset_daily_usage,
+)
 from backend.data.redis_client import get_redis_async
 from backend.data.understanding import get_business_understanding
 from backend.data.workspace import build_files_block
@@ -293,23 +296,26 @@ async def enforce_model_entitlement(
         raise HTTPException(status_code=403, detail="advanced_tier_not_entitled")
 
 
-async def enforce_platform_allowance(user_id: str) -> None:
+async def enforce_platform_allowance(user_id: str, org_id: str | None) -> None:
     """Refuse a platform-billed turn when the user's allowance is spent.
 
     Raises 429 with a structured ``ProviderFailure`` envelope, or 503 when the
-    allowance can't be read. Shared by every route that starts a turn.
+    allowance can't be read. Shared by every route that starts a turn; the
+    allowance is the tier the user works under in *org_id*.
     """
     try:
         daily_limit, weekly_limit, usage_tier = await get_global_rate_limits(
             user_id,
             config.daily_cost_limit_microdollars,
             config.weekly_cost_limit_microdollars,
+            org_id,
         )
         await check_rate_limit(
             user_id=user_id,
             daily_cost_limit=daily_limit,
             weekly_cost_limit=weekly_limit,
             expected_tier=usage_tier,
+            org_id=org_id,
         )
     except RateLimitExceeded as e:
         track_limit_exceeded(user_id, e, surface="chat")
@@ -1446,8 +1452,13 @@ async def create_session(
         raise route
     llm_auth_provider, llm_credential_id = route
 
-    if llm_auth_provider == "platform":
-        await enforce_payment_paywall(user_id)
+    await admit_chat_turn(
+        user_id,
+        ctx.org_id,
+        route=llm_auth_provider,
+        action="start chats",
+        expert=expert is not None,
+    )
 
     logger.info(
         f"Creating session with user_id: "
@@ -1619,6 +1630,7 @@ async def start_session_desktop(
             api_key,
             user_id=user_id,
             session_id=session_id,
+            organization_id=session.organization_id,
         )
     except (DesktopRefused, SandboxLimitError) as refusal:
         raise HTTPException(status_code=429, detail=str(refusal))
@@ -2109,6 +2121,7 @@ async def _with_checkpointed_rows(
 )
 async def get_copilot_usage(
     user_id: Annotated[str, Security(auth.get_user_id)],
+    ctx: Annotated[auth.RequestContext, Security(auth.get_request_context)],
 ) -> CoPilotUsagePublic:
     """Get CoPilot usage status for the authenticated user.
 
@@ -2121,6 +2134,7 @@ async def get_copilot_usage(
         user_id,
         config.daily_cost_limit_microdollars,
         config.weekly_cost_limit_microdollars,
+        ctx.org_id,
     )
     status = await get_usage_status(
         user_id=user_id,
@@ -2128,6 +2142,7 @@ async def get_copilot_usage(
         weekly_cost_limit=weekly_limit,
         rate_limit_reset_cost=config.rate_limit_reset_cost,
         tier=tier,
+        org_id=ctx.org_id,
     )
     return CoPilotUsagePublic.from_status(status)
 
@@ -2151,6 +2166,9 @@ class RateLimitResetResponse(BaseModel):
             "description": "Bad Request (feature disabled or daily limit not reached)"
         },
         402: {"description": "Payment Required (insufficient credits)"},
+        409: {
+            "description": "Conflict (resets aren't available in a team organization)"
+        },
         429: {
             "description": "Too Many Requests (max daily resets exceeded or reset in progress)"
         },
@@ -2161,6 +2179,7 @@ class RateLimitResetResponse(BaseModel):
 )
 async def reset_copilot_usage(
     user_id: Annotated[str, Security(auth.get_user_id)],
+    ctx: Annotated[auth.RequestContext, Security(auth.get_request_context)],
 ) -> RateLimitResetResponse:
     """Reset the daily CoPilot rate limit by spending credits.
 
@@ -2168,12 +2187,21 @@ async def reset_copilot_usage(
     to reset their daily usage counter and continue working.
     Returns 400 if the feature is disabled or the user is not over the limit.
     Returns 402 if the user has insufficient credits.
+    Returns 409 in a team organization: its plan sets each member's limits
+    there, and personal credits don't buy them back. Everywhere else these are
+    the user's own counters.
     """
     cost = config.rate_limit_reset_cost
     if cost <= 0:
         raise HTTPException(
             status_code=400,
             detail="Rate limit reset is not available.",
+        )
+    if await org_plan_decides(ctx.org_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Resetting usage with credits isn't available in a team "
+            "organization.",
         )
 
     if not settings.config.enable_credit:
@@ -2486,10 +2514,10 @@ async def _apply_autopilot_mode(
     session.metadata.autopilot_mode = mode
 
 
-async def _read_paywall_state(user_id: str) -> None:
+async def _read_paywall_state(user_id: str, organization_id: str | None = None) -> None:
     """Warm the request's shared reads; enforcement keeps its usual position."""
     with contextlib.suppress(Exception):
-        await is_user_paywalled(user_id)
+        await is_user_paywalled(user_id, organization_id)
 
 
 def _ui_message_stream_headers() -> dict[str, str]:
@@ -2593,8 +2621,12 @@ async def stream_chat_post(
         f"user={user_id}, message_len={len(request.message)}",
         extra={"json_fields": log_meta},
     )
+    # Started beside the session check. That check refuses a chat outside the
+    # request's organization, so the organization these reads warm is the
+    # chat's whenever the turn goes ahead.
     paywall_reads = asyncio.create_task(
-        _read_paywall_state(user_id), name=f"chat-paywall-reads-{session_id[:12]}"
+        _read_paywall_state(user_id, ctx.org_id),
+        name=f"chat-paywall-reads-{session_id[:12]}",
     )
     turn_in_flight_read = (
         asyncio.create_task(
@@ -2665,9 +2697,14 @@ async def stream_chat_post(
         )
 
         is_platform_route = session.metadata.llm_auth_provider == "platform"
-        if is_platform_route and interview_plan is None:
-            await enforce_payment_paywall(user_id)
-        elif session.metadata.llm_auth_provider == "codex":
+        await admit_chat_turn(
+            user_id,
+            session.organization_id,
+            route=session.metadata.llm_auth_provider,
+            action="send messages",
+            interview=interview_plan is not None,
+        )
+        if session.metadata.llm_auth_provider == "codex":
             await enforce_codex_access_http(user_id)
 
         if request.is_user_message:
@@ -2828,7 +2865,7 @@ async def stream_chat_post(
     # pending-message frequency, and concurrent-turn caps remain enforced by
     # the shared scheduling path below.
     if user_id and is_platform_route and interview_plan is None:
-        await enforce_platform_allowance(user_id)
+        await enforce_platform_allowance(user_id, session.organization_id)
 
     # Enrich message with file metadata if file_ids are provided.
     # Also sanitise file_ids so only validated, workspace-scoped IDs are
@@ -3227,7 +3264,8 @@ async def queue_pending_message(
 ):
     """Queue a follow-up message while the session has an active turn."""
     session = await _validate_and_get_writable_session(session_id, user_id)
-    if is_onboarding_interview(session):
+    interview = is_onboarding_interview(session)
+    if interview:
         await admit_onboarding_interview_turn(
             session,
             user_id,
@@ -3235,9 +3273,14 @@ async def queue_pending_message(
         )
         # An interview's turns carry no page context.
         request = request.model_copy(update={"context": None})
-    elif session.metadata.llm_auth_provider == "platform":
-        await enforce_payment_paywall(user_id)
-    elif session.metadata.llm_auth_provider == "codex":
+    await admit_chat_turn(
+        user_id,
+        session.organization_id,
+        route=session.metadata.llm_auth_provider,
+        action="send messages",
+        interview=interview,
+    )
+    if not interview and session.metadata.llm_auth_provider == "codex":
         await enforce_codex_access_http(user_id)
     client_message_id = (
         scoped_client_message_id(user_id, session_id, request.message_id)
