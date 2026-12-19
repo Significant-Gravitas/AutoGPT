@@ -34,7 +34,9 @@
 #
 # It fails closed. Claude Code runs a command when its hook fails in any way but
 # exit 2, so a missing python3, an unreadable payload or a crash in the check all
-# refuse the command.
+# refuse the command. So does a check that runs longer than TIME_LIMIT (10 s): a
+# PreToolUse hook that reaches Claude Code's own timeout is cancelled without a
+# decision, and the command runs, unless the hook has onFailure "block".
 
 set -euo pipefail
 
@@ -52,8 +54,36 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
+
+# The check refuses the command once it has run this long, well inside the hook
+# timeout worker-permissions.sh gives Claude Code. WORKER_GUARD_TIME_LIMIT can only
+# lower it, for tests.
+TIME_LIMIT = 10.0
+
+
+def _time_limit() -> float:
+    try:
+        lower = float(os.environ.get("WORKER_GUARD_TIME_LIMIT", ""))
+    except ValueError:
+        return TIME_LIMIT
+    return lower if 0 < lower < TIME_LIMIT else TIME_LIMIT
+
+
+def _out_of_time(signum, frame) -> None:
+    # Exit 2 refuses the command even if a decision was half printed.
+    sys.stderr.write(
+        f"worker-guard-hook: checking this command took longer than {_LIMIT:g} s, so it is refused.\n"
+    )
+    sys.stderr.flush()
+    os._exit(2)
+
+
+_LIMIT = _time_limit()
+signal.signal(signal.SIGALRM, _out_of_time)
+signal.setitimer(signal.ITIMER_REAL, _LIMIT)
 
 
 def deny(reason: str) -> None:
@@ -128,6 +158,8 @@ WRAPPERS = set(WRAPPER_ARGS) | {"command", "nice"}
 # Words that open or close a compound command; the command they lead follows them.
 COMPOUND_WORDS = {"!", "{", "}", "if", "then", "elif", "else", "fi", "do", "done", "while", "until", "esac"}
 MESSAGE_VAL_FLAGS = {"-m", "--message", "--body", "--title", "--notes"}
+# gh's -b is --body; git's -b names a branch.
+GH_MESSAGE_VAL_FLAGS = MESSAGE_VAL_FLAGS | {"-b"}
 SHELL_VAL_FLAGS = {"-o", "--rcfile", "--init-file"}
 FORCE_PUSH = (
     "Force pushes are not allowed for orchestrate workers, on any branch. Fix a pushed "
@@ -423,7 +455,13 @@ class _Reader:
         """name[...] at the start of a word. Bash reads an assignment's subscript as
         part of the word, so << and # in it are not operators. Taking every
         name[...] for one only keeps more text checked. None when no [ follows the
-        name or the subscript never closes."""
+        name.
+
+        A [ that never closes raises _Unclosed, which refuses the command, even
+        where bash reads that [ as a plain character, as in echo a[ (quoting the
+        word gets it checked). Reading on from such a word as plain text would
+        scan the rest of the command again for every such word, in time quadratic
+        in its length."""
         name = []
         j = i
         while True:
@@ -434,10 +472,7 @@ class _Reader:
             j += 1
         if c != "[":
             return None
-        try:
-            end, text = self._context(j + 1, "]", depth + 1, waiting, plain=True)
-        except _Unclosed:
-            return None
+        end, text = self._context(j + 1, "]", depth + 1, waiting, plain=True)
         out.append("".join(name) + "[" + text + "]")
         return end
 
@@ -557,68 +592,52 @@ class _Reader:
         return found
 
 
-def _skip_comment(command: str, i: int) -> int:
-    """Advance past a shell comment starting at '#' to the end of the line."""
-    nl = command.find("\n", i)
-    return len(command) if nl == -1 else nl + 1
+# The two scanners below read the _Reader's output, which has no comments left:
+# the reader drops each one, and a # it keeps (in a subscript, ${...}, $[...] or
+# arithmetic, after a backslash, or inside a word) is plain text to bash, which
+# still runs the substitutions after it. So neither scanner takes # for the start
+# of a comment, which would hide them.
 
 
 def _scan_cmd_subst(command: str, start: int):
     """Scan a $(...) substitution starting after '$(' with independent quote state.
 
     Returns the index right after the matching ')', or None if unclosed.
-    '#' starts a comment only at the beginning of a word, so an escaped space
-    before '#' does not hide a substitution.
     """
     i = start
     n = len(command)
     in_single = False
     in_double = False
     paren_depth = 0
-    at_word_start = True
     while i < n:
         c = command[i]
         if c == "\\" and not in_single and i + 1 < n:
-            at_word_start = False
             i += 2
             continue
         if c == "'" and not in_double:
             in_single = not in_single
-            at_word_start = False
             i += 1
             continue
         if c == '"' and not in_single:
             in_double = not in_double
-            at_word_start = False
             i += 1
-            continue
-        if not in_single and not in_double and at_word_start and c == "#":
-            i = _skip_comment(command, i)
-            at_word_start = True
             continue
         if not in_single and c == "$" and i + 1 < n and command[i + 1] == "(":
             end = _scan_cmd_subst(command, i + 2)
             if end is None:
                 return None
-            at_word_start = False
             i = end
             continue
         if not in_single and not in_double and c == "(":
             paren_depth += 1
-            at_word_start = True
             i += 1
             continue
         if not in_single and not in_double and c == ")":
             if paren_depth > 0:
                 paren_depth -= 1
-                at_word_start = True
                 i += 1
                 continue
             return i + 1
-        if not in_single and not in_double and c in " \t\r\n;|&":
-            at_word_start = True
-        else:
-            at_word_start = False
         i += 1
     return None
 
@@ -630,33 +649,24 @@ def extract_substitutions(command: str):
     n = len(command)
     in_single = False
     in_double = False
-    at_word_start = True
     while i < n:
         ch = command[i]
         if ch == "\\" and not in_single and i + 1 < n:
-            at_word_start = False
             i += 2
             continue
         if ch == "'" and not in_double:
             in_single = not in_single
-            at_word_start = False
             i += 1
             continue
         if ch == '"' and not in_single:
             in_double = not in_double
-            at_word_start = False
             i += 1
-            continue
-        if not in_single and not in_double and at_word_start and ch == "#":
-            i = _skip_comment(command, i)
-            at_word_start = True
             continue
         if not in_single and ch == "$" and i + 1 < n and command[i + 1] == "(":
             end = _scan_cmd_subst(command, i + 2)
             if end is None:
                 deny("Unclosed command substitution is not allowed for orchestrate workers.")
             subs.append(command[i + 2 : end - 1])
-            at_word_start = False
             i = end
             continue
         if not in_single and ch == "`":
@@ -668,13 +678,8 @@ def extract_substitutions(command: str):
                 j += 1
             if j < n:
                 subs.append(command[i + 1 : j])
-                at_word_start = False
                 i = j + 1
                 continue
-        if not in_single and not in_double and ch in " \t\r\n;|&":
-            at_word_start = True
-        else:
-            at_word_start = False
         i += 1
     return subs
 
@@ -812,7 +817,7 @@ def _search_file_operands(seg, val_flags):
 
 def check_cred_tokens(seg):
     """Check file operands for .ssh or .aws path references. The value of a git or gh
-    message option (-m, --body) is text, not a file."""
+    message option (-m, --body, gh's -b) is text, not a file."""
     prog = seg[0].rsplit("/", 1)[-1]
     if prog == "rg":
         for token in _search_file_operands(seg, _RG_VAL_FLAGS):
@@ -822,7 +827,7 @@ def check_cred_tokens(seg):
         for token in _search_file_operands(seg, _GREP_VAL_FLAGS):
             _deny_cred_path(token)
         return
-    message_flags = MESSAGE_VAL_FLAGS if prog in ("git", "gh") else set()
+    message_flags = {"git": MESSAGE_VAL_FLAGS, "gh": GH_MESSAGE_VAL_FLAGS}.get(prog, set())
     j = 1
     while j < len(seg):
         token = seg[j]
@@ -1011,7 +1016,13 @@ class _Pushes:
         self.unknown = self.unknown or what
 
     def note_cd(self, args):
-        """Add where `cd ARGS` or `pushd ARGS` leads from each directory so far."""
+        """Add where `cd ARGS` or `pushd ARGS` leads from each directory so far.
+
+        Each cd can double the directories, so they stop growing once the guard
+        stops following them. From then on they don't matter: every push that
+        would read them is refused."""
+        if self.unknown:
+            return
         j = 0
         while j < len(args) and args[j].startswith("-") and args[j] != "-":
             j += 1
@@ -1321,6 +1332,7 @@ def _check_git(seg) -> None:
 
 
 def check_segment(seg, depth=0):
+    watched = False
     while seg:
         i = 0
         while i < len(seg) and _ASSIGNMENT.match(seg[i]):
@@ -1341,8 +1353,12 @@ def check_segment(seg, depth=0):
         prog = seg[0].rsplit("/", 1)[-1]
         if prog in WRAPPERS:
             rest = _command_after_wrapper(prog, seg)
-            if prog == "watch":
+            # The first watch's line holds every watch after it, and checking it
+            # checks theirs. Checking each again here would double the work with
+            # every watch in the chain.
+            if prog == "watch" and not watched:
                 check_command(" ".join(rest), depth + 1)
+                watched = True
             seg = rest
             continue
         if prog in SHELLS:
@@ -1421,6 +1437,8 @@ try:
     main()
 except Exception as exc:
     deny(f"The guard hook failed while checking this command ({type(exc).__name__}), so it is refused.")
+# The check let the command through; the time limit no longer applies.
+signal.setitimer(signal.ITIMER_REAL, 0)
 PY
 if [ "$status" -ne 0 ]; then
   echo "worker-guard-hook: the check exited $status; refusing the command." >&2

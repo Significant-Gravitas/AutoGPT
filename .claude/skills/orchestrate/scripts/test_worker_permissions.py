@@ -14,6 +14,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -89,8 +90,12 @@ def worker_settings(home, cwd=HERE):
     return json.loads(out.stdout)
 
 
+def hook_entry(settings):
+    return settings["hooks"]["PreToolUse"][0]["hooks"][0]
+
+
 def hook_command(settings):
-    return settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    return hook_entry(settings)["command"]
 
 
 def bash_payload(command, session_cwd=None):
@@ -554,13 +559,37 @@ class WorkerFlagsTest(unittest.TestCase):
         )
 
     def test_only_git_and_gh_message_values_are_text(self):
-        # The value of -m or --body is commit or PR text for git and gh; for any
-        # other program it can be a file to read.
-        self.assertDecisions("deny", ["zip keys.zip -m ~/.ssh/id_rsa", "foo --body ~/.aws/credentials"])
+        # The value of -m or --body is commit or PR text for git and gh, and so is
+        # the value of gh's -b; for any other program it can be a file to read.
+        self.assertDecisions(
+            "deny",
+            ["zip keys.zip -m ~/.ssh/id_rsa", "foo --body ~/.aws/credentials", "foo -b ~/.ssh/id_rsa"],
+        )
         self.assertDecisions(
             "allow",
-            ["git commit -m '~/.ssh/config is read'", "gh pr comment 1 --body '~/.aws/config'"],
+            [
+                "git commit -m '~/.ssh/config is read'",
+                "gh pr comment 1 --body '~/.aws/config'",
+                "gh pr review --comment -b 'see ~/.ssh/config'",
+                "gh issue comment 1 -b=~/.aws/config",
+            ],
         )
+
+    def test_a_hash_bash_reads_as_text_hides_nothing_after_it(self):
+        # In a subscript, ${...} or $[...], bash reads # as text and runs the
+        # substitutions after it, quoted or not.
+        self.assertDecisions(
+            "deny",
+            [
+                'a[ # "$(gh secret list)" ]=1',
+                'a[ # "`gh auth token`" ]=1',
+                'echo ${x:- # "$(gh secret list)"}',
+                'b=${x:- #"$(printenv)"}',
+                'echo $[ 1 # "$(gh secret list)" ]',
+                'cat <<EOF\n${x:- # "$(gh secret list)"}\nEOF',
+            ],
+        )
+        self.assertDecisions("allow", ["echo $(echo ${x:- #})", "echo ok # \"$(gh secret list)\""])
 
     def test_search_path_operands_still_deny_credential_files(self):
         for cmd in ("rg foo ~/.ssh/config", "rg -f ~/.ssh/config", "grep pattern ~/.aws/credentials"):
@@ -592,6 +621,47 @@ class WorkerFlagsTest(unittest.TestCase):
         (broken / "python3").chmod(0o755)
         res = self._run_hook(bash_payload("git status"), path=f"{broken}{os.pathsep}{os.environ['PATH']}")
         self.assertEqual(res.returncode, 2, res.stderr)
+
+    def stuck_git(self):
+        """A PATH whose git never answers in time (it exits after 5 s)."""
+        stuck = self.tmp / "stuck"
+        stuck.mkdir(exist_ok=True)
+        (stuck / "git").write_text("#!/bin/sh\nexec sleep 5\n")
+        (stuck / "git").chmod(0o755)
+        return f"{stuck}{os.pathsep}{os.environ['PATH']}"
+
+    def test_a_check_past_its_time_limit_is_refused(self):
+        # Claude Code runs the command when the hook reaches its own timeout, so
+        # the check refuses it first: here while git hangs reading the repository,
+        # and while it reads a big command.
+        stuck = {**os.environ, "PATH": self.stuck_git(), "WORKER_GUARD_TIME_LIMIT": "0.5"}
+        start = time.monotonic()
+        res = self._run_hook(bash_payload("git push"), env=stuck)
+        self.assertLess(time.monotonic() - start, 4)
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("took longer than 0.5 s, so it is refused", res.stderr)
+        big = "cat > big.txt <<'EOF'\n" + "it's a line of a big file\n" * 48_000 + "EOF"
+        self.assertEqual(self._run_guard_hook(big), "allow")
+        res = self._run_hook(bash_payload(big), env={**os.environ, "WORKER_GUARD_TIME_LIMIT": "0.001"})
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("took longer than 0.001 s", res.stderr)
+
+    def test_the_time_limit_can_only_be_lowered(self):
+        # A copy whose limit is 0.5 s, so a value that raised or switched it off
+        # shows within a second.
+        src = (HERE / "worker-guard-hook.sh").read_text()
+        self.assertEqual(src.count("\nTIME_LIMIT = 10.0\n"), 1)
+        hook = self.tmp / "hook-copy.sh"
+        hook.write_text(src.replace("\nTIME_LIMIT = 10.0\n", "\nTIME_LIMIT = 0.5\n"))
+        for value in ("", "x", "0", "-1", "nan", "inf", "60"):
+            with self.subTest(value=value):
+                res = subprocess.run(
+                    [shutil.which("bash"), str(hook)], input=bash_payload("git push"),
+                    capture_output=True, text=True, timeout=30,
+                    env={**os.environ, "PATH": self.stuck_git(), "WORKER_GUARD_TIME_LIMIT": value},
+                )
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn("took longer than 0.5 s", res.stderr)
 
     def test_plain_git_push_uses_the_branch_push_remote(self):
         repo = self.tmp / "repo"
@@ -689,6 +759,14 @@ class WorkerFlagsTest(unittest.TestCase):
         self.assertEqual(res.returncode, 2)
         self.assertIn("worker guard hook missing", res.stderr)
 
+    def test_claude_code_refuses_the_command_when_the_hook_fails_or_times_out(self):
+        # Without onFailure "block", Claude Code runs the command when the hook
+        # crashes or reaches its timeout. The hook's own limit ends the check first.
+        entry = hook_entry(worker_settings(self.tmp))
+        self.assertEqual(entry["onFailure"], "block")
+        limit = re.search(r"^TIME_LIMIT = ([0-9.]+)$", (HERE / "worker-guard-hook.sh").read_text(), re.M)
+        self.assertLess(float(limit.group(1)), entry["timeout"])
+
     def test_sourcing_fails_without_the_hook_beside_it(self):
         # Even with a copy installed by an earlier spawn, which may be stale.
         worker_settings(self.tmp)
@@ -716,6 +794,74 @@ class WorkerFlagsTest(unittest.TestCase):
         self.assertEqual(installed.read_bytes(), (HERE / "worker-guard-hook.sh").read_bytes())
         # Replaced by a rename: a worker running the old copy still reads all of it.
         self.assertEqual((self.tmp / "stale-hook").read_text(), stale)
+
+    def path_with_mv(self, name, body, path=None):
+        """path (the test's PATH by default) with an mv first that runs body:
+        `exit 1` fails, `exit 0` moves nothing."""
+        stub = self.tmp / name
+        stub.mkdir()
+        (stub / "mv").write_text(f"#!/bin/sh\n{body}\n")
+        (stub / "mv").chmod(0o755)
+        return f"{stub}{os.pathsep}{path or os.environ['PATH']}"
+
+    def test_sourcing_fails_unless_the_checkouts_hook_is_installed(self):
+        installed = self.tmp / INSTALLED_HOOK
+        folder = installed.parent
+        stale = "#!/bin/sh\nexit 0\n"  # an old hook, as executable as the real one
+        cases = [
+            ("mv fails", self.path_with_mv("mv-fails", "exit 1"), False),
+            ("mv moves nothing", self.path_with_mv("mv-noop", "exit 0"), False),
+        ]
+        if os.geteuid() != 0:  # root writes into a read-only folder anyway
+            cases.append(("read-only folder", os.environ["PATH"], True))
+        shells = ["bash"] + (["zsh"] if shutil.which("zsh") else [])
+        for shell in shells:
+            for label, path, read_only in cases:
+                with self.subTest(shell=shell, case=label):
+                    folder.mkdir(parents=True, exist_ok=True)
+                    installed.write_text(stale)
+                    installed.chmod(0o755)
+                    folder.chmod(0o555 if read_only else 0o755)
+                    try:
+                        res = subprocess.run(
+                            [shell, "-c", f". {shlex.quote(str(HERE / 'worker-permissions.sh'))} && echo sourced"],
+                            env={**os.environ, "HOME": str(self.tmp), "PATH": path},
+                            capture_output=True, text=True, timeout=30,
+                        )
+                    finally:
+                        folder.chmod(0o755)
+                    self.assertNotEqual(res.returncode, 0, res.stdout)
+                    self.assertNotIn("sourced", res.stdout)
+                    self.assertIn("could not install", res.stderr)
+                    self.assertEqual(installed.read_text(), stale)
+                    # No temporary copy is left beside it.
+                    self.assertEqual([p.name for p in folder.iterdir()], ["worker-guard-hook.sh"])
+        # With nothing in the way, the same stale hook is replaced.
+        worker_settings(self.tmp)
+        self.assertEqual(installed.read_bytes(), (HERE / "worker-guard-hook.sh").read_bytes())
+
+    def test_a_spawn_that_cannot_install_the_hook_starts_nothing(self):
+        # spawn-agent.sh runs with set -e: the failure still gets its message and
+        # its cleanup, and comes before any branch, window or state change.
+        installed = self.tmp / INSTALLED_HOOK
+        installed.parent.mkdir(parents=True)
+        installed.write_text("#!/bin/sh\nexit 0\n")
+        installed.chmod(0o755)
+        wt = self.git_repo("spare/1")
+        spawn = subprocess.run(
+            ["bash", "./spawn-agent.sh", "work", str(wt), "spare/1", "feat/x", "do it"],
+            env={**self.env, "PATH": self.path_with_mv("mv-fails", "exit 1", self.env["PATH"])},
+            cwd=HERE, capture_output=True, text=True, timeout=120,
+        )
+        self.assertNotEqual(spawn.returncode, 0)
+        self.assertIn("could not install", spawn.stderr)
+        self.assertEqual([p.name for p in installed.parent.iterdir()], ["worker-guard-hook.sh"])
+        self.assertFalse(self.sent.exists())
+        branches = subprocess.run(
+            ["git", "-C", str(wt), "branch", "--list", "feat/x"], capture_output=True, text=True, check=True
+        )
+        self.assertEqual(branches.stdout, "")
+        self.assertEqual(json.loads((self.tmp / "state.json").read_text())["agents"], [])
 
     def test_run_loop_installs_its_scripts_by_renaming_them(self):
         stable = self.tmp / ".claude/orchestrator/scripts"
@@ -787,6 +933,53 @@ class WorkerFlagsTest(unittest.TestCase):
                 command = f"cat > big.txt <<'EOF'\n{body}EOF{tail}"
                 self.assertGreater(len(command), 1 << 20)
                 self.assertEqual(self._run_guard_hook(command), decision)
+
+    def assertQuickDecision(self, decision, command, reason=""):
+        start = time.monotonic()
+        res = self._run_hook(bash_payload(command))
+        took = time.monotonic() - start
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)["hookSpecificOutput"] if res.stdout.strip() else {}
+        self.assertEqual(out.get("permissionDecision", "allow"), decision)
+        self.assertIn(reason, out.get("permissionDecisionReason", ""))
+        self.assertLess(took, 1.0)
+
+    def test_an_unclosed_subscript_is_refused_without_rescanning(self):
+        # Each unclosed name[ used to be read again from there to the end of the
+        # command, so 60 KB of them took minutes. The first one refuses it now.
+        unreadable = "can't read safely (no closing"
+        for command in (
+            "x[ " * 20_000,
+            "x[ " * 20_000 + "\ngit push origin HEAD:dev",
+            "echo $(" + "x[ " * 20_000 + ")",
+            # Nested: each level was read once for every level around it.
+            ("a[$( " + "y" * 3_760 + " ") * 16,
+        ):
+            with self.subTest(size=len(command), start=command[:8]):
+                self.assertGreaterEqual(len(command), 60_000)
+                self.assertQuickDecision("deny", command, unreadable)
+        self.assertDecisions(
+            "deny",
+            [
+                "echo a[",
+                # A guard that stopped looking for subscripts after an unclosed [
+                # would take this << for a here-document, and its body for data.
+                "echo a[ ; b[1<<X ]=1\ngh secret list\nX",
+            ],
+        )
+        self.assertQuickDecision("allow", "a[0]=1 " * 10_000 + "git status")
+        self.assertDecisions(
+            "allow", ["echo 'a['", "arr[1]=x; echo \"${arr[1]}\"", "cat > f.py <<'EOF'\nx = a[\nEOF"]
+        )
+
+    def test_watch_chains_and_cd_are_checked_in_linear_time(self):
+        # A chain of watch words checked each line again for every watch before it,
+        # and each cd to a new directory doubled the directories followed.
+        cds = "; ".join(f"cd d{i}" for i in range(24))
+        self.assertQuickDecision("allow", "watch " * 24 + "git status")
+        self.assertQuickDecision("deny", "watch " * 24 + "gh secret list")
+        self.assertQuickDecision("allow", cds)
+        self.assertQuickDecision("deny", cds + "; git push", "the directory more often")
 
     @unittest.skipIf(shutil.which("zsh") is None, "zsh is not installed")
     def test_sourcing_from_zsh_finds_the_hook(self):

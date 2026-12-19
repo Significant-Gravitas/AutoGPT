@@ -13,7 +13,7 @@
 # its settings needs jq. Sourcing this file (from bash or zsh) copies the hook to
 # ~/.claude/orchestrator/scripts, the folder run-loop.sh runs from, so spawned and
 # resumed workers run the same copy and a branch checkout can't take it away. Sourcing
-# fails when the hook can't be installed there.
+# fails unless the hook installed there is this checkout's.
 
 WORKER_DENY=(
   # Merging, secrets and destructive API calls
@@ -54,21 +54,32 @@ WORKER_GUARD_HOOK="$HOME/.claude/orchestrator/scripts/worker-guard-hook.sh"
 if [ ! "$_PERMS_DIR/worker-guard-hook.sh" -ef "$WORKER_GUARD_HOOK" ] \
   && ! cmp -s "$_PERMS_DIR/worker-guard-hook.sh" "$WORKER_GUARD_HOOK"; then
   # Replace it with a rename, so a worker running the old copy never reads half a file.
-  mkdir -p "${WORKER_GUARD_HOOK%/*}" \
-    && cp "$_PERMS_DIR/worker-guard-hook.sh" "$WORKER_GUARD_HOOK.$$" \
-    && mv -f "$WORKER_GUARD_HOOK.$$" "$WORKER_GUARD_HOOK"
+  # Whether this worked is checked below; the temporary copy goes either way.
+  _PERMS_COPY="$WORKER_GUARD_HOOK.$$"
+  { mkdir -p "${WORKER_GUARD_HOOK%/*}" \
+    && cp "$_PERMS_DIR/worker-guard-hook.sh" "$_PERMS_COPY" \
+    && chmod +x "$_PERMS_COPY" \
+    && mv -f "$_PERMS_COPY" "$WORKER_GUARD_HOOK"; } || true
+  rm -f "$_PERMS_COPY"
 fi
 chmod +x "$WORKER_GUARD_HOOK" 2>/dev/null || true
-if [ ! -x "$WORKER_GUARD_HOOK" ]; then
-  echo "worker-permissions.sh: could not install $WORKER_GUARD_HOOK" >&2
+# Workers run this checkout's hook or none: a failed install, or one that left an
+# older hook in place, fails the source, and so the spawn or resume.
+if ! cmp -s "$_PERMS_DIR/worker-guard-hook.sh" "$WORKER_GUARD_HOOK" || [ ! -x "$WORKER_GUARD_HOOK" ]; then
+  echo "worker-permissions.sh: could not install $_PERMS_DIR/worker-guard-hook.sh as $WORKER_GUARD_HOOK" >&2
   return 1
 fi
 
-# Claude Code lets a command run when its hook fails any way but exit 2, so while the
-# installed hook is missing, the hook command exits 2 and every command is refused.
+# Claude Code lets a command run when its hook fails any way but exit 2, or when the
+# hook times out (600 s by default). So while the installed hook is missing, the hook
+# command exits 2; the hook refuses a check that runs past its own 10 s limit; and
+# onFailure "block" (Claude Code 2.1.295 and later) refuses the command when the hook
+# crashes or reaches the 30 s timeout set here.
 WORKER_SETTINGS_JSON=$(jq -nc --arg hook "$WORKER_GUARD_HOOK" '
   (@sh "if [ -x \($hook) ]; then exec \($hook); fi; echo \("worker guard hook missing: " + $hook) >&2; exit 2") as $command
-  | {hooks: {PreToolUse: [{matcher: "Bash", hooks: [{type: "command", command: $command}]}]}}') || return 1
+  | {hooks: {PreToolUse: [{matcher: "Bash", hooks: [
+      {type: "command", command: $command, timeout: 30, onFailure: "block"}
+    ]}]}}') || return 1
 
 WORKER_CLAUDE_FLAGS=(
   --permission-mode bypassPermissions
