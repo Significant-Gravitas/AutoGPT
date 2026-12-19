@@ -11,6 +11,7 @@ interface MarkdownNode {
   align?: unknown[] | null;
   ordered?: boolean | null;
   start?: number | null;
+  checked?: boolean | null;
   position?: { start: { offset?: number } };
 }
 
@@ -107,11 +108,18 @@ function checkHidesText(text: string): boolean {
 // nowhere, or only where it is referenced), a link's or image's title (a
 // tooltip at most), a code block's words after its language or anything in
 // place of a language, the cells of a table row past its header's count, and
-// the numbers of an ordered list's items that it numbers otherwise.
+// the numbers of an ordered list's items: those it numbers otherwise, and
+// all of a checklist's, whose items show a checkbox in place of a number.
 function hidesItself(node: MarkdownNode, text: string): boolean {
   switch (node.type) {
     case "list":
-      return Boolean(node.ordered) && renumbersItems(node, text);
+      return (
+        Boolean(node.ordered) &&
+        (renumbersItems(node, text) ||
+          (node.children ?? []).some(
+            (item) => typeof item.checked === "boolean",
+          ))
+      );
     case "definition":
     case "footnoteDefinition":
       return true;

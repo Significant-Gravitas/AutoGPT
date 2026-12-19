@@ -196,7 +196,8 @@ export function lineCount(text: string) {
 // of it (what is approved must all be on screen) or it has too many lines to
 // parse quickly.
 export function formatsAsMarkdown(text: string) {
-  if (lineCount(text) > FORMATTED_MAX_LINES) return false;
+  // Lines as the parser counts them: a carriage return alone ends one too.
+  if (text.split(/\r\n|\r|\n/).length > FORMATTED_MAX_LINES) return false;
   return looksLikeMarkdown(text) && !hidesTextWhenRendered(text);
 }
 

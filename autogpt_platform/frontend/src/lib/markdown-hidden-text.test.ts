@@ -71,6 +71,7 @@ describe("hidesTextWhenRendered", () => {
       "- Steps\n  1. Transfer\n  4. Wire",
     ],
     ["a first list number written with a zero in front", "05. Transfer"],
+    ["an ordered checklist", "1. [ ] Transfer\n2. [x] Wire"],
     [
       "a word that is no language in place of a code block's language",
       "~~~secret-note\nconst a = 1;\n~~~",
@@ -97,6 +98,7 @@ describe("hidesTextWhenRendered", () => {
       ].join("\n"),
     ],
     ["a code block that names only its language", "```ts\nconst a = 1;\n```"],
+    ["a checklist with bullets", "- [ ] Transfer\n- [x] Wire"],
     [
       "a code block whose language is written in capitals",
       "```TypeScript\nconst a = 1;\n```",

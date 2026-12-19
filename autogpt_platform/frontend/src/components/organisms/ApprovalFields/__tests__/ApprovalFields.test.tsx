@@ -109,6 +109,11 @@ test.each([
   ],
   // A list counts up from its first number, so "9." would show as "6.".
   ["list numbers that skip", "5. Transfer the funds\n9. Close the account"],
+  // A checklist's items show a checkbox where an ordered list's number was.
+  [
+    "an ordered checklist",
+    "1. [ ] Transfer the funds\n2. [x] Close the account",
+  ],
 ])("markdown with %s shows as written", (_, ending) => {
   const body = `${LONG_MARKDOWN}\n\n${ending}`;
   const { container } = renderBody(body);
@@ -131,6 +136,22 @@ test("markdown nested too deep to render shows as written", () => {
       ?.textContent,
   ).toBe(body);
 });
+
+test.each([
+  ["line feeds", "\n"],
+  ["carriage returns", "\r"],
+  ["both", "\r\n"],
+])(
+  "markdown with more lines than a card formats, ended by %s, is not formatted",
+  (_, end) => {
+    // A table's parse grows with the square of its rows.
+    const body = `${LONG_MARKDOWN}\n\n${`| 1 | 2 |${end}`.repeat(600)}`;
+    const { container } = renderBody(body);
+    expect(
+      container.querySelector("[data-slot=field-value-markdown]"),
+    ).toBeNull();
+  },
+);
 
 test("markdown with more lines than a card formats shows as written", () => {
   // A table's parse grows with the square of its rows.
