@@ -821,6 +821,26 @@ async def string_compare_and_set(
     return int(result) == 1
 
 
+async def set_if_lease_owned(
+    redis: AsyncRedisClient,
+    key: str,
+    value: str,
+    lease: str,
+    token: bytes,
+    ttl: int | None,
+) -> bool:
+    """Fence a checkpoint against lock expiry between verification and write."""
+    script = """
+    if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
+    redis.call('SET', KEYS[1], ARGV[2])
+    if tonumber(ARGV[3]) > 0 then redis.call('EXPIRE', KEYS[1], ARGV[3]) end
+    return 1
+    """
+    return bool(
+        await cast(Any, redis.eval(script, 2, key, lease, token, value, ttl or 0))
+    )
+
+
 async def transfer_hash_item(
     redis: AsyncRedisClient,
     *,

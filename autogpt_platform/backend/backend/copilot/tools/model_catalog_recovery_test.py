@@ -1,16 +1,20 @@
 """Exercise discovery through settlement via the native model tools."""
 
+import asyncio
+from unittest.mock import AsyncMock
+
 import httpx
 import pytest
 
 from backend.blocks.fal._auth import TEST_CREDENTIALS
+from backend.copilot import model_billing
 from backend.copilot.model_catalog import handoff, jobs, reservations, settlement
 from backend.integrations.credentials_store import (
     replicate_credentials,
 )
 from backend.util.request import ResponseTooLargeError
 
-from ._model_catalog_fixtures import INPUT_SCHEMA, OUTPUT_SCHEMA, PREPARE
+from ._model_catalog_fixtures import INPUT_SCHEMA, MODEL, OUTPUT_SCHEMA, PREPARE
 from ._model_catalog_fixtures import catalog_service as catalog_service
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -41,25 +45,114 @@ async def test_lost_claim_ack_does_not_fake_a_charge_or_block_retry(
     assert service.wallet.paid == 21 and len(service.submissions) == 1
 
 
+async def test_rejected_dispatch_is_cleared_even_if_restore_fails(service, monkeypatch):
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    token = (await service.run(**PREPARE))["request_id"]
+    respond = service.respond
+
+    def reject(request):
+        if request.url.path == "/" + MODEL:
+            monkeypatch.setattr(
+                reservations,
+                "transfer_hash_item",
+                AsyncMock(side_effect=RedisConnectionError),
+            )
+            return httpx.Response(400, json={})
+        return respond(request)
+
+    monkeypatch.setattr(service, "respond", reject)
+    assert "error" in await service.run(action="run", request_id=token)
+    assert service.wallet.debits == [21, -21]
+    assert not await service.store.hlen(jobs.ACCEPTED)
+    assert "credits_reserved" not in await service.run(
+        action="status", request_id=token
+    )
+
+
+async def test_invalid_submission_id_keeps_reservation_and_guidance(
+    service, monkeypatch
+):
+    token = (await service.run(**PREPARE))["request_id"]
+    respond = service.respond
+    monkeypatch.setattr(
+        service,
+        "respond",
+        lambda req: (
+            {"request_id": "/bad"} if req.url.path == "/" + MODEL else respond(req)
+        ),
+    )
+    error = (await service.run(action="run", request_id=token))["error"]
+    assert "reserved" in error and "Do not resubmit" in error and "status" in error
+    assert (
+        (await service.run(action="status", request_id=token))["credits_reserved"]
+        == service.wallet.paid
+        == 21
+    )
+
+
 async def test_status_rechecks_a_concurrently_published_receipt(service, monkeypatch):
     token = (await service.run(**PREPARE))["request_id"]
+    delayed = []
+
+    async def defer(dispatch, request_id):
+        delayed.append((dispatch, request_id))
+
+    monkeypatch.setattr(handoff.Dispatch, "register", defer)
     await service.run(action="run", request_id=token)
     service.state = "COMPLETED"
-    exists = service.store.exists
-    stale = True
+    read = service.store.hget
 
-    async def race(key, *args):
-        nonlocal stale
-        if key.endswith(":job") and stale:
-            stale = False
-            return 0
-        return await exists(key, *args)
+    async def race(key, field):
+        staged = await read(key, field)
+        if key == jobs.ACCEPTED:
+            assert staged.startswith("dispatch:")
+            dispatch, request_id = delayed.pop()
+            await dispatch.confirm(request_id)
+        return staged
 
-    monkeypatch.setattr(service.store, "exists", race)
+    monkeypatch.setattr(service.store, "hget", race)
     assert (await service.run(action="status", request_id=token))[
         "status"
     ] == "succeeded"
-    assert not stale
+
+
+async def test_busy_receipt_reports_completed_output_while_billing_pending(service):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state, service.billed = "COMPLETED", None
+    await service.reconcile()
+    (key,) = await service.store.zrange(jobs.PENDING, 0, -1)
+    async with service.store.lock(key + ":saving"):
+        result = await service.run(action="status", request_id=token)
+    assert result["status"] == "succeeded" and result["credits_reserved"] == 21
+    assert result["files"] == ["workspace://movie.mp4"]
+
+
+async def test_expired_worker_cannot_overwrite_newer_receipt(service, monkeypatch):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    (key,) = await service.store.zrange(jobs.PENDING, 0, -1)
+    poll = jobs.Catalog.poll
+
+    async def delayed(*args):
+        service.state = "FAILED"
+        older = await poll(*args)
+        await service.store.delete(key + ":saving")
+        monkeypatch.setattr(jobs.Catalog, "poll", poll)
+        service.state = "COMPLETED"
+        assert (await service.run(action="status", request_id=token))[
+            "status"
+        ] == "succeeded"
+        return older
+
+    monkeypatch.setattr(jobs.Catalog, "poll", delayed)
+    await service.reconcile()
+    assert (await service.run(action="status", request_id=token))[
+        "status"
+    ] == "succeeded"
+    assert service.wallet.debits == [21, -6]
+    assert not await service.store.zcard(jobs.PENDING)
 
 
 @pytest.mark.parametrize(
@@ -269,7 +362,7 @@ async def test_status_recovers_after_interrupted_acceptance(service, monkeypatch
     assert len(service.submissions) == 1
 
 
-@pytest.mark.parametrize("malformed", [True, False])
+@pytest.mark.parametrize("malformed", [True, False, None])
 async def test_delivery_continues_when_billing_or_refund_fails(
     service, monkeypatch, malformed
 ):
@@ -284,12 +377,15 @@ async def test_delivery_continues_when_billing_or_refund_fails(
         return [] if request.url.path.endswith("billing-events") else respond(request)
 
     async def unavailable(*args):
+        if malformed is None:
+            await asyncio.Event().wait()
         raise ConnectionError("wallet unavailable")
 
     with monkeypatch.context() as failure:
         if malformed:
             failure.setattr(service, "respond", incomplete)
         else:
+            failure.setattr(settlement, "REFUND_TIMEOUT", 0)
             failure.setattr(actions, "refund_model_run", unavailable)
         result = await service.run(action="status", request_id=token)
     assert result["files"] == ["workspace://movie.mp4"]
@@ -432,16 +528,23 @@ async def test_failed_replicate_delivery_backs_off_and_expires(service, monkeypa
         )
     )["request_id"]
     await service.run(action="run", request_id=token)
-    service.stored.side_effect = TimeoutError
+    service.stored.side_effect = ["workspace://first", TimeoutError(), TimeoutError()]
     await service.reconcile()
     (key,) = await service.store.zrange(jobs.PENDING, 0, -1)
     first = await service.store.zscore(jobs.PENDING, key)
+    with monkeypatch.context() as stale:
+        stale.setattr(service.store, "zrangebyscore", AsyncMock(return_value=[key]))
+        await model_billing.settle_pending_runs()
+    assert await service.store.zscore(jobs.PENDING, key) == first
+    assert service.stored.await_count == 2
     await service.reconcile()
     assert await service.store.zscore(jobs.PENDING, key) > first + 30
     monkeypatch.setattr(settlement, "REPLICATE_OUTPUT_TTL", 0)
+    monkeypatch.setattr(jobs.Catalog, "output", AsyncMock(side_effect=ValueError))
     await service.reconcile()
     result = await service.run(action="status", request_id=token)
     assert "window closed" in result["delivery_error"]
+    assert result["files"] == ["workspace://first"]
     assert not await service.store.zcard(jobs.PENDING)
     assert service.wallet.debits == [2] and len(service.submissions) == 1
 

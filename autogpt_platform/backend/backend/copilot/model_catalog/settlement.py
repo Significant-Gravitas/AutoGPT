@@ -11,13 +11,15 @@ from decimal import Decimal
 from aiohttp import ClientError
 from jsonschema import Draft7Validator
 from prometheus_client import Counter, Gauge
-from pydantic import BaseModel
+from pydantic import BaseModel, PrivateAttr
+from redis.exceptions import LockNotOwnedError
 
 from backend.data.execution import ExecutionContext
 from backend.data.redis_client import get_redis_async
 from backend.data.redis_helpers import (
     as_str,
     register_pending_item,
+    set_if_lease_owned,
 )
 from backend.util.encryption import JSONCryptor
 from backend.util.file import separate_exec_files
@@ -32,6 +34,7 @@ JOB_TTL = 86400
 REPLICATE_OUTPUT_TTL = 3600
 STALE_DISPATCH_SECONDS = 3600
 FILE_SAVE_TIMEOUT = 120
+REFUND_TIMEOUT = 15
 JOB_ATTEMPT_TIMEOUT = 240  # Leave time to release the 300-second receipt lock.
 BILLING_WINDOW_SECONDS = 900
 PENDING = "model-run:unsettled"
@@ -48,6 +51,7 @@ fal_quote_overages = Counter(
 
 
 class Receipt(BaseModel):
+    _lease_token: bytes = PrivateAttr()
     provider: Provider
     user_id: str
     session_id: str
@@ -92,7 +96,14 @@ def digest(data: object) -> str:
 
 async def save_record(key: str, value: BaseModel, ttl: int | None) -> None:
     redis = await get_redis_async()
-    await redis.set(key, JSONCryptor().encrypt(value.model_dump(mode="json")), ex=ttl)
+    encrypted = JSONCryptor().encrypt(value.model_dump(mode="json"))
+    if isinstance(value, Receipt):
+        if not await set_if_lease_owned(
+            redis, key, encrypted, key + ":saving", value._lease_token, ttl
+        ):
+            raise LockNotOwnedError("Model receipt lease expired")
+    else:
+        await redis.set(key, encrypted, ex=ttl)
 
 
 async def read_record(
@@ -155,7 +166,8 @@ async def _settle(key: str, receipt: Receipt, catalog: Catalog, refund: Refund) 
             await save_record(key, receipt, None)
     if receipt.settlement < held:
         try:
-            await refund(receipt, held - receipt.settlement)
+            async with asyncio.timeout(REFUND_TIMEOUT):
+                await refund(receipt, held - receipt.settlement)
         except Exception:
             logger.exception("Could not apply model refund for %s", key)
             receipt.result["billing"] = "Refund pending. Check status again."
@@ -183,13 +195,22 @@ async def _deliver(
     )
     redis = await get_redis_async()
 
+    result = receipt.result
+
     async def save(url: str) -> str:
         checkpoint = key + ":file:" + digest(url)
         if await redis.exists(checkpoint):
-            return (await read_record(checkpoint))["file"]
-        async with asyncio.timeout(FILE_SAVE_TIMEOUT):
-            saved = await save_output(url, context, digest(checkpoint))
-        await redis.set(checkpoint, JSONCryptor().encrypt({"file": saved}), ex=JOB_TTL)
+            saved = (await read_record(checkpoint))["file"]
+        else:
+            async with asyncio.timeout(FILE_SAVE_TIMEOUT):
+                saved = await save_output(url, context, digest(checkpoint))
+            await redis.set(
+                checkpoint, JSONCryptor().encrypt({"file": saved}), ex=JOB_TTL
+            )
+        files = result.setdefault("files", [])
+        if saved not in files:
+            files.append(saved)
+            await save_record(key, receipt, None if receipt.usd else JOB_TTL)
         return saved
 
     try:
@@ -224,9 +245,10 @@ async def _deliver(
 
 
 async def advance_job(
-    key: str, receipt: Receipt, catalog: Catalog, refund: Refund
+    key: str, receipt: Receipt, catalog: Catalog, refund: Refund, lease_token: bytes
 ) -> None:
     """Checkpoint terminal state, billing and delivery independently under the job lock."""
+    receipt._lease_token = lease_token
     held = credits(receipt.usd)
     if receipt.charged is not None and not receipt.delivery_pending:
         if held:
@@ -239,6 +261,8 @@ async def advance_job(
             return
         receipt.completed_at = time.time()
         receipt.result = {"model": receipt.model, "status": prediction.status}
+        if prediction.status == "canceled" and not prediction.started:
+            receipt.settlement = 0
         receipt.delivery_pending = prediction.status == "succeeded"
         if held:
             receipt.result.update(
@@ -289,6 +313,9 @@ async def reconcile_jobs(catalogs: dict[Provider, Catalog], refund: Refund) -> N
             if not await lock.acquire():
                 return
             try:
+                due = await redis.zscore(PENDING, key)
+                if due is None or due > time.time():
+                    return
                 if not await redis.exists(key):
                     logger.error("Missing model receipt before settlement: %s", key)
                     await redis.zrem(PENDING, key)
@@ -297,11 +324,20 @@ async def reconcile_jobs(catalogs: dict[Provider, Catalog], refund: Refund) -> N
                 await redis.zadd(PENDING, {key: time.time() + 60}, xx=True)
                 receipt = Receipt.model_validate(await read_record(key))
                 async with asyncio.timeout(JOB_ATTEMPT_TIMEOUT):
-                    await advance_job(key, receipt, catalogs[receipt.provider], refund)
+                    await advance_job(
+                        key,
+                        receipt,
+                        catalogs[receipt.provider],
+                        refund,
+                        lock.local.token,
+                    )
             except Exception:
                 logger.exception("Could not settle model receipt %s", key)
             finally:
-                await lock.release()
+                try:
+                    await lock.release()
+                except LockNotOwnedError:
+                    logger.warning("Model receipt lease expired for %s", key)
 
     await asyncio.gather(
         *(

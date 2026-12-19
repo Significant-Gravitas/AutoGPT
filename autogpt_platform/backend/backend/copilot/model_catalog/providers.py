@@ -22,6 +22,7 @@ class Prediction(BaseModel):
     request_id: str
     status: Literal["pending", "failed", "succeeded", "canceled", "aborted"]
     output: object = None
+    started: bool = False
 
 
 class Catalog:
@@ -146,7 +147,9 @@ class Catalog:
                 "POST", REPLICATE + "/predictions", payload=payload
             )
             request_id = response["id"]
-        if not re.fullmatch(r"[a-zA-Z0-9_-]+", request_id):
+        if not isinstance(request_id, str) or not re.fullmatch(
+            r"[a-zA-Z0-9_-]+", request_id
+        ):
             raise ValueError("Unexpected provider request identifier.")
         return request_id
 
@@ -156,6 +159,9 @@ class Catalog:
             data = await self.request("GET", f"{REPLICATE}/predictions/{request_id}")
             if data["status"] in ("failed", "canceled", "aborted"):
                 result.status = data["status"]
+                result.started = isinstance(data.get("started_at"), str) and bool(
+                    data["started_at"]
+                )
             elif data["status"] == "succeeded":
                 result.status = "succeeded"
                 if "output" in data:

@@ -268,6 +268,8 @@ class Jobs:
             if not may_have_run:
                 raise
             raise ValueError(self._unconfirmed()) from None
+        except (ValueError, KeyError, TypeError):
+            raise ValueError(self._unconfirmed()) from None
         finally:
             if may_have_run:
                 if debited and not request_id:
@@ -294,7 +296,7 @@ class Jobs:
     def _unconfirmed(self) -> str:
         if not self.funded:
             return "Submission is unconfirmed. Check your provider account before trying again. Do not resubmit."
-        return "Submission is unconfirmed. The quote remains reserved. Do not resubmit. Contact support with this request ID."
+        return "Submission is unconfirmed. The quote remains reserved. Do not resubmit. Check status or contact support with the original request ID."
 
     async def status(self, token: str, refund: Refund) -> Schema:
         key = job_key(self.key(token))
@@ -332,11 +334,13 @@ class Jobs:
             return {**receipt.result, "request_id": token}
         lock = redis.lock(key + ":saving", timeout=300, blocking=False)
         if not await lock.acquire():
-            return pending
+            return (
+                {**receipt.result, "request_id": token} if receipt.result else pending
+            )
         try:
             receipt = Receipt.model_validate(await read_record(key))
             async with asyncio.timeout(JOB_ATTEMPT_TIMEOUT):
-                await advance_job(key, receipt, self.catalog, refund)
+                await advance_job(key, receipt, self.catalog, refund, lock.local.token)
             return (
                 {**receipt.result, "request_id": token} if receipt.result else pending
             )

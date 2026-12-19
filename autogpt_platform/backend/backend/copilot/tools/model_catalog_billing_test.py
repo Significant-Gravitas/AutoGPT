@@ -394,9 +394,17 @@ async def test_late_fal_lookup_includes_the_original_request(service, monkeypatc
 
 
 @pytest.mark.parametrize(
-    ("state", "credits"), [("canceled", 2), ("aborted", 0), ("failed", 0)]
+    ("state", "started", "credits"),
+    [
+        ("canceled", "2026-01-07T12:00:00Z", 2),
+        ("canceled", None, 0),
+        ("aborted", None, 0),
+        ("failed", None, 0),
+    ],
 )
-async def test_replicate_terminal_billing(service, monkeypatch, state, credits):
+async def test_replicate_terminal_billing(
+    service, monkeypatch, state, started, credits
+):
     service.provider = "replicate"
     service.credential = replicate_credentials
     quote = await service.run(
@@ -405,7 +413,9 @@ async def test_replicate_terminal_billing(service, monkeypatch, state, credits):
     assert "full quote" in quote["billing_notice"]
     token = quote["request_id"]
     await service.run(action="run", request_id=token)
-    monkeypatch.setattr(service, "respond", lambda request: {"status": state})
+    monkeypatch.setattr(
+        service, "respond", lambda request: {"status": state, "started_at": started}
+    )
     await service.reconcile()
     result = await service.run(action="status", request_id=token)
     assert result["status"] == state and result["credits_charged"] == credits

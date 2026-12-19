@@ -7,6 +7,7 @@ import time
 from collections.abc import Awaitable, Callable
 
 from pydantic import BaseModel, Field, PrivateAttr
+from redis.exceptions import RedisError
 
 from backend.data.redis_client import get_redis_async
 from backend.data.redis_helpers import (
@@ -34,6 +35,7 @@ class Reservation(BaseModel):
     spend_buckets: list[str]
     created: float = Field(default_factory=time.time)
     _record: str = PrivateAttr(default="")
+    _rejected: tuple[str, str] | None = PrivateAttr(default=None)
 
     @property
     def key(self) -> str:
@@ -50,6 +52,18 @@ class Reservation(BaseModel):
     async def transfer(self, key: str, staged: str, *, restore: bool = False) -> bool:
         reservation = (RESERVATIONS, self.key, self._record)
         dispatch = (ACCEPTED, key, staged)
+        if restore:
+            self._rejected = (key, staged)
+            try:
+                return await transfer_hash_item(
+                    await get_redis_async(),
+                    source=dispatch,
+                    target=reservation,
+                    unless_exists=key,
+                )
+            except RedisError:
+                # Repeating the conditional move is safe even after a lost reply.
+                logger.warning("Retrying model reservation restore for %s", key)
         return await transfer_hash_item(
             await get_redis_async(),
             source=dispatch if restore else reservation,
@@ -59,8 +73,15 @@ class Reservation(BaseModel):
 
     async def release(self) -> bool:
         """Remove an unused reservation after refusal or refund."""
+        redis = await get_redis_async()
+        if self._rejected:
+            key, staged = self._rejected
+            if await hash_delete_field_if_matches(
+                redis, ACCEPTED, key, expected=staged
+            ):
+                return True
         return await hash_delete_field_if_matches(
-            await get_redis_async(), RESERVATIONS, self.key, expected=self._record
+            redis, RESERVATIONS, self.key, expected=self._record
         )
 
 
