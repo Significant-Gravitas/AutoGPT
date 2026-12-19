@@ -24,7 +24,6 @@ MAX_ATTEMPTS = 3
 # Zendesk's page size limit for search, views and comments.
 MAX_PAGE_SIZE = 100
 
-_ACCOUNT_HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.zendesk\.com")
 # A second type: term beside the search's own would let users or organizations in.
 _TYPE_TERM = re.compile(r"(?<![\w-])type:", re.IGNORECASE)
 
