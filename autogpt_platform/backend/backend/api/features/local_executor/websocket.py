@@ -56,6 +56,9 @@ HELLO_TIMEOUT_SECONDS = 10.0
 _TOKEN_RECHECK_SECONDS = 60.0
 # The OAuth scope a Local PC connection needs, and the only one it needs.
 LOCAL_EXECUTOR_SCOPE = "CONNECT_LOCAL_EXECUTOR"
+# What the companion is told of an access token that is not, or no longer,
+# good: at the handshake, and of a REAUTH's.
+_INVALID_TOKEN_DETAIL = "Invalid or expired token"
 MAX_CONCURRENT_REQUESTS = 4
 # The companion may send REAUTH (a fresh access token, on the open connection)
 # and learns when the token it connected with runs out.
@@ -136,7 +139,7 @@ class AccessWatch(BaseModel):
                 "could be taken."
             )
         if owner.expires_at <= now:
-            raise ReauthRejected("Invalid or expired token")
+            raise ReauthRejected(_INVALID_TOKEN_DETAIL)
         self.token = token
         self.expires_at = owner.expires_at
         return owner.expires_at
@@ -380,7 +383,7 @@ async def _check_token(token: str) -> ShimIdentity:
         or info.exp is None
         or info.exp <= int(wall_clock())
     ):
-        raise AccessRefused("invalid_token", 401, 4401, "Invalid or expired token")
+        raise AccessRefused("invalid_token", 401, 4401, _INVALID_TOKEN_DETAIL)
     if LOCAL_EXECUTOR_SCOPE not in (info.scopes or []):
         # A valid token without the scope: refreshing it keeps its scopes,
         # so 403, which the companion does not retry.
