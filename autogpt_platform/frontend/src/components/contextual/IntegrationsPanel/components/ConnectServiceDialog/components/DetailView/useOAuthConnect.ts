@@ -40,6 +40,19 @@ interface ConnectRequest {
   credentialID?: string;
 }
 
+/** The connection an upgrade named no longer exists, and a new connection
+ *  to this provider needs the account's server, which an upgrade never
+ *  asked for. */
+class UpgradeTargetGone extends Error {
+  credentialID: string;
+
+  constructor(credentialID: string) {
+    super("The connection to upgrade no longer exists");
+    this.name = "UpgradeTargetGone";
+    this.credentialID = credentialID;
+  }
+}
+
 export function useOAuthConnect({
   provider,
   onSuccess,
@@ -91,7 +104,10 @@ export function useOAuthConnect({
     // may target a different credential). Reconcile the two explicitly if
     // this lifecycle is ever extracted into a shared hook.
     if (isPendingRef.current) return;
-    const upgradeID = request?.credentialID ?? credentialID;
+    const requested = request?.credentialID ?? credentialID;
+    // An upgrade whose connection turned out to be gone signs in afresh.
+    const upgradeID =
+      requested && requested !== server.goneID ? requested : undefined;
     if (server.rule && !upgradeID && !server.host) {
       server.markTouched();
       return;
@@ -107,15 +123,18 @@ export function useOAuthConnect({
     try {
       // Without the scopes the consent screen grants provider defaults, and
       // a credential missing a required scope never satisfies the caller.
-      const initiateResponse = await initiateLogin(
+      const initiateResponse = await initiateLogin({
         provider,
-        request?.scopes ?? scopes,
-        upgradeID,
-        server.host ?? undefined,
+        scopes: request?.scopes ?? scopes,
+        credentialID: upgradeID,
+        // An upgrade signs in on its connection's own server, which the
+        // backend reads from the connection; a typed one would only clash.
+        server: upgradeID ? undefined : (server.host ?? undefined),
+        needsServer: Boolean(server.rule),
         // The list that produced the dead id is stale; refresh it now so a
         // cancelled popup does not make every later click pay the retry too.
-        () => credentialsActions?.reload(),
-      );
+        onStaleCredential: () => credentialsActions?.reload(),
+      });
       // customMutator rejects non-2xx, so this branch is unreachable at
       // runtime — it exists only to narrow the discriminated union so the
       // 200-only LoginResponse shape is accessible below.
@@ -186,6 +205,14 @@ export function useOAuthConnect({
         }
       }
       if (isUnmountedRef.current) return;
+      if (error instanceof UpgradeTargetGone) {
+        server.askInsteadOfUpgrading(error.credentialID);
+        toast({
+          title: "Connection not found",
+          description: `That connection no longer exists. Enter the ${server.rule?.label ?? "account's address"} to connect again.`,
+        });
+        return;
+      }
       if (toastIfConnectPlanRequired(error, provider)) return;
       if (onError) {
         onError(error);
@@ -218,19 +245,31 @@ function buildLoginParams(
   return Object.keys(params).length > 0 ? params : undefined;
 }
 
+interface LoginRequest {
+  provider: string;
+  scopes?: string[];
+  credentialID?: string;
+  server?: string;
+  /** The provider signs in on each account's own server. */
+  needsServer: boolean;
+  onStaleCredential?: () => void;
+}
+
 /** The upgrade target comes from an in-memory list that can be stale — the
  *  very staleness this flow exists to survive — and the backend 404s an id it
  *  cannot find. Fall back to a fresh grant rather than leaving a dead button.
  *  Only that 404 retries: the endpoint also 404s a provider without OAuth
  *  support, before it ever reads the upgrade target, and re-sending that
- *  fails identically. */
-async function initiateLogin(
-  provider: string,
-  scopes?: string[],
-  credentialID?: string,
-  server?: string,
-  onStaleCredential?: () => void,
-) {
+ *  fails identically. A fresh grant on a provider like Zendesk needs the
+ *  account's server, so without one it asks the person first. */
+async function initiateLogin({
+  provider,
+  scopes,
+  credentialID,
+  server,
+  needsServer,
+  onStaleCredential,
+}: LoginRequest) {
   try {
     return await getV1InitiateOauthFlow(
       provider,
@@ -239,6 +278,7 @@ async function initiateLogin(
   } catch (error) {
     if (!credentialID || !isMissingUpgradeTarget(error)) throw error;
     onStaleCredential?.();
+    if (needsServer && !server) throw new UpgradeTargetGone(credentialID);
     return getV1InitiateOauthFlow(
       provider,
       buildLoginParams(scopes, undefined, server),

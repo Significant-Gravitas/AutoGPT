@@ -17,7 +17,7 @@ Create a new post on WordPress.com or Jetpack sites
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Sends the post to the WordPress.com REST API (`/rest/v1.1/sites/{site}/posts/new`) for the site you name, by domain or ID. The post is published unless you ask for a draft; images listed under media URLs are sideloaded and attached. It returns the new post's ID, its full and short links, and everything the API returned about it.
+Sends the post to the WordPress.com REST API (`/rest/v1.1/sites/{site}/posts/new`) for the site you name, by domain or ID. The post is published unless you ask for a draft; images listed under media URLs are sideloaded and attached. It returns the new post's ID, its full and short links, and the post's fields as the block reads them from the API's answer. Fields outside those, such as the `media_errors` WordPress reports for an image it could not sideload, are not passed on.
 <!-- END MANUAL -->
 
 ### Inputs

@@ -42,9 +42,14 @@ export function normalizeZendeskServer(text: string): ServerCheck {
   if (!PRINTABLE_ASCII.test(trimmed) || trimmed.includes("\\")) {
     return { error: ENTER_ZENDESK_ADDRESS };
   }
+  // A bare first part names the account. Without the domain, URL() would
+  // read a numeric one, such as 12345 or 0x1f, as an IPv4 address.
+  const address = ZENDESK_LABEL.test(trimmed.toLowerCase())
+    ? `${trimmed}${ZENDESK_DOMAIN}`
+    : trimmed;
   let url: URL;
   try {
-    url = new URL(trimmed.includes("://") ? trimmed : `https://${trimmed}`);
+    url = new URL(address.includes("://") ? address : `https://${address}`);
   } catch {
     return { error: ENTER_ZENDESK_ADDRESS };
   }

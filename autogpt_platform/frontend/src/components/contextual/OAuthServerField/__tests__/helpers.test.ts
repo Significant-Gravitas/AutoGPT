@@ -21,6 +21,17 @@ describe("normalizeZendeskServer", () => {
     expect(normalizeZendeskServer(typed)).toEqual({ host: "acme.zendesk.com" });
   });
 
+  // URL() reads a bare 12345 or 0x1f as an IPv4 address; the backend reads
+  // it as the account's first part, so this must too.
+  it.each(["12345", "0x1f", "1-2"])(
+    "names the account %j whose first part looks like a number",
+    (label) => {
+      const host = `${label}.zendesk.com`;
+      expect(normalizeZendeskServer(label)).toEqual({ host });
+      expect(normalizeZendeskServer(host)).toEqual({ host });
+    },
+  );
+
   it.each([
     "",
     "   ",

@@ -614,4 +614,58 @@ describe("useOAuthConnect — a provider that signs in on each account's server"
     expect(result.current.server.isRequired).toBe(false);
     expect(await initiate()).toHaveBeenCalledWith("github", undefined);
   });
+
+  it("sends no typed address with an upgrade, which has its own", async () => {
+    await setupSuccessfulPopup();
+    await mockInitiateOk();
+    await exchangeOk();
+    const { result } = renderHook(() =>
+      useOAuthConnect({ provider: "zendesk", onSuccess: vi.fn() }),
+    );
+
+    act(() => result.current.server.setValue("other.zendesk.com"));
+    await act(() => result.current.connectWith({ credentialID: "cred-1" }));
+
+    expect(await initiate()).toHaveBeenCalledWith("zendesk", {
+      credential_id: "cred-1",
+    });
+  });
+
+  it("asks for the address when the connection to upgrade is gone", async () => {
+    await setupSuccessfulPopup();
+    await mockInitiateOk();
+    await exchangeOk();
+    const initiateMock = await initiate();
+    initiateMock.mockRejectedValueOnce(
+      makeApiError(404, { detail: "Credential to upgrade not found" }),
+    );
+    const { result } = renderHook(() =>
+      useOAuthConnect({
+        provider: "zendesk",
+        onSuccess: vi.fn(),
+        credentialID: "cred-gone",
+      }),
+    );
+
+    await act(() => result.current.connect());
+
+    // No blind retry: a new connection needs the account's address.
+    expect(initiateMock.mock.calls).toEqual([
+      ["zendesk", { credential_id: "cred-gone" }],
+    ]);
+    expect(result.current.server.isRequired).toBe(true);
+    expect(result.current.server.error).toContain(
+      "Enter your Zendesk account's address",
+    );
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Connection not found" }),
+    );
+
+    act(() => result.current.server.setValue("acme"));
+    await act(() => result.current.connect());
+
+    expect(initiateMock).toHaveBeenLastCalledWith("zendesk", {
+      server: "acme.zendesk.com",
+    });
+  });
 });
