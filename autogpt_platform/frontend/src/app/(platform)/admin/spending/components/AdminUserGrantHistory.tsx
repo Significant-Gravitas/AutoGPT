@@ -12,6 +12,7 @@ import { getUsersTransactionHistory } from "@/app/(platform)/admin/spending/acti
 import { AdminAddMoneyButton } from "./AddMoneyButton";
 import { RateLimitModal } from "./RateLimitModal";
 import { CreditTransactionType } from "@/lib/autogpt-server-api";
+import { InformationTooltip } from "@/components/molecules/InformationTooltip/InformationTooltip";
 
 export async function AdminUserGrantHistory({
   initialPage = 1,
@@ -93,7 +94,15 @@ export async function AdminUserGrantHistory({
               <TableHead>Date</TableHead>
               <TableHead>Reason</TableHead>
               <TableHead>Admin</TableHead>
-              <TableHead>Starting Balance</TableHead>
+              <TableHead>
+                <span className="inline-flex items-center gap-1">
+                  Starting Balance (computed)
+                  <InformationTooltip
+                    description="Worked out from Ending Balance by undoing this row's Amount: money added is taken off, money spent is added back. It is not stored in the ledger."
+                    iconSize={16}
+                  />
+                </span>
+              </TableHead>
               <TableHead>Amount</TableHead>
               <TableHead>Ending Balance</TableHead>
               {/* <TableHead>Current Balance</TableHead> */}
