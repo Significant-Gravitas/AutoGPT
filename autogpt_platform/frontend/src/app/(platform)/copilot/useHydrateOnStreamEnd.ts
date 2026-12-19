@@ -8,6 +8,7 @@ import {
   resolveInterruptedMessage,
 } from "./helpers";
 import { extractDbSequence } from "./helpers/convertChatSessionToUiMessages";
+import { partKey } from "./helpers/stripReplayPrefix";
 import { CANCELLED_MARKER } from "./useCopilotStop";
 
 const PROMOTED_BUBBLE_ID_PREFIX = "promoted-";
@@ -23,11 +24,13 @@ const PROMOTED_BUBBLE_ID_PREFIX = "promoted-";
  *
  * Keep the `prev` messages whose DB sequence predates the window so the
  * force-hydrated result stays contiguous with the older history. Both arrays
- * are in ascending DB-sequence order, so the window's oldest sequence is the
- * first `-seq-N` row in `hydrated`, and the older `prev` messages are the
- * leading run before that boundary — a single slice. Streaming / idx-fallback
- * rows (no `-seq-N` id) carry no sequence and mark the end of that run; they
- * are excluded because they already live inside the refetched window.
+ * are in ascending DB-sequence order, so the older `prev` messages are the
+ * leading run before the first `-seq-N` id in `hydrated` — a single slice.
+ * Streaming / idx-fallback rows (no `-seq-N` id) carry no sequence and mark
+ * the end of that run; they are excluded because they already live inside
+ * the refetched window. That first id names its bubble's last row, so the
+ * bubble on screen with the same id can also hold rows from before the
+ * window; `withRowsBeforeWindow` keeps them.
  */
 function retainOlderHistory(
   prev: UIMessage[],
@@ -41,9 +44,58 @@ function retainOlderHistory(
     return seq === null || seq >= windowStart;
   });
   const olderCount = windowStartIndex === -1 ? prev.length : windowStartIndex;
-  if (olderCount === 0) return hydrated;
+  const refreshed = withRowsBeforeWindow(prev[olderCount], hydrated);
+  if (olderCount === 0) return refreshed;
 
-  return [...prev.slice(0, olderCount), ...hydrated];
+  return [...prev.slice(0, olderCount), ...refreshed];
+}
+
+/**
+ * A turn's assistant, reasoning and tool rows draw one bubble, named after its
+ * last row. A window that starts partway through such a turn opens with a
+ * bubble that has the screen's id but only the turn's later rows, so put the
+ * parts of its earlier rows, which only the screen's copy has, back in front.
+ */
+function withRowsBeforeWindow(
+  shown: UIMessage | undefined,
+  hydrated: UIMessage[],
+): UIMessage[] {
+  const [first, ...rest] = hydrated;
+  if (
+    !shown ||
+    shown.id !== first.id ||
+    first.role !== "assistant" ||
+    extractDbSequence(first) === null
+  )
+    return hydrated;
+  const earlier = partsMissingFrom(first.parts, shown.parts);
+  if (earlier.length === 0) return hydrated;
+  return [{ ...shown, parts: [...earlier, ...first.parts] }, ...rest];
+}
+
+/**
+ * The parts of `shown` that `fresh` lacks, in order. `fresh` holds the later
+ * rows, so parts are matched from the end, a tool call by its id and text by
+ * its content: an earlier part that repeats a later one's text stays. A part
+ * both have is left to `fresh`, whose tool call may have its output by now.
+ */
+function partsMissingFrom(
+  fresh: UIMessage["parts"],
+  shown: UIMessage["parts"],
+): UIMessage["parts"] {
+  const unmatched = new Map<string, number>();
+  for (const part of fresh) {
+    const key = partKey(part);
+    unmatched.set(key, (unmatched.get(key) ?? 0) + 1);
+  }
+  const missing: UIMessage["parts"] = [];
+  for (let index = shown.length - 1; index >= 0; index--) {
+    const key = partKey(shown[index]);
+    const count = unmatched.get(key) ?? 0;
+    if (count > 0) unmatched.set(key, count - 1);
+    else missing.push(shown[index]);
+  }
+  return missing.reverse();
 }
 
 function getMessageText(message: UIMessage): string {

@@ -89,7 +89,7 @@ function isSameList(a: UIMessage[], b: UIMessage[]): boolean {
 
 // Cheap identity for a part: never serialises a tool's output, which can be
 // large and this runs on every streamed delta.
-function partKey(part: UIMessage["parts"][number]): string {
+export function partKey(part: UIMessage["parts"][number]): string {
   if ("text" in part && typeof part.text === "string") {
     return `${part.type}:${part.text}`;
   }

@@ -1,6 +1,7 @@
 import { cleanup, renderHook } from "@testing-library/react";
 import type { UIDataTypes, UIMessage, UITools } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { convertChatSessionMessagesToUiMessages } from "../helpers/convertChatSessionToUiMessages";
 import {
   _resetInterruptedToastLedgerForTests,
   useHydrateOnStreamEnd,
@@ -97,6 +98,79 @@ function runForceHydrate({
   } satisfies Props);
 
   return captured;
+}
+
+/** A row as the session endpoint returns it. */
+interface StoredRow {
+  sequence: number;
+  role: "user" | "assistant" | "reasoning" | "tool";
+  content: string;
+  tool_calls?: unknown[];
+  tool_call_id?: string;
+}
+
+function chatRows(start: number, end: number): StoredRow[] {
+  const rows: StoredRow[] = [];
+  for (let sequence = start; sequence <= end; sequence++) {
+    const role = (sequence - start) % 2 === 0 ? "user" : "assistant";
+    rows.push({ sequence, role, content: `message ${sequence}` });
+  }
+  return rows;
+}
+
+function toolCall(id: string, name: string) {
+  return { id, type: "function", function: { name, arguments: "{}" } };
+}
+
+/**
+ * One-row bubbles, but for the turn of rows 51-57: its reasoning, steps and
+ * answer draw one bubble, named after its last row. Both steps say the same
+ * thing, as tool steps often do.
+ */
+const STORED_ROWS: StoredRow[] = [
+  ...chatRows(1, 50),
+  { sequence: 51, role: "user", content: "Is last night's run healthy?" },
+  { sequence: 52, role: "reasoning", content: "Logs first, then output." },
+  {
+    sequence: 53,
+    role: "assistant",
+    content: "Let me look.",
+    tool_calls: [toolCall("call-logs", "read_logs")],
+  },
+  {
+    sequence: 54,
+    role: "tool",
+    tool_call_id: "call-logs",
+    content: '{"errors":0}',
+  },
+  {
+    sequence: 55,
+    role: "assistant",
+    content: "Let me look.",
+    tool_calls: [toolCall("call-rows", "count_rows")],
+  },
+  {
+    sequence: 56,
+    role: "tool",
+    tool_call_id: "call-rows",
+    content: '{"rows":120}',
+  },
+  {
+    sequence: 57,
+    role: "assistant",
+    content: "Healthy: no errors, 120 rows written.",
+  },
+  ...chatRows(58, 103),
+];
+
+/** What the chat draws for the stored rows `from` to `to`. */
+function hydrate(from: number, to: number): Messages {
+  const rows = STORED_ROWS.filter(
+    ({ sequence }) => sequence >= from && sequence <= to,
+  );
+  return convertChatSessionMessagesToUiMessages(SESSION_ID, rows, {
+    isComplete: true,
+  }).messages;
 }
 
 describe("useHydrateOnStreamEnd — sliding-window history retention (SECRT-2424)", () => {
@@ -200,6 +274,32 @@ describe("useHydrateOnStreamEnd — sliding-window history retention (SECRT-2424
       ...range(1, 40).map(seqOf),
       ...freshWindow.map(seqOf),
     ]);
+  });
+
+  it("keeps the start of a turn the refetched window cuts off", () => {
+    // The screen drew the latest 50 rows (52-101), then this tab streamed
+    // rows 102-103. The refetched window, rows 54-103, starts partway through
+    // the turn of rows 51-57, whose bubble keeps its id.
+    const streamed: Messages = [
+      {
+        id: "live-user",
+        role: "user",
+        parts: [{ type: "text", text: "message 102" }],
+      },
+      {
+        id: "live-answer",
+        role: "assistant",
+        parts: [{ type: "text", text: "message 103", state: "done" }],
+      },
+    ];
+
+    const result = runForceHydrate({
+      prev: [...hydrate(52, 101), ...streamed],
+      staleWindow: hydrate(52, 101),
+      freshWindow: hydrate(54, 103),
+    });
+
+    expect(result).toEqual(hydrate(52, 103));
   });
 });
 
@@ -631,6 +731,15 @@ describe("useHydrateOnStreamEnd — rows saved in another tab", () => {
     const result = applyIdleRefetch(range(51, 100), range(53, 102));
 
     expect(result!.map(seqOf)).toEqual(range(51, 102).map(seqOf));
+  });
+
+  it("keeps the start of a turn the slid window cuts off", () => {
+    // Another tab saved rows 102-103, so the latest 50 rows now start at row
+    // 54, partway through the turn of rows 51-57. Its bubble is named after
+    // its last row, so the window's copy has the screen's id.
+    expect(applyIdleRefetch(hydrate(1, 101), hydrate(54, 103))).toEqual(
+      hydrate(1, 103),
+    );
   });
 
   it("keeps the screen when the refetch holds nothing newer", () => {
