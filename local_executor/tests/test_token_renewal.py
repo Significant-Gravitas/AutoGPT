@@ -499,16 +499,17 @@ def _handshake_socket(daemon: ShimDaemon, **payload: Any):
 
 async def test_hello_offers_token_refresh_and_the_expiry_is_kept(tmp_path: Path) -> None:
     daemon = _daemon(tmp_path)
+    expires_at = int(time.time()) + 3600
     ws, sent = _handshake_socket(
         daemon,
         granted_capabilities=["files", "token_refresh"],
-        access_token_expires_at=int(time.time()) + 3600,
+        access_token_expires_at=expires_at,
     )
 
     await daemon._handshake(ws)
 
     assert "token_refresh" in json.loads(sent[0])["payload"]["capabilities"]
-    assert daemon._access_expires_at is not None
+    assert daemon._access_expires_at == expires_at
 
 
 async def test_an_expiry_the_platform_did_not_grant_renewal_for_is_ignored(
@@ -533,6 +534,123 @@ async def test_a_platform_that_sends_no_expiry_starts_no_renewal(tmp_path: Path)
     await daemon._handshake(ws)
 
     assert daemon._access_expires_at is None
+
+
+class _ConnectionOnTheClock(_PlatformOnTheClock):
+    """A whole connection for `_run_session`, on the daemon's clock: HELLO
+    is answered with a HELLO_ACK that grants `granted` and says the token
+    runs out at `expires_at`, no REAUTH is answered, and nothing else comes
+    until the platform ends the connection (`end`)."""
+
+    def __init__(
+        self,
+        daemon: ShimDaemon,
+        clock: SimpleNamespace,
+        *,
+        granted: list[str],
+        expires_at: int,
+    ) -> None:
+        super().__init__(daemon, None, clock)
+        self.granted = granted
+        self.expires_at = expires_at
+        # The session is up and reads what the platform sends; a REAUTH came.
+        self.reading = asyncio.Event()
+        self.reauthed = asyncio.Event()
+        self._ended = asyncio.Event()
+
+    async def send(self, raw: str) -> None:
+        await super().send(raw)
+        if self.reauths:
+            self.reauthed.set()
+
+    async def recv(self) -> str:
+        return dump_message(
+            HelloAckMessage(
+                id=self.frames[0]["id"],
+                ts=now_ts(),
+                payload=HelloAckPayload(
+                    session_id="session-1",
+                    connection_id="connection-1",
+                    granted_capabilities=self.granted,
+                    access_token_expires_at=self.expires_at,
+                ),
+            )
+        )
+
+    def __aiter__(self) -> _ConnectionOnTheClock:
+        return self
+
+    async def __anext__(self) -> str:
+        self.reading.set()
+        await self._ended.wait()
+        raise StopAsyncIteration
+
+    def end(self) -> None:
+        self._ended.set()
+
+
+async def test_a_session_granted_token_refresh_renews_in_time_and_stops_with_the_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A HELLO_ACK that grants `token_refresh` starts the renewal, which
+    sends REAUTH before the token runs out: without it, the platform ends
+    the connection at the token's end, every hour. The connection's end
+    stops the renewal and lets go of the REAUTH it still waits on."""
+    clock = _the_daemons_clock(monkeypatch)
+    daemon = _daemon(tmp_path)
+    _tokens(daemon, monkeypatch, "new-token")
+    expires_at = int(clock.now) + 3600
+    ws = _ConnectionOnTheClock(
+        daemon, clock, granted=["files", "token_refresh"], expires_at=expires_at
+    )
+    session = asyncio.ensure_future(daemon._run_session(ws))
+    try:
+        await asyncio.wait_for(ws.reauthed.wait(), timeout=10)
+        renewal = daemon._token_renewal_task
+        # Unanswered, so the renewal is still waiting for the answer.
+        assert renewal is not None and not renewal.done()
+        assert list(daemon._reauth_waiters) == [ws.reauths[0]["id"]]
+    finally:
+        ws.end()
+        await asyncio.wait_for(session, timeout=10)
+
+    # Before the token's end, and no sooner than the lead and the spread
+    # before it: the renewal goes by the HELLO_ACK's expiry.
+    lead, spread = daemon_module.REAUTH_LEAD_SECONDS, daemon_module.REAUTH_SPREAD_SECONDS
+    assert expires_at - lead - spread <= ws.sent_at[0] < expires_at
+    assert [frame["payload"] for frame in ws.reauths] == [{"access_token": "new-token"}]
+    assert renewal.cancelled()
+    assert daemon._reauth_waiters == {}
+    assert daemon._token_renewal_task is None
+
+
+async def test_a_session_not_granted_token_refresh_sends_no_reauth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A platform that did not take up `token_refresh` answers no REAUTH, so
+    none is sent however long the token lasts: the platform ends the
+    connection at the token's end, and the reconnect brings a refreshed
+    token. The expiry is sent all the same here: the grant alone decides."""
+    real_sleep = asyncio.sleep
+    clock = _the_daemons_clock(monkeypatch)
+    daemon = _daemon(tmp_path)
+    _tokens(daemon, monkeypatch, "new-token")
+    expires_at = int(clock.now) + 3600
+    ws = _ConnectionOnTheClock(daemon, clock, granted=["files"], expires_at=expires_at)
+    session = asyncio.ensure_future(daemon._run_session(ws))
+    try:
+        await asyncio.wait_for(ws.reading.wait(), timeout=10)
+        # The token's whole life goes by on the daemon's clock, a step at a
+        # time, each with a turn of the event loop.
+        while clock.now <= expires_at:
+            clock.now += 60
+            await real_sleep(0)
+        assert daemon._token_renewal_task is None
+    finally:
+        ws.end()
+        await asyncio.wait_for(session, timeout=10)
+
+    assert ws.reauths == []
 
 
 def test_reauth_frames_round_trip_without_the_token_in_their_repr() -> None:
