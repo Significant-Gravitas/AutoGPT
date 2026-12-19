@@ -464,6 +464,51 @@ async def test_credit_ceiling_preserves_sub_decimal_context_remainders():
     assert quote_credits(Decimal("1e-1000000")) == 1
 
 
+async def test_replicate_video_quotes_use_duration_and_audio_variant():
+    spec = ModelSpec(
+        model="google/veo-3.1-fast",
+        inputs={
+            "properties": {
+                "generate_audio": {"type": "boolean", "default": True},
+                "duration": {"type": "integer", "default": 8},
+            }
+        },
+        outputs={"type": "string", "format": "uri"},
+        definitions={},
+    )
+    tiers = [
+        {
+            "criteria": [
+                {"type": "equals", "title": "model variant", "value": variant}
+            ],
+            "prices": [
+                {
+                    "metric": "video_output_duration_seconds",
+                    "type": "per-unit",
+                    "title": "per second of output video",
+                    "price": price,
+                }
+            ],
+        }
+        for variant, price in [("with_audio", "$0.15"), ("without_audio", "$0.10")]
+    ]
+    config = {"modelName": spec.model, "billingConfig": {"current_tiers": tiers}}
+    page = f'<script type="application/json">{json.dumps(config)}</script>'
+    assert quote_credits(replicate_price(page, spec, {})) == 180
+    for seconds, expected in [(4, 60), (8, 120)]:
+        inputs = {"duration": seconds, "generate_audio": False}
+        assert quote_credits(replicate_price(page, spec, inputs)) == expected
+    for invalid in [
+        {"generate_audio": "false"},
+        {"variant": "fast"},
+        {"model_variant": "fast"},
+    ]:
+        with pytest.raises(ValueError, match=UNPRICED):
+            replicate_price(page, spec, invalid)
+    with pytest.raises(ValueError, match=UNPRICED):
+        replicate_price(page.replace("without_audio", "studio"), spec, {})
+
+
 async def test_replicate_character_tiers_use_defaults_and_exact_units(caplog):
     spec = ModelSpec(
         model="test/speech",

@@ -144,6 +144,20 @@ def _matches(criteria: list[Schema], values: Schema) -> bool:
     for criterion in criteria:
         if criterion.get("type") != "equals":
             raise ValueError(UNPRICED)
+        if criterion["title"] == "model variant":
+            # Veo exposes the audio switch as a boolean but prices it by name.
+            audio = values.get("generate_audio")
+            variant = criterion["value"]
+            if (
+                not isinstance(audio, bool)
+                or variant not in ("with_audio", "without_audio")
+                or "model_variant" in values
+                or "variant" in values
+            ):
+                raise ValueError(UNPRICED)
+            if audio != (variant == "with_audio"):
+                return False
+            continue
         field = {
             "target resolution": "resolution",
             "with audio": "generate_audio",
