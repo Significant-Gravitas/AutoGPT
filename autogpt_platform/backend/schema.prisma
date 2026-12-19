@@ -191,6 +191,13 @@ model User {
   // IP or billing country). Like an opt-out, it keeps the account out of
   // MailerLite for good (backend/notifications/consent.py).
   marketingExcludedCountry String?
+  // The visitor's Cookiebot answer for marketing cookies, as the account's
+  // browsers last reported it, and when they gave it (null for an answer
+  // Cookiebot gave for them). The PostHog person carries it as
+  // `marketing_consent` (backend/data/cookie_consent.py); unrelated to the
+  // email opt-out above.
+  cookieMarketingConsent   Boolean?
+  cookieMarketingConsentAt DateTime?
 
   // Default AutoPilot connection for chats the caller didn't route explicitly
   // (bot links, schedules, a fresh /copilot session). NULL means "automatic" —
