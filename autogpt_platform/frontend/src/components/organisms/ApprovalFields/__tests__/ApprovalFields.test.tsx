@@ -107,6 +107,17 @@ test.each([
   ).toBe(body);
 });
 
+test("markdown nested too deep to render shows as written", () => {
+  // Each quote inside the last is another call deep in the renderer, and
+  // thousands of them run out of stack.
+  const body = `**bold**\n\n${"> ".repeat(10_000)}deep`;
+  const { container } = renderBody(body);
+  expect(
+    container.querySelector("[data-slot=field-value-long-text-content]")
+      ?.textContent,
+  ).toBe(body);
+});
+
 test("formatted text, folded, is cut to three lines by height", () => {
   const { container } = renderBody(LONG_MARKDOWN);
   const content = container.querySelector(

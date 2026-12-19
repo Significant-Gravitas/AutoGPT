@@ -3,6 +3,7 @@
 import { Children, isValidElement, type ReactNode, useId } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { ErrorBoundary } from "@/components/molecules/ErrorBoundary/ErrorBoundary";
 
 interface Props {
   text: string;
@@ -11,22 +12,28 @@ interface Props {
 // The text is what a model or a third party wrote and a person is about to
 // approve, so this shows what it says and nothing more: no raw HTML (the
 // renderer shows it as text), no image that loads when the card opens, and no
-// link whose target the reader can't see.
+// link whose target the reader can't see. Text the renderer fails on (quotes
+// nested deep enough to run out of stack) shows as written instead.
 export function MarkdownText({ text }: Props) {
   return (
     <div
       data-slot="field-value-markdown"
       className="flex flex-col gap-2 [overflow-wrap:anywhere]"
     >
-      <ReactMarkdown
-        // hidesTextWhenRendered parses as this does; a plugin added here
-        // must be added there too.
-        remarkPlugins={[remarkGfm]}
-        components={COMPONENTS}
-        urlTransform={keepUrl}
+      <ErrorBoundary
+        context="approval-field-markdown"
+        fallback={<p className="whitespace-pre-wrap">{text}</p>}
       >
-        {text}
-      </ReactMarkdown>
+        <ReactMarkdown
+          // hidesTextWhenRendered parses as this does; a plugin added here
+          // must be added there too.
+          remarkPlugins={[remarkGfm]}
+          components={COMPONENTS}
+          urlTransform={keepUrl}
+        >
+          {text}
+        </ReactMarkdown>
+      </ErrorBoundary>
     </div>
   );
 }
