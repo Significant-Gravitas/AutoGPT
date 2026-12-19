@@ -137,7 +137,7 @@ describe("SignupPage first paint", () => {
     document.cookie = `${journeyCookie}; Path=/`;
     expect(renderToString(page)).toBe(serverHTML);
     expect(
-      screen.queryByRole("button", { name: "Cookie settings" }),
+      screen.queryByRole("button", { name: "Your privacy choices" }),
     ).toBeNull();
     installCookiebot();
     const consoleError = vi.spyOn(console, "error");
@@ -145,7 +145,7 @@ describe("SignupPage first paint", () => {
     render(page, { container, hydrate: true });
 
     expect(
-      await screen.findByRole("button", { name: "Cookie settings" }),
+      await screen.findByRole("button", { name: "Your privacy choices" }),
     ).toBeDefined();
     expect(consoleError.mock.calls.flat().join(" ")).not.toMatch(/hydrat/i);
   });

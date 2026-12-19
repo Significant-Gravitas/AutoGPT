@@ -632,7 +632,7 @@ describe("SharedChatPage", () => {
       render(<SharedChatPage />);
 
       fireEvent.click(
-        await screen.findByRole("button", { name: "Cookie settings" }),
+        await screen.findByRole("button", { name: "Your privacy choices" }),
       );
 
       expect(renew).toHaveBeenCalledOnce();
