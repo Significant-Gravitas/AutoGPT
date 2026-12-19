@@ -77,11 +77,15 @@ class UserCreationResult(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     user: User
-    # True for the one call that set the account up: it created the ``User``
-    # row, or bootstrapped the personal org for a row the auth hook inserted
-    # bare at sign-up. Drives the sign-up conversion (via the route's
-    # ``X-AutoGPT-User-Created`` header) and the PostHog lifecycle sync.
+    # True for the call that set the account up: it created the ``User`` row,
+    # or bootstrapped the personal org for a row the auth hook inserted bare
+    # at sign-up. The self-heal and the orphaned-identity sweep read it.
     was_created: bool
+    # True for the one call that reported the account's sign-up
+    # (``signup_completed``, its PostHog properties, its lifecycle sync; see
+    # ``User.signupReported``). Drives the sign-up conversion through the
+    # route's ``X-AutoGPT-User-Created`` header.
+    signup_reported: bool
 
 
 @cache_user_lookup
@@ -90,15 +94,25 @@ async def get_or_create_user(user_data: dict) -> User:
 
 
 async def get_or_create_user_with_status(
-    user_data: dict, cookie_consent: CookieConsentReport | None = None
+    user_data: dict,
+    cookie_consent: CookieConsentReport | None = None,
+    *,
+    reports_signup: bool = False,
 ) -> UserCreationResult:
     """``cookie_consent`` is the signing-in browser's Cookiebot answer, which a
-    new account records before ``signup_completed`` carries it."""
-    return await _get_or_create_user(user_data, cookie_consent)
+    new account records before ``signup_completed`` carries it.
+    ``reports_signup`` is for ``POST /api/auth/user`` alone: the one call that
+    may claim the sign-up report a new account owes."""
+    return await _get_or_create_user(
+        user_data, cookie_consent, reports_signup=reports_signup
+    )
 
 
 async def _get_or_create_user(
-    user_data: dict, cookie_consent: CookieConsentReport | None = None
+    user_data: dict,
+    cookie_consent: CookieConsentReport | None = None,
+    *,
+    reports_signup: bool = False,
 ) -> UserCreationResult:
     try:
         user_id = user_data.get("sub")
@@ -149,11 +163,9 @@ async def _get_or_create_user(
         # race-safe (see ensure_personal_org).
         org_created = await ensure_personal_org(user.id)
 
-        # The auth hook inserts a bare row the moment the identity is created
-        # (see provision-platform-user.ts), so the row alone does not mark a
-        # new account: the personal org this call bootstraps does.
         was_created = row_created or org_created
-        if was_created:
+        signup_reported = await _reports_signup(user, was_created, reports_signup)
+        if signup_reported:
             signup_method = await _signup_method(user.id, user_data)
             track_signup_completed(
                 user_id=user.id,
@@ -180,7 +192,11 @@ async def _get_or_create_user(
                 exc_info=True,
             )
 
-        return UserCreationResult(user=User.from_db(user), was_created=was_created)
+        return UserCreationResult(
+            user=User.from_db(user),
+            was_created=was_created,
+            signup_reported=signup_reported,
+        )
     except Exception as e:
         # Identify by subject only. `user_data` is the decoded JWT (email,
         # name, role); this error is logged with exc_info on the auth
@@ -189,6 +205,42 @@ async def _get_or_create_user(
         raise DatabaseError(
             f"Failed to get or create user {user_data.get('sub')}: {e}"
         ) from e
+
+
+async def _reports_signup(
+    user: PrismaUser, was_created: bool, reports_signup: bool
+) -> bool:
+    """Whether this call reports the account's sign-up.
+
+    A row from before ``signupReported`` (``NULL``) keeps the rule it had: the
+    call that made the row or its personal org reports. Otherwise only
+    ``POST /api/auth/user`` reports, by claiming the report the account owes
+    (``false``), whichever request set the account up first: that call alone
+    holds the signing-up browser's Cookiebot answer and the response the
+    browser counts its sign-up by."""
+    if user.signupReported is None:
+        return was_created
+    if not reports_signup:
+        return False
+    return await _claim_signup_report(user.id)
+
+
+async def _claim_signup_report(user_id: str) -> bool:
+    """Claim the report *user_id* owes. One claimant wins, whatever the
+    order of the requests and however many tabs sign in. Written before the
+    events are sent, so a crash between the two loses the report rather than
+    sending it twice."""
+    claimed = await prisma.user.update_many(
+        where={"id": user_id, "signupReported": False},
+        data={"signupReported": True},
+    )
+    return claimed == 1
+
+
+async def mark_signup_reported(user_id: str) -> None:
+    """Record that *user_id*'s sign-up needs no report: a seeded account,
+    made outside a sign-up, whose first sign-in must not count as one."""
+    await prisma.user.update_many(where={"id": user_id}, data={"signupReported": True})
 
 
 # Better Auth's providerId for an email + password account.
@@ -538,6 +590,8 @@ async def create_default_user() -> Optional[User]:
                 id=DEFAULT_USER_ID,
                 email="default@example.com",
                 name="Default User",
+                # Not a sign-up: never reported.
+                signupReported=True,
             )
         )
     return User.from_db(user)
