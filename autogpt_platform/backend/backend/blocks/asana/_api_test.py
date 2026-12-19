@@ -17,13 +17,17 @@ from backend.blocks.asana.task_lists import (
 )
 from backend.blocks.asana.tasks import (
     AsanaCreateTaskBlock,
+    AsanaGetTaskBlock,
     AsanaUpdateTaskBlock,
     create_task_fields,
     update_task_fields,
 )
 from backend.copilot.tools.utils import credential_rejection_status
+from backend.data.execution import ExecutionContext
+from backend.integrations.oauth.refresh_failure import describe_refresh_failure
 from backend.sdk import OAuth2Credentials, SecretStr
 from backend.util import json
+from backend.util.exceptions import BlockExecutionError, BlockUnknownError
 from backend.util.request import HTTPClientError, HTTPServerError
 
 API = "https://app.asana.com/api/1.0"
@@ -35,6 +39,10 @@ def _response(status: int, body: object) -> Mock:
     response.json.return_value = body
     response.text.return_value = content.decode()
     return response
+
+
+def _raw(status: int, content: bytes) -> Mock:
+    return Mock(ok=200 <= status < 300, status=status, content=content)
 
 
 def _client(*responses: Mock) -> tuple[AsanaClient, AsyncMock]:
@@ -331,6 +339,57 @@ async def test_a_bad_request_keeps_asanas_reason():
 
     with pytest.raises(AsanaError, match="workspace: Missing input"):
         await client.create_task({"name": "x"})
+
+
+async def test_an_asana_error_never_quotes_the_token_or_a_raw_body():
+    token = TEST_CREDENTIALS.api_key.get_secret_value()
+    client, _ = _client(
+        _response(
+            400,
+            {"errors": [{"message": f"Bad {token} at https://x.test/a?key=k-123"}]},
+        ),
+        _raw(404, f"<html>proxy page {token}</html>".encode()),
+    )
+
+    with pytest.raises(AsanaError) as quoted:
+        await client.get_task("1")
+    with pytest.raises(AsanaError) as raw:
+        await client.get_task("1")
+
+    assert "Bad" in str(quoted.value)
+    assert token not in str(quoted.value) and "k-123" not in str(quoted.value)
+    assert "proxy page" not in str(raw.value) and token not in str(raw.value)
+
+
+@pytest.mark.parametrize("status", [401, 402, 404])
+async def test_an_asana_refusal_is_the_users_to_fix(status):
+    """A 4xx is a BlockExecutionError, not a platform fault, and a rejected
+    token still reaches the reconnect path through it."""
+    client, _ = _client(_response(status, {"errors": [{"message": "No"}]}))
+
+    with pytest.raises(BlockExecutionError) as caught:
+        await _get_task(client)
+
+    assert credential_rejection_status(caught.value) == (401 if status == 401 else None)
+
+
+async def test_an_asana_outage_stays_a_platform_fault():
+    client, _ = _client(_response(503, {"errors": [{"message": "Down"}]}))
+
+    with pytest.raises(BlockUnknownError):
+        await _get_task(client)
+
+
+async def _get_task(client: AsanaClient) -> None:
+    block = AsanaGetTaskBlock()
+    with patch("backend.blocks.asana.tasks.AsanaClient", return_value=client):
+        run = block.execute(
+            {"credentials": TEST_CREDENTIALS_INPUT, "task_id": "1"},
+            credentials=TEST_CREDENTIALS,
+            execution_context=ExecutionContext(),
+        )
+        async for _ in run:
+            pass
 
 
 async def test_an_asana_outage_is_a_server_error_not_a_client_one():

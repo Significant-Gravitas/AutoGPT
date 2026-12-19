@@ -9,12 +9,15 @@ from pydantic import BeforeValidator, ValidationError
 from backend.blocks.asana._config import AsanaCredentials
 from backend.sdk import BaseModel, Field, Requests
 from backend.util.request import HTTPClientError, HTTPServerError
+from backend.util.url_redaction import mask_known, redact_urls_in_text
 
 API_URL = "https://app.asana.com/api/1.0"
 TOKEN_PAGE = "https://app.asana.com/0/my-apps"
 # Throttling and 5xx are retried; without a cap a sustained one never ends.
 MAX_ATTEMPTS = 3
 PAGE_SIZE = 100  # The most Asana returns per page.
+# Bounds one listing even if Asana keeps sending pages it filtered empty.
+MAX_PAGES = 50
 TASK_FIELDS = (
     "name,notes,completed,completed_at,assignee.name,due_on,due_at,"
     "projects.name,parent.name,permalink_url,modified_at"
@@ -33,10 +36,11 @@ def _empty_if_null(value: Any) -> Any:
 Text = Annotated[str, BeforeValidator(_empty_if_null)]
 
 
-class AsanaError(HTTPClientError):
+class AsanaError(HTTPClientError, ValueError):
     """A 4xx from Asana, worded for the user. Keeps the shared HTTP error
     contract (and its status) so a rejected token still gets the reconnect
-    card."""
+    card, and is a ValueError so the block reports it as the user's to fix
+    (a missing item, a paid-plan feature), not as a platform fault."""
 
 
 class AsanaRef(BaseModel):
@@ -95,6 +99,8 @@ class AsanaComment(BaseModel):
 class AsanaClient:
     def __init__(self, credentials: AsanaCredentials):
         self._auth = credentials.auth_header()
+        # Masked by value in any error text Asana sends back.
+        self._token = self._auth.removeprefix("Bearer ")
         self._requests = Requests(
             raise_for_status=False, retry_max_attempts=MAX_ATTEMPTS
         )
@@ -258,7 +264,8 @@ class AsanaClient:
     ) -> list[Item]:
         items: list[Item] = []
         offset: dict[str, str] = {}
-        while True:
+        seen: set[str] = set()
+        for _ in range(MAX_PAGES):
             page_params = {**params, **offset}
             if sized_pages:
                 page_params["limit"] = str(min(PAGE_SIZE, limit - len(items)))
@@ -267,10 +274,17 @@ class AsanaClient:
             )
             listed = (model.model_validate(item) for item in page.data)
             items.extend(item for item in listed if keep is None or keep(item))
-            # Stop on an empty page even if Asana still sends a next_page.
-            if not page.data or len(items) >= limit or page.next_page is None:
-                return items[:limit]
-            offset = {"offset": page.next_page.offset}
+            # Stop on an empty page even if Asana still sends a next_page, and
+            # on an offset it already sent: a page filtered to nothing adds no
+            # items, so only these end a list that never fills.
+            next_page = page.next_page
+            if not page.data or len(items) >= limit or next_page is None:
+                break
+            if next_page.offset in seen:
+                break
+            seen.add(next_page.offset)
+            offset = {"offset": next_page.offset}
+        return items[:limit]
 
     async def _request(
         self,
@@ -291,7 +305,7 @@ class AsanaClient:
         )
         if response.ok:
             return response.json() if response.content else None
-        message = _error_message(response.status, response.content)
+        message = _error_message(response.status, response.content, self._token)
         if response.status >= 500:
             raise HTTPServerError(message, response.status)
         raise AsanaError(message, response.status)
@@ -316,8 +330,8 @@ def _items(body: Any, model: type[Item]) -> list[Item]:
     return [model.model_validate(item) for item in _Page.model_validate(body).data]
 
 
-def _error_message(status: int, body: bytes) -> str:
-    detail = _detail(body)
+def _error_message(status: int, body: bytes, token: str) -> str:
+    detail = _detail(body, token)
     if status == 401:
         return (
             "Asana did not accept this connection. Make a new personal access "
@@ -337,13 +351,16 @@ def _error_message(status: int, body: bytes) -> str:
     return f"Asana error {status}: {detail}" if detail else f"Asana error {status}"
 
 
-def _detail(body: bytes) -> str:
-    """The reasons Asana gave, from its ``errors`` list."""
+def _detail(body: bytes, token: str) -> str:
+    """The reasons Asana gave, from its ``errors`` list. Error text reaches
+    block errors and logs, so a body that is not Asana's error JSON is not
+    quoted, and a URL's credentials and the connection's token are masked."""
     try:
         error = _ErrorBody.model_validate_json(body)
     except ValidationError:
-        return body.decode(errors="replace")[:300]
-    return " ".join(item.message for item in error.errors if item.message)[:300]
+        return ""
+    reasons = " ".join(item.message for item in error.errors if item.message)
+    return mask_known(redact_urls_in_text(reasons), [token])[:300]
 
 
 class _ErrorItem(BaseModel):
