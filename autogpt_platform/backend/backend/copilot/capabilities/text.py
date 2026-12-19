@@ -74,6 +74,11 @@ SYNONYMS: dict[str, tuple[str, ...]] = {
     "http": ("web",),
     "api": ("request",),
     "tweet": ("twitter",),
+    # A person asked for by role is an expert. Without this, "someone to run
+    # my LinkedIn" ranked share_run first: its text shares "run" and "link"
+    # (LinkedIn splits into "linked in"), and tools win ties on coverage.
+    "someone": ("expert",),
+    "somebody": ("expert",),
 }
 
 _SUFFIXES = ("ing", "ed", "al", "ion", "or", "er")
