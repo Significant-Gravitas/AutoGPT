@@ -462,6 +462,28 @@ async def test_a_row_can_belong_to_neither_itself_nor_a_row_below_it(user_id: st
         organization_id=ORG,
     )
     assert related.values["related"] == [launch.id]
+    # Copy moves under Launch and Brief under Copy, so Copy can't go back under Brief.
+    copy = await db.update_row(
+        user_id,
+        "Tasks",
+        {"parent": "Launch"},
+        writer=SYNC,
+        key="Copy",
+        organization_id=ORG,
+    )
+    (moved, *_) = await db.row_history(user_id, tasks.id, copy.id, organization_id=ORG)
+    brief = await db.get_row(user_id, tasks.id, key="Brief", organization_id=ORG)
+    assert brief is not None
+    await db.edit_row(
+        user_id,
+        tasks.id,
+        brief.id,
+        {"parent": copy.id},
+        based_on=brief.revision,
+        organization_id=ORG,
+    )
+    with pytest.raises(CollectionError, match="can't belong to itself"):
+        await db.put_back_change(user_id, tasks.id, moved.id, organization_id=ORG)
 
     assert (
         await db.delete_rows(
@@ -1439,6 +1461,39 @@ async def test_a_line_linking_to_its_invoice_while_the_invoice_is_deleted_does_n
     assert failed == []
     assert [r.key for r in await _rows(user_id, "Lines")] == ["2a"]
     assert [r.key for r in await _rows(user_id, "Invoices")] == ["INV-2"]
+
+
+@pytest.mark.parametrize(
+    "linked_from, first",
+    [
+        # Lines a↔b and c↔d each link to the invoice, and c also links to a.
+        (
+            {
+                "inv": {"line-a", "line-b", "line-c", "line-d"},
+                "line-a": {"line-b", "line-c"},
+                "line-b": {"line-a"},
+                "line-c": {"line-d"},
+                "line-d": {"line-c"},
+            },
+            "line-c",
+        ),
+        # a↔b and b↔c are one loop, though the walk back meets only a↔b.
+        (
+            {
+                "inv": {"line-a", "line-b", "line-c"},
+                "line-a": {"line-b"},
+                "line-b": {"line-a", "line-c"},
+                "line-c": {"line-b"},
+            },
+            "line-a",
+        ),
+    ],
+    ids=["a loop linking into another", "a loop the walk meets in part"],
+)
+async def test_a_deletes_lock_order_starts_at_a_loop_no_other_row_links_into(
+    linked_from: dict[str, set[str]], first: str
+):
+    assert links._on_a_loop(linked_from) == first
 
 
 async def test_a_link_field_renamed_during_a_delete_is_still_cleared(

@@ -166,7 +166,8 @@ RULE = CollectionRuleInfo(
                     inputs={"invoice": "INV-7", "amount": 340.5, "paid": False},
                     credentials={"openai": {"id": "c1", "provider": "openai"}},
                     expert_id="expert-1",
-                    organization_id=ORG,
+                    organization_id="rpc-org",
+                    team_id="rpc-team",
                 )
             ],
         ),

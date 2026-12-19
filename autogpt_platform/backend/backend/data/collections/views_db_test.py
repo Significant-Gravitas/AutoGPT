@@ -26,7 +26,7 @@ from .model import (
     StaleRowError,
     workflow_writer,
 )
-from .schema import FieldRename, SchemaChange, TypeChange
+from .schema import FieldRename, FormulaChange, SchemaChange, TypeChange
 
 # The organization every collection and page here is made in.
 ORG = "org-pages-test"
@@ -472,6 +472,30 @@ async def test_a_rename_names_the_field_by_who_gave_any_of_its_names(
     (field,) = renamed.fields
     assert (field.name, field.aliases) == ("estimate", ["hours"])
     assert field.named_from_outside is outside
+
+
+@pytest.mark.parametrize(
+    "writer,outside", [(OWNER, False), (OTTO, True)], ids=["the owner's", "Otto's"]
+)
+async def test_a_formula_names_its_field_by_who_wrote_it(
+    user_id: str, writer: str, outside: bool
+):
+    hours = FieldSpec(name="hours", type=FieldType.NUMBER)
+    double = FieldSpec(name="double", type=FieldType.NUMBER, formula="hours * 2")
+    await db.create_collection(
+        user_id, "Leads", [hours, double], writer=OWNER, organization_id=ORG
+    )
+    triple = FormulaChange(field="double", formula="hours * 3")
+
+    changed = await db.change_schema(
+        user_id,
+        "Leads",
+        SchemaChange(change_formulas=[triple]),
+        writer=writer,
+        organization_id=ORG,
+    )
+
+    assert [f.named_from_outside for f in changed.fields] == [False, outside]
 
 
 # Each value converts to its type, so only the key rule can refuse the change.

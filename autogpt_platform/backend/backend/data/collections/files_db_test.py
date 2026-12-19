@@ -240,8 +240,11 @@ async def test_an_expert_writes_only_files_in_its_scope(
             pass
 
     if refused:
-        with pytest.raises(CollectionError, match="outside this expert's scope"):
+        with pytest.raises(
+            CollectionError, match="outside this expert's scope"
+        ) as stopped:
             await write()
+        assert made.id in str(stopped.value) and made.name not in str(stopped.value)
         after = await db.get_row(user, "Expenses", key="Taxi", organization_id=ORG)
         assert (after.values.get("copy") if copied else after) is None
         return

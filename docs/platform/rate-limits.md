@@ -135,10 +135,10 @@ You can have up to 1,000 folders in your library, nested at most 32 levels deep.
 
 ### Collections
 
-You can keep up to 50 collections. Each one holds up to 20,000 rows and 30 fields, and all of them together up to 200,000 rows; each row holds up to 8 KB, not counting a formula's value, which holds at most 2,000 characters. A deleted row is kept for 30 days and counts toward both row limits until then, unless you delete it for good. A write that would go past one of these is refused, whether a workflow step, Otto or you made it, and nothing from that write is kept; delete rows for good, fields or a collection to make room.
+You can keep up to 50 collections. Each one holds up to 20,000 rows, 30 fields and 10 formula fields, and all of them together up to 200,000 rows; each row holds up to 8 KB, not counting a formula's value. A formula is at most 300 characters and 50 parts. A deleted row is kept for 30 days and counts toward both row limits until then, unless you delete it for good. A write or field change that would go past one of these is refused, whether a workflow step, Otto or you made it, and nothing from it is kept; delete rows for good, fields or a collection to make room. A formula's text value past 2,000 characters is cut to 2,000 instead.
 
-- **Counted per:** account for collections and for rows across them; collection for rows and fields; row for its size.
-- **What you see:** the step fails, Otto tells you, or the page shows the message: "You have the most collections one account can keep (50)", "'Leads' holds the most rows a collection takes (20,000), counting the rows deleted in the last 30 days; delete some of those for good to add more", "Your collections hold the most rows they take together (200,000), counting the rows deleted in the last 30 days; delete some for good to add more", "A collection holds at most 30 fields; 'notes' would be one more" or "A row holds at most 8 KB; this one is 9 KB".
+- **Counted per:** account for collections and for rows across them; collection for rows, fields and formula fields; row for its size; formula for its length and parts.
+- **What you see:** the step fails, Otto tells you, or the page shows the message: "You have the most collections one account can keep (50)", "'Leads' holds the most rows a collection takes (20,000), counting the rows deleted in the last 30 days; delete some of those for good to add more", "Your collections hold the most rows they take together (200,000), counting the rows deleted in the last 30 days; delete some for good to add more", "A collection holds at most 30 fields; 'notes' would be one more", "A collection has at most 10 formula fields", "Formula 'score': A formula has at most 50 parts" or "A row holds at most 8 KB; this one is 9 KB".
 - Not configurable.
 
 ### Collection rules
@@ -156,7 +156,7 @@ A rule never runs on a change its own run made, and a chain of rules, each runni
 
 ### Collection imports
 
-A CSV file you import into a collection can be up to 5 MB, with up to 5,000 rows and 30 columns; a larger one is refused with the limit named, so split it and import the parts. A table you keep as a collection from a page's latest result keeps up to 5,000 rows. Imported rows count toward the collection's row limit like any other. An import writes in batches of 500 rows, so when the collection fills part way the batches written before keep their rows, the batch that reached the limit writes none, and the import says why it stopped. An import starts no collection rules.
+A CSV file you import into a collection can be up to 5 MB, with up to 5,000 rows and 30 columns; a larger one is refused with the limit named, so split it and import the parts. A table you keep as a collection from a page's latest result keeps up to 5,000 rows. Imported rows count toward the collection's row limit like any other. An import writes in batches of 500 rows, and when the collection fills part way, the rows written before keep their place, the rest are not written, and the import says why it stopped. An import starts no collection rules.
 
 - **Counted per:** file or table.
 - Not configurable.

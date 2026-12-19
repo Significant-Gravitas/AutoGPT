@@ -460,6 +460,7 @@ def test_a_page_declares_the_names_someone_else_gave_its_collection(
     table = _table(0, ["stage", "note"], FieldType.TEXT, rows=1)
     table.collection_named_from_outside = from_outside
     table.columns[0].named_from_outside = from_outside
+    table.columns[0].formula = '"Call back"'
     # Neither is a column, yet the key field and a hand-edited field show by name.
     table.key_field = "lead_id"
     table.rows[0].manual_fields = ["budget", 'say "hi"']
@@ -489,6 +490,7 @@ def test_a_page_declares_the_names_someone_else_gave_its_collection(
         if from_outside
         else []
     )
+    assert ('"Call back"' in parts) is from_outside
 
 
 @pytest.mark.parametrize("from_outside", [True, False], ids=["a workflow's", "owner's"])

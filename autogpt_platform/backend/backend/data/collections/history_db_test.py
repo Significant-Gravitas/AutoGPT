@@ -262,6 +262,27 @@ async def test_a_row_keeps_its_newest_changes_and_drops_the_oldest(
     assert _values(changes[0]) == {"memo": (f"pass {cap - 2}", f"pass {cap - 1}")}
     stored = await CollectionRowChange.prisma().count(where={"rowId": row.id})
     assert stored == cap
+    # Records of one moment, with ids that sort the newest first, go by write order.
+    kept = await CollectionRowChange.prisma().find_many(
+        where={"rowId": row.id}, order={"seq": "asc"}
+    )
+    for rank, record in enumerate(kept):
+        await CollectionRowChange.prisma().update(
+            where={"id": record.id},
+            data={"id": f"{9 - rank}{str(uuid.uuid4())[1:]}", "at": kept[0].at},
+        )
+    await db.update_row(
+        user_id,
+        "Invoices",
+        {"memo": f"pass {cap}"},
+        writer=SYNC,
+        key="INV-7",
+        organization_id=ORG,
+    )
+    left = await CollectionRowChange.prisma().find_many(
+        where={"rowId": row.id}, order={"seq": "asc"}
+    )
+    assert [r.seq for r in left[:-1]] == [r.seq for r in kept[1:]]
 
 
 async def test_a_record_keeps_long_text_whole(user_id: str, ledger: str):

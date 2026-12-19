@@ -51,7 +51,8 @@ export function LatestResultSection({ section, live, pageID }: Props) {
             <KeepTable
               source={{
                 kind: "page",
-                title: block.title ?? section.workflow_name,
+                title: block.title,
+                fallbackTitle: section.workflow_name,
                 pageID,
                 index: section.index,
                 block: index,

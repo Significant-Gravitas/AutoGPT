@@ -7,8 +7,9 @@ Otto's summarize answers without paging."""
 import asyncio
 import logging
 import uuid
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from datetime import UTC, date, datetime, timedelta, tzinfo
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,13 +26,14 @@ from backend.data.db_errors import sqlstate_of
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
-from . import db, links
+from . import db, limits, links
 from .fields import FieldSet
 from .model import (
     MAX_GROUPS,
     OWNER,
     SORT_PREFIX_CHARS,
     Aggregate,
+    CollectionError,
     Condition,
     FieldSpec,
     FieldType,
@@ -172,6 +174,81 @@ async def test_two_writes_adding_rows_to_each_others_link_targets_both_land(
         listed = await db.get_collection(user_id, name, organization_id=ORG)
         assert listed is not None
         assert await _real_count(listed.id) == (2, 2)
+
+
+@pytest.mark.parametrize(
+    "keys, refusals",
+    [(("brightline.io", "tidewell.com"), 1), (("brightline.io", "brightline.io"), 0)],
+    ids=["two new keys", "one new key twice"],
+)
+async def test_two_writes_adding_rows_to_one_full_link_target_take_turns(
+    user_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+    keys: tuple[str, str],
+    refusals: int,
+):
+    monkeypatch.setattr(limits, "MAX_ROWS", 2)
+    key = [FieldSpec(name="key", type=FieldType.TEXT)]
+    await db.create_collection(
+        user_id, "Companies", key, "key", writer=OWNER, organization_id=ORG
+    )
+    await db.write_rows(
+        user_id, "Companies", [{"key": "oko.studio"}], writer=SYNC, organization_id=ORG
+    )
+    company = FieldSpec(name="company", type=FieldType.LINK, target="Companies")
+    title = FieldSpec(name="title", type=FieldType.TEXT)
+    for name in ("Deals", "Leads"):
+        await db.create_collection(
+            user_id, name, [title, company], "title", writer=OWNER, organization_id=ORG
+        )
+    # Each add has read Companies' count; the first waits there for the other.
+    barrier, passed = asyncio.Barrier(2), []
+    real_rows = limits.user_rows
+
+    async def counted_then_wait(tx: Any, user: str) -> int:
+        rows = await real_rows(tx, user)
+        if not passed:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(barrier.wait(), timeout=3)
+            passed.append(True)
+        return rows
+
+    monkeypatch.setattr(
+        links,
+        "limits",
+        SimpleNamespace(
+            user_rows=counted_then_wait,
+            refuse_when_full=limits.refuse_when_full,
+            held=limits.held,
+        ),
+    )
+
+    async def write(name: str, row: dict[str, Any]) -> CollectionError | None:
+        try:
+            await db.write_rows(
+                user_id,
+                name,
+                [row],
+                writer=SYNC,
+                create_missing_links=True,
+                organization_id=ORG,
+            )
+        except CollectionError as e:
+            return e
+        return None
+
+    rows = {
+        "Deals": {"title": "Pilot", "company": keys[0]},
+        "Leads": {"title": "Ben", "company": keys[1]},
+    }
+    async with asyncio.timeout(60), asyncio.TaskGroup() as group:
+        tasks = [group.create_task(write(n, r)) for n, r in rows.items()]
+
+    refused = [str(e) for t in tasks if (e := t.result())]
+    assert len(refused) == refusals
+    assert all("most rows a collection takes" in e for e in refused)
+    companies = await db.get_collection(user_id, "Companies", organization_id=ORG)
+    assert companies is not None and await _real_count(companies.id) == (2, 2)
 
 
 @pytest.mark.parametrize(

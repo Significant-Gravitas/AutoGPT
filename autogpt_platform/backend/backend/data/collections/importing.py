@@ -2,8 +2,10 @@
 showed. Each column's type is guessed from its values, and for a file the owner
 can change it before anything is written."""
 
+import asyncio
 import csv
 import io
+import itertools
 import json
 import re
 from typing import Any
@@ -13,7 +15,15 @@ from pydantic import BaseModel
 from backend.util.csv_delimiter import guess_delimiter
 
 from . import db
-from .fields import FieldSet, check_row_size, coerce, infer_type, is_email, key_text
+from .fields import (
+    FieldSet,
+    check_key_field,
+    check_row_size,
+    coerce,
+    infer_type,
+    is_email,
+    key_text,
+)
 from .import_model import (
     IMPORT_BATCH,
     IMPORTABLE,
@@ -28,6 +38,7 @@ from .import_model import (
 )
 from .model import (
     IMPORTED,
+    KEY_TYPES,
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
     MAX_OPTIONS,
@@ -43,10 +54,12 @@ from .model import (
 from .schema import SchemaChange
 
 # The export puts a ' before a cell a spreadsheet would run as a formula.
-_GUARDED = ("=", "+", "-", "@", "\t", "\r")
+FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
 _NUMBER = re.compile(
     r"(?P<unit>[$€£])?\s*(?P<n>-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|-?\.\d+)\s*(?P<pct>%)?"
 )
+# A zip code or an id keeps its leading zero only as text.
+_LEADING_ZERO = re.compile(r"[$€£]?\s*-?0\d")
 _TRUE, _FALSE = {"true", "yes"}, {"false", "no"}
 _MAX_OPTION_CHARS = 60
 _MAX_CHOICE_CHARS = 100
@@ -64,23 +77,16 @@ class ParsedCsv(BaseModel):
 async def preview(
     user_id: str, raw: bytes, collection_id: str | None, *, organization_id: str
 ) -> ImportPreview:
-    parsed = parse_csv(raw)
     existing = await _existing(user_id, collection_id, organization_id)
     fields = FieldSet(existing.fields) if existing else None
-    columns = [
-        _column(name, [row[i] for row in parsed.rows], fields)
-        for i, name in enumerate(parsed.columns)
-    ]
+    parsed, columns, key_candidates = await asyncio.to_thread(_read, raw, fields, {})
     return ImportPreview(
         columns=columns,
         rows=[dict(zip(parsed.columns, row)) for row in parsed.rows[:PREVIEW_ROWS]],
         total=len(parsed.rows),
-        key_candidates=[
-            name
-            for i, name in enumerate(parsed.columns)
-            if _could_be_key([row[i] for row in parsed.rows])
-        ],
+        key_candidates=key_candidates,
         key_field=existing.key_field if existing else None,
+        key_types=[t for t in FieldType if t in KEY_TYPES],
     )
 
 
@@ -96,18 +102,16 @@ async def import_csv(
     chosen types and key, or into an existing one, updating the rows whose key
     matches. An empty cell never clears a value, and a row that doesn't fit is
     skipped and counted."""
-    parsed = parse_csv(raw)
     chosen = {c.name: c.type for c in settings.columns}
-    columns = [
-        _column(name, [row[i] for row in parsed.rows], None, chosen.get(name))
-        for i, name in enumerate(parsed.columns)
-    ]
+    parsed, columns, key_candidates = await asyncio.to_thread(_read, raw, None, chosen)
     if settings.collection_id:
         info = await _into_existing(
             user_id, settings.collection_id, columns, organization_id
         )
     else:
-        info = await _new(user_id, settings, columns, parsed, organization_id, team_id)
+        info = await _new(
+            user_id, settings, columns, parsed, key_candidates, organization_id, team_id
+        )
     return await _write(user_id, info, columns, parsed, organization_id)
 
 
@@ -130,10 +134,7 @@ async def keep_table(
         rows=[_padded([_text(cell) for cell in row], len(headers)) for row in rows],
         lines=list(range(2, len(rows) + 2)),
     )
-    columns = [
-        _column(column, [row[i] for row in parsed.rows], None)
-        for i, column in enumerate(parsed.columns)
-    ]
+    _, columns, _ = await asyncio.to_thread(_read, parsed, None, {})
     info = await db.create_collection(
         user_id,
         name,
@@ -143,6 +144,23 @@ async def keep_table(
         team_id=team_id,
     )
     return await _write(user_id, info, columns, parsed, organization_id)
+
+
+def _read(
+    file: bytes | ParsedCsv, fields: FieldSet | None, chosen: dict[str, FieldType]
+) -> tuple[ParsedCsv, list[ImportColumn], list[str]]:
+    """The file parsed, each column typed, and the columns that could be its key."""
+    parsed = file if isinstance(file, ParsedCsv) else parse_csv(file)
+    columns = [
+        _column(name, [row[i] for row in parsed.rows], fields, chosen.get(name))
+        for i, name in enumerate(parsed.columns)
+    ]
+    keys = [
+        name
+        for i, name in enumerate(parsed.columns)
+        if _could_be_key(_stored_keys(columns[i], [row[i] for row in parsed.rows]))
+    ]
+    return parsed, columns, keys
 
 
 def parse_csv(raw: bytes) -> ParsedCsv:
@@ -163,9 +181,9 @@ def parse_csv(raw: bytes) -> ParsedCsv:
         )
     if len(body) > MAX_IMPORT_ROWS:
         raise CollectionError(
-            f"That file has {len(body):,} rows; an import takes {MAX_IMPORT_ROWS:,} at a time"
+            f"That file has more than {MAX_IMPORT_ROWS:,} rows; an import takes {MAX_IMPORT_ROWS:,} at a time"
         )
-    columns = _names(header)
+    columns = _names([_unguarded(name) for name in header])
     rows = [_padded([_unguarded(c) for c in row], len(columns)) for _, row in body]
     return ParsedCsv(columns=columns, rows=rows, lines=[n for n, _ in body])
 
@@ -176,7 +194,7 @@ def guess(name: str, values: list[str]) -> ImportColumn:
     if not filled:
         return ImportColumn(name=name, type=FieldType.TEXT)
     numbers = [_NUMBER.fullmatch(v) for v in filled]
-    if all(numbers):
+    if all(numbers) and not any(_LEADING_ZERO.match(v) for v in filled):
         units = {m["unit"] or ("%" if m["pct"] else None) for m in numbers if m}
         unit = units.pop() if len(units) == 1 else None
         return ImportColumn(name=name, type=FieldType.NUMBER, unit=unit)
@@ -206,7 +224,10 @@ def typed(column: ImportColumn, text: str) -> Any:
         digits = m["n"].replace(",", "")
         # Through a float, an integer past 2**53 comes back rounded.
         if "." not in digits:
-            return int(digits)
+            try:
+                return int(digits)
+            except ValueError:  # past Python's digit limit; the field refuses it
+                return clean
         number = float(digits)
         return int(number) if number.is_integer() else number
     if column.type is FieldType.CHECKBOX and clean.casefold() in _TRUE | _FALSE:
@@ -269,8 +290,15 @@ async def _into_existing(
     info = await _existing(user_id, collection_id, organization_id)
     assert info is not None
     fields = FieldSet(info.fields)
+    claimed: dict[str, str] = {}
     for column in columns:
         if (field := fields.find(column.name)) is not None:
+            if field.name in claimed:
+                raise CollectionError(
+                    f"'{claimed[field.name]}' and '{column.name}' both fill "
+                    f"{field.name}; keep one of them in the file"
+                )
+            claimed[field.name] = column.name
             column.field, column.type = field.name, field.type
     new = [_spec(c) for c in columns if c.field is None]
     if not new:
@@ -289,6 +317,7 @@ async def _new(
     settings: ImportSettings,
     columns: list[ImportColumn],
     parsed: ParsedCsv,
+    key_candidates: list[str],
     organization_id: str,
     team_id: str | None,
 ) -> CollectionInfo:
@@ -298,8 +327,11 @@ async def _new(
         if settings.key not in parsed.columns:
             raise CollectionError(f"The file has no column '{settings.key}'")
         index = parsed.columns.index(settings.key)
-        keys = _stored_keys(columns[index], [row[index] for row in parsed.rows])
-        if not _could_be_key(keys):
+        check_key_field(
+            FieldSet([CollectionField(name=settings.key, type=columns[index].type)]),
+            settings.key,
+        )
+        if settings.key not in key_candidates:
             raise CollectionError(
                 f"'{settings.key}' is empty or repeated in some rows, so it can't name each row"
             )
@@ -411,9 +443,13 @@ def _refusal(fields: FieldSet, values: dict[str, Any], key: str | None) -> str |
     if key is not None and values.get(key) is None:
         return f"It has no {key}"
     try:
-        check_row_size(fields.coerce_row(values, grow=False), fields)
+        row = fields.coerce_row(values, grow=False)
+        check_row_size(row, fields)
     except CollectionError as error:
         return str(error)
+    # A key that cleans to nothing, such as a NUL-only cell, names no row.
+    if key is not None and key_text(row.get(key)) is None:
+        return f"It has no {key}"
     return None
 
 
@@ -439,7 +475,7 @@ def _stored_keys(column: ImportColumn, values: list[str]) -> list[str]:
 
 
 def _could_be_key(values: list[str]) -> bool:
-    clean = [v.strip().casefold() for v in values]
+    clean = [v.strip() for v in values]
     return all(clean) and len(set(clean)) == len(clean)
 
 
@@ -453,26 +489,32 @@ def _decode(raw: bytes) -> str:
 def _rows(text: str, delimiter: str) -> list[tuple[int, list[str]]]:
     """The file's rows that hold anything, each with its number in the file."""
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+    kept = (
+        (number, row)
+        for number, row in enumerate(reader, start=1)
+        if any(cell.strip() for cell in row)
+    )
     try:
-        return [
-            (number, row)
-            for number, row in enumerate(reader, start=1)
-            if any(cell.strip() for cell in row)
-        ]
+        # The header, the most rows an import takes, and one more to refuse the file by.
+        return list(itertools.islice(kept, MAX_IMPORT_ROWS + 2))
     except csv.Error as error:
         raise CollectionError(f"That file isn't a CSV this can read: {error}") from None
 
 
 def _names(header: list[str]) -> list[str]:
-    names: list[str] = []
+    names = [""] * len(header)
     seen: set[str] = set()
-    for index, raw in enumerate(header):
-        base = raw.strip()[:MAX_FIELD_NAME_CHARS] or f"column {index + 1}"
+    # Names as written go first, so a real id column keeps id over an _id one.
+    renamed = [raw.strip()[:1] in ("", "_") for raw in header]
+    for index in sorted(range(len(header)), key=lambda i: renamed[i]):
+        raw = header[index]
+        # A field name can't start with _, so an _id column imports as id.
+        base = raw.strip().lstrip("_ ")[:MAX_FIELD_NAME_CHARS] or f"column {index + 1}"
         name, n = base, 2
         while name.casefold() in seen:
             name, n = f"{base[: MAX_FIELD_NAME_CHARS - 4]} {n}", n + 1
         seen.add(name.casefold())
-        names.append(name)
+        names[index] = name
     return names
 
 
@@ -481,7 +523,7 @@ def _padded(row: list[str], width: int) -> list[str]:
 
 
 def _unguarded(cell: str) -> str:
-    return cell[1:] if cell[:1] == "'" and cell[1:2] in _GUARDED else cell
+    return cell[1:] if cell[:1] == "'" and cell[1:2] in FORMULA_STARTS else cell
 
 
 def _text(value: Any) -> str:

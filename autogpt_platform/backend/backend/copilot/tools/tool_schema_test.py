@@ -396,9 +396,34 @@ from ._test_data import make_session
 # SECRT-3808 at 7443a470ac2 (96 tools):
 #     merged tree                                 89,043
 #     + headroom                       +300       89,343
+# Re-measured on that PR merged with dev 63766ead7cb (95 tools):
+#     merged tree                                 86,939
+#     + headroom                       +300       87,239
+# Re-measured on that branch merged with dev 63766ead7cb (96 tools):
+#     merged tree                                 88,574
+#     + headroom                       +300       88,874
+# Re-measured on that branch merged with dev 63766ead7cb (96 tools):
+#     merged tree                                 88,594
+#     + headroom                       +300       88,894
+# Re-measured on that branch merged with dev 63766ead7cb (96 tools):
+#     merged tree                                 88,803
+#     + headroom                       +300       89,103
+# Re-measured on that branch merged with dev 63766ead7cb (96 tools):
+#     merged tree                                 88,921
+#     + headroom                       +300       89,221
+# Re-measured on that branch merged with dev 63766ead7cb (96 tools):
+#     merged tree                                 89,041
+#     + headroom                       +300       89,341
+# Re-measured on that branch merged with dev 63766ead7cb (96 tools):
+#     merged tree                                 89,054
+#     + headroom                       +300       89,354
+# Its rule cost estimate (SECRT-4143) adds the estimate operation. Measured on that
+# branch merged with dev 63766ead7cb (96 tools):
+#     merged tree                                 89,171
+#     + headroom                       +300       89,471
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_CHAR_BUDGET = 89_343
+_CHAR_BUDGET = 89_471
 
 
 @pytest.fixture(scope="module")
@@ -677,9 +702,34 @@ def test_total_schema_char_budget() -> None:
 # SECRT-3808 at 7443a470ac2 (96 tools):
 #     merged tree                                 80,180
 #     + headroom                       +300       80,480
+# Re-measured on that PR merged with dev 63766ead7cb:
+#     merged tree                                 78,208
+#     + headroom                       +300       78,508
+# Re-measured on that branch merged with dev 63766ead7cb:
+#     merged tree                                 79,737
+#     + headroom                       +300       80,037
+# Re-measured on that branch merged with dev 63766ead7cb:
+#     merged tree                                 79,757
+#     + headroom                       +300       80,057
+# Re-measured on that branch merged with dev 63766ead7cb:
+#     merged tree                                 79,956
+#     + headroom                       +300       80,256
+# Re-measured on that branch merged with dev 63766ead7cb:
+#     merged tree                                 80,067
+#     + headroom                       +300       80,367
+# Re-measured on that branch merged with dev 63766ead7cb:
+#     merged tree                                 80,179
+#     + headroom                       +300       80,479
+# Re-measured on that branch merged with dev 63766ead7cb:
+#     merged tree                                 80,191
+#     + headroom                       +300       80,491
+# Its rule cost estimate (SECRT-4143) adds the estimate operation. Measured on that
+# branch merged with dev 63766ead7cb:
+#     merged tree                                 80,302
+#     + headroom                       +300       80,602
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_SESSION_WIRE_BUDGET = 80_480
+_SESSION_WIRE_BUDGET = 80_602
 
 
 def test_largest_declared_session_wire_budget() -> None:

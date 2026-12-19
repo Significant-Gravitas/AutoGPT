@@ -1605,6 +1605,27 @@ async def test_a_page_is_judged_on_the_keys_of_its_collection_rows(rows):
 
 
 @pytest.mark.parametrize(
+    "field, judged",
+    [
+        # A select option a workflow's value added, as automated writes do.
+        (CollectionField(name="stage", type=FieldType.SELECT, options=[_MARKER]), True),
+        (
+            CollectionField(
+                name="score",
+                type=FieldType.TEXT,
+                formula=f'"{_MARKER}"',
+                named_from_outside=True,
+            ),
+            True,
+        ),
+        (
+            CollectionField(name="score", type=FieldType.TEXT, formula=f'"{_MARKER}"'),
+            False,
+        ),
+    ],
+    ids=["learned options", "a workflow's formula", "the owner's formula"],
+)
+@pytest.mark.parametrize(
     "args",
     [
         {"action": "list"},
@@ -1623,14 +1644,20 @@ async def test_a_page_is_judged_on_the_keys_of_its_collection_rows(rows):
     ],
     ids=["list", "describe", "change_schema", "summarize", "summarize by group"],
 )
-async def test_a_collection_is_judged_on_the_options_its_writes_taught_it(rows, args):
-    judge = _judge(_HELD)
-    with patch(f"{_READS}.judge_content", judge), _collections(_TAUGHT, []):
+async def test_a_collection_is_judged_on_what_someone_else_gave_its_fields(
+    rows, args, field, judged
+):
+    # A grouped summary also judges its labels, which carry no marker and pass.
+    judge = AsyncMock(
+        side_effect=lambda *a, **kw: _HELD if _MARKER in kw["text"] else _CLEAN
+    )
+    leads = _LEADS.model_copy(update={"fields": [field]})
+    with patch(f"{_READS}.judge_content", judge), _collections(leads, []):
         result = await _call(CollectionTool(), _session(), args)
 
-    judge.assert_awaited_once()
-    assert _MARKER in judge.await_args.kwargs["text"]
-    assert _MARKER not in result.output and len(rows.rows) == 1
+    judged_texts = [call.kwargs["text"] for call in judge.await_args_list]
+    assert sum(_MARKER in text for text in judged_texts) == judged
+    assert (_MARKER in result.output) is not judged and len(rows.rows) == judged
 
 
 async def test_a_grouped_summary_is_judged_on_its_group_labels(rows):
@@ -1706,16 +1733,6 @@ _LEADS = CollectionInfo(
     revision=1,
     row_count=1,
     updated_at=datetime.now(UTC),
-)
-
-
-# A select option a workflow's value added, as automated writes do.
-_TAUGHT = _LEADS.model_copy(
-    update={
-        "fields": [
-            CollectionField(name="stage", type=FieldType.SELECT, options=[_MARKER])
-        ]
-    }
 )
 
 
