@@ -237,8 +237,18 @@ async def test_kept_rows_count_toward_the_limit_until_deleted_for_good(
     with pytest.raises(CollectionError, match="counting the rows deleted"):
         await db.write_rows(user_id, "Invoices", batch, writer=SYNC)
     assert await db.get_row(user_id, "Invoices", key="INV-9") is None
+    # A row a link would add counts them too: with INV-9, Invoices is full.
+    await db.write_rows(user_id, "Invoices", batch[:1], writer=SYNC)
+    with pytest.raises(CollectionError, match="counting the rows deleted"):
+        await db.write_rows(
+            user_id,
+            "Payments",
+            [{"payment": "P-2", "invoices": ["INV-11"]}],
+            writer=SYNC,
+            create_missing_links=True,
+        )
     assert await db.forget_deleted(user_id, ledger["invoices"], invoice.id) is True
-    await db.write_rows(user_id, "Invoices", batch, writer=SYNC)
+    await db.write_rows(user_id, "Invoices", batch[1:], writer=SYNC)
 
 
 async def test_a_row_deleted_for_good_takes_its_notes_and_history_with_it(
