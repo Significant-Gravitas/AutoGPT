@@ -10160,6 +10160,9 @@
                 "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
               }
             }
+          },
+          "503": {
+            "description": "Could not reset the spend counters; the expert is still paused and it is safe to retry"
           }
         }
       }

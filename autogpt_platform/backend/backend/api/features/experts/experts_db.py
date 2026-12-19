@@ -46,6 +46,7 @@ from backend.api.features.experts.credentials import (
 from backend.api.features.experts.errors import (
     ACTIVE_EXPERT_LIMIT,
     LIFETIME_RAISED_EXPERT_LIMIT,
+    BudgetResetFailedError,
     ExpertHireUnavailableError,
     ExpertLimitExceededError,
     ExpertPodLimitReachedError,
@@ -2186,10 +2187,6 @@ async def update_budget(
     if expert is None:
         raise ExpertNotFoundError(expert_id)
     return expert
-
-
-class BudgetResetFailedError(Exception):
-    pass
 
 
 async def reset_budget_window(

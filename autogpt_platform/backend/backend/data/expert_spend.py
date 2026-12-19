@@ -182,34 +182,22 @@ def add_weekly_spend_sync(expert_id: str, amount: float) -> SpendReceipt | None:
     return _receipt(amount, counted)
 
 
-async def reset_weekly_spend(expert_id: str) -> None:
+async def reset_weekly_spend(expert_id: str) -> bool:
     """Zero every current counter (week, day and 5-hour). Called when the
     user resumes a paused expert: keeping the count would re-pause her on the
     next gate check, making Resume a no-op until the ISO week rolls over.
-    Billing is unaffected — only the guardrail's counters restart. Never
-    raises; on failure the user can simply resume again."""
-    try:
-        await _reset(expert_id, ALL_WINDOWS)
-    except Exception as e:
-        logger.warning(
-            f"Failed to reset spend for expert #{expert_id}: "
-            f"{type(e).__name__}: {e}"
-        )
+    Billing is unaffected — only the guardrail's counters restart. Every
+    counter is tried even when another fails; returns False when any of them
+    could not be reset, so the caller can tell the user to try again. Never
+    raises."""
+    return not await _reset(expert_id, ALL_WINDOWS)
 
 
 async def reset_window_spend(expert_id: str, window: SpendWindow) -> bool:
     """Zero one window's counter (the per-limit reset button). Returns False
     when Redis failed so the caller can tell the user to retry. Billing is
     unaffected; only the guardrail restarts."""
-    try:
-        await _reset(expert_id, (window,))
-        return True
-    except Exception as e:
-        logger.warning(
-            f"Failed to reset {window} spend for expert #{expert_id}: "
-            f"{type(e).__name__}: {e}"
-        )
-        return False
+    return not await _reset(expert_id, (window,))
 
 
 async def get_weekly_spend(expert_id: str) -> int:
@@ -288,13 +276,32 @@ def _receipt(amount: float, counted: dict[str, int]) -> SpendReceipt | None:
     return SpendReceipt(counted=counted)
 
 
-async def _reset(expert_id: str, windows: tuple[SpendWindow, ...]) -> None:
+async def _reset(expert_id: str, windows: tuple[SpendWindow, ...]) -> list[SpendWindow]:
+    """Reset each of *windows*' current counters, one ``_RESET_SPEND`` step
+    each, trying every one even when another fails. Returns the windows that
+    could not be reset (all of them when Redis can't be reached)."""
     now = spend_now()
-    redis = await get_redis_async()
+    try:
+        redis = await get_redis_async()
+    except Exception as e:
+        logger.warning(
+            f"Failed to reset spend for expert #{expert_id}: "
+            f"{type(e).__name__}: {e}"
+        )
+        return list(windows)
+    failed: list[SpendWindow] = []
     for window in windows:
         key = spend_key(expert_id, window, now)
         ttl = str(_KEY_TTL_SECONDS[window])
-        await cast(Any, redis.eval(_RESET_SPEND, 2, key, _resets_key(key), ttl))
+        try:
+            await cast(Any, redis.eval(_RESET_SPEND, 2, key, _resets_key(key), ttl))
+        except Exception as e:
+            logger.warning(
+                f"Failed to reset {window} spend for expert #{expert_id}: "
+                f"{type(e).__name__}: {e}"
+            )
+            failed.append(window)
+    return failed
 
 
 def _resets_key(counter_key: str) -> str:

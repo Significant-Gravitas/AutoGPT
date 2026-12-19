@@ -113,19 +113,22 @@ async def test_pause_only_mutates_private_expert(mocker) -> None:
 @pytest.mark.asyncio
 async def test_resume_only_mutates_private_expert(mocker) -> None:
     expert_client = mocker.MagicMock()
+    expert_client.find_first = AsyncMock(return_value=None)
     expert_client.update_many = AsyncMock(return_value=0)
     reset_spend = mocker.patch.object(scheduling, "reset_weekly_spend", new=AsyncMock())
     mocker.patch.object(prisma.models.Expert, "prisma", return_value=expert_client)
 
     assert not await scheduling.resume_expert_schedules("owner", "shared-expert")
 
-    where = expert_client.update_many.call_args.kwargs["where"]
+    where = expert_client.find_first.call_args.kwargs["where"]
     assert where["ownerUserId"] == "owner"
     assert where["visibility"] == ResourceVisibility.PRIVATE
     # An archived expert must not be resumable: without this filter the
     # resume route would un-pause its schedules and THEN report 404.
     assert where["isArchived"] is False
+    # Nor are the counters of an expert the user doesn't own reset.
     reset_spend.assert_not_awaited()
+    expert_client.update_many.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -160,6 +163,7 @@ async def test_a_refused_pause_leaves_the_memory_crons_alone(mocker) -> None:
 @pytest.mark.asyncio
 async def test_resuming_an_expert_resumes_its_memory_crons(mocker) -> None:
     expert_client = mocker.MagicMock()
+    expert_client.find_first = AsyncMock(return_value=SimpleNamespace(id="expert-1"))
     expert_client.update_many = AsyncMock(return_value=1)
     pause_event_client = mocker.MagicMock()
     pause_event_client.update_many = AsyncMock()

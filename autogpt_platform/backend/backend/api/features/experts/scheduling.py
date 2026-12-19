@@ -13,10 +13,14 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 import prisma.models
+import prisma.types
 from prisma.enums import ResourceVisibility
 
 from backend.api.features.experts import routine_jobs
-from backend.api.features.experts.errors import ExpertScheduleCleanupError
+from backend.api.features.experts.errors import (
+    BudgetResetFailedError,
+    ExpertScheduleCleanupError,
+)
 from backend.api.features.experts.models import ExpertDetachPreview
 from backend.copilot import db as chat_db
 from backend.copilot.dream.registry import sync_expert_scope
@@ -522,6 +526,12 @@ async def resume_expert_schedules(
     already restarted the weekly counter and must leave the daily and 5-hour
     counters alone.
 
+    The counters are reset before anything else changes, each one tried even
+    when another fails. If any of them could not be reset, the pause stays as
+    it is (its column, its open events and the memory crons) and
+    ``BudgetResetFailedError`` tells the owner to try again: a counter left
+    full would otherwise stop the runs the owner was just told can start.
+
     Refuses archived experts: resuming one would un-pause schedules for an
     expert every other surface 404s on (the route would then report 404
     anyway, AFTER the mutation already landed). Revival goes through the
@@ -530,20 +540,24 @@ async def resume_expert_schedules(
     The expert's memory crons resume with the schedules (registered if the
     expert never had any); that part is bounded by the registry deadline
     and fails soft."""
+    owned: prisma.types.ExpertWhereInput = {
+        "id": expert_id,
+        "ownerUserId": user_id,
+        "isTemplate": False,
+        "isArchived": False,
+        "visibility": ResourceVisibility.PRIVATE,
+    }
+    if reset_all_windows:
+        # Only the owner's own expert gets its counters reset.
+        if await prisma.models.Expert.prisma().find_first(where=owned) is None:
+            return False
+        if not await reset_weekly_spend(expert_id):
+            raise BudgetResetFailedError(expert_id)
     updated = await prisma.models.Expert.prisma().update_many(
-        where={
-            "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
-            "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
-        },
-        data={"schedulesPausedAt": None},
+        where=owned, data={"schedulesPausedAt": None}
     )
     if updated == 0:
         return False
-    if reset_all_windows:
-        await reset_weekly_spend(expert_id)
     await prisma.models.ExpertPauseEvent.prisma().update_many(
         where={"expertId": expert_id, "clearedAt": None},
         data={"clearedAt": datetime.now(timezone.utc)},

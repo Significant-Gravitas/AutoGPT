@@ -13,7 +13,10 @@ from backend.api.features.experts import routine_routes, scheduling
 from backend.api.features.experts import setup as expert_setup
 from backend.api.features.experts import starter_skills
 from backend.api.features.experts.avatar_generation import GenerationCategory
-from backend.api.features.experts.errors import ExpertScheduleCleanupError
+from backend.api.features.experts.errors import (
+    BudgetResetFailedError,
+    ExpertScheduleCleanupError,
+)
 from backend.api.features.experts.kickoff import (
     SERVER_KICKOFF_SURFACES,
     start_expert_kickoff,
@@ -683,7 +686,7 @@ async def reset_expert_budget_window(
         return await experts_db.reset_budget_window(user_id, expert_id, request.window)
     except experts_db.ExpertNotFoundError as e:
         raise fastapi.HTTPException(status_code=404, detail=str(e))
-    except experts_db.BudgetResetFailedError:
+    except BudgetResetFailedError:
         raise fastapi.HTTPException(
             status_code=503, detail="Could not reset the spend counter, try again."
         )
@@ -786,14 +789,26 @@ async def get_expert_detach_preview(
     "/{expert_id}/schedules/resume",
     dependencies=[Depends(enforce_payment_paywall)],
     operation_id="resume_expert_schedules",
-    responses={404: {"description": "Expert not found"}},
+    responses={
+        404: {"description": "Expert not found"},
+        503: {
+            "description": "Could not reset the spend counters; the expert is "
+            "still paused and it is safe to retry"
+        },
+    },
 )
 async def resume_expert_schedules(
     expert_id: str,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> Expert:
     """One-click reversal of a budget/archive pause."""
-    resumed = await scheduling.resume_expert_schedules(user_id, expert_id)
+    try:
+        resumed = await scheduling.resume_expert_schedules(user_id, expert_id)
+    except BudgetResetFailedError:
+        raise fastapi.HTTPException(
+            status_code=503,
+            detail="Could not reset the spend counters, try again.",
+        )
     if not resumed:
         raise fastapi.HTTPException(status_code=404, detail="Expert not found")
     expert = await experts_db.get_expert(user_id, expert_id)

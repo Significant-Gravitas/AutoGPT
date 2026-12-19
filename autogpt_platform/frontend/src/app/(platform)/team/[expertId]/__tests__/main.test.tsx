@@ -10,6 +10,7 @@ import {
   getListExpertsMockHandler,
   getRemoveExpertWorkflowMockHandler204,
   getResumeExpertSchedulesMockHandler,
+  getResumeExpertSchedulesMockHandler503,
   getUpdateExpertSkillsMockHandler200,
   getUpdateExpertAvatarMockHandler,
   getUpdateExpertBudgetMockHandler,
@@ -53,6 +54,7 @@ import {
   getGetV2ListMarketplaceSkillsMockHandler200,
   getPostV2InstallMarketplaceSkillMockHandler200,
 } from "@/app/api/__generated__/endpoints/store/store.msw";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import {
   act,
@@ -1651,6 +1653,36 @@ describe("ExpertDetailPage", () => {
 
     await waitFor(() => expect(bodies).toEqual([{ window: "week" }]));
     expect(await screen.findByText("$0 / $25")).toBeDefined();
+  });
+
+  test("a Resume that could not start the counts over says to try again and stays paused", async () => {
+    const resumeSpy = vi.fn();
+    server.use(
+      getGetExpertMockHandler({
+        ...maria,
+        schedules_paused_at: new Date("2026-08-03T12:00:00Z"),
+      }),
+      getResumeExpertSchedulesMockHandler503(resumeSpy),
+    );
+    const user = userEvent.setup();
+    render(
+      <>
+        <ExpertDetailPage />
+        <Toaster />
+      </>,
+    );
+
+    await user.click(
+      await screen.findByRole("button", { name: "Resume schedules" }),
+    );
+
+    expect(await screen.findByText("Could not resume schedules")).toBeDefined();
+    expect(screen.getByText("Please try again.")).toBeDefined();
+    expect(resumeSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Schedules paused")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Resume schedules" }),
+    ).toBeDefined();
   });
 
   test("offers no weekly reset without a weekly budget", async () => {

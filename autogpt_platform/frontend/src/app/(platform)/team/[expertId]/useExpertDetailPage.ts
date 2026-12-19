@@ -59,6 +59,7 @@ export function useExpertDetailPage({ expertId }: Args) {
         onError: () => {
           toast({
             title: "Could not resume schedules",
+            description: "Please try again.",
             variant: "destructive",
           });
         },
