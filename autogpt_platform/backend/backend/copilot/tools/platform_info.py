@@ -6,6 +6,7 @@ from typing import Any
 from prisma.enums import APIKeyPermission
 
 from backend.copilot.model import ChatSession
+from backend.copilot.rate_limit import SubscriptionTier
 from backend.data.entitlement import get_user_tier
 from backend.data.entitlement_limits import org_plan_decides
 from backend.util.platform_payment import is_platform_payment_enabled
@@ -39,6 +40,19 @@ _OTTO_PLATFORM_GUIDANCE = (
 def _for_caller(facts: str, external_caller: bool) -> str:
     """*facts*, followed by Otto's guidance unless an MCP client is asking."""
     return facts if external_caller else f"{facts} {_OTTO_PLATFORM_GUIDANCE}"
+
+
+def _team_plan_facts(tier: SubscriptionTier) -> str:
+    """A team organization's plan, which applies in its chats: a tier it gives,
+    or none (no plan counts, as before one is set or once it has ended)."""
+    applies = (
+        "The organization's plan applies here, not the user's own; its owner "
+        "arranges plans with AutoGPT."
+    )
+    if tier == SubscriptionTier.NO_TIER:
+        return f"This chat is in a team organization with no active plan. {applies}"
+    plan = _TIER_DISPLAY_NAMES.get(tier.value, tier.value)
+    return f"This chat is in a team organization on the {plan} plan. {applies}"
 
 
 class PlatformInfoTool(BaseTool):
@@ -137,12 +151,7 @@ class PlatformInfoTool(BaseTool):
         display_name = _TIER_DISPLAY_NAMES.get(tier.value, tier.value)
         if org_plan:
             return PlatformInfoResponse(
-                message=(
-                    f"This chat is in a team organization on the {display_name} "
-                    "plan. The organization's plan applies here, not the user's "
-                    "own; its owner arranges plan changes with AutoGPT. "
-                    "Only mention the AutoGPT platform to the user."
-                ),
+                message=_for_caller(_team_plan_facts(tier), external_caller),
                 topic="subscription",
                 tier=tier.value,
                 billing_url=None,
