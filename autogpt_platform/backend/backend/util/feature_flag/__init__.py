@@ -189,6 +189,10 @@ class Flag(str, Enum):
     # can hire and try one before it launches. Default off; target it at staff.
     EXPERT_DRAFTS = "expert-drafts"
 
+    # Jev names a specialist model's block to AutoPilot when sure one fits
+    # (``copilot/model_hints.py``). A proof of concept; off calls no Jev.
+    COPILOT_MODEL_HINTS = "copilot-model-hints"
+
 
 # Flags that run a PostHog experiment read only here. Only a read of one of these
 # sends the billed `$feature_flag_called` event, which is how an experiment counts
