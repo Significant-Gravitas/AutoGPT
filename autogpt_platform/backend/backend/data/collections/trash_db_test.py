@@ -5,6 +5,7 @@ the limit while kept; deleted for good on request or after 30 days."""
 import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from prisma.models import (
@@ -334,7 +335,12 @@ async def test_rows_kept_past_30_days_are_purged_with_their_history(
     assert info is not None and info.deleted_rows == 0
 
 
-async def test_a_restore_fires_no_row_added_rule(user_id: str, ledger: dict[str, str]):
+async def test_a_restore_fires_no_row_added_rule(
+    user_id: str, ledger: dict[str, str], monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(
+        rule_dispatch, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
+    )
     workflow = await _workflow(user_id)
     await rule_store.set_rule(
         user_id,
@@ -342,6 +348,10 @@ async def test_a_restore_fires_no_row_added_rule(user_id: str, ledger: dict[str,
         RuleSpec(name="Welcome", event="row_added", workflow=workflow.library_agent_id),
         workflow,
     )
+    # A row added starts the rule, so the restore's answer below can fail.
+    await db.write_rows(user_id, "Invoices", [{"invoice": "INV-11"}], writer=SYNC)
+    starts = await rule_dispatch.claim_rule_starts()
+    assert [s.user_id for s in starts].count(user_id) == 1
     invoice = await db.get_row(user_id, "Invoices", key="INV-8")
     assert invoice is not None
     await db.delete_rows(user_id, "Invoices", keys=["INV-8"], writer=SYNC)
@@ -349,7 +359,7 @@ async def test_a_restore_fires_no_row_added_rule(user_id: str, ledger: dict[str,
 
     await db.restore_deleted(user_id, ledger["invoices"], invoice.id)
 
-    assert await rule_dispatch.claim_rule_starts() == []
+    assert user_id not in [s.user_id for s in await rule_dispatch.claim_rule_starts()]
 
 
 async def test_a_restored_row_still_holds_a_newer_empty_value_over_mine(
