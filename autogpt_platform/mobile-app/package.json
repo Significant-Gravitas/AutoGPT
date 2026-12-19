@@ -1,9 +1,10 @@
 {
   "name": "mobile-app",
   "version": "1.0.0",
-  "main": "expo-router/entry",
+  "main": "index.ts",
   "dependencies": {
     "@ai-sdk/react": "4.0.158",
+    "@bacons/apple-targets": "5.0.0",
     "@expo/ui": "~58.0.27",
     "@hugeicons/core-free-icons": "^4.4.0",
     "@hugeicons/react-native": "^1.0.16",
@@ -46,6 +47,7 @@
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-native": "0.88.1",
+    "react-native-android-widget": "0.26.1",
     "react-native-drawer-layout": "4.2.12",
     "react-native-gesture-handler": "~3.3.0",
     "react-native-keyboard-controller": "1.22.7",
