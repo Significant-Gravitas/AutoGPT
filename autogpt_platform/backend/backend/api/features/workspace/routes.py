@@ -258,7 +258,9 @@ class WorkspaceFileItem(BaseModel):
     expert_id: str | None = None
     # The chat the file was made in, with its title, so identical-looking rows
     # can be told apart and linked back to their conversation. None for files
-    # outside a chat (uploads, Builder output).
+    # outside a chat (uploads, Builder output), and for a chat the chat page
+    # would not open here: deleted, archived, someone else's, in another
+    # organization, or any chat when the organization could not be resolved.
     session_id: str | None = None
     session_title: str | None = None
     # A skill package file or one of Otto's working files; only listed when
