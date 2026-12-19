@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import uuid
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, AsyncIterator, Literal, Self, cast
@@ -41,6 +42,7 @@ from .autopilot_mode import AutopilotMode
 from .config import ChatConfig, CopilotLlmAuthProvider
 from .duplicate_message_id import is_duplicate_chat_message_id_error
 from .expert_kickoff import is_hidden_chat_message
+from .local_project_types import LocalProjectSnapshot
 
 logger = logging.getLogger(__name__)
 config = ChatConfig()
@@ -123,6 +125,39 @@ class LocalExecutionTargetMetadata(BaseModel):
     root_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
     root_grant: str = Field(min_length=1, max_length=131_072)
     revision: int = Field(default=1, ge=1)
+    # The project the chat started from, if it did. A copy: editing the project
+    # later does not change this chat.
+    project: LocalProjectSnapshot | None = None
+
+
+# The first folder of a Local PC chat, and the most folders a chat holds: the
+# computer runs a few chats at once, and each folder is one of its sessions.
+PRIMARY_FOLDER_ID = "f0"
+MAX_LOCAL_FOLDERS = 4
+
+
+class LocalFolderGrant(BaseModel):
+    """A folder added to a Local PC conversation after its first one.
+
+    Each folder is its own session on the computer, with its own signed grant,
+    so one folder's grant can never reach another folder. The first folder
+    stays in ``execution_target``; its id is always ``f0`` and it is never
+    stored here.
+    """
+
+    folder_id: str = Field(pattern=r"^f[1-9][0-9]{0,2}$")
+    directory_ref: str = Field(min_length=1, max_length=256)
+    allowed_root: str = Field(min_length=1, max_length=32_767)
+    root_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    root_grant: str = Field(min_length=1, max_length=131_072)
+    revision: int = Field(default=1, ge=1)
+
+
+class PublicLocalFolder(BaseModel):
+    """What a client sees of a folder: never the grant."""
+
+    folder_id: str
+    allowed_root: str
 
 
 ExecutionTargetMetadata = Annotated[
@@ -138,8 +173,14 @@ class PublicCloudExecutionTargetMetadata(BaseModel):
 class PublicLocalExecutionTargetMetadata(BaseModel):
     kind: Literal["local"]
     machine_id: str
+    # The first folder, as before.
     allowed_root: str
     revision: int
+    # Every folder of the chat, the first one first: a chat with one folder
+    # lists one.
+    folders: list[PublicLocalFolder] = Field(default_factory=list)
+    # The project the chat started from, with the folders it could not open.
+    project: LocalProjectSnapshot | None = None
 
 
 PublicExecutionTargetMetadata = Annotated[
@@ -182,6 +223,11 @@ class ChatSessionMetadata(BaseModel):
     execution_target: ExecutionTargetMetadata = Field(
         default_factory=CloudExecutionTargetMetadata
     )
+    # The folders added after the first, on a Local PC chat. Unlike the target
+    # this changes during the chat (a folder is added or removed), so it is
+    # written on its own key and never round-tripped from a turn's copy. An
+    # empty list is a chat with one folder, as every chat before this field.
+    local_folders: list[LocalFolderGrant] = Field(default_factory=list)
 
     # Builder-panel binding: when set, the session is locked to the given
     # graph.  ``edit_agent`` / ``run_agent`` default their ``agent_id`` to
@@ -317,6 +363,19 @@ class PublicChatSessionMetadata(BaseModel):
                 machine_id=target.machine_id,
                 allowed_root=target.allowed_root,
                 revision=target.revision,
+                project=target.project,
+                folders=[
+                    PublicLocalFolder(
+                        folder_id=PRIMARY_FOLDER_ID, allowed_root=target.allowed_root
+                    ),
+                    *(
+                        PublicLocalFolder(
+                            folder_id=folder.folder_id,
+                            allowed_root=folder.allowed_root,
+                        )
+                        for folder in metadata.local_folders
+                    ),
+                ],
             )
         else:
             public_target = PublicCloudExecutionTargetMetadata(kind="cloud")
@@ -368,15 +427,6 @@ async def chat_of_origin(
             return None
         metadata = parent.metadata
     return None
-
-
-async def pauses_irreversible_actions(metadata: ChatSessionMetadata) -> bool:
-    """Whether a workflow started from this session pauses before irreversible
-    blocks, decided by the chat the work started in. One that cannot be found
-    cannot prove nobody is watching, so the workflow pauses."""
-    origin = await chat_of_origin(metadata)
-    # A legacy row cannot prove nobody is watching, so it pauses too.
-    return origin is None or origin.origin != "automation"
 
 
 class ChatMessage(BaseModel):
@@ -1298,6 +1348,7 @@ async def upsert_chat_session(
                     "llm_auth_provider": cached_meta.llm_auth_provider,
                     "llm_credential_id": cached_meta.llm_credential_id,
                     "autopilot_mode": cached_meta.autopilot_mode,
+                    "local_folders": cached_meta.local_folders,
                     "onboarding_interview_stage": (
                         cached_meta.onboarding_interview_stage
                     ),
@@ -1376,7 +1427,7 @@ async def _save_session_to_db(
 
         if not existing:
             # Create new session
-            await db.create_chat_session(
+            persisted = await db.create_chat_session(
                 session_id=session.session_id,
                 user_id=session.user_id,
                 organization_id=session.organization_id,
@@ -1384,6 +1435,8 @@ async def _save_session_to_db(
                 metadata=session.metadata,
                 expert_id=session.expert_id,
             )
+            session.organization_id = persisted.organization_id
+            session.team_id = persisted.team_id
             existing_message_count = 0
 
     fields = ChatSessionSaveFields(
@@ -1779,6 +1832,9 @@ async def create_chat_session(
             metadata=session.metadata,
             expert_id=expert_id,
         )
+        # The row's tenancy is authoritative: without an org it got the personal one.
+        session.organization_id = persisted.organization_id
+        session.team_id = persisted.team_id
         session.expert_id = persisted.expert_id
     except ExpertNotFoundError:
         # Domain error, not a persistence failure: the expert lost the
@@ -1971,7 +2027,8 @@ async def get_adoptable_local_client_chat_session(
     team_id: str | None,
     expert_id: str | None,
     machine_id: str,
-    directory_ref: str,
+    directory_ref: str | None,
+    project_id: str | None = None,
 ) -> ChatSession | None:
     """The Local PC session a client-named retry should adopt, or None if the
     id is still free.
@@ -2002,10 +2059,25 @@ async def get_adoptable_local_client_chat_session(
         )
         or target.kind != "local"
         or target.machine_id != machine_id
-        or target.directory_ref != directory_ref
+        or not _same_local_start(target, directory_ref, project_id)
     ):
         raise SessionIdConflictError(session_id)
     return existing
+
+
+def _same_local_start(
+    target: LocalExecutionTargetMetadata,
+    directory_ref: str | None,
+    project_id: str | None,
+) -> bool:
+    """Whether a start (a picked folder, or a project) made *target*.
+
+    A project's folders are found afresh on each try, so a retry is the same
+    start when it names the same project.
+    """
+    if project_id is not None:
+        return target.project is not None and target.project.project_id == project_id
+    return target.project is None and target.directory_ref == directory_ref
 
 
 def _client_session_in_scope(
@@ -2400,6 +2472,48 @@ async def update_session_autopilot_mode(
         return True
 
 
+async def update_session_local_folders(
+    session_id: str,
+    user_id: str,
+    change: Callable[[list[LocalFolderGrant]], list[LocalFolderGrant]],
+) -> list[LocalFolderGrant] | None:
+    """Change a Local PC chat's folders after the first, and return the list
+    that was stored, or None if the chat is not this user's.
+
+    *change* gets the stored list and returns the new one, and runs under the
+    session lock with the write, so two folders added at once never overwrite
+    each other. Written through the cache as the approval mode is, so a turn
+    that finishes later cannot put the old list back.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            raise RedisError(
+                f"Could not serialize folder update for session {session_id}"
+            )
+        stored = await chat_db().get_chat_session_metadata(session_id)
+        if stored is None or stored.user_id != user_id:
+            return None
+        folders = change(list(stored.metadata.local_folders))
+        updated = await chat_db().update_chat_session_local_folders(
+            session_id, user_id, [folder.model_dump() for folder in folders]
+        )
+        if not updated:
+            return None
+
+        try:
+            cached = await _get_session_from_cache(session_id)
+            if cached:
+                cached.metadata.local_folders = folders
+                await cache_chat_session(cached)
+        except Exception as e:
+            logger.warning(
+                f"Cache folder update failed for session {session_id}; "
+                f"evicting so the next read takes the database's list: {e}"
+            )
+            await invalidate_session_cache(session_id)
+        return folders
+
+
 async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | None:
     """``session`` with the database's approval mode and interview stage,
     ending and first task, the metadata written outside a turn's own copy, or
@@ -2415,6 +2529,7 @@ async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | N
         return session
     update = {
         "autopilot_mode": stored.metadata.autopilot_mode,
+        "local_folders": stored.metadata.local_folders,
         "onboarding_interview_stage": stored.metadata.onboarding_interview_stage,
         "onboarding_interview_ending": stored.metadata.onboarding_interview_ending,
         "onboarding_interview_first_task": (

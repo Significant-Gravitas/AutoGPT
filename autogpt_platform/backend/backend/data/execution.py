@@ -53,7 +53,11 @@ from backend.data.sharing.execution_shares import (
     live_execution_share,
     soft_delete_and_unshare_execution,
 )
-from backend.data.tenancy import get_user_team_ids, visibility_filter
+from backend.data.tenancy import (
+    get_user_team_ids,
+    tenancy_for_new_row,
+    visibility_filter,
+)
 from backend.notifications.scoring import score_completed_run
 from backend.util import type as type_utils
 from backend.util.exceptions import (
@@ -112,7 +116,6 @@ class ExecutionContext(BaseModel):
 
     # Safety settings
     human_in_the_loop_safe_mode: bool = True
-    sensitive_action_safe_mode: bool = False
     dry_run: bool = False  # When True, blocks are LLM-simulated, no real execution
 
     # User settings
@@ -139,13 +142,6 @@ class ExecutionContext(BaseModel):
     # Expert attribution: carried at runtime so billing can meter per-expert
     # spend and the executor can post run results into the expert's thread.
     expert_id: Optional[str] = None
-
-    # The chat that started this run, whose approval gate answers its review
-    # pauses; None for any run no chat started.
-    approval_chat_id: Optional[str] = None
-    # The workflow's own sensitive_action_safe_mode, before a chat forced the
-    # pause on; None on a context that predates it.
-    graph_sensitive_action_safe_mode: Optional[bool] = None
 
 
 # -------------------------- Models -------------------------- #
@@ -738,6 +734,90 @@ async def get_graph_executions(
     return [GraphExecutionMeta.from_db(execution) for execution in executions]
 
 
+async def get_graph_execution_ids(
+    user_id: str,
+    statuses: list[ExecutionStatus],
+    organization_id: Optional[str] = None,
+    deleted: bool = False,
+) -> list[str]:
+    """
+    The IDs of a user's graph executions, newest first.
+
+    Reads the `id` column alone, for a caller that needs nothing else from
+    what may be many rows.
+
+    Args:
+        statuses: Only executions in one of these statuses
+        organization_id: Only executions stored in this org (an exact match);
+            every org's when not given
+        deleted: List the executions deleted from history instead of the
+            visible ones
+    """
+    org_filter = 'AND "organizationId" = $4' if organization_id is not None else ""
+    rows = await query_raw_with_schema(
+        f"""
+        SELECT "id"
+        FROM {{schema_prefix}}"AgentGraphExecution"
+        WHERE "userId" = $1
+          AND "isDeleted" = $2
+          AND "executionStatus"::text = ANY($3::text[])
+          {org_filter}
+        ORDER BY "createdAt" DESC
+        """,
+        user_id,
+        deleted,
+        [status.value for status in statuses],
+        *([organization_id] if organization_id is not None else []),
+    )
+    return [row["id"] for row in rows]
+
+
+async def get_graph_execution_status(
+    user_id: str, execution_id: str
+) -> ExecutionStatus | None:
+    """A user's graph execution's status, reading that column alone; None
+    when the user has no such execution in their history."""
+    rows = await query_raw_with_schema(
+        """
+        SELECT "executionStatus"::text AS "status"
+        FROM {schema_prefix}"AgentGraphExecution"
+        WHERE "id" = $1 AND "userId" = $2 AND "isDeleted" = false
+        """,
+        execution_id,
+        user_id,
+    )
+    return ExecutionStatus(rows[0]["status"]) if rows else None
+
+
+async def get_graph_execution_owners(
+    execution_ids: list[str],
+) -> dict[str, "GraphExecutionOwner"]:
+    """The owner and status of each listed graph execution still in its owner's
+    history, by execution ID, reading those columns alone.
+
+    ⚠️ No `user_id` check: for admin routes only.
+    """
+    rows = await query_raw_with_schema(
+        """
+        SELECT "id", "userId", "executionStatus"
+        FROM {schema_prefix}"AgentGraphExecution"
+        WHERE "id" = ANY($1::text[]) AND "isDeleted" = false
+        """,
+        execution_ids,
+    )
+    return {
+        row["id"]: GraphExecutionOwner(
+            user_id=row["userId"], status=row["executionStatus"]
+        )
+        for row in rows
+    }
+
+
+class GraphExecutionOwner(BaseModel):
+    user_id: str
+    status: ExecutionStatus
+
+
 async def get_graph_executions_count(
     user_id: Optional[str] = None,
     graph_id: Optional[str] = None,
@@ -941,8 +1021,11 @@ async def get_graph_execution_meta(
     user_id: str,
     execution_id: str,
     organization_id: str | None = None,
+    include_deleted: bool = False,
 ) -> GraphExecutionMeta | None:
-    where: AgentGraphExecutionWhereInput = {"id": execution_id, "isDeleted": False}
+    where: AgentGraphExecutionWhereInput = {"id": execution_id}
+    if not include_deleted:
+        where["isDeleted"] = False
     if organization_id is not None:
         team_ids = await get_user_team_ids(user_id, organization_id)
         where["AND"] = _execution_visibility_filters(user_id, organization_id, team_ids)
@@ -1011,16 +1094,20 @@ async def get_graph_execution(
     )
 
 
-async def get_unfinished_child_graph_execution_ids(parent_exec_id: str) -> list[str]:
+async def get_unfinished_child_graph_execution_ids(
+    parent_exec_id: str, user_id: str | None = None
+) -> list[str]:
     """The IDs of a run's child runs that have not finished, running ones
-    first, reading the `id` column alone."""
+    first, reading the `id` column alone; only `user_id`'s when given."""
+    user_filter = 'AND "userId" = $3' if user_id is not None else ""
     rows = await query_raw_with_schema(
-        """
+        f"""
         SELECT "id"
-        FROM {schema_prefix}"AgentGraphExecution"
+        FROM {{schema_prefix}}"AgentGraphExecution"
         WHERE "parentGraphExecutionId" = $1
           AND "isDeleted" = false
           AND "executionStatus"::text = ANY($2::text[])
+          {user_filter}
         ORDER BY "executionStatus"::text = 'RUNNING' DESC
         """,
         parent_exec_id,
@@ -1030,6 +1117,7 @@ async def get_unfinished_child_graph_execution_ids(parent_exec_id: str) -> list[
             ExecutionStatus.RUNNING.value,
             ExecutionStatus.REVIEW.value,
         ],
+        *([user_id] if user_id is not None else []),
     )
     return [row["id"] for row in rows]
 
@@ -1095,6 +1183,9 @@ async def create_graph_execution(
         if expert is None:
             raise ValueError(f"Expert #{expert_id} is unavailable")
 
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     result = await AgentGraphExecution.prisma().create(
         data={
             "agentGraphId": graph_id,
@@ -1132,8 +1223,7 @@ async def create_graph_execution(
             **({"scheduleId": schedule_id} if schedule_id else {}),
             **({"webhookId": webhook_id} if webhook_id else {}),
             **({"stats": Json({"is_dry_run": True})} if is_dry_run else {}),
-            # Tenancy dual-write fields
-            **({"organizationId": organization_id} if organization_id else {}),
+            "organizationId": organization_id,
             **({"teamId": team_id} if team_id else {}),
         },
         include=GRAPH_EXECUTION_INCLUDE_WITH_NODES,
@@ -1386,6 +1476,43 @@ async def update_graph_execution_stats(
     reason to leave child rows untouched (e.g. resume flows or
     speculative writes that will be reconciled separately).
     """
+    if not await _write_graph_execution_stats(
+        graph_exec_id,
+        status,
+        stats,
+        cascade_running_children,
+        update_tenancy,
+        organization_id,
+        team_id,
+    ):
+        return None
+    graph_exec = await AgentGraphExecution.prisma().find_unique_or_raise(
+        where={"id": graph_exec_id},
+        include=graph_execution_include(
+            [*get_io_block_ids(), *get_webhook_block_ids()]
+        ),
+    )
+    return GraphExecution.from_db(graph_exec)
+
+
+async def update_graph_execution_status(
+    graph_exec_id: str, status: ExecutionStatus
+) -> bool:
+    """`update_graph_execution_stats` for a caller that needs nothing back:
+    whether the status was written, which it is only from a status it may
+    follow. The same ⚠️ applies."""
+    return await _write_graph_execution_stats(graph_exec_id, status)
+
+
+async def _write_graph_execution_stats(
+    graph_exec_id: str,
+    status: ExecutionStatus | None = None,
+    stats: GraphExecutionStats | None = None,
+    cascade_running_children: bool = True,
+    update_tenancy: bool = False,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+) -> bool:
     if not status and not stats and not update_tenancy:
         raise ValueError(
             f"Must provide either status or stats to update for execution {graph_exec_id}"
@@ -1435,7 +1562,7 @@ async def update_graph_execution_stats(
         # from (VALID_STATUS_TRANSITIONS), e.g. a second terminal write after
         # the run already finished. Nothing changed, so do not score it,
         # cascade its children, or hand back a row that suggests it did.
-        return None
+        return False
 
     if status in TERMINAL_GRAPH_EXECUTION_STATUSES:
         # Score the finished run for the Briefing while its stats are fresh.
@@ -1458,15 +1585,7 @@ async def update_graph_execution_stats(
                 {"error": f"graph_execution_{status.value.lower()}"},
             ),
         )
-
-    graph_exec = await AgentGraphExecution.prisma().find_unique_or_raise(
-        where={"id": graph_exec_id},
-        include=graph_execution_include(
-            [*get_io_block_ids(), *get_webhook_block_ids()]
-        ),
-    )
-
-    return GraphExecution.from_db(graph_exec)
+    return True
 
 
 async def update_node_execution_status_batch(

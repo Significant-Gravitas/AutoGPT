@@ -31,6 +31,7 @@ from .model import (
     ChatSession,
     ChatSessionMetadata,
     LocalExecutionTargetMetadata,
+    LocalFolderGrant,
     PublicChatSessionMetadata,
     Usage,
     _get_session_from_db,
@@ -120,6 +121,8 @@ def test_public_local_session_metadata_redacts_restore_credentials() -> None:
         "machine_id": "machine-1",
         "allowed_root": "/workspace",
         "revision": 2,
+        # A chat with one folder lists one.
+        "folders": [{"folder_id": "f0", "allowed_root": "/workspace"}],
     }
     assert public["llm_auth_provider"] == "codex"
     assert public["llm_credential_id"] == "credential-1"
@@ -130,6 +133,39 @@ def test_public_local_session_metadata_redacts_restore_credentials() -> None:
     assert "root_grant" not in serialized
     assert "root_fingerprint" not in serialized
     assert "directory_ref" not in serialized
+
+
+def test_public_metadata_lists_every_folder_and_never_a_grant() -> None:
+    metadata = ChatSessionMetadata(
+        execution_target=LocalExecutionTargetMetadata(
+            machine_id="machine-1",
+            directory_ref="directory-1",
+            allowed_root="/workspace",
+            root_fingerprint="a" * 64,
+            root_grant="grant-1",
+        ),
+        local_folders=[
+            LocalFolderGrant(
+                folder_id="f1",
+                directory_ref="directory-2",
+                allowed_root="/other",
+                root_fingerprint="b" * 64,
+                root_grant="grant-2",
+            )
+        ],
+    )
+
+    public = PublicChatSessionMetadata.from_internal(metadata).model_dump()
+
+    assert public["execution_target"]["folders"] == [
+        {"folder_id": "f0", "allowed_root": "/workspace"},
+        {"folder_id": "f1", "allowed_root": "/other"},
+    ]
+    assert "grant" not in str(public)
+
+
+def test_a_session_saved_before_folders_existed_has_none() -> None:
+    assert ChatSessionMetadata().local_folders == []
 
 
 def test_public_session_metadata_carries_the_interview_stage() -> None:
@@ -1662,7 +1698,11 @@ async def test_save_session_to_db_creates_new_row_with_expert_scope(
     )
     mock_db = mocker.MagicMock()
     mock_db.get_chat_session_metadata = mocker.AsyncMock(return_value=None)
-    mock_db.create_chat_session = mocker.AsyncMock()
+    mock_db.create_chat_session = mocker.AsyncMock(
+        return_value=mocker.MagicMock(
+            organization_id="personal-org", team_id="personal-team"
+        )
+    )
     mock_db.update_chat_session = mocker.AsyncMock()
     mock_db.add_chat_messages_batch = mocker.AsyncMock(return_value=0)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_db)
@@ -1670,6 +1710,11 @@ async def test_save_session_to_db_creates_new_row_with_expert_scope(
     await _save_session_to_db(session, existing_message_count=0)
 
     assert mock_db.create_chat_session.await_args.kwargs["expert_id"] == "expert-1"
+    # The new row's tenancy is the session's from here on.
+    assert (session.organization_id, session.team_id) == (
+        "personal-org",
+        "personal-team",
+    )
     update = mock_db.update_chat_session.await_args.kwargs
     assert "organization_id" not in update
     assert "team_id" not in update
@@ -1718,7 +1763,11 @@ async def test_create_expert_session_forces_personal_tenancy(
     mock_experts_db.get_autopilot_mode = mocker.AsyncMock(return_value=None)
     mock_chat_db = mocker.MagicMock()
     mock_chat_db.create_chat_session = mocker.AsyncMock(
-        return_value=mocker.MagicMock(expert_id="expert-1")
+        return_value=mocker.MagicMock(
+            expert_id="expert-1",
+            organization_id="personal-org",
+            team_id="personal-team",
+        )
     )
     mocker.patch("backend.copilot.model.experts_db", return_value=mock_experts_db)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_chat_db)
@@ -1784,7 +1833,11 @@ async def test_create_autopilot_session_keeps_caller_tenancy(
     mock_experts_db = mocker.MagicMock()
     mock_experts_db.resolve_private_expert_tenancy = mocker.AsyncMock()
     mock_chat_db = mocker.MagicMock()
-    mock_chat_db.create_chat_session = mocker.AsyncMock()
+    mock_chat_db.create_chat_session = mocker.AsyncMock(
+        return_value=mocker.MagicMock(
+            expert_id=None, organization_id="caller-org", team_id="caller-team"
+        )
+    )
     mocker.patch("backend.copilot.model.experts_db", return_value=mock_experts_db)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_chat_db)
     mocker.patch(
@@ -1806,6 +1859,33 @@ async def test_create_autopilot_session_keeps_caller_tenancy(
     )
     assert mock_chat_db.create_chat_session.await_args.kwargs["team_id"] == (
         "caller-team"
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_session_made_without_an_org_takes_its_rows_org_and_team(
+    mocker: MockerFixture,
+) -> None:
+    """The row is written with the personal org when the caller names none,
+    and the session takes it from the row. Kept as None, a background
+    subtask's scope check refused the chat it was launched from."""
+    mock_chat_db = mocker.MagicMock()
+    mock_chat_db.create_chat_session = mocker.AsyncMock(
+        return_value=mocker.MagicMock(
+            expert_id=None, organization_id="personal-org", team_id="personal-team"
+        )
+    )
+    mocker.patch("backend.copilot.model.chat_db", return_value=mock_chat_db)
+    mocker.patch(
+        "backend.copilot.model.cache_chat_session", new_callable=mocker.AsyncMock
+    )
+
+    session = await create_chat_session("owner-1", dry_run=False)
+
+    assert mock_chat_db.create_chat_session.await_args.kwargs["organization_id"] is None
+    assert (session.organization_id, session.team_id) == (
+        "personal-org",
+        "personal-team",
     )
 
 

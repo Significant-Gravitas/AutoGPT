@@ -473,15 +473,26 @@ export function useChatSession({
     } catch (error) {
       if (!(error instanceof TypeError)) pendingCreateRef.current = null;
       if (isLocalTargetConflict(error) && executionTarget?.kind === "local") {
-        const message =
-          "The selected computer or folder changed. Reconnect it and choose the folder again.";
-        setNewChatExecutionTarget({
-          ...executionTarget,
-          connectionID: null,
-          browseID: null,
-          directoryRef: null,
-          displayPath: null,
-        });
+        const missing = projectFoldersMissing(error);
+        const message = missing
+          ? "None of this project's folders could be found on the computer. Edit the project or pick a folder instead."
+          : "The selected computer or folder changed. Reconnect it and choose the folder again.";
+        // A project whose folders are all gone stays chosen, so it can be
+        // fixed; any other conflict means the connection itself changed.
+        setNewChatExecutionTarget(
+          missing
+            ? { ...executionTarget }
+            : {
+                ...executionTarget,
+                connectionID: null,
+                browseID: null,
+                directoryRef: null,
+                displayPath: null,
+                extraFolders: undefined,
+                projectID: null,
+                projectName: null,
+              },
+        );
         setExecutionTargetError(message);
         setExecutionTargetPickerOpen(true);
         toast({
@@ -644,6 +655,14 @@ function sessionExecutionTargetRequest(
 ): ExecutionTargetRequest | null {
   if (!target) return null;
   if (target.kind === "cloud") return { kind: "cloud" };
+  if (target.machineID && target.connectionID && target.projectID) {
+    return {
+      kind: "local",
+      machine_id: target.machineID,
+      expected_connection_id: target.connectionID,
+      project_id: target.projectID,
+    };
+  }
   if (
     !target.machineID ||
     !target.connectionID ||
@@ -658,6 +677,15 @@ function sessionExecutionTargetRequest(
     expected_connection_id: target.connectionID,
     browse_id: target.browseID,
     directory_ref: target.directoryRef,
+    // Left out when there are none, so a one-folder chat asks as before.
+    ...(target.extraFolders?.length
+      ? {
+          extra_directories: target.extraFolders.map((folder) => ({
+            browse_id: folder.browseID,
+            directory_ref: folder.directoryRef,
+          })),
+        }
+      : {}),
   };
 }
 
@@ -669,6 +697,13 @@ function readSessionExecutionTarget(metadata?: PublicChatSessionMetadata) {
     kind: "local" as const,
     machine_id: target.machine_id,
     allowed_root: target.allowed_root,
+    // The first folder first. A chat from before folders were added has no
+    // list, and reads as a list of one.
+    folders: target.folders?.length
+      ? target.folders
+      : [{ folder_id: "f0", allowed_root: target.allowed_root }],
+    // The saved project the chat started from, with what it could not find.
+    project: target.project ?? null,
   };
 }
 
@@ -681,6 +716,16 @@ function isLocalTargetConflict(error: unknown) {
     error instanceof ApiError &&
     error.status === 409 &&
     error.message !== SESSION_ID_IN_USE
+  );
+}
+
+function projectFoldersMissing(error: unknown) {
+  if (!(error instanceof ApiError)) return false;
+  const detail = (error.response as { detail?: unknown } | undefined)?.detail;
+  return (
+    typeof detail === "object" &&
+    detail !== null &&
+    (detail as { code?: unknown }).code === "PROJECT_FOLDERS_MISSING"
   );
 }
 

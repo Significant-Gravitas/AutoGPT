@@ -143,6 +143,8 @@ function ChatHostView({
               sessionID={sessionId}
               machineID={sessionExecutionTarget.machine_id}
               allowedRoot={sessionExecutionTarget.allowed_root}
+              folders={sessionExecutionTarget.folders}
+              project={sessionExecutionTarget.project}
             />
             {isRecordingEnabled ? (
               <RecordWorkflow key={sessionId} sessionID={sessionId} />
