@@ -2,9 +2,11 @@
 
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import { Text } from "@/components/atoms/Text/Text";
 import { Input } from "@/components/atoms/Input/Input";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
-import { CredentialsInput } from "../../../../../../../../../../components/contextual/CredentialsInput/CredentialsInput";
+import { RunCredentialField } from "@/components/contextual/CredentialsInput/components/RunCredentialField/RunCredentialField";
+import { getProviderLabels } from "@/components/contextual/CredentialsInput/components/RunCredentialField/helpers";
 import {
   getAgentCredentialsFields,
   getAgentInputFields,
@@ -53,20 +55,36 @@ export function SelectedTemplateView({
     setCredentialValue,
     handleSaveChanges,
     handleStartTask,
+    canStart,
+    versionAgent,
+    requiredCredentials,
+    usesStepKeys,
+    needsCredentialSave,
+    hasNodeCredentialsError,
+    retryNodeCredentials,
+    isRetryingNodeCredentials,
+    fallbackProviderFor,
+    clearedFields,
+    hasVersionError,
+    retryVersion,
     isSaving,
     isStarting,
   } = useSelectedTemplateView({
     templateId,
     graphId: agent.graph_id,
     inputSchema: agent.input_schema,
+    agent,
     triggerConfigSchema: agent.trigger_setup_info?.config_schema,
     onRunCreated,
   });
 
   const agentInputFields = getAgentInputFields(agent);
-  const agentCredentialsFields = getAgentCredentialsFields(agent);
+  const agentCredentialsFields = versionAgent
+    ? getAgentCredentialsFields(versionAgent)
+    : {};
   const inputFields = Object.entries(agentInputFields);
   const credentialFields = Object.entries(agentCredentialsFields);
+  const providerLabels = getProviderLabels(credentialFields);
   const triggerConfigFields = hasTriggerConfig
     ? Object.entries(getTriggerConfigFields(agent))
     : [];
@@ -97,7 +115,7 @@ export function SelectedTemplateView({
     );
   }
 
-  if (isLoading && !template) {
+  if (isLoading) {
     return <LoadingSelectedContent agent={agent} />;
   }
 
@@ -176,20 +194,59 @@ export function SelectedTemplateView({
               </RunDetailCard>
             )}
 
-            {credentialFields.length > 0 && (
+            {(hasVersionError || credentialFields.length > 0) && (
               <RunDetailCard title="Task Credentials">
+                {hasVersionError && (
+                  <ErrorCard
+                    context="task credentials"
+                    responseError={{
+                      message: "Failed to load the template’s workflow version",
+                    }}
+                    onRetry={retryVersion}
+                  />
+                )}
+                {hasNodeCredentialsError && (
+                  <ErrorCard
+                    context="saved step credentials"
+                    responseError={{
+                      message:
+                        "Could not load the keys saved on this workflow’s steps. Pick a key or try again.",
+                    }}
+                    onRetry={
+                      isRetryingNodeCredentials
+                        ? undefined
+                        : retryNodeCredentials
+                    }
+                  />
+                )}
+                {needsCredentialSave && (
+                  <Text variant="body-sm" role="status">
+                    Save changes to remove the stored key or choose a
+                    replacement before starting.
+                  </Text>
+                )}
                 <div className="flex flex-col gap-6">
                   {credentialFields.map(([key, inputSubSchema]) => (
-                    <CredentialsInput
+                    <RunCredentialField
                       key={key}
+                      isOptional={!requiredCredentials.includes(key)}
+                      usesStepKeys={usesStepKeys.has(key)}
+                      autoSelect={!clearedFields.has(key)}
+                      providerLabel={providerLabels.get(key)}
+                      fallbackProvider={fallbackProviderFor(key)}
+                      onProviderChange={(provider) =>
+                        setCredentialValue(key, { provider })
+                      }
                       schema={
                         { ...inputSubSchema, discriminator: undefined } as any
                       }
                       selectedCredentials={
-                        credentials[key] ?? inputSubSchema.default
+                        Object.hasOwn(credentials, key)
+                          ? credentials[key]
+                          : inputSubSchema.default
                       }
                       onSelectCredentials={(value) =>
-                        setCredentialValue(key, value!)
+                        setCredentialValue(key, value)
                       }
                       siblingInputs={{ ...inputs, ...triggerConfig }}
                     />
@@ -208,6 +265,7 @@ export function SelectedTemplateView({
             onDeleted={onClearSelectedRun}
             onSaveChanges={handleSaveChanges}
             onStartTask={handleStartTask}
+            canStart={canStart}
             isSaving={isSaving}
             isStarting={isStarting}
             onSwitchToRunsTab={onSwitchToRunsTab}

@@ -123,24 +123,32 @@ export function findNodeCredential(
   nodeCredentials: CredentialsMetaInput[],
   allProviders: CredentialsProvidersContextType | null,
 ) {
+  const choice = getStepCredentialChoice(schema, nodeCredentials, allProviders);
+  return choice === "per-step" ? undefined : choice;
+}
+
+/** A template can leave distinct step assignments to the executor. */
+export function getStepCredentialChoice(
+  schema: CredentialFieldSchema,
+  nodeCredentials: CredentialsMetaInput[],
+  allProviders: CredentialsProvidersContextType | null,
+) {
   const choices = new Map<string, CredentialsMetaResponse>();
   for (const nodeCredential of nodeCredentials) {
     const saved = findSavedCredential(nodeCredential, allProviders);
     if (saved && isUnderField(saved, schema)) choices.set(saved.id, saved);
   }
 
-  if (choices.size !== 1) return undefined;
+  if (choices.size === 0) return undefined;
+  for (const choice of choices.values()) {
+    if (schema.refuses_platform_credentials && isSystemCredential(choice))
+      return undefined;
+    if (!hasRequiredScopes(choice, schema.credentials_scopes)) return undefined;
+  }
+  if (choices.size > 1) return "per-step" as const;
   const [choice] = choices.values();
   const hasOneProvider = (schema.credentials_provider ?? []).length <= 1;
-  if (
-    isSystemCredential(choice) &&
-    (hasOneProvider || schema.refuses_platform_credentials)
-  ) {
-    return undefined;
-  }
-  return hasRequiredScopes(choice, schema.credentials_scopes)
-    ? choice
-    : undefined;
+  return hasOneProvider && isSystemCredential(choice) ? undefined : choice;
 }
 
 /** The saved keys, the platform's included, that fit a field: provider, type, host and scopes. */

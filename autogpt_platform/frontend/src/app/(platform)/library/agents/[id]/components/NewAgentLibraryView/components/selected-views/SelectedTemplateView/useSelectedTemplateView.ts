@@ -14,9 +14,17 @@ import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryA
 import type { LibraryAgentPresetUpdatable } from "@/app/api/__generated__/models/libraryAgentPresetUpdatable";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
-import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useContext, useRef, useState } from "react";
+import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
+import {
+  type CredentialDraft,
+  getTemplateCredentials,
+  getTemplateFields,
+} from "./helpers";
+import { findOwnCredentialProvider } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/node-credentials";
+import { useSavedNodeCredentials } from "../../modals/RunAgentModal/useSavedNodeCredentials";
+import { useVersionAgent } from "../shared/useVersionAgent";
 import {
   emptyRequiredDates,
   emptyRequiredNumbers,
@@ -39,6 +47,7 @@ type Args = {
   graphId: string;
   // The schemas the form shows, so a stored date is read as the day it shows.
   inputSchema?: LibraryAgent["input_schema"];
+  agent?: LibraryAgent;
   triggerConfigSchema?: TriggerConfigSchema;
   onRunCreated?: (execution: GraphExecutionMeta) => void;
 };
@@ -46,6 +55,7 @@ type Args = {
 export function useSelectedTemplateView({
   templateId,
   graphId,
+  agent,
   inputSchema,
   triggerConfigSchema,
   onRunCreated,
@@ -69,11 +79,64 @@ export function useSelectedTemplateView({
     {},
   );
   const [maskKey, setMaskKey] = useState<string | null>(null);
-  const [credentials, setCredentials] = useState<
-    Record<string, CredentialsMetaInput>
-  >({});
+  const [credentialDraft, setCredentialDraft] = useState<CredentialDraft>({});
+  const submittedCredentials = useRef(credentialDraft);
+  // A preset stays on the workflow version it was saved against.
+  const version = useVersionAgent({
+    agent,
+    source: query.data,
+    enabled: !!query.data,
+  });
+  const providers = useContext(CredentialsProvidersContext);
+  const templateFields = getTemplateFields(
+    version.versionAgent?.credentials_input_schema,
+    credentialDraft,
+  );
+  const { fields, required, awaitingStepKeys } = templateFields;
+  const {
+    nodeCredentials,
+    hasNodeCredentialsError,
+    retryNodeCredentials,
+    isRetryingNodeCredentials,
+    isLoadingNodeCredentials,
+  } = useSavedNodeCredentials(
+    version.versionAgent,
+    !!query.data && awaitingStepKeys.length > 0,
+  );
 
-  function seedForm(preset: LibraryAgentPreset) {
+  const {
+    credentials,
+    runCredentials,
+    displayedCredentials,
+    clearedFields,
+    usesStepKeys,
+    needsCredentialSave,
+    canStart: credentialsReady,
+  } = getTemplateCredentials({
+    ...templateFields,
+    draft: credentialDraft,
+    stored: query.data?.credentials,
+    nodeCredentials,
+    providers,
+  });
+  const canStart = (!agent || !!version.versionAgent) && credentialsReady;
+
+  function fallbackProviderFor(key: string) {
+    const choice = credentialDraft[key];
+    if (choice) return choice.provider;
+    // Mounting a picker can select its only key before the saved one arrives.
+    if (
+      usesStepKeys.has(key) ||
+      (awaitingStepKeys.includes(key) &&
+        (isLoadingNodeCredentials || hasNodeCredentialsError))
+    ) {
+      return undefined;
+    }
+    const field = fields[key];
+    return field && findOwnCredentialProvider(field, providers);
+  }
+
+  function seedForm(preset: LibraryAgentPreset, source: "load" | "save") {
     setName(preset.name || "");
     setDescription(preset.description || "");
     applyPresetInputs({
@@ -81,7 +144,23 @@ export function useSelectedTemplateView({
       inputSchema,
       triggerConfigSchema,
     });
-    setCredentials(preset.credentials || {});
+    // The API omits empty fields. Keep provider choices and deliberate
+    // clears after a save, but never carry them to another template.
+    const unfilled =
+      source === "save"
+        ? Object.fromEntries(
+            Object.entries(credentialDraft).filter(
+              ([, value]) => !value || !("id" in value),
+            ),
+          )
+        : {};
+    // A provider change or clear made during the request belongs to the next save.
+    const submitted = submittedCredentials.current;
+    setCredentialDraft((current) =>
+      source === "save" && current !== submitted
+        ? current
+        : { ...unfilled, ...preset.credentials },
+    );
   }
 
   const applySaved = useSeedPresetForm({
@@ -195,6 +274,7 @@ export function useSelectedTemplateView({
       updateData.credentials = credentials;
     }
 
+    submittedCredentials.current = credentialDraft;
     updateMutation.mutate({
       presetId: templateId,
       data: updateData,
@@ -202,7 +282,7 @@ export function useSelectedTemplateView({
   }
 
   function handleStartTask() {
-    if (!query.data) return;
+    if (!query.data || !canStart) return;
 
     // The backend merges what a task is started with over what the template
     // stores, so an emptied input it stores must be sent to clear it.
@@ -215,7 +295,7 @@ export function useSelectedTemplateView({
       JSON.stringify(storedInputs) !== JSON.stringify(query.data.inputs || {});
 
     const credentialsChanged =
-      JSON.stringify(credentials) !==
+      JSON.stringify(runCredentials) !==
       JSON.stringify(query.data.credentials || {});
 
     // Use changed unpersisted inputs if applicable
@@ -223,7 +303,7 @@ export function useSelectedTemplateView({
       presetId: templateId,
       data: {
         inputs: inputsChanged ? storedInputs : undefined,
-        credential_inputs: credentialsChanged ? credentials : undefined,
+        credential_inputs: credentialsChanged ? runCredentials : undefined,
       },
     });
   }
@@ -249,8 +329,8 @@ export function useSelectedTemplateView({
     setMaskKey(split.maskKey);
   }
 
-  function setCredentialValue(key: string, value: CredentialsMetaInput) {
-    setCredentials((prev) => ({ ...prev, [key]: value }));
+  function setCredentialValue(key: string, value?: CredentialDraft[string]) {
+    setCredentialDraft((prev) => ({ ...prev, [key]: value }));
   }
 
   const httpError =
@@ -260,7 +340,19 @@ export function useSelectedTemplateView({
 
   return {
     template: query.data,
-    isLoading: query.isLoading,
+    versionAgent: version.versionAgent,
+    requiredCredentials: required,
+    usesStepKeys,
+    needsCredentialSave,
+    hasNodeCredentialsError,
+    retryNodeCredentials,
+    isRetryingNodeCredentials,
+    isLoadingNodeCredentials,
+    fallbackProviderFor,
+    clearedFields,
+    hasVersionError: version.hasError,
+    retryVersion: version.isRetrying ? undefined : version.retry,
+    isLoading: query.isLoading || version.isLoading,
     error: query.error || httpError,
     name,
     setName,
@@ -271,7 +363,8 @@ export function useSelectedTemplateView({
     triggerConfig,
     setTriggerConfigValue,
     hasTriggerConfig: maskKey !== null,
-    credentials,
+    credentials: displayedCredentials,
+    canStart,
     setCredentialValue,
     handleSaveChanges,
     handleStartTask,
