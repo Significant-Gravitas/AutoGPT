@@ -164,6 +164,7 @@ from backend.copilot.sandbox_status import build_sandbox_replaced_notice
 from backend.copilot.service import (
     _build_system_prompt,
     _get_main_client,
+    _set_expert_kickoff_title,
     _update_title_async,
     config,
     inject_user_context,
@@ -2064,13 +2065,11 @@ async def _enqueue_graphiti_turn(
     session: ChatSession,
     session_id: str,
     message: str,
-    assistant_msg: str,
 ) -> None:
     await enqueue_conversation_turn(
         user_id,
         session_id,
         message,
-        assistant_msg=assistant_msg,
         expert_id=session.expert_id,
         bridge_origin=session.metadata.source_platform is not None,
     )
@@ -2392,7 +2391,17 @@ async def stream_chat_completion_baseline(
             ]
             if len(user_messages) == 1:
                 first_message = user_messages[0].content or message or ""
-                if first_message:
+                # A hire's kickoff is a prompt the server wrote: the chat is
+                # titled after the expert instead of from that prompt.
+                if is_expert_kickoff_turn(session):
+                    task = asyncio.create_task(
+                        _set_expert_kickoff_title(
+                            session_id, user_id, session.expert_id
+                        )
+                    )
+                    _background_tasks.add(task)
+                    task.add_done_callback(_background_tasks.discard)
+                elif first_message:
                     task = asyncio.create_task(
                         _update_title_async(
                             session_id,
@@ -2882,7 +2891,7 @@ async def stream_chat_completion_baseline(
         kickoff_turn_disabled_tools()
         if is_expert_kickoff_turn(session)
         else origin_disabled_tools(session.metadata.origin)
-        | await render_ui_disabled_tools(session)
+        | render_ui_disabled_tools(session)
     ) | interview_disabled_tools(session.metadata.kind)
     tools = get_available_tools(
         disabled_groups=disabled_tool_groups, disabled_tools=disabled_tools
@@ -3613,16 +3622,12 @@ async def stream_chat_completion_baseline(
             and is_user_message
             and not from_hidden_row
         ):
-            # Pass only the final assistant reply (after stripping tool-loop
-            # chatter) so derived-finding distillation sees the substantive
-            # response, not intermediate tool-planning text.
             _ingest_task = asyncio.create_task(
                 _enqueue_graphiti_turn(
                     user_id,
                     session,
                     session_id,
                     message,
-                    final_text if state else "",
                 )
             )
             _background_tasks.add(_ingest_task)

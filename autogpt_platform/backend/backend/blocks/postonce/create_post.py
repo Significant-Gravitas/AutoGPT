@@ -73,7 +73,6 @@ class PostOnceCreatePostBlock(Block):
             categories={BlockCategory.SOCIAL},
             input_schema=self.Input,
             output_schema=self.Output,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
             test_input={
                 "credentials": postonce.get_test_credentials().model_dump(),

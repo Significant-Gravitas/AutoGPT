@@ -62,6 +62,7 @@ from backend.copilot.llm_attribution import (
     set_turn_impersonated,
     set_turn_origin,
     set_turn_trace_id,
+    start_turn_prompt,
 )
 from backend.copilot.load_test import LoadTestEngine, load_test_engine
 from backend.copilot.model import maybe_append_user_message
@@ -110,7 +111,7 @@ from backend.util.exceptions import (
 from backend.util.logging import TruncatedLogger, configure_logging
 from backend.util.process import set_service_name
 from backend.util.retry import func_retry
-from backend.util.service import RETRYABLE_SERVICE_ERRORS
+from backend.util.service import UNANSWERED_CALL_ERRORS
 from backend.util.workspace_storage import shutdown_workspace_storage
 
 from .scheduled_turn_alert import ScheduledTurnWatch
@@ -369,10 +370,10 @@ async def _read_private_expert_check(user_id: str, expert_id: str) -> CheckedExp
         raise ExpertSessionUnavailableError(EXPERT_SESSION_MISSING_MESSAGE) from error
     except ExpertPrivateTenancyNotFoundError as error:
         raise ExpertSessionUnavailableError(EXPERT_SESSION_TEMPORARY_MESSAGE) from error
-    except RETRYABLE_SERVICE_ERRORS as error:
+    except UNANSWERED_CALL_ERRORS as error:
         # A database manager still on the release before check_private_expert
-        # has no such route, or the first read failed with a retryable service
-        # error: use the separate reads that every manager serves.
+        # has no such route, or the first read got no answer of its own: use
+        # the separate reads that every manager serves.
         logger.warning(
             f"Expert #{expert_id} check read separately: {type(error).__name__}"
         )
@@ -857,6 +858,9 @@ class CoPilotProcessor:
                 scheduled_watch = None
                 return
 
+            if scheduled_watch is not None:
+                await scheduled_watch.start()
+
             # Executor picked the turn up — replace the route's "Message
             # received…" status while feature-flag resolution and service
             # setup run.
@@ -1164,6 +1168,7 @@ class CoPilotProcessor:
             # A subtask's calls join the trace of the reply it works for.
             set_turn_trace_id(trace_id_for(entry))
             set_turn_origin(origin)
+            start_turn_prompt()
             set_turn_span(entry.turn_id)
             set_turn_credential_pins(entry.credential_pins)
             turn.engine_started(engine)

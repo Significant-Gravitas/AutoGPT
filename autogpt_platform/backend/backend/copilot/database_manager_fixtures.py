@@ -2,8 +2,8 @@
 
 Every call fails at once with the error an unreachable database manager ends
 in, instead of after the real client's retries (seconds per call at best,
-close to an hour at the default retry count). What the code does with the
-failure is unchanged; only the wait goes.
+five minutes at the default deadline). What the code does with the failure is
+unchanged; only the wait goes.
 
 A conftest turns it on for its folder with::
 

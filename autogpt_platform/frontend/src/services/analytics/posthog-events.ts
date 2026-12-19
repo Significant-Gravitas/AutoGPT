@@ -17,10 +17,18 @@ export const PageEvent = {
   PAGEVIEW: "$pageview",
 } as const;
 
-// Ops signal, not a user action: a tab on an older build could not load code
-// on demand after a deploy, and reloaded to pick up the current build.
+// Ops signal, not a user action: a tab on an older build could not load or
+// find code on demand after a deploy, and reloaded to pick up the current build.
 export const DeploySkewEvent = {
   CHUNK_RELOAD_TRIGGERED: "chunk_reload_triggered",
+} as const;
+
+// Ops signal, not a user action: a removeChild or insertBefore naming a node
+// that was no longer the parent's child was skipped rather than crash the
+// page. A page translator replacing React's text is the expected cause; our
+// own code calling them on the wrong parent fires it too. Once per page load.
+export const PageTranslatorEvent = {
+  DOM_CALL_SKIPPED: "dom_call_skipped",
 } as const;
 
 // Marketing email refusals made in the app. `surface` says where; the
@@ -324,6 +332,7 @@ export const ConnectToolsEvent = {
 export const PostHogEvent = {
   ...PageEvent,
   ...DeploySkewEvent,
+  ...PageTranslatorEvent,
   ...MarketingConsentEvent,
   ...ExpertsFunnelEvent,
   ...HireFlowEvent,

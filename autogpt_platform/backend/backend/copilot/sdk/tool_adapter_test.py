@@ -6,7 +6,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from mcp.types import ListToolsRequest, ToolAnnotations
+from mcp.client import Client
+from mcp.types import ToolAnnotations
 
 from backend.copilot.builder_context import BUILDER_BLOCKED_TOOLS
 from backend.copilot.context import get_sdk_cwd
@@ -108,10 +109,9 @@ async def test_mcp_registration_registers_only_the_named_local_pc_tools() -> Non
         use_local_pc_computer=True,
         local_pc_computer_tool_names={"local_pc_computer_tools"},
     )
-    instance = server["instance"]
-    handler = instance.request_handlers[ListToolsRequest]
-    result = await handler(ListToolsRequest(method="tools/list"))
-    names = {tool.name for tool in result.root.tools}
+    async with Client(server["instance"]) as client:
+        result = await client.list_tools()
+    names = {tool.name for tool in result.tools}
     assert "local_pc_computer_tools" in names
     assert "local_pc_computer" not in names
 
@@ -814,7 +814,7 @@ class TestReadOnlyAnnotations:
         from .tool_adapter import _PARALLEL_ANNOTATION
 
         assert isinstance(_PARALLEL_ANNOTATION, ToolAnnotations)
-        assert _PARALLEL_ANNOTATION.readOnlyHint is True
+        assert _PARALLEL_ANNOTATION.read_only_hint is True
 
     @pytest.mark.asyncio
     async def test_file_writers_are_not_read_only(self, bash_available: bool):
@@ -843,11 +843,11 @@ class TestReadOnlyAnnotations:
 
     @staticmethod
     async def _read_only_hints(server) -> dict[str, bool | None]:
-        handler = server["instance"].request_handlers[ListToolsRequest]
-        result = await handler(ListToolsRequest(method="tools/list"))
+        async with Client(server["instance"]) as client:
+            result = await client.list_tools()
         return {
-            t.name: t.annotations.readOnlyHint if t.annotations else None
-            for t in result.root.tools
+            t.name: t.annotations.read_only_hint if t.annotations else None
+            for t in result.tools
         }
 
 
@@ -1630,10 +1630,9 @@ class TestCreateCopilotMcpServerHidden:
 
     @staticmethod
     async def _registered_tool_names(server) -> set[str]:
-        instance = server["instance"]
-        handler = instance.request_handlers[ListToolsRequest]
-        result = await handler(ListToolsRequest(method="tools/list"))
-        return {t.name for t in result.root.tools}
+        async with Client(server["instance"]) as client:
+            result = await client.list_tools()
+        return {t.name for t in result.tools}
 
 
 @pytest.mark.parametrize(

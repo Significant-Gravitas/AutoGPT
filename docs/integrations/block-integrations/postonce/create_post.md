@@ -1,3 +1,10 @@
+---
+description: '[PostOnce](https://postonce.to) publishes and schedules posts to LinkedIn, X, Threads, Bluesky, Facebook Pages, Instagram, TikTok, YouTube, Pinterest and more through each network''s official API.'
+layout:
+  description:
+    visible: false
+---
+
 # PostOnce Create Post
 <!-- MANUAL: file_description -->
 [PostOnce](https://postonce.to) publishes and schedules posts to LinkedIn, X, Threads, Bluesky, Facebook Pages, Instagram, TikTok, YouTube, Pinterest and more through each network's official API. These blocks call the PostOnce public API (`https://postonce.to/api/public/v1`) with your own API key, created under Developers in the PostOnce dashboard and sent as `Authorization: Bearer <key>`. Social accounts are connected in PostOnce, not in AutoGPT. PostOnce bills your PostOnce plan; AutoGPT adds no charge. API reference: [docs.postonce.to](https://docs.postonce.to).
