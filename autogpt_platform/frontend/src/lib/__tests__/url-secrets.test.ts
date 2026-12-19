@@ -81,6 +81,20 @@ describe("redactURLSecrets", () => {
     ["/admin/users?user=ops%40example.com", `/admin/users?user=${REDACTED}`],
     ["/admin/users?user=ops%2B%40example.com", `/admin/users?user=${REDACTED}`],
     ["/x?to=user+@example.com&tab=1", `/x?to=${REDACTED}&tab=1`],
+    // A computer's name, which is often its owner's: in a link to the
+    // approval page (SECRT-3997), and in one a sign-in carries on.
+    [
+      "/auth/authorize?client_id=autogpt-local-executor&computer_name=Nicks-MacBook-Pro&scope=CONNECT_LOCAL_EXECUTOR",
+      `/auth/authorize?client_id=autogpt-local-executor&computer_name=${REDACTED}&scope=CONNECT_LOCAL_EXECUTOR`,
+    ],
+    [
+      "/auth/authorize?computerName=Nick%E2%80%99s+MacBook+Pro&tab=1",
+      `/auth/authorize?computerName=${REDACTED}&tab=1`,
+    ],
+    [
+      `/login?next=${encodeURIComponent("/auth/authorize?client_id=x&computer_name=Nicks-MacBook-Pro")}`,
+      `/login?next=${encodeURIComponent(`/auth/authorize?client_id=x&computer_name=${REDACTED}`)}`,
+    ],
     // A URL inside another's parameter, as a redirect carries it, encoded
     // or not.
     [

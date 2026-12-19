@@ -1,4 +1,5 @@
 import { authMiddleware } from "@/lib/auth/middleware";
+import { takeComputerNameOutOfAddress } from "@/lib/computer-name-middleware";
 import { SENTRY_TUNNEL_PATH } from "@/lib/sentry-tunnel";
 import { relaySentryEnvelope } from "@/lib/sentry-tunnel-middleware";
 import {
@@ -22,6 +23,10 @@ export async function middleware(request: NextRequest) {
 
   const canonicalURL = getCanonicalURL(request);
   if (canonicalURL) return NextResponse.redirect(canonicalURL, 308);
+
+  // Ahead of the sign-in check, which carries the whole address on in `next`.
+  const withoutComputerName = takeComputerNameOutOfAddress(request);
+  if (withoutComputerName) return withoutComputerName;
 
   return await authMiddleware(request);
 }

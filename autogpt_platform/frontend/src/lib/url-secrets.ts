@@ -28,7 +28,10 @@ const SECRET_WORDS = new Set([
   "verifier",
 ]);
 // An address is masked wherever it is, so only an exact `email` names one.
-const EXACT_SECRET_NAMES = new Set(["email"]);
+// A computer's name is often its owner's: the approval page's address has it
+// only until the middleware takes it out (computer-name-middleware.ts), and a
+// link to that page can sit in another address, as a sign-in's `next`.
+const EXACT_SECRET_NAMES = new Set(["email", "computer_name"]);
 // Named like a secret, but public: a PKCE challenge, an error's code.
 const PUBLIC_NAMES = new Set([
   "code_challenge",

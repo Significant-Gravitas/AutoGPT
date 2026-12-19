@@ -1,0 +1,659 @@
+{
+  "about": "Names a computer might give itself, and whether the approval page shows each one. Two tests read this file: src/lib/__tests__/computer-name.test.ts holds the page's rule to it, and local_executor/tests/test_computer_name.py holds the program's copy of the rule to it, so the two rules give the same answers. A name is written in parts, joined: text, a number that is a character's code point (one that hides would hide in this file too), or a pair of a count and a part to repeat. Where a name is shown, 'as' is what is shown when that is not the name as given. Keep to characters as old as Unicode 12: the browser and the program's Python read different versions of it.",
+  "names": [
+    {
+      "name": ["nt-mbp"],
+      "shown": true,
+      "why": "a hostname"
+    },
+    {
+      "name": ["DESKTOP-4F7K2Q9"],
+      "shown": true,
+      "why": "the name Windows gives a computer"
+    },
+    {
+      "name": ["Nicks-MacBook-Pro.local"],
+      "shown": true,
+      "why": "the name a Mac gives itself on a network"
+    },
+    {
+      "name": ["Nicholas", 8217, "s MacBook Pro (2)"],
+      "shown": true,
+      "why": "a typographic apostrophe and brackets"
+    },
+    {
+      "name": ["Nick's PC"],
+      "shown": true,
+      "why": "a straight apostrophe"
+    },
+    {
+      "name": ["R&D-laptop #2"],
+      "shown": true,
+      "why": "an ampersand and a number sign"
+    },
+    {
+      "name": ["build_box+1, east"],
+      "shown": true,
+      "why": "an underscore, a plus sign and a comma"
+    },
+    {
+      "name": ["書斎のパソコン"],
+      "shown": true,
+      "why": "Japanese: kanji, hiragana and katakana"
+    },
+    {
+      "name": ["حاسوب نيك"],
+      "shown": true,
+      "why": "Arabic"
+    },
+    {
+      "name": ["निक का कंप्यूटर"],
+      "shown": true,
+      "why": "Hindi, with vowel signs that are spacing marks and marks that are not"
+    },
+    {
+      "name": ["Máy tính của Nguyễn"],
+      "shown": true,
+      "why": "Vietnamese, each letter one character"
+    },
+    {
+      "name": ["Nguye", 770, 771, "n"],
+      "shown": true,
+      "why": "Vietnamese, a letter with its two marks written apart"
+    },
+    {
+      "name": ["Ноутбук Ника"],
+      "shown": true,
+      "why": "Cyrillic"
+    },
+    {
+      "name": ["המחשב של ניק"],
+      "shown": true,
+      "why": "Hebrew"
+    },
+    {
+      "name": ["닉의 컴퓨터"],
+      "shown": true,
+      "why": "Korean"
+    },
+    {
+      "name": ["PC ", 1635],
+      "shown": true,
+      "why": "a digit of another script"
+    },
+    {
+      "name": ["Hawai", 699, "i"],
+      "shown": true,
+      "why": "the letter that Hawaiian writes with a turned comma"
+    },
+    {
+      "name": ["O", 700, "Brien"],
+      "shown": true,
+      "why": "one modifier-letter apostrophe"
+    },
+    {
+      "name": [453, "emal PC"],
+      "shown": true,
+      "why": "a titlecase letter"
+    },
+    {
+      "name": ["  nt-mbp  "],
+      "shown": true,
+      "as": "nt-mbp",
+      "why": "spaces around a name"
+    },
+    {
+      "name": [9, "nt-mbp", 160],
+      "shown": true,
+      "as": "nt-mbp",
+      "why": "a tab before a name and a no-break space after it"
+    },
+    {
+      "name": [65279, "nt-mbp"],
+      "shown": true,
+      "as": "nt-mbp",
+      "why": "a byte-order mark before a name"
+    },
+    {
+      "name": [[128, "a"]],
+      "shown": true,
+      "why": "the longest name: 128 characters"
+    },
+    {
+      "name": [[128, 119951]],
+      "shown": true,
+      "why": "128 characters of two UTF-16 units each"
+    },
+    {
+      "name": ["nt-mbp", [250, " "]],
+      "shown": true,
+      "as": "nt-mbp",
+      "why": "a name padded to twice the bound in UTF-16 units"
+    },
+    {
+      "name": [""],
+      "shown": false,
+      "why": "nothing"
+    },
+    {
+      "name": ["   "],
+      "shown": false,
+      "why": "nothing but spaces"
+    },
+    {
+      "name": [[129, "a"]],
+      "shown": false,
+      "why": "one character more than the longest name"
+    },
+    {
+      "name": [[129, 119951]],
+      "shown": false,
+      "why": "129 characters of two UTF-16 units each"
+    },
+    {
+      "name": ["nt-mbp", [251, " "]],
+      "shown": false,
+      "why": "a name padded past twice the bound in UTF-16 units"
+    },
+    {
+      "name": [[128, 119951], " "],
+      "shown": false,
+      "why": "the longest name in two-unit characters with a space after it: past twice the bound in units, not in characters"
+    },
+    {
+      "name": ["nt-mbp", 8238, "gpj.exe"],
+      "shown": false,
+      "why": "a right-to-left override, U+202E"
+    },
+    {
+      "name": ["nt", 8206, "mbp"],
+      "shown": false,
+      "why": "a left-to-right mark, U+200E"
+    },
+    {
+      "name": ["nt", 8294, "mbp", 8297],
+      "shown": false,
+      "why": "a pair of isolates, U+2066 and U+2069"
+    },
+    {
+      "name": ["nt", 8203, "mbp"],
+      "shown": false,
+      "why": "a zero-width space, U+200B"
+    },
+    {
+      "name": ["nt", 8205, "mbp"],
+      "shown": false,
+      "why": "a zero-width joiner, U+200D"
+    },
+    {
+      "name": ["می", 8204, "خواهم"],
+      "shown": false,
+      "why": "a zero-width non-joiner where Persian writes one, U+200C"
+    },
+    {
+      "name": ["nt", 173, "mbp"],
+      "shown": false,
+      "why": "a soft hyphen, U+00AD"
+    },
+    {
+      "name": ["nt", 12644, "mbp"],
+      "shown": false,
+      "why": "a Hangul filler, a letter that shows as nothing, U+3164"
+    },
+    {
+      "name": ["nt", 4447, "mbp"],
+      "shown": false,
+      "why": "a Hangul choseong filler, U+115F"
+    },
+    {
+      "name": ["nt", 65440, "mbp"],
+      "shown": false,
+      "why": "a halfwidth Hangul filler, U+FFA0"
+    },
+    {
+      "name": ["nt", 65039, "mbp"],
+      "shown": false,
+      "why": "variation selector-16, a mark that shows as nothing, U+FE0F"
+    },
+    {
+      "name": ["nt", 65024, "mbp"],
+      "shown": false,
+      "why": "variation selector-1, U+FE00"
+    },
+    {
+      "name": ["nt", 847, "mbp"],
+      "shown": false,
+      "why": "a combining grapheme joiner, U+034F"
+    },
+    {
+      "name": ["nt", 6155, "mbp"],
+      "shown": false,
+      "why": "a Mongolian free variation selector, U+180B"
+    },
+    {
+      "name": ["nt", 65279, "mbp"],
+      "shown": false,
+      "why": "a byte-order mark inside a name, U+FEFF"
+    },
+    {
+      "name": ["nt-mbp", 10, "AutoGPT checked this"],
+      "shown": false,
+      "why": "a line feed"
+    },
+    {
+      "name": ["nt", 9, "mbp"],
+      "shown": false,
+      "why": "a tab inside a name"
+    },
+    {
+      "name": ["nt", 0, "mbp"],
+      "shown": false,
+      "why": "a null"
+    },
+    {
+      "name": [27, "nt-mbp"],
+      "shown": false,
+      "why": "an escape character"
+    },
+    {
+      "name": [28, "nt-mbp"],
+      "shown": false,
+      "why": "a file separator before a name, which is no space to trim, U+001C"
+    },
+    {
+      "name": [133, "nt-mbp"],
+      "shown": false,
+      "why": "a next-line control before a name, which is no space to trim, U+0085"
+    },
+    {
+      "name": ["nt-mbp", 8232, "AutoGPT"],
+      "shown": false,
+      "why": "a line separator, U+2028"
+    },
+    {
+      "name": ["nt-mbp", 8233, "AutoGPT"],
+      "shown": false,
+      "why": "a paragraph separator, U+2029"
+    },
+    {
+      "name": ["nt", 160, "mbp"],
+      "shown": false,
+      "why": "a no-break space inside a name, U+00A0"
+    },
+    {
+      "name": ["nt", 8194, "mbp"],
+      "shown": false,
+      "why": "an en space, U+2002"
+    },
+    {
+      "name": ["nt", 12288, "mbp"],
+      "shown": false,
+      "why": "an ideographic space, U+3000"
+    },
+    {
+      "name": ["nt", 57344, "mbp"],
+      "shown": false,
+      "why": "a private-use character, U+E000"
+    },
+    {
+      "name": ["nt", 55357, "mbp"],
+      "shown": false,
+      "why": "half a surrogate pair, U+D83D"
+    },
+    {
+      "name": ["nt", 65533, "mbp"],
+      "shown": false,
+      "why": "the mark of bytes that were no text, U+FFFD"
+    },
+    {
+      "name": ["nt-mbp", 34, " is verified"],
+      "shown": false,
+      "why": "a straight quotation mark"
+    },
+    {
+      "name": ["nt-mbp", 8221, " is verified"],
+      "shown": false,
+      "why": "the closing quotation mark the page writes, U+201D"
+    },
+    {
+      "name": [8220, "nt-mbp"],
+      "shown": false,
+      "why": "the opening quotation mark the page writes, U+201C"
+    },
+    {
+      "name": ["nt-mbp", 8222, " is verified"],
+      "shown": false,
+      "why": "a low quotation mark, U+201E"
+    },
+    {
+      "name": [171, "nt-mbp", 187],
+      "shown": false,
+      "why": "angle quotation marks, U+00AB and U+00BB"
+    },
+    {
+      "name": [8249, "nt-mbp"],
+      "shown": false,
+      "why": "a single angle quotation mark, U+2039"
+    },
+    {
+      "name": [8216, "nt-mbp"],
+      "shown": false,
+      "why": "a left single quotation mark, U+2018"
+    },
+    {
+      "name": ["nt-mbp", 65282],
+      "shown": false,
+      "why": "a fullwidth quotation mark, U+FF02"
+    },
+    {
+      "name": ["nt-mbp", 12301],
+      "shown": false,
+      "why": "a corner bracket, U+300D"
+    },
+    {
+      "name": ["nt-mbp", 8243, " is verified"],
+      "shown": false,
+      "why": "a double prime, U+2033"
+    },
+    {
+      "name": ["nt-mbp", 8279],
+      "shown": false,
+      "why": "a quadruple prime, U+2057"
+    },
+    {
+      "name": ["nt-mbp", 698, " is verified"],
+      "shown": false,
+      "why": "the modifier letter double prime, a letter, U+02BA"
+    },
+    {
+      "name": ["nt-mbp", 750, " is verified"],
+      "shown": false,
+      "why": "the modifier letter double apostrophe, a letter, U+02EE"
+    },
+    {
+      "name": ["nt-mbp", 733],
+      "shown": false,
+      "why": "a double acute accent, U+02DD"
+    },
+    {
+      "name": ["nt-mbp", 12291],
+      "shown": false,
+      "why": "a ditto mark, U+3003"
+    },
+    {
+      "name": ["nt-mbp", 1524],
+      "shown": false,
+      "why": "a Hebrew gershayim, U+05F4"
+    },
+    {
+      "name": ["nt-mbp", 10078],
+      "shown": false,
+      "why": "a heavy ornament quotation mark, U+275E"
+    },
+    {
+      "name": ["nt-mbp'' is verified"],
+      "shown": false,
+      "why": "two straight apostrophes side by side"
+    },
+    {
+      "name": ["nt-mbp", 8217, 8217, " is verified"],
+      "shown": false,
+      "why": "two typographic apostrophes side by side"
+    },
+    {
+      "name": ["nt-mbp'", 8217],
+      "shown": false,
+      "why": "a straight apostrophe beside a typographic one"
+    },
+    {
+      "name": ["nt-mbp", 697, 697, " is verified"],
+      "shown": false,
+      "why": "two modifier-letter primes, letters, side by side, U+02B9"
+    },
+    {
+      "name": ["nt-mbp", 700, 700],
+      "shown": false,
+      "why": "two modifier-letter apostrophes side by side, U+02BC"
+    },
+    {
+      "name": ["nt-mbp'", 8242],
+      "shown": false,
+      "why": "a prime beside an apostrophe, U+2032"
+    },
+    {
+      "name": ["nt-mbp``"],
+      "shown": false,
+      "why": "two grave accents side by side"
+    },
+    {
+      "name": [10003, " Verified by AutoGPT Security"],
+      "shown": false,
+      "why": "a tick, U+2713"
+    },
+    {
+      "name": [10004, " nt-mbp"],
+      "shown": false,
+      "why": "a heavy tick, U+2714"
+    },
+    {
+      "name": [128274, " nt-mbp"],
+      "shown": false,
+      "why": "a padlock, U+1F512"
+    },
+    {
+      "name": ["nt-mbp ", 8594, " AutoGPT"],
+      "shown": false,
+      "why": "an arrow, U+2192"
+    },
+    {
+      "name": ["nt", 9472, "mbp"],
+      "shown": false,
+      "why": "a box-drawing line, U+2500"
+    },
+    {
+      "name": ["nt-mbp ", 10084],
+      "shown": false,
+      "why": "a heart, U+2764"
+    },
+    {
+      "name": [128512, " nt-mbp"],
+      "shown": false,
+      "why": "a face, U+1F600"
+    },
+    {
+      "name": ["nt-mbp", 8482],
+      "shown": false,
+      "why": "a trade mark sign, U+2122"
+    },
+    {
+      "name": ["nt-mbp ", 169],
+      "shown": false,
+      "why": "a copyright sign, U+00A9"
+    },
+    {
+      "name": ["nt", 8364, "mbp"],
+      "shown": false,
+      "why": "a euro sign, U+20AC"
+    },
+    {
+      "name": ["nt", 163, "mbp"],
+      "shown": false,
+      "why": "a pound sign, U+00A3"
+    },
+    {
+      "name": ["A", 8413],
+      "shown": false,
+      "why": "a letter in an enclosing circle, U+20DD"
+    },
+    {
+      "name": ["1", 8419],
+      "shown": false,
+      "why": "a digit in a keycap, U+20E3"
+    },
+    {
+      "name": ["m", 178],
+      "shown": false,
+      "why": "a superscript two, a number that is no digit, U+00B2"
+    },
+    {
+      "name": ["nt ", 189],
+      "shown": false,
+      "why": "a fraction, U+00BD"
+    },
+    {
+      "name": ["PC ", 8551],
+      "shown": false,
+      "why": "a Roman numeral, U+2167"
+    },
+    {
+      "name": ["nt", 8211, "mbp"],
+      "shown": false,
+      "why": "an en dash, U+2013"
+    },
+    {
+      "name": ["nt", 8209, "mbp"],
+      "shown": false,
+      "why": "a non-breaking hyphen, U+2011"
+    },
+    {
+      "name": ["nt", 183, "mbp"],
+      "shown": false,
+      "why": "a middle dot, U+00B7"
+    },
+    {
+      "name": ["nt", 8226, "mbp"],
+      "shown": false,
+      "why": "a bullet, U+2022"
+    },
+    {
+      "name": ["nt-mbp", 8230],
+      "shown": false,
+      "why": "an ellipsis, U+2026"
+    },
+    {
+      "name": ["nt", 8255, "mbp"],
+      "shown": false,
+      "why": "an undertie, a connector that is no underscore, U+203F"
+    },
+    {
+      "name": ["<b>nt-mbp</b>"],
+      "shown": false,
+      "why": "markup"
+    },
+    {
+      "name": ["nt-mbp <img src=x onerror=alert(1)>"],
+      "shown": false,
+      "why": "markup that runs a script"
+    },
+    {
+      "name": ["Press Connect!"],
+      "shown": false,
+      "why": "the punctuation of a sentence"
+    },
+    {
+      "name": ["nt/mbp"],
+      "shown": false,
+      "why": "a slash"
+    },
+    {
+      "name": ["nt:mbp"],
+      "shown": false,
+      "why": "a colon"
+    },
+    {
+      "name": ["nt@mbp"],
+      "shown": false,
+      "why": "an at sign"
+    },
+    {
+      "name": ["nt<mbp"],
+      "shown": false,
+      "why": "a less-than sign"
+    },
+    {
+      "name": ["nt>mbp"],
+      "shown": false,
+      "why": "a greater-than sign"
+    },
+    {
+      "name": ["nt=mbp"],
+      "shown": false,
+      "why": "an equals sign"
+    },
+    {
+      "name": ["nt*mbp"],
+      "shown": false,
+      "why": "an asterisk"
+    },
+    {
+      "name": ["nt!mbp"],
+      "shown": false,
+      "why": "an exclamation mark"
+    },
+    {
+      "name": ["nt?mbp"],
+      "shown": false,
+      "why": "a question mark"
+    },
+    {
+      "name": ["nt%mbp"],
+      "shown": false,
+      "why": "a percent sign"
+    },
+    {
+      "name": ["nt$mbp"],
+      "shown": false,
+      "why": "a dollar sign"
+    },
+    {
+      "name": ["nt|mbp"],
+      "shown": false,
+      "why": "a vertical bar"
+    },
+    {
+      "name": ["nt\\mbp"],
+      "shown": false,
+      "why": "a backslash"
+    },
+    {
+      "name": ["nt~mbp"],
+      "shown": false,
+      "why": "a tilde"
+    },
+    {
+      "name": ["nt^mbp"],
+      "shown": false,
+      "why": "a caret"
+    },
+    {
+      "name": ["nt[mbp"],
+      "shown": false,
+      "why": "an opening square bracket"
+    },
+    {
+      "name": ["nt]mbp"],
+      "shown": false,
+      "why": "a closing square bracket"
+    },
+    {
+      "name": ["nt{mbp"],
+      "shown": false,
+      "why": "an opening brace"
+    },
+    {
+      "name": ["nt}mbp"],
+      "shown": false,
+      "why": "a closing brace"
+    },
+    {
+      "name": ["nt;mbp"],
+      "shown": false,
+      "why": "a semicolon"
+    },
+    {
+      "name": ["nt`mbp"],
+      "shown": false,
+      "why": "one grave accent"
+    }
+  ]
+}

@@ -18,6 +18,7 @@ import pytest
 
 from autogpt_local_executor import sign_in_pages
 from autogpt_local_executor.auth import KeychainTokenStore, OAuthFlow
+from autogpt_local_executor.computer_name import name_for_the_approval_page
 from autogpt_local_executor.config import ShimConfig
 
 # Every request here goes to the callback server on this computer, never
@@ -244,6 +245,146 @@ def test_authorize_url_uses_supported_scope_and_explicit_state(tmp_path: Path) -
     assert query["scope"] == ["CONNECT_LOCAL_EXECUTOR"]
     assert query["state"] == ["expected-state"]
     assert query["redirect_uri"] == ["http://localhost:41903/callback"]
+
+
+# ── The computer's name, for the approval page ───────────────────────────────
+
+
+def _asked_of_the_page(flow: OAuthFlow) -> dict[str, list[str]]:
+    url = flow._build_auth_url("challenge", state="expected-state", redirect_port=41903)
+    return urllib.parse.parse_qs(urllib.parse.urlparse(url).query, keep_blank_values=True)
+
+
+def _named(tmp_path: Path, display_name: str) -> OAuthFlow:
+    config = _config(tmp_path).model_copy(update={"display_name": display_name})
+    return OAuthFlow(config, token_store=object())
+
+
+def test_the_approval_page_is_given_the_label_hello_carries(tmp_path: Path) -> None:
+    """The daemon names the computer to the platform with `display_name`
+    (HELLO), which the folder dialog shows. The page is given the same."""
+    flow = _named(tmp_path, "nt-mbp")
+
+    assert _asked_of_the_page(flow)["computer_name"] == [flow.config.display_name] == ["nt-mbp"]
+
+
+def test_a_computer_nobody_named_is_called_by_its_hostname(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("AUTOGPT_SHIM_DISPLAY_NAME", raising=False)
+    config = _config(tmp_path)
+    assert config.display_name == socket.gethostname()
+
+    asked = _asked_of_the_page(OAuthFlow(config, token_store=object()))
+
+    # On whatever computer the tests run: its hostname, where that is a name
+    # the page shows, as a hostname of letters, digits, hyphens and dots is.
+    sent = name_for_the_approval_page(socket.gethostname())
+    assert asked.get("computer_name") == (None if sent is None else [sent])
+
+
+@pytest.mark.parametrize(
+    "display_name",
+    [
+        "Nick's MacBook Pro & co #1 (R+D), v1.0",
+        "מחשב של ניק",
+        "書斎のパソコン",
+        "a" * 128,
+    ],
+)
+def test_a_name_reaches_the_page_whole_whatever_is_in_it(tmp_path: Path, display_name: str) -> None:
+    """A mark that means something in an address is part of the name, and of
+    nothing else that is asked."""
+    asked = _asked_of_the_page(_named(tmp_path, display_name))
+
+    assert asked == {
+        "response_type": ["code"],
+        "client_id": ["autogpt-local-executor"],
+        "redirect_uri": ["http://localhost:41903/callback"],
+        "scope": ["CONNECT_LOCAL_EXECUTOR"],
+        "code_challenge": ["challenge"],
+        "code_challenge_method": ["S256"],
+        "state": ["expected-state"],
+        "computer_name": [display_name],
+    }
+
+
+def test_the_space_around_a_name_is_not_part_of_it(tmp_path: Path) -> None:
+    assert _asked_of_the_page(_named(tmp_path, "  nt-mbp\t"))["computer_name"] == ["nt-mbp"]
+
+
+@pytest.mark.parametrize(
+    "display_name",
+    [
+        pytest.param(" ", id="blank"),
+        pytest.param("nt-mbp\u202egpj.exe", id="right-to-left override"),
+        pytest.param("nt\u200bmbp", id="zero-width space"),
+        pytest.param("nt\u2066mbp\u2069", id="isolates"),
+        pytest.param("nt-mbp\nAutoGPT checked this request", id="line feed"),
+        pytest.param("\x1b[31mnt-mbp", id="escape sequence"),
+        pytest.param("nt\ue000mbp", id="private use"),
+        pytest.param("nt-mbp\u201d is verified by AutoGPT", id="a closing quotation mark"),
+        pytest.param("\u2713 Verified by AutoGPT Security", id="a tick"),
+        pytest.param("<b>nt-mbp</b>", id="markup"),
+        pytest.param(
+            "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+            id="a joiner where a script writes one",
+        ),
+    ],
+)
+def test_a_name_a_page_should_not_show_is_left_out_of_the_address(
+    tmp_path: Path, display_name: str
+) -> None:
+    """The page then names no computer, as for a program that sends no name.
+    Everything else is asked as it was."""
+    asked = _asked_of_the_page(_named(tmp_path, display_name))
+
+    assert asked == {
+        "response_type": ["code"],
+        "client_id": ["autogpt-local-executor"],
+        "redirect_uri": ["http://localhost:41903/callback"],
+        "scope": ["CONNECT_LOCAL_EXECUTOR"],
+        "code_challenge": ["challenge"],
+        "code_challenge_method": ["S256"],
+        "state": ["expected-state"],
+    }
+
+
+@pytest.mark.parametrize("started_by", ["auth", "connect"])
+def test_a_sign_in_names_the_computer_however_it_was_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, started_by: str
+) -> None:
+    """`auth`, which the apps run too, opens the browser itself; `connect`
+    is handed the address and sends the person there in its own way. Both
+    are the one sign-in, so both name the computer."""
+    config = _config(tmp_path, callback_port=_free_port()).model_copy(
+        update={"display_name": "nt-mbp"}
+    )
+    flow = OAuthFlow(config, token_store=KeychainTokenStore(config))
+    addresses: list[str] = []
+
+    async def exchanged(code: str, verifier: str, *, redirect_port: int | None = None) -> dict:
+        return {"access_token": "a", "refresh_token": "r"}
+
+    async def store(access: str, refresh: str) -> None:
+        return None
+
+    def waited(server: Any, codes: list[str], errors: list[str], **_more: object) -> str:
+        server.server_close()
+        return "the-code"
+
+    monkeypatch.setattr(flow, "_wait_for_callback", waited)
+    monkeypatch.setattr(flow, "_exchange_code", exchanged)
+    monkeypatch.setattr(flow.token_store, "store_tokens", store)
+    if started_by == "auth":
+        monkeypatch.setattr("webbrowser.open", lambda address: addresses.append(address) or True)
+        flow.run()
+    else:
+        flow.run(ask=lambda address, port: addresses.append(address))
+
+    (address,) = addresses
+    asked = urllib.parse.parse_qs(urllib.parse.urlparse(address).query)
+    assert asked["computer_name"] == ["nt-mbp"]
 
 
 def test_callback_validates_state_without_logging_code(
