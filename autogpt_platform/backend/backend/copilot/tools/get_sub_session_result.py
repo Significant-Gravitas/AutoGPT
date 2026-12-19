@@ -324,6 +324,7 @@ class GetSubSessionResultTool(BaseTool):
                 elapsed=elapsed,
                 workspace_files=workspace_files,
                 actor=actor,
+                wakes_chat=recorded is not None,
             ),
             delegate,
         )

@@ -556,6 +556,7 @@ def response_from_outcome(
     elapsed: float,
     workspace_files: list[WorkspaceFileInfoData] | None = None,
     actor: str = "Subtask",
+    wakes_chat: bool = False,
 ) -> SubSessionStatusResponse:
     """Translate a ``(SessionOutcome, SessionResult)`` tuple into the
     ``SubSessionStatusResponse`` contract the LLM sees.
@@ -565,6 +566,11 @@ def response_from_outcome(
     when the caller already knows it (e.g. ``delegate_to_expert``), so the
     message is built correctly once instead of via a post-hoc string
     substitution against this function's own wording.
+
+    ``wakes_chat`` is true for a background task, whose record wakes the
+    parent chat with the result on its own; a foreground sub gets the
+    "keep polling" guidance on ``running`` instead, because nothing wakes the
+    chat for it.
 
     ``completed`` surfaces the aggregated response text, plus a manifest of
     any workspace files the sub wrote (SECRT-2377). Pass ``workspace_files``
@@ -615,12 +621,19 @@ def response_from_outcome(
             message=(
                 f"{actor} is still running after {elapsed:.0f}s."
                 f"{f' Watch live at {link}.' if link else ''} "
-                "Nothing wakes this chat when it finishes, so keep polling "
-                "with tool:get_sub_session_result (wait_if_running up to "
-                f"{MAX_SUB_SESSION_WAIT_SECONDS}; include_progress=true shows "
-                "progress). If you have to end your turn first, tell the user "
-                "you cannot report back on your own and that they can ask you "
-                "for the result."
+                + (
+                    "It runs in the background and wakes this chat with its "
+                    "result when it finishes, so you can end your turn; "
+                    "tool:get_sub_session_result checks on it meanwhile."
+                    if wakes_chat
+                    else "Nothing wakes this chat when it finishes, so keep "
+                    "polling with tool:get_sub_session_result "
+                    f"(wait_if_running up to {MAX_SUB_SESSION_WAIT_SECONDS}; "
+                    "include_progress=true shows progress). If you have to "
+                    "end your turn first, tell the user you cannot report "
+                    "back on your own and that they can ask you for the "
+                    "result."
+                )
             ),
             session_id=parent_session_id,
             status="running",

@@ -230,3 +230,51 @@ def test_a_child_without_its_own_scope_stays_in_the_parents():
     task = _scoped_task()
     assert _matches_scope(_chat("org-a", "expert-a"), task, child=True)
     assert not _matches_scope(_chat("org-b", "expert-b"), task, child=True)
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_child_inherits_no_credential_pins():
+    from backend.copilot import background_subtasks
+
+    with (
+        patch.object(
+            background_subtasks,
+            "selected_credentials",
+            AsyncMock(return_value={"github": "parent-cred"}),
+        ),
+        patch.object(
+            background_subtasks,
+            "turn_credential_pins",
+            return_value={},
+        ),
+    ):
+        assert (
+            await background_subtasks._inherited_credential_pins(
+                "parent", delegated=True
+            )
+            == {}
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_parent_scope_subtask_inherits_selections_and_turn_pins():
+    from backend.copilot import background_subtasks
+
+    turn_pin = background_subtasks.CredentialPin(id="turn-cred")
+    with (
+        patch.object(
+            background_subtasks,
+            "selected_credentials",
+            AsyncMock(return_value={"github": "parent-cred"}),
+        ),
+        patch.object(
+            background_subtasks,
+            "turn_credential_pins",
+            return_value={"slack": turn_pin},
+        ),
+    ):
+        pins = await background_subtasks._inherited_credential_pins(
+            "parent", delegated=False
+        )
+    assert pins["github"].id == "parent-cred"
+    assert pins["slack"] == turn_pin

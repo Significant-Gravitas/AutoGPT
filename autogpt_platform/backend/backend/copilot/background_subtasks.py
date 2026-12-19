@@ -52,6 +52,23 @@ logger = logging.getLogger(__name__)
 RESULT_TOOL = "get_sub_session_result"
 
 
+async def _inherited_credential_pins(
+    parent_session_id: str, *, delegated: bool
+) -> dict[str, CredentialPin]:
+    """Credentials the child turn inherits from its parent.
+
+    A delegated teammate thread keeps its own account choices, so it inherits
+    none. A parent-scope subtask gets the parent's selections plus the running
+    turn's pins.
+    """
+    if delegated:
+        return {}
+    return {
+        key: CredentialPin(id=value)
+        for key, value in (await selected_credentials(parent_session_id)).items()
+    } | dict(turn_credential_pins())
+
+
 async def start_background_subtask(
     user_id: str,
     parent: ChatSession,
@@ -127,13 +144,9 @@ async def start_background_subtask(
                 expert_id=parent.expert_id,
                 llm_auth_provider=parent.metadata.llm_auth_provider,
                 llm_credential_id=parent.metadata.llm_credential_id,
-                credential_pins={
-                    key: CredentialPin(id=value)
-                    for key, value in (
-                        await selected_credentials(parent.session_id)
-                    ).items()
-                }
-                | dict(turn_credential_pins()),
+                credential_pins=await _inherited_credential_pins(
+                    parent.session_id, delegated=open_delegated_child is not None
+                ),
                 impersonated=is_turn_impersonated(),
                 child_scope=(
                     BackgroundChildScope(

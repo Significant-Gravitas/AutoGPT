@@ -1364,6 +1364,30 @@ def test_a_sub_waiting_for_a_slot_is_reported_queued_with_its_handle():
     assert "starts on its own when one frees" in (r.message or "")
 
 
+def test_a_running_foreground_sub_is_told_nothing_wakes_the_chat():
+    r = response_from_outcome(
+        outcome="running",
+        result=SessionResult(),
+        inner_session_id="inner-1",
+        parent_session_id="parent-1",
+        elapsed=1.0,
+    )
+    assert "Nothing wakes this chat" in (r.message or "")
+
+
+def test_a_running_background_task_is_not_told_to_keep_polling():
+    r = response_from_outcome(
+        outcome="running",
+        result=SessionResult(),
+        inner_session_id="inner-1",
+        parent_session_id="parent-1",
+        elapsed=1.0,
+        wakes_chat=True,
+    )
+    assert "Nothing wakes this chat" not in (r.message or "")
+    assert "wakes this chat with its result" in (r.message or "")
+
+
 class TestActorParameter:
     def test_default_actor_is_sub_autopilot(self):
         r = response_from_outcome(
