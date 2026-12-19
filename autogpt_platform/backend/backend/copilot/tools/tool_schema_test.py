@@ -349,8 +349,19 @@ from ._test_data import make_session
 # Re-measured with both on one tree: end_interview beside desktop_browser.
 #     merged tree                                 85,774
 #     + headroom                       +300       86,074
-# On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 86_074
+# Raised for read_understanding, a deferred tool #16978 adds. Measured on
+# that branch merged with dev 9bc5fb0102 (2026-12-01):
+#     merged tree                                 85,812 (94 tools)
+#     + headroom                       +300       86,112
+# Re-measured on this branch merged with dev 9e38cb37bf, which carries
+# end_interview: read_understanding beside it. Neither side's value covers
+# both tools on one tree.
+#     merged tree                                 86,279 (95 tools)
+#     + headroom                       +300       86,579
+# Unchanged on this branch merged with dev dff6922215f (2026-12-14): 86,279.
+# On conflict, re-measure the merged tree and add the headroom: the higher value
+# alone fails when both sides add tools.
+_CHAR_BUDGET = 86_579
 
 
 @pytest.fixture(scope="module")
@@ -602,8 +613,14 @@ def test_total_schema_char_budget() -> None:
 #     dev 40072102bf                              75,370
 #     + desktop_browser                +1,509     76,879
 #     + headroom                         +300     77,179
-# On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 77_179
+# read_understanding, the same tool as ``_CHAR_BUDGET`` above, rides the
+# largest session. Measured on that branch merged with dev 9bc5fb0102:
+#     merged tree                                 77,578
+#     + headroom                       +300       77,878
+# Unchanged on this branch merged with dev dff6922215f (2026-12-14): 77,578.
+# On conflict, re-measure the merged tree and add the headroom: the higher value
+# alone fails when both sides add tools.
+_SESSION_WIRE_BUDGET = 77_878
 
 
 def test_largest_declared_session_wire_budget() -> None:

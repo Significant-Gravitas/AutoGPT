@@ -150,6 +150,7 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
         from .message_session import MessageSessionTool
         from .platform_info import PlatformInfoTool
         from .raise_expert import RaiseExpertTool
+        from .read_understanding import ReadUnderstandingTool
         from .render_ui import RenderUITool
         from .resume_capability import ResumeCapabilityTool
         from .routines import ListRoutinesTool, ScheduleRoutineTool
@@ -182,6 +183,7 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
         # Single source of truth for all tools
         registry: dict[str, BaseTool] = {
             "add_understanding": AddUnderstandingTool(),
+            "read_understanding": ReadUnderstandingTool(),
             "ask_question": AskQuestionTool(),
             "render_ui": RenderUITool(),
             "create_agent": CreateAgentTool(),
