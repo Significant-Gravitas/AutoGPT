@@ -19,6 +19,8 @@ is inherent to any client-side timeout on a non-idempotent call; the outcome is
 recorded as ``timeout`` and logged at error level so it is never silent.
 """
 
+from __future__ import annotations
+
 import asyncio
 import logging
 import time
@@ -33,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 P = ParamSpec("P")
 T = TypeVar("T")
-StripeResource = TypeVar("StripeResource", bound=stripe.StripeObject)
+StripeResource = TypeVar("StripeResource", bound="stripe.StripeObject")
 
 # Stripe's own p99 is low single-digit seconds; 80s (the SDK default) only
 # ever means a stalled socket, and holding a request that long serves nobody.

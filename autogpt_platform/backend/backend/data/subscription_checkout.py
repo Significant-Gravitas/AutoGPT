@@ -1,5 +1,7 @@
 """Coordinate paid and trial Checkout creation for the same account."""
 
+from __future__ import annotations
+
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Callable

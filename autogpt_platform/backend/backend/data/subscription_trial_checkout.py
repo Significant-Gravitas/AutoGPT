@@ -1,5 +1,7 @@
 """Card-only Checkout using the durable, server-selected trial offer."""
 
+from __future__ import annotations
+
 import logging
 from typing import Any
 

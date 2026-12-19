@@ -13,6 +13,8 @@ does not establish that first paid activation and its usage generation completed
 Other unchanged tiers need no writes. Manual grants (no customer) remain excluded.
 """
 
+from __future__ import annotations
+
 import logging
 
 import stripe

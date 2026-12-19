@@ -5,6 +5,8 @@ Stripe limits a customer to one subscription, so the plan can't be bought
 beside the trial: the trial's subscription is the one that changes.
 """
 
+from __future__ import annotations
+
 import logging
 from datetime import UTC, datetime
 

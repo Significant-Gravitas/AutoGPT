@@ -1,5 +1,7 @@
 """Whether a refused Stripe charge only needs the customer's bank to confirm it."""
 
+from __future__ import annotations
+
 import stripe
 
 # The card is fine but the bank wants 3DS. Stripe documents

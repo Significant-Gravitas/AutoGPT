@@ -6,6 +6,8 @@ OrgCreditTransaction tables instead of UserBalance and CreditTransaction.
 All balance mutations use atomic SQL to prevent race conditions.
 """
 
+from __future__ import annotations
+
 import logging
 from datetime import datetime, timezone
 

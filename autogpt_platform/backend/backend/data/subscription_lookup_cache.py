@@ -7,6 +7,8 @@ in Redis (see :mod:`backend.data.versioned_cache` for how a change reaches
 every worker on its next read).
 """
 
+from __future__ import annotations
+
 from typing import Awaitable, Callable
 
 import stripe
