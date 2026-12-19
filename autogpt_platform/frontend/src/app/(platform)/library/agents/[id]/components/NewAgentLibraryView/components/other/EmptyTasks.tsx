@@ -205,7 +205,7 @@ export function EmptyTasks({
           isOpen: showDeleteDialog,
           set: setShowDeleteDialog,
         }}
-        styling={{ maxWidth: "32rem" }}
+        size="lg"
         title="Delete workflow"
       >
         <Dialog.Content>

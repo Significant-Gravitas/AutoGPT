@@ -91,7 +91,7 @@ export function ConnectServiceDialog({
   return (
     <Dialog
       title={title}
-      styling={{ maxWidth: "40rem" }}
+      size="2xl"
       controlled={{
         isOpen: open,
         set: (next) => onOpenChange(next),

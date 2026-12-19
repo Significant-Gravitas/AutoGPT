@@ -131,7 +131,7 @@ export function SelectedTemplateActions({
           isOpen: showDeleteDialog,
           set: setShowDeleteDialog,
         }}
-        styling={{ maxWidth: "32rem" }}
+        size="lg"
         title="Delete template"
       >
         <Dialog.Content>

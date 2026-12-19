@@ -74,7 +74,8 @@ export function AddSkillDialog({
           if (!next) onClose();
         },
       }}
-      styling={{ maxWidth: "30rem", maxHeight: "60vh" }}
+      size="md"
+      styling={{ maxHeight: "60vh" }}
       title="Add a skill"
     >
       <Dialog.Content>

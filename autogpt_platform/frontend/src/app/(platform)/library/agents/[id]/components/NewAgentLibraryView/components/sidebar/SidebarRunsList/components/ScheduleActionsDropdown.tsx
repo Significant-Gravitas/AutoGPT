@@ -150,7 +150,7 @@ export function ScheduleActionsDropdown({
           isOpen: showDeleteDialog,
           set: setShowDeleteDialog,
         }}
-        styling={{ maxWidth: "32rem" }}
+        size="lg"
         title="Delete schedule"
       >
         <Dialog.Content>

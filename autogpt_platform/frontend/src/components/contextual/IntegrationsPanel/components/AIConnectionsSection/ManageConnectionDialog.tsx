@@ -120,7 +120,7 @@ function ChatGPTConnectionDialog({
     <>
       <Dialog
         title="ChatGPT"
-        styling={{ maxWidth: "28rem" }}
+        size="sm"
         controlled={{
           isOpen: connection !== null && forceMessage === null,
           set: (open) => {
@@ -279,7 +279,7 @@ function Microsoft365CopilotConnectionDialog({
     <>
       <Dialog
         title="Microsoft 365 Copilot"
-        styling={{ maxWidth: "32rem" }}
+        size="lg"
         controlled={{
           isOpen: forceMessage === null,
           set: (open) => {

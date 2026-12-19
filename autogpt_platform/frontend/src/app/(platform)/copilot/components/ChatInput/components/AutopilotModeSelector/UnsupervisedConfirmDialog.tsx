@@ -22,7 +22,8 @@ export function UnsupervisedConfirmDialog({
   return (
     <Dialog
       title={title}
-      styling={{ maxWidth: "30rem", minWidth: "auto" }}
+      size="md"
+      styling={{ minWidth: "auto" }}
       controlled={{
         isOpen,
         set: async (open) => {

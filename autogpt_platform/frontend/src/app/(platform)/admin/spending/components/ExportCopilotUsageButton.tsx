@@ -98,7 +98,7 @@ export function ExportCopilotUsageButton() {
   return (
     <Dialog
       title="Export copilot weekly usage"
-      styling={{ maxWidth: "30rem" }}
+      size="md"
       controlled={{ isOpen: open, set: setOpen }}
     >
       <Dialog.Trigger>

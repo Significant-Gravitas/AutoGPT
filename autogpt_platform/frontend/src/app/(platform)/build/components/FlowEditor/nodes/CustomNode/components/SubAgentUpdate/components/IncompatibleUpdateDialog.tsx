@@ -56,7 +56,7 @@ export function IncompatibleUpdateDialog({
         },
       }}
       onClose={onClose}
-      styling={{ maxWidth: "32rem" }}
+      size="lg"
     >
       <Dialog.Content>
         <div className="space-y-4">

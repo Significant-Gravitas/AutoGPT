@@ -18,7 +18,8 @@ export function DeleteFileDialog({
   return (
     <Dialog
       title="Delete file"
-      styling={{ maxWidth: "30rem", minWidth: "auto" }}
+      size="md"
+      styling={{ minWidth: "auto" }}
       controlled={{
         isOpen: !!fileName,
         set: async (open) => {

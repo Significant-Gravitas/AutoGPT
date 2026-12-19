@@ -97,7 +97,7 @@ export function SelectedTriggerActions({
           isOpen: showDeleteDialog,
           set: setShowDeleteDialog,
         }}
-        styling={{ maxWidth: "32rem" }}
+        size="lg"
         title="Delete trigger"
       >
         <Dialog.Content>

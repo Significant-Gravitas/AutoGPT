@@ -45,7 +45,8 @@ export function AgentSettingsModal({
   return (
     <Dialog
       controlled={{ isOpen, set: setIsOpen }}
-      styling={{ maxWidth: "600px", maxHeight: "90vh" }}
+      size="xl"
+      styling={{ maxHeight: "90vh" }}
       title="Workflow Settings"
     >
       {controlledOpen === undefined && (

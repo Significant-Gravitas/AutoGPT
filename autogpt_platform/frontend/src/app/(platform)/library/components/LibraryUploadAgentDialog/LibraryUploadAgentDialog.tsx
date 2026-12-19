@@ -29,7 +29,7 @@ export default function LibraryUploadAgentDialog() {
   return (
     <Dialog
       title="Upload Workflow"
-      styling={{ maxWidth: "30rem" }}
+      size="md"
       controlled={{
         isOpen,
         set: setIsOpen,
