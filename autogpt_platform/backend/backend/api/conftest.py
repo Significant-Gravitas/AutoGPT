@@ -32,6 +32,7 @@ _PAYWALL_CHECK_SITES = (
     "backend.executor.utils.is_user_paywalled",
     "backend.api.features.integrations.router.is_user_paywalled",
     "backend.api.external.v2.mcp_calls.is_user_paywalled",
+    "backend.data.api_activity.is_user_paywalled",
 )
 _BAN_CHECK_SITES = (
     "backend.data.user.is_user_banned",
