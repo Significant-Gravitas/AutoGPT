@@ -205,6 +205,24 @@ def shared_folder(expert_id: str | None) -> str:
     return f"{skill_folder(expert_id)}/{SHARED_DIR}"
 
 
+def is_shared_file_path(path: str | None) -> bool:
+    """Whether a workspace path is inside any owner's shared library.
+
+    The generic workspace file routes take a bare file id, so they use this
+    to refuse paths that only the shared-file routes may change (those check
+    which skills still list the file).
+    """
+    if not path:
+        return False
+    parts = [p for p in path.split("/") if p]
+    skills = SKILL_FOLDER.strip("/")
+    if len(parts) > 2 and parts[:2] == [skills, SHARED_DIR]:
+        return True
+    return (
+        len(parts) > 4 and parts[0] == "experts" and parts[2:4] == [skills, SHARED_DIR]
+    )
+
+
 # Writes that change an owner's folder drop the entry best-effort, so the TTL
 # mainly bounds marketplace publishes reaching the owner's copies.
 SKILLS_INDEX_CACHE_TTL_S = 15 * 60

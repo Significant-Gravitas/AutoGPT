@@ -24,7 +24,10 @@ from backend.copilot.rate_limit import (
     enforce_payment_paywall,
     get_workspace_storage_limit_bytes,
 )
-from backend.copilot.tools.skills import invalidate_skills_index_for_path
+from backend.copilot.tools.skills import (
+    invalidate_skills_index_for_path,
+    is_shared_file_path,
+)
 from backend.data.skill_capacity import SkillLimitError
 from backend.data.workspace import (
     WorkspaceFile,
@@ -74,6 +77,12 @@ def _sanitize_filename_for_header(
 
 
 logger = logging.getLogger(__name__)
+
+# The shared library is changed only through ``/api/skills/_shared``: that is
+# where a file a skill still lists is refused, so a skill never loses it.
+_SHARED_FILE_DETAIL = (
+    "This is a shared skill file; change it through /api/skills/_shared/{path}"
+)
 
 router = fastapi.APIRouter(
     dependencies=[fastapi.Security(requires_user)],
@@ -332,6 +341,8 @@ async def delete_workspace_file(
     file = await manager.get_file_info(file_id)
     if file is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
+    if is_shared_file_path(file.path):
+        raise fastapi.HTTPException(status_code=409, detail=_SHARED_FILE_DETAIL)
     try:
         if not await manager.delete_file(file_id):
             raise fastapi.HTTPException(status_code=404, detail="File not found")
@@ -362,6 +373,8 @@ async def rename_workspace_file_route(
     file = await get_workspace_file(file_id, workspace.id)
     if file is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
+    if is_shared_file_path(file.path):
+        raise fastapi.HTTPException(status_code=409, detail=_SHARED_FILE_DETAIL)
     try:
         renamed = await rename_workspace_file(file_id, workspace.id, payload.name)
     except UniqueViolationError:

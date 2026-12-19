@@ -504,6 +504,34 @@ def test_delete_file_success(mocker):
     mock_manager.delete_file.assert_called_once_with("file-aaa-bbb")
 
 
+_SHARED_PATHS = [
+    "/skills/_shared/refs/guide.md",
+    "/experts/expert-a/skills/_shared/guide.md",
+]
+
+
+@pytest.mark.parametrize("path", _SHARED_PATHS)
+def test_delete_file_refuses_a_shared_skill_file(mocker, path):
+    """The shared-file route checks which skills list a file; this one does not."""
+    mocker.patch(
+        "backend.api.features.workspace.routes.get_workspace",
+        return_value=_make_workspace(),
+    )
+    mock_manager = mocker.MagicMock()
+    mock_manager.get_file_info = mocker.AsyncMock(return_value=_make_file(path=path))
+    mock_manager.delete_file = mocker.AsyncMock(return_value=True)
+    mocker.patch(
+        "backend.api.features.workspace.routes.WorkspaceManager",
+        return_value=mock_manager,
+    )
+
+    response = client.delete("/files/file-aaa-bbb")
+
+    assert response.status_code == 409
+    assert "/api/skills/_shared" in response.json()["detail"]
+    mock_manager.delete_file.assert_not_called()
+
+
 @pytest.mark.parametrize("found_first", [False, True])
 def test_delete_file_not_found(mocker, found_first):
     """A file that is missing, or gone by the time it is deleted, is a 404."""
@@ -1652,6 +1680,25 @@ def test_rename_file_success(mock_get_workspace, mock_rename, mock_expert_ids, m
     assert data["path"] == "/sessions/sess-a/plan.md"
     assert data["expert_id"] == "expert-a"
     mock_rename.assert_awaited_once_with("f1", "ws-001", "plan.md")
+
+
+@pytest.mark.parametrize("path", _SHARED_PATHS)
+@patch("backend.api.features.workspace.routes.rename_workspace_file")
+@patch("backend.api.features.workspace.routes.get_workspace")
+def test_rename_file_refuses_a_shared_skill_file(
+    mock_get_workspace, mock_rename, mocker, path
+):
+    mocker.patch(
+        f"{_ROUTES}.get_workspace_file",
+        new=AsyncMock(return_value=_make_file(path=path)),
+    )
+    mock_get_workspace.return_value = _make_workspace()
+
+    response = client.patch("/files/f1", json={"name": "other.md"})
+
+    assert response.status_code == 409
+    assert "/api/skills/_shared" in response.json()["detail"]
+    mock_rename.assert_not_awaited()
 
 
 @patch("backend.api.features.workspace.routes.rename_workspace_file")
