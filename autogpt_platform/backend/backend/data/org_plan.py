@@ -11,11 +11,14 @@ replaces it (``org_plan_status.py``). ``seats`` caps the organization's
 active members plus its pending invitations (``org_seats.py``).
 
 Every process reads the same snapshot: the shared cache first, then the
-database or the DatabaseManager. An admin's write drops the snapshot at once;
-otherwise a change reaches every process within ``PLAN_CACHE_SECONDS``.
+database or the DatabaseManager. An admin's write starts the snapshot over at
+once (:func:`forget_org_plan`); otherwise a change reaches every process within
+``PLAN_CACHE_SECONDS``.
 """
 
+import asyncio
 import logging
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -26,7 +29,9 @@ from pydantic import BaseModel
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.data.db import prisma
 from backend.data.db_accessors import org_plan_db
+from backend.data.redis_helpers import as_str
 from backend.util.cache import cached
+from backend.util.cache_redis import REDIS_OP_TIMEOUT_S, get_async_redis, get_redis
 from backend.util.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -35,6 +40,8 @@ logger = logging.getLogger(__name__)
 settings = Settings()
 
 PLAN_CACHE_SECONDS = 60
+# A generation outlives any snapshot cached under it.
+_GENERATION_SECONDS = 24 * 60 * 60
 ACTIVE_STATUS = "active"
 PlanStatus = Literal["active", "canceled"]
 # Where an ended plan's refusal sends a reader (``query_renewal_role``).
@@ -126,18 +133,57 @@ class OrgPlanSnapshot(BaseModel):
         return max(1, plan.seats) if plan is not None else 1
 
 
-@cached(maxsize=4096, ttl_seconds=PLAN_CACHE_SECONDS, shared_cache=True)
 async def get_org_plan_snapshot(org_id: str) -> OrgPlanSnapshot:
-    """The organization's kind and plan, shared across processes."""
-    return await org_plan_db().query_org_plan_snapshot(org_id)
+    """The organization's kind and plan, shared across processes.
+
+    Cached under the organization's generation, which :func:`forget_org_plan`
+    replaces after a change. A read that began before the change stores what it
+    read under the old generation, where no later read looks, so it can't
+    outlast the change. Without a readable generation the plan is read from the
+    database.
+    """
+    try:
+        generation = await _plan_generation(org_id)
+    except Exception as exc:
+        logger.warning(f"Could not read the plan generation of org {org_id}: {exc!r}")
+        return await org_plan_db().query_org_plan_snapshot(org_id)
+    return await _snapshot_of_generation(org_id, generation)
 
 
 def forget_org_plan(org_id: str) -> None:
-    """Drop the shared snapshot after the plan or the organization changed."""
+    """Start the shared snapshot over after the plan or the organization
+    changed: a new generation, under which no read made before it writes."""
     try:
-        get_org_plan_snapshot.cache_delete(org_id)
+        get_redis().set(
+            _generation_key(org_id), uuid.uuid4().hex, ex=_GENERATION_SECONDS
+        )
     except Exception:
         logger.warning(f"Could not drop the cached plan of org {org_id}", exc_info=True)
+
+
+@cached(maxsize=4096, ttl_seconds=PLAN_CACHE_SECONDS, shared_cache=True)
+async def _snapshot_of_generation(org_id: str, generation: str) -> OrgPlanSnapshot:
+    """The snapshot as read during *generation* of the organization's plan."""
+    return await org_plan_db().query_org_plan_snapshot(org_id)
+
+
+async def _plan_generation(org_id: str) -> str:
+    """The organization's current generation, made when it has none: the read
+    that finds none first sets it, and every read takes the one stored."""
+    async with asyncio.timeout(REDIS_OP_TIMEOUT_S):
+        redis = await get_async_redis()
+        key = _generation_key(org_id)
+        stored = as_str(await redis.get(key))
+        if stored is None:
+            await redis.set(key, uuid.uuid4().hex, nx=True, ex=_GENERATION_SECONDS)
+            stored = as_str(await redis.get(key))
+    if stored is None:
+        raise LookupError(f"The plan generation of org {org_id} is gone")
+    return stored
+
+
+def _generation_key(org_id: str) -> str:
+    return f"org-plan-generation:{org_id}"
 
 
 async def query_org_plan_snapshot(org_id: str) -> OrgPlanSnapshot:
