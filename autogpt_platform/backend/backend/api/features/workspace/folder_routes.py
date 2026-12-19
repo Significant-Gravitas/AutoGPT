@@ -12,7 +12,7 @@ from typing import Annotated
 import fastapi
 from autogpt_libs.auth.dependencies import get_user_id, requires_user
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from backend.data.workspace import WorkspaceFile, get_or_create_workspace
 from backend.data.workspace_folder import (
@@ -31,12 +31,23 @@ router = fastapi.APIRouter(
 )
 
 
+def _reject_nul(value: str | None) -> str | None:
+    if value is not None and "\x00" in value:
+        raise ValueError("Value must not contain NUL characters")
+    return value
+
+
 class WorkspaceFolderCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=MAX_NAME_LENGTH)
     icon: str | None = Field(default=None, max_length=MAX_NAME_LENGTH)
     # None = create at the workspace root. Reject "" so it cannot bypass the
     # truthiness-based ownership check (422 instead of a foreign-key error).
     parent_id: str | None = Field(default=None, min_length=1, max_length=MAX_ID_LENGTH)
+
+    @field_validator("name", "icon", "parent_id")
+    @classmethod
+    def _validate_no_nul(cls, value: str | None) -> str | None:
+        return _reject_nul(value)
 
 
 class WorkspaceFolderUpdateRequest(BaseModel):
@@ -46,6 +57,11 @@ class WorkspaceFolderUpdateRequest(BaseModel):
     # is", which a plain default cannot express — the handler reads
     # ``model_fields_set`` to tell them apart.
     parent_id: str | None = Field(default=None, min_length=1, max_length=MAX_ID_LENGTH)
+
+    @field_validator("name", "icon", "parent_id")
+    @classmethod
+    def _validate_no_nul(cls, value: str | None) -> str | None:
+        return _reject_nul(value)
 
 
 class BulkMoveFilesRequest(BaseModel):
