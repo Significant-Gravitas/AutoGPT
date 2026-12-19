@@ -109,14 +109,16 @@ export async function GET(request: Request) {
       // Google records the refusal too: the page has already told them they
       // won't get marketing emails. Never throws, so a failed consent write
       // can't reach the rollback below or change where the user lands.
-      if (accountCreated || marketingOptOut) {
-        await recordSignupConsent({
-          userID: session.user.id,
-          marketingOptOut,
-        });
-      }
-
-      const { shouldShowOnboarding } = await getOnboardingStatus();
+      // Both calls need only the account, so they run side by side: the
+      // browser waits on this redirect before the next page can start.
+      const [, onboardingStatus] = await Promise.allSettled([
+        accountCreated || marketingOptOut
+          ? recordSignupConsent({ userID: session.user.id, marketingOptOut })
+          : null,
+        getOnboardingStatus(),
+      ]);
+      if (onboardingStatus.status === "rejected") throw onboardingStatus.reason;
+      const { shouldShowOnboarding } = onboardingStatus.value;
       // Prefer a sanitized ?next (relative paths only — getAuthDeepLink drops
       // absolute and protocol-relative values, so a crafted ?next can't
       // open-redirect the user off-site); otherwise route by onboarding state.

@@ -21,6 +21,13 @@ vi.mock("@/lib/auth/actions", async (importOriginal) => ({
   validateSession: vi.fn(),
 }));
 
+// The server's first-render reads come back empty here, so the browser makes
+// every read itself (server-reads.test.tsx covers them).
+vi.mock("../server/readOnboardingPrefill", () => ({
+  readOnboardingPrefill: (userID: string) =>
+    Promise.resolve({ userID, readAt: Date.now() }),
+}));
+
 vi.mock("../steps/IntroStep/IntroStep", () => ({
   IntroStep: ({ slide }: { slide: string }) => (
     <div data-testid={`step-${slide}`} />

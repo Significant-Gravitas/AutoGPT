@@ -4,6 +4,7 @@ import { missingServices, pickGoogleCredential } from "@/lib/google-access";
 import { MICROSOFT_BASE_SCOPES } from "@/lib/microsoft-setup";
 import { GoogleAccess } from "./components/GoogleAccess/GoogleAccess";
 import { MicrosoftAccess } from "./components/MicrosoftAccess";
+import type { AccessProviderID } from "./accessProviderIDs";
 
 export interface AccessConnectProps {
   onDone: () => void;
@@ -52,4 +53,4 @@ export const ACCESS_PROVIDERS: Record<string, AccessProvider> = {
       return !!credential && missingServices(credential).length === 0;
     },
   },
-};
+} satisfies Record<AccessProviderID, AccessProvider>;

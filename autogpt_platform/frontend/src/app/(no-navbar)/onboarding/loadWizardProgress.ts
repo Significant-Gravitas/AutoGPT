@@ -1,5 +1,6 @@
 import { getV1OnboardingState } from "@/app/api/__generated__/endpoints/onboarding/onboarding";
 import type { OnboardingWizardProgress } from "@/app/api/__generated__/models/onboardingWizardProgress";
+import type { UserOnboarding } from "@/app/api/__generated__/models/userOnboarding";
 import {
   clearLocalProgress,
   readLocalProgress,
@@ -18,21 +19,45 @@ type LoadedWizardProgress =
       needsSync: boolean;
     };
 
+/** The onboarding state the server read for a page's first render. */
+export interface ServerRead {
+  userID: string;
+  readAt: number;
+  state: UserOnboarding;
+}
+
+// Server reads already handed to a load in this page's lifetime. A read
+// stands in for one load only: a retry asks the server again, and so does a
+// wizard that mounts again from a payload Next kept (a back navigation),
+// whose read is older than what this tab may have saved since.
+const takenServerReads = new Set<string>();
+
+export function takeServerRead(read: ServerRead | null, userID: string) {
+  if (read?.userID !== userID) return undefined;
+  const key = `${read.userID}:${read.readAt}`;
+  if (takenServerReads.has(key)) return undefined;
+  takenServerReads.add(key);
+  return read.state;
+}
+
+// *serverRead* is the account's onboarding state as the server read it for
+// this page's first render; with it the browser doesn't ask again, unless
+// this device already holds a later revision (another tab saved since).
 export async function loadWizardProgress(
   userID: string,
   reloadLatest: boolean,
   abort: AbortController,
+  serverRead?: UserOnboarding,
 ): Promise<LoadedWizardProgress> {
   const cached = readLocalProgress(userID);
   const local = reloadLatest ? null : cached;
   try {
-    const timeout = setTimeout(() => abort.abort(), 10_000);
-    let result;
-    try {
-      result = await getV1OnboardingState({ signal: abort.signal });
-    } finally {
-      clearTimeout(timeout);
-    }
+    const isServerReadCurrent =
+      !!serverRead &&
+      (cached?.revision ?? 0) <= (serverRead.wizardRevision ?? 0);
+    const result = isServerReadCurrent
+      ? { status: 200 as const, data: serverRead }
+      : await readOnboardingState(abort);
     if (result.status !== 200) throw new Error("Could not load onboarding.");
     if (result.data.userId !== userID) return { kind: "accountChanged" };
     if (result.data.completedSteps.includes("ONBOARDING_COMPLETE"))
@@ -67,6 +92,15 @@ export async function loadWizardProgress(
           needsSync: local.pending,
         }
       : { kind: "unavailable" };
+  }
+}
+
+async function readOnboardingState(abort: AbortController) {
+  const timeout = setTimeout(() => abort.abort(), 10_000);
+  try {
+    return await getV1OnboardingState({ signal: abort.signal });
+  } finally {
+    clearTimeout(timeout);
   }
 }
 

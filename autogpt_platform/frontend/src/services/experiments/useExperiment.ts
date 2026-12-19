@@ -24,6 +24,17 @@ import { useEffect } from "react";
  * Reading the arm enrols the user, so pass `enabled: false` until the arm is
  * wanted.
  */
+// Keyed by user, so a sign-in never reads the previous user's arm.
+export function experimentQueryKey(
+  experiment: Experiment,
+  userID: string | null,
+) {
+  return [
+    ...getGetExperimentsGetExperimentAssignmentQueryKey(experiment),
+    userID,
+  ] as const;
+}
+
 export function useExperiment(
   experiment: Experiment,
   { enabled = true }: { enabled?: boolean } = {},
@@ -34,11 +45,7 @@ export function useExperiment(
     experiment,
     {
       query: {
-        // Keyed by user, so a sign-in never reads the previous user's arm.
-        queryKey: [
-          ...getGetExperimentsGetExperimentAssignmentQueryKey(experiment),
-          userID,
-        ],
+        queryKey: experimentQueryKey(experiment, userID),
         enabled: enabled && userID !== null,
         staleTime: Infinity,
         select: (response) => ({
