@@ -2888,6 +2888,10 @@ model CreditTransaction {
 
   runningBalance Int?
 
+  // Inactive top-ups are also indexed by creation time, for the paid top-up
+  // reconciliation job, by a partial index Prisma can't express
+  // ("CreditTransaction_inactive_top_up_createdAt_idx", migration
+  // 20261219080000_credit_transaction_inactive_top_up_index).
   isActive Boolean @default(true)
   metadata Json?
 

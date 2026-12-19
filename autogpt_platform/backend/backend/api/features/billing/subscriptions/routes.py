@@ -998,9 +998,12 @@ async def stripe_webhook(request: Request):
         )
         return Response(status_code=200)
 
-    # Event-level dedup: short-circuit identical re-deliveries before any
-    # handler runs. Stripe retries the same event.id on non-2xx responses, and
-    # not every downstream handler is independently idempotent.
+    # Event-level dedup: Stripe retries the same event.id on non-2xx responses,
+    # and not every downstream handler is independently idempotent, so a
+    # delivery of an event already claimed runs no handler, with one
+    # exception: every delivery of a refund or a closed dispute under a live
+    # claim re-runs its settlement, which is safe because its ledger writes
+    # are keyed.
     if not await _claim_stripe_event(event_id):
         if _settles_credits(event_type, event_data):
             # A delivery that stopped part-way keeps its claim. These steps
@@ -1020,8 +1023,9 @@ async def stripe_webhook(request: Request):
 
     # Wrap handler dispatch so a downstream failure releases the dedup claim;
     # otherwise Stripe's retry would hit the live key and silently drop the
-    # event. Concurrent retries that arrive *during* in-flight processing
-    # still hit the live claim and are deduped.
+    # event. A retry that arrives *during* in-flight processing hits the live
+    # claim: deduped, except a refund's or closed dispute's, which re-runs the
+    # keyed settlement above.
     try:
         if event_type in (
             "checkout.session.completed",

@@ -143,10 +143,21 @@ class FakeStripe:
         with self._lock:
             self._payments[payment_id]["metadata"]["user_id"] = user_id
 
-    def add_payment(self, customer: str, amount: int, metadata: dict[str, str]) -> str:
-        """A payment that succeeded without going through the platform."""
+    def add_payment(
+        self,
+        customer: str,
+        amount: int,
+        metadata: dict[str, str],
+        currency: str = "usd",
+        charged: bool = True,
+    ) -> str:
+        """A payment that succeeded without going through the platform, in
+        *currency*, with a charge to read unless not *charged*."""
         with self._lock:
-            return self._new_payment(customer, amount, metadata, "succeeded")["id"]
+            payment = self._new_payment(
+                customer, amount, metadata, "succeeded", currency, charged
+            )
+            return payment["id"]
 
     def hold_charge_reads(self) -> None:
         """Answer each charge read only once `release` is called, with the
@@ -327,10 +338,18 @@ class FakeStripe:
         return 200, payment
 
     def _new_payment(
-        self, customer: str, amount: int, metadata: dict[str, str], status: str
+        self,
+        customer: str,
+        amount: int,
+        metadata: dict[str, str],
+        status: str,
+        currency: str = "usd",
+        charged: bool = True,
     ) -> dict[str, Any]:
         payment_id = f"pi_{uuid4().hex[:24]}"
-        charge_id = f"ch_{uuid4().hex[:24]}" if status == "succeeded" else None
+        charge_id = (
+            f"ch_{uuid4().hex[:24]}" if status == "succeeded" and charged else None
+        )
         if charge_id:
             self._charges[charge_id] = {
                 "id": charge_id,
@@ -347,7 +366,7 @@ class FakeStripe:
             "object": "payment_intent",
             "status": status,
             "amount": amount,
-            "currency": "usd",
+            "currency": currency,
             "customer": customer,
             "description": "AutoGPT Platform Credits",
             "metadata": metadata,

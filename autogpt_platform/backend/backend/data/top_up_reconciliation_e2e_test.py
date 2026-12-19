@@ -23,7 +23,8 @@ What the platform owes such a payment, test by test:
    without credits.
 4. A refund of it activates it and takes the refund back, as for any top-up.
 5. The job leaves alone everything it must not activate, a Checkout top-up
-   beside a paid one it finishes included.
+   beside a paid one it finishes included, and names for a person each
+   top-up whose payment it can't settle on its own.
 6. The job finishes one whose dispute left the payment with us, with no
    webhook.
 7. Older unpaid top-ups can't keep a paid one waiting.
@@ -607,28 +608,55 @@ async def test_the_job_leaves_alone_every_top_up_it_must_not_activate(
     caplog: pytest.LogCaptureFixture,
 ):
     """One account per case, each with an inactive top-up the job must not
-    activate: nothing it does may add credits or write at Stripe. The account
-    with a Checkout top-up also has a paid top-up left inactive, so the job
-    reaches its top-ups: it finishes that one and leaves the Checkout one,
-    whose payment names it, attempt and all."""
+    activate: nothing it does may add credits or write at Stripe. Those whose
+    payment it can't settle on its own (two payments naming one top-up, one
+    for another amount or in another currency, one with no charge to read)
+    are named for a person, each with its reason. The account with a Checkout
+    top-up also has a paid top-up left inactive, so the job reaches its
+    top-ups: it finishes that one and leaves the Checkout one, whose payment
+    names it, attempt and all."""
     caplog.set_level(logging.ERROR, logger=JOB_LOGGER)
     cases = [
         "its card was declined",
         "still inside the grace",
         "its charge was refunded, no webhook yet",
+        "its charge was refunded in part, no webhook yet",
         "its charge was disputed, no webhook yet",
         "its chargeback was lost, no webhook",
         "its charge reads disputed, no dispute listed",
         "its payment names another user",
     ]
-    accounts = {case: await _an_account() for case in cases}
+    for_a_person = {
+        "two payments name it": ("more than one payment names it", {"payments": 2}),
+        "its payment is for another amount": (
+            "its payment's amount differs",
+            {"amount": TOP_UP - 1},
+        ),
+        "its payment is in another currency": (
+            "its payment's amount differs",
+            {"currency": "eur"},
+        ),
+        "its payment has no charge to read": (
+            "its payment has no charge to check",
+            {"charged": False},
+        ),
+    }
+    paid = {case: await _an_account() for case in cases}
+    accounts = {**paid, **{case: await _an_account() for case in for_a_person}}
     checkout = await _an_account()
     try:
-        fake_stripe.decline(accounts["its card was declined"].customer)
+        fake_stripe.decline(paid["its card was declined"].customer)
         payment = await _paid_but_left_inactive(
-            fake_stripe, {**accounts, "beside a Checkout top-up": checkout}
+            fake_stripe, {**paid, "beside a Checkout top-up": checkout}
         )
+        keys = {
+            case: await _a_top_up_paid_by(fake_stripe, accounts[case], **shape)
+            for case, (_, shape) in for_a_person.items()
+        }
         fake_stripe.refund(payment["its charge was refunded, no webhook yet"], TOP_UP)
+        fake_stripe.refund(
+            payment["its charge was refunded in part, no webhook yet"], 400
+        )
         fake_stripe.dispute(payment["its charge was disputed, no webhook yet"])
         fake_stripe.dispute(payment["its chargeback was lost, no webhook"], "lost")
         fake_stripe.dispute(
@@ -643,12 +671,18 @@ async def test_the_job_leaves_alone_every_top_up_it_must_not_activate(
                 await _past_the_grace(account.id)
         ledgers = {case: await _ledger(a.id) for case, a in accounts.items()}
         mark = fake_stripe.mark()
-        await reconcile_paid_top_ups()
+        summary = await reconcile_paid_top_ups()
         changed = [
             case
             for case, account in accounts.items()
             if await _ledger(account.id) != ledgers[case]
         ]
+        named = {
+            case: [
+                n.reason for n in summary.needs_attention if n.transaction_key == key
+            ]
+            for case, key in keys.items()
+        }
         beside_checkout = {
             "top-ups": sorted(
                 _state(t, payment["beside a Checkout top-up"])
@@ -664,10 +698,14 @@ async def test_the_job_leaves_alone_every_top_up_it_must_not_activate(
 
     assert {
         "changed": changed,
+        "named for a person": named,
         "beside a Checkout top-up": beside_checkout,
         "written at Stripe": written,
     } == {
         "changed": [],
+        "named for a person": {
+            case: [reason] for case, (reason, _) in for_a_person.items()
+        },
         "beside a Checkout top-up": {
             "top-ups": [
                 "active, keyed by its payment",
@@ -1956,6 +1994,40 @@ async def _standing(
             for r in refunds
         ],
     )
+
+
+async def _a_top_up_paid_by(
+    fake: FakeStripe,
+    account: Account,
+    payments: int = 1,
+    amount: int = TOP_UP,
+    currency: str = "usd",
+    charged: bool = True,
+) -> str:
+    """An automatic top-up left inactive, written as a top-up writes it, and
+    *payments* succeeded payments whose metadata names it, attempt and all:
+    each of *amount* in *currency*, with a charge to read unless not
+    *charged*. Its key."""
+    key, attempt = f"AUTO-TOP-UP-{account.id}-run-{uuid4()}", str(uuid4())
+    await CreditTransaction.prisma().create(
+        data={
+            "transactionKey": key,
+            "userId": account.id,
+            "amount": TOP_UP,
+            "type": CreditTransactionType.TOP_UP,
+            "isActive": False,
+            "runningBalance": 0,
+            "metadata": SafeJson(
+                {"reason": "Auto top up", top_up_payment.ATTEMPT_ID_METADATA: attempt}
+            ),
+        }
+    )
+    metadata = top_up_payment.top_up_payment_metadata(
+        key, account.id, TopUpType.AUTO, attempt
+    )
+    for _ in range(payments):
+        fake.add_payment(account.customer, amount, metadata, currency, charged)
+    return key
 
 
 async def _a_checkout_top_up_with_a_tagged_payment(
