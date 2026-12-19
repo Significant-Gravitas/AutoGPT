@@ -518,6 +518,8 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Twitter Unpin List](block-integrations/twitter/pinned_lists.md#twitter-unpin-list) | This block allows the authenticated user to unpin a specified List |
 | [Twitter Update List](block-integrations/twitter/manage_lists.md#twitter-update-list) | This block updates a specified Twitter List owned by the authenticated user |
 | [Unban Subreddit User](block-integrations/misc.md#unban-subreddit-user) | Unbans a user from a subreddit |
+| [Word Press Create Post](block-integrations/wordpress/blog.md#word-press-create-post) | Create a new post on WordPress |
+| [Word Press Get All Posts](block-integrations/wordpress/blog.md#word-press-get-all-posts) | Fetch all posts from WordPress |
 
 ## Communication
 
@@ -575,6 +577,13 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Gmail Send](block-integrations/google/gmail.md#gmail-send) | Send emails via Gmail with automatic HTML detection and proper text formatting |
 | [Hub Spot Engagement](block-integrations/hubspot/engagement.md#hub-spot-engagement) | Manages HubSpot engagements - sends emails and tracks engagement metrics |
 | [Send Email To Me](block-integrations/communication.md#send-email-to-me) | Email yourself: sends a message to your own inbox, at your account's email address, from the platform, with no email account to sign in to |
+| [Zendesk Add Internal Note](block-integrations/zendesk/comments.md#zendesk-add-internal-note) | Add an internal note to a Zendesk ticket: Zendesk agents see it, the requester does not |
+| [Zendesk Create Ticket](block-integrations/zendesk/tickets.md#zendesk-create-ticket) | Create a Zendesk ticket with a subject and first message, for a requester by email, whom the account's triggers may email |
+| [Zendesk Get Ticket](block-integrations/zendesk/tickets.md#zendesk-get-ticket) | Get a Zendesk ticket with its replies and internal notes, and the requester's ID |
+| [Zendesk List View Tickets](block-integrations/zendesk/tickets.md#zendesk-list-view-tickets) | List the tickets in a Zendesk view, such as 'Unassigned tickets' or a team's queue |
+| [Zendesk Reply To Ticket](block-integrations/zendesk/comments.md#zendesk-reply-to-ticket) | Post a public reply on a Zendesk ticket |
+| [Zendesk Search Tickets](block-integrations/zendesk/tickets.md#zendesk-search-tickets) | Search a Zendesk account's tickets with Zendesk's search syntax, such as status:open, and words from the ticket |
+| [Zendesk Update Ticket](block-integrations/zendesk/tickets.md#zendesk-update-ticket) | Set a Zendesk ticket's status, priority or assignee |
 
 ## Developer Tools
 
@@ -804,6 +813,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Treg Search Companies](block-integrations/treg/companies.md#treg-search-companies) | Find companies by description, name, industry or the technology they use |
 | [Treg Search People](block-integrations/treg/people.md#treg-search-people) | Find people by description, company, job title or name |
 | [Treg Verify Email](block-integrations/treg/emails.md#treg-verify-email) | Check whether an email address accepts mail before you send to it, through Treg's cheapest available verifier |
+| [Zendesk Get User](block-integrations/zendesk/users.md#zendesk-get-user) | Get a Zendesk user by id, such as the customer who asked for a ticket: name, email, role, organization and time zone |
 
 ## AI Safety
 
