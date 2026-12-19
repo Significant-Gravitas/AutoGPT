@@ -47,7 +47,6 @@ test("an outage shows the notice in the main panel when a workflow has no tasks"
         credentials_input_schema: { type: "object", properties: {} },
         has_external_trigger: false,
         trigger_setup_info: null,
-        has_sensitive_action: false,
         has_human_in_the_loop: false,
         recommended_schedule_cron: null,
       }),
