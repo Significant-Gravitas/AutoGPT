@@ -121,7 +121,8 @@ def count_attempt(
 def count_busy_answer(service: str, method: str, lock: str) -> None:
     """Count a call answered busy because a lock it needed was held, by that
     lock: for locks a service holds across its calls, such as an
-    organization's. No caller yet."""
+    organization's. Each `ScopeLocksBusyError` a server answers is counted
+    here (`AppService._handle_internal_http_error`)."""
     BUSY_ANSWERS.labels(service, method, lock).inc()
 
 
