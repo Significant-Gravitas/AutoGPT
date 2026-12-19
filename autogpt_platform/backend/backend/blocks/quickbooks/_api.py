@@ -198,8 +198,13 @@ class _Contact(_Entity):
     )
     balance: float = Field(
         default=0.0,
-        description="Open balance with this contact",
+        description="Open balance with this contact, in its currency",
         validation_alias=AliasPath("Balance"),
+    )
+    currency: str = Field(
+        default="",
+        description="The contact's currency, e.g. 'USD'",
+        validation_alias=AliasPath("CurrencyRef", "value"),
     )
     active: bool = Field(default=True, validation_alias=AliasPath("Active"))
 
@@ -291,6 +296,11 @@ class QuickBooksClient:
     ) -> EntityModel:
         data = await self._call("GET", f"/{entity.lower()}/{_path_id(entity_id)}")
         return model.model_validate(_EntityReply.model_validate(data).entity(entity))
+
+    async def get(self, path: str, params: dict[str, str] | None = None) -> Any:
+        """A read of a company resource that is not one entity by id, such as
+        /preferences or /exchangerate."""
+        return await self._call("GET", path, params=params)
 
     async def create_invoice(self, invoice: dict[str, Any]) -> QuickBooksInvoice:
         data = await self._call("POST", "/invoice", retry=False, json=invoice)

@@ -17,6 +17,7 @@ from backend.blocks.quickbooks._config import (
     QuickBooksCredentialsInput,
     quickbooks,
 )
+from backend.blocks.quickbooks._currency import invoice_currency
 from backend.blocks.quickbooks._query import (
     PaymentStatus,
     date_range,
@@ -218,7 +219,9 @@ class QuickBooksInvoiceLineInput(BaseModel):
     )
     description: str = Field(default="", description="What the line is for")
     quantity: float = Field(default=1, gt=0)
-    unit_price: float = Field(ge=0, description="Price per unit, e.g. 275.00")
+    unit_price: float = Field(
+        ge=0, description="Price per unit in the customer's currency, e.g. 275.00"
+    )
 
 
 class QuickBooksCreateInvoiceBlock(Block):
@@ -257,7 +260,9 @@ class QuickBooksCreateInvoiceBlock(Block):
         invoice_id: str = SchemaField(
             description="The new invoice's id, for Send QuickBooks Invoice"
         )
-        total: float = SchemaField(description="The invoice total, tax included")
+        total: float = SchemaField(
+            description="The invoice total, tax included, in the invoice's currency"
+        )
         invoice: QuickBooksInvoice = SchemaField(description="The created invoice")
 
     def __init__(self):
@@ -265,7 +270,8 @@ class QuickBooksCreateInvoiceBlock(Block):
             id="f74fadcd-ea93-4ba6-b293-8d2f93de02fb",
             description=(
                 "Create a QuickBooks Online invoice for a customer from product or "
-                "service lines. It is recorded in the books but not emailed."
+                "service lines, in the customer's currency. It is recorded in the "
+                "books but not emailed."
             ),
             categories={BlockCategory.DATA},
             input_schema=QuickBooksCreateInvoiceBlock.Input,
@@ -292,7 +298,9 @@ class QuickBooksCreateInvoiceBlock(Block):
     async def create(
         credentials: QuickBooksCredentials, invoice: dict[str, Any]
     ) -> QuickBooksInvoice:
-        return await QuickBooksClient(credentials).create_invoice(invoice)
+        client = QuickBooksClient(credentials)
+        currency = await invoice_currency(client, invoice["CustomerRef"]["value"])
+        return await client.create_invoice({**invoice, **currency})
 
     async def run(
         self, input_data: Input, *, credentials: QuickBooksCredentials, **kwargs
