@@ -27,6 +27,7 @@ import {
   type WorkflowRun,
 } from "./mcp-client";
 import addScript from "./model-scripts/mcp-add-approved.json";
+import searchScript from "./model-scripts/mcp-search-large-server.json";
 import {
   expectEachTurnOnce,
   type ModelScript,
@@ -36,6 +37,11 @@ import {
 } from "./scripted-model";
 
 const ADD_APPROVED: ModelScript = addScript;
+const SEARCH_LARGE_SERVER: ModelScript = searchScript;
+// The most any one tool result may carry into Otto's context, from a server
+// whose tool list is over 600,000 bytes.
+const MOST_RESULT_CHARS = 25_000;
+const CATALOG_BYTES = 600_000;
 // Five model turns and an approval, each turn a Claude Agent SDK session's
 // worth on a CI runner.
 const CHAT_TEST_TIMEOUT = 180_000;
@@ -292,6 +298,48 @@ test.describe("MCP client journey, in a chat", () => {
       b: 23,
     });
     expectEachTurnOnce(await readJournal(run.nonce), ADD_APPROVED);
+  });
+
+  test("in a chat, Otto finds a tool past the first 100 of a person's MCP server by searching its tools, runs it and names what it answered, with no tool result over 25,000 characters", async ({
+    page,
+    journeyUser: _user,
+  }) => {
+    test.setTimeout(CHAT_TEST_TIMEOUT);
+    const server = fakeMCPServer("modern", { secure: true, catalog: true });
+    const run = scriptedRun("mcp-search-large-server");
+    const texts = SEARCH_LARGE_SERVER.turns.map((turn) => turn.text ?? "");
+
+    await startChat(
+      page,
+      `List my projects with my MCP server at ${server.url} ${run.marker}`,
+    );
+    const transcript = page.getByRole("log");
+    await expect(
+      transcript.getByText(texts[3], { exact: true }),
+      "Otto should name both projects the server answered",
+    ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+    await expectChatSettled(page, await currentSessionID(page));
+
+    const calls = await fakeMCPCalls(server);
+    expect(
+      calls
+        .filter((call) => call.method === "tools/call")
+        .map((call) => call.tool),
+      "only list_projects should run on the server",
+    ).toEqual(["list_projects"]);
+    expect(
+      calls.reduce((sent, call) => sent + call.bytes, 0),
+      "the server should have sent its whole tool list",
+    ).toBeGreaterThan(CATALOG_BYTES);
+    const journal = await readJournal(run.nonce);
+    expectEachTurnOnce(journal, SEARCH_LARGE_SERVER);
+    expect(
+      journal
+        .flatMap((entry) => entry.tool_results ?? [])
+        .filter((result) => result.chars > MOST_RESULT_CHARS)
+        .map((result) => [result.tool, result.chars]),
+      "no tool result should carry the server's whole list into the chat",
+    ).toEqual([]);
   });
 });
 

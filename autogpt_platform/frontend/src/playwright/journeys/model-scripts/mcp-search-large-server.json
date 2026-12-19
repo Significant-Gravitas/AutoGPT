@@ -1,0 +1,92 @@
+{
+  "description": "Asked to list the user's projects with their own MCP server, whose URL is in the message and which lists 275 tools, AutoPilot describes the server and gets every tool's name without details, searches the tools for list projects and gets list_projects first, then runs it and names both projects the server answered. list_projects is the server's 111th tool, past the 100 a listing showed before. mcp-client-journey.spec.ts follows it.",
+  "title": "Listing my projects",
+  "turns": [
+    {
+      "text": "Let me see what your MCP server offers.",
+      "tool_calls": [
+        {
+          "name": "describe_capability",
+          "input": {
+            "id": {
+              "$from_user_text": {
+                "pattern": "(https://scripted-model:4443/mcp/modern/catalog-[A-Za-z0-9_-]+)"
+              }
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3300,
+        "output_tokens": 40,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 1500
+      }
+    },
+    {
+      "expect_tool_results": [
+        { "tool": "describe_capability", "contains": "\"listing\":\"names\"" },
+        { "tool": "describe_capability", "contains": "\"list_projects\"" }
+      ],
+      "text": "It has too many tools to show, so I'll search them for your projects.",
+      "tool_calls": [
+        {
+          "name": "describe_capability",
+          "input": {
+            "id": {
+              "$from_user_text": {
+                "pattern": "(https://scripted-model:4443/mcp/modern/catalog-[A-Za-z0-9_-]+)"
+              }
+            },
+            "query": "list projects"
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 2400,
+        "output_tokens": 50,
+        "cache_read_input_tokens": 25500
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "describe_capability",
+          "contains": "\"tools\":[{\"name\":\"list_projects\""
+        }
+      ],
+      "text": "Found it. Listing your projects now.",
+      "tool_calls": [
+        {
+          "name": "run_capability",
+          "input": {
+            "id": {
+              "$from_user_text": {
+                "pattern": "(https://scripted-model:4443/mcp/modern/catalog-[A-Za-z0-9_-]+)"
+              }
+            },
+            "input": { "tool": "list_projects", "arguments": {} }
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 1500,
+        "output_tokens": 40,
+        "cache_read_input_tokens": 27900
+      }
+    },
+    {
+      "expect_tool_results": [
+        { "tool": "run_capability", "contains": "mcp_tool_output" },
+        { "tool": "run_capability", "contains": "Summer launch" },
+        { "tool": "run_capability", "contains": "Brand refresh" }
+      ],
+      "text": "You have two projects: Summer launch and Brand refresh.",
+      "usage": {
+        "input_tokens": 600,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 29400
+      }
+    }
+  ]
+}

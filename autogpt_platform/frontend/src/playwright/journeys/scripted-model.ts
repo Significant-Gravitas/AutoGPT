@@ -35,6 +35,14 @@ export interface JournalEntry {
   finished_at?: number;
   /** The API key the request presented, as its keyFingerprint(). */
   credential?: string | null;
+  /** The tool results the request sent, each's content cut short; `chars`
+   *  is its whole length. */
+  tool_results?: {
+    tool: string;
+    is_error: boolean;
+    content: string;
+    chars: number;
+  }[];
 }
 
 /** A chat message that makes the model follow `script`, and its run's id. */
