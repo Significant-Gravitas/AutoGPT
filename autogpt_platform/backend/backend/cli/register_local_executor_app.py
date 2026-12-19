@@ -8,8 +8,15 @@ admin registers one. The installer runs this once the backend is up. The app
 is written without an owner and is idempotent: a deployment that already holds
 the app is left as it is.
 
+A client ID that is a metadata document's address (an https URL with a path,
+see `is_metadata_document_client_id`) belongs to that document, and the OAuth
+routes take an app with no owner under it for the client the document
+describes: it can never sign a computer in, and the document's host can
+rewrite it. So under such an ID this registers nothing and fails, unless an
+admin has registered the app there, which gives it an owner.
+
 Exit status: 0 when the app is registered and can sign a computer in, 1 when
-it is registered but something in it stops that (the problems are printed).
+it can't (the reason is printed).
 """
 
 import argparse
@@ -21,9 +28,20 @@ from backend.api.features.local_executor.oauth_app import (
     check_local_executor_oauth_app,
     ensure_local_executor_oauth_app,
 )
+from backend.api.features.oauth_client_metadata import is_metadata_document_client_id
+from backend.copilot.config import ChatConfig
 from backend.data import db as database
+from backend.data.auth.oauth import get_oauth_application
 
 _DESCRIPTION = "Register the Local PC executor's OAuth app in this deployment."
+_WEB_ADDRESS_CLIENT_ID = (
+    "error: the Local PC client ID, {client_id}, is a web address, which this "
+    "server reads as the address of an app's metadata document. An app under it "
+    "with no owner can never sign a computer in, and this command registers the "
+    "app without one. Set CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID to an ID that "
+    "is not a web address, or unset it for the default; or register the app as "
+    "an admin, which gives it an owner."
+)
 
 
 def main() -> None:
@@ -35,8 +53,17 @@ def main() -> None:
 
 
 async def _run() -> int:
+    client_id = ChatConfig().local_pc_executor_oauth_client_id
     await database.connect()
     try:
+        if is_metadata_document_client_id(client_id):
+            app = await get_oauth_application(client_id)
+            if app is None or app.owner_id is None:
+                print(
+                    _WEB_ADDRESS_CLIENT_ID.format(client_id=client_id),
+                    file=sys.stderr,
+                )
+                return 1
         outcome = await ensure_local_executor_oauth_app(None)
         check = await check_local_executor_oauth_app()
     finally:

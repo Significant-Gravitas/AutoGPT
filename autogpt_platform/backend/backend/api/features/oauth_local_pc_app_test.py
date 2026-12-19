@@ -1,6 +1,7 @@
 """The Local PC app a self-hosted install registers before any account exists,
-so with no owner: a computer signs in through it, and an app that registered
-itself never passes for it."""
+so with no owner: a computer signs in through it, an app that registered
+itself never passes for it, and none is registered under a client ID that is
+a web address."""
 
 import base64
 import hashlib
@@ -17,6 +18,7 @@ import pytest_asyncio
 from autogpt_libs.auth import get_user_id
 from prisma.enums import APIKeyPermission
 from prisma.models import OAuthApplication as PrismaOAuthApplication
+from prisma.models import Organization, User
 
 from backend.api.features import oauth, oauth_registration
 from backend.api.features.local_executor import oauth_app as local_pc_app
@@ -39,14 +41,27 @@ LOCAL_PC = APIKeyPermission.CONNECT_LOCAL_EXECUTOR.value
 
 
 @pytest_asyncio.fixture(loop_scope="session")
+async def account(server) -> AsyncGenerator[str, None]:
+    """The user who signs a computer in, removed afterwards with what signing
+    up made for them."""
+    try:
+        await get_or_create_user_with_status(
+            {"sub": USER_ID, "email": "oauth-local-pc-app-test@example.com"}
+        )
+        yield USER_ID
+    finally:
+        # The personal org has no FK to its User, so it would outlive the
+        # User's cascade; deleting it takes its members, team and balance.
+        await Organization.prisma().delete_many(where={"bootstrapUserId": USER_ID})
+        await User.prisma().delete_many(where={"id": USER_ID})
+
+
+@pytest_asyncio.fixture(loop_scope="session")
 async def client(
-    server, monkeypatch: pytest.MonkeyPatch
+    account: str, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
-    await get_or_create_user_with_status(
-        {"sub": USER_ID, "email": "oauth-local-pc-app-test@example.com"}
-    )
     # Put back, not removed: the session's server fixture sets its own.
-    monkeypatch.setitem(app.dependency_overrides, get_user_id, lambda: USER_ID)
+    monkeypatch.setitem(app.dependency_overrides, get_user_id, lambda: account)
     # Linking a computer belongs to the Local PC rollout; this user is in it.
     monkeypatch.setattr(
         oauth, "is_local_executor_enabled", AsyncMock(return_value=True)
@@ -209,6 +224,52 @@ async def test_cleanup_keeps_the_local_pc_app_an_install_registered(
 
     assert remaining is not None
     assert remaining.ownerId is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "registered, refused",
+    [("nothing", True), ("without an owner", True), ("by an admin", False)],
+    ids=["unregistered", "no-owner", "admin-owned"],
+)
+async def test_the_installer_registers_no_app_under_a_client_id_that_is_a_web_address(
+    account: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    registered: str,
+    refused: bool,
+):
+    """A client ID that is a metadata document's address belongs to that
+    document, and the routes take an app with no owner under it for the client
+    the document describes, which can never sign a computer in. So the
+    installer's command registers nothing there and fails, saying why, and the
+    installer then prints how to retry. An app an admin registered there has
+    an owner, which the routes accept, so the command leaves it and succeeds."""
+    client_id = f"https://executor-{uuid.uuid4().hex[:8]}.example/oauth/client.json"
+    monkeypatch.setenv("CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID", client_id)
+    # The session's connection stands in for the one the command opens.
+    monkeypatch.setattr(db, "connect", AsyncMock())
+    monkeypatch.setattr(db, "disconnect", AsyncMock())
+    try:
+        if registered != "nothing":
+            await local_pc_app.ensure_local_executor_oauth_app(
+                account if registered == "by an admin" else None
+            )
+        before = await PrismaOAuthApplication.prisma().find_unique(
+            where={"clientId": client_id}
+        )
+        status = await register_local_executor_app._run()
+        after = await PrismaOAuthApplication.prisma().find_unique(
+            where={"clientId": client_id}
+        )
+    finally:
+        await PrismaOAuthApplication.prisma().delete_many(where={"clientId": client_id})
+
+    assert status == (1 if refused else 0)
+    assert after == before
+    error = capsys.readouterr().err
+    assert (client_id in error) is refused
+    assert ("CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID" in error) is refused
 
 
 async def _authorize(

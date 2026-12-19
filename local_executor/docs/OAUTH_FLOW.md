@@ -154,7 +154,11 @@ no schema: where the tables are not in the connection's default schema
 Self-hosters that choose another ID configure it on both sides: the executor
 with `AUTOGPT_SHIM_OAUTH_CLIENT_ID`, and the platform with
 `CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID`, which is also the ID the admin card
-checks and registers.
+checks and registers. An ID that is an https URL with a path is a client ID
+metadata document's address to the platform, which takes an app with no owner
+under it for that document's client, so the installer's command registers
+nothing under one; register the app from the admin area instead, which gives
+it an owner.
 
 ### Public-client support (a platform prerequisite)
 

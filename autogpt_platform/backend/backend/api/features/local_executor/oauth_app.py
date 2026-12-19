@@ -80,7 +80,10 @@ async def ensure_local_executor_oauth_app(
     `owner_id` is None for the registration an install makes before any
     account exists. The OAuth routes take that row for this deployment's own
     app, not one that registered itself (``is_self_registered``), and the
-    idle-client cleanup spares it.
+    idle-client cleanup spares it. That holds only for a client ID that is not
+    a metadata document's address: under one, the routes take a row with no
+    owner for the document's client, so the installer's command registers
+    none there.
     """
     client_id = ChatConfig().local_pc_executor_oauth_client_id
     if await OAuthApplication.prisma().find_unique(where={"clientId": client_id}):
