@@ -141,4 +141,12 @@ describe("MarkdownRenderer detection", () => {
     expect(detected).toBe(false);
     expect((user + system) / 1000).toBeLessThan(1000);
   });
+
+  it("reads a link however long its words as markdown", () => {
+    const detected = markdownRenderer.canRender(
+      `**bold**\n\n[${"a".repeat(201)}](https://example.com)`,
+    );
+
+    expect(detected).toBe(true);
+  });
 });

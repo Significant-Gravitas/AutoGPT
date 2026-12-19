@@ -106,6 +106,12 @@ from backend.integrations.oauth.microsoft_identity import (
 from backend.integrations.oauth.microsoft_recovery import MicrosoftAuthError
 from backend.integrations.oauth.microsoft_tokens import browser_sign_in_available
 from backend.integrations.oauth.refresh_failure import without_reconnect_required
+from backend.integrations.oauth.server_scoped import (
+    SERVER_METADATA_KEY,
+    ServerScopedOAuthHandler,
+    bind_server,
+    stored_server,
+)
 from backend.integrations.providers import (
     ProviderName,
     canonical_provider,
@@ -221,6 +227,16 @@ async def login(
         Literal["native"] | None,
         Query(title="Set to native when the mobile app starts the sign-in"),
     ] = None,
+    server: Annotated[
+        str | None,
+        Query(
+            title="The account's server, for a provider whose sign-in lives on it",
+            description="Required by a provider with one server per account, "
+            "such as Zendesk (yourcompany.zendesk.com, or just yourcompany), "
+            "and refused by every other. An upgrade (credential_id) signs in "
+            "to its credential's own server.",
+        ),
+    ] = None,
 ) -> LoginResponse:
     if provider == ProviderName.CODEX:
         await enforce_codex_access_http(user_id)
@@ -234,6 +250,8 @@ async def login(
         requested_scopes = await _prepare_scope_upgrade(
             user_id, provider, credential_id, requested_scopes
         )
+        server = await _upgrade_server(user_id, credential_id, handler, server)
+    handler, bound_server = _bind_oauth_server(handler, provider, server)
 
     # Generate and store a secure random state token along with the scopes
     state_token, code_challenge = await creds_manager.store.store_state_token(
@@ -242,6 +260,7 @@ async def login(
         requested_scopes,
         credential_id=credential_id,
         native=client == "native",
+        server=bound_server,
     )
     login_url = handler.get_login_url(
         requested_scopes, state_token, code_challenge=code_challenge
@@ -479,11 +498,20 @@ async def callback(
         client_secret = getattr(handler, "client_secret", None)
         if isinstance(client_secret, str) and client_secret:
             redact.append(client_secret)
+        handler, bound_server = _bind_oauth_server(
+            handler, provider, valid_state.server
+        )
 
         failure_class = "token_exchange"
         credentials = await _exchange_code_for_credentials(
             handler, provider, code, valid_state
         )
+        if bound_server:
+            # Refresh and revoke find the account's server here.
+            credentials.metadata = {
+                **(credentials.metadata or {}),
+                SERVER_METADATA_KEY: bound_server,
+            }
 
         failure_class = "credential_merge"
         # TODO: Allow specifying `title` to set on `credentials`
@@ -516,6 +544,52 @@ async def callback(
     )
 
     return to_meta_response(credentials)
+
+
+def _bind_oauth_server(
+    handler: "BaseOAuthHandler", provider: ProviderName, server: str | None
+) -> tuple["BaseOAuthHandler", str | None]:
+    """``bind_server`` (backend.integrations.oauth.server_scoped), with its
+    refusal answered as a 400 the person signing in can act on."""
+    try:
+        return bind_server(handler, provider.value, server)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+        ) from e
+
+
+async def _upgrade_server(
+    user_id: str,
+    credential_id: str,
+    handler: "BaseOAuthHandler",
+    server: str | None,
+) -> str | None:
+    """An upgrade signs in to the server its credential was granted on; a
+    server the caller names must be that one."""
+    if not isinstance(handler, ServerScopedOAuthHandler):
+        return server
+    existing = await creds_manager.store.get_creds_by_id(user_id, credential_id)
+    granted = stored_server(existing.metadata if existing else None)
+    if not granted:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This connection doesn't record its server. Connect it again.",
+        )
+    if server is not None:
+        try:
+            asked = handler.parse_server(server)
+        except ValueError as e:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+            ) from e
+        if asked != granted:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"This connection is for {granted}. Add a new connection "
+                f"to sign in to {asked}.",
+            )
+    return granted
 
 
 async def _verify_callback_state(

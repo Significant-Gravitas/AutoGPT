@@ -111,16 +111,33 @@ def _sql_query_effect(
     return BlockEffect.READ if read_only else BlockEffect.EXTERNAL
 
 
+def _zendesk_update_effect(
+    inputs: BlockInputs, linked: frozenset[str]
+) -> BlockEffect | None:
+    """Solving a ticket can email its requester through the account's
+    triggers; a priority, assignee or other status change stays inside the
+    team. A status another node supplies may be "solved"."""
+    if "status" in linked:
+        return BlockEffect.EXTERNAL
+    status = inputs.get("status")  # ZendeskUpdateTicketBlock.Input default: None
+    if status is None:
+        return BlockEffect.EXTERNAL_JUDGED
+    if not isinstance(status, str):
+        return BlockEffect.EXTERNAL
+    return BlockEffect.EXTERNAL if status == "solved" else BlockEffect.EXTERNAL_JUDGED
+
+
 _INPUT_DECIDED: dict[
     str, Callable[[BlockInputs, frozenset[str]], BlockEffect | None]
 ] = {
     "SendWebRequestBlock": _web_request_effect,
     "SendAuthenticatedWebRequestBlock": _web_request_effect,
     "SQLQueryBlock": _sql_query_effect,
+    "ZendeskUpdateTicketBlock": _zendesk_update_effect,
 }
 
 # Unreadable by construction: what they do lives in code the caller supplies,
-# on a remote server, or in another model's choices. The input-decided three
+# on a remote server, or in another model's choices. The input-decided blocks
 # are here too because a declaration on them would bypass their input.
 UNREADABLE_BLOCKS = frozenset(
     {
