@@ -390,3 +390,87 @@ class TestMakeFlexGraphitiClient:
         assert flex_sentinel.called, "expected FlexOpenAIClient under openrouter"
         assert not regular_sentinel.called
         assert captured["llm_client"] is flex_sentinel.return_value
+
+
+class TestAnthropicProvider:
+    """``llm_provider="anthropic"`` builds the native Anthropic extraction
+    client and the score-based reranker; the default builds the OpenAI ones."""
+
+    @staticmethod
+    def _use(monkeypatch: pytest.MonkeyPatch, **kwargs) -> None:
+        from .config import GraphitiConfig
+
+        monkeypatch.setattr(
+            client_mod, "graphiti_config", GraphitiConfig(llm_api_key="k", **kwargs)
+        )
+
+    def test_anthropic_provider_builds_the_native_client(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from graphiti_core.llm_client.anthropic_client import AnthropicClient
+
+        self._use(monkeypatch, llm_provider="anthropic")
+        llm = client_mod._new_llm_client()
+        assert isinstance(llm, AnthropicClient)
+        assert llm.model == "claude-haiku-4-5"
+
+    def test_default_provider_builds_the_openai_client(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from .llm_client import GraphitiOpenAIClient
+
+        self._use(monkeypatch)
+        assert isinstance(client_mod._new_llm_client(), GraphitiOpenAIClient)
+
+    @pytest.mark.parametrize(
+        ("provider", "reranker"),
+        [
+            ("anthropic", "AnthropicRerankerClient"),
+            ("openai_compatible", "CompatOpenAIRerankerClient"),
+        ],
+    )
+    def test_reranker_follows_the_provider(
+        self, monkeypatch: pytest.MonkeyPatch, provider: str, reranker: str
+    ) -> None:
+        import graphiti_core
+
+        self._use(monkeypatch, llm_provider=provider)
+        fake_graphiti = MagicMock(name="Graphiti")
+        monkeypatch.setattr(graphiti_core, "Graphiti", fake_graphiti)
+        client_mod._build_graphiti(
+            "g",
+            MagicMock(name="llm"),
+            graph_driver=MagicMock(),
+            embedder=MagicMock(),
+        )
+        cross_encoder = fake_graphiti.call_args.kwargs["cross_encoder"]
+        assert type(cross_encoder).__name__ == reranker
+
+    @pytest.mark.asyncio
+    async def test_flex_rebuild_uses_the_regular_anthropic_client(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Anthropic has no flex tier, so the nightly rebuild must not build
+        the OpenAI flex client."""
+        self._use(monkeypatch, llm_provider="anthropic")
+        captured: dict = {}
+
+        def _fake_build_graphiti(group_id: str, llm_client, *, graph_driver):
+            captured["llm_client"] = llm_client
+            return MagicMock(name="fake-graphiti")
+
+        flex_sentinel = MagicMock(name="FlexOpenAIClient")
+        monkeypatch.setattr(client_mod, "_build_graphiti", _fake_build_graphiti)
+        monkeypatch.setattr(
+            falkordb_driver, "connect_driver", AsyncMock(return_value=MagicMock())
+        )
+        from . import flex_client as flex_module
+
+        monkeypatch.setattr(flex_module, "FlexOpenAIClient", flex_sentinel)
+
+        await make_flex_graphiti_client("user_abc")
+
+        from graphiti_core.llm_client.anthropic_client import AnthropicClient
+
+        assert isinstance(captured["llm_client"], AnthropicClient)
+        assert not flex_sentinel.called

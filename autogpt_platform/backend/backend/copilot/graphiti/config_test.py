@@ -20,6 +20,8 @@ _ENV_VARS_TO_CLEAR = (
     "GRAPHITI_RERANKER_MODEL",
     "GRAPHITI_RERANKER_OPENROUTER_VARIANT",
     "GRAPHITI_EMBEDDER_MODEL",
+    "GRAPHITI_LLM_PROVIDER",
+    "ANTHROPIC_API_KEY",
 )
 
 
@@ -410,3 +412,82 @@ class TestRetiredGraphitiModels:
             cfg = GraphitiConfig()
         assert cfg.llm_model == "gpt-6-luna"
         assert "running gpt-6-luna without the variant floor" in caplog.text
+
+
+class TestAnthropicProvider:
+    """``llm_provider="anthropic"``: Claude models, Anthropic's own key, and
+    no OpenRouter variant; the OpenAI-compatible default is untouched."""
+
+    def test_default_provider_is_openai_compatible(self) -> None:
+        assert GraphitiConfig().llm_provider == "openai_compatible"
+
+    def test_cloud_default_models_become_claude(self) -> None:
+        cfg = GraphitiConfig(llm_provider="anthropic")
+        assert cfg.llm_model == "claude-haiku-4-5"
+        assert cfg.reranker_model == "claude-haiku-4-5"
+
+    def test_pinned_models_pass_through(self) -> None:
+        cfg = GraphitiConfig(
+            llm_provider="anthropic",
+            llm_model="claude-sonnet-4-5",
+            reranker_model="claude-haiku-4-5-20251001",
+        )
+        assert cfg.llm_model == "claude-sonnet-4-5"
+        assert cfg.reranker_model == "claude-haiku-4-5-20251001"
+
+    def test_provider_is_read_from_the_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GRAPHITI_LLM_PROVIDER", "anthropic")
+        assert GraphitiConfig().llm_model == "claude-haiku-4-5"
+
+    def test_unknown_provider_is_rejected(self) -> None:
+        with pytest.raises(ValueError):
+            GraphitiConfig(llm_provider="bogus")  # type: ignore[arg-type]
+
+    def test_key_is_the_anthropic_key_not_the_chat_or_openrouter_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-direct")
+        monkeypatch.setenv("CHAT_API_KEY", "chat-key")
+        monkeypatch.setenv("OPEN_ROUTER_API_KEY", "or-key")
+        assert GraphitiConfig(llm_provider="anthropic").resolve_llm_api_key() == (
+            "sk-ant-direct"
+        )
+
+    def test_configured_key_wins(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-direct")
+        cfg = GraphitiConfig(llm_provider="anthropic", llm_api_key="mine")
+        assert cfg.resolve_llm_api_key() == "mine"
+
+    def test_no_anthropic_key_is_empty_even_with_other_keys(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("CHAT_API_KEY", "chat-key")
+        monkeypatch.setenv("OPEN_ROUTER_API_KEY", "or-key")
+        assert GraphitiConfig(llm_provider="anthropic").resolve_llm_api_key() == ""
+
+    def test_reranker_model_gets_no_openrouter_variant(self) -> None:
+        cfg = GraphitiConfig(llm_provider="anthropic", llm_base_url="")
+        assert cfg.resolve_reranker_model() == "claude-haiku-4-5"
+
+    def test_local_transport_does_not_swap_the_claude_models(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_chat_cfg(monkeypatch, _local_chat_cfg())
+        cfg = GraphitiConfig(llm_provider="anthropic")
+        assert cfg.llm_model == "claude-haiku-4-5"
+        assert cfg.reranker_model == "claude-haiku-4-5"
+        # The embedder still follows local transport.
+        assert cfg.embedder_model == "nomic-embed-text"
+
+    def test_embedder_is_not_touched(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("OPENAI_API_KEY", "oa-key")
+        cfg = GraphitiConfig(
+            llm_provider="anthropic",
+            embedder_base_url="http://localhost:8099/v1",
+            embedder_model="qwen3-embedding-0.6b",
+        )
+        assert cfg.resolve_embedder_base_url() == "http://localhost:8099/v1"
+        assert cfg.embedder_model == "qwen3-embedding-0.6b"
+        assert cfg.resolve_embedder_api_key() == "oa-key"
