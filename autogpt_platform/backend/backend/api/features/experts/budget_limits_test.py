@@ -156,7 +156,7 @@ async def test_weekly_reset_lifts_a_pause_the_weekly_budget_caused(mocker) -> No
     await experts_db.reset_budget_window("owner", "expert-1", "week")
 
     # Only the weekly counter was reset, so the other windows stay untouched.
-    resume.assert_awaited_once_with("owner", "expert-1", reset_counters=False)
+    resume.assert_awaited_once_with("owner", "expert-1", reset_all_windows=False)
 
 
 @pytest.mark.asyncio
@@ -177,7 +177,7 @@ async def test_weekly_reset_finishes_a_resume_that_was_cut_off(mocker) -> None:
 
     await experts_db.reset_budget_window("owner", "expert-1", "week")
 
-    resume.assert_awaited_once_with("owner", "expert-1", reset_counters=False)
+    resume.assert_awaited_once_with("owner", "expert-1", reset_all_windows=False)
 
 
 @pytest.mark.asyncio

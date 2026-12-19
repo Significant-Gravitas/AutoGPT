@@ -507,18 +507,19 @@ async def has_open_weekly_budget_pause(expert_id: str) -> bool:
 
 
 async def resume_expert_schedules(
-    user_id: str, expert_id: str, reset_counters: bool = True
+    user_id: str, expert_id: str, reset_all_windows: bool = True
 ) -> bool:
     """One-click reversal of a pause; stamps the open pause event.
 
-    Also forgives the tracked spend (every window) unless ``reset_counters``
-    is False: after a budget pause the counter still reads >= budget, so
-    without the reset the very next fire would re-pause her and Resume would
-    be a no-op until the ISO week rolls over. Resuming is the user explicitly
-    accepting more spend this week — the durable billing ledger is untouched,
-    only the guardrail's counter restarts. The weekly Reset button passes
-    ``reset_counters=False`` because it has already restarted the weekly
-    counter and must leave the daily and 5-hour counters alone.
+    Also forgives the tracked spend (every window) unless
+    ``reset_all_windows`` is False: after a budget pause the counter still
+    reads >= budget, so without the reset the very next fire would re-pause
+    her and Resume would be a no-op until the ISO week rolls over. Resuming
+    is the user explicitly accepting more spend this week — the durable
+    billing ledger is untouched, only the guardrail's counter restarts. The
+    weekly Reset button passes ``reset_all_windows=False`` because it has
+    already restarted the weekly counter and must leave the daily and 5-hour
+    counters alone.
 
     Refuses archived experts: resuming one would un-pause schedules for an
     expert every other surface 404s on (the route would then report 404
@@ -540,7 +541,7 @@ async def resume_expert_schedules(
     )
     if updated == 0:
         return False
-    if reset_counters:
+    if reset_all_windows:
         await reset_weekly_spend(expert_id)
     await prisma.models.ExpertPauseEvent.prisma().update_many(
         where={"expertId": expert_id, "clearedAt": None},

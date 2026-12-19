@@ -191,7 +191,7 @@ async def test_resume_can_keep_the_counters_the_caller_already_handled(
     mocker.patch.object(scheduling, "sync_expert_scope", new=AsyncMock())
 
     assert await scheduling.resume_expert_schedules(
-        "owner", "expert-1", reset_counters=False
+        "owner", "expert-1", reset_all_windows=False
     )
 
     reset.assert_not_awaited()

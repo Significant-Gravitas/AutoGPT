@@ -221,8 +221,7 @@ async def get_spend(
 ) -> int:
     """Current-window spend in whole credits; 0 on any read failure (errs
     open — a gate must not block runs because Redis hiccuped). Clamped to
-    non-negative, for a counter a writer from before the floor left below
-    zero.
+    non-negative, as a guard against any counter left below zero.
 
     Chat turns add fractions of a credit, and part of a credit counts as a
     whole one, as billing charges it (``credit_billing.credits_for``): 3.6

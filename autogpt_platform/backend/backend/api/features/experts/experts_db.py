@@ -2220,7 +2220,7 @@ async def reset_budget_window(
         raise BudgetResetFailedError(expert_id)
     if window == "week" and await scheduling.has_open_weekly_budget_pause(expert_id):
         await scheduling.resume_expert_schedules(
-            user_id, expert_id, reset_counters=False
+            user_id, expert_id, reset_all_windows=False
         )
     expert = await get_expert(user_id, expert_id)
     if expert is None:
