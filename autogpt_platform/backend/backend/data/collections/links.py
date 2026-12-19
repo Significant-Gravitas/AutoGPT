@@ -422,6 +422,14 @@ async def _add_by_key(
     key = key_text(values[key_field.name])
     if key is None:
         raise CollectionError(f"A link to '{target.name}' names no row")
+    # The lock its insert's count trigger takes anyway, so two writes adding rows
+    # here take turns at the limit.
+    await query_raw_with_schema(
+        'SELECT "id" FROM {schema_prefix}"Collection" WHERE "id" = $1 '
+        "FOR NO KEY UPDATE",
+        target.id,
+        client=tx,
+    )
     current = await Collection.prisma(tx).find_unique(where={"id": target.id})
     limits.refuse_when_full(
         target.name,
@@ -732,11 +740,26 @@ def _escape_like(text: str) -> str:
 
 
 def _on_a_loop(linked_from: dict[str, set[str]]) -> str:
-    """With no row free, walking back from any row along the rows linking to it
-    comes round to a loop; the rows the loop links to keep waiting for it."""
-    walk: dict[str, int] = {}
+    """With no row free, the lowest row of a loop no row outside it links into, so
+    the loop waits on none of the rows locked after it."""
+    links_to: dict[str, set[str]] = {row_id: set() for row_id in linked_from}
+    for row_id, by in linked_from.items():
+        for other in by:
+            links_to[other].add(row_id)
     row_id = min(linked_from)
-    while row_id not in walk:
-        walk[row_id] = len(walk)
-        row_id = min(linked_from[row_id])
-    return min(r for r, i in walk.items() if i >= walk[row_id])
+    while True:
+        up = _reached(row_id, linked_from)
+        loop = up & _reached(row_id, links_to)
+        if up == loop:
+            return min(loop)
+        # Rows outside the loop link into it, so a loop above it goes first.
+        row_id = min(up - loop)
+
+
+def _reached(start: str, edges: dict[str, set[str]]) -> set[str]:
+    seen, todo = {start}, [start]
+    while todo:
+        for other in edges[todo.pop()] - seen:
+            seen.add(other)
+            todo.append(other)
+    return seen

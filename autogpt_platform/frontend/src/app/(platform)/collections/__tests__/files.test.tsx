@@ -214,8 +214,9 @@ test("adding a file uploads it for the collection, and removing one keeps the re
   );
   await userEvent.click(removeButton("lunch.png"));
   try {
-    // Built from the files still shown, a second removal would put lunch.png back.
+    // Built from the files still shown, another removal or an add would put lunch.png back.
     expect(removeButton("old.pdf").disabled).toBe(true);
+    expect((picker as HTMLInputElement).disabled).toBe(true);
   } finally {
     release();
   }
@@ -267,6 +268,11 @@ test("a file that lands after the row changed is saved against the row as it is 
       await screen.findByLabelText("Choose a file for receipt of Lunch"),
       new File(["%PDF-1.4"], "taxi.pdf", { type: "application/pdf" }),
     );
+    // A second file picked now would save beside this one and drop it.
+    const input = screen.getByLabelText<HTMLInputElement>(
+      "Choose a file for receipt of Lunch",
+    );
+    expect(input.disabled).toBe(true);
     await userEvent.click(
       screen.getByRole("button", {
         name: "Remove lunch.png from receipt of Lunch",

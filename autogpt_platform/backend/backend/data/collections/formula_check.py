@@ -217,7 +217,12 @@ class _Checker:
                 f"'{first.name}' links to several rows; a formula reads through a "
                 "link to one row"
             )
-        target_name, target = self.scope.collections[first.target]
+        entry = self.scope.collections.get(first.target)
+        if entry is None:
+            raise CollectionError(
+                f"'{first.name}' links to a collection that no longer exists"
+            )
+        target_name, target = entry
         read = target.find(path[1])
         if read is None:
             raise CollectionError(f"'{target_name}' has no field named '{path[1]}'")
