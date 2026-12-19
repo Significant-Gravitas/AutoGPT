@@ -1,3 +1,4 @@
+import logging
 from os import getenv
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import quote
@@ -6,6 +7,7 @@ from uuid import uuid4
 import pytest
 
 from backend.sdk import APIKeyCredentials, SecretStr
+from backend.util.request import Response
 
 from ._api import (
     AirtableWebhookEvent,
@@ -388,3 +390,111 @@ async def test_record_endpoints_url_encode_table_name(table_name: str):
             mock_requests.delete.call_args.args[0]
             == f"{base_url}?records[]={record_id}"
         )
+
+
+@pytest.mark.asyncio
+async def test_list_webhook_payloads_does_not_log_record_values(
+    caplog: pytest.LogCaptureFixture,
+):
+    credentials = APIKeyCredentials(
+        provider="airtable",
+        api_key=SecretStr("patTestKey"),
+    )
+    sensitive_payload = {
+        "payloads": [
+            {
+                "timestamp": "2026-12-04T00:00:00.000Z",
+                "baseTransactionNumber": 1,
+                "actionMetadata": {"source": "client", "sourceMetadata": {}},
+                "payloadFormat": "v0",
+                "changedTablesById": {
+                    "tblCustomers": {
+                        "changedRecordsById": {
+                            "rec0001": {
+                                "current": {
+                                    "cellValuesByFieldId": {
+                                        "fldName": "Alice Example",
+                                        "fldSSN": "123-45-6789",
+                                        "fldCard": "4111-1111-1111-1111",
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        ],
+        "cursor": 2,
+        "mightHaveMore": False,
+        "payloadFormat": "v0",
+    }
+
+    mock_response = MagicMock()
+    mock_response.json.return_value = sensitive_payload
+    mock_requests = MagicMock()
+    mock_requests.get = AsyncMock(return_value=mock_response)
+
+    with (
+        caplog.at_level("DEBUG", logger="backend.blocks.airtable._api"),
+        patch("backend.blocks.airtable._api.Requests", return_value=mock_requests),
+    ):
+        result = await list_webhook_payloads(credentials, "appBase1", "achWebhook1")
+
+    assert len(result.payloads) == 1
+    assert result.cursor == 2
+    log_text = "\n".join(caplog.messages)
+    assert "123-45-6789" not in log_text
+    assert "4111-1111-1111-1111" not in log_text
+    assert "Alice Example" not in log_text
+    assert "achWebhook1" not in log_text
+    assert "appBase1" not in log_text
+    assert "payload_count=1" in log_text
+    assert all(
+        record.levelno < logging.INFO
+        for record in caplog.records
+        if record.name == "backend.blocks.airtable._api"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("response_body", "expected_error"),
+    [
+        (
+            b'{"payloads":"not-a-list-secret-ssn-123-45-6789",'
+            b'"cursor":"bad-cursor-Alice-Example"}',
+            "Invalid Airtable webhook payload format",
+        ),
+        (
+            b"123-45-6789 Alice-Example",
+            "Airtable webhook response is not valid JSON",
+        ),
+    ],
+    ids=["invalid-payload", "invalid-json"],
+)
+async def test_list_webhook_payloads_validation_error_omits_response_body(
+    caplog: pytest.LogCaptureFixture,
+    response_body: bytes,
+    expected_error: str,
+):
+    credentials = APIKeyCredentials(
+        provider="airtable",
+        api_key=SecretStr("patTestKey"),
+    )
+    mock_requests = MagicMock()
+    mock_requests.get = AsyncMock(
+        return_value=Response(response=MagicMock(), url="", body=response_body)
+    )
+
+    with (
+        caplog.at_level("INFO", logger="backend.blocks.airtable._api"),
+        patch("backend.blocks.airtable._api.Requests", return_value=mock_requests),
+        pytest.raises(ValueError) as exc_info,
+    ):
+        await list_webhook_payloads(credentials, "appBase1", "achWebhook1")
+
+    assert str(exc_info.value) == expected_error
+    assert exc_info.value.__suppress_context__
+    log_text = "\n".join(caplog.messages)
+    assert "123-45-6789" not in log_text
+    assert "Alice-Example" not in log_text
