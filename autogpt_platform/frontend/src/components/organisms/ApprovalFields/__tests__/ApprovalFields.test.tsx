@@ -1,6 +1,13 @@
-import { expect, test } from "vitest";
+import ReactMarkdown from "react-markdown";
+import { expect, test, vi } from "vitest";
 import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
 import { ApprovalFields } from "../ApprovalFields";
+
+// The real renderer, counted.
+vi.mock("react-markdown", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react-markdown")>();
+  return { ...actual, default: vi.fn(actual.default) };
+});
 
 test.each([
   ["seconds", 59, "59 seconds"],
@@ -123,6 +130,26 @@ test("markdown nested too deep to render shows as written", () => {
     container.querySelector("[data-slot=field-value-long-text-content]")
       ?.textContent,
   ).toBe(body);
+});
+
+test("markdown with more lines than a card formats shows as written", () => {
+  // A table's parse grows with the square of its rows.
+  const body = `${LONG_MARKDOWN}\n\n${"| 1 | 2 |\n".repeat(600)}`;
+  const { container } = renderBody(body);
+  expect(
+    container.querySelector("[data-slot=field-value-markdown]"),
+  ).toBeNull();
+  expect(
+    container.querySelector("[data-slot=field-value-long-text-content]")
+      ?.textContent,
+  ).toBe(body);
+});
+
+test("unfolding formatted text draws it without parsing it again", () => {
+  renderBody(LONG_MARKDOWN);
+  vi.mocked(ReactMarkdown).mockClear();
+  fireEvent.click(screen.getByText(/Show all/));
+  expect(ReactMarkdown).not.toHaveBeenCalled();
 });
 
 test("formatted text, folded, is cut to three lines by height", () => {

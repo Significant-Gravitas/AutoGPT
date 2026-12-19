@@ -1,7 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { describe, expect, it, vi } from "vitest";
 import { hidesTextWhenRendered } from "./markdown-hidden-text";
 
+// The real parser, counted.
+vi.mock("mdast-util-from-markdown", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("mdast-util-from-markdown")>();
+  return { ...actual, fromMarkdown: vi.fn(actual.fromMarkdown) };
+});
+
 describe("hidesTextWhenRendered", () => {
+  it("parses a text once however often a card asks about it", () => {
+    const text = "[asked twice](https://example.com/asked-twice)";
+    vi.mocked(fromMarkdown).mockClear();
+    expect(hidesTextWhenRendered(text)).toBe(false);
+    expect(hidesTextWhenRendered(text)).toBe(false);
+    expect(fromMarkdown).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     [
       "a link reference definition",

@@ -1,6 +1,6 @@
 "use client";
 
-import { Children, isValidElement, type ReactNode, useId } from "react";
+import { Children, isValidElement, memo, type ReactNode, useId } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ErrorBoundary } from "@/components/molecules/ErrorBoundary/ErrorBoundary";
@@ -13,8 +13,10 @@ interface Props {
 // approve, so this shows what it says and nothing more: no raw HTML (the
 // renderer shows it as text), no image that loads when the card opens, and no
 // link whose target the reader can't see. Text the renderer fails on (quotes
-// nested deep enough to run out of stack) shows as written instead.
-export function MarkdownText({ text }: Props) {
+// nested deep enough to run out of stack) shows as written instead. Memoized:
+// parsing a long field is slow, and folding or unfolding it changes nothing
+// here.
+export const MarkdownText = memo(function MarkdownText({ text }: Props) {
   return (
     <div
       data-slot="field-value-markdown"
@@ -36,7 +38,7 @@ export function MarkdownText({ text }: Props) {
       </ErrorBoundary>
     </div>
   );
-}
+});
 
 // Addresses reach the link and image below as written, so one that can't open
 // still shows where it points; by default the renderer blanks any scheme it

@@ -2,12 +2,11 @@
 
 import { useState } from "react";
 import { Button } from "@/components/atoms/Button/Button";
-import { looksLikeMarkdown } from "@/lib/markdown-detection";
-import { hidesTextWhenRendered } from "@/lib/markdown-hidden-text";
 import { cn } from "@/lib/utils";
 import {
   CLAMP_LINES,
   fieldKind,
+  formatsAsMarkdown,
   formattedText,
   humanize,
   lineCount,
@@ -127,10 +126,7 @@ interface LongTextProps {
 
 function LongText({ text, shortened }: LongTextProps) {
   const [open, setOpen] = useState(false);
-  // Markdown-looking text renders formatted; anything else keeps its
-  // whitespace as written. So does markdown that would hide part of itself
-  // when rendered: what is approved must all be on screen.
-  const markdown = looksLikeMarkdown(text) && !hidesTextWhenRendered(text);
+  const markdown = formatsAsMarkdown(text);
   return (
     <div
       data-slot="field-value-long-text"

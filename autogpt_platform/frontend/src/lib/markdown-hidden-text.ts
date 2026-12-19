@@ -67,11 +67,29 @@ const LANGUAGES = new Set([
   "zsh",
 ]);
 
+// A card asks each time it draws, folding and unfolding a field included, and
+// parsing a long field takes tens of milliseconds, so the last few answers
+// are kept.
+const recentAnswers = new Map<string, boolean>();
+const RECENT_ANSWERS = 16;
+
 // Whether rendering `text` as markdown would show less than all of it. Text
 // someone is asked to approve must show all of itself, so such text stays
 // plain there. It reads the tree MarkdownText renders, parsed as remark-gfm
 // parses it, so what sits in a quote, a list or a table counts too.
 export function hidesTextWhenRendered(text: string): boolean {
+  const known = recentAnswers.get(text);
+  if (known !== undefined) return known;
+  const hides = checkHidesText(text);
+  recentAnswers.set(text, hides);
+  for (const oldest of recentAnswers.keys()) {
+    if (recentAnswers.size <= RECENT_ANSWERS) break;
+    recentAnswers.delete(oldest);
+  }
+  return hides;
+}
+
+function checkHidesText(text: string): boolean {
   if (!mayHideText(text)) return false;
   try {
     const tree: MarkdownNode = fromMarkdown(text, {
