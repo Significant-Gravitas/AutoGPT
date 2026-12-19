@@ -1,9 +1,10 @@
-"""Tests for install_poetry.sh, and that the platform's workflows install Poetry with it."""
+"""Tests for install_poetry.sh, platform Poetry installation, and preview-seed separation."""
 
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import time
@@ -16,6 +17,8 @@ SCRIPTS = Path(__file__).resolve().parent
 SCRIPT = SCRIPTS / "install_poetry.sh"
 GITHUB_DIR = SCRIPTS.parent.parent
 REPO_ROOT = GITHUB_DIR.parent
+BACKEND_LOCKFILE = REPO_ROOT / "autogpt_platform" / "backend" / "poetry.lock"
+PREVIEW_SEED_WORKFLOW = GITHUB_DIR / "workflows" / "platform-preview-seed-fixture.yml"
 INSTALLER_HOST = "install.python-" + "poetry.org"
 SCRIPT_PATH = ".github/workflows/scripts/install_poetry.sh"
 # Where a job whose main checkout isn't the workflow's own commit checks out
@@ -42,7 +45,7 @@ def platform_workflows() -> list[Path]:
 def install_steps():
     """Each platform step named Install Poetry, with its job's steps."""
     for path in platform_workflows():
-        workflow = yaml.safe_load(path.read_text()) or {}
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         for job_name, job in (workflow.get("jobs") or {}).items():
             steps = job.get("steps") or []
             for index, step in enumerate(steps):
@@ -59,17 +62,18 @@ def checkouts(steps: list) -> list[dict]:
 
 
 class WorkflowsInstallPoetryWithTheScriptTests(unittest.TestCase):
-    def test_nothing_else_runs_the_installer_itself(self):
+    def test_no_platform_file_uses_the_remote_poetry_installer(self):
         offenders = []
+        self_path = Path(__file__).resolve()
         for path in sorted(GITHUB_DIR.rglob("*")):
-            if not path.is_file() or path in (SCRIPT, Path(__file__).resolve()):
+            if not path.is_file() or path == self_path:
                 continue
             if is_classic_workflow(path):
                 continue
             if "__pycache__" in path.parts or path.suffix == ".pyc":
                 continue
             try:
-                text = path.read_text()
+                text = path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
                 continue
             if INSTALLER_HOST in text:
@@ -77,9 +81,8 @@ class WorkflowsInstallPoetryWithTheScriptTests(unittest.TestCase):
         self.assertEqual(
             offenders,
             [],
-            "These files download Poetry's installer themselves. Call "
-            ".github/workflows/scripts/install_poetry.sh instead, which tries "
-            "again when the download or PyPI drops the connection.",
+            "These files reference the unverified remote Poetry installer. Use "
+            ".github/workflows/scripts/install_poetry.sh (hash-pinned wheels) instead.",
         )
 
     def test_every_install_poetry_step_calls_the_script_with_a_version(self):
@@ -130,7 +133,7 @@ class WorkflowsInstallPoetryWithTheScriptTests(unittest.TestCase):
         shouldn't start one."""
         checked = 0
         for path in platform_workflows():
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
             if SCRIPT_PATH not in text:
                 continue
             workflow = yaml.safe_load(text) or {}
@@ -148,55 +151,108 @@ class WorkflowsInstallPoetryWithTheScriptTests(unittest.TestCase):
         self.assertGreater(checked, 0, "found no path filter to check")
 
 
+class PreviewSeedWorkflowTests(unittest.TestCase):
+    def test_bake_and_publish_are_separated_with_checksum_verification(self):
+        workflow = yaml.safe_load(PREVIEW_SEED_WORKFLOW.read_text(encoding="utf-8"))
+        self.assertEqual(workflow.get("permissions"), {"contents": "read"})
+
+        jobs = workflow.get("jobs") or {}
+        self.assertEqual(set(jobs), {"bake", "publish"})
+
+        bake = jobs["bake"]
+        self.assertEqual(bake.get("permissions"), {"contents": "read"})
+        bake_outputs = bake.get("outputs") or {}
+        for output in (
+            "fixture_sha256",
+            "manifest_sha256",
+            "preamble_sha256",
+            "dev_sha",
+            "migration_head",
+        ):
+            self.assertIn(output, bake_outputs)
+        bake_text = yaml.safe_dump(bake)
+        self.assertNotIn("gh release", bake_text)
+        self.assertIn("upload-artifact@", bake_text)
+
+        publish = jobs["publish"]
+        needs = publish.get("needs")
+        self.assertEqual([needs] if isinstance(needs, str) else needs, ["bake"])
+        self.assertEqual(publish.get("permissions"), {"contents": "write"})
+        publish_steps = publish.get("steps") or []
+        for step in publish_steps:
+            uses = str(step.get("uses", ""))
+            self.assertFalse(uses.startswith("actions/checkout@"), uses)
+            run = step.get("run") or ""
+            self.assertNotIn("${{", run)
+            self.assertNotIn("poetry", run.lower())
+        publish_text = yaml.safe_dump(publish)
+        self.assertIn("download-artifact@", publish_text)
+        self.assertIn("sha256sum --check --strict", publish_text)
+        self.assertIn("GH_REPO", publish_text)
+
+
 class InstallPoetryScriptTests(unittest.TestCase):
-    """Runs the script against stand-ins for curl, python3 and sleep."""
+    """Runs install_poetry.sh against stand-ins for python3, pip, and sleep."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.bin = self.tmp / "bin"
         self.log = self.tmp / "log"
+        self.venv = self.tmp / "venv"
+        self.install_bin = self.tmp / "install-bin"
+        self.lockfile = self.tmp / "poetry.lock"
+        self.lockfile.write_text("# fake lockfile\n", encoding="utf-8")
         self.bin.mkdir()
         self.log.mkdir()
         self.stub(
-            "curl",
-            r"""
-            # Records its arguments, then answers as $FAKE_CURL says: ok, down
-            # (no connection) or http-error (a 503 page, which only --fail
-            # turns into an error).
-            printf '%s\n' "$@" > "$STUB_LOG/curl.args"
-            out=""
-            fail=0
-            while [ $# -gt 0 ]; do
-              case "$1" in
-                --output|-o) out="$2"; shift 2 ;;
-                --fail) fail=1; shift ;;
-                --*) shift ;;
-                -*f*) fail=1; shift ;;
-                *) shift ;;
-              esac
-            done
-            case "${FAKE_CURL:-ok}" in
-              ok) body='print("the installer")' ;;
-              down) exit 7 ;;
-              http-error)
-                [ "$fail" = 1 ] && exit 22
-                body='<html>503 Service Unavailable</html>' ;;
-            esac
-            if [ -n "$out" ]; then printf '%s\n' "$body" > "$out"; else printf '%s\n' "$body"; fi
-            """,
-        )
-        self.stub(
             "python3",
-            r"""
-            # Records each run, then hangs in the first $FAKE_HANGS of them
-            # and fails the first $FAKE_FAILURES.
-            n=$(( $(cat "$STUB_LOG/python3.count" 2>/dev/null || echo 0) + 1 ))
-            echo "$n" > "$STUB_LOG/python3.count"
-            if [ -z "${1:-}" ] || [ "$1" = "-" ]; then body=$(cat); else body=$(cat "$1"); fi
-            printf '%s|%s|%s\n' "${POETRY_VERSION:-}" "${1:-}" "$body" >> "$STUB_LOG/python3.runs"
-            if [ "$n" -le "${FAKE_HANGS:-0}" ]; then exec /bin/sleep 40; fi
-            [ "$n" -gt "${FAKE_FAILURES:-0}" ]
+            f"""
+            # Handles:
+            # 1) python3 - <version> <lockfile>
+            # 2) python3 -m venv <venv_dir>
+            if [ "${{1:-}}" = "-" ]; then
+              if [ "${{REAL_RESOLVER:-0}}" = "1" ]; then
+                exec "{sys.executable}" "$@"
+              fi
+              cat >/dev/null
+              printf '%s|%s\\n' "${{2:-}}" "${{3:-}}" >> "$STUB_LOG/resolve.calls"
+              if [ "${{FAKE_RESOLVE_FAIL:-0}}" = "1" ]; then
+                echo "Error: poetry==${{2:-}} not found" >&2
+                exit 1
+              fi
+              printf 'poetry==%s \\\\\\n    --hash=sha256:%064d\\n' "${{2:-}}" 0
+              exit 0
+            fi
+            if [ "${{1:-}}" = "-m" ] && [ "${{2:-}}" = "venv" ]; then
+              target="$3"
+              printf '%s\\n' "$target" >> "$STUB_LOG/venv.calls"
+              mkdir -p "$target/bin"
+              cat > "$target/bin/python" <<'VENV_PY'
+            #!/usr/bin/env bash
+            set -euo pipefail
+            n=$(( $(cat "$STUB_LOG/pip.count" 2>/dev/null || echo 0) + 1 ))
+            echo "$n" > "$STUB_LOG/pip.count"
+            printf '%s\\n' "$*" >> "$STUB_LOG/pip.args"
+            req_path=""
+            prev=""
+            for arg in "$@"; do
+              if [ "$prev" = "-r" ]; then req_path="$arg"; fi
+              prev="$arg"
+            done
+            if [ -n "$req_path" ]; then
+              cat "$req_path" > "$STUB_LOG/pip.requirements.$n"
+            fi
+            if [ "$n" -le "${{FAKE_HANGS:-0}}" ]; then exec /bin/sleep 40; fi
+            if [ "$n" -le "${{FAKE_FAILURES:-0}}" ]; then exit 1; fi
+            printf '#!/usr/bin/env bash\\necho Poetry\\n' > "$(dirname "$0")/poetry"
+            chmod +x "$(dirname "$0")/poetry"
+            VENV_PY
+              chmod +x "$target/bin/python"
+              exit 0
+            fi
+            echo "unexpected python3 invocation: $*" >&2
+            exit 99
             """,
         )
         self.stub("sleep", r"""printf '%s\n' "$1" >> "$STUB_LOG/sleep.args" """)
@@ -212,9 +268,13 @@ class InstallPoetryScriptTests(unittest.TestCase):
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             "STUB_LOG": str(self.log),
             "TMPDIR": str(self.tmp),
-            **fake,
+            "POETRY_LOCKFILE": str(self.lockfile),
+            "POETRY_VENV_DIR": str(self.venv),
+            "POETRY_BIN_DIR": str(self.install_bin),
         }
         env.pop("POETRY_VERSION", None)
+        env.pop("GITHUB_PATH", None)
+        env.update(fake)
         return subprocess.run(
             ["bash", str(SCRIPT), *args],
             env=env,
@@ -223,97 +283,151 @@ class InstallPoetryScriptTests(unittest.TestCase):
             timeout=60,
         )
 
-    def runs(self) -> list[list[str]]:
-        path = self.log / "python3.runs"
-        if not path.exists():
-            return []
-        return [line.split("|", 2) for line in path.read_text().splitlines()]
+    def pip_calls(self) -> list[str]:
+        path = self.log / "pip.args"
+        return path.read_text().splitlines() if path.exists() else []
 
     def delays(self) -> list[str]:
         path = self.log / "sleep.args"
         return path.read_text().split() if path.exists() else []
 
-    def test_installs_the_version_it_is_given(self):
-        result = self.run_script("2.1.3")
+    def test_installs_the_version_with_require_hashes_and_binary_only(self):
+        github_path = self.tmp / "github_path"
+        result = self.run_script("2.2.1", GITHUB_PATH=str(github_path))
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        runs = self.runs()
-        self.assertEqual(len(runs), 1)
-        version, installer, body = runs[0]
-        self.assertEqual(version, "2.1.3")
-        self.assertEqual(body, 'print("the installer")')
-        self.assertEqual(self.delays(), [])
-        # Python puts the installer's directory first on sys.path, so it gets
-        # a directory of its own, never the shared temp directory.
-        self.assertNotEqual(Path(installer).parent, self.tmp)
-        self.assertFalse(
-            Path(installer).parent.exists(), "the installer's directory was left behind"
-        )
-
-    def test_the_download_retries_and_has_time_limits(self):
-        result = self.run_script("2.1.3")
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        args = (self.log / "curl.args").read_text().splitlines()
+        calls = self.pip_calls()
+        self.assertEqual(len(calls), 1)
         for flag in (
-            "--fail",
-            "--retry",
-            "--retry-all-errors",
-            "--connect-timeout",
-            "--max-time",
+            "-m pip install",
+            "--no-cache-dir",
+            "--no-input",
+            "--require-hashes",
+            "--only-binary :all:",
+            "--retries 5",
+            "--timeout 30",
         ):
-            with self.subTest(flag):
-                self.assertIn(flag, args)
-        self.assertEqual(args[args.index("--proto") + 1], "=https")
+            self.assertIn(flag, calls[0])
+        req_text = (self.log / "pip.requirements.1").read_text()
+        self.assertIn("poetry==2.2.1", req_text)
+        self.assertIn("--hash=sha256:", req_text)
+        self.assertEqual(self.delays(), [])
+        link = self.install_bin / "poetry"
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), str(self.venv / "bin" / "poetry"))
+        self.assertEqual(github_path.read_text().splitlines(), [str(self.install_bin)])
 
     @unittest.skipUnless(shutil.which("timeout"), "needs the timeout command")
     def test_a_run_that_stalls_is_cut_off_and_tried_again(self):
         started = time.monotonic()
         result = self.run_script(
-            "2.1.3", FAKE_HANGS="1", POETRY_INSTALL_ATTEMPT_SECONDS="1"
+            "2.2.1", FAKE_HANGS="1", POETRY_INSTALL_ATTEMPT_SECONDS="1"
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(self.runs()), 2)
+        self.assertEqual(len(self.pip_calls()), 2)
         self.assertEqual(self.delays(), ["10"])
-        # The stalled run would hold for 40 s without its 1 s limit.
         self.assertLess(time.monotonic() - started, 25)
 
-    def test_tries_again_after_the_installer_fails(self):
-        result = self.run_script("2.1.3", FAKE_FAILURES="2")
+    def test_tries_again_after_pip_install_fails(self):
+        result = self.run_script("2.2.1", FAKE_FAILURES="2")
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([run[0] for run in self.runs()], ["2.1.3"] * 3)
+        self.assertEqual(len(self.pip_calls()), 3)
         self.assertEqual(self.delays(), ["10", "30"])
         self.assertIn("Trying again in 10 seconds", result.stdout)
+        self.assertTrue((self.install_bin / "poetry").is_symlink())
 
-    def test_fails_once_every_attempt_has_failed(self):
-        result = self.run_script("2.1.3", FAKE_FAILURES="99")
+    def test_fails_once_every_attempt_has_failed_and_cleans_partial_venv_and_link(self):
+        self.install_bin.mkdir(parents=True)
+        (self.install_bin / "poetry").symlink_to(self.venv / "bin" / "poetry")
+
+        result = self.run_script("2.2.1", FAKE_FAILURES="99")
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(len(self.runs()), 4)
+        self.assertEqual(len(self.pip_calls()), 4)
         self.assertEqual(self.delays(), ["10", "30", "60"])
+        self.assertFalse(self.venv.exists())
+        self.assertFalse((self.install_bin / "poetry").is_symlink())
 
-    def test_a_download_that_fails_installs_nothing_and_fails(self):
-        result = self.run_script("2.1.3", FAKE_CURL="down")
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(
-            self.runs(), [], "something ran without a downloaded installer"
-        )
-
-    def test_an_error_page_never_runs_as_the_installer(self):
-        result = self.run_script("2.1.3", FAKE_CURL="http-error")
+    def test_lockfile_resolution_failure_stops_without_retrying(self):
+        result = self.run_script("2.2.1", FAKE_RESOLVE_FAIL="1")
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.runs(), [], "the error page ran as the installer")
+        self.assertEqual(self.pip_calls(), [])
+        self.assertEqual(self.delays(), [])
+        self.assertFalse(self.venv.exists())
+
+    def test_refuses_missing_lockfile(self):
+        result = self.run_script("2.2.1", POETRY_LOCKFILE=str(self.tmp / "missing.lock"))
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("lockfile not found", result.stderr)
+        self.assertEqual(self.pip_calls(), [])
 
     def test_refuses_to_run_without_a_version(self):
         result = self.run_script()
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("usage: install_poetry.sh", result.stderr)
-        self.assertEqual(self.runs(), [])
+        self.assertEqual(self.pip_calls(), [])
+
+    @unittest.skipIf(sys.version_info < (3, 11), "needs Python 3.11+ tomllib")
+    def test_resolves_backend_lockfile_with_wheel_hashes_only(self):
+        import tomllib
+
+        data = tomllib.loads(BACKEND_LOCKFILE.read_text(encoding="utf-8"))
+        poetry_version = next(
+            p["version"] for p in data["package"] if p["name"].lower() == "poetry"
+        )
+        result = self.run_script(
+            poetry_version, POETRY_LOCKFILE=str(BACKEND_LOCKFILE), REAL_RESOLVER="1"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        reqs = (self.log / "pip.requirements.1").read_text(encoding="utf-8")
+        self.assertIn(f"poetry=={poetry_version} \\", reqs)
+        for dep in ("cachecontrol==", "filelock==", "httpx==", "zstandard=="):
+            self.assertIn(dep, reqs)
+        self.assertRegex(reqs, r'(?m)^xattr==\S+ ; \(sys_platform == "darwin"\) \\$')
+        self.assertNotIn("socksio==", reqs)
+        self.assertNotIn("\nh2==", reqs)
+        pkg_lines = [line for line in reqs.splitlines() if line and not line.startswith(" ")]
+        self.assertGreaterEqual(len(pkg_lines), 45)
+        for line in pkg_lines:
+            self.assertTrue(line.endswith("\\"), line)
+        pip_args = (self.log / "pip.args").read_text()
+        self.assertIn("--require-hashes", pip_args)
+        self.assertIn("--only-binary :all:", pip_args)
+
+    @unittest.skipIf(sys.version_info < (3, 11), "needs Python 3.11+ tomllib")
+    def test_rejects_mismatched_poetry_version(self):
+        result = self.run_script(
+            "9.9.9", POETRY_LOCKFILE=str(BACKEND_LOCKFILE), REAL_RESOLVER="1"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("poetry==9.9.9 not found", result.stderr)
+        self.assertFalse(self.venv.exists())
+
+    @unittest.skipIf(sys.version_info < (3, 11), "needs Python 3.11+ tomllib")
+    def test_rejects_package_without_wheel_hash(self):
+        bad_lock = self.tmp / "bad.lock"
+        bad_lock.write_text(
+            textwrap.dedent(
+                """\
+                [[package]]
+                name = "poetry"
+                version = "2.2.1"
+                files = [
+                    {file = "poetry-2.2.1.tar.gz", hash = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+                ]
+                """
+            ),
+            encoding="utf-8",
+        )
+        result = self.run_script("2.2.1", POETRY_LOCKFILE=str(bad_lock), REAL_RESOLVER="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no .whl sha256 hashes", result.stderr)
 
 
 if __name__ == "__main__":

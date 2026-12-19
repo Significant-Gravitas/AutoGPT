@@ -99,10 +99,22 @@ public static class FakeTool
         Record("FAKE_CURL_LOG", Json(args));
         string output = ValueAfter(args, "-o");
         if (output == null) return Fail("fake curl: no -o", 2);
-        if (Env("FAKE_CURL_MODE", "ok") == "fail")
+        string mode = Env("FAKE_CURL_MODE", "ok");
+        if (mode == "fail")
         {
             File.WriteAllText(output, "partial installer\n");
             return 22;
+        }
+        if (mode == "tampered")
+        {
+            File.WriteAllText(output, "Write-Host 'tampered installer'\n");
+            return 0;
+        }
+        string source = Env("FAKE_CURL_SOURCE", "");
+        if (!string.IsNullOrEmpty(source))
+        {
+            File.Copy(source, output, true);
+            return 0;
         }
         File.WriteAllText(output, "Write-Host 'fake installer'\n");
         return 0;
@@ -738,10 +750,23 @@ try {
 	}
 	if (@(Get-ChildItem -LiteralPath $bootstrapTemp -Force).Count -ne 0) { throw 'the documented bootstrap left the installer behind' }
 
-	# install.bat runs install.ps1 the same way and passes its arguments on.
+	# install.bat pins install.ps1's SHA-256 (LF bytes, matching setup.agpt.co),
+	# refuses tampered downloads, and passes its arguments on when verified.
+	$shimText = [System.IO.File]::ReadAllText($shim)
+	$shaMatch = [regex]::Match($shimText, '(?m)^set "AUTOGPT_INSTALLER_SHA256=([0-9a-f]{64})"\r?$')
+	if (-not $shaMatch.Success) { throw 'install.bat does not pin a 64-hex AUTOGPT_INSTALLER_SHA256' }
+	$pinnedSha256 = $shaMatch.Groups[1].Value
+	$installerLfBytes = [System.Text.Encoding]::UTF8.GetBytes(([System.IO.File]::ReadAllText($installer) -replace "`r`n", "`n"))
+	$installerLfCopy = Join-Path $root 'install-lf.ps1'
+	[System.IO.File]::WriteAllBytes($installerLfCopy, $installerLfBytes)
+	$actualInstallerSha256 = (Get-FileHash -LiteralPath $installerLfCopy -Algorithm SHA256).Hash.ToLowerInvariant()
+	if ($pinnedSha256 -cne $actualInstallerSha256) {
+		throw "install.bat pins $pinnedSha256, but install.ps1 (LF) is $actualInstallerSha256"
+	}
+
 	$shimCopy = Join-Path $root 'install.bat'
 	Copy-Item -LiteralPath $shim -Destination $shimCopy
-	$shimTemp = Join-Path $root 'shim-temp'
+	$shimTemp = Join-Path $root 'shim temp'
 	New-Item -ItemType Directory -Path $shimTemp | Out-Null
 	Remove-Item -LiteralPath $curlLog, $powerShellLog -Force
 	$shimEnvironment = @{
@@ -761,7 +786,15 @@ try {
 		throw "unexpected install.bat curl arguments: $($curlArgs -join ' ')"
 	}
 
+	$shimEnvironment['FAKE_CURL_MODE'] = 'tampered'
+	$result = Invoke-Program "$env:SystemRoot\System32\cmd.exe" @('/d', '/c', $shimCopy, '-Release', 'v1.2.3') $shimEnvironment
+	if ($result.ExitCode -ne 1) { throw "install.bat returned $($result.ExitCode) after a tampered download" }
+	Assert-Contains 'SHA-256 mismatch' $result.Output
+	if (Test-Path -LiteralPath $powerShellLog) { throw 'install.bat ran a tampered download' }
+	if (@(Get-ChildItem -LiteralPath $shimTemp -Force).Count -ne 0) { throw 'install.bat left a tampered download behind' }
+
 	$shimEnvironment['FAKE_CURL_MODE'] = 'ok'
+	$shimEnvironment['FAKE_CURL_SOURCE'] = $installerLfCopy
 	$shimEnvironment['FAKE_POWERSHELL_EXIT'] = '3'
 	$result = Invoke-Program "$env:SystemRoot\System32\cmd.exe" @('/d', '/c', $shimCopy, '-Release', 'v1.2.3') $shimEnvironment
 	if ($result.ExitCode -ne 3) { throw "install.bat did not pass on the installer's exit code: $($result.ExitCode)" }

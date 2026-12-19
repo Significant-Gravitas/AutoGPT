@@ -44,7 +44,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write # required to create/update the rolling release + its assets
+  contents: read
 
 # The fixture is published as a release asset that preview databases restore,
 # so the bake never reads or writes the Actions cache: a poisoned entry saved
@@ -54,12 +54,23 @@ cache-mode: none
 defaults:
   run:
     shell: bash
-    working-directory: autogpt_platform/backend
 
 jobs:
   bake:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: autogpt_platform/backend
+    outputs:
+      fixture_sha256: ${{ steps.checksums.outputs.fixture_sha256 }}
+      manifest_sha256: ${{ steps.checksums.outputs.manifest_sha256 }}
+      preamble_sha256: ${{ steps.checksums.outputs.preamble_sha256 }}
+      dev_sha: ${{ steps.checksums.outputs.dev_sha }}
+      migration_head: ${{ steps.checksums.outputs.migration_head }}
 
     services:
       # Throwaway Postgres. pgvector/pgvector:pg15 matches the platform's real
@@ -279,19 +290,100 @@ jobs:
             > "${GITHUB_WORKSPACE}/manifest.json"
           cat "${GITHUB_WORKSPACE}/manifest.json"
 
-      # --- Publish rolling release ---------------------------------------
-
-      - name: Publish rolling preview-seed-fixture release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Record fixture checksums and metadata
+        id: checksums
         run: |
           set -euo pipefail
-          TAG="preview-seed-fixture"
           FIXTURE="${GITHUB_WORKSPACE}/fixture.dump.gz"
           MANIFEST="${GITHUB_WORKSPACE}/manifest.json"
           PREAMBLE="${GITHUB_WORKSPACE}/restore-preamble.sql"
-          MIGRATION_HEAD="$(jq -r .migration_head "${MANIFEST}")"
-          DEV_SHA="$(jq -r .dev_sha "${MANIFEST}")"
+          DEV_SHA="$(jq -er .dev_sha "${MANIFEST}")"
+          MIGRATION_HEAD="$(jq -er .migration_head "${MANIFEST}")"
+          if [[ ! "${DEV_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=invalid-dev-sha::Invalid dev_sha in manifest.json: ${DEV_SHA}"
+            exit 1
+          fi
+          {
+            echo "fixture_sha256=$(sha256sum "${FIXTURE}" | awk '{print $1}')"
+            echo "manifest_sha256=$(sha256sum "${MANIFEST}" | awk '{print $1}')"
+            echo "preamble_sha256=$(sha256sum "${PREAMBLE}" | awk '{print $1}')"
+            echo "dev_sha=${DEV_SHA}"
+            echo "migration_head=${MIGRATION_HEAD}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Upload baked fixture artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-seed-fixture
+          path: |
+            ${{ github.workspace }}/fixture.dump.gz
+            ${{ github.workspace }}/manifest.json
+            ${{ github.workspace }}/restore-preamble.sql
+          if-no-files-found: error
+          retention-days: 1
+
+  # --- Publish rolling release ---------------------------------------------
+  # Runs with no repository checkout and no Python/Poetry execution; verifies
+  # SHA-256 digests from the read-only bake job before touching the release.
+
+  publish:
+    name: Publish rolling preview-seed-fixture release
+    needs: bake
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # required to create/update the rolling release + its assets
+    steps:
+      - name: Download baked fixture artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: preview-seed-fixture
+          path: ${{ runner.temp }}/preview-seed-fixture
+
+      - name: Verify fixture checksums and publish rolling release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ARTIFACT_DIR: ${{ runner.temp }}/preview-seed-fixture
+          EXPECTED_FIXTURE_SHA256: ${{ needs.bake.outputs.fixture_sha256 }}
+          EXPECTED_MANIFEST_SHA256: ${{ needs.bake.outputs.manifest_sha256 }}
+          EXPECTED_PREAMBLE_SHA256: ${{ needs.bake.outputs.preamble_sha256 }}
+          EXPECTED_DEV_SHA: ${{ needs.bake.outputs.dev_sha }}
+          EXPECTED_MIGRATION_HEAD: ${{ needs.bake.outputs.migration_head }}
+        run: |
+          set -euo pipefail
+          for digest in "${EXPECTED_FIXTURE_SHA256}" "${EXPECTED_MANIFEST_SHA256}" "${EXPECTED_PREAMBLE_SHA256}"; do
+            if [[ ! "${digest}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::Invalid SHA-256 digest from bake job."
+              exit 1
+            fi
+          done
+          if [[ ! "${EXPECTED_DEV_SHA}" =~ ^[0-9a-f]{40}$ ]] || [ -z "${EXPECTED_MIGRATION_HEAD}" ]; then
+            echo "::error::Invalid metadata output from bake job."
+            exit 1
+          fi
+
+          cd "${ARTIFACT_DIR}"
+          if [ "$(find . -maxdepth 1 -type f | wc -l)" -ne 3 ]; then
+            echo "::error::Unexpected file count in downloaded artifact directory."
+            exit 1
+          fi
+          printf '%s  %s\n%s  %s\n%s  %s\n' \
+            "${EXPECTED_FIXTURE_SHA256}" "fixture.dump.gz" \
+            "${EXPECTED_MANIFEST_SHA256}" "manifest.json" \
+            "${EXPECTED_PREAMBLE_SHA256}" "restore-preamble.sql" \
+            | sha256sum --check --strict -
+
+          TAG="preview-seed-fixture"
+          FIXTURE="${ARTIFACT_DIR}/fixture.dump.gz"
+          MANIFEST="${ARTIFACT_DIR}/manifest.json"
+          PREAMBLE="${ARTIFACT_DIR}/restore-preamble.sql"
+          MIGRATION_HEAD="$(jq -er .migration_head "${MANIFEST}")"
+          DEV_SHA="$(jq -er .dev_sha "${MANIFEST}")"
+          if [ "${DEV_SHA}" != "${EXPECTED_DEV_SHA}" ] || [ "${MIGRATION_HEAD}" != "${EXPECTED_MIGRATION_HEAD}" ]; then
+            echo "::error::manifest.json metadata does not match bake outputs."
+            exit 1
+          fi
           NOTES="Rolling, fully SYNTHETIC preview-database seed fixture baked from dev@${DEV_SHA:0:12} (migration head: ${MIGRATION_HEAD}). Preview environments restore fixture.dump.gz (custom-format, gzipped, platform schema only, including _prisma_migrations) BEFORE running a PR's own migrations, so schema changes run against populated tables. RESTORE: apply restore-preamble.sql to the target database first (it creates the platform schema and installs the vector + pg_trgm extensions into it, which pg_dump --schema=platform omits), then run 'gunzip -c fixture.dump.gz | pg_restore -d <db> --no-owner' WITHOUT --exit-on-error (the dump's own CREATE SCHEMA collides benignly with the preamble's). SECURITY INVARIANT: this bake holds no cloud credentials and has no read path to any real database — it runs entirely against a throwaway Postgres container and contains only synthetic rows (Faker-generated, plus the hand-written preview marketplace) and the already-public marketplace agent exports checked into autogpt_platform/backend/agents/. This asset is regenerated on every eligible dev push and weekly; treat it as disposable."
           if gh release view "${TAG}" >/dev/null 2>&1; then
             echo "Updating existing rolling release ${TAG}"
