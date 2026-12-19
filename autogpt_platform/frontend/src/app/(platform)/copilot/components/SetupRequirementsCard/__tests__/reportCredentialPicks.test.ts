@@ -84,4 +84,115 @@ describe("reportCredentialPicks", () => {
       reportCredentialPicks("session-1", picked),
     ).resolves.toBeUndefined();
   });
+
+  it("serializes concurrent saves for the same chat session in call order", async () => {
+    let resolveFirst!: () => void;
+    const firstDone = new Promise<void>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const order: string[] = [];
+
+    record.mockImplementationOnce(async () => {
+      order.push("start:card-a");
+      await firstDone;
+      order.push("end:card-a");
+      return {} as Awaited<
+        ReturnType<typeof putV2RecordCredentialPicksForThisChat>
+      >;
+    });
+    record.mockImplementationOnce(async () => {
+      order.push("start:card-b");
+      order.push("end:card-b");
+      return {} as Awaited<
+        ReturnType<typeof putV2RecordCredentialPicksForThisChat>
+      >;
+    });
+
+    const first = reportCredentialPicks("session-1", {
+      credentials: { id: "cred-a", provider: "github" },
+    });
+    const second = reportCredentialPicks("session-1", {
+      credentials: { id: "cred-b", provider: "github" },
+    });
+
+    await Promise.resolve();
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["start:card-a"]);
+
+    resolveFirst();
+    await Promise.all([first, second]);
+
+    expect(record).toHaveBeenCalledTimes(2);
+    expect(order).toEqual([
+      "start:card-a",
+      "end:card-a",
+      "start:card-b",
+      "end:card-b",
+    ]);
+  });
+
+  it("continues draining queued saves for a session after a failed save", async () => {
+    let rejectFirst!: (reason?: unknown) => void;
+    const firstDone = new Promise<void>((_, reject) => {
+      rejectFirst = reject;
+    });
+
+    record.mockImplementationOnce(async () => {
+      await firstDone;
+      return {} as Awaited<
+        ReturnType<typeof putV2RecordCredentialPicksForThisChat>
+      >;
+    });
+    record.mockResolvedValueOnce(
+      {} as Awaited<ReturnType<typeof putV2RecordCredentialPicksForThisChat>>,
+    );
+
+    const first = reportCredentialPicks("session-1", {
+      credentials: { id: "cred-a", provider: "github" },
+    });
+    const second = reportCredentialPicks("session-1", {
+      credentials: { id: "cred-b", provider: "github" },
+    });
+
+    rejectFirst(new Error("network"));
+    await Promise.all([first, second]);
+
+    expect(record).toHaveBeenCalledTimes(2);
+    expect(record).toHaveBeenNthCalledWith(2, "session-1", {
+      selections: { github: "cred-b" },
+    });
+  });
+
+  it("does not block saves for different chat sessions on each other", async () => {
+    let resolveSession1!: () => void;
+    const session1Done = new Promise<void>((resolve) => {
+      resolveSession1 = resolve;
+    });
+
+    record.mockImplementationOnce(async () => {
+      await session1Done;
+      return {} as Awaited<
+        ReturnType<typeof putV2RecordCredentialPicksForThisChat>
+      >;
+    });
+    record.mockResolvedValueOnce(
+      {} as Awaited<ReturnType<typeof putV2RecordCredentialPicksForThisChat>>,
+    );
+
+    const first = reportCredentialPicks("session-1", {
+      credentials: { id: "cred-a", provider: "github" },
+    });
+    const second = reportCredentialPicks("session-2", {
+      credentials: { id: "cred-b", provider: "github" },
+    });
+
+    await second;
+    expect(record).toHaveBeenCalledTimes(2);
+    expect(record).toHaveBeenNthCalledWith(2, "session-2", {
+      selections: { github: "cred-b" },
+    });
+
+    resolveSession1();
+    await first;
+  });
 });

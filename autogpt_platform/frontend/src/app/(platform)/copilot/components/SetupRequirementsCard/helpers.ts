@@ -379,9 +379,19 @@ export function buildCredentialSelections(
 }
 
 /**
+ * Per-session tail promise so picks from different connect cards in the same
+ * chat reach the backend one at a time in pick order, instead of racing and
+ * letting a slower earlier write overwrite a later pick.
+ */
+const pendingPickSaves = new Map<string, Promise<void>>();
+
+/**
  * Tell the backend which accounts were chosen, before the reply that re-runs
  * the tool. The tools use exactly these for the rest of the chat; without them
  * they would match on their own and could run on a different account.
+ *
+ * Saves for the same chat session are serialized in call order across all
+ * connect cards; saves for different sessions run independently.
  *
  * Failure is swallowed on purpose: with nothing recorded the backend asks
  * again rather than guessing, so the worst case is a second card.
@@ -396,11 +406,22 @@ export async function reportCredentialPicks(
 ): Promise<void> {
   const selections = buildCredentialSelections(inputCredentials, fields);
   if (!sessionID || Object.keys(selections).length === 0) return;
-  try {
-    await putV2RecordCredentialPicksForThisChat(sessionID, { selections });
-  } catch {
-    // See above.
-  }
+
+  const previous = pendingPickSaves.get(sessionID) ?? Promise.resolve();
+  const current = previous.then(async () => {
+    try {
+      await putV2RecordCredentialPicksForThisChat(sessionID, { selections });
+    } catch {
+      // See above.
+    }
+  });
+  const tracked = current.finally(() => {
+    if (pendingPickSaves.get(sessionID) === tracked) {
+      pendingPickSaves.delete(sessionID);
+    }
+  });
+  pendingPickSaves.set(sessionID, tracked);
+  await tracked;
 }
 
 export function checkCanRun(
