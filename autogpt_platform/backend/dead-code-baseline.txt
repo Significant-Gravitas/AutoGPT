@@ -45,7 +45,6 @@ backend/backend/copilot/tools/recording_skill.py: function _value_steps
 backend/backend/data/auth/api_key.py: function has_permission
 backend/backend/data/execution.py: method without_activity_features
 backend/backend/data/org_credit.py: class _BalanceResult
-backend/backend/data/partial_types.py: class StoreAgentWithRank
 backend/backend/data/subscription_activation_invoice.py: class TaxAmount
 backend/backend/integrations/scoped_credentials.py: function get_scoped_credentials
 backend/backend/monitoring/instrumentation.py: function record_api_key_usage
