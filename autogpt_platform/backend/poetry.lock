@@ -2510,14 +2510,14 @@ google = ["google-api-python-client (>=2.0.0)", "google-auth (>=2.0.0)"]
 
 [[package]]
 name = "gravitasml"
-version = "0.1.4"
+version = "0.1.5"
 description = ""
 optional = false
 python-versions = "<4.0,>=3.10"
 groups = ["main"]
 files = [
-    {file = "gravitasml-0.1.4-py3-none-any.whl", hash = "sha256:671a18b11d3d8a0e270c6a80c72cd058458b18d5ef7560d00010e962ab1bca74"},
-    {file = "gravitasml-0.1.4.tar.gz", hash = "sha256:35d0d9fec7431817482d53d9c976e375557c3e041d1eb6928e809324a8c866e3"},
+    {file = "gravitasml-0.1.5-py3-none-any.whl", hash = "sha256:3a2e259d5336c0e68c758df942c14d5ab3f3eb57f43be85c4f3bc6ab68833446"},
+    {file = "gravitasml-0.1.5.tar.gz", hash = "sha256:e618125d10ed5970b3c5bfba54b58e51d5fc5019df8e00689a6507a9d436fa0f"},
 ]
 
 [package.dependencies]
@@ -8660,4 +8660,4 @@ cffi = ["cffi (>=1.17,<2.0) ; platform_python_implementation != \"PyPy\" and pyt
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "a0cbac4a1441136272d6e4d0c6c7e14f1231dd79e77f8f1d03dfd38c28e99951"
+content-hash = "685b67e0ee7fc45dd044de410145b301410e810d119737d4944b5b05b4618b82"

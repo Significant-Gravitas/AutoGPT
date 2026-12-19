@@ -67,7 +67,9 @@ def _tag_name(raw: str) -> str:
     name = raw.strip()
     if not name:
         raise ValueError("Empty XML tag.")
-    if "/" in name:
+    # gravitasml reads "|" in an opening tag as the start of a filter list
+    # ("<a|no_parse>"), which is not XML, so the block refuses it.
+    if "/" in name or "|" in name:
         raise ValueError(f"Invalid XML tag name: <{name}>")
     return name
 
@@ -169,9 +171,10 @@ class XMLParserBlock(Block):
         """Reject malformed or deeply nested tags in one linear pass and return
         the input rewritten for gravitasml.
 
-        gravitasml's tokenizer searches to the end of the remaining input for
-        every unmatched ``<``. Ensuring every opener has one nearby closing
-        ``>`` prevents that quadratic path before the tokenizer runs.
+        Every ``<`` must start a comment or a complete tag of at most
+        MAX_XML_TAG_LENGTH characters, and elements may nest at most
+        MAX_XML_DEPTH deep. gravitasml would instead skip a ``<`` that starts
+        no tag and drop it from the text without an error.
 
         gravitasml has no self-closing tags or attributes: ``<x/>`` is turned
         into text and attributes end up in the tag name. Self-closing tags are
