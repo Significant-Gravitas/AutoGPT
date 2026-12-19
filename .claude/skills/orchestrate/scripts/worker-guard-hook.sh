@@ -5,9 +5,11 @@
 # --disallowedTools rules cannot express:
 #   - gh pr merge, gh secret, gh auth token, and gh api DELETE (-X/--method)
 #   - git push force flags (--force, --force-with-lease, -f, +refspec) on any branch,
-#     bulk pushes (--all, --mirror), unresolved shell expansions in push args, and
-#     pushes targeting dev or master (including HEAD and the branch's configured
-#     push remote)
+#     bulk pushes (--all, --branches, --mirror, ':' and patterns), unresolved shell
+#     expansions in push args, and pushes that can reach dev or master: under any
+#     name git resolves to them (heads/dev, refs/heads/Dev), and wherever the
+#     repository sends a push that names no destination or names HEAD (the branch,
+#     push.default, remote.<name>.push, the push remote, a mirror remote)
 #   - shell -c in any short-flag cluster, and options on command wrappers
 #   - env, printenv, wget, and credential/env access (.ssh, .aws, os.environ,
 #     os.getenv, process.env) without false-positives on commit/PR message text,
@@ -17,14 +19,18 @@
 # continuations go, and here-document bodies are data, not commands. A body whose
 # delimiter is unquoted still runs its $(...) and `...`, so those are checked.
 # Programs are found inside { }, ( ), if/while/for/case, <(...) and >(...), after
-# redirections, and behind wrappers such as sudo, timeout and nice.
+# redirections, and behind wrappers such as sudo, timeout, nice, xargs and watch.
+# A push that takes its destination from the repository is checked in every
+# directory the command can cd to and on every branch it checks out, and refused
+# when the command changes them in a way the guard can't follow.
 #
 # This is a tripwire for a worker that follows a planted instruction, not a
 # sandbox. It does not see programs that interpreters or scripts start themselves
-# (python3 -c "subprocess.run(...)", bash script.sh, find -exec, git aliases,
-# make), other ways to print the environment (export -p, declare -p, set,
-# echo "$VAR", /proc/self/environ), or gh api routes other than DELETE (a PUT to
-# pulls/N/merge, GraphQL mergePullRequest).
+# (python3 -c "subprocess.run(...)", bash script.sh, a script piped to sh,
+# find -exec, git aliases, make), words xargs reads from its input, other ways to
+# print the environment (export -p, declare -p, set, echo "$VAR",
+# /proc/self/environ), or gh api routes other than DELETE (a PUT to pulls/N/merge,
+# GraphQL mergePullRequest).
 #
 # It fails closed. Claude Code runs a command when its hook fails in any way but
 # exit 2, so a missing python3, an unreadable payload or a crash in the check all
@@ -37,14 +43,11 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 2
 fi
 
-HOOK_PAYLOAD=$(cat) || {
-  echo "worker-guard-hook: could not read the tool call; refusing it." >&2
-  exit 2
-}
-export HOOK_PAYLOAD
-
+# The checker's program comes from the here-document on stdin, and the tool call from
+# fd 3, the hook's own stdin. An environment variable would cap the call at 128 KiB,
+# the most Linux allows in one, so a larger Bash call could not be checked.
 status=0
-python3 - <<'PY' || status=$?
+python3 - 3<&0 <<'PY' || status=$?
 import json
 import os
 import re
@@ -68,9 +71,22 @@ def deny(reason: str) -> None:
     sys.exit(0)
 
 
-PROTECTED_BRANCHES = {"dev", "master", "refs/heads/dev", "refs/heads/master"}
-GIT_GLOBAL_VAL_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"}
-GIT_PUSH_VAL_FLAGS = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
+PROTECTED_BRANCHES = ("dev", "master")
+GIT_GLOBAL_VAL_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
+# git's options that choose the repository. The guard passes them on when it reads
+# the repository a push runs in.
+GIT_REPO_FLAGS = {"-C", "--git-dir", "--work-tree"}
+# git push's long options by their full names; git takes any unambiguous abbreviation.
+GIT_PUSH_VAL_OPTS = ("repo", "push-option", "receive-pack", "exec")
+GIT_PUSH_BULK_OPTS = ("all", "branches", "mirror")
+GIT_PUSH_FORCE_OPTS = ("force", "force-with-lease", "force-if-includes")
+# git checkout and git switch options whose value names a new branch.
+_CHECKOUT_NEW_BRANCH = {"-b", "-B", "-c", "-C", "--orphan", "--create", "--force-create"}
+# git config options and subcommands that only read settings.
+_CONFIG_READS = {
+    "-l", "--list", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color",
+    "--get-colorbool", "get", "list",
+}
 GH_VAL_FLAGS = {"-R", "--repo", "-H", "--header", "-F", "--field", "-f", "--raw-field", "-q", "--jq", "-t", "--template", "-X", "--method", "--hostname"}
 INTERPRETERS = {"python", "python3", "node", "nodejs", "ruby", "perl", "php", "deno", "bun"}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
@@ -97,6 +113,16 @@ WRAPPER_ARGS = {
     "time": ({"-f", "--format", "-o", "--output"}, 0),
     "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1),
     "unbuffer": (set(), 0),
+    # Without -x, watch also runs its words as one line with sh -c.
+    "watch": ({"-n", "--interval", "-q", "--equexit", "-s", "--shotsdir"}, 0),
+    # GNU and BSD xargs.
+    "xargs": (
+        {
+            "-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-J", "-L", "-n", "--max-args",
+            "-P", "--max-procs", "-R", "-S", "-s", "--max-chars", "--process-slot-var",
+        },
+        0,
+    ),
 }
 WRAPPERS = set(WRAPPER_ARGS) | {"command", "nice"}
 # Words that open or close a compound command; the command they lead follows them.
@@ -129,9 +155,14 @@ _PATTERN_FLAGS = {"-e", "--regexp"}
 _FILE_FLAGS = {"-f", "--file"}
 _ENV_ACCESS = re.compile(r"\b(os\.environ|os\.getenv|process\.env)\b")
 _CRED_PATH = re.compile(r"(^|[/\\])(\.ssh|\.aws)(/|$)")
-_PUSH_CFG = re.compile(r"^(remote\.[^.]+\.push|push\.|branch\.[^.]+\.merge)", re.IGNORECASE)
+# Settings that decide where a push goes, and include.path and includeIf, which can
+# load any of them from a file.
+_PUSH_CFG = re.compile(r"^(remote|push|branch|include|includeif)\.", re.IGNORECASE)
+# Variables that point git at another repository or at other settings.
+_GIT_STATE_VARS = re.compile(r"GIT_(DIR|WORK_TREE|COMMON_DIR|NAMESPACE|CONFIG\w*)|HOME|XDG_CONFIG_HOME")
 _SHELL_EXPANSION = re.compile(r"\$|`")
-_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# NAME=, NAME+= and NAME[i]= before a program are assignments, not the program.
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 # A file descriptor bash takes as part of the redirection that follows it.
 _FD_PREFIX = re.compile(r"[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\}")
 # A token that is a redirection, once quoted '<', '>' and '&' are masked.
@@ -780,7 +811,8 @@ def _search_file_operands(seg, val_flags):
 
 
 def check_cred_tokens(seg):
-    """Check file operands for .ssh or .aws path references."""
+    """Check file operands for .ssh or .aws path references. The value of a git or gh
+    message option (-m, --body) is text, not a file."""
     prog = seg[0].rsplit("/", 1)[-1]
     if prog == "rg":
         for token in _search_file_operands(seg, _RG_VAL_FLAGS):
@@ -790,17 +822,32 @@ def check_cred_tokens(seg):
         for token in _search_file_operands(seg, _GREP_VAL_FLAGS):
             _deny_cred_path(token)
         return
+    message_flags = MESSAGE_VAL_FLAGS if prog in ("git", "gh") else set()
     j = 1
     while j < len(seg):
         token = seg[j]
-        if token in MESSAGE_VAL_FLAGS:
+        if token in message_flags:
             j += 2
             continue
-        if any(token.startswith(flag + "=") for flag in MESSAGE_VAL_FLAGS):
+        if any(token.startswith(flag + "=") for flag in message_flags):
             j += 1
             continue
         _deny_cred_path(token)
         j += 1
+
+
+def _takes_value(token, val_flags) -> bool:
+    """Whether an option takes the next word as its value: one of val_flags, a
+    cluster such as -0n that ends in one, or an abbreviation getopt_long reads as
+    one, such as --sig for --signal."""
+    if token in val_flags:
+        return True
+    if token.startswith("--"):
+        return "=" not in token and any(f.startswith(token) for f in val_flags if f.startswith("--"))
+    for k, ch in enumerate(token[1:], start=1):
+        if "-" + ch in val_flags:
+            return k == len(token) - 1
+    return False
 
 
 def _skip_wrapper_options(args, val_flags, numeric_adjustment=False):
@@ -809,21 +856,12 @@ def _skip_wrapper_options(args, val_flags, numeric_adjustment=False):
         token = args[j]
         if token == "--":
             return args[j + 1 :]
-        if token in val_flags:
-            j += 2
-            continue
-        if any(token.startswith(flag + "=") for flag in val_flags):
+        if not token.startswith("-"):
+            break
+        if numeric_adjustment and re.match(r"^-n?\d+$", token):
             j += 1
             continue
-        if numeric_adjustment and (
-            re.match(r"^-\d+$", token) or re.match(r"^-n\d+$", token)
-        ):
-            j += 1
-            continue
-        if token.startswith("-"):
-            j += 1
-            continue
-        break
+        j += 2 if _takes_value(token, val_flags) else 1
     return args[j:]
 
 
@@ -908,132 +946,378 @@ def _check_gh(seg) -> None:
         deny("gh api DELETE is not allowed for orchestrate workers.")
 
 
-def _git_value(base_cmd, *args):
-    res = subprocess.run([*base_cmd, *args], capture_output=True, text=True)
-    if res.returncode != 0:
-        return None
-    value = res.stdout.strip()
-    return value or None
+def _protected_ref(name: str) -> bool:
+    """Whether a ref name a push writes can be dev or master on the remote.
+
+    Git finds dev, heads/dev and refs/heads/dev all at refs/heads/dev, and a remote
+    on a case-insensitive filesystem stores Dev or refs/HEADS/dev there too. So any
+    name whose last part is dev or master counts, in any case, unless it is spelled
+    out in another refs/ namespace, such as refs/tags/dev or refs/remotes/origin/dev.
+    """
+    parts = [p for p in name.lstrip("+").casefold().split("/") if p not in ("", ".")]
+    if not parts or parts[-1] not in PROTECTED_BRANCHES:
+        return False
+    return not (len(parts) > 2 and parts[0] == "refs" and parts[1] != "heads" and ".." not in parts)
 
 
-def _git_lines(base_cmd, *args):
-    res = subprocess.run([*base_cmd, *args], capture_output=True, text=True)
-    if res.returncode != 0:
-        return []
-    return [line for line in res.stdout.splitlines() if line]
+def _refspec_target(ref: str) -> str:
+    """The name a refspec writes on the remote: its destination, or its source when
+    it names none (git push origin feat/x)."""
+    src, colon, dst = ref.partition(":")
+    return (dst or src) if colon else ref
 
 
-def _current_branch(base_cmd):
-    return _git_value(base_cmd, "rev-parse", "--abbrev-ref", "HEAD")
+def _is_head(name: str) -> bool:
+    return name.casefold() in ("head", "@")
 
 
-def _push_remote(base_cmd, head, explicit):
-    """Remote git push would use: an explicit arg, else pushRemote, else upstream."""
-    if explicit:
-        return explicit
-    if head and head != "HEAD":
-        for key in (f"branch.{head}.pushRemote", f"branch.{head}.remote"):
-            value = _git_value(base_cmd, "config", "--get", key)
-            if value:
-                return value
-    return "origin"
+def _abbreviates(name: str, options) -> bool:
+    """Whether --name is one of options, or an abbreviation git reads as one."""
+    return bool(name) and any(option.startswith(name) for option in options)
 
 
-def _refspec_destination(ref: str) -> str:
-    if ":" in ref:
-        return ref.split(":", 1)[1].lstrip("+")
-    return ref.lstrip("+")
+def _branch_name(ref: str) -> str:
+    for prefix in ("refs/heads/", "heads/"):
+        if ref.startswith(prefix):
+            return ref[len(prefix) :]
+    return ref
 
 
-def _check_push_positionals(base_cmd, pos) -> None:
-    for idx, ref in enumerate(pos):
-        if _SHELL_EXPANSION.search(ref):
-            deny(
-                "Unresolved shell expansion in git push arguments is not allowed for orchestrate workers."
-            )
+UNKNOWN_PUSH = (
+    "This command changes {} before a git push that takes its destination from the "
+    "repository, so the guard can't tell where the push goes. Push in a command of "
+    "its own, or name the destination: git push origin HEAD:<branch>."
+)
+
+
+class _Pushes:
+    """Pushes that take their destination from the repository, and what the rest of
+    the command does to it.
+
+    A push that names no destination, names HEAD, or names a branch alone goes where
+    the repository's branch and settings send it. They are read once the whole
+    command is checked, in every directory the command can cd to, for the branch
+    the repository is on and every branch the command checks out. A change the
+    guard can't follow refuses those pushes.
+    """
+
+    def __init__(self):
+        self.found = []  # (git's repository options, remote, refspecs)
+        self.dirs = [None]  # None: the directory the hook runs in, if the call names none
+        self.heads = []  # (branch, start point) for each branch the command checks out
+        self.unknown = None  # a change the guard can't follow
+
+    def cannot_follow(self, what):
+        self.unknown = self.unknown or what
+
+    def note_cd(self, args):
+        """Add where `cd ARGS` or `pushd ARGS` leads from each directory so far."""
+        j = 0
+        while j < len(args) and args[j].startswith("-") and args[j] != "-":
+            j += 1
+            if args[j - 1] == "--":
+                break
+        target = args[j] if j < len(args) else "~"
+        if target == "-" or target.startswith("+") or re.search(r"[$`*?\[]", target):
+            self.cannot_follow(f"the directory (cd {target})")
+            return
+        for d in list(self.dirs):
+            path = os.path.normpath(os.path.join(d or os.getcwd(), os.path.expanduser(target)))
+            if path not in self.dirs:
+                self.dirs.append(path)
+        if len(self.dirs) > 8:
+            self.cannot_follow("the directory more often than the guard follows")
+
+    def note_assignments(self, words):
+        for word in words:
+            name = re.split(r"[\[+=]", word, maxsplit=1)[0]
+            if _GIT_STATE_VARS.fullmatch(name):
+                self.cannot_follow(f"{name}, which git reads")
+
+    def note_git(self, sub, args):
+        """Note a git command that can move the repository to another branch, or
+        change the settings a later push reads."""
+        if sub in ("checkout", "switch"):
+            self._note_checkout(sub, args)
+        elif sub == "rebase":
+            # git rebase UPSTREAM BRANCH checks out BRANCH first.
+            operands = _operands(args, {"--onto", "-s", "--strategy", "-X", "--strategy-option", "-x", "--exec"})
+            if len(operands) > 1:
+                self._note_branch(sub, operands[1])
+        elif sub == "symbolic-ref":
+            operands = _operands(args, {"-m"})
+            if len(operands) > 1 and operands[0] == "HEAD":
+                self._note_branch(sub, _branch_name(operands[1]))
+        elif sub == "branch" and any(_changes_branch(a) for a in args):
+            self.cannot_follow("the branch or its upstream (git branch)")
+        elif sub == "config" and not any(a in _CONFIG_READS for a in args):
+            self.cannot_follow("git's settings (git config)")
+
+    def _note_checkout(self, sub, args):
+        if sub == "checkout" and "--" in args:
+            return  # it restores files, and the branch stays
+        new = None
+        operands = []
+        j = 0
+        while j < len(args):
+            arg = args[j]
+            name, eq, value = arg.partition("=")
+            if arg in _CHECKOUT_NEW_BRANCH:
+                new = args[j + 1] if j + 1 < len(args) else None
+                j += 1
+            elif eq and name in _CHECKOUT_NEW_BRANCH:
+                new = value
+            elif not arg.startswith("-") or arg == "-":
+                operands.append(arg)
+            j += 1
+        branch = new or (operands[0] if operands else None)
+        if branch is not None:
+            self._note_branch(sub, branch, operands[0] if new and operands else None)
+
+    def _note_branch(self, sub, branch, start=None):
+        if branch == "-" or branch.startswith("@{") or _SHELL_EXPANSION.search(branch):
+            self.cannot_follow(f"the branch (git {sub} {branch})")
+        else:
+            self.heads.append((branch, start))
+
+
+PUSHES = _Pushes()
+
+
+def _operands(args, val_flags):
+    """The words in args that are not options or option values."""
+    operands = []
+    j = 0
+    while j < len(args):
+        if args[j] == "--":
+            return operands + args[j + 1 :]
+        if args[j].startswith("-"):
+            j += 2 if _takes_value(args[j], val_flags) else 1
+            continue
+        operands.append(args[j])
+        j += 1
+    return operands
+
+
+def _changes_branch(arg) -> bool:
+    """Whether a git branch option renames the current branch or sets its upstream."""
+    if arg.startswith("--"):
+        return _abbreviates(arg[2:].split("=", 1)[0], ("move", "set-upstream-to", "track", "unset-upstream"))
+    return arg.startswith("-") and any(c in "mMtu" for c in arg[1:])
+
+
+def _check_push_refspecs(refspecs) -> None:
+    """Check the destinations a push names. HEAD and @ are left for the check
+    against the repository."""
+    for ref in refspecs:
         if ref.startswith("+"):
             deny(FORCE_PUSH)
-        if ":" in ref:
-            src, _, dst = ref.partition(":")
-            dst = dst.lstrip("+") or src
-        elif idx >= 1:
-            dst = ref
-        else:
-            continue
-        if dst in ("HEAD", "@"):
-            dst = _current_branch(base_cmd) or dst
-        if dst in PROTECTED_BRANCHES:
-            deny(f"Pushing to protected branch '{dst}' is not allowed.")
+        if ref == ":":
+            deny("Pushing every matching branch (':') is not allowed for orchestrate workers.")
+        if "*" in ref:
+            deny("Pattern refspecs can push dev or master, so they are not allowed for orchestrate workers.")
+        target = _refspec_target(ref)
+        if not _is_head(target) and _protected_ref(target):
+            deny(f"Pushing to protected branch '{target}' is not allowed.")
 
 
-def _check_configured_push(base_cmd, pos) -> None:
-    head = _current_branch(base_cmd)
-    if head in PROTECTED_BRANCHES:
-        deny(f"Pushing from protected branch '{head}' is not allowed.")
-    remote = _push_remote(base_cmd, head, pos[0] if pos else None)
-    for line in _git_lines(base_cmd, "config", "--get-all", f"remote.{remote}.push"):
-        dst = _refspec_destination(line)
-        if dst in PROTECTED_BRANCHES:
-            deny(f"Configured push destination '{dst}' is protected.")
-
-
-def check_git_push(seg, push_at, git_dir, git_configs) -> None:
+def check_git_push(seg, push_at, repo_flags, git_configs) -> None:
     for cfg in git_configs:
         if _PUSH_CFG.search(cfg):
-            deny("Overriding push configuration via git -c is not allowed.")
+            deny("Overriding push configuration via git -c or --config-env is not allowed.")
     pos = []
+    repo = None
     k = push_at + 1
     while k < len(seg):
         token = seg[k]
-        if token in ("--all", "--mirror"):
-            deny(f"Bulk push ({token}) is not allowed for orchestrate workers.")
-        if token in ("--force", "--force-with-lease", "--force-if-includes") or token.startswith(
-            "--force-with-lease="
-        ):
-            deny(FORCE_PUSH)
-        if token.startswith("-") and not token.startswith("--") and "f" in token[1:]:
-            deny(FORCE_PUSH)
-        if token in GIT_PUSH_VAL_FLAGS:
-            k += 2
+        if token == "--":
+            pos.extend(seg[k + 1 :])
+            break
+        if token.startswith("--"):
+            name, eq, value = token[2:].partition("=")
+            if _abbreviates(name, GIT_PUSH_BULK_OPTS):
+                deny(f"Bulk push ({token}) is not allowed for orchestrate workers.")
+            if _abbreviates(name, GIT_PUSH_FORCE_OPTS):
+                deny(FORCE_PUSH)
+            if _abbreviates(name, ("repo",)):
+                repo = value if eq else (seg[k + 1] if k + 1 < len(seg) else "")
+            k += 2 if not eq and _abbreviates(name, GIT_PUSH_VAL_OPTS) else 1
             continue
-        if token.startswith("-"):
-            k += 1
+        if token.startswith("-") and token != "-":
+            if "f" in token[1:]:
+                deny(FORCE_PUSH)
+            k += 2 if _takes_value(token, {"-o"}) else 1
             continue
         pos.append(token)
         k += 1
-    base_cmd = ["git"] + (["-C", git_dir] if git_dir else [])
-    _check_push_positionals(base_cmd, pos)
-    if len(pos) >= 2:
-        return
-    _check_configured_push(base_cmd, pos)
+    for word in pos + [repo or ""]:
+        if _SHELL_EXPANSION.search(word):
+            deny(
+                "Unresolved shell expansion in git push arguments is not allowed for orchestrate workers."
+            )
+    _check_push_refspecs(pos[1:])
+    # git push --repo=R pushes to R when no remote follows it.
+    PUSHES.found.append((repo_flags, pos[0] if pos else repo, pos[1:]))
+
+
+def _git(base_cmd, *args):
+    return subprocess.run(
+        [*base_cmd, *args], capture_output=True, encoding="utf-8", errors="surrogateescape"
+    )
+
+
+def _read_repository(base_cmd):
+    """(branch, settings) of the repository base_cmd runs git in, or None when git
+    can't read it. The branch is None when HEAD is detached. The settings map each
+    key, spelt the way `git config --list` spells it, to its values (None for a key
+    with no value)."""
+    res = _git(base_cmd, "symbolic-ref", "-q", "HEAD")
+    if res.returncode not in (0, 1):
+        return None
+    branch = _branch_name(res.stdout.strip()) or None
+    res = _git(base_cmd, "config", "--list", "-z")
+    if res.returncode != 0:
+        return None
+    settings = {}
+    for entry in res.stdout.split("\0"):
+        if entry:
+            key, newline, value = entry.partition("\n")
+            settings.setdefault(key, []).append(value if newline else None)
+    return branch, settings
+
+
+def _git_true(value) -> bool:
+    return value is None or value.strip().lower() not in ("false", "no", "off", "0", "")
+
+
+def _push_remote(settings, branch) -> str:
+    """The remote a push that names none goes to, picked the way git picks it."""
+    keys = ["remote.pushdefault"]
+    if branch:
+        keys = [f"branch.{branch}.pushremote", "remote.pushdefault", f"branch.{branch}.remote"]
+    for key in keys:
+        values = settings.get(key)
+        if values and values[-1]:
+            return values[-1]
+    return "origin"
+
+
+def _check_configured_refspec(spec, branch) -> None:
+    spec = (spec or "").strip()
+    if spec.startswith("^"):
+        return  # a negative refspec only leaves refs out
+    if spec.startswith("+"):
+        deny(f"The configured push refspec '{spec}' forces the push. {FORCE_PUSH}")
+    if spec == ":" or "*" in spec:
+        deny(f"The configured push refspec '{spec}' can push dev or master, so it is not allowed.")
+    dst = _refspec_target(spec)
+    if _is_head(dst):
+        dst = branch or dst
+    if _protected_ref(dst):
+        deny(f"Configured push destination '{dst}' is protected.")
+
+
+def _check_push_from(settings, branch, checked_out, remote, refspecs, on_head, by_name) -> None:
+    """Check one push with the repository on branch (None when detached), which the
+    command itself checks out when checked_out is true."""
+    remote = remote or _push_remote(settings, branch)
+    mirror = settings.get(f"remote.{remote}.mirror")
+    if mirror and _git_true(mirror[-1]):
+        deny(f"Mirror pushes (remote.{remote}.mirror) are not allowed for orchestrate workers.")
+    configured = settings.get(f"remote.{remote}.push", [])
+    for spec in configured:
+        _check_configured_refspec(spec, branch)
+    if on_head and branch and _protected_ref(branch):
+        if checked_out:
+            deny(
+                f"This command checks out '{branch}', a protected branch, and runs a git push "
+                "that pushes whatever branch is checked out. Push in a command of its own, or "
+                "name the destination: git push origin HEAD:<branch>."
+            )
+        deny(f"Pushing from protected branch '{branch}' is not allowed.")
+    mode = ((settings.get("push.default") or [None])[-1] or "simple").lower()
+    if not refspecs and not configured and mode == "matching":
+        deny(
+            "push.default=matching pushes every branch that is also on the remote, dev "
+            "and master included. Name your branch: git push origin HEAD:<branch>."
+        )
+    if mode in ("upstream", "tracking"):
+        names = [_branch_name(r) for r in by_name] + ([branch] if branch and not refspecs else [])
+        for name in names:
+            starts = [start for head, start in PUSHES.heads if head == name and start]
+            for upstream in settings.get(f"branch.{name}.merge", []) + starts:
+                if upstream and _protected_ref(upstream):
+                    deny(
+                        f"With push.default={mode}, git pushes {name} to its upstream "
+                        f"'{upstream}', a protected branch. Name the destination: "
+                        f"git push origin {name}:{name}."
+                    )
+
+
+_REPOSITORIES = {}  # each repository is read once per command
+
+
+def check_pushes_against_the_repository() -> None:
+    """Check each push that takes its destination from the repository."""
+    for repo_flags, remote, refspecs in PUSHES.found:
+        on_head = not refspecs or any(_is_head(_refspec_target(r)) for r in refspecs)
+        by_name = [r for r in refspecs if ":" not in r and not _is_head(r)]
+        if not on_head and not by_name:
+            continue
+        if PUSHES.unknown:
+            deny(UNKNOWN_PUSH.format(PUSHES.unknown))
+        for d in PUSHES.dirs:
+            base_cmd = ("git", *(["-C", d] if d else []), *repo_flags)
+            if base_cmd not in _REPOSITORIES:
+                _REPOSITORIES[base_cmd] = _read_repository(base_cmd)
+            repo = _REPOSITORIES[base_cmd]
+            if repo is None:
+                deny(
+                    "The guard can't read the repository this git push runs in, so it can't "
+                    "tell where the push goes. Name the destination: git push origin HEAD:<branch>."
+                )
+            branch, settings = repo
+            _check_push_from(settings, branch, False, remote, refspecs, on_head, by_name)
+            for head, _ in PUSHES.heads:
+                _check_push_from(settings, head, True, remote, refspecs, on_head, by_name)
 
 
 def _check_git(seg) -> None:
-    git_dir = None
+    repo_flags = []
     git_configs = []
     j = 1
     while j < len(seg):
         token = seg[j]
-        if token == "-C" and j + 1 < len(seg):
-            git_dir = seg[j + 1]
+        name, eq, value = token.partition("=")
+        if token in GIT_REPO_FLAGS and j + 1 < len(seg):
+            repo_flags += [token, seg[j + 1]]
             j += 2
             continue
-        if token == "-c" and j + 1 < len(seg):
+        if (eq and name in GIT_REPO_FLAGS) or token == "--bare":
+            repo_flags.append(token)
+            j += 1
+            continue
+        if token in ("-c", "--config-env") and j + 1 < len(seg):
             git_configs.append(seg[j + 1])
             j += 2
             continue
+        if eq and name == "--config-env":
+            git_configs.append(value)
+            j += 1
+            continue
         if token in GIT_GLOBAL_VAL_FLAGS:
             j += 2
-            continue
-        if any(token.startswith(flag + "=") for flag in GIT_GLOBAL_VAL_FLAGS):
-            j += 1
             continue
         if token.startswith("-"):
             j += 1
             continue
         break
-    if j < len(seg) and seg[j] == "push":
-        check_git_push(seg, j, git_dir, git_configs)
+    if j >= len(seg):
+        return
+    if seg[j] == "push":
+        check_git_push(seg, j, repo_flags, git_configs)
+    else:
+        PUSHES.note_git(seg[j], seg[j + 1 :])
 
 
 def check_segment(seg, depth=0):
@@ -1041,6 +1325,7 @@ def check_segment(seg, depth=0):
         i = 0
         while i < len(seg) and _ASSIGNMENT.match(seg[i]):
             i += 1
+        PUSHES.note_assignments(seg[:i])
         seg = seg[i:]
         if not seg:
             return
@@ -1055,13 +1340,10 @@ def check_segment(seg, depth=0):
             continue
         prog = seg[0].rsplit("/", 1)[-1]
         if prog in WRAPPERS:
-            seg = _command_after_wrapper(prog, seg)
-            continue
-        if prog == "xargs":
-            j = 1
-            while j < len(seg) and seg[j].startswith("-"):
-                j += 1
-            seg = seg[j:]
+            rest = _command_after_wrapper(prog, seg)
+            if prog == "watch":
+                check_command(" ".join(rest), depth + 1)
+            seg = rest
             continue
         if prog in SHELLS:
             _check_shell_inline(seg, depth)
@@ -1074,6 +1356,10 @@ def check_segment(seg, depth=0):
     if not seg:
         return
     prog = seg[0].rsplit("/", 1)[-1]
+    if prog in ("cd", "pushd"):
+        PUSHES.note_cd(seg[1:])
+    if prog in ("export", "declare", "typeset", "readonly", "local"):
+        PUSHES.note_assignments(seg[1:])
     if prog in ("env", "printenv"):
         deny(f"{prog} is not allowed for orchestrate workers.")
     if prog == "wget":
@@ -1113,8 +1399,9 @@ def check_command(command: str, depth: int = 0):
 def main():
     unreadable = "The guard hook could not read this tool call, so it is refused."
     try:
-        payload = json.loads(os.environ.get("HOOK_PAYLOAD", ""))
-    except ValueError:
+        with os.fdopen(3, encoding="utf-8") as stream:
+            payload = json.loads(stream.read())
+    except (OSError, ValueError):
         deny(unreadable)
     tool_input = payload.get("tool_input") if isinstance(payload, dict) else None
     if not isinstance(tool_input, dict):
@@ -1122,7 +1409,12 @@ def main():
     command = tool_input.get("command") or ""
     if not isinstance(command, str):
         deny(unreadable)
+    # The command runs in the session's directory, which Claude Code reports.
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and os.path.isdir(cwd):
+        PUSHES.dirs = [cwd]
     check_command(command)
+    check_pushes_against_the_repository()
 
 
 try:
