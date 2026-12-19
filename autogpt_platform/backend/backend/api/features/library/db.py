@@ -869,8 +869,6 @@ async def update_agent_version_in_library(
             )
 
         if extra_fields:
-            # Applied here rather than by the caller so they can't survive a
-            # version change that ends up refused.
             await prisma.models.LibraryAgent.prisma(tx).update_many(
                 where={"id": library_agent.id, "userId": user_id},
                 data=extra_fields,
