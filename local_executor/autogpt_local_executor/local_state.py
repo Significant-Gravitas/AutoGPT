@@ -684,7 +684,46 @@ def _make_private(folder: Path) -> None:
             break
         at = at.parent
     for one in reversed(missing):
-        one.mkdir(mode=0o700, exist_ok=True)
+        _make_for_the_account(one)
+
+
+def _make_for_the_account(folder: Path) -> None:
+    """Make one folder for the account alone.
+
+    On Windows that is not `mkdir`'s mode, which gives a folder to its
+    owner alone: of what a program makes that was started as an
+    administrator, Windows calls the administrators' group the owner, and
+    the same account, started as any program is, has no way into such a
+    folder (windows_private). Where Windows won't make the folder for the
+    account by name, it is made by its mode, and the log says what that
+    can come to. Nothing leans on that way for who may open the folder: a
+    Python before 3.12.4 ignores the mode on Windows, and the folder then
+    has the entries of the folder above it."""
+    refused: OSError | None = None
+    if sys.platform == "win32":
+        from . import windows_private
+
+        try:
+            windows_private.make(folder)
+            return
+        except FileExistsError:
+            # A file is where the folder would be. That is no refusal to
+            # make it by name, and it is said as it is.
+            raise
+        except OSError as exc:
+            refused = exc
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if refused is not None:
+        # Said once the folder is there: where it could not be made either
+        # way (no folder above it, say), that error is the one to read.
+        logger.warning(
+            "Windows would not make %s for this account by name (%s), so it is made by "
+            "its mode: for its owner alone, where this Python gives the mode an effect on "
+            "Windows (3.12.4 and later). If this start was made as an administrator, a later "
+            "start without an administrator's rights may not be able to open the folder.",
+            folder,
+            refused,
+        )
 
 
 class AlreadyRunning(Exception):
