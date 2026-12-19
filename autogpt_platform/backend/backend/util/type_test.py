@@ -62,6 +62,14 @@ def test_non_integer_numeric_strings_keep_float_conversion(value: str, expected:
     assert convert(value, int) == expected
 
 
+@pytest.mark.parametrize(
+    "value", ["9007199254740993", "-9007199254740993", "9223372036854775807"]
+)
+def test_integer_string_conversion_preserves_precision(value: str):
+    assert convert(value, int) == int(value)
+    assert convert({"id": value}, dict[str, int]) == {"id": int(value)}
+
+
 def test_type_conversion():
     assert convert(5.5, int) == 5
     assert convert("5.5", int) == 5
