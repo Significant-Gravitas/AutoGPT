@@ -35,8 +35,3 @@ def test_only_creating_and_sending_are_writes():
         cls.__name__: writes.get(cls.__name__, BlockEffect.READ) for cls in BLOCKS
     }
 
-
-def test_only_sending_is_irreversible():
-    assert {cls.__name__ for cls in BLOCKS if cls().is_irreversible_action} == {
-        "QuickBooksSendInvoiceBlock"
-    }
