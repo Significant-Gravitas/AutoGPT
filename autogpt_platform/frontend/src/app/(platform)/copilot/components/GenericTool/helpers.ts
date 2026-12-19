@@ -190,6 +190,9 @@ function getInputSummary(toolName: string, input: unknown): string | null {
   }
 }
 
+// A pasted script can run to thousands of lines; the hover shows the start.
+export const MAX_HOVER_CHARS = 2000;
+
 export function truncate(text: string, maxLen: number): string {
   if (text.length <= maxLen) return text;
   return text.slice(0, maxLen).trimEnd() + "\u2026";

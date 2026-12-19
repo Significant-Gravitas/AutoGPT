@@ -26,6 +26,7 @@ import {
   extractToolName,
   getAnimationText,
   getToolCategory,
+  MAX_HOVER_CHARS,
   truncate,
 } from "./helpers";
 import {
@@ -58,9 +59,6 @@ import {
 interface Props {
   part: ToolUIPart;
 }
-
-// A pasted script can run to thousands of lines; the hover shows the start.
-const MAX_HOVER_CHARS = 2000;
 
 function RenderMedia({
   value,
@@ -860,7 +858,7 @@ export function GenericTool({ part }: Props) {
               <TooltipContent
                 side="top"
                 align="start"
-                className="max-h-64 max-w-md break-all whitespace-pre-wrap"
+                className="max-w-md break-all whitespace-pre-wrap"
                 data-testid="tool-full-text"
               >
                 {truncate(fullText, MAX_HOVER_CHARS)}

@@ -1,0 +1,59 @@
+"use client";
+
+import { useRef, useState, type ReactNode } from "react";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipPortal,
+  TooltipTrigger,
+} from "@/components/atoms/Tooltip/BaseTooltip";
+import { MAX_HOVER_CHARS, truncate } from "../GenericTool/helpers";
+
+/** Whether anything inside *el* is wider than its box, i.e. cut by an
+ *  ellipsis. Row labels are cut by CSS, so only the browser knows. */
+export function isVisuallyCut(el: HTMLElement | null): boolean {
+  if (!el) return false;
+  return [el, ...Array.from(el.querySelectorAll<HTMLElement>("*"))].some(
+    (node) => node.scrollWidth > node.clientWidth,
+  );
+}
+
+interface Props {
+  /** The whole line, shown on hover. */
+  text: string;
+  /** The line was already cut in code, so the hover always has more to show. */
+  alwaysCut?: boolean;
+  children: ReactNode;
+}
+
+/** Shows a row's whole line on hover, only when the line is cut, so a short
+ *  line doesn't repeat itself in a tooltip. The row keeps its inline text. */
+export function HoverFullText({ text, alwaysCut = false, children }: Props) {
+  const triggerRef = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+
+  return (
+    <Tooltip
+      open={open}
+      onOpenChange={(next) =>
+        setOpen(next && (alwaysCut || isVisuallyCut(triggerRef.current)))
+      }
+    >
+      <TooltipTrigger asChild>
+        <span ref={triggerRef} className="inline-flex max-w-full min-w-0">
+          {children}
+        </span>
+      </TooltipTrigger>
+      <TooltipPortal>
+        <TooltipContent
+          side="top"
+          align="start"
+          className="max-w-md break-all whitespace-pre-wrap"
+          data-testid="tool-full-text"
+        >
+          {truncate(text, MAX_HOVER_CHARS)}
+        </TooltipContent>
+      </TooltipPortal>
+    </Tooltip>
+  );
+}

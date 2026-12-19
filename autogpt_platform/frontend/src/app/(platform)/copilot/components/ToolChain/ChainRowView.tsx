@@ -13,6 +13,7 @@ import { useSubSessionEffectiveStatus } from "./SubSessionLive";
 import { StepClock } from "./StepClock";
 import { SwapText } from "./SwapText";
 import { HeldTag } from "./HeldCallRowParts";
+import { HoverFullText } from "./HoverFullText";
 import { heldShowsOwnCall } from "./heldRow";
 import { hidesOutputFromReplay } from "./replayPrivacy";
 import { getCatalogLabel } from "./toolCatalog";
@@ -153,25 +154,30 @@ export function ChainRowView({
     isReasoning && row.state === "running" && !!row.reasoningText;
   const hasContent = rowHasContent(row);
   const showContent = liveReasoning || (open && hasContent);
+  const label =
+    stillWorking && row.tool
+      ? (getCatalogLabel(row.tool, row.input, "running")?.text ?? row.text)
+      : row.text;
   const rowText = (
-    <SwapText
-      text={
-        stillWorking && row.tool
-          ? (getCatalogLabel(row.tool, row.input, "running")?.text ?? row.text)
-          : row.text
-      }
-      shimmer={row.state === "running" || stillWorking}
-      className={cn(
-        "max-w-full text-body transition-colors duration-300",
-        row.state === "error"
-          ? "text-error"
-          : row.held &&
-              row.held.state !== "approved" &&
-              row.held.state !== "waiting"
-            ? "text-foreground-subtle"
-            : "text-foreground-secondary",
-      )}
-    />
+    <HoverFullText
+      text={stillWorking ? label : (row.fullText ?? label)}
+      alwaysCut={!stillWorking && row.fullText !== undefined}
+    >
+      <SwapText
+        text={label}
+        shimmer={row.state === "running" || stillWorking}
+        className={cn(
+          "max-w-full text-body transition-colors duration-300",
+          row.state === "error"
+            ? "text-error"
+            : row.held &&
+                row.held.state !== "approved" &&
+                row.held.state !== "waiting"
+              ? "text-foreground-subtle"
+              : "text-foreground-secondary",
+        )}
+      />
+    </HoverFullText>
   );
   const heldTag = row.held ? (
     <HeldTag state={row.held.state} read={row.held.read} />
