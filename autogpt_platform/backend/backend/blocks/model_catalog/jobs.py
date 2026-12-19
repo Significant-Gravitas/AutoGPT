@@ -42,6 +42,10 @@ from .settlement import (
 
 logger = logging.getLogger(__name__)
 QUOTE_TTL = 600
+QUOTE_EXPIRED = (
+    "Unknown or expired request in this chat. Check the request ID and connection. "
+    "If the quote expired, use prepare again before running the model."
+)
 
 
 class AlreadySubmitted(ValueError):
@@ -108,7 +112,9 @@ class Jobs:
             raise AlreadySubmitted(
                 "Already submitted. Use status with the same request ID."
             )
-        return credits(Quote.model_validate(await read_record(key)).usd)
+        return credits(
+            Quote.model_validate(await read_record(key, missing=QUOTE_EXPIRED)).usd
+        )
 
     @staticmethod
     async def verified_quote(
@@ -144,7 +150,9 @@ class Jobs:
         )
         await asyncio.to_thread(spec.validate_inputs, data)
         outputs = spec.resolve(spec.outputs)
-        fingerprint = digest([spec.model_dump(), spec.definitions, data])
+        fingerprint = await asyncio.to_thread(
+            digest, [spec.model_dump(), spec.definitions, data]
+        )
         if expected is not None and fingerprint != expected:
             raise ValueError("Model or file changed. Prepare a new request.")
         usd = await self.catalog.price(spec, data) if self.funded else Decimal(0)
@@ -184,7 +192,7 @@ class Jobs:
         self, token: str, debited: int, record: Callable[[Decimal], None]
     ) -> Schema:
         key = self.key(token)
-        quote = Quote.model_validate(await read_record(key))
+        quote = Quote.model_validate(await read_record(key, missing=QUOTE_EXPIRED))
         if debited != credits(quote.usd):
             raise ValueError("The reserved credits do not match the quote.")
         spec, inputs, current = await self._validate(
@@ -221,7 +229,7 @@ class Jobs:
         dispatch = Dispatch.prepare(key, receipt)
         webhook = dispatch.callback_url() if debited else None
         marker = key + ":submitted"
-        claim = f"dispatch:0:{secrets.token_hex(16)}"
+        claim = secrets.token_hex(16)
         if debited:
             if not self.reservation:
                 raise ValueError("This reservation expired. Prepare a new request.")
@@ -299,23 +307,22 @@ class Jobs:
             "next": "Check status again. Do not submit a new request.",
         }
         if not await redis.exists(key):
-            marker = as_str(await redis.get(self.key(token) + ":submitted"))
             staged = as_str(await redis.hget(ACCEPTED, key))
+            reserved = None
             if staged and staged.startswith("dispatch:"):
-                marker = str(credits(Dispatch(key, staged).receipt.usd))
+                reserved = credits(Dispatch(key, staged).receipt.usd)
             elif staged:
                 await register_pending_item(
                     redis, PENDING, key, ACCEPTED, due=time.time()
                 )
-            if marker is not None and not await redis.exists(key):
+            elif await redis.exists(self.key(token) + ":submitted"):
+                # Only personal-key runs use the submitted marker.
+                reserved = 0
+            if reserved is not None and not await redis.exists(key):
                 return {
                     "status": "unconfirmed",
                     "request_id": token,
-                    "credits_reserved": int(
-                        marker.split(":")[1]
-                        if marker.startswith("dispatch:")
-                        else marker
-                    ),
+                    "credits_reserved": reserved,
                     "next": self._unconfirmed(),
                 }
         receipt = Receipt.model_validate(await read_record(key))

@@ -31,6 +31,9 @@ async def refund_model_run(receipt: Receipt | Reservation, amount: int) -> None:
             node_exec_id=receipt.node_exec_id,
             block_id=block.id,
             block=block.name,
+            reservation_action=(
+                "recover" if isinstance(receipt, Reservation) else "refund"
+            ),
             reason=(
                 "copilot_model_recovery"
                 if isinstance(receipt, Reservation)

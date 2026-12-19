@@ -160,6 +160,10 @@ async def execute_graph_block(
         raise HTTPException(status_code=404, detail=f"Block #{block_id} not found.")
     if obj.disabled:
         raise HTTPException(status_code=403, detail=obj.disabled_message())
+    if obj.chat_only:
+        raise HTTPException(
+            status_code=403, detail="This block can only run in a chat."
+        )
     try:
         check_direct_block_credentials(obj, data)
     except DirectBlockNeedsCredentialsError as e:

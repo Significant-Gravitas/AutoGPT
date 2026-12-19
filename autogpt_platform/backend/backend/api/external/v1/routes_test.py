@@ -15,6 +15,7 @@ from backend.api.external.v1.routes import v1_router
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.blocks._base import DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
 from backend.blocks.llm import AITextGeneratorBlock, LLMModel
+from backend.blocks.model_catalog.blocks import ReplicateModelCatalogBlock
 from backend.blocks.time_blocks import GetCurrentDateBlock
 from backend.copilot.capabilities.block_meta import is_graph_only_block
 from backend.copilot.rate_limit import UserPaywalledError
@@ -64,6 +65,7 @@ def _stub_block(
     block.id = block_id
     block.name = name
     block.disabled = disabled
+    block.chat_only = False
     block.direct_run_timeout_seconds = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
     block.disabled_message.return_value = (
         f'The "{name}" step is switched off and can\'t run.'
@@ -311,6 +313,15 @@ def test_execute_block_at_the_server_run_cap_returns_503_before_charging(
     assert response.status_code == 503, f"got {response.status_code}: {response.text}"
     assert "temporarily unavailable" in response.json()["detail"]
     charge.assert_not_awaited()
+
+
+def test_chat_only_catalog_refused_before_direct_execution():
+    response = client.post(
+        f"/blocks/{ReplicateModelCatalogBlock().id}/execute",
+        json={"action": "search", "query": "video"},
+    )
+    assert response.status_code == 403
+    assert "chat" in response.json()["detail"]
 
 
 def test_disabled_block_still_403(monkeypatch: pytest.MonkeyPatch):

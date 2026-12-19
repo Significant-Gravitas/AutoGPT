@@ -100,6 +100,26 @@ async def test_rejection_with_refund_outage_is_recoverable(service, monkeypatch)
     assert not await service.store.hlen(reservations.RESERVATIONS)
 
 
+async def test_catalog_sets_explicit_wallet_actions_for_charge_and_refund(
+    service, monkeypatch
+):
+    wallet = UserCredit()
+    post = AsyncMock(return_value=(1000, "tx"))
+    top_up = AsyncMock()
+    monkeypatch.setattr(wallet, "_add_transaction", post)
+    monkeypatch.setattr(wallet, "_auto_top_up_after_spend", top_up)
+    monkeypatch.setattr(service.wallet, "spend_credits", wallet.spend_credits)
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state = "COMPLETED"
+    result = await service.run(action="status", request_id=token)
+    assert result["credits_charged"] == 15
+    charge, refund = [call.kwargs for call in post.await_args_list]
+    assert (charge["amount"], refund["amount"]) == (-21, 6)
+    assert charge["transaction_key"] == "reservation:" + refund["transaction_key"]
+    top_up.assert_not_awaited()
+
+
 async def test_recovery_requires_original_user_and_exact_debit(monkeypatch):
     wallet = UserCredit()
     transactions = AsyncMock(return_value=(1000, "tx"))
@@ -113,11 +133,17 @@ async def test_recovery_requires_original_user_and_exact_debit(monkeypatch):
         CreditTransaction, "prisma", lambda: MagicMock(find_first=lookup, create=fence)
     )
     meta = UsageTransactionMetadata(
-        reason="copilot_model_reservation", chat_session_id="chat", node_exec_id="run"
+        reason="renamed label",
+        reservation_action="reserve",
+        chat_session_id="chat",
+        node_exec_id="run",
     )
+    with pytest.raises(ValueError, match="Invalid credit reservation"):
+        await wallet.spend_credits("user", -21, meta)
+    transactions.assert_not_awaited()
     await wallet.spend_credits("user", 21, meta)
     debit = transactions.await_args.kwargs["transaction_key"]
-    meta.reason = "copilot_model_recovery"
+    meta.reservation_action = "recover"
     await wallet.spend_credits("user", -21, meta)
     lookup.assert_awaited_once_with(
         where={
@@ -143,7 +169,7 @@ async def test_recovery_requires_original_user_and_exact_debit(monkeypatch):
     assert transactions.await_count == 2
     assert transactions.await_args.kwargs["amount"] == 21
     assert transactions.await_args.kwargs["transaction_key"] != debit
-    meta.reason = "copilot_model_refund"
+    meta.reservation_action = "refund"
     meta.node_exec_id = "completed"
     await wallet.spend_credits("user", -5, meta)
     top_up.assert_not_awaited()
@@ -237,7 +263,10 @@ async def test_recovery_before_metering_fences_the_delayed_contribution(
 async def test_last_credit_debit_can_be_retried_after_a_lost_response(monkeypatch):
     wallet = UserCredit()
     meta = UsageTransactionMetadata(
-        reason="copilot_model_reservation", chat_session_id="chat", node_exec_id="run"
+        reason="renamed label",
+        reservation_action="reserve",
+        chat_session_id="chat",
+        node_exec_id="run",
     )
     transactions = AsyncMock(
         side_effect=[
@@ -276,7 +305,10 @@ async def test_cancelled_wallet_key_cannot_count_as_a_late_debit(monkeypatch):
 
     wallet = UserCredit()
     meta = UsageTransactionMetadata(
-        reason="copilot_model_recovery", chat_session_id="chat", node_exec_id="run"
+        reason="renamed label",
+        reservation_action="recover",
+        chat_session_id="chat",
+        node_exec_id="run",
     )
     duplicate = UniqueViolationError({"error": "duplicate", "user_facing_error": {}})
     ledger = MagicMock(find_first=AsyncMock(return_value=None), create=AsyncMock())
@@ -286,7 +318,7 @@ async def test_cancelled_wallet_key_cannot_count_as_a_late_debit(monkeypatch):
     monkeypatch.setattr(wallet, "_add_transaction", post)
     assert await wallet.spend_credits("user", -21, meta) == 21
     post.assert_not_called()
-    meta.reason = "copilot_model_reservation"
+    meta.reservation_action = "reserve"
     with pytest.raises(UniqueViolationError):
         await wallet.spend_credits("user", 21, meta)
     assert (

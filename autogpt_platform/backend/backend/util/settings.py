@@ -2090,6 +2090,9 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     jina_api_key: str = Field(default="", description="Jina API Key")
 
     fal_api_key: str = Field(default="", description="FAL API key")
+    fal_webhook_user_id: str = Field(
+        default="", description="Expected Fal account ID on signed model callbacks"
+    )
     fal_billing_api_key: str = Field(
         default="",
         description="Optional Fal billing key for reconciling platform model runs",

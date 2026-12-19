@@ -84,6 +84,7 @@ async def test_execution_cap_blocks_work_without_consuming_the_read_budget(
         id="test-block",
         block_type=BlockType.STANDARD,
         disabled=False,
+        chat_only=False,
         execute=execute,
         direct_run_timeout_seconds=DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS,
     )

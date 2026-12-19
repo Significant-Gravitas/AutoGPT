@@ -1,7 +1,9 @@
 """Exercise discovery through settlement via the same block runner as an expert."""
 
 import asyncio
+import json
 from datetime import UTC, datetime
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -13,6 +15,8 @@ from backend.blocks.model_catalog import handoff, jobs, settlement
 from backend.blocks.model_catalog.blocks import (
     ReplicateModelCatalogBlock,
 )
+from backend.blocks.model_catalog.costs import UNPRICED, replicate_price
+from backend.blocks.model_catalog.schema import ModelSpec
 from backend.copilot import model_billing
 from backend.data import expert_spend
 from backend.integrations.credentials_store import (
@@ -401,3 +405,45 @@ async def test_replicate_terminal_billing(service, monkeypatch, state, credits):
     assert service.wallet.paid == credits
     assert not await service.store.zcard(jobs.PENDING)
     service.stored.assert_not_awaited()
+
+
+async def test_replicate_character_tiers_use_defaults_and_exact_units(caplog):
+    spec = ModelSpec(
+        model="test/speech",
+        inputs={
+            "properties": {
+                "text": {"type": "string"},
+                "generate_audio": {"type": "boolean", "default": True},
+            }
+        },
+        outputs={"type": "string"},
+        definitions={},
+    )
+    tiers = [
+        {
+            "criteria": [{"type": "equals", "title": "with audio", "value": enabled}],
+            "prices": [
+                {
+                    "metric": "character_input_count",
+                    "type": "per-unit",
+                    "title": "per million characters",
+                    "price": price,
+                }
+            ],
+        }
+        for enabled, price in [(True, "$12.50"), (False, "$2")]
+    ]
+    config = {"modelName": spec.model, "billingConfig": {"current_tiers": tiers}}
+    page = f'<script type="application/json">{json.dumps(config)}</script>'
+    assert replicate_price(page, spec, {"text": "hello"}) == Decimal("0.0000625")
+    assert replicate_price(
+        page, spec, {"text": "hello", "generate_audio": False}
+    ) == Decimal("0.000010")
+    with pytest.raises(ValueError, match=UNPRICED):
+        replicate_price(page, spec, {"text": "hello", "generate_audio": None})
+    assert "billing configuration" not in caplog.text
+    with pytest.raises(ValueError, match=UNPRICED):
+        replicate_price("<html></html>", spec, {"text": "hello"})
+    assert (
+        "Could not parse Replicate billing configuration for test/speech" in caplog.text
+    )

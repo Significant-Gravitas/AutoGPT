@@ -3,7 +3,12 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from backend.data.execution import ExecutionContext
-from backend.util.file import MediaFileType, check_total_file_size, store_media_file
+from backend.util.file import (
+    MAX_FILE_SIZE_BYTES,
+    MediaFileType,
+    check_total_file_size,
+    store_media_file,
+)
 
 from .schema import Schema
 
@@ -116,8 +121,13 @@ async def resolve_inputs(
                     "The workspace file is no longer available. Choose it again and prepare a new quote."
                 ) from exc
         if isinstance(value, str):
-            total += len(value.encode())
+            total += len(value) if value.isascii() else len(value.encode())
             check_total_file_size(total)
+            # The provider requires one inline JSON payload for all inputs.
+            if total > MAX_FILE_SIZE_BYTES:
+                raise ValueError(
+                    "The combined model inputs are too large. Use smaller files."
+                )
         return value
 
     return await resolve(inputs, schema, "")

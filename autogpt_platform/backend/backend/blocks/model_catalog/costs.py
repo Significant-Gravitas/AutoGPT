@@ -1,12 +1,15 @@
 """Only quote prices we can bound from the submitted request."""
 
 import json
+import logging
 import re
 from decimal import ROUND_CEILING, Decimal
 from typing import Any
 from urllib.parse import urlsplit
 
 from .schema import ModelSpec, Schema
+
+logger = logging.getLogger(__name__)
 
 UNPRICED = (
     "No reliable price for these settings. Choose another model or use a personal key."
@@ -112,9 +115,12 @@ def _published_tiers(page: str, model: str) -> list[Schema]:
         except json.JSONDecodeError:
             continue
         if isinstance(props, dict) and props.get("modelName") == model:
-            tiers = (props.get("billingConfig") or {}).get("current_tiers")
-            if tiers:
-                return tiers
+            config = props.get("billingConfig")
+            if isinstance(config, dict) and isinstance(
+                config.get("current_tiers"), list
+            ):
+                return config["current_tiers"]
+    logger.error("Could not parse Replicate billing configuration for %s", model)
     raise ValueError(UNPRICED)
 
 

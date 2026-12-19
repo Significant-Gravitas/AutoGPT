@@ -20,7 +20,7 @@ from backend.blocks.model_catalog.blocks import (
     FalModelCatalogBlock,
     ModelCatalogBase,
 )
-from backend.blocks.model_catalog.jobs import AlreadySubmitted, Jobs
+from backend.blocks.model_catalog.jobs import QUOTE_EXPIRED, AlreadySubmitted, Jobs
 from backend.copilot.capabilities.block_meta import get_block_provider
 from backend.copilot.capabilities.mcp_review import (
     MCPReviewPayload,
@@ -198,9 +198,7 @@ class RunCapabilityTool(BaseTool):
             except AlreadySubmitted as exc:
                 raise GateInputError(str(exc)) from exc
             except ValueError as exc:
-                raise GateInputError(
-                    "This quote is invalid or expired. Use prepare again in this chat with the same connection before running the model."
-                ) from exc
+                raise GateInputError(QUOTE_EXPIRED) from exc
             return subject.model_copy(
                 update={"estimate": quote * MICRODOLLARS_PER_CREDIT}
             )

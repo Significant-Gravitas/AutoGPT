@@ -18,6 +18,7 @@ from backend.api.features.blocks.routes import router, upload_file
 from backend.api.rest_api import app as real_app
 from backend.blocks._base import DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS, BlockSchemaInput
 from backend.blocks.llm import AITextGeneratorBlock, LLMModel
+from backend.blocks.model_catalog.blocks import FalModelCatalogBlock
 from backend.util.exceptions import InsufficientBalanceError
 
 
@@ -175,6 +176,7 @@ def test_execute_graph_block(
     # Mock block
     mock_block = Mock()
     mock_block.disabled = False
+    mock_block.chat_only = False
     mock_block.input_schema = BlockSchemaInput
     mock_block.direct_run_timeout_seconds = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
     mock_block.name = "TestBlock"
@@ -289,6 +291,7 @@ def test_execute_graph_block_checks_the_role_before_the_run(
 
     block = Mock()
     block.disabled = False
+    block.chat_only = False
     block.input_schema = BlockSchemaInput
     block.direct_run_timeout_seconds = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
     block.name = "TestBlock"
@@ -343,6 +346,7 @@ def test_execute_graph_block_forwards_execution_context(
 
     mock_block = Mock()
     mock_block.disabled = False
+    mock_block.chat_only = False
     mock_block.input_schema = BlockSchemaInput
     mock_block.direct_run_timeout_seconds = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
     mock_block.name = "TestBlock"
@@ -385,6 +389,7 @@ def test_execute_graph_block_charges_when_cost_positive(
     """Paid blocks must charge credits before executing."""
     mock_block = Mock()
     mock_block.disabled = False
+    mock_block.chat_only = False
     mock_block.input_schema = BlockSchemaInput
     mock_block.direct_run_timeout_seconds = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
     mock_block.id = "paid-block"
@@ -439,6 +444,7 @@ def test_execute_graph_block_returns_402_on_insufficient_balance(
     """If spend_credits raises InsufficientBalanceError, endpoint returns 402."""
     mock_block = Mock()
     mock_block.disabled = False
+    mock_block.chat_only = False
     mock_block.input_schema = BlockSchemaInput
     mock_block.id = "paid-block"
     mock_block.name = "PaidBlock"
@@ -477,6 +483,15 @@ def test_execute_graph_block_returns_402_on_insufficient_balance(
 
     assert response.status_code == 402
     mock_block.execute.assert_not_called()
+
+
+def test_chat_only_catalog_refused_before_direct_execution():
+    response = client.post(
+        f"/blocks/{FalModelCatalogBlock().id}/execute",
+        json={"action": "search", "query": "video"},
+    )
+    assert response.status_code == 403
+    assert "chat" in response.json()["detail"]
 
 
 def test_execute_graph_block_not_found(

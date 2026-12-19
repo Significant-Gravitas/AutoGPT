@@ -779,7 +779,7 @@ async def hash_compare_and_set(
     return int(result) == 1
 
 
-async def hash_field_compare_and_delete(
+async def hash_delete_field_if_matches(
     redis: AsyncRedisClient, key: str, field: str, *, expected: str
 ) -> bool:
     """Remove only the matching field in a shared hash."""

@@ -15,6 +15,7 @@ from backend.data.redis_helpers import (
     hash_compare_and_set,
     register_pending_item,
 )
+from backend.util.concurrency import finish_despite_cancellation
 from backend.util.encryption import JSONCryptor
 from backend.util.settings import Settings
 
@@ -100,8 +101,6 @@ class Dispatch:
             )
 
     async def register(self, request_id: str) -> None:
-        from backend.copilot.pending_messages import finish_despite_cancellation
-
         registration = asyncio.create_task(self.confirm(request_id))
         try:
             await asyncio.shield(registration)

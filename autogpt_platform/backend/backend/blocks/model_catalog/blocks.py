@@ -1,3 +1,4 @@
+from collections.abc import Awaitable, Callable
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
@@ -101,17 +102,41 @@ class ModelCatalogBase(Block):
     async def search(self, catalog: Catalog, query: str) -> list[Schema]:
         return await catalog.search(query)
 
-    async def verified_quote(
-        self, data: Schema, context: ExecutionContext, credentials: APIKeyCredentials
-    ) -> tuple[int, AsyncRedisLock]:
-        try:
+    async def prepare_chat_run(
+        self,
+        data: Schema,
+        context: ExecutionContext,
+        *,
+        cost: int,
+        exec_kwargs: Schema,
+        locks: list[AsyncRedisLock],
+        refund: Refund,
+    ) -> int:
+        if data.get("action") == "run":
             if data.get("inputs") or data.get("query") or data.get("model_id"):
-                raise ValueError("Run with the prepared request ID only.")
-            return await Jobs.verified_quote(
-                context, credentials.id, self.provider, data.get("request_id")
-            )
-        except ValueError as exc:
-            raise self._invalid(str(exc)) from exc
+                raise self._invalid("Run with the prepared request ID only.")
+            try:
+                quote, lock = await Jobs.verified_quote(
+                    context,
+                    exec_kwargs["credentials"].id,
+                    self.provider,
+                    data.get("request_id"),
+                )
+            except ValueError as exc:
+                raise self._invalid(str(exc)) from exc
+            locks.append(lock)
+            if bool(cost) != bool(quote):
+                raise self._invalid("The connection does not match the quote.")
+            cost = quote
+        exec_kwargs.update(model_debit=cost, model_refund=refund)
+        return cost
+
+    async def finish_chat_run(
+        self, refund: Callable[[Reservation, int], Awaitable[None]]
+    ) -> None:
+        if self.reservation is not None and not self.submitted:
+            await refund(self.reservation, self.reservation.amount)
+            await self.reservation.release()
 
     def record(self, usd: Decimal) -> None:
         self.submitted = True

@@ -19,6 +19,7 @@ from backend.blocks.fal._auth import TEST_CREDENTIALS
 from backend.blocks.model_catalog import handoff, jobs
 from backend.blocks.model_catalog.blocks import ReplicateModelCatalogBlock
 from backend.integrations.credentials_store import replicate_credentials
+from backend.util.request import HTTPServerError
 
 from ._model_catalog_fixtures import MODEL, PREPARE
 from ._model_catalog_fixtures import catalog_service as catalog_service
@@ -52,12 +53,19 @@ async def test_callback_recovers_without_repeating_a_paid_submission(
     jwks.json.return_value = {
         "keys": [{"kty": "OKP", "crv": "Ed25519", "x": public.rstrip("=")}]
     }
-    monkeypatch.setattr(
-        model_callbacks, "Requests", lambda: MagicMock(get=AsyncMock(return_value=jwks))
-    )
+    model_callbacks._fal_public_keys.cache_clear()
+    model_callbacks._replicate_secret.cache_clear()
+    account = MagicMock(fal_webhook_user_id="account")
+    monkeypatch.setattr(model_callbacks, "Settings", lambda: MagicMock(secrets=account))
+    fetch = AsyncMock(side_effect=[HTTPServerError("outage", 502), jwks])
+    monkeypatch.setattr(model_callbacks, "Requests", lambda: MagicMock(get=fetch))
+    secret_requests = []
 
     def provider_response(request):
         if request.url.path == "/v1/webhooks/default/secret":
+            secret_requests.append(request)
+            if len(secret_requests) == 1:
+                return httpx.Response(502)
             return {"key": "whsec_" + base64.b64encode(secret).decode()}
         result = respond(request)
         if request.url.path in {"/" + MODEL, "/v1/predictions"}:
@@ -120,6 +128,14 @@ async def test_callback_recovers_without_repeating_a_paid_submission(
 
     signed = headers(str(int(time.time())))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client:
+        if not replicate:
+            account.fal_webhook_user_id = "other"
+            assert (
+                await client.post(url, content=body, headers=signed)
+            ).status_code == 400
+            fetch.assert_not_awaited()
+            account.fal_webhook_user_id = "account"
+        assert (await client.post(url, content=body, headers=signed)).status_code == 503
         assert (
             await client.post(url, content=body + b" ", headers=signed)
         ).status_code == 400
@@ -139,6 +155,7 @@ async def test_callback_recovers_without_repeating_a_paid_submission(
         await service.reconcile()
         assert (await client.post(url, content=body, headers=signed)).status_code == 204
     result = await service.run(action="status", request_id=token)
+    assert (len(secret_requests) if replicate else fetch.await_count) == 2
     assert result["status"] == "succeeded"
     assert len(result["files"]) == (3 if replicate else 1)
     assert service.wallet.debits == ([2] if replicate else [21, -6])

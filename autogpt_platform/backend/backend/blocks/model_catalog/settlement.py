@@ -76,12 +76,14 @@ async def save_record(key: str, value: BaseModel, ttl: int | None) -> None:
     await redis.set(key, JSONCryptor().encrypt(value.model_dump(mode="json")), ex=ttl)
 
 
-async def read_record(key: str) -> Schema:
+async def read_record(
+    key: str,
+    *,
+    missing: str = "Unknown or expired request in this chat. Check the request ID and connection.",
+) -> Schema:
     raw = await (await get_redis_async()).get(key)
     if not raw:
-        raise ValueError(
-            "Unknown or expired request in this chat. Check the request ID and connection."
-        )
+        raise ValueError(missing)
     data = JSONCryptor().decrypt(raw.decode() if isinstance(raw, bytes) else raw)
     if not data:
         raise ValueError("This request could not be verified.")

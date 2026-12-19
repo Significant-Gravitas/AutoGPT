@@ -20,7 +20,7 @@ from prisma.types import (
     CreditTransactionWhereInput,
     UserUpdateInput,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.api.features.admin.model import UserHistoryResponse
 from backend.data import subscription_activation, subscription_trial_stripe
@@ -120,6 +120,9 @@ class UsageTransactionMetadata(BaseModel):
     block: str | None = None
     input: dict[str, Any] | None = None
     reason: str | None = None
+    reservation_action: Literal["reserve", "recover", "refund"] | None = Field(
+        default=None, exclude_if=lambda action: action is None
+    )
 
 
 class InvoiceListItem(BaseModel):
@@ -899,31 +902,25 @@ class UserCredit(UserCreditBase):
         if cost == 0:
             return 0
 
-        catalog_key = None
-        if metadata.node_exec_id and metadata.reason in (
-            "copilot_model_reservation",
-            "copilot_model_recovery",
-            "copilot_model_refund",
-        ):
+        transaction_key = None
+        action = metadata.reservation_action
+        if action is not None:
+            if (
+                not metadata.node_exec_id
+                or not metadata.chat_session_id
+                or (action == "reserve") != (cost > 0)
+            ):
+                raise ValueError("Invalid credit reservation")
             refund_key = model_refund_key(
                 user_id, metadata.chat_session_id, metadata.node_exec_id
             )
             debit_key = f"reservation:{refund_key}"
-            if metadata.reason == "copilot_model_reservation" and cost > 0:
-                catalog_key = debit_key
-            elif cost < 0 and metadata.reason in (
-                "copilot_model_recovery",
-                "copilot_model_refund",
+            if action == "recover" and not await _model_debit_committed(
+                user_id, debit_key, -cost, fence_missing=True
             ):
-                if (
-                    metadata.reason == "copilot_model_recovery"
-                    and not await _model_debit_committed(
-                        user_id, debit_key, -cost, fence_missing=True
-                    )
-                ):
-                    balance, _ = await self._get_credits(user_id)
-                    return balance
-                catalog_key = refund_key
+                balance, _ = await self._get_credits(user_id)
+                return balance
+            transaction_key = debit_key if action == "reserve" else refund_key
         try:
             balance, _ = await self._add_transaction(
                 user_id=user_id,
@@ -931,15 +928,15 @@ class UserCredit(UserCreditBase):
                 transaction_type=CreditTransactionType.USAGE,
                 metadata=SafeJson(metadata.model_dump()),
                 fail_insufficient_credits=fail_insufficient_credits,
-                transaction_key=catalog_key,
+                transaction_key=transaction_key,
             )
         except (UniqueViolationError, InsufficientBalanceError) as exc:
-            if not catalog_key:
+            if not transaction_key:
                 raise
             if cost > 0:
                 # A retried debit can fail the balance guard before the
                 # unique constraint runs. Only the exact active debit counts.
-                if not await _model_debit_committed(user_id, catalog_key, cost):
+                if not await _model_debit_committed(user_id, transaction_key, cost):
                     raise
             elif isinstance(exc, InsufficientBalanceError):
                 raise
@@ -947,7 +944,7 @@ class UserCredit(UserCreditBase):
             return balance
 
         # Model reservations and credit returns must never initiate a purchase.
-        if catalog_key:
+        if action is not None:
             return balance
 
         # The debit is committed, so nothing after it may fail the call: the

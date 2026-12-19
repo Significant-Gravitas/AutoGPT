@@ -30,7 +30,6 @@ from backend.copilot.credential_selection import (
 )
 from backend.copilot.model import ChatSession
 from backend.copilot.model_billing import refund_model_run
-from backend.copilot.pending_messages import finish_despite_cancellation
 from backend.copilot.permissions import denied_block_providers
 from backend.copilot.providers import SUPPORTED_PROVIDERS
 from backend.copilot.sdk.env import config as chat_config
@@ -71,6 +70,7 @@ from backend.integrations.credentials_store import (
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.oauth.refresh_failure import CredentialsNeedReconnectError
 from backend.integrations.providers import ProviderName
+from backend.util.concurrency import finish_despite_cancellation
 from backend.util.exceptions import (
     BlockError,
     BlockInputError,
@@ -314,6 +314,7 @@ async def _charge_block_credits(
             block_id=block_id,
             block=block_name,
             input=cost_filter,
+            reservation_action="reserve" if catalog is not None else None,
             reason=(
                 "copilot_model_reservation"
                 if catalog is not None
@@ -627,21 +628,19 @@ async def execute_block(
             # Debited before it runs, as the graph executor charges a node,
             # and settled to what the run cost once it ends (below).
             cost, cost_filter = _pre_run_charge(block, input_data)
-            if (
-                isinstance(block, ModelCatalogBase)
-                and input_data.get("action") == "run"
-            ):
-                quote, quote_lock = await block.verified_quote(
-                    input_data, execution_context, exec_kwargs["credentials"]
+            catalog = block if isinstance(block, ModelCatalogBase) else None
+            if catalog is not None:
+                cost = await catalog.prepare_chat_run(
+                    input_data,
+                    execution_context,
+                    cost=cost,
+                    exec_kwargs=exec_kwargs,
+                    locks=auto_locks,
+                    refund=refund_model_run,
                 )
-                auto_locks.append(quote_lock)
-                if bool(cost) != bool(quote):
-                    raise BlockInputError(
-                        "The connection does not match the quote.", block.name, block.id
-                    )
-                cost = quote
             refused = await _debit_block_run(
                 block=block,
+                catalog=catalog,
                 input_data=input_data,
                 cost=cost,
                 cost_filter=cost_filter,
@@ -652,9 +651,6 @@ async def execute_block(
             )
             if refused is not None:
                 return refused
-
-            if isinstance(block, ModelCatalogBase):
-                exec_kwargs.update(model_debit=cost, model_refund=refund_model_run)
 
             # Execute the block under the shared MCP wait cap. A block is
             # expected to finish in MAX_TOOL_WAIT_SECONDS; if it doesn't, the
@@ -690,7 +686,7 @@ async def execute_block(
                 # no work, so it stays free.
                 if (
                     cost > 0
-                    and not isinstance(block, ModelCatalogBase)
+                    and catalog is None
                     and not outputs
                     and (
                         _is_setup_card_failure(block, e, matched_credentials)
@@ -746,6 +742,7 @@ async def execute_block(
                     settlement = asyncio.ensure_future(
                         _settle_block_run(
                             block=block,
+                            catalog=catalog,
                             input_data=input_data,
                             debited=cost,
                             walltime=perf_counter() - started,
@@ -829,16 +826,10 @@ def _encode_model(model: BaseModel) -> Any:
     return json.loads(model.model_dump_json(by_alias=True, exclude_none=True))
 
 
-async def _return_model_reservation(block: ModelCatalogBase) -> None:
-    reservation = block.reservation
-    if reservation is not None:
-        await refund_model_run(reservation, reservation.amount)
-        await reservation.release()
-
-
 async def _debit_block_run(
     *,
     block: AnyBlockSchema,
+    catalog: ModelCatalogBase | None,
     input_data: dict[str, Any],
     cost: int,
     cost_filter: dict[str, Any],
@@ -879,23 +870,23 @@ async def _debit_block_run(
             cost_filter=cost_filter,
             session_id=session_id,
             expert_id=await metered_expert_id(user_id, expert_id),
-            catalog=block if isinstance(block, ModelCatalogBase) else None,
+            catalog=catalog,
         )
-        if isinstance(block, ModelCatalogBase):
+        if catalog is not None:
             task = asyncio.create_task(charge)
             try:
                 await asyncio.shield(task)
             except asyncio.CancelledError:
                 await finish_despite_cancellation(task)
                 await finish_despite_cancellation(
-                    asyncio.create_task(_return_model_reservation(block))
+                    asyncio.create_task(catalog.finish_chat_run(refund_model_run))
                 )
                 raise
         else:
             await charge
     except InsufficientBalanceError:
-        if isinstance(block, ModelCatalogBase) and block.reservation:
-            await block.reservation.release()
+        if catalog is not None and catalog.reservation:
+            await catalog.reservation.release()
         return ErrorResponse(
             message=(
                 f"Insufficient credits to run '{block.name}'. "
@@ -924,6 +915,7 @@ def _pre_run_charge(
 async def _settle_block_run(
     *,
     block: AnyBlockSchema,
+    catalog: ModelCatalogBase | None,
     input_data: dict[str, Any],
     debited: int,
     walltime: float,
@@ -941,9 +933,8 @@ async def _settle_block_run(
     below zero, since the provider has already been paid. A failure is
     logged, never raised, so the run's result still reaches the user."""
     try:
-        if isinstance(block, ModelCatalogBase):
-            if not block.submitted:
-                await _return_model_reservation(block)
+        if catalog is not None:
+            await catalog.finish_chat_run(refund_model_run)
             return
         stats = block.execution_stats.model_copy(update={"walltime": walltime})
         cost, cost_filter = block_usage_cost(block, input_data, stats=stats)

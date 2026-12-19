@@ -8,6 +8,7 @@ from prometheus_client import REGISTRY
 
 from backend.blocks import get_block
 from backend.blocks.fal._auth import TEST_CREDENTIALS
+from backend.blocks.model_catalog import media
 from backend.blocks.model_catalog.blocks import (
     FalModelCatalogBlock,
     ReplicateModelCatalogBlock,
@@ -180,13 +181,25 @@ async def test_simultaneous_run_calls_only_debit_once(service, monkeypatch):
     assert len(service.submissions) == 1
 
 
+async def test_quote_expired_while_awaiting_approval_can_be_prepared_again(service):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.store.flushdb()
+    result = await service.run(action="run", request_id=token)
+    assert "prepare again" in result["error"]
+    assert not service.submissions and not service.wallet.debits
+    assert (await service.run(**PREPARE))["request_id"] != token
+
+
 async def test_request_cannot_be_replayed_from_another_expert_or_chat(service):
     token = (await service.run(**PREPARE))["request_id"]
     service.approval.assert_not_awaited()
-    service.session.expert_id = "other-expert"
-    assert "error" in await service.run(action="run", request_id=token)
-    service.session = make_session(user_id="user", expert_id="video-expert")
-    assert "error" in await service.run(action="run", request_id=token)
+    for session in (
+        service.session.model_copy(update={"expert_id": "other-expert"}),
+        make_session(user_id="user", expert_id="video-expert"),
+    ):
+        service.session = session
+        result = await service.run(action="run", request_id=token)
+        assert "Unknown or expired request in this chat" in result["error"]
     assert not service.submissions and not service.wallet.debits
 
 
@@ -239,6 +252,22 @@ async def test_lost_submission_response_is_never_retried(service, monkeypatch):
     assert service.wallet.paid == 21 and len(service.submissions) == 1
 
 
+async def test_oversized_combined_files_are_rejected_before_pricing(
+    service, monkeypatch
+):
+    monkeypatch.setattr(media, "MAX_FILE_SIZE_BYTES", 80)
+    monkeypatch.setitem(INPUT_SCHEMA["properties"], "images", {"type": "array"})
+    service.stored.return_value = "data:image/png;base64," + "YQ==" * 10
+    result = await service.run(
+        **{
+            **PREPARE,
+            "inputs": {**INPUTS, "images": ["workspace://a", "workspace://b"]},
+        }
+    )
+    assert "combined model inputs" in result["error"]
+    assert not service.submissions and not service.wallet.debits
+
+
 async def test_a_changed_workspace_file_invalidates_the_request(service, monkeypatch):
     service.credential = TEST_CREDENTIALS
     monkeypatch.setitem(INPUT_SCHEMA["properties"], "image_url", {"type": "string"})
@@ -262,7 +291,10 @@ async def test_model_refund_retries_use_the_same_wallet_transaction(monkeypatch)
 
     wallet = UserCredit()
     metadata = UsageTransactionMetadata(
-        reason="copilot_model_refund", chat_session_id="chat", node_exec_id="accepted"
+        reason="renamed label",
+        reservation_action="refund",
+        chat_session_id="chat",
+        node_exec_id="accepted",
     )
     transactions = AsyncMock(
         side_effect=[
