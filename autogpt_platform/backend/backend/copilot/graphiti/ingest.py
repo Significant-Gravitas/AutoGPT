@@ -425,10 +425,13 @@ async def _write_locked(
     async with graph_write_lock(group_id, wait_seconds=wait) as lock:
         if lock is LockState.BUSY:
             return False
-        client = await get_graphiti_client(group_id)
         # Sidecars (not add_episode kwargs): the citations and the edge
         # metadata come only with a dream write, the restatement only with a
-        # chat turn's user-message episode.
+        # chat turn's user-message episode. The scope names whose memory this
+        # is, so the write's model calls are metered to the right account and
+        # expert: the worker knows only the graph.
+        scope = payload.pop("_scope", None)
+        client = await get_graphiti_client(group_id, scope=scope)
         citations: Citations | None = payload.pop("_citations", None)
         edge_metadata = payload.pop("_edge_metadata", None)
         restatement = payload.pop("_restatement", False)
@@ -842,6 +845,7 @@ async def _enqueue_payload(scope: MemoryScope, payload: dict) -> bool:
     """
     user_id = scope.owner_user_id
     group_id = scope.group_id
+    payload["_scope"] = scope
     state = _get_loop_state()
     is_new_group_for_this_process = False
     async with state.workers_lock:

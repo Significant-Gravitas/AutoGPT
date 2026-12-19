@@ -21,6 +21,7 @@ from openai.types.chat import (
 )
 
 from .models import DEFAULT_LLM_MODEL, is_luna_model
+from .usage import MemoryUsageSink, report_rerank
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +37,13 @@ MAX_PARALLEL_SCORES = 64
 
 
 class CompatOpenAIRerankerClient(OpenAIRerankerClient):
-    """Graphiti reranker with compatible request parameters per model."""
+    """Graphiti reranker with compatible request parameters per model.
+
+    ``usage_sink`` (set by ``client._build_graphiti``) is told what each
+    rerank pass used.
+    """
+
+    usage_sink: MemoryUsageSink | None = None
 
     async def rank(self, query: str, passages: list[str]) -> list[tuple[str, float]]:
         model = self.config.model or DEFAULT_MODEL
@@ -72,6 +79,12 @@ class CompatOpenAIRerankerClient(OpenAIRerankerClient):
         try:
             responses = await self._request_responses(
                 model, options, openai_messages_list
+            )
+            await report_rerank(
+                self.usage_sink,
+                model=model,
+                base_url=self.config.base_url,
+                responses=responses,
             )
 
             responses_top_logprobs = [
