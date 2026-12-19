@@ -137,11 +137,11 @@ class PlatformInfoTool(BaseTool):
         display_name = _TIER_DISPLAY_NAMES.get(tier.value, tier.value)
         if org_plan:
             return PlatformInfoResponse(
-                message=(
+                message=_for_caller(
                     f"This chat is in a team organization on the {display_name} "
                     "plan. The organization's plan applies here, not the user's "
-                    "own; its owner arranges plan changes with AutoGPT. "
-                    "Only mention the AutoGPT platform to the user."
+                    "own; its owner arranges plan changes with AutoGPT.",
+                    external_caller,
                 ),
                 topic="subscription",
                 tier=tier.value,

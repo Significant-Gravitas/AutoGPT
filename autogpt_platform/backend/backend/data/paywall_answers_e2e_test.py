@@ -340,7 +340,11 @@ async def _handler_answers(client: httpx.AsyncClient, account: _Account) -> dict
         ("POST", "/api/chat/usage/reset", {}),
         ("GET", "/api/search/global", {"params": {"q": "weekly report"}}),
         ("GET", "/api/credits/subscription", {}),
-        ("POST", f"/api/chat/sessions/{sid}/messages/pending", {"json": {"message": "hi"}}),
+        (
+            "POST",
+            f"/api/chat/sessions/{sid}/messages/pending",
+            {"json": {"message": "hi"}},
+        ),
         ("POST", f"/api/chat/sessions/{sid}/continue", {"json": {}}),
         # Last: a turn it starts keeps the chat busy.
         ("POST", f"/api/chat/sessions/{sid}/stream", {"json": {"message": "hi"}}),

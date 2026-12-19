@@ -46,7 +46,6 @@ from backend.copilot.gate import gate_active
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.model import ChatSession
 from backend.copilot.rate_limit import RateLimitUnavailable, SubscriptionTier
-from backend.data import entitlement
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools import models as tool_models
 from backend.copilot.tools._test_data import setup_test_data
@@ -57,6 +56,7 @@ from backend.copilot.tools.models import (
     FolderDeletedResponse,
     NoResultsResponse,
 )
+from backend.data import entitlement
 from backend.data.tenancy import BILLING_ONLY_ORG_ROLE
 from backend.util.exceptions import GraphValidationError
 from backend.util.workspace_test import _make_workspace_file
@@ -1034,12 +1034,17 @@ async def test_a_workspace_path_that_looks_like_a_page_reaches_a_client_as_writt
     assert reply["message"] == "File not found at path: /library"
 
 
+@pytest.mark.parametrize("team_org", [False, True], ids=["personal org", "team org"])
 @pytest.mark.parametrize("billing", [False, True], ids=["billing off", "billing on"])
 async def test_platform_info_reaches_a_client_without_ottos_instructions(
-    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock, billing: bool
+    mocker: pytest_mock.MockerFixture,
+    no_tenancy_lookups: mock.AsyncMock,
+    billing: bool,
+    team_org: bool,
 ):
     """Otto is told what to say about its model providers; a client's model
-    would take that as an instruction too, so the client gets the facts alone."""
+    would take that as an instruction too, so the client gets the facts alone,
+    whether its key's organization is the person's own or a team one."""
     mocker.patch(
         "backend.api.external.v2.mcp_server.get_access_token",
         return_value=_token(*_tool_scopes("get_platform_info")),
@@ -1053,6 +1058,12 @@ async def test_platform_info_reaches_a_client_without_ottos_instructions(
         new_callable=mock.AsyncMock,
         return_value=SubscriptionTier.PRO,
     )
+    # Whether the key's organization is a team one, whose plan decides.
+    mocker.patch(
+        "backend.copilot.tools.platform_info.org_plan_decides",
+        new_callable=mock.AsyncMock,
+        return_value=team_org,
+    )
 
     result = await _call("get_platform_info", {"topic": "subscription"})
 
@@ -1061,7 +1072,7 @@ async def test_platform_info_reaches_a_client_without_ottos_instructions(
     assert reply["type"] == "platform_info", reply
     assert ("Pro plan" if billing else "Billing is not enabled") in reply["message"]
     for phrase in ("OpenRouter", "Claude SDK", "only mention", "Never direct"):
-        assert phrase not in reply["message"]
+        assert phrase.lower() not in reply["message"].lower()
 
 
 @pytest.mark.asyncio(loop_scope="session")

@@ -2,7 +2,7 @@
 work billed to the platform's own key."""
 
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -138,7 +138,12 @@ async def test_a_spent_or_unreadable_allowance_refuses(error, expected):
 async def test_a_plan_with_no_allowance_refuses_without_reading_the_counters():
     check = AsyncMock()
     limits_patch, check_patch = _allowance((0, 0, SubscriptionTier.NO_TIER), check)
-    with limits_patch, check_patch:
+    # The usage state the refusal's reading names its limit by.
+    usage_state = patch(
+        "backend.copilot.rate_limit.get_ready_usage_state",
+        AsyncMock(return_value=MagicMock(tier=SubscriptionTier.NO_TIER)),
+    )
+    with limits_patch, check_patch, usage_state:
         assert await platform_spend_refusal("u-1") is not None
     check.assert_not_awaited()
 

@@ -11,6 +11,7 @@ from backend.util import platform_payment
 
 # Shorthand patch targets
 _TIER_PATH = "backend.copilot.tools.platform_info.get_user_tier"
+_TEAM_PATH = "backend.copilot.tools.platform_info.org_plan_decides"
 
 
 @pytest.fixture
@@ -180,6 +181,31 @@ class TestPlatformInfoTool:
                 user_id="u1", session=mock_session, topic="subscription"
             )
         assert "AutoGPT" in result.message
+        assert "You are running on the AutoGPT platform." in result.message
+
+    @pytest.mark.asyncio
+    async def test_a_team_org_chat_names_the_organizations_plan(
+        self, tool, mock_session
+    ):
+        """In a team organization its own plan applies, and Otto keeps its
+        guidance about the platform it runs on."""
+        mock_session.organization_id = "team-org-1"
+        with (
+            _billing_enabled(),
+            patch(
+                _TIER_PATH,
+                new_callable=AsyncMock,
+                return_value=SubscriptionTier.BUSINESS,
+            ),
+            patch(_TEAM_PATH, new_callable=AsyncMock, return_value=True),
+        ):
+            result = await tool._execute(
+                user_id="user-1", session=mock_session, topic="subscription"
+            )
+
+        assert result.tier == "BUSINESS"
+        assert result.billing_url is None
+        assert "team organization on the Business plan" in result.message
         assert "You are running on the AutoGPT platform." in result.message
 
     @pytest.mark.asyncio
