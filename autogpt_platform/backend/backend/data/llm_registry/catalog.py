@@ -1119,6 +1119,28 @@ def _build_catalog() -> CatalogPayload:
                 ),
             ),
             CatalogModel(
+                slug="google/gemini-helium",
+                display_name="Gemini Helium",
+                provider="open_router",
+                creator="google",
+                context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
+                max_output_tokens=65536,
+                price_tier=2,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Live OpenRouter listing 2026-12-18, Google's successor to
+                # Gemini 4 Hydrogen: $1.50/$7.50 per Mtok, cache read $0.075/1M.
+                cost=CatalogModelCost(
+                    run_credits=4,
+                    input_credits_per_1m=225.0,
+                    output_credits_per_1m=1125.0,
+                    cache_read_credits_per_1m=11.25,
+                ),
+            ),
+            CatalogModel(
                 slug="google/gemini-4-carbon",
                 display_name="Gemini 4 Carbon",
                 provider="open_router",

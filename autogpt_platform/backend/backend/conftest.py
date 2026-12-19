@@ -297,6 +297,19 @@ def no_force_all_flags(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
+def no_given_up_alerts(monkeypatch: pytest.MonkeyPatch):
+    """A service call that gives up at its deadline posts a critical alert,
+    from a thread of its own through a real notification client, and counts
+    it in the process's alert limit (`backend.util.service._report_given_up`).
+    A test leaves neither behind: its alerts go nowhere, and the limit starts
+    fresh. Tests of the alerts collect them themselves."""
+    from backend.util import retry, service
+
+    monkeypatch.setattr(service, "_send_critical_alert", lambda _message: None)
+    monkeypatch.setattr(retry, "_alert_rate_limiter", {})
+
+
+@pytest.fixture(autouse=True)
 def no_sandbox_limits(monkeypatch: pytest.MonkeyPatch):
     """The running-box limits list E2B and write Redis on every box start, so a
     test that fakes a create would reach both; ``sandbox_limits_test`` sets them."""

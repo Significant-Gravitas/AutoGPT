@@ -1,5 +1,5 @@
 import {
-  getPwAnalytics,
+  isPwAnalyticsConsentForced,
   PW_ANALYTICS_CONSENT,
 } from "@/services/analytics/pw-analytics";
 import { environment } from "@/services/environment";
@@ -12,6 +12,7 @@ import {
   readCookieConsentIdentity,
   type CookiebotConsent,
 } from "./cookiebot";
+import { readPwCookiebotCBID } from "./pw-cookiebot";
 
 // Error monitoring is part of running the service (legitimate interest), so
 // it needs no consent and has no category here.
@@ -40,7 +41,22 @@ const COOKIEBOT_CATEGORY: Record<
  * no banner, and every optional category stays denied.
  */
 export function isConsentManagerConfigured(): boolean {
-  return Boolean(environment.getCookiebotCBID());
+  return Boolean(getCookiebotCBID());
+}
+
+/**
+ * The Cookiebot domain group the app runs with: the build's, or in a
+ * Playwright build the one a journey names (pw-cookiebot.ts). On the server,
+ * pass the request's Cookie header. Rendering reads
+ * useConsentManagerConfigured instead, so the journey's cookie never changes
+ * server-rendered HTML.
+ */
+export function getCookiebotCBID(
+  cookieHeader: string | null | undefined = typeof document === "undefined"
+    ? null
+    : document.cookie,
+): string {
+  return environment.getCookiebotCBID() || readPwCookiebotCBID(cookieHeader);
 }
 
 export function toConsentState(
@@ -61,10 +77,26 @@ export function getConsent(): ConsentState {
 /** The visitor's answer, or null while there is none to act on. */
 export function getConsentAnswer(): ConsentState | null {
   if (typeof window === "undefined") return null;
-  if (getPwAnalytics()) return PW_ANALYTICS_CONSENT;
+  if (isPwAnalyticsConsentForced()) return PW_ANALYTICS_CONSENT;
   if (!isConsentManagerConfigured()) return null;
   const answer = readBrowserConsent();
   return answer ? toConsentState(answer) : null;
+}
+
+/**
+ * The visitor's answer as Cookiebot gives it, never a Playwright build's
+ * analytics override; null while there is none to act on.
+ */
+export function getCookiebotAnswer(): CookiebotConsent | null {
+  if (typeof window === "undefined" || !isConsentManagerConfigured()) {
+    return null;
+  }
+  return readBrowserConsent();
+}
+
+/** isAwaitingConsentAnswer, by Cookiebot's own answer alone. */
+export function isAwaitingCookiebotAnswer(): boolean {
+  return getCookiebotAPI() !== null && getCookiebotAnswer() === null;
 }
 
 /**

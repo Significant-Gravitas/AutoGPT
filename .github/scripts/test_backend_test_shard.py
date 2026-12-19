@@ -171,15 +171,22 @@ class BackendShardTests(unittest.TestCase):
                     return_value=["backend/util/architecture_test.py"],
                 ),
             ):
-                for flag in (*flags, "PYRO_CLIENT_COMM_RETRY"):
+                for flag in (
+                    *flags,
+                    "PYRO_CLIENT_COMM_RETRY",
+                    "RPC_CALL_DEADLINE_SECONDS",
+                ):
                     os.environ.pop(flag, None)
                 self.assertEqual(backend_test_shard.main(), 3)
                 self.assertEqual(
                     {f for f in flags if os.environ.get(f) == "1"}, enabled
                 )
                 self.assertEqual(
-                    os.environ.get("PYRO_CLIENT_COMM_RETRY"),
-                    "3" if shard == "copilot-sdk" else None,
+                    (
+                        os.environ.get("PYRO_CLIENT_COMM_RETRY"),
+                        os.environ.get("RPC_CALL_DEADLINE_SECONDS"),
+                    ),
+                    ("3", "5") if shard == "copilot-sdk" else (None, None),
                 )
                 run.assert_called_once_with(
                     ["poetry", "run", "pytest", *shard_args(shard), "-q"], check=False
