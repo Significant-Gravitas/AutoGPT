@@ -18,6 +18,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `elevenlabs.png`  | [ElevenLabs app icon](https://elevenlabs.io/apple-icon.png)                                                                                                                      |
 | `heygen.png`      | [HeyGen app icon](https://app.heygen.com/apple-touch-icon.png), linked from [app.heygen.com](https://app.heygen.com)                                                            |
 | `launchdarkly.png` | [LaunchDarkly MCP install page icon](https://mcp.launchdarkly.com/favicon.ico), served at [mcp.launchdarkly.com](https://mcp.launchdarkly.com); rounded to match the other logos |
+| `logbrew.png`     | [LogBrew app icon](https://docs.logbrew.co/favicon-512.png), linked from [logbrew.co](https://logbrew.co); resized to 128x128                                                    |
 | `mercury.png`     | [Mercury app icon](https://mercury.com/apple-icon.png), rounded to match the other logos                                                                                         |
 | `mixpanel.png`    | [Mixpanel app icon](https://framerusercontent.com/images/j6EPdIw4BKPE9dPx3zrTjkkAM14.png), linked from [mixpanel.com](https://mixpanel.com); rounded to match the other logos
 | `netlify.png`     | [Netlify app icon](https://www.netlify.com/favicon/v2/apple-touch-icon.png), linked from [netlify.com](https://www.netlify.com); rounded to match the other logos
