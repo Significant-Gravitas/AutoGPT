@@ -84,8 +84,9 @@ class ZendeskClient:
         self._requests = Requests(
             raise_for_status=False, retry_max_attempts=MAX_ATTEMPTS
         )
-        # A comment or a new ticket goes out once: a 5xx or a dropped connection
-        # after Zendesk saved it would otherwise post it twice (see _no_resend).
+        # A comment goes out once: a 5xx or a dropped connection after Zendesk
+        # saved it would otherwise post it twice (see _no_resend). A new ticket
+        # carries an idempotency key instead, so it is retried.
         self._once = Requests(raise_for_status=False, retry_max_attempts=1)
 
     async def search_tickets(
@@ -129,8 +130,19 @@ class ZendeskClient:
         )
         return list(reversed(_CommentPage.model_validate(data).comments))
 
-    async def create_ticket(self, ticket: dict[str, Any]) -> ZendeskTicket:
-        data = await self._request("POST", "/tickets", json={"ticket": ticket})
+    async def create_ticket(
+        self, ticket: dict[str, Any], idempotency_key: str
+    ) -> ZendeskTicket:
+        """Open a ticket. Zendesk answers a repeat of the same key and body
+        with the ticket the first one made, for two hours, so this one is
+        retried: a 5xx after Zendesk saved the ticket can't open a second."""
+        data = await self._request(
+            "POST",
+            "/tickets",
+            json={"ticket": ticket},
+            retry=True,
+            headers={"Idempotency-Key": idempotency_key},
+        )
         return _TicketEnvelope.model_validate(data).ticket
 
     async def update_ticket(
@@ -166,6 +178,7 @@ class ZendeskClient:
         json: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         retry: bool = False,
+        headers: dict[str, str] | None = None,
     ) -> Any:
         once = method != "GET" and not retry
         response = await (self._once if once else self._requests).request(
@@ -175,6 +188,7 @@ class ZendeskClient:
                 "Authorization": self._auth,
                 "Accept": "application/json",
                 "Content-Type": "application/json",
+                **(headers or {}),
             },
             json=json,
             params=params,

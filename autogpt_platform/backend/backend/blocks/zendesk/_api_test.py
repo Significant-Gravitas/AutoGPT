@@ -6,7 +6,12 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from pydantic import ValidationError
 
-from backend.blocks.zendesk._api import ZendeskClient, ZendeskError, account_host
+from backend.blocks.zendesk._api import (
+    ZendeskClient,
+    ZendeskError,
+    ZendeskTicket,
+    account_host,
+)
 from backend.blocks.zendesk._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from backend.blocks.zendesk.comments import (
     ZendeskAddInternalNoteBlock,
@@ -126,8 +131,9 @@ async def test_comments_are_the_newest_page_returned_oldest_first():
     assert request.await_args.kwargs["params"]["sort_order"] == "desc"
 
 
-async def test_only_reads_and_field_updates_are_retried():
-    """A 5xx after Zendesk saved a ticket or a comment must not save it twice."""
+async def test_only_a_comment_is_sent_once():
+    """A 5xx after Zendesk saved a comment must not post it twice; a new ticket
+    is retried because its idempotency key makes a repeat return the first."""
     client = ZendeskClient(TEST_CREDENTIALS)
     assert client._requests.retry_max_attempts == 3
     assert client._once.retry_max_attempts == 1
@@ -138,14 +144,41 @@ async def test_only_reads_and_field_updates_are_retried():
 
     await client.get_ticket(7)
     await client.update_ticket(7, {"status": "pending"})
-    await client.create_ticket({"subject": "s", "comment": {"body": "b"}})
+    await client.create_ticket({"subject": "s", "comment": {"body": "b"}}, "key-1")
     await client.add_comment(7, "Thanks", public=True)
 
-    assert [c.args[0] for c in client._requests.request.await_args_list] == [
-        "GET",
-        "PUT",
-    ]
-    assert [c.args[0] for c in client._once.request.await_args_list] == ["POST", "PUT"]
+    retried = client._requests.request.await_args_list
+    assert [c.args[0] for c in retried] == ["GET", "PUT", "POST"]
+    assert retried[2].kwargs["headers"]["Idempotency-Key"] == "key-1"
+    assert "Idempotency-Key" not in retried[1].kwargs["headers"]
+    assert [c.args[0] for c in client._once.request.await_args_list] == ["PUT"]
+
+
+@pytest.mark.parametrize(
+    "node_exec_id, key",
+    [("node-exec-7", "autogpt-node-exec-7"), (None, None)],
+    ids=["executor-run", "no-run-id"],
+)
+async def test_a_new_ticket_is_keyed_to_its_block_run(node_exec_id, key):
+    block = ZendeskCreateTicketBlock()
+    create = AsyncMock(return_value=ZendeskTicket(id=7))
+    block.create = create
+    context = ExecutionContext(node_exec_id=node_exec_id)
+
+    for _ in range(2):
+        async for _ in block.run(
+            _create_input(),
+            credentials=TEST_CREDENTIALS,
+            execution_context=context,
+        ):
+            pass
+
+    first, second = (call.args[2] for call in create.await_args_list)
+    if key:
+        assert first == second == key
+    else:
+        # Without a run id each run gets its own key, never a shared one.
+        assert first != second and first.startswith("autogpt-")
 
 
 @pytest.mark.parametrize(
@@ -274,7 +307,7 @@ async def test_a_validation_error_keeps_zendesks_reasons(body: dict, says: str):
     client, _ = _client(_response(422, body))
 
     with pytest.raises(ZendeskError, match=says):
-        await client.create_ticket({})
+        await client.create_ticket({}, "key-1")
 
 
 @pytest.mark.parametrize(

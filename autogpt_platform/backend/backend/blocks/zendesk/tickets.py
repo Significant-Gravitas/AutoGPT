@@ -1,3 +1,4 @@
+import uuid
 from typing import Any
 
 from backend.blocks.zendesk._api import (
@@ -18,6 +19,7 @@ from backend.blocks.zendesk._config import (
     ZendeskCredentialsInput,
     zendesk,
 )
+from backend.data.execution import ExecutionContext
 from backend.sdk import (
     Block,
     BlockCategory,
@@ -276,22 +278,37 @@ class ZendeskCreateTicketBlock(Block):
                 "requester_email": "jo@example.com",
             },
             test_output=[("ticket_id", _TEST_TICKET.id), ("ticket", _TEST_TICKET)],
-            test_mock={"create": lambda credentials, ticket: _TEST_TICKET},
+            test_mock={
+                "create": lambda credentials, ticket, idempotency_key: _TEST_TICKET
+            },
             effect=BlockEffect.EXTERNAL,
         )
 
     @staticmethod
     async def create(
-        credentials: ZendeskCredentials, ticket: dict[str, Any]
+        credentials: ZendeskCredentials, ticket: dict[str, Any], idempotency_key: str
     ) -> ZendeskTicket:
-        return await ZendeskClient(credentials).create_ticket(ticket)
+        return await ZendeskClient(credentials).create_ticket(ticket, idempotency_key)
 
     async def run(
-        self, input_data: Input, *, credentials: ZendeskCredentials, **kwargs
+        self,
+        input_data: Input,
+        *,
+        credentials: ZendeskCredentials,
+        execution_context: ExecutionContext,
+        **kwargs,
     ) -> BlockOutput:
-        ticket = await self.create(credentials, new_ticket_body(input_data))
+        ticket = await self.create(
+            credentials, new_ticket_body(input_data), run_key(execution_context)
+        )
         yield "ticket_id", ticket.id
         yield "ticket", ticket
+
+
+def run_key(execution_context: ExecutionContext) -> str:
+    """One key per block run: the same node run sent again (a retry, or the
+    executor running it once more) reuses it; another run never does."""
+    return f"autogpt-{execution_context.node_exec_id or uuid.uuid4().hex}"
 
 
 def new_ticket_body(data: ZendeskCreateTicketBlock.Input) -> dict[str, Any]:
