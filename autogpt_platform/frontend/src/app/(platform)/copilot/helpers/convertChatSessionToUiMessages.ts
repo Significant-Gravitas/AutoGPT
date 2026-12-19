@@ -250,14 +250,25 @@ export function extractDbSequence(uiMessage: UIMessage): number | null {
   return match ? Number(match[1]) : null;
 }
 
-// A bubble's id names only its last row, so the rows it starts with are known
-// part by part. Held beside the parts, never in message metadata: any
-// metadata stops two bubbles joining (`concatWithAssistantMerge`).
+// A bubble's id names one of its rows, so the rows it draws are known part by
+// part. Held beside the parts, never in message metadata: any metadata stops
+// two bubbles joining (`concatWithAssistantMerge`). A part keeps its row only
+// while it stays the same object, or through a copy made with
+// `withStoredRowOf`; any other copy reads as streamed.
 const storedRowOfPart = new WeakMap<object, number>();
 
 /** The stored row a hydrated part was drawn from; null for a streamed part. */
 export function storedRowOf(part: object): number | null {
   return storedRowOfPart.get(part) ?? null;
+}
+
+/** `copy`, drawn from the stored row `part` was drawn from. */
+export function withStoredRowOf<Copy extends object>(
+  part: object,
+  copy: Copy,
+): Copy {
+  recordStoredRow(copy, storedRowOf(part));
+  return copy;
 }
 
 function recordStoredRow(part: object, sequence: number | null) {
@@ -425,6 +436,9 @@ export function convertChatSessionMessagesToUiMessages(
         recordStoredRow(orphanPart, msg.sequence);
         const prevUI = uiMessages[uiMessages.length - 1];
         if (prevUI && prevUI.role === "assistant") {
+          // The bubble keeps its id, which a rating names the reply by, and
+          // only an assistant or reasoning row can be rated. The part's row
+          // says the bubble now reaches this one.
           prevUI.parts.push(orphanPart);
         } else {
           uiMessages.push({

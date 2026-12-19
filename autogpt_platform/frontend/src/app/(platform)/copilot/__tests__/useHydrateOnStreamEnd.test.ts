@@ -1,12 +1,13 @@
 import { cleanup, renderHook } from "@testing-library/react";
 import type { UIDataTypes, UIMessage, UITools } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveInterruptedMessage } from "../helpers";
 import { convertChatSessionMessagesToUiMessages } from "../helpers/convertChatSessionToUiMessages";
 import {
   _resetInterruptedToastLedgerForTests,
   useHydrateOnStreamEnd,
 } from "../useHydrateOnStreamEnd";
-import { CANCELLED_MARKER } from "../useCopilotStop";
+import { CANCELLED_MARKER, sdkStopStream } from "../useCopilotStop";
 
 vi.mock("@/components/molecules/Toast/use-toast", () => ({
   toast: vi.fn(),
@@ -197,13 +198,77 @@ const LONG_TURN_ROWS: StoredRow[] = [
   { sequence: 90, role: "assistant", content: "All 39 workflows pass." },
 ];
 
-/** What the chat draws for the stored rows `from` to `to`. */
-function hydrate(from: number, to: number, stored = STORED_ROWS): Messages {
+function taskList(status: string) {
+  return JSON.stringify({
+    type: "todo_write",
+    todos: [{ content: "Tag the release", status }],
+  });
+}
+
+/**
+ * The turn of rows 3-7 ends with its task list's final update, saved without
+ * the call that made it. That result joins the answer's bubble, which keeps
+ * the answer's id. Rows 8-9 are a later turn.
+ */
+const ORPHAN_TASK_LIST_ROWS: StoredRow[] = [
+  ...chatRows(1, 2),
+  { sequence: 3, role: "user", content: "Ship the release." },
+  {
+    sequence: 4,
+    role: "assistant",
+    content: "On it.",
+    tool_calls: [toolCall("todo-1", "TodoWrite")],
+  },
+  {
+    sequence: 5,
+    role: "tool",
+    tool_call_id: "todo-1",
+    content: taskList("in_progress"),
+  },
+  { sequence: 6, role: "assistant", content: "Shipped." },
+  {
+    sequence: 7,
+    role: "tool",
+    tool_call_id: "todo-2",
+    content: taskList("completed"),
+  },
+  { sequence: 8, role: "user", content: "Thanks!" },
+  { sequence: 9, role: "assistant", content: "Anytime." },
+];
+
+/**
+ * The turn of rows 3-5 was cut off mid-step: row 4's call never got its
+ * answer. Rows 6-7 are a later turn.
+ */
+const CUT_OFF_ROWS: StoredRow[] = [
+  ...chatRows(1, 2),
+  { sequence: 3, role: "user", content: "Check the logs." },
+  {
+    sequence: 4,
+    role: "assistant",
+    content: "Reading them.",
+    tool_calls: [toolCall("call-logs", "read_logs")],
+  },
+  { sequence: 5, role: "assistant", content: "Still reading." },
+  { sequence: 6, role: "user", content: "Any news?" },
+  { sequence: 7, role: "assistant", content: "All clear." },
+];
+
+/**
+ * What the chat draws for the stored rows `from` to `to`; while a turn still
+ * runs (`isComplete` false), a call with no answer yet draws as running.
+ */
+function hydrate(
+  from: number,
+  to: number,
+  stored = STORED_ROWS,
+  isComplete = true,
+): Messages {
   const rows = stored.filter(
     ({ sequence }) => sequence >= from && sequence <= to,
   );
   return convertChatSessionMessagesToUiMessages(SESSION_ID, rows, {
-    isComplete: true,
+    isComplete,
   }).messages;
 }
 
@@ -334,6 +399,43 @@ describe("useHydrateOnStreamEnd — sliding-window history retention (SECRT-2424
     });
 
     expect(result).toEqual(hydrate(52, 103));
+  });
+
+  it("keeps a step from before the window that Stop closed", () => {
+    // While a turn ran, the screen drew rows 1-5 with row 4's call still
+    // open. This tab asked again and stopped the answer, which closes every
+    // open step. The refetched window starts at row 5, inside rows 4-5.
+    let shown: Messages = [
+      ...hydrate(1, 5, CUT_OFF_ROWS, false),
+      {
+        id: "live-prompt",
+        role: "user",
+        parts: [{ type: "text", text: "Any news?" }],
+      },
+      {
+        id: "live-answer",
+        role: "assistant",
+        parts: [{ type: "text", text: "Half an answer", state: "done" }],
+      },
+    ];
+    sdkStopStream(
+      () => {},
+      (stop) => {
+        shown = stop(shown) as Messages;
+      },
+    )();
+
+    const result = runForceHydrate({
+      prev: shown,
+      staleWindow: hydrate(1, 5, CUT_OFF_ROWS, false),
+      freshWindow: hydrate(5, 6, CUT_OFF_ROWS),
+    });
+
+    expect(result).toEqual([
+      ...shown.slice(0, 4),
+      ...hydrate(6, 6, CUT_OFF_ROWS),
+      shown[5],
+    ]);
   });
 });
 
@@ -608,23 +710,25 @@ describe("useHydrateOnStreamEnd — a send the backend has not written yet", () 
     return { id, role, parts: [{ type: "text", text }] };
   }
 
+  it("keeps a prompt whose row lies before the refetched window above it", () => {
+    // A long turn pushed the prompt's row out of the latest-rows window, so
+    // no row there accounts for it.
+    const planned = [
+      row(1, "user", "Plan it"),
+      row(2, "assistant", "Planned."),
+    ];
+    const prompt = local("local-prompt", "user", "Build it");
+
+    expect(
+      runForceHydrate({
+        prev: [...planned, prompt, local("live-answer", "assistant", "Built.")],
+        staleWindow: [],
+        freshWindow: range(60, 70),
+      }),
+    ).toEqual([...planned, prompt, ...range(60, 70)]);
+  });
+
   it.each([
-    {
-      // A long turn pushed the prompt's row out of the latest-rows window.
-      name: "a prompt whose row lies before the refetched window",
-      prev: [
-        row(1, "user", "Plan it"),
-        row(2, "assistant", "Planned."),
-        local("local-prompt", "user", "Build it"),
-        local("live-answer", "assistant", "Built."),
-      ],
-      fresh: range(60, 70),
-      expected: [
-        row(1, "user", "Plan it"),
-        row(2, "assistant", "Planned."),
-        ...range(60, 70),
-      ],
-    },
     {
       name: "a first send refused before it was saved, then retried",
       prev: [
@@ -759,6 +863,35 @@ describe("useHydrateOnStreamEnd — rows saved in another tab", () => {
     return captured;
   }
 
+  /** What an idle tab shows after each refetch in turn, from an empty chat. */
+  function applyIdleRefetches(...windows: Messages[]): Messages {
+    let shown: Messages = [];
+    const setMessages = vi.fn(
+      (updater: Messages | ((p: Messages) => Messages)) => {
+        shown = typeof updater === "function" ? updater(shown) : updater;
+      },
+    );
+    type Props = Parameters<typeof useHydrateOnStreamEnd>[0];
+    function props(hydratedMessages: Messages): Props {
+      return {
+        sessionId: SESSION_ID,
+        status: "ready",
+        hydratedMessages,
+        isReconnectScheduled: false,
+        hasActiveStream: false,
+        isFinishProbing: false,
+        setMessages,
+      };
+    }
+    const [first, ...later] = windows;
+    const { rerender } = renderHook<void, Props>(
+      (current) => useHydrateOnStreamEnd(current),
+      { initialProps: props(first) },
+    );
+    for (const window of later) rerender(props(window));
+    return shown;
+  }
+
   it("takes a window that slid forward without growing", () => {
     // The screen holds the latest 50 rows (51-100). Another tab's turn saved
     // rows 101-102, so the refetched window is 53-102: newer, not longer.
@@ -797,6 +930,60 @@ describe("useHydrateOnStreamEnd — rows saved in another tab", () => {
         hydrate(40, 90, LONG_TURN_ROWS),
       ),
     ).toEqual([...hydrate(20, 90, LONG_TURN_ROWS), unsent]);
+  });
+
+  it("takes a task-list update saved after the answer it follows", () => {
+    // The update was saved without the call that made it, after the screen
+    // drew the answer, so it joins the answer's bubble under the same id.
+    expect(
+      applyIdleRefetch(
+        hydrate(1, 6, ORPHAN_TASK_LIST_ROWS),
+        hydrate(1, 7, ORPHAN_TASK_LIST_ROWS),
+      ),
+    ).toEqual(hydrate(1, 7, ORPHAN_TASK_LIST_ROWS));
+  });
+
+  it("shows a task-list update once when the slid window starts on its row", () => {
+    // Another tab's turn slid the latest rows to start at row 7, the update
+    // the screen's turn bubble ends with. The window's copy names the turn
+    // after that row, as a reload of it does.
+    const shown = hydrate(1, 7, ORPHAN_TASK_LIST_ROWS);
+    const fresh = hydrate(7, 9, ORPHAN_TASK_LIST_ROWS);
+    const turn = shown[shown.length - 1];
+
+    expect(applyIdleRefetch(shown, fresh)).toEqual([
+      ...shown.slice(0, -1),
+      { ...turn, id: fresh[0].id },
+      ...fresh.slice(1),
+    ]);
+  });
+
+  it("keeps a step from before the window that an interrupted turn closed", () => {
+    // The screen closed the cut-off turn's open step. Another tab's turn then
+    // slid the latest rows to start at row 5, inside that turn's rows 4-5.
+    const cutOff = hydrate(1, 5, CUT_OFF_ROWS, false);
+    const closed = resolveInterruptedMessage(cutOff);
+    const turn = closed[closed.length - 1];
+
+    expect(applyIdleRefetches(cutOff, hydrate(5, 7, CUT_OFF_ROWS))).toEqual([
+      ...closed.slice(0, -1),
+      // The notice that the turn stopped goes: later rows follow it now.
+      { ...turn, parts: turn.parts.slice(0, -1) },
+      ...hydrate(6, 7, CUT_OFF_ROWS),
+    ]);
+  });
+
+  it("keeps a send not written yet above a window that slid past it", () => {
+    // Another tab's turn slid the latest rows past where the send's row
+    // would be, and none of them is it, so it stays where it is.
+    const shown = [row(1, "user", "Plan it"), row(2, "assistant", "Planned.")];
+    const unsent = local("local-send", "user", "Ship it");
+
+    expect(applyIdleRefetch([...shown, unsent], range(53, 102))).toEqual([
+      ...shown,
+      unsent,
+      ...range(53, 102),
+    ]);
   });
 
   it("keeps the screen when the refetch holds nothing newer", () => {
