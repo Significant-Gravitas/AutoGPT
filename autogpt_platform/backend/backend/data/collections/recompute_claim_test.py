@@ -16,7 +16,7 @@ from backend.util.test import SpinTestServer
 
 from . import computed, db
 from .model import OWNER, CollectionError, FieldSpec, FieldType, workflow_writer
-from .schema import FormulaChange, SchemaChange, TypeChange
+from .schema import FieldRename, FormulaChange, SchemaChange, TypeChange
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -225,3 +225,23 @@ async def test_a_refused_formula_leaves_the_collection_free_to_change(
 
     row = await db.get_row(user_id, collection_id, key="Pilot")
     assert row is not None and row.values["weighted"] == 15
+
+
+async def test_a_field_removed_by_an_earlier_name_and_added_back_recomputes(
+    deals: tuple[str, str],
+):
+    user_id, collection_id = deals
+    renamed = SchemaChange(
+        rename_fields=[FieldRename(field="amount", to="value")],
+        change_formulas=[FormulaChange(field="weighted", formula="value * 2")],
+    )
+    await db.change_schema(user_id, collection_id, renamed, writer=OWNER)
+    again = SchemaChange(
+        remove_fields=["amount"],
+        add_fields=[FieldSpec(name="value", type=FieldType.NUMBER)],
+    )
+
+    await db.change_schema(user_id, collection_id, again, writer=OWNER)
+
+    row = await db.get_row(user_id, collection_id, key="Annual")
+    assert row is not None and row.values.get("weighted") is None

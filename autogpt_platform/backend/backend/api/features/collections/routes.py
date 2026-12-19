@@ -15,6 +15,7 @@ from backend.api.features.pages.resolve import owner_today
 from backend.api.features.workspace.service import store_workspace_upload
 from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data.collections import db, files
+from backend.data.collections.importing import FORMULA_STARTS
 from backend.data.collections.model import (
     MAX_COLLECTIONS_PER_USER,
     MAX_CURSOR_CHARS,
@@ -570,10 +571,7 @@ def _csv_cell(value: Any) -> str:
     else:
         text = str(value)
     # A spreadsheet runs a cell that starts like a formula; this one is data.
-    return f"'{text}" if text[:1] in _FORMULA_STARTS else text
-
-
-_FORMULA_STARTS = {"=", "+", "-", "@", "\t", "\r"}
+    return f"'{text}" if text[:1] in FORMULA_STARTS else text
 
 
 def _disposition(name: str) -> str:

@@ -1,25 +1,38 @@
 """Getting rows in against a real Postgres: a CSV file into a new collection or
 an existing one, and a shown table kept as a collection."""
 
+import threading
 import uuid
+from collections.abc import Callable
+from typing import Any
 from unittest.mock import patch
 
 import pytest
+from prisma.models import Collection, CollectionRowChange
 
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
 from . import db, importing
 from .import_model import ImportColumnChoice, ImportSettings
-from .model import OTTO, OWNER, CollectionError, FieldSpec, FieldType, RowQuery
+from .model import (
+    KEY_TYPES,
+    OTTO,
+    OWNER,
+    CollectionError,
+    FieldSpec,
+    FieldType,
+    RowQuery,
+)
+from .schema import FieldRename, SchemaChange
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-INVOICES = b"""invoice,supplier,amount,status,paid
-INV-1,Oko Studio,"$1,200",Booked,yes
-INV-2,Lumen Forklift Lease,$340,Open,no
-INV-3,Oko Studio,$90,Booked,
-INV-4,Nordkai Customs,$15,Open,no
+INVOICES = b"""invoice,supplier,amount,status,paid,phone
+INV-1,Oko Studio,"$1,200",Booked,yes,+31 20 555 0134
+INV-2,Lumen Forklift Lease,$340,Open,no,(040) 555-0199
+INV-3,Oko Studio,$90,Booked,,+31 20 555 0134
+INV-4,Nordkai Customs,$15,Open,no,040 555 0177
 """
 
 
@@ -36,9 +49,13 @@ async def user_id(server: SpinTestServer) -> str:
 
 
 async def test_the_preview_guesses_each_column_and_names_the_key_candidates(
-    user_id: str,
+    user_id: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    ran_on: list[threading.Thread] = []
+    for name in ("guess", "_could_be_key"):
+        monkeypatch.setattr(importing, name, _noting(getattr(importing, name), ran_on))
     preview = await importing.preview(user_id, INVOICES, None)
+    assert ran_on and threading.current_thread() not in ran_on
 
     assert [(c.name, c.type) for c in preview.columns] == [
         ("invoice", FieldType.TEXT),
@@ -46,10 +63,19 @@ async def test_the_preview_guesses_each_column_and_names_the_key_candidates(
         ("amount", FieldType.NUMBER),
         ("status", FieldType.SELECT),
         ("paid", FieldType.CHECKBOX),
+        ("phone", FieldType.TEXT),
     ]
     assert preview.total == 4
     assert preview.rows[0]["amount"] == "$1,200"
     assert preview.key_candidates == ["invoice", "amount"]
+    assert set(preview.key_types) == KEY_TYPES
+    cased = await importing.preview(
+        user_id, b"sku,name,mail\nab-1,Oko,Ann@Oko.io\nAB-1,Lumen,ann@oko.io\n", None
+    )
+    assert cased.key_candidates == ["sku", "name"]
+    ran_on.clear()
+    await importing.import_csv(user_id, INVOICES, ImportSettings(name="Invoices"))
+    assert ran_on and threading.current_thread() not in ran_on
 
 
 async def test_a_file_becomes_a_new_collection_with_the_chosen_types_and_key(
@@ -60,7 +86,10 @@ async def test_a_file_becomes_a_new_collection_with_the_chosen_types_and_key(
         INVOICES,
         ImportSettings(
             name="Invoices",
-            columns=[ImportColumnChoice(name="supplier", type=FieldType.SELECT)],
+            columns=[
+                ImportColumnChoice(name="supplier", type=FieldType.SELECT),
+                ImportColumnChoice(name="phone", type=FieldType.PHONE),
+            ],
             key="invoice",
         ),
     )
@@ -72,22 +101,28 @@ async def test_a_file_becomes_a_new_collection_with_the_chosen_types_and_key(
     assert all(f.named_from_outside for f in info.fields)
     assert types["supplier"] is FieldType.SELECT
     assert types["amount"] is FieldType.NUMBER
+    assert types["phone"] is FieldType.PHONE
     rows = await db.query_rows(user_id, info.id, RowQuery(limit=10))
     by_key = {r.values["invoice"]: r.values for r in rows.rows}
     assert by_key["INV-1"]["amount"] == 1200
     assert by_key["INV-1"]["paid"] is True
     assert "paid" not in by_key["INV-3"]
+    assert by_key["INV-2"]["phone"] == "(040) 555-0199"
 
 
 @pytest.mark.parametrize(
-    "file, key",
-    [(INVOICES, "supplier"), (b"id,name\n01,Oko\n1,Lumen\n", "id")],
-    ids=["same text", "same number"],
+    "file, key, message",
+    [
+        (INVOICES, "supplier", "empty or repeated"),
+        (b"id,name\n1.0,Oko\n1,Lumen\n", "id", "empty or repeated"),
+        (b"due,name\n2026-11-30,Oko\n2026-11-30,Lumen\n", "due", "can't be the key"),
+    ],
+    ids=["same text", "same number", "a date"],
 )
 async def test_a_key_with_a_repeated_value_is_refused_before_anything_is_made(
-    user_id: str, file: bytes, key: str
+    user_id: str, file: bytes, key: str, message: str
 ) -> None:
-    with pytest.raises(CollectionError, match="empty or repeated"):
+    with pytest.raises(CollectionError, match=message):
         await importing.import_csv(
             user_id, file, ImportSettings(name="Invoices", key=key)
         )
@@ -129,12 +164,15 @@ async def test_an_import_updates_matching_rows_adds_the_rest_and_clears_nothing(
     preview = await importing.preview(user_id, file, created.id)
     assert preview.key_field == "invoice"
     assert [c.field for c in preview.columns] == ["invoice", "amount", "note", None]
+    await Collection.prisma().update(where={"id": created.id}, data={"activeRules": 1})
 
     result = await importing.import_csv(
         user_id, file, ImportSettings(collection_id=created.id)
     )
 
     assert (result.added, result.updated, result.held) == (1, 2, 1)
+    flagged = {"collectionId": created.id, "writer": "import", "ruleCheck": True}
+    assert await CollectionRowChange.prisma().count(where=flagged) == 0
     outside = {f.name for f in result.collection.fields if f.named_from_outside}
     assert outside == {"city"}
     assert result.skipped == 1
@@ -156,6 +194,30 @@ async def test_an_import_updates_matching_rows_adds_the_rest_and_clears_nothing(
     history = await db.collection_history(user_id, created.id, writer="import")
     assert {c.row_title for c in history.changes} == {"INV-1", "INV-2", "INV-9"}
     assert ("import", "Your import") in {(w.writer, w.label) for w in history.writers}
+
+
+async def test_two_columns_that_fill_one_field_are_refused(user_id: str) -> None:
+    created = await db.create_collection(
+        user_id,
+        "Invoices",
+        [FieldSpec(name="invoice", type=FieldType.TEXT)],
+        writer=OWNER,
+    )
+    await db.change_schema(
+        user_id,
+        created.id,
+        SchemaChange(rename_fields=[FieldRename(field="invoice", to="invoice_no")]),
+        writer=OWNER,
+    )
+
+    with pytest.raises(CollectionError, match="both fill invoice_no"):
+        await importing.import_csv(
+            user_id,
+            b"invoice,invoice_no\nA,B\n",
+            ImportSettings(collection_id=created.id),
+        )
+
+    assert (await db.query_rows(user_id, created.id, RowQuery(limit=10))).rows == []
 
 
 async def test_a_full_collection_stops_the_import_and_keeps_the_batches_before_it(
@@ -222,8 +284,10 @@ async def test_a_row_naming_a_missing_row_is_skipped_and_every_other_row_lands(
 
 
 async def test_a_table_otto_showed_is_kept_with_its_types_guessed(
-    user_id: str,
+    user_id: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    ran_on: list[threading.Thread] = []
+    monkeypatch.setattr(importing, "guess", _noting(importing.guess, ran_on))
     result = await importing.keep_table(
         user_id,
         "Suppliers",
@@ -242,3 +306,14 @@ async def test_a_table_otto_showed_is_kept_with_its_types_guessed(
         "Site": FieldType.URL,
     }
     assert result.added == 2
+    assert ran_on and threading.current_thread() not in ran_on
+
+
+def _noting(real: Callable[..., Any], threads: list[threading.Thread]):
+    """*real*, noting the thread each call runs on."""
+
+    def call(*args: Any) -> Any:
+        threads.append(threading.current_thread())
+        return real(*args)
+
+    return call

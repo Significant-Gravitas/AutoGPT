@@ -9,7 +9,7 @@ from backend.data.db import query_raw_with_schema, transaction
 from backend.util.json import SafeJson
 
 from . import rule_cost, rules
-from .fields import FieldSet, coerce, stored_fields
+from .fields import FieldSet, coerce, name_key, stored_fields
 from .model import (
     CollectionError,
     CollectionField,
@@ -373,7 +373,7 @@ async def _collection(user_id: str, ref: str) -> Collection:
     found = await Collection.prisma().find_first(
         where={"id": ref, "userId": user_id}
     ) or await Collection.prisma().find_first(
-        where={"userId": user_id, "nameKey": ref.strip().casefold()}
+        where={"userId": user_id, "nameKey": name_key(ref)}
     )
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{ref}'")
@@ -387,7 +387,7 @@ async def _lock(tx: Any, user_id: str, ref: str) -> Collection:
         'ORDER BY ("id" = $2) DESC LIMIT 1 FOR UPDATE',
         user_id,
         ref,
-        ref.strip().casefold(),
+        name_key(ref),
         client=tx,
     )
     if not found:
