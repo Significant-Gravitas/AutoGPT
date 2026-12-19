@@ -21,7 +21,7 @@ import struct
 import sys
 import time
 from collections import defaultdict
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import pydantic
 import sentry_sdk
@@ -29,6 +29,7 @@ from starlette.responses import JSONResponse
 
 from backend.blocks import get_blocks
 from backend.data.block import BlockOutput, CompletedBlockOutput
+from backend.data.execution import ExecutionContext
 from backend.data.llm_registry import load_catalog
 from backend.integrations.managed_providers import register_all
 from backend.sdk.registry import AutoRegistry
@@ -56,6 +57,7 @@ REQUEST, OUTPUTS, FAILED = b"R", b"O", b"E"
 RUN_ORDER = struct.Struct("!d")
 
 _OUTPUTS = pydantic.TypeAdapter(CompletedBlockOutput)
+_OUTPUT = pydantic.TypeAdapter(Any)
 
 # Each live run: when the run parent next signals it, and with which signal.
 _Runs = dict[int, tuple[float, signal.Signals]]
@@ -194,7 +196,8 @@ async def _answer(request: bytes, out_of_memory: bytes) -> bytes:
         block_id, input_data, execute_kwargs, attribution = pickle.loads(request)
         posthog_client.restore_attribution(attribution)
         block = get_blocks()[block_id]()
-        outputs = await _collect(block.execute(input_data, **execute_kwargs))
+        user_id = _user_of(execute_kwargs)
+        outputs = await _collect(block.execute(input_data, **execute_kwargs), user_id)
         body = encode_outputs(outputs)
     except Exception as error:
         try:
@@ -205,12 +208,8 @@ async def _answer(request: bytes, out_of_memory: bytes) -> bytes:
             # The error's traceback still holds what the block allocated.
             return out_of_memory
     if len(body) > DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE:
-        limit = DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE // 2**20
-        return _failure(
-            f"The block's output is larger than {limit} MB, "
-            "the most a block run on its own can return.",
-            value_error=True,
-        )
+        _log_output_limit_hit(_user_of(execute_kwargs), len(body))
+        return _failure(str(_OutputTooLargeError()), value_error=True)
     return FRAME_HEADER.pack(OUTPUTS, len(body)) + body
 
 
@@ -243,11 +242,49 @@ def encode_outputs(outputs: CompletedBlockOutput) -> bytes:
     return bytes(JSONResponse(content).body)
 
 
-async def _collect(outputs: BlockOutput) -> CompletedBlockOutput:
+async def _collect(outputs: BlockOutput, user_id: str | None) -> CompletedBlockOutput:
     collected: CompletedBlockOutput = defaultdict(list)
+    size = 0
     async for name, data in outputs:
+        # Counted as they arrive, so a block is stopped once it passes the limit.
+        size += len(_OUTPUT.dump_json(data, by_alias=True))
+        if size > DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE:
+            _log_output_limit_hit(user_id, size)
+            raise _OutputTooLargeError()
         collected[name].append(data)
     return collected
+
+
+def _user_of(execute_kwargs: dict[str, Any]) -> str | None:
+    """The external block route names the caller in its execution context alone,
+    the internal one in both, so a limit's record names either caller."""
+    context: ExecutionContext | None = execute_kwargs.get("execution_context")
+    return execute_kwargs.get("user_id") or (context.user_id if context else None)
+
+
+def _log_output_limit_hit(user_id: str | None, measured: int) -> None:
+    """At ERROR, the level the backend's Sentry integration turns into an event,
+    so a user meeting this limit is not left unseen. Never the block's output."""
+    logger.error(
+        "A direct block run passed its output limit",
+        extra={
+            "json_fields": {
+                "user_id": user_id,
+                "limit": "direct_block_execution_max_output_size",
+                "limit_bytes": DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE,
+                "measured_bytes": measured,
+            }
+        },
+    )
+
+
+class _OutputTooLargeError(ValueError):
+    def __init__(self) -> None:
+        limit = DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE // 2**20
+        super().__init__(
+            f"The block's output is larger than {limit} MB, "
+            "the most a block run on its own can return."
+        )
 
 
 def _limit_memory() -> None:
