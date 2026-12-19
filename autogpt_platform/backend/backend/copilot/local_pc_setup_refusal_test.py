@@ -207,4 +207,7 @@ async def test_any_other_failure_still_says_the_computer_is_not_connected(
 
     assert errors == [_NOT_CONNECTED]
     assert launches == []
-    assert COPILOT_ERROR_PREFIX not in (session.messages[-1].content or "")
+    # Saved with the chat too, so it still says why after a reload.
+    assert session.messages[-1].content == (
+        f"{COPILOT_ERROR_PREFIX} {_NOT_CONNECTED.errorText}"
+    )
