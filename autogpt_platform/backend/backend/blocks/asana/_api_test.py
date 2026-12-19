@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from pydantic import ValidationError
 
-from backend.blocks.asana._api import TASK_FIELDS, AsanaClient, AsanaError
+from backend.blocks.asana._api import TASK_FIELDS, AsanaClient, AsanaError, AsanaRef
 from backend.blocks.asana._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from backend.blocks.asana._oauth import AsanaOAuthHandler
 from backend.blocks.asana.task_lists import (
@@ -254,6 +254,44 @@ async def test_a_malformed_success_body_is_a_validation_error(call):
 
     with pytest.raises(ValidationError):
         await call(client)
+
+
+async def test_a_null_in_a_text_field_reads_as_empty():
+    """Asana's schema marks these fields non-nullable; one null must not fail
+    a whole listing."""
+    client, _ = _client(
+        _response(
+            200,
+            {
+                "data": [
+                    {"gid": "u1", "name": "Robin", "email": None},
+                    {"gid": "u2", "name": None, "email": "sam@example.com"},
+                ]
+            },
+        ),
+        _response(
+            200,
+            {
+                "data": {
+                    "gid": "1",
+                    "name": None,
+                    "notes": None,
+                    "permalink_url": None,
+                    "assignee": {"gid": "u1", "name": None},
+                }
+            },
+        ),
+    )
+
+    users = await client.list_users("401", 10)
+    task = await client.get_task("1")
+
+    assert [(u.name, u.email) for u in users] == [
+        ("Robin", ""),
+        ("", "sam@example.com"),
+    ]
+    assert (task.name, task.notes, task.permalink_url) == ("", "", "")
+    assert task.assignee == AsanaRef(gid="u1", name="")
 
 
 async def test_a_rejected_token_reaches_the_reconnect_path():

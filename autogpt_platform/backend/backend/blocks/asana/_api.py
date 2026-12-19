@@ -2,9 +2,9 @@
 
 import re
 from collections.abc import Callable
-from typing import Any, TypeVar
+from typing import Annotated, Any, TypeVar
 
-from pydantic import ValidationError
+from pydantic import BeforeValidator, ValidationError
 
 from backend.blocks.asana._config import AsanaCredentials
 from backend.sdk import BaseModel, Field, Requests
@@ -24,6 +24,15 @@ Item = TypeVar("Item", bound=BaseModel)
 _GID = re.compile(r"[0-9]+")
 
 
+def _empty_if_null(value: Any) -> Any:
+    return "" if value is None else value
+
+
+# Asana's schema marks these fields non-nullable, but one null in a reply
+# would otherwise fail a whole listing: it reads as empty instead.
+Text = Annotated[str, BeforeValidator(_empty_if_null)]
+
+
 class AsanaError(HTTPClientError):
     """A 4xx from Asana, worded for the user. Keeps the shared HTTP error
     contract (and its status) so a rejected token still gets the reconnect
@@ -34,37 +43,37 @@ class AsanaRef(BaseModel):
     """A compact Asana object: a user, project or parent task."""
 
     gid: str
-    name: str = ""
+    name: Text = ""
 
 
 class AsanaUser(BaseModel):
     gid: str
-    name: str = ""
-    email: str = ""
+    name: Text = ""
+    email: Text = ""
 
 
 class AsanaWorkspace(BaseModel):
     gid: str
-    name: str = ""
+    name: Text = ""
     is_organization: bool = False
 
 
 class AsanaProject(BaseModel):
     gid: str
-    name: str = ""
+    name: Text = ""
     archived: bool = False
-    permalink_url: str = ""
+    permalink_url: Text = ""
 
 
 class AsanaSection(BaseModel):
     gid: str
-    name: str = ""
+    name: Text = ""
 
 
 class AsanaTask(BaseModel):
     gid: str
-    name: str = ""
-    notes: str = ""
+    name: Text = ""
+    notes: Text = ""
     completed: bool = False
     completed_at: str | None = None
     assignee: AsanaRef | None = None
@@ -72,13 +81,13 @@ class AsanaTask(BaseModel):
     due_at: str | None = None
     projects: list[AsanaRef] = Field(default_factory=list)
     parent: AsanaRef | None = None
-    permalink_url: str = ""
+    permalink_url: Text = ""
     modified_at: str | None = None
 
 
 class AsanaComment(BaseModel):
     gid: str
-    text: str = ""
+    text: Text = ""
     created_at: str | None = None
     created_by: AsanaRef | None = None
 
