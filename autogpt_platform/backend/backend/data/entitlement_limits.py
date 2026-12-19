@@ -66,14 +66,18 @@ async def check_rate_limit(
     skip_daily: bool = False,
     expected_tier: SubscriptionTier | str | None = None,
 ) -> None:
-    """``rate_limit.check_rate_limit`` for work in *org_id*."""
+    """``rate_limit.check_rate_limit`` for work in *org_id*. In a team
+    organization a refusal reads the tier its plan gives."""
+    team_org_id = await team_org_id_for(org_id)
+    if team_org_id is not None and expected_tier is None:
+        expected_tier = await get_user_tier(user_id, org_id)
     await rate_limit.check_rate_limit(
         user_id=user_id,
         daily_cost_limit=daily_cost_limit,
         weekly_cost_limit=weekly_cost_limit,
         skip_daily=skip_daily,
         expected_tier=expected_tier,
-        team_org_id=await team_org_id_for(org_id),
+        team_org_id=team_org_id,
     )
 
 
