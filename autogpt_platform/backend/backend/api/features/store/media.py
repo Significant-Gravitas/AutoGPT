@@ -33,7 +33,11 @@ async def check_media_exists(user_id: str, filename: str) -> str | None:
     config = Settings().config
     bucket_name = config.resolved_private_user_data_bucket
     if not bucket_name:
-        return await local_media.check_media_exists(user_id, filename)
+        found = await local_media.find_private_media(user_id, filename)
+        if not found:
+            return None
+        media_type, stored_name = found
+        return submission_media.url(user_id, media_type, stored_name)
     try:
         safe_user_id = local_media.validate_path_component(user_id)
         safe_filename = local_media.validate_path_component(filename)
@@ -171,9 +175,10 @@ async def upload_media(
         if use_local_storage:
             file_bytes = await file.read()
             await scan_content_safe(file_bytes, filename=unique_filename)
-            return await local_media.store_media(
-                user_id, media_type, unique_filename, file_bytes
+            await local_media.store_media(
+                user_id, media_type, unique_filename, file_bytes, private=True
             )
+            return submission_media.url(user_id, media_type, unique_filename)
 
         storage_path = submission_media.object_path(
             user_id, media_type, unique_filename
