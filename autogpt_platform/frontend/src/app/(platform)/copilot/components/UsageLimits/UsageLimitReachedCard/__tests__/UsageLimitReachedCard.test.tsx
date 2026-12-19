@@ -35,10 +35,15 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
   useGetFlag: () => true,
 }));
 
+const payment = vi.hoisted(() => ({ enabled: true }));
 vi.mock("@/hooks/usePlatformPayment", () => ({
-  usePlatformPayment: () => ({ isPaymentEnabled: true, isResolved: true }),
+  usePlatformPayment: () => ({
+    isPaymentEnabled: payment.enabled,
+    isResolved: true,
+  }),
 }));
 afterEach(() => {
+  payment.enabled = true;
   cleanup();
   setTrialUser(null);
 });
@@ -115,6 +120,28 @@ describe("Usage notice", () => {
     expect(
       screen.getByRole("button", { name: "Upgrade to Max" }),
     ).toBeDefined();
+  });
+  it("links to billing when billing is enabled", async () => {
+    setup("PRO", 100, 100);
+    render(<UsageLimitReachedCard />);
+    const link = await screen.findByRole("link", { name: "View usage" });
+    expect(link.getAttribute("href")).toBe("/settings/billing");
+  });
+  it("sends self-hosters to whoever runs the server instead of a missing billing page", async () => {
+    payment.enabled = false;
+    setup("PRO", 100, 100);
+    render(<UsageLimitReachedCard />);
+    expect(
+      await screen.findByText("You’ve hit this week’s limit"),
+    ).toBeDefined();
+    expect(screen.queryByRole("link", { name: "View usage" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Review billing" })).toBeNull();
+    expect(
+      screen.getByText(
+        "Ask whoever runs this server to raise the usage limits.",
+      ),
+    ).toBeDefined();
+    expect(screen.getByText("You can keep editing your draft.")).toBeDefined();
   });
   it("does not promote an unavailable self-service tier to Enterprise", async () => {
     setup("ENTERPRISE");

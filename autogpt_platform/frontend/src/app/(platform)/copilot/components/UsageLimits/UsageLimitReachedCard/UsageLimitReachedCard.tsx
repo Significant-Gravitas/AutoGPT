@@ -45,7 +45,7 @@ export function UsageLimitReachedCard(props: UsageNoticeContext = {}) {
               ? "Usage temporarily unavailable"
               : copy.eyebrow}
         </Text>
-        {!state.isError && (
+        {!state.isError && state.isBillingEnabled && (
           <Button
             as="NextLink"
             href="/settings/billing"
@@ -78,6 +78,11 @@ export function UsageLimitReachedCard(props: UsageNoticeContext = {}) {
               ? resetSentence
               : copy.description}
       </Text>
+      {!state.isError && !state.isBillingEnabled && (
+        <Text tone="muted" variant="small" leading="5" className="mt-1">
+          Ask whoever runs this server to raise the usage limits.
+        </Text>
+      )}
       {state.wait && (
         <UsageMeters
           className="mt-4"
