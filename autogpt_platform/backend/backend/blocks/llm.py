@@ -374,6 +374,7 @@ async def llm_call(
     *,
     on_abandoned: Callable[[NodeExecutionStats], object] | None,
     timeout_seconds: float | None = None,
+    max_tokens_ceiling: int | None = None,
 ) -> LLMResponse:
     """Block-side LLM entry point. Wraps the provider dispatch in a hard timeout
     so that no single request can park an executor thread indefinitely.
@@ -418,6 +419,7 @@ async def llm_call(
                     parallel_tool_calls=parallel_tool_calls,
                     compress_prompt_to_fit=compress_prompt_to_fit,
                     on_request_sent=sent_input_tokens.append,
+                    max_tokens_ceiling=max_tokens_ceiling,
                 ),
                 # Same budget as the provider layer, but this one starts before
                 # prompt compression, so it always fires first for block callers;
@@ -513,6 +515,7 @@ async def _llm_call(
     parallel_tool_calls=None,
     compress_prompt_to_fit: bool = True,
     on_request_sent: Callable[[int], None] | None = None,
+    max_tokens_ceiling: int | None = None,
 ) -> LLMResponse:
     """
     Make a call to a language model.
@@ -642,8 +645,16 @@ async def _llm_call(
         ),
         ollama_host=ollama_host,
         timeout_seconds=LLM_REQUEST_TIMEOUT_SECONDS,
-        # A small call's reasoning floor must still fit beside the prompt.
-        max_tokens_ceiling=max(min(available_tokens, model_max_output), 1),
+        # A small call's reasoning floor must still fit beside the prompt, and
+        # under a caller's ceiling (set after the provider said it didn't fit).
+        max_tokens_ceiling=max(
+            min(
+                available_tokens,
+                model_max_output,
+                max_tokens_ceiling or model_max_output,
+            ),
+            1,
+        ),
     )
     # Block layer never opts into batch mode (that lives on the
     # orchestrator side for the dream pass and any future async
@@ -822,6 +833,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         ollama_host: str = "localhost:11434",
         execution_context: "ExecutionContext | None" = None,
         timeout_seconds: float | None = None,
+        max_tokens_ceiling: int | None = None,
     ) -> LLMResponse:
         """
         Test mocks work only on class functions, this wraps the llm_call function
@@ -841,6 +853,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
             execution_context=execution_context,
             on_abandoned=self.merge_stats,
             timeout_seconds=timeout_seconds,
+            max_tokens_ceiling=max_tokens_ceiling,
         )
 
     async def load_files(
@@ -946,6 +959,9 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         deadline = _now() + per_attempt_timeout
 
         attempt_timeout = per_attempt_timeout
+        # Set once the provider says the reply didn't fit, so the small-call
+        # reasoning floor can't lift a retry's reduced cap back up.
+        output_room: int | None = None
         for retry_count in range(min(input_data.retry, MAX_LLM_RETRIES)):
             if retry_count:
                 attempt_timeout = remaining_attempt_timeout(
@@ -975,6 +991,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                     max_tokens=input_data.max_tokens,
                     execution_context=kwargs.get("execution_context"),
                     timeout_seconds=attempt_timeout,
+                    max_tokens_ceiling=output_room,
                 )
                 response_text = llm_response.response
                 # Accumulate token counts and provider_cost for every attempt
@@ -1139,6 +1156,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                         input_data.max_tokens = llm_model.max_output_tokens or 4096
                     # Zero means "use the model cap" downstream, undoing the reduction.
                     input_data.max_tokens = max(1, int(input_data.max_tokens * 0.85))
+                    output_room = input_data.max_tokens
                     logger.debug(
                         f"Reducing max_tokens to {input_data.max_tokens} for next attempt"
                     )

@@ -11,6 +11,10 @@ from backend.blocks import llm
 from backend.data.llm_registry.llm_models import LLMModel
 from backend.util.llm.prompt_refusal import PROMPT_REFUSED_MESSAGE, PromptRefusedError
 from backend.util.llm.provider_billing import PROVIDER_UNAVAILABLE_MESSAGE
+from backend.util.llm.providers import (
+    NO_REASONING_MAX_TOKENS,
+    SMALL_CALL_REASONING_FLOOR,
+)
 
 
 @pytest.mark.parametrize(
@@ -111,11 +115,12 @@ async def test_invalid_model_guidance_does_not_echo_provider_payload():
     assert "https://developers.openai.com/api/docs/models" in message
 
 
-@pytest.mark.parametrize("max_tokens", [1, 2, None])
+@pytest.mark.parametrize("max_tokens", [1, 2, 600, None])
 async def test_context_retry_keeps_outgoing_token_budget_positive(
     max_tokens: int | None,
 ):
-    model = LLMModel.CLAUDE_4_5_HAIKU
+    # Thinks by default, so a first cap of 512 or less goes out at the floor.
+    model = LLMModel.CLAUDE_5_5_OPUS
     _, data, requests, message = await _run_error(
         400,
         {
@@ -132,7 +137,15 @@ async def test_context_retry_keeps_outgoing_token_budget_positive(
     expected = [max_tokens or model.max_output_tokens]
     for _ in range(4):
         expected.append(max(1, int(expected[-1] * 0.85)))
-    assert [r["max_tokens"] for r in requests] == expected
+    # A first cap of 512 or less goes out at the small-call floor, so a model
+    # that reasons has room to answer. Once the provider says the reply didn't
+    # fit, each retry sends the reduced cap itself: the floor can't undo it.
+    first = expected[0]
+    sent = [
+        SMALL_CALL_REASONING_FLOOR if first <= NO_REASONING_MAX_TOKENS else first,
+        *expected[1:],
+    ]
+    assert [r["max_tokens"] for r in requests] == sent
     assert data.max_tokens == max(1, int(expected[-1] * 0.85))
     assert "update the block's model configuration" not in message
 
