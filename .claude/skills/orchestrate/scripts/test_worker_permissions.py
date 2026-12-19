@@ -644,10 +644,13 @@ class WorkerFlagsTest(unittest.TestCase):
         self.assertEqual(res.returncode, 2, res.stderr)
 
     def stuck_git(self):
-        """A PATH whose git never answers in time (it exits after 5 s)."""
+        """A PATH whose git never answers in time: it exits after 5 s, and adds its
+        process id to the file STUCK_GIT_PIDS names, if set."""
         stuck = self.tmp / "stuck"
         stuck.mkdir(exist_ok=True)
-        (stuck / "git").write_text("#!/bin/sh\nexec sleep 5\n")
+        (stuck / "git").write_text(
+            '#!/bin/sh\n[ -z "$STUCK_GIT_PIDS" ] || echo $$ >> "$STUCK_GIT_PIDS"\nexec sleep 5\n'
+        )
         (stuck / "git").chmod(0o755)
         return f"{stuck}{os.pathsep}{os.environ['PATH']}"
 
@@ -655,12 +658,23 @@ class WorkerFlagsTest(unittest.TestCase):
         # Claude Code runs the command when the hook reaches its own timeout, so
         # the check refuses it first: here while git hangs reading the repository,
         # and while it reads a big command.
-        stuck = {**os.environ, "PATH": self.stuck_git(), "WORKER_GUARD_TIME_LIMIT": "0.5"}
+        pids = self.tmp / "git-pids"
+        stuck = {
+            **os.environ, "PATH": self.stuck_git(), "WORKER_GUARD_TIME_LIMIT": "0.5",
+            "STUCK_GIT_PIDS": str(pids),
+        }
         start = time.monotonic()
         res = self._run_hook(bash_payload("git push"), env=stuck)
+        # Below the stub git's 5 s, so the check ended at its own limit rather than
+        # waiting for git to finish.
         self.assertLess(time.monotonic() - start, 4)
         self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
         self.assertIn("took longer than 0.5 s, so it is refused", res.stderr)
+        # The git it waited on was stopped too, not left running on its own.
+        self.assertTrue(pids.read_text().split())
+        for pid in map(int, pids.read_text().split()):
+            with self.subTest(pid=pid), self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
         big = "cat > big.txt <<'EOF'\n" + "it's a line of a big file\n" * 48_000 + "EOF"
         self.assertEqual(self._run_guard_hook(big), "allow")
         res = self._run_hook(bash_payload(big), env={**os.environ, "WORKER_GUARD_TIME_LIMIT": "0.001"})

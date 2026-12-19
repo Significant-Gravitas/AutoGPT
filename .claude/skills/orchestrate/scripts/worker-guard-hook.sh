@@ -57,6 +57,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import time
 
 # The check refuses the command once it has run this long, well inside the hook
 # timeout worker-permissions.sh gives Claude Code. WORKER_GUARD_TIME_LIMIT can only
@@ -72,7 +73,7 @@ def _time_limit() -> float:
     return lower if 0 < lower < TIME_LIMIT else TIME_LIMIT
 
 
-def _out_of_time(signum, frame) -> None:
+def _out_of_time(signum=None, frame=None) -> None:
     # Exit 2 refuses the command even if a decision was half printed.
     sys.stderr.write(
         f"worker-guard-hook: checking this command took longer than {_LIMIT:g} s, so it is refused.\n"
@@ -82,6 +83,7 @@ def _out_of_time(signum, frame) -> None:
 
 
 _LIMIT = _time_limit()
+_DEADLINE = time.monotonic() + _LIMIT
 signal.signal(signal.SIGALRM, _out_of_time)
 signal.setitimer(signal.ITIMER_REAL, _LIMIT)
 
@@ -1172,9 +1174,20 @@ def check_git_push(seg, push_at, repo_flags, git_configs) -> None:
 
 
 def _git(base_cmd, *args):
-    return subprocess.run(
-        [*base_cmd, *args], capture_output=True, encoding="utf-8", errors="surrogateescape"
-    )
+    # git gets what is left of the time limit, less a quarter of the limit. The limit
+    # ends the check with os._exit, which would leave a git that hangs running on its
+    # own; on its timeout subprocess.run kills git first, and the command is refused
+    # the same way.
+    left = _DEADLINE - time.monotonic() - _LIMIT / 4
+    if left <= 0:
+        _out_of_time()
+    try:
+        return subprocess.run(
+            [*base_cmd, *args], capture_output=True, encoding="utf-8", errors="surrogateescape",
+            timeout=left,
+        )
+    except subprocess.TimeoutExpired:
+        _out_of_time()
 
 
 def _read_repository(base_cmd):
