@@ -28,9 +28,9 @@ class AsanaScope(str, Enum):
 
 class AsanaOAuthHandler(BaseOAuthHandler):
     PROVIDER_NAME = ProviderName("asana")
-    # Asana's docs do not say whether a refresh rotates the refresh token, so
-    # refresh under the lock in case it does.
-    ROTATES_REFRESH_TOKEN: ClassVar[bool] = True
+    # Asana does not rotate refresh tokens: a refresh reply carries none, and
+    # the same token keeps refreshing (checked against the live API).
+    ROTATES_REFRESH_TOKEN: ClassVar[bool] = False
     DEFAULT_SCOPES: ClassVar[list[str]] = [scope.value for scope in AsanaScope]
 
     def __init__(self, client_id: str, client_secret: str, redirect_uri: str):

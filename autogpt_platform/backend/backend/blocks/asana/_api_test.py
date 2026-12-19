@@ -529,6 +529,12 @@ async def test_a_failed_refresh_keeps_its_status_and_kind(status, error):
     assert caught.value.status_code == status
 
 
+def test_a_refresh_needs_no_lock_because_asana_keeps_the_refresh_token():
+    # Live, a refresh reply carried no refresh token and the same one kept
+    # working, so concurrent refreshes cannot strand a rotated token.
+    assert AsanaOAuthHandler.ROTATES_REFRESH_TOKEN is False
+
+
 def _signed_in() -> OAuth2Credentials:
     return OAuth2Credentials(
         provider="asana",
