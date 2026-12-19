@@ -17,6 +17,7 @@ from prisma.enums import ReviewStatus
 
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.basic import StoreValueBlock
+from backend.blocks.fal._auth import TEST_CREDENTIALS
 from backend.blocks.llm import AITextGeneratorBlock
 from backend.blocks.pinecone import PineconeQueryBlock
 from backend.blocks.talking_head import CreateTalkingAvatarVideoBlock
@@ -664,6 +665,16 @@ async def test_fal_price_discloses_external_file_transfer_before_quote(
         and "Fal" in decision.reason
     )
     service.stored.assert_not_called()
+    assert not service.wallet.debits and not service.submissions
+
+
+async def test_personal_fal_prepare_does_not_request_a_transfer(gate, chat, service):
+    await _open(chat, ceiling=0)
+    service.credential = TEST_CREDENTIALS
+    bound = await service.tool.bind_args("user", service.session, PREPARE)
+    subject = await service.tool.gate_subject("user", service.session, bound)
+    assert (await _check(subject)).allowed
+    gate.open_review.assert_not_called()
     assert not service.wallet.debits and not service.submissions
 
 

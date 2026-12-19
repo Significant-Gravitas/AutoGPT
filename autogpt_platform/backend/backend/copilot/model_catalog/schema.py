@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from backend.util.user_regex import compile_user_regex
 
 Schema = dict[str, Any]
+MAX_SCHEMA_CHARS = 48_000
 
 
 def _input_validator(schema: Schema):
@@ -108,7 +109,7 @@ class ModelSpec(BaseModel):
             return expanded
 
         result = expand(schema, 0)
-        if len(json.dumps(result)) > 48000:
+        if len(json.dumps(result)) > MAX_SCHEMA_CHARS:
             raise ValueError("The model schema is too large to inspect safely.")
         return result
 

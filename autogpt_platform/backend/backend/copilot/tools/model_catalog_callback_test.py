@@ -137,6 +137,10 @@ async def test_callback_recovers_without_repeating_a_paid_submission(
     signed = headers(str(int(time.time())))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client:
         if not replicate:
+            account.fal_webhook_user_id = ""
+            assert (
+                await client.post(url, content=body, headers=signed)
+            ).status_code == 503
             account.fal_webhook_user_id = "other"
             assert (
                 await client.post(url, content=body, headers=signed)

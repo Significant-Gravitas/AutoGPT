@@ -2,14 +2,12 @@
 
 from typing import Any, Literal
 
-from aiohttp import ClientError
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.copilot.model_billing import refund_model_run, submit_model_run
-from backend.util.request import HTTPClientError, HTTPServerError
 
 from .jobs import Jobs
-from .providers import replicate_pricing_hint
+from .providers import PRICING_ERRORS, replicate_pricing_hint
 from .schema import Schema
 
 FAL_QUOTE_NOTICE = (
@@ -53,15 +51,7 @@ async def dispatch(jobs: Jobs, data: CatalogInput) -> Schema:
                 description["pricing_notice"] = await replicate_pricing_hint(
                     spec.model, spec.version
                 )
-            except (
-                HTTPClientError,
-                HTTPServerError,
-                ClientError,
-                TimeoutError,
-                ValueError,
-                KeyError,
-                TypeError,
-            ):
+            except PRICING_ERRORS:
                 description["pricing_notice"] = (
                     "Pricing is unavailable. Use prepare to check again."
                 )

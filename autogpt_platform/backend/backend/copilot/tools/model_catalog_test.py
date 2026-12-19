@@ -3,8 +3,9 @@
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 from prometheus_client import REGISTRY
 
@@ -240,6 +241,68 @@ async def test_personal_key_cannot_reuse_a_platform_quote(service):
     assert subject.effect == Effect.EXTERNAL and "bill" in subject.reason
     await service.run(**run)
     assert service.submissions == [INPUTS] and not service.wallet.debits
+
+
+async def test_personal_fal_prepare_cannot_switch_to_external_pricing(
+    service, monkeypatch
+):
+    platform = service.credential
+    service.credential = TEST_CREDENTIALS
+    bound = await service.tool.bind_args("user", service.session, PREPARE)
+    subject = await service.tool.gate_subject("user", service.session, bound)
+    assert subject.effect == Effect.WORKSPACE
+    assert (await service.run(**bound))["payment"] == "personal key"
+    service.credential = platform
+    respond = Mock()
+    monkeypatch.setattr(service, "respond", respond)
+    assert "connection changed" in (await service.run(**bound))["error"]
+    respond.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_search_access_errors_point_to_connection(service, monkeypatch, status):
+    monkeypatch.setattr(service, "respond", lambda request: httpx.Response(status))
+    error = (await service.run(action="search", query="video"))["error"]
+    assert "connection" in error and str(status) in error and "resubmit" not in error
+
+
+@pytest.mark.parametrize("provider", ["fal", "replicate"])
+async def test_failed_prediction_returns_a_short_redacted_reason(
+    service, monkeypatch, provider
+):
+    if provider == "replicate":
+        service.provider = provider
+        service.credential = replicate_credentials
+        args = {
+            "action": "prepare",
+            "model_id": "test/images",
+            "inputs": {"num_outputs": 3},
+        }
+    else:
+        args = PREPARE
+    token = (await service.run(**args))["request_id"]
+    await service.run(action="run", request_id=token)
+    respond = service.respond
+
+    def failed(request):
+        if request.url.path.endswith(("/status", "/predictions/xyz")):
+            message = "Invalid\nresolution for sample@example.org " + "x " * 200
+            return (
+                {"status": "FAILED", "error": {"message": message}}
+                if provider == "fal"
+                else {"status": "failed", "error": message}
+            )
+        return respond(request)
+
+    monkeypatch.setattr(service, "respond", failed)
+    await service.reconcile()
+    result = await service.run(action="status", request_id=token)
+    assert result["status"] == "failed"
+    reason = result["failure_reason"]
+    assert (
+        reason.startswith("Invalid resolution") and "sample@example.org" not in reason
+    )
+    assert len(reason) <= 200
 
 
 async def test_replicate_prices_output_count_and_rejects_unknown_units(

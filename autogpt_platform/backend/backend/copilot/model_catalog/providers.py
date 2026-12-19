@@ -1,12 +1,15 @@
+import asyncio
 import re
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Literal
 
+from aiohttp import ClientError
 from pydantic import BaseModel, SecretStr
 
 from backend.util.cache import cached
-from backend.util.request import Requests
+from backend.util.product_analytics import safe_error_detail
+from backend.util.request import HTTPClientError, HTTPServerError, Requests
 from backend.util.settings import Settings
 
 from .costs import fal_price, published_tiers, replicate_price
@@ -16,6 +19,16 @@ Provider = Literal["fal", "replicate"]
 FAL = "https://api.fal.ai/v1/models"
 QUEUE = "https://queue.fal.run"
 REPLICATE = "https://api.replicate.com/v1"
+PRICING_ERRORS = (
+    ClientError,
+    HTTPClientError,
+    HTTPServerError,
+    TimeoutError,
+    ValueError,
+    ArithmeticError,
+    TypeError,
+    KeyError,
+)
 
 
 class Prediction(BaseModel):
@@ -23,6 +36,7 @@ class Prediction(BaseModel):
     status: Literal["pending", "failed", "succeeded", "canceled", "aborted"]
     output: object = None
     started: bool = False
+    failure_reason: str | None = None
 
 
 class Catalog:
@@ -50,7 +64,9 @@ class Catalog:
             allow_redirects=False,
         )
         if not response.ok:
-            raise ValueError("Unexpected model provider redirect.")
+            raise ValueError(
+                f"Unexpected model provider response (HTTP {response.status})."
+            )
         data = response.json()
         if not isinstance(data, dict):
             raise ValueError("Incomplete provider response.")
@@ -124,7 +140,9 @@ class Catalog:
                 payload={"items": [{"endpoint_id": spec.model, "input": inputs}]},
             )
             return fal_price(response, spec.model)
-        return replicate_price(await _pricing_page(spec.model), spec, inputs)
+        return await asyncio.to_thread(
+            replicate_price, await _pricing_page(spec.model), spec, inputs
+        )
 
     async def submit(
         self, spec: ModelSpec, inputs: Schema, *, webhook: str | None = None
@@ -153,12 +171,21 @@ class Catalog:
             raise ValueError("Unexpected provider request identifier.")
         return request_id
 
+    def _failure_reason(self, error: object) -> str | None:
+        if isinstance(error, dict):
+            error = error.get("message")
+        if not isinstance(error, str):
+            return None
+        return safe_error_detail(error, redact=(self.key.get_secret_value(),)) or None
+
     async def poll(self, model: str, request_id: str) -> Prediction:
         result = Prediction(request_id=request_id, status="pending")
         if self.provider == "replicate":
             data = await self.request("GET", f"{REPLICATE}/predictions/{request_id}")
             if data["status"] in ("failed", "canceled", "aborted"):
                 result.status = data["status"]
+                if result.status == "failed":
+                    result.failure_reason = self._failure_reason(data.get("error"))
                 result.started = isinstance(data.get("started_at"), str) and bool(
                     data["started_at"]
                 )
@@ -174,6 +201,7 @@ class Catalog:
             state["status"] == "COMPLETED" and state.get("error")
         ):
             result.status = "failed"
+            result.failure_reason = self._failure_reason(state.get("error"))
         elif state["status"] == "COMPLETED":
             result.status = "succeeded"
         return result
@@ -232,14 +260,14 @@ async def _pricing_page(model: str) -> str:
         f"https://replicate.com/{model}", timeout=15, allow_redirects=False
     )
     if not page.ok:
-        raise ValueError("Unexpected pricing redirect.")
+        raise ValueError(f"Unexpected pricing response (HTTP {page.status}).")
     return page.text()
 
 
 @cached(ttl_seconds=60, maxsize=128)
 async def replicate_pricing_hint(model: str, version: str) -> str:
     """Only cache the public hint. Reprice the exact inputs before each debit."""
-    tiers = published_tiers(await _pricing_page(model), model)
+    tiers = await asyncio.to_thread(published_tiers, await _pricing_page(model), model)
     if not tiers or all(
         any(line.get("metric") == "gpu_seconds" for line in tier.get("prices", []))
         for tier in tiers

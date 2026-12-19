@@ -139,6 +139,10 @@ class ModelCatalogTool(BaseTool):
         credential = matched.get("credentials")
         return credential.id if credential else None
 
+    async def _uses_platform_key(self, user_id: str, session: ChatSession) -> bool:
+        credential = await self._connection(user_id, session)
+        return bool(credential and is_platform_credential(credential))
+
     async def gate_subject(
         self, user_id: str, session: ChatSession, args: Schema
     ) -> Subject:
@@ -153,6 +157,11 @@ class ModelCatalogTool(BaseTool):
             effect=Effect.WORKSPACE,
         )
         if action == "prepare" and self.provider == "fal":
+            funded = args.get("_fal_quote_funded")
+            if funded is None:
+                funded = await self._uses_platform_key(user_id, session)
+            if not funded:
+                return subject
             return subject.model_copy(
                 update={"effect": Effect.EXTERNAL, "reason": FAL_QUOTE_NOTICE}
             )
@@ -186,6 +195,14 @@ class ModelCatalogTool(BaseTool):
     ) -> Schema:
         if not user_id or session.dry_run or args.get("action") != "prepare":
             return args
+        if self.provider == "fal":
+            # Bind the disclosure decision as well as the inputs. A local
+            # preparation must never silently turn into a remote estimate.
+            try:
+                funded = await self._uses_platform_key(user_id, session)
+            except GateInputError:
+                funded = False
+            args = {**args, "_fal_quote_funded": funded}
         if FILE_REF_PREFIX in json.dumps(args, default=str):
             try:
                 args = await expand_file_refs_in_args(args, user_id, session)
@@ -229,16 +246,26 @@ class ModelCatalogTool(BaseTool):
             return error(FILE_ERROR)
         for key in (GATE_APPROVED, GATE_DECIDED, ARGS_BOUND):
             kwargs.pop(key, None)
+        quote_funded = kwargs.pop("_fal_quote_funded", None)
         try:
             data = CatalogInput.model_validate(kwargs)
         except ValidationError:
             return error("Check the model tool arguments with describe_capability.")
         try:
             async with asyncio.timeout(MAX_TOOL_WAIT_SECONDS):
-                return await self._invoke(user_id, session, data)
+                return await self._invoke(user_id, session, data, quote_funded)
         except InsufficientBalanceError:
             return error("Insufficient credits. Top up your credits to run this model.")
         except (HTTPClientError, HTTPServerError) as exc:
+            if exc.status_code in (401, 403):
+                advice = (
+                    " Check status again with the original request ID. Do not resubmit."
+                    if data.action == "status"
+                    else ""
+                )
+                return error(
+                    f"{self.provider.title()} denied access (HTTP {exc.status_code}). Check the connection and its permissions.{advice}"
+                )
             if data.action == "status":
                 return error(
                     f"{self.provider.title()} could not return the request status (HTTP {exc.status_code}). Check the request ID and connection. Do not resubmit."
@@ -254,12 +281,20 @@ class ModelCatalogTool(BaseTool):
             logger.warning(
                 f"Model {data.action} failed for {self.provider}: {type(exc).__name__}"
             )
+            if data.action not in ("run", "status"):
+                return error(
+                    f"Could not complete {data.action} with {self.provider.title()}. Check the connection and try again."
+                )
             return error(
                 "Could not complete this request. For a submitted request, check status using the original ID. Do not resubmit."
             )
 
     async def _invoke(
-        self, user_id: str, session: ChatSession, data: CatalogInput
+        self,
+        user_id: str,
+        session: ChatSession,
+        data: CatalogInput,
+        quote_funded: bool | None,
     ) -> ToolResponseBase:
         if data.action == "run":
             origin = await chat_of_origin(session.metadata)
@@ -298,6 +333,8 @@ class ModelCatalogTool(BaseTool):
         ):
             return await self._setup(user_id, session)
         funded = is_platform_credential(credential_id)
+        if quote_funded is not None and quote_funded != funded:
+            raise ValueError("The Fal connection changed. Prepare a new request.")
         if funded and data.action == "run":
             hold = await check_paid_action(
                 user_id,

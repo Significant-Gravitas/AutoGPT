@@ -220,14 +220,18 @@ async def test_cancellation_after_dispatch_keeps_quote(service, monkeypatch):
     ] == "unconfirmed"
 
 
-@pytest.mark.parametrize(("event", "final"), [("0.06", 9), (None, 0)])
-async def test_failed_fal_job_waits_for_a_late_bill(service, monkeypatch, event, final):
+@pytest.mark.parametrize(
+    ("state", "event", "final"),
+    [("FAILED", "0.06", 9), ("FAILED", None, 0), ("COMPLETED", None, 21)],
+)
+async def test_fal_job_waits_for_a_late_bill(service, monkeypatch, state, event, final):
     token = (await service.run(**PREPARE))["request_id"]
     await service.run(action="run", request_id=token)
-    service.state = "FAILED"
+    service.state = state
     service.billed = None
     first = await service.run(action="status", request_id=token)
-    assert first["status"] == "failed" and first["credits_reserved"] == 21
+    assert first["status"] == ("failed" if state == "FAILED" else "succeeded")
+    assert first["credits_reserved"] == 21
     await service.reconcile()
     assert service.wallet.debits == [21]
     service.billed = event
@@ -236,6 +240,10 @@ async def test_failed_fal_job_waits_for_a_late_bill(service, monkeypatch, event,
     await service.reconcile()
     last = await service.run(action="status", request_id=token)
     assert last["credits_charged"] == final and service.wallet.paid == final
+    if state == "COMPLETED":
+        assert service.wallet.debits == [21] and last["files"] == [
+            "workspace://movie.mp4"
+        ]
     assert not await service.store.zcard(jobs.PENDING)
 
 

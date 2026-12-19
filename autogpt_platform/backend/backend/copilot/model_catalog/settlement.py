@@ -8,7 +8,6 @@ import time
 from collections.abc import Awaitable, Callable
 from decimal import Decimal
 
-from aiohttp import ClientError
 from jsonschema import Draft7Validator
 from prometheus_client import Counter, Gauge
 from pydantic import BaseModel, PrivateAttr
@@ -25,11 +24,10 @@ from backend.data.redis_helpers import (
 )
 from backend.util.encryption import JSONCryptor
 from backend.util.file import separate_exec_files
-from backend.util.request import HTTPClientError, HTTPServerError
 
 from .costs import credits
 from .media import ModelDataTooComplex, normalize_output, save_output
-from .providers import Catalog, Prediction, Provider
+from .providers import PRICING_ERRORS, Catalog, Prediction, Provider
 from .schema import Schema
 
 JOB_TTL = 86400
@@ -37,6 +35,7 @@ REPLICATE_OUTPUT_TTL = 3600
 STALE_DISPATCH_SECONDS = 3600
 REFUND_RECHECK_SECONDS = 60
 FILE_SAVE_TIMEOUT = 120
+OUTPUT_DELIVERY_TIMEOUT = 160
 REFUND_TIMEOUT = 15
 JOB_ATTEMPT_TIMEOUT = 240  # Leave time to release the 300-second receipt lock.
 BILLING_WINDOW_SECONDS = 900
@@ -140,16 +139,7 @@ async def _settle(key: str, receipt: Receipt, catalog: Catalog, refund: Refund) 
                 billed = await catalog.billed(
                     receipt.model, receipt.request_id, receipt.submitted_at
                 )
-            except (
-                ClientError,
-                HTTPClientError,
-                HTTPServerError,
-                TimeoutError,
-                ValueError,
-                ArithmeticError,
-                TypeError,
-                KeyError,
-            ):
+            except PRICING_ERRORS:
                 logger.warning("Fal billing lookup unavailable for %s", key)
                 return
             if billed is not None:
@@ -220,7 +210,7 @@ async def _deliver(
     try:
         # Leave room for polling, billing and the final receipt write under
         # the scheduler's lease. A retry resumes at the first missing file.
-        async with asyncio.timeout(160):
+        async with asyncio.timeout(OUTPUT_DELIVERY_TIMEOUT):
             output = await catalog.output(receipt.model, receipt.request_id, prediction)
             if output is None and not Draft7Validator(receipt.outputs).is_valid(None):
                 raise ValueError("The model requires a non-null output.")
@@ -273,6 +263,8 @@ async def advance_job(
             return
         receipt.completed_at = time.time()
         receipt.result = {"model": receipt.model, "status": prediction.status}
+        if prediction.failure_reason:
+            receipt.result["failure_reason"] = prediction.failure_reason
         if prediction.status == "canceled" and not prediction.started:
             receipt.settlement = 0
         receipt.delivery_pending = prediction.status == "succeeded"

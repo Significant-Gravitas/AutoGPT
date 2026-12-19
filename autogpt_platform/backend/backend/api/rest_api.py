@@ -161,7 +161,7 @@ async def lifespan_context(app: fastapi.FastAPI):
     verify_auth_settings()
     if settings.secrets.fal_api_key and not settings.secrets.fal_webhook_user_id:
         logger.warning(
-            "Set FAL_WEBHOOK_USER_ID to restrict signed Fal model callbacks to the platform account."
+            "Fal model callbacks are disabled until FAL_WEBHOOK_USER_ID identifies the platform account."
         )
 
     await backend.data.db.connect()

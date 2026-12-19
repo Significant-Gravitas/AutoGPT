@@ -63,7 +63,9 @@ async def _fal_request_id(request: Request) -> str:
     request_id = headers["x-fal-webhook-request-id"]
     user = headers["x-fal-webhook-user-id"]
     account = Settings().secrets.fal_webhook_user_id
-    if account and user != account:
+    if not account:
+        raise HTTPException(status_code=503, detail="Fal verification unavailable.")
+    if user != account:
         raise ValueError
     timestamp = headers["x-fal-webhook-timestamp"]
     _fresh(timestamp)

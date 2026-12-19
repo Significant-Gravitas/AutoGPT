@@ -42,6 +42,7 @@ from .settlement import (
 
 logger = logging.getLogger(__name__)
 QUOTE_TTL = 600
+MAX_INPUT_CHARS = 256_000
 QUOTE_EXPIRED = (
     "Unknown or expired request in this chat. Check the request ID and connection. "
     "If the quote expired, use prepare again before running the model."
@@ -139,7 +140,7 @@ class Jobs:
     async def _validate(
         self, model: str, inputs: Schema, *, expected: str | None = None
     ) -> tuple[ModelSpec, Schema, Quote]:
-        if len(json.dumps(inputs, allow_nan=False)) > 256000:
+        if len(json.dumps(inputs, allow_nan=False)) > MAX_INPUT_CHARS:
             raise ValueError("Use workspace files instead of large inline inputs.")
         spec = await self.catalog.describe(model)
         data = await resolve_inputs(
@@ -221,7 +222,7 @@ class Jobs:
             submitted_at=time.time(),
             model=quote.model,
             request_id="",
-            node_exec_id=self.context.node_exec_id or "",
+            node_exec_id=self.context.node_exec_id,
             usd=quote.usd,
             outputs=quote.outputs,
         )
