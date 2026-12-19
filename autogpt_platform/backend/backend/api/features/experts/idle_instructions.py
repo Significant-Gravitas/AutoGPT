@@ -257,14 +257,24 @@ def idle_turn_message(
         "are running your idle instructions. Start your reply by saying this "
         "was an idle run, then do the work and report briefly what you did."
     ]
-    if prompt:
-        lines.append(f"Idle instructions:\n{prompt}")
-    if workflow_library_agent_id:
-        label = workflow_name or "the workflow"
+    label = workflow_name or "the workflow"
+    run_workflow = (
+        f'Run your installed workflow "{label}" '
+        f"(library agent id {workflow_library_agent_id})"
+    )
+    if prompt and workflow_library_agent_id:
+        # Both set: the order is fixed, workflow first, then the prompt acts on
+        # what it produced.
         lines.append(
-            f'Run your installed workflow "{label}" '
-            f"(library agent id {workflow_library_agent_id}) and report what it did."
+            f"Do these in order. Step 1: {run_workflow} and wait for it to "
+            "finish. Step 2: carry out the idle instructions below, using the "
+            "workflow's result where they refer to it. Then report briefly "
+            f"what each step did.\n\nIdle instructions:\n{prompt}"
         )
+    elif prompt:
+        lines.append(f"Idle instructions:\n{prompt}")
+    elif workflow_library_agent_id:
+        lines.append(f"{run_workflow} and report what it did.")
     return "\n\n".join(lines)
 
 

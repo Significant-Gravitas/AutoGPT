@@ -243,6 +243,28 @@ def test_the_turn_says_it_is_an_idle_run_and_carries_the_instructions():
     assert "Backlog Sweep" in text and "lib-1" in text
 
 
+def test_with_both_the_workflow_runs_first_then_the_prompt():
+    text = idle_turn_message(
+        idle_minutes=45,
+        prompt="Email me a summary.",
+        workflow_name="Backlog Sweep",
+        workflow_library_agent_id="lib-1",
+    )
+    assert text.index("Step 1") < text.index("Backlog Sweep")
+    assert text.index("Backlog Sweep") < text.index("Step 2")
+    assert text.index("Step 2") < text.index("Email me a summary.")
+
+
+def test_a_workflow_only_turn_just_runs_the_workflow():
+    text = idle_turn_message(
+        idle_minutes=45,
+        prompt=None,
+        workflow_name="Backlog Sweep",
+        workflow_library_agent_id="lib-1",
+    )
+    assert "Backlog Sweep" in text and "Step 1" not in text
+
+
 def test_a_prompt_only_turn_does_not_mention_a_workflow():
     text = idle_turn_message(
         idle_minutes=60,
