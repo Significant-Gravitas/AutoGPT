@@ -351,26 +351,33 @@ class World:
             )
 
     async def _stop_listeners(self) -> None:
-        """Stop the stream listeners still reading these chats.
+        """Stop every stream listener still reading when the scenario ends.
 
         The chat stream route stops its turn's listener when the stream's
         generator closes. A browser that leaves only drops that generator, and
         on Python 3.11 it can stay open until the loop shuts down. With no
-        executor to end the turn, its listener then polls Redis into later
-        scenarios, and the session's last test finds the client left open.
+        executor to end a turn, its listener then polls Redis until the
+        session's event loop closes and cuts it off mid-command, which leaves
+        the loop's Redis client open and fails the session's last test.
         Collecting closes the dropped generators, as a running app eventually
-        does; any listener still reading after that is cancelled."""
+        does. Every listener still reading after that is cancelled, including
+        one an earlier test in the session left behind: the sweep runs last,
+        and nothing that runs after a scenario ends is waiting on one. A cancel
+        that doesn't land is sent again; a listener still reading after
+        ``SETTLE_SECONDS`` fails the scenario."""
         gc.collect()
         for _ in range(3):
             await asyncio.sleep(0)  # let the closes the collection scheduled run
-        listeners = [
-            task
-            for chat_id, task in list(stream_registry._listener_sessions.values())
-            if chat_id in self.chats and not task.done()
-        ]
-        for task in listeners:
-            task.cancel()
-        await asyncio.gather(*listeners, return_exceptions=True)
+        deadline = asyncio.get_running_loop().time() + SETTLE_SECONDS
+        while listeners := _running_listeners():
+            if asyncio.get_running_loop().time() > deadline:
+                raise AssertionError(
+                    f"{len(listeners)} stream listener(s) still reading after "
+                    f"{SETTLE_SECONDS} s of cancels"
+                )
+            for task in listeners:
+                task.cancel()
+            await asyncio.wait(listeners, timeout=1)
 
     async def _delete_everything(self) -> None:
         sessions = prisma.models.ChatSession.prisma()
@@ -390,6 +397,19 @@ class World:
             where={"userId": {"in": self._users}}
         )
         await prisma.models.User.prisma().delete_many(where={"id": {"in": self._users}})
+
+
+def _running_listeners() -> list[asyncio.Task[Any]]:
+    """Every task reading a chat's stream for a subscriber, whether or not the
+    registry still lists it. An unsubscribe takes the listener out of the
+    registry before it cancels it, so one whose cancel didn't land reads on
+    unlisted."""
+    listener = stream_registry._without_child_spans.__code__
+    return [
+        task
+        for task in asyncio.all_tasks()
+        if not task.done() and getattr(task.get_coro(), "cr_code", None) is listener
+    ]
 
 
 def _restore_overrides(overrides: dict[Any, Any]) -> None:

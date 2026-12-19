@@ -383,9 +383,10 @@ def _mock_stream_internals(
         new_callable=AsyncMock,
         return_value=False,
     )
-    mocker.patch.object(
-        chat_send, "pending_message_was_received", AsyncMock(return_value=False)
-    )
+    # The pending-message route still looks both of these up in routes.py.
+    received = AsyncMock(return_value=False)
+    for module in (chat_routes, chat_send):
+        mocker.patch.object(module, "pending_message_was_received", received)
     mocker.patch(
         "backend.copilot.briefing.scheduling.ensure_morning_briefing_scheduled",
         new_callable=AsyncMock,
@@ -409,11 +410,9 @@ def _mock_stream_internals(
         new_callable=AsyncMock,
         return_value=None,
     )
-    mock_paywall = mocker.patch(
-        "backend.copilot.chats.send.enforce_payment_paywall",
-        new_callable=AsyncMock,
-        return_value=None,
-    )
+    mock_paywall = AsyncMock(return_value=None)
+    for module in (chat_routes, chat_send):
+        mocker.patch.object(module, "enforce_payment_paywall", mock_paywall)
     # Validation tests do not need a live entitlement snapshot or Redis.
     # Gate-specific tests replace these boundary mocks with their verdict.
     mocker.patch(
@@ -7870,6 +7869,14 @@ def test_a_follow_up_queued_in_an_interview_is_admitted_by_the_interview(
     )
 
     charge = _interview_charge(mocker)
+    # The pending route stays in routes.py, which charges no interview today;
+    # watching the name there too catches a charge added to it later.
+    route_charge = mocker.patch.object(
+        chat_routes,
+        "enforce_onboarding_interview_allowance",
+        new_callable=AsyncMock,
+        create=True,
+    )
 
     response = client.post(
         "/sessions/sess-1/messages/pending", json={"message": "And weddings."}
@@ -7880,6 +7887,7 @@ def test_a_follow_up_queued_in_an_interview_is_admitted_by_the_interview(
     paywall.assert_not_awaited()
     # It rides the running turn and starts nothing, so it costs nothing.
     charge.assert_not_awaited()
+    route_charge.assert_not_awaited()
 
 
 def test_an_interview_turn_ignores_the_request_s_model_voice_and_approval_mode(
