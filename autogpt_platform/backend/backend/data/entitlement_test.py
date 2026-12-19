@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, call
 
 import fastapi
 import pytest
-from autogpt_libs.auth.models import RequestContext
 
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.data import entitlement, org_plan
@@ -189,21 +188,18 @@ async def test_the_http_gate_answers_503_when_the_plan_cant_be_read(world, mocke
 
 
 @pytest.mark.asyncio
-async def test_the_route_dependency_reads_the_verified_context(world):
+async def test_the_route_dependency_asks_with_the_person_only(world):
+    """Until the organization a request acts in is handed in with it, the
+    route dependency reads no organization's plan: the person's own decides."""
     world.snapshot = _team(None)
-    ctx = RequestContext(
-        user_id="u",
-        org_id="team-org",
-        team_id=None,
-        is_org_owner=True,
-        is_org_admin=True,
-        is_org_billing_manager=False,
-        is_team_admin=False,
-        is_team_billing_manager=False,
-        seat_status="ACTIVE",
-    )
-    with pytest.raises(UserPaywalledError, match="organization needs"):
-        await entitlement.enforce_payment_paywall(ctx)
+
+    await entitlement.enforce_payment_paywall("u")
+
+    world.own_paywalled = True
+    with pytest.raises(UserPaywalledError) as refused:
+        await entitlement.enforce_payment_paywall("u")
+    assert refused.value.reason == "no_plan"
+    entitlement.get_org_plan_snapshot.assert_not_awaited()
 
 
 @pytest.fixture
@@ -469,20 +465,6 @@ _ENDED = (
 )
 
 
-def _member_context() -> RequestContext:
-    return RequestContext(
-        user_id="u",
-        org_id="team-org",
-        team_id=None,
-        is_org_owner=False,
-        is_org_admin=False,
-        is_org_billing_manager=False,
-        is_team_admin=False,
-        is_team_billing_manager=False,
-        seat_status="ACTIVE",
-    )
-
-
 # The gates of the app's own surfaces, as those surfaces call them: each may
 # name the owner to an active member.
 _IN_THE_APP = [
@@ -545,19 +527,6 @@ async def test_an_ended_plans_refusal_tells_each_reader_whom_to_ask(
     assert members.query_renewal_role.await_args_list == [call("team-org", "u")] * 2
     owner_reads = members.query_owner_display_name.await_args_list
     assert owner_reads == ([call("team-org")] * 2 if role == "member" else [])
-
-
-@pytest.mark.asyncio
-async def test_the_route_dependency_names_the_owner_to_a_member(world, grace_days):
-    """The app's routes behind ``enforce_payment_paywall`` word the refusal
-    as the chat does."""
-    world.snapshot = _ends(-timedelta(days=1))
-    world.owner_name = "Dana"
-
-    with pytest.raises(UserPaywalledError) as refused:
-        await entitlement.enforce_payment_paywall(_member_context())
-
-    assert str(refused.value).endswith("Ask Dana to renew it.")
 
 
 @pytest.mark.asyncio

@@ -143,11 +143,13 @@ def world(mocker, monkeypatch, set_platform_payment):
 
 
 async def spend(usd: float, org_id: str | None) -> None:
-    """An Otto call that cost *usd*, made in a chat in *org_id*."""
+    """An Otto call that cost *usd*, made in a chat in *org_id*, which the
+    caller hands in: spend recording reads no session's organization."""
     session = ChatSession.new(USER, dry_run=False, organization_id=org_id)
     await token_tracking.persist_and_record_usage(
         session=session,
         user_id=USER,
+        org_id=org_id,
         prompt_tokens=10,
         completion_tokens=10,
         cost_usd=usd,
