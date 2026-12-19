@@ -133,20 +133,32 @@ async def test_a_change_is_put_back_while_its_cells_hold_what_it_wrote(
         await db.put_back_change(user_id, deals, change.id)
 
 
+@pytest.mark.parametrize("gone_by", ["a delete", "its field linking elsewhere"])
 async def test_a_put_back_skips_a_link_to_a_row_that_is_gone(
-    user_id: str, deals: str, graph: str
+    user_id: str, deals: str, graph: str, gone_by: str
 ):
     await db.update_row(
         user_id,
         "Deals",
-        {"company": "oko.studio"},
+        {"company": None},
         writer=workflow_writer(graph),
         key="Annual",
     )
     row = await db.get_row(user_id, "Deals", key="Annual")
     assert row is not None
     (change, *_) = await db.row_history(user_id, deals, row.id)
-    await db.delete_rows(user_id, "Companies", keys=["tidewell.com"], writer=OTTO)
+    if gone_by == "a delete":
+        await db.delete_rows(user_id, "Companies", keys=["tidewell.com"], writer=OTTO)
+    else:
+        vendor = FieldSpec(name="vendor", type=TEXT)
+        await db.create_collection(user_id, "Vendors", [vendor], "vendor", writer=OWNER)
+        company = FieldSpec(name="company", type=LINK, target="Vendors")
+        await db.change_schema(
+            user_id,
+            "Deals",
+            SchemaChange(remove_fields=["company"], add_fields=[company]),
+            writer=OWNER,
+        )
 
     with pytest.raises(CollectionError, match="were deleted"):
         await db.put_back_change(user_id, deals, change.id)

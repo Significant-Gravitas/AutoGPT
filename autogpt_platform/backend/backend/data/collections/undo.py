@@ -74,7 +74,8 @@ async def values_to_put_back(
     values = await without_gone_links(tx, user_id, fields, fitted)
     if not values:
         raise CollectionError(
-            "The rows that change linked to were deleted, so nothing was put back"
+            "The rows that change linked to were deleted, or its field links "
+            "elsewhere now, so nothing was put back"
         )
     written = [
         f.name for n in change.changes if (f := fields.find(n)) and not f.formula
@@ -291,7 +292,8 @@ async def _mark_state(tx: Any, user_id: str, plans: dict[str, RowPlan]) -> None:
 async def without_gone_links(
     tx: Any, user_id: str, fields: FieldSet, values: dict[str, Any]
 ) -> dict[str, Any]:
-    """*values* with each link to a row that is gone left out."""
+    """*values* with each link to a row that is gone, or is not in the
+    collection its field links to now, left out."""
     linked = {
         name: _ids(value)
         for name, value in values.items()
@@ -303,13 +305,13 @@ async def without_gone_links(
     found = await CollectionRow.prisma(tx).find_many(
         where={"id": {"in": sorted(wanted)}, "userId": user_id}
     )
-    alive = {r.id for r in found}
+    alive = {r.id: r.collectionId for r in found}
     kept = dict(values)
     for name, ids in linked.items():
         if not ids:
             continue
         field = fields.require(name)
-        back = [i for i in ids if i in alive]
+        back = [i for i in ids if alive.get(i) == field.target]
         if len(back) < len(ids) and not (field.many and back):
             kept.pop(name)
             continue
