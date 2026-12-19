@@ -342,7 +342,7 @@ def test_a_copy_that_fails_is_a_failure_of_the_judges_only(judges, mocker):
     ) == (None, True)
 
 
-async def test_the_shadow_reads_the_chat_for_the_judges_before_any_wait(judges, mocker):
+async def test_the_shadow_reads_the_chat_for_the_judges_before_any_wait(judges):
     session = _session([ChatMessage(role="user", content="run the tests")])
 
     async def files():
@@ -350,12 +350,9 @@ async def test_the_shadow_reads_the_chat_for_the_judges_before_any_wait(judges, 
         session.messages.append(ChatMessage(role="user", content="LATE MESSAGE"))
         return {"/home/user/t.sh": "pytest", "/home/user/gone.sh": None}
 
-    mocker.patch("backend.copilot.gate.approved_on_card", AsyncMock(return_value=False))
-
     read = await _shadow_inputs(
         "bash_exec",
         {"command": "sh /home/user/t.sh"},
-        "user-1",
         session,
         None,
         files,
@@ -374,26 +371,25 @@ async def test_the_shadow_reads_the_chat_for_the_judges_before_any_wait(judges, 
 
 async def test_a_failed_copy_leaves_the_shadows_own_inputs_whole(judges, mocker):
     mocker.patch(f"{_ARMS}.rows_before", side_effect=RuntimeError("bad row"))
-    mocker.patch("backend.copilot.gate.approved_on_card", AsyncMock(return_value=False))
     session = _session([ChatMessage(role="user", content="run the tests")])
 
     read = await _shadow_inputs(
-        "bash_exec", {"command": "ls"}, "user-1", session, None, None, "call-1"
+        "bash_exec", {"command": "ls"}, session, None, None, "c"
     )
 
     assert read.user_messages == ["run the tests"]
     assert (read.arm_call, read.arms_failed) == (None, True)
 
 
-async def test_an_approved_or_ungated_call_goes_to_no_judge(judges, mocker):
-    mocker.patch("backend.copilot.gate.approved_on_card", AsyncMock(return_value=True))
+async def test_a_confirm_or_ungated_call_goes_to_no_judge(judges):
     session = _session([ChatMessage(role="user", content="send it")])
 
-    approved = await _shadow_inputs(
-        "bash_exec", {"command": "ls"}, "user-1", session, None, None, "call-1"
+    # Its card's Approve applies it, so no mode gates it and no judge reads it.
+    confirm = await _shadow_inputs(
+        "confirm_expert_change", {"confirmation_id": "c-1"}, session, None, None, "c"
     )
 
-    assert approved.approved and approved.arm_call is None
+    assert (confirm.arm_call, confirm.arms_failed) == (None, False)
     assert shadow_arms.arm_call(
         Snapshot(rows=()),
         tool_name="t",
@@ -484,7 +480,6 @@ async def test_the_shadow_hands_its_inputs_and_event_to_the_judges(mocker):
 def shadowing(mocker):
     """``check_action`` in shadow mode, with the shadow's own judgement stubbed."""
     mocker.patch(f"{_GATE}.gate_mode", AsyncMock(return_value="shadow"))
-    mocker.patch(f"{_GATE}.approved_on_card", AsyncMock(return_value=False))
     return mocker.patch(f"{_GATE}.action_shadow.judge_later", AsyncMock())
 
 
@@ -563,14 +558,12 @@ async def test_a_block_lookup_that_fails_leaves_the_shadows_own_inputs_whole(
     judges, mocker
 ):
     mocker.patch(f"{_ARMS}.get_block_definition", side_effect=RuntimeError("down"))
-    mocker.patch(f"{_GATE}.approved_on_card", AsyncMock(return_value=False))
     subject = Subject(key="block:abc", name="Send email", effect=Effect.EXTERNAL)
     session = _session([ChatMessage(role="user", content="send it")])
 
     read = await _shadow_inputs(
         "run_block",
         {"block_id": "abc"},
-        "user-1",
         session,
         AsyncMock(return_value=subject),
         None,

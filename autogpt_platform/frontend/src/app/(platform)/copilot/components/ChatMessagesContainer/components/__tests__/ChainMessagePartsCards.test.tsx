@@ -9,7 +9,7 @@ import { HeldOutcomesContext } from "../../HeldOutcomesContext";
 import { answeredLabel, getHeldOutcomes } from "../../heldCallRows";
 import { ChainMessageParts } from "../ChainMessageParts";
 
-// Both payloads are what the backend builds: expert_change_gate_test.py.
+// Both payloads are what the backend builds: expert_change_consent_test.py.
 type Message = UIMessage<unknown, UIDataTypes, UITools>;
 
 const heldTurn: Message = {
