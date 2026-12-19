@@ -1,0 +1,65 @@
+name: Community - Reddit App CI
+
+# AutoGPT's Devvit app for Reddit (.github/community/reddit-app), which posts
+# platform releases to r/AutoGPT and crossposts them to other subreddits, runs
+# on Reddit, not in Actions, and is uploaded to Reddit by hand. This type-checks it, runs its tests and builds
+# it. It holds no secret and never talks to Reddit. The tests read the Discord
+# workflow's release-note fixtures, so a change to them runs this too.
+
+on:
+  push:
+    branches: [master, dev]
+    paths:
+      - ".github/community/reddit-app/**"
+      - ".github/workflows/community-reddit-app-ci.yml"
+      - ".github/workflows/scripts/fixtures/release_notes/**"
+  pull_request:
+    paths:
+      - ".github/community/reddit-app/**"
+      - ".github/workflows/community-reddit-app-ci.yml"
+      - ".github/workflows/scripts/fixtures/release_notes/**"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+    working-directory: .github/community/reddit-app
+
+jobs:
+  test:
+    name: typecheck, test and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: .github/community/reddit-app/package.json
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24.22.1"
+          cache: "pnpm"
+          cache-dependency-path: .github/community/reddit-app/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
