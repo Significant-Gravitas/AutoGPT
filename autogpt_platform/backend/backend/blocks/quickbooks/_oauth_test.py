@@ -217,7 +217,9 @@ async def test_books_that_refuse_a_new_token_fail_the_sign_in_and_revoke_it(
         patch.object(
             QuickBooksClient,
             "raw_requests",
-            side_effect=lambda attempts=3: token_http if attempts == 1 else company_http,
+            side_effect=lambda attempts=3: (
+                token_http if attempts == 1 else company_http
+            ),
         ),
         pytest.raises(QuickBooksError, match="QUICKBOOKS_USE_SANDBOX") as caught,
     ):
