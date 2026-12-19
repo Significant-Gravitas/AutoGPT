@@ -267,6 +267,8 @@ describe.each(STREAM_PATHS)("GitHub star toast on the %s path", (path) => {
     "never asks on the hosted %s site",
     async (appEnv) => {
       vi.stubEnv("NEXT_PUBLIC_APP_ENV", appEnv);
+      // Hosted builds set BEHAVE_AS=CLOUD; without it the gate falls back to LOCAL.
+      vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "CLOUD");
       renderChat();
 
       for (let turn = 1; turn <= 5; turn++) await sendPrompt(turn);

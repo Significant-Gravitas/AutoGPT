@@ -78,4 +78,18 @@ describe("countAnswerTowardStarToast", () => {
     answerNewPrompts(4);
     expect(toast).toHaveBeenCalledOnce();
   });
+
+  it("doesn't count on a hosted build, which behaves as cloud", () => {
+    vi.stubEnv("NEXT_PUBLIC_APP_ENV", "dev");
+    vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "CLOUD");
+    answerNewPrompts(5);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("counts on the all-in-one image, whose bake says dev but behaves local", () => {
+    vi.stubEnv("NEXT_PUBLIC_APP_ENV", "dev");
+    vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "LOCAL");
+    answerNewPrompts(5);
+    expect(toast).toHaveBeenCalledOnce();
+  });
 });
