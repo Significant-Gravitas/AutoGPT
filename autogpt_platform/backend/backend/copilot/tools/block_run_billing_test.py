@@ -10,7 +10,7 @@ out by hand from the price rules, not by the code under test.
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from datetime import date, datetime
+from datetime import date
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -38,6 +38,7 @@ from backend.copilot.tools.models import (
     ToolResponseBase,
 )
 from backend.data.credit import UsageTransactionMetadata
+from backend.data.expert_spend import SpendReceipt
 from backend.data.llm_registry import llm_models
 from backend.data.model import (
     APIKeyCredentials,
@@ -461,9 +462,10 @@ async def test_a_runs_settlement_is_metered_like_its_debit():
         ledger.append(credits())
 
     async def add_weekly_spend(
-        expert_id: str, credits: int, *, charged_at: datetime | None = None
-    ) -> None:
+        expert_id: str, credits: int, *, refund_of: SpendReceipt | None = None
+    ) -> SpendReceipt | None:
         weekly.append(credits)
+        return None
 
     with (
         provider.serving(),

@@ -12,12 +12,18 @@ enforces, the UTC day, and a 5-hour window. The 5-hour windows run back to
 back from the Unix epoch, so every one is exactly five hours long and their
 start times move through the day. The optional daily and 5-hour limits and
 the spend-approval window read from these.
+
+A charge returns a ``SpendReceipt`` naming the counters it was counted in, so
+the part of it given back later comes off those counters only (see
+``add_weekly_spend``).
 """
 
 import logging
 import math
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, cast
+
+from pydantic import BaseModel
 
 from backend.data.redis_client import get_redis, get_redis_async
 
@@ -38,31 +44,44 @@ _KEY_TTL_SECONDS: dict[SpendWindow, int] = {
     "fivehour": 2 * 24 * 3600,
 }
 
-# KEYS[1] is a window's counter, KEYS[2] when an owner last reset it. ARGV is
-# the credits to add, the counter's TTL, and for a refund the time of the
-# charge it gives back (epoch seconds, empty when unknown). A refund for a
-# charge made before the reset is dropped: the reset already cleared it. The
-# floor is in the same script so a charge landing between a refund's
-# decrement and the floor is never overwritten.
+# KEYS[1] is a window's counter, KEYS[2] how many times an owner has reset
+# it. ARGV is the credits to add, the counter's TTL, and for a refund the
+# reset count its charge was counted under (empty for a charge). A refund is
+# dropped when a reset has cleared its charge since. The floor is in the same
+# script so a charge landing between a refund's decrement and the floor is
+# never overwritten. Returns the reset count the write was counted under, or
+# -1 for a dropped refund.
 _ADD_SPEND = """
-if ARGV[3] ~= '' then
-    local reset_at = redis.call('GET', KEYS[2])
-    if reset_at and tonumber(reset_at) >= tonumber(ARGV[3]) then
-        return 0
-    end
+local resets = tonumber(redis.call('GET', KEYS[2]) or '0')
+if ARGV[3] ~= '' and tonumber(ARGV[3]) ~= resets then
+    return -1
 end
 if tonumber(redis.call('INCRBYFLOAT', KEYS[1], ARGV[1])) < 0 then
     redis.call('SET', KEYS[1], '0')
 end
 redis.call('EXPIRE', KEYS[1], ARGV[2])
+return resets
+"""
+
+# Clears a counter and counts the reset in one step, so every charge is
+# either cleared by the reset or counted after it, whatever the clocks of
+# the processes involved say. ARGV[1] is the counter's TTL.
+_RESET_SPEND = """
+redis.call('DEL', KEYS[1])
+redis.call('INCR', KEYS[2])
+redis.call('EXPIRE', KEYS[2], ARGV[1])
 return 1
 """
 
-_RESET_SPEND = """
-redis.call('DEL', KEYS[1])
-redis.call('SET', KEYS[2], ARGV[1], 'EX', ARGV[2])
-return 1
-"""
+
+class SpendReceipt(BaseModel):
+    """The counters a charge was counted in, each with the reset count it was
+    counted under. A refund of the charge comes off these counters only, and
+    only while they are still the current window and no reset has cleared
+    the charge (``add_weekly_spend``). Charges and refunds made in the same
+    process pass it along; nothing stores it."""
+
+    counted: dict[str, int]
 
 
 def spend_now() -> datetime:
@@ -108,44 +127,59 @@ def window_end(window: SpendWindow, now: datetime | None = None) -> datetime:
 
 
 async def add_weekly_spend(
-    expert_id: str, amount: float, *, charged_at: datetime | None = None
-) -> None:
+    expert_id: str, amount: float, *, refund_of: SpendReceipt | None = None
+) -> SpendReceipt | None:
     """Add *amount* credits to the expert's current week, day and 5-hour
     counters. It may be fractional (a chat turn that cost under a credit) or
     negative (a run settled for less than was charged up front).
 
-    A refund given *charged_at*, when its charge was made, leaves alone any
-    window that has rolled over or been reset since: that window never counted
-    the charge, so taking the refund from it would hide new spend. No counter
-    goes below zero. Never raises — a metering failure must not fail the
-    charge that triggered it."""
+    A charge returns its receipt, the counters it was counted in; None when
+    none took it. A refund (negative *amount*) comes off only the counters in
+    *refund_of*, its charge's receipt, that are still the current window and
+    that no reset has cleared since: any other counter never held the charge,
+    so taking the refund from it would hide new spend. Without a receipt a
+    refund leaves every counter alone, since nothing says which of them, if
+    any, holds its charge; they then count the refunded credits until the
+    window ends. No counter goes below zero. Never raises — a metering failure
+    must not fail the charge that triggered it."""
     if amount == 0:
-        return
+        return None
+    counted: dict[str, int] = {}
     try:
         redis = await get_redis_async()
-        for key, args in _spend_writes(expert_id, amount, charged_at):
-            await cast(Any, redis.eval(_ADD_SPEND, 2, key, _reset_key(key), *args))
+        for key, args in _spend_writes(expert_id, amount, refund_of):
+            resets = await cast(
+                Any, redis.eval(_ADD_SPEND, 2, key, _resets_key(key), *args)
+            )
+            if int(resets) >= 0:
+                counted[key] = int(resets)
     except Exception as e:
         logger.warning(
             f"Failed to record spend for expert #{expert_id}: "
             f"{type(e).__name__}: {e}"
         )
+    return _receipt(amount, counted)
 
 
-def add_weekly_spend_sync(expert_id: str, amount: float) -> None:
+def add_weekly_spend_sync(expert_id: str, amount: float) -> SpendReceipt | None:
     """Sync variant for the pre-flight charge path (``charge_usage`` runs
-    on a worker thread with the sync clients). Same never-raises contract."""
-    if amount == 0:
-        return
+    on a worker thread with the sync clients). Charges only; same receipt
+    and never-raises contract."""
+    if amount <= 0:
+        return None
+    counted: dict[str, int] = {}
     try:
         redis = get_redis()
         for key, args in _spend_writes(expert_id, amount, None):
-            redis.eval(_ADD_SPEND, 2, key, _reset_key(key), *args)
+            counted[key] = int(
+                cast(Any, redis.eval(_ADD_SPEND, 2, key, _resets_key(key), *args))
+            )
     except Exception as e:
         logger.warning(
             f"Failed to record spend for expert #{expert_id}: "
             f"{type(e).__name__}: {e}"
         )
+    return _receipt(amount, counted)
 
 
 async def reset_weekly_spend(expert_id: str) -> None:
@@ -213,20 +247,29 @@ async def get_spend(
 
 
 def _spend_writes(
-    expert_id: str, amount: float, charged_at: datetime | None
+    expert_id: str, amount: float, refund_of: SpendReceipt | None
 ) -> list[tuple[str, tuple[str, str, str]]]:
-    """Each current window's key with its ``_ADD_SPEND`` arguments. A refund
-    skips a window whose bucket has turned over since its charge."""
+    """Each counter to write with its ``_ADD_SPEND`` arguments: every current
+    window for a charge, and for a refund the current windows its charge's
+    receipt names, with the reset count each was counted under."""
     now = spend_now()
-    refund_of = charged_at if amount < 0 else None
     writes: list[tuple[str, tuple[str, str, str]]] = []
     for window in ALL_WINDOWS:
         key = spend_key(expert_id, window, now)
-        if refund_of is not None and spend_key(expert_id, window, refund_of) != key:
-            continue
         ttl = str(_KEY_TTL_SECONDS[window])
-        writes.append((key, (repr(float(amount)), ttl, _epoch_seconds(refund_of))))
+        if amount > 0:
+            writes.append((key, (repr(float(amount)), ttl, "")))
+        elif refund_of is not None and key in refund_of.counted:
+            resets = str(refund_of.counted[key])
+            writes.append((key, (repr(float(amount)), ttl, resets)))
     return writes
+
+
+def _receipt(amount: float, counted: dict[str, int]) -> SpendReceipt | None:
+    """A charge's receipt; a refund, or a charge no counter took, has none."""
+    if amount <= 0 or not counted:
+        return None
+    return SpendReceipt(counted=counted)
 
 
 async def _reset(expert_id: str, windows: tuple[SpendWindow, ...]) -> None:
@@ -235,18 +278,12 @@ async def _reset(expert_id: str, windows: tuple[SpendWindow, ...]) -> None:
     for window in windows:
         key = spend_key(expert_id, window, now)
         ttl = str(_KEY_TTL_SECONDS[window])
-        await cast(
-            Any,
-            redis.eval(_RESET_SPEND, 2, key, _reset_key(key), _epoch_seconds(now), ttl),
-        )
+        await cast(Any, redis.eval(_RESET_SPEND, 2, key, _resets_key(key), ttl))
 
 
-def _reset_key(counter_key: str) -> str:
-    """Where the counter's last reset time lives. The braces make the
-    counter's whole key the hash tag, so both keys share one cluster slot and
-    one script can read and write them."""
-    return f"{{{counter_key}}}:reset"
-
-
-def _epoch_seconds(moment: datetime | None) -> str:
-    return "" if moment is None else f"{moment.timestamp():.6f}"
+def _resets_key(counter_key: str) -> str:
+    """Where the counter's reset count lives. The braces make the counter's
+    whole key the hash tag, so both keys share one cluster slot and one
+    script can read and write them. It lives as long as the counter, longer
+    than the window, so it can't expire while the window is current."""
+    return f"{{{counter_key}}}:resets"

@@ -121,12 +121,12 @@ def test_adjacent_five_hour_windows_have_different_keys() -> None:
 
 
 @pytest.mark.parametrize("window", expert_spend.ALL_WINDOWS)
-def test_a_counter_and_its_reset_time_share_a_cluster_slot(window) -> None:
+def test_a_counter_and_its_reset_count_share_a_cluster_slot(window) -> None:
     """One script reads and writes both, which Redis Cluster allows only for
     keys on the same slot."""
     counter = expert_spend.spend_key(f"exp-{uuid4().hex}", window, WEDNESDAY)
 
-    assert key_slot(expert_spend._reset_key(counter).encode()) == key_slot(
+    assert key_slot(expert_spend._resets_key(counter).encode()) == key_slot(
         counter.encode()
     )
 
@@ -160,13 +160,24 @@ async def test_a_whole_charge_lands_after_a_fractional_one(expert_id: str) -> No
 async def test_a_refund_never_takes_a_window_below_zero(expert_id: str) -> None:
     """A refund bigger than the counter must not bank credit against new
     work: the next charge counts in full."""
-    await expert_spend.add_weekly_spend(expert_id, 3)
-    await expert_spend.add_weekly_spend(expert_id, -10)
+    charge = await expert_spend.add_weekly_spend(expert_id, 3)
+    await expert_spend.add_weekly_spend(expert_id, -10, refund_of=charge)
     assert await _spend(expert_id) == {"week": 0, "day": 0, "fivehour": 0}
 
     await expert_spend.add_weekly_spend(expert_id, 4)
 
     assert await _spend(expert_id) == {"week": 4, "day": 4, "fivehour": 4}
+
+
+@pytest.mark.asyncio
+async def test_a_refund_comes_off_every_window_its_charge_is_still_in(
+    expert_id: str,
+) -> None:
+    charge = await expert_spend.add_weekly_spend(expert_id, 10)
+
+    await expert_spend.add_weekly_spend(expert_id, -4, refund_of=charge)
+
+    assert await _spend(expert_id) == {"week": 6, "day": 6, "fivehour": 6}
 
 
 @pytest.mark.asyncio
@@ -176,29 +187,48 @@ async def test_a_refund_skips_a_window_reset_after_its_charge(
     """Charge, reset the daily window, charge again, then a refund for the
     first charge: the reset already cleared that charge from the day, so the
     day keeps counting the new one in full. The other windows take it."""
-    charged_at = clock.now
-    await expert_spend.add_weekly_spend(expert_id, 10)
+    charge = await expert_spend.add_weekly_spend(expert_id, 10)
     clock.now += timedelta(minutes=1)
     assert await expert_spend.reset_window_spend(expert_id, "day")
     clock.now += timedelta(minutes=1)
     await expert_spend.add_weekly_spend(expert_id, 5)
 
-    await expert_spend.add_weekly_spend(expert_id, -4, charged_at=charged_at)
+    await expert_spend.add_weekly_spend(expert_id, -4, refund_of=charge)
 
     assert await _spend(expert_id) == {"week": 11, "day": 5, "fivehour": 11}
+
+
+@pytest.mark.asyncio
+async def test_a_refund_skips_a_charge_its_reset_cleared_whatever_the_clocks_say(
+    expert_id: str, clock: _Clock
+) -> None:
+    """The owner's Reset reads its clock, then a run is charged with a later
+    clock, and the charge is counted before the Reset clears the window. The
+    Reset cleared that charge, so a refund for it must leave the new work
+    counted after the Reset alone, though the charge's clock is the later."""
+    reset_clock = clock.now
+    clock.now += timedelta(seconds=1)
+    charge = await expert_spend.add_weekly_spend(expert_id, 10)
+    clock.now = reset_clock
+    assert await expert_spend.reset_window_spend(expert_id, "fivehour")
+    clock.now += timedelta(seconds=2)
+    await expert_spend.add_weekly_spend(expert_id, 5)
+
+    await expert_spend.add_weekly_spend(expert_id, -4, refund_of=charge)
+
+    assert await expert_spend.get_spend(expert_id, "fivehour") == 5
 
 
 @pytest.mark.asyncio
 async def test_a_refund_skips_a_window_that_rolled_over_after_its_charge(
     expert_id: str, clock: _Clock
 ) -> None:
-    charged_at = clock.now
-    await expert_spend.add_weekly_spend(expert_id, 10)
+    charge = await expert_spend.add_weekly_spend(expert_id, 10)
     # The same day and week, the next 5-hour window.
-    clock.now = expert_spend.window_end("fivehour", charged_at) + timedelta(minutes=1)
+    clock.now = expert_spend.window_end("fivehour", clock.now) + timedelta(minutes=1)
     await expert_spend.add_weekly_spend(expert_id, 5)
 
-    await expert_spend.add_weekly_spend(expert_id, -4, charged_at=charged_at)
+    await expert_spend.add_weekly_spend(expert_id, -4, refund_of=charge)
 
     assert await _spend(expert_id) == {"week": 11, "day": 11, "fivehour": 5}
 
@@ -209,12 +239,36 @@ async def test_a_refund_for_a_charge_after_the_reset_counts(
 ) -> None:
     assert await expert_spend.reset_window_spend(expert_id, "day")
     clock.now += timedelta(minutes=1)
-    charged_at = clock.now
-    await expert_spend.add_weekly_spend(expert_id, 5)
+    charge = await expert_spend.add_weekly_spend(expert_id, 5)
 
-    await expert_spend.add_weekly_spend(expert_id, -2, charged_at=charged_at)
+    await expert_spend.add_weekly_spend(expert_id, -2, refund_of=charge)
 
     assert await expert_spend.get_spend(expert_id, "day") == 3
+
+
+@pytest.mark.asyncio
+async def test_a_refund_without_its_charges_receipt_leaves_every_window_alone(
+    expert_id: str, clock: _Clock
+) -> None:
+    """A run charged before its executor restarted is refunded by the next
+    one, which has no receipt for the charge: nothing says which windows, if
+    any, still hold it, so new spend in them keeps counting in full."""
+    await expert_spend.add_weekly_spend(expert_id, 10)
+    clock.now = expert_spend.window_end("fivehour", clock.now) + timedelta(minutes=1)
+    await expert_spend.add_weekly_spend(expert_id, 5)
+
+    await expert_spend.add_weekly_spend(expert_id, -4)
+
+    assert await _spend(expert_id) == {"week": 15, "day": 15, "fivehour": 5}
+
+
+@pytest.mark.asyncio
+async def test_a_charge_no_counter_took_has_no_receipt(mocker) -> None:
+    mocker.patch.object(
+        expert_spend, "get_redis_async", AsyncMock(side_effect=ConnectionError("down"))
+    )
+
+    assert await expert_spend.add_weekly_spend("e", 5) is None
 
 
 @pytest.mark.asyncio

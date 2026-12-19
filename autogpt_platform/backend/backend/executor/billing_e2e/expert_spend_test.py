@@ -6,7 +6,9 @@ A chat with an expert is the expert's work, as are the workflows it runs, so
 both are its spend: the figure the Team page shows for it this week, and the
 one its weekly budget is checked against before each run it starts. A daily
 or 5-hour limit that is used up stops the expert's next run without pausing
-its schedules, until the owner resets it or its window ends.
+its schedules, until the owner resets it or its window ends. What a run is
+given back after it is settled comes off the windows its charge was counted
+in, and never off new spend in a window that charge was not in.
 
 The chat goes the way a user's does on the baseline engine: three turns, one
 of them a tool round, against a fake model provider on localhost that keeps
@@ -25,6 +27,9 @@ import math
 import textwrap
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from typing import Any
+from uuid import uuid4
 
 import prisma.models
 import pytest
@@ -33,6 +38,7 @@ import pytest_asyncio
 from backend.api.features.experts import routes as expert_routes
 from backend.api.features.experts.models import Expert, ExpertBudgetReset
 from backend.api.model import CreateGraph
+from backend.blocks.llm import AITextGeneratorBlock
 from backend.copilot.baseline import service as baseline_service
 from backend.copilot.billing_e2e.baseline_turns import BaselineTurns
 from backend.copilot.billing_e2e.ledger import PlatformLedger
@@ -41,17 +47,24 @@ from backend.copilot.billing_e2e.replies import TOOL_MARKER
 from backend.copilot.billing_e2e.scenarios import SCENARIOS, Scenario
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatMessage, ChatSession
-from backend.data import expert_spend
+from backend.copilot.tools._test_data import make_session
+from backend.copilot.tools.models import BlockOutputResponse, ToolResponseBase
+from backend.copilot.tools.run_block import RunBlockTool
+from backend.data import db_manager, expert_spend
 from backend.data import graph as graph_model
 from backend.data.credit import UserCredit
+from backend.data.execution import ExecutionContext, NodeExecutionEntry
 from backend.data.redis_client import get_redis_async
 from backend.executor import utils as executor_utils
+from backend.integrations import credentials_store
 from backend.util.exceptions import ExpertRunPausedError
+from backend.util.llm import providers
 from backend.util.test import SpinTestServer
 
 from .chat_block_billing_test import (
     CREDITS_PER_RUN,
     EXECUTOR_POD,
+    MODEL,
     FakeOpenRouter,
     _bill_credits_on_the_platform_key,
     _new_user,
@@ -68,24 +81,68 @@ WEEKLY_BUDGET = 5
 # on the executor pod, is keyed to this week and day, so a run that crosses
 # Monday 00:00 UTC can't split the expert's spend across two weeks.
 SPEND_NOW = datetime(2026, 9, 9, 15, 30, tzinfo=timezone.utc)
-# The executor pod pins the same clock before it runs anything.
-EXECUTOR_POD_AT_SPEND_NOW = (
-    textwrap.dedent(
-        f"""
+# The end of the 5-hour window SPEND_NOW falls in, which runs from 15:00.
+WINDOW_ENDS = datetime(2026, 9, 9, 20, tzinfo=timezone.utc)
+# A model call billed $0.01: 1.5 credits at 150 per dollar, charged as 2. The
+# AI text block is debited more than that before it runs and given the rest
+# back once the call is billed.
+CHEAP_CALL_USD = 0.01
+CHEAP_CALL_CREDITS = 2
+
+
+def _pod_at(at: datetime, script: str) -> str:
+    """*script* as an executor pod runs it with the spend counters' clock
+    pinned to *at* before it runs anything."""
+    pin = f"""
         from datetime import datetime
 
         from backend.data import expert_spend
 
-        class _AtSpendNow(datetime):
+        class _Pinned(datetime):
             @classmethod
             def now(cls, tz=None):
-                return datetime.fromisoformat("{SPEND_NOW.isoformat()}")
+                return datetime.fromisoformat("{at.isoformat()}")
 
-        expert_spend.datetime = _AtSpendNow
+        expert_spend.datetime = _Pinned
         """
-    )
-    + EXECUTOR_POD
-)
+    return textwrap.dedent(pin) + textwrap.dedent(script)
+
+
+EXECUTOR_POD_AT_SPEND_NOW = _pod_at(SPEND_NOW, EXECUTOR_POD)
+# An executor that charges a node before it runs, as its dispatcher does, and
+# stops there, its process gone before the node is settled.
+CHARGES_THE_NODE = """
+    import sys
+
+    from backend.data.db_manager import DatabaseManager
+    from backend.data.execution import NodeExecutionEntry
+    from backend.executor import billing
+
+    node = NodeExecutionEntry.model_validate_json(sys.stdin.read())
+    with DatabaseManager():
+        billing.charge_usage(node, 0)
+    """
+# The executor that picks up the interrupted run: it has the node as its row
+# holds it, already charged, so it runs it without charging it again and
+# settles it for the cheap call it made.
+SETTLES_THE_NODE = f"""
+    import asyncio
+    import sys
+
+    from backend.data.db_manager import DatabaseManager
+    from backend.data.execution import ExecutionStatus, NodeExecutionEntry
+    from backend.data.model import NodeExecutionStats
+    from backend.executor import billing
+
+    node = NodeExecutionEntry.model_validate_json(sys.stdin.read())
+    node.redispatched_from = ExecutionStatus.RUNNING
+    stats = NodeExecutionStats(provider_cost={CHEAP_CALL_USD}, provider_cost_type="cost_usd")
+    with DatabaseManager():
+        baseline = billing.redispatch_reconcile_baseline(node)
+        asyncio.run(
+            billing.charge_reconciled_usage(node, stats, pre_flight_charge=baseline)
+        )
+    """
 
 
 class _AtSpendNow(datetime):
@@ -295,6 +352,73 @@ async def test_a_spent_weekly_budget_pauses_the_expert_while_its_daily_limit_is_
     assert (await _team_card(user_id, expert_id)).schedules_paused_at is not None
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_chat_run_debited_as_its_window_ends_is_refunded_from_where_it_counted(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch, experts: list[str]
+):
+    """The expert's chat runs the AI text block, which is debited before the
+    call and given back what the call did not cost. The debit is taken a
+    second before a 5-hour window ends, and the wallet takes long enough
+    that it counts in the next window. What is given back comes off that
+    window too: the expert's spend in each window is what the wallet paid."""
+    _bill_credits_on_the_platform_key(monkeypatch)
+    wallet = UserCredit()
+    user_id = await _user_with_credits()
+    expert_id = await _expert_of(
+        user_id, experts, weekly_budget=0, five_hour_budget=100
+    )
+    clock = _moving_clock(monkeypatch, WINDOW_ENDS - timedelta(seconds=1))
+    debits = _wallet_steps_ending_at(monkeypatch, clock, WINDOW_ENDS)
+
+    balance_before = await wallet.get_credits(user_id)
+    async with FakeOpenRouter(cost_usd=CHEAP_CALL_USD) as openrouter:
+        monkeypatch.setattr(providers, "OPENROUTER_BASE_URL", openrouter.url)
+        reply = await _run_block_from_the_experts_chat(user_id, expert_id)
+    paid = balance_before - await wallet.get_credits(user_id)
+
+    assert isinstance(reply, BlockOutputResponse), reply
+    assert openrouter.calls == 1
+    assert paid == CHEAP_CALL_CREDITS
+    assert debits[0] > paid
+    card = await _team_card(user_id, expert_id)
+    assert card.five_hour_resets_at == WINDOW_ENDS + timedelta(hours=5)
+    assert (card.five_hour_spend, card.daily_spend, card.weekly_spend) == (
+        paid,
+        paid,
+        paid,
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_node_settled_after_its_executor_restarts_leaves_new_spend_alone(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch, experts: list[str]
+):
+    """A node of the expert's workflow, an AI text call, is charged before it
+    runs, in the 5-hour window that ends at 20:00, and its executor stops
+    before settling it. The next executor picks the node up after 20:00,
+    when other work of the expert's has spent 5 credits in the new window,
+    and settles it for the $0.01 its call cost, less than it was charged.
+    The wallet pays what the call cost, and the new window still counts its
+    5 credits: the node's charge was never in it."""
+    _bill_credits_on_the_platform_key(monkeypatch)
+    wallet = UserCredit()
+    user_id = await _user_with_credits()
+    expert_id = await _expert_of(
+        user_id, experts, weekly_budget=0, five_hour_budget=100
+    )
+    node = _ai_text_node(user_id, expert_id).model_dump_json()
+    after_the_window = WINDOW_ENDS + timedelta(minutes=1)
+
+    balance_before = await wallet.get_credits(user_id)
+    await _run_on_an_executor_pod(node, "", _pod_at(SPEND_NOW, CHARGES_THE_NODE))
+    _moving_clock(monkeypatch, after_the_window)
+    await expert_spend.add_weekly_spend(expert_id, 5)
+    await _run_on_an_executor_pod(node, "", _pod_at(after_the_window, SETTLES_THE_NODE))
+
+    assert balance_before - await wallet.get_credits(user_id) == CHEAP_CALL_CREDITS
+    assert (await _team_card(user_id, expert_id)).five_hour_spend == 5
+
+
 async def _user_with_credits() -> str:
     user_id = await _new_user()
     await UserCredit().grant_credits(user_id, 1_000, "expert spend e2e")
@@ -410,3 +534,78 @@ async def _start_expert_run(
     )
     (message,) = queued
     return message
+
+
+def _moving_clock(monkeypatch: pytest.MonkeyPatch, start: datetime) -> SimpleNamespace:
+    """The spend counters' clock, at *start* until the test moves it."""
+    clock = SimpleNamespace(now=start)
+
+    class _Moving(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.now
+
+    monkeypatch.setattr(expert_spend, "datetime", _Moving)
+    return clock
+
+
+def _wallet_steps_ending_at(
+    monkeypatch: pytest.MonkeyPatch, clock: SimpleNamespace, ends: datetime
+) -> list[int]:
+    """Each debit or settlement the chat takes from the wallet runs until
+    just after *ends*. Returns the amounts taken, in order."""
+    taken: list[int] = []
+    take = db_manager.spend_credits
+
+    async def slow_spend_credits(**kwargs: Any) -> int:
+        balance = await take(**kwargs)
+        taken.append(kwargs["cost"])
+        clock.now = max(clock.now, ends + timedelta(seconds=1))
+        return balance
+
+    monkeypatch.setattr(db_manager, "spend_credits", slow_spend_credits)
+    return taken
+
+
+async def _run_block_from_the_experts_chat(
+    user_id: str, expert_id: str
+) -> ToolResponseBase:
+    """The expert's chat runs the AI text block, as its run_block call does,
+    on the credential the tool picks for the user: the platform's."""
+    return await RunBlockTool()._execute(
+        user_id=user_id,
+        session=make_session(user_id, expert_id=expert_id),
+        block_id=AITextGeneratorBlock().id,
+        input_data={"prompt": "Say hi.", "model": MODEL.value},
+    )
+
+
+def _ai_text_node(user_id: str, expert_id: str) -> NodeExecutionEntry:
+    """A node of one of the expert's workflow runs: one AI text call on the
+    platform's OpenRouter key."""
+    graph_id, graph_exec_id = str(uuid4()), str(uuid4())
+    return NodeExecutionEntry(
+        user_id=user_id,
+        graph_exec_id=graph_exec_id,
+        graph_id=graph_id,
+        graph_version=1,
+        node_exec_id=str(uuid4()),
+        node_id=str(uuid4()),
+        block_id=AITextGeneratorBlock().id,
+        inputs={
+            "prompt": "Say hi.",
+            "model": MODEL.value,
+            "credentials": {
+                "id": credentials_store.open_router_credentials.id,
+                "provider": "open_router",
+                "type": "api_key",
+                "title": credentials_store.open_router_credentials.title,
+            },
+        },
+        execution_context=ExecutionContext(
+            user_id=user_id,
+            graph_id=graph_id,
+            graph_exec_id=graph_exec_id,
+            expert_id=expert_id,
+        ),
+    )
