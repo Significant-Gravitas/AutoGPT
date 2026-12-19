@@ -28,7 +28,7 @@ from backend.util.exceptions import BlockInputError
 from backend.util.request import HTTPClientError, HTTPServerError
 
 from .jobs import Jobs
-from .providers import Catalog, Provider
+from .providers import Catalog, Provider, replicate_pricing_hint
 from .reservations import Reservation
 from .schema import Schema
 from .settlement import Refund
@@ -125,7 +125,7 @@ class ModelCatalogBase(Block):
             except ValueError as exc:
                 raise self._invalid(str(exc)) from exc
             locks.append(lock)
-            if bool(cost) != bool(quote):
+            if is_platform_credential(exec_kwargs["credentials"].id) != bool(quote):
                 raise self._invalid("The connection does not match the quote.")
             cost = quote
         exec_kwargs.update(model_debit=cost, model_refund=refund)
@@ -165,8 +165,13 @@ class ModelCatalogBase(Block):
         try:
             result = await self._dispatch(input_data, jobs, model_debit, model_refund)
         except (HTTPClientError, HTTPServerError) as exc:
+            if input_data.action == "status":
+                raise self._invalid(
+                    f"{self.provider.title()} could not return the request status (HTTP {exc.status_code}). "
+                    "Check the request ID and connection. Do not resubmit."
+                ) from None
             raise self._invalid(
-                f"{self.provider} rejected {input_data.action} (HTTP {exc.status_code}). Check the model and its inputs."
+                f"{self.provider.title()} rejected {input_data.action} (HTTP {exc.status_code}). Check the model and its inputs."
             ) from None
         except (ClientError, TimeoutError):
             raise self._invalid(
@@ -189,9 +194,27 @@ class ModelCatalogBase(Block):
         if data.action == "search":
             return {"models": await self.search(jobs.catalog, data.query)}
         if data.action == "describe":
-            description = (await jobs.catalog.describe(data.model_id)).describe()
+            spec = await jobs.catalog.describe(data.model_id)
+            description = spec.describe()
             if self.provider == "fal" and jobs.funded:
                 description["pricing_notice"] = FAL_QUOTE_NOTICE
+            elif jobs.funded and spec.version:
+                try:
+                    description["pricing_notice"] = await replicate_pricing_hint(
+                        spec.model, spec.version
+                    )
+                except (
+                    HTTPClientError,
+                    HTTPServerError,
+                    ClientError,
+                    TimeoutError,
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                ):
+                    description["pricing_notice"] = (
+                        "Pricing is unavailable. Use prepare to check again."
+                    )
             return description
         if debit is None or refund is None or not jobs.context.session_id:
             raise ValueError("Prepare and run models from a chat.")

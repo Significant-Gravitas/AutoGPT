@@ -71,6 +71,11 @@ async def test_abandoned_reservation_refunds_after_a_worker_stops(service, monke
     await service.reconcile()
     assert service.wallet.paid == 21
     monkeypatch.setattr(reservations, "RESERVATION_TIMEOUT", 0)
+    with monkeypatch.context() as outage:
+        outage.setattr(model_billing, "refund_model_run", lost)
+        await service.reconcile()
+    (staged,) = await service.store.hvals(reservations.RESERVATIONS)
+    assert staged.startswith("cancel:") and service.wallet.debits == [21]
     await service.reconcile()
     await service.reconcile()
     assert service.wallet.debits == [21, -21] and not service.submissions

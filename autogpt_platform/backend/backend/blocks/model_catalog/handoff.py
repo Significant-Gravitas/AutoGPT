@@ -31,19 +31,18 @@ def job_key(key: str) -> str:
 
 class Dispatch:
     def __init__(self, key: str, staged: str):
-        self.key = key
+        self.scope = key.removeprefix("model-run:")
+        self.key = job_key(key)
         self.staged = staged
 
     @classmethod
     def prepare(cls, key: str, receipt: Receipt) -> "Dispatch":
         encrypted = JSONCryptor().encrypt(receipt.model_dump(mode="json"))
-        return cls(job_key(key), "dispatch:" + encrypted)
+        return cls(key, "dispatch:" + encrypted)
 
     @property
     def receipt(self) -> Receipt:
-        return Receipt.model_validate(
-            JSONCryptor().decrypt(self.staged.removeprefix("dispatch:"))
-        )
+        return Receipt.from_dispatch(self.staged)
 
     @property
     def _secret(self) -> str:
@@ -54,15 +53,14 @@ class Dispatch:
         base = Settings().config.platform_base_url.rstrip("/")
         if not base.startswith("https://"):
             return None
-        scope = self.key.split(":")[-2]
-        return f"{base}/api/integrations/model-catalog/webhooks/{scope}{self._secret}/ingress"
+        return f"{base}/api/integrations/model-catalog/webhooks/{self.scope}{self._secret}/ingress"
 
     @classmethod
     async def for_callback(cls, token: str) -> "Dispatch | None":
         if not re.fullmatch(r"[0-9a-f]{128}", token):
             return None
-        key = job_key("model-run:" + token[:64])
-        staged = as_str(await (await get_redis_async()).hget(ACCEPTED, key))
+        key = "model-run:" + token[:64]
+        staged = as_str(await (await get_redis_async()).hget(ACCEPTED, job_key(key)))
         if not staged or not staged.startswith("dispatch:"):
             return None
         dispatch = cls(key, staged)

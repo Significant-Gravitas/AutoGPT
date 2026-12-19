@@ -27,6 +27,17 @@ from ._model_catalog_fixtures import catalog_service as catalog_service
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
+@pytest.fixture(autouse=True)
+def clear_callback_keys():
+    def clear():
+        model_callbacks._fal_public_keys.cache_clear()
+        model_callbacks._replicate_secret.cache_clear()
+
+    clear()
+    yield
+    clear()
+
+
 @pytest.mark.parametrize("provider", ["fal", "replicate"])
 @pytest.mark.parametrize("failure", ["lost_response", "failed_acceptance"])
 async def test_callback_recovers_without_repeating_a_paid_submission(
@@ -53,8 +64,6 @@ async def test_callback_recovers_without_repeating_a_paid_submission(
     jwks.json.return_value = {
         "keys": [{"kty": "OKP", "crv": "Ed25519", "x": public.rstrip("=")}]
     }
-    model_callbacks._fal_public_keys.cache_clear()
-    model_callbacks._replicate_secret.cache_clear()
     account = MagicMock(fal_webhook_user_id="account")
     monkeypatch.setattr(model_callbacks, "Settings", lambda: MagicMock(secrets=account))
     fetch = AsyncMock(side_effect=[HTTPServerError("outage", 502), jwks])

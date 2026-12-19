@@ -30,6 +30,7 @@ from .reservations import Reservation
 from .schema import ModelSpec, Schema
 from .settlement import (
     ACCEPTED,
+    JOB_ATTEMPT_TIMEOUT,
     JOB_TTL,
     PENDING,
     Receipt,
@@ -310,7 +311,7 @@ class Jobs:
             staged = as_str(await redis.hget(ACCEPTED, key))
             reserved = None
             if staged and staged.startswith("dispatch:"):
-                reserved = credits(Dispatch(key, staged).receipt.usd)
+                reserved = credits(Receipt.from_dispatch(staged).usd)
             elif staged:
                 await register_pending_item(
                     redis, PENDING, key, ACCEPTED, due=time.time()
@@ -337,7 +338,7 @@ class Jobs:
             return pending
         try:
             receipt = Receipt.model_validate(await read_record(key))
-            async with asyncio.timeout(90):
+            async with asyncio.timeout(JOB_ATTEMPT_TIMEOUT):
                 await advance_job(key, receipt, self.catalog, refund)
             return (
                 {**receipt.result, "request_id": token} if receipt.result else pending

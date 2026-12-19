@@ -7,9 +7,15 @@ from decimal import ROUND_CEILING, Decimal
 from typing import Any
 from urllib.parse import urlsplit
 
+from prometheus_client import Counter
+
 from .schema import ModelSpec, Schema
 
 logger = logging.getLogger(__name__)
+replicate_pricing_parse_failures = Counter(
+    "model_catalog_replicate_pricing_parse_failures_total",
+    "Replicate model pages without a readable pricing configuration",
+)
 
 UNPRICED = (
     "No reliable price for these settings. Choose another model or use a personal key."
@@ -52,7 +58,7 @@ def fal_price(response: Schema, model: str) -> Decimal:
 def replicate_price(page: str, spec: ModelSpec, inputs: Schema) -> Decimal:
     # Replicate's prediction API omits prices. Read the same public billing
     # configuration as the model page, and refuse ambiguous quantities/tiers.
-    tiers = _published_tiers(page, spec.model)
+    tiers = published_tiers(page, spec.model)
     fields = spec.resolve(spec.inputs)["properties"]
     values = {k: inputs.get(k, v.get("default")) for k, v in fields.items()}
     matching = [tier for tier in tiers if _matches(tier.get("criteria", []), values)]
@@ -104,7 +110,7 @@ def _has_media_input(value: Any, schema: Schema) -> bool:
     )
 
 
-def _published_tiers(page: str, model: str) -> list[Schema]:
+def published_tiers(page: str, model: str) -> list[Schema]:
     for script in re.findall(
         r'<script[^>]*type="application/json"[^>]*>(.*?)</script>', page, re.DOTALL
     ):
@@ -120,6 +126,7 @@ def _published_tiers(page: str, model: str) -> list[Schema]:
                 config.get("current_tiers"), list
             ):
                 return config["current_tiers"]
+    replicate_pricing_parse_failures.inc()
     logger.error("Could not parse Replicate billing configuration for %s", model)
     raise ValueError(UNPRICED)
 

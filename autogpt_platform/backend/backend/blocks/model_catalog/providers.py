@@ -5,10 +5,11 @@ from typing import Literal
 
 from pydantic import BaseModel, SecretStr
 
+from backend.util.cache import cached
 from backend.util.request import Requests
 from backend.util.settings import Settings
 
-from .costs import fal_price, replicate_price
+from .costs import fal_price, published_tiers, replicate_price
 from .schema import ModelSpec, Schema, fal_spec, replicate_spec
 
 Provider = Literal["fal", "replicate"]
@@ -122,12 +123,7 @@ class Catalog:
                 payload={"items": [{"endpoint_id": spec.model, "input": inputs}]},
             )
             return fal_price(response, spec.model)
-        page = await Requests(retry_max_attempts=1).get(
-            f"https://replicate.com/{spec.model}", timeout=15, allow_redirects=False
-        )
-        if not page.ok:
-            raise ValueError("Unexpected pricing redirect.")
-        return replicate_price(page.text(), spec, inputs)
+        return replicate_price(await _pricing_page(spec.model), spec, inputs)
 
     async def submit(
         self, spec: ModelSpec, inputs: Schema, *, webhook: str | None = None
@@ -223,3 +219,24 @@ class Catalog:
         if any(not charge.is_finite() or charge < 0 for charge in charges):
             raise ValueError("Invalid Fal billing amount.")
         return sum(charges, Decimal(0))
+
+
+async def _pricing_page(model: str) -> str:
+    page = await Requests(retry_max_attempts=1).get(
+        f"https://replicate.com/{model}", timeout=15, allow_redirects=False
+    )
+    if not page.ok:
+        raise ValueError("Unexpected pricing redirect.")
+    return page.text()
+
+
+@cached(ttl_seconds=60, maxsize=128)
+async def replicate_pricing_hint(model: str, version: str) -> str:
+    """Only cache the public hint. Reprice the exact inputs before each debit."""
+    tiers = published_tiers(await _pricing_page(model), model)
+    if not tiers or all(
+        any(line.get("metric") == "gpu_seconds" for line in tier.get("prices", []))
+        for tier in tiers
+    ):
+        return "This model needs a personal Replicate key because its cost cannot be quoted in advance."
+    return "Use prepare to check whether these settings can be paid for with platform credits."

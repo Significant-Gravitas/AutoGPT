@@ -8,7 +8,7 @@ from prometheus_client import REGISTRY
 
 from backend.blocks import get_block
 from backend.blocks.fal._auth import TEST_CREDENTIALS
-from backend.blocks.model_catalog import media
+from backend.blocks.model_catalog import media, settlement
 from backend.blocks.model_catalog.blocks import (
     FalModelCatalogBlock,
     ReplicateModelCatalogBlock,
@@ -105,6 +105,8 @@ async def test_replicate_prices_output_count_and_rejects_unknown_units(service):
     model = (await service.run(action="search", query="images"))["models"][0]["model"]
     args = {"action": "prepare", "model_id": model, "inputs": {"num_outputs": 3}}
     service.metric = "gpu_seconds"
+    description = await service.run(action="describe", model_id=model)
+    assert "personal Replicate key" in description["pricing_notice"]
     assert "error" in await service.run(**args)
     service.metric = "image_output_count"
     quote = await service.run(**args)
@@ -249,6 +251,11 @@ async def test_lost_submission_response_is_never_retried(service, monkeypatch):
     result = await service.run(action="status", request_id=token)
     assert result["status"] == "unconfirmed"
     assert result["credits_reserved"] == 21
+    await service.reconcile()
+    assert REGISTRY.get_sample_value("model_catalog_stale_dispatches") == 0
+    monkeypatch.setattr(settlement, "STALE_DISPATCH_SECONDS", 0)
+    await service.reconcile()
+    assert REGISTRY.get_sample_value("model_catalog_stale_dispatches") == 1
     assert service.wallet.paid == 21 and len(service.submissions) == 1
 
 

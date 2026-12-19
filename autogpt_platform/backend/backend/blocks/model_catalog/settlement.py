@@ -10,7 +10,7 @@ from decimal import Decimal
 
 from aiohttp import ClientError
 from jsonschema import Draft7Validator
-from prometheus_client import Counter
+from prometheus_client import Counter, Gauge
 from pydantic import BaseModel
 
 from backend.data.execution import ExecutionContext
@@ -29,10 +29,18 @@ from .providers import Catalog, Prediction, Provider
 from .schema import Schema
 
 JOB_TTL = 86400
+REPLICATE_OUTPUT_TTL = 3600
+STALE_DISPATCH_SECONDS = 3600
+FILE_SAVE_TIMEOUT = 120
+JOB_ATTEMPT_TIMEOUT = 240  # Leave time to release the 300-second receipt lock.
 BILLING_WINDOW_SECONDS = 900
 PENDING = "model-run:unsettled"
 ACCEPTED = f"{{{PENDING}}}:accepted"
 logger = logging.getLogger(__name__)
+stale_dispatches = Gauge(
+    "model_catalog_stale_dispatches",
+    "Unconfirmed platform submissions holding credits for over an hour",
+)
 fal_quote_overages = Counter(
     "model_catalog_fal_quote_overages_total",
     "Fal catalog jobs billed above the quoted USD amount",
@@ -54,6 +62,7 @@ class Receipt(BaseModel):
     settlement: int | None = None
     charged: int | None = None
     delivery_pending: bool = False
+    delivery_failures: int = 0
     model: str
     request_id: str
     node_exec_id: str
@@ -61,14 +70,24 @@ class Receipt(BaseModel):
     outputs: Schema
     result: Schema | None = None
 
+    @classmethod
+    def from_dispatch(cls, staged: str) -> "Receipt":
+        return cls.model_validate(
+            JSONCryptor().decrypt(staged.removeprefix("dispatch:"))
+        )
+
 
 Refund = Callable[[Receipt, int], Awaitable[None]]
 
 
 def digest(data: object) -> str:
-    return hashlib.sha256(
-        json.dumps(data, sort_keys=True, allow_nan=False).encode()
-    ).hexdigest()
+    # Keep the canonical JSON byte stream without copying an entire media
+    # payload into a second string and then a third, encoded buffer.
+    result = hashlib.sha256()
+    for part in json.JSONEncoder(sort_keys=True, allow_nan=False).iterencode(data):
+        for offset in range(0, len(part), 65536):
+            result.update(part[offset : offset + 65536].encode())
+    return result.hexdigest()
 
 
 async def save_record(key: str, value: BaseModel, ttl: int | None) -> None:
@@ -91,7 +110,8 @@ async def read_record(
 
 
 async def _settle(key: str, receipt: Receipt, catalog: Catalog, refund: Refund) -> None:
-    assert receipt.result is not None
+    if receipt.result is None:
+        raise ValueError("Missing terminal model result")
     held = credits(receipt.usd)
     if receipt.settlement is None:
         # Replicate can bill canceled work. Aborted predictions never started.
@@ -149,7 +169,8 @@ async def _settle(key: str, receipt: Receipt, catalog: Catalog, refund: Refund) 
 async def _deliver(
     key: str, receipt: Receipt, catalog: Catalog, prediction: Prediction | None
 ) -> None:
-    assert receipt.result is not None
+    if receipt.result is None:
+        raise ValueError("Missing terminal model result")
     context = ExecutionContext(
         user_id=receipt.user_id,
         session_id=receipt.session_id,
@@ -166,12 +187,15 @@ async def _deliver(
         checkpoint = key + ":file:" + digest(url)
         if await redis.exists(checkpoint):
             return (await read_record(checkpoint))["file"]
-        saved = await save_output(url, context, digest(checkpoint))
+        async with asyncio.timeout(FILE_SAVE_TIMEOUT):
+            saved = await save_output(url, context, digest(checkpoint))
         await redis.set(checkpoint, JSONCryptor().encrypt({"file": saved}), ex=JOB_TTL)
         return saved
 
     try:
-        async with asyncio.timeout(45):
+        # Leave room for polling, billing and the final receipt write under
+        # the scheduler's lease. A retry resumes at the first missing file.
+        async with asyncio.timeout(160):
             output = await catalog.output(receipt.model, receipt.request_id, prediction)
             if output is None and not Draft7Validator(receipt.outputs).is_valid(None):
                 raise ValueError("The model requires a non-null output.")
@@ -181,8 +205,10 @@ async def _deliver(
                 )
     except Exception:
         logger.exception("Could not deliver model output for %s", key)
+        receipt.delivery_failures += 1
+        window = REPLICATE_OUTPUT_TTL if receipt.provider == "replicate" else JOB_TTL
         receipt.delivery_pending = (
-            time.time() - (receipt.completed_at or receipt.submitted_at) < JOB_TTL
+            time.time() - (receipt.completed_at or receipt.submitted_at) < window
         )
         receipt.result["delivery_error"] = (
             "The output could not be saved. Check workspace storage and use status again."
@@ -226,17 +252,31 @@ async def advance_job(
     await save_record(key, receipt, JOB_TTL if complete or not held else None)
     if held and complete:
         await (await get_redis_async()).zrem(PENDING, key)
+    elif held and receipt.charged is not None and receipt.delivery_pending:
+        delay = 60 * 2 ** min(receipt.delivery_failures - 1, 3)
+        await (await get_redis_async()).zadd(
+            PENDING, {key: time.time() + delay}, xx=True
+        )
 
 
 async def reconcile_jobs(catalogs: dict[Provider, Catalog], refund: Refund) -> None:
     """Finish billing even if the chat stopped before polling the provider."""
     redis = await get_redis_async()
+    stale = 0
+    cutoff = time.time() - STALE_DISPATCH_SECONDS
     async for accepted, value in redis.hscan_iter(ACCEPTED):
-        if (as_str(value) or "").startswith("dispatch:"):
+        staged = as_str(value) or ""
+        if staged.startswith("dispatch:"):
+            try:
+                if Receipt.from_dispatch(staged).submitted_at < cutoff:
+                    stale += 1
+            except Exception:
+                logger.error("Unreadable model dispatch %s", accepted)
             continue
         await register_pending_item(
             redis, PENDING, as_str(accepted) or "", ACCEPTED, due=time.time()
         )
+    stale_dispatches.set(stale)
     keys = await redis.zrangebyscore(PENDING, 0, time.time(), start=0, num=100)
     limit = asyncio.Semaphore(8)
 
@@ -253,7 +293,7 @@ async def reconcile_jobs(catalogs: dict[Provider, Catalog], refund: Refund) -> N
                 # Unreadable receipts must also yield their place in the batch.
                 await redis.zadd(PENDING, {key: time.time() + 60}, xx=True)
                 receipt = Receipt.model_validate(await read_record(key))
-                async with asyncio.timeout(90):
+                async with asyncio.timeout(JOB_ATTEMPT_TIMEOUT):
                     await advance_job(key, receipt, catalogs[receipt.provider], refund)
             except Exception:
                 logger.exception("Could not settle model receipt %s", key)

@@ -21,6 +21,10 @@ from backend.api.features.search.content_handlers import (
     StoreAgentHandler,
     _get_enabled_blocks,
 )
+from backend.blocks.model_catalog.blocks import (
+    FalModelCatalogBlock,
+    ReplicateModelCatalogBlock,
+)
 from backend.copilot.model import ONBOARDING_INTERVIEW_KIND
 
 
@@ -53,6 +57,7 @@ def _make_block_class(
     inst = MagicMock()
     inst.name = name
     inst.disabled = disabled
+    inst.chat_only = False
     inst.description = description
     inst.categories = categories or []
     field_mocks = {
@@ -70,8 +75,10 @@ def _make_block_class(
 
 
 def test_get_enabled_blocks_filters_disabled():
-    """Disabled blocks are excluded."""
+    """Only blocks available to workflow search are indexed."""
     blocks = {
+        "fal": FalModelCatalogBlock,
+        "replicate": ReplicateModelCatalogBlock,
         "enabled": _make_block_class(name="E", disabled=False),
         "disabled": _make_block_class(name="D", disabled=True),
     }

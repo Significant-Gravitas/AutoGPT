@@ -390,3 +390,42 @@ async def test_unreadable_receipt_yields_its_place_to_other_jobs(service):
     await service.reconcile()
     assert await service.store.zscore(jobs.PENDING, "broken") > 1
     assert service.wallet.debits == [21, -6]
+
+
+async def test_failed_replicate_delivery_backs_off_and_expires(service, monkeypatch):
+    service.block = ReplicateModelCatalogBlock
+    service.credential = replicate_credentials
+    token = (
+        await service.run(
+            action="prepare", model_id="test/images", inputs={"num_outputs": 3}
+        )
+    )["request_id"]
+    await service.run(action="run", request_id=token)
+    service.stored.side_effect = TimeoutError
+    await service.reconcile()
+    (key,) = await service.store.zrange(jobs.PENDING, 0, -1)
+    first = await service.store.zscore(jobs.PENDING, key)
+    await service.reconcile()
+    assert await service.store.zscore(jobs.PENDING, key) > first + 30
+    monkeypatch.setattr(settlement, "REPLICATE_OUTPUT_TTL", 0)
+    await service.reconcile()
+    result = await service.run(action="status", request_id=token)
+    assert "window closed" in result["delivery_error"]
+    assert not await service.store.zcard(jobs.PENDING)
+    assert service.wallet.debits == [2] and len(service.submissions) == 1
+
+
+async def test_missing_provider_job_does_not_suggest_resubmitting(service, monkeypatch):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    respond = service.respond
+
+    def unavailable(request):
+        if request.url.path.endswith("/status"):
+            return httpx.Response(404)
+        return respond(request)
+
+    monkeypatch.setattr(service, "respond", unavailable)
+    result = await service.run(action="status", request_id=token)
+    assert "Fal" in result["error"] and "Do not resubmit" in result["error"]
+    assert service.wallet.debits == [21] and len(service.submissions) == 1

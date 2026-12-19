@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from prometheus_client import REGISTRY
 
 from backend.blocks.fal._auth import TEST_CREDENTIALS
 from backend.blocks.model_catalog import handoff, jobs, settlement
@@ -442,8 +443,12 @@ async def test_replicate_character_tiers_use_defaults_and_exact_units(caplog):
     with pytest.raises(ValueError, match=UNPRICED):
         replicate_price(page, spec, {"text": "hello", "generate_audio": None})
     assert "billing configuration" not in caplog.text
+    counter = "model_catalog_replicate_pricing_parse_failures_total"
+    before = REGISTRY.get_sample_value(counter)
+    assert before is not None
     with pytest.raises(ValueError, match=UNPRICED):
         replicate_price("<html></html>", spec, {"text": "hello"})
+    assert REGISTRY.get_sample_value(counter) == before + 1
     assert (
         "Could not parse Replicate billing configuration for test/speech" in caplog.text
     )
