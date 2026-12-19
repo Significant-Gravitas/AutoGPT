@@ -163,9 +163,43 @@ const STORED_ROWS: StoredRow[] = [
   ...chatRows(58, 103),
 ];
 
+function checkRows(start: number, end: number): StoredRow[] {
+  const rows: StoredRow[] = [];
+  for (let sequence = start; sequence < end; sequence += 2) {
+    const id = `call-${sequence}`;
+    rows.push(
+      {
+        sequence,
+        role: "assistant",
+        content: "Checking the next one.",
+        tool_calls: [toolCall(id, "check_workflow")],
+      },
+      {
+        sequence: sequence + 1,
+        role: "tool",
+        tool_call_id: id,
+        content: '{"ok":true}',
+      },
+    );
+  }
+  return rows;
+}
+
+/**
+ * A turn longer than the 50-row window: 39 checks that all say the same
+ * thing, then the answer, in rows 12-90. It draws one bubble, named after its
+ * last row, so its id moves on as the turn adds rows.
+ */
+const LONG_TURN_ROWS: StoredRow[] = [
+  ...chatRows(1, 10),
+  { sequence: 11, role: "user", content: "Check every workflow." },
+  ...checkRows(12, 89),
+  { sequence: 90, role: "assistant", content: "All 39 workflows pass." },
+];
+
 /** What the chat draws for the stored rows `from` to `to`. */
-function hydrate(from: number, to: number): Messages {
-  const rows = STORED_ROWS.filter(
+function hydrate(from: number, to: number, stored = STORED_ROWS): Messages {
+  const rows = stored.filter(
     ({ sequence }) => sequence >= from && sequence <= to,
   );
   return convertChatSessionMessagesToUiMessages(SESSION_ID, rows, {
@@ -740,6 +774,29 @@ describe("useHydrateOnStreamEnd — rows saved in another tab", () => {
     expect(applyIdleRefetch(hydrate(1, 101), hydrate(54, 103))).toEqual(
       hydrate(1, 103),
     );
+  });
+
+  it("shows a turn longer than the window once when another tab adds to it", () => {
+    // The screen drew the latest 50 rows, 20-69, all of them one turn. That
+    // turn has since saved rows 70-90 in another tab, so the latest rows are
+    // 40-90 (41 answers 40's call): the same turn, named after a later row.
+    expect(
+      applyIdleRefetch(
+        hydrate(20, 69, LONG_TURN_ROWS),
+        hydrate(40, 90, LONG_TURN_ROWS),
+      ),
+    ).toEqual(hydrate(20, 90, LONG_TURN_ROWS));
+  });
+
+  it("keeps a send not written yet below a turn that fills the window", () => {
+    const unsent = local("local-send", "user", "Skip the archived ones.");
+
+    expect(
+      applyIdleRefetch(
+        [...hydrate(20, 69, LONG_TURN_ROWS), unsent],
+        hydrate(40, 90, LONG_TURN_ROWS),
+      ),
+    ).toEqual([...hydrate(20, 90, LONG_TURN_ROWS), unsent]);
   });
 
   it("keeps the screen when the refetch holds nothing newer", () => {

@@ -7,8 +7,10 @@ import {
   hasInProgressAssistantParts,
   resolveInterruptedMessage,
 } from "./helpers";
-import { extractDbSequence } from "./helpers/convertChatSessionToUiMessages";
-import { partKey } from "./helpers/stripReplayPrefix";
+import {
+  extractDbSequence,
+  storedRowOf,
+} from "./helpers/convertChatSessionToUiMessages";
 import { CANCELLED_MARKER } from "./useCopilotStop";
 
 const PROMOTED_BUBBLE_ID_PREFIX = "promoted-";
@@ -22,29 +24,33 @@ const PROMOTED_BUBBLE_ID_PREFIX = "promoted-";
  * already scrolled back to (`pagedMessages`), which scroll-back can't refill
  * (it only fetches messages older than what's loaded). See SECRT-2424.
  *
- * Keep the `prev` messages whose DB sequence predates the window so the
- * force-hydrated result stays contiguous with the older history. Both arrays
- * are in ascending DB-sequence order, so the older `prev` messages are the
- * leading run before the first `-seq-N` id in `hydrated` — a single slice.
- * Streaming / idx-fallback rows (no `-seq-N` id) carry no sequence and mark
- * the end of that run; they are excluded because they already live inside
- * the refetched window. That first id names its bubble's last row, so the
- * bubble on screen with the same id can also hold rows from before the
- * window; `withRowsBeforeWindow` keeps them.
+ * Keep the `prev` messages whose rows all predate the window so the
+ * force-hydrated result stays contiguous with the older history. A bubble's
+ * `-seq-N` id names its last row, and both arrays are in ascending DB-sequence
+ * order, so those messages are the leading run before the first id that
+ * reaches the window's first row — a single slice. Streaming / idx-fallback
+ * rows (no `-seq-N` id) carry no sequence and mark the end of that run; they
+ * are excluded because they already live inside the refetched window. The
+ * message that ends the run can still hold rows from before the window;
+ * `withRowsBeforeWindow` keeps them.
  */
 function retainOlderHistory(
   prev: UIMessage[],
   hydrated: UIMessage[],
 ): UIMessage[] {
-  const windowStart = firstSequence(hydrated);
+  const windowStart = firstStoredRow(hydrated);
   if (windowStart === null) return hydrated;
 
   const windowStartIndex = prev.findIndex((message) => {
-    const seq = extractDbSequence(message);
-    return seq === null || seq >= windowStart;
+    const lastRow = extractDbSequence(message);
+    return lastRow === null || lastRow >= windowStart;
   });
   const olderCount = windowStartIndex === -1 ? prev.length : windowStartIndex;
-  const refreshed = withRowsBeforeWindow(prev[olderCount], hydrated);
+  const refreshed = withRowsBeforeWindow(
+    prev[olderCount],
+    hydrated,
+    windowStart,
+  );
   if (olderCount === 0) return refreshed;
 
   return [...prev.slice(0, olderCount), ...refreshed];
@@ -53,49 +59,43 @@ function retainOlderHistory(
 /**
  * A turn's assistant, reasoning and tool rows draw one bubble, named after its
  * last row. A window that starts partway through such a turn opens with a
- * bubble that has the screen's id but only the turn's later rows, so put the
- * parts of its earlier rows, which only the screen's copy has, back in front.
+ * bubble holding only the turn's later rows, so put the parts of its earlier
+ * rows, which only the screen's copy has, back in front. The window's copy
+ * names the turn after its latest row, as a reload does, which is a later one
+ * than the screen's once the turn has grown.
  */
 function withRowsBeforeWindow(
   shown: UIMessage | undefined,
   hydrated: UIMessage[],
+  windowStart: number,
 ): UIMessage[] {
   const [first, ...rest] = hydrated;
   if (
     !shown ||
-    shown.id !== first.id ||
+    shown.role !== "assistant" ||
     first.role !== "assistant" ||
+    extractDbSequence(shown) === null ||
     extractDbSequence(first) === null
   )
     return hydrated;
-  const earlier = partsMissingFrom(first.parts, shown.parts);
+  const earlier = partsBeforeRow(shown.parts, windowStart);
   if (earlier.length === 0) return hydrated;
-  return [{ ...shown, parts: [...earlier, ...first.parts] }, ...rest];
+  return [
+    { ...shown, id: first.id, parts: [...earlier, ...first.parts] },
+    ...rest,
+  ];
 }
 
 /**
- * The parts of `shown` that `fresh` lacks, in order. `fresh` holds the later
- * rows, so parts are matched from the end, a tool call by its id and text by
- * its content: an earlier part that repeats a later one's text stays. A part
- * both have is left to `fresh`, whose tool call may have its output by now.
+ * The parts drawn from rows before `row`. A bubble's parts follow its rows, so
+ * they are the run up to the last part known to come from such a row.
  */
-function partsMissingFrom(
-  fresh: UIMessage["parts"],
-  shown: UIMessage["parts"],
+function partsBeforeRow(
+  parts: UIMessage["parts"],
+  row: number,
 ): UIMessage["parts"] {
-  const unmatched = new Map<string, number>();
-  for (const part of fresh) {
-    const key = partKey(part);
-    unmatched.set(key, (unmatched.get(key) ?? 0) + 1);
-  }
-  const missing: UIMessage["parts"] = [];
-  for (let index = shown.length - 1; index >= 0; index--) {
-    const key = partKey(shown[index]);
-    const count = unmatched.get(key) ?? 0;
-    if (count > 0) unmatched.set(key, count - 1);
-    else missing.push(shown[index]);
-  }
-  return missing.reverse();
+  const end = parts.findLastIndex((part) => (storedRowOf(part) ?? row) < row);
+  return parts.slice(0, end + 1);
 }
 
 function getMessageText(message: UIMessage): string {
@@ -207,12 +207,15 @@ function findUnclaimedUserRow(
   );
 }
 
-function firstSequence(messages: UIMessage[]): number | null {
-  for (const message of messages) {
-    const seq = extractDbSequence(message);
-    if (seq !== null) return seq;
+/** The first stored row the messages draw, which their ids do not name. */
+function firstStoredRow(messages: UIMessage[]): number | null {
+  const first = messages.find((message) => extractDbSequence(message) !== null);
+  if (!first) return null;
+  for (const part of first.parts) {
+    const row = storedRowOf(part);
+    if (row !== null) return row;
   }
-  return null;
+  return extractDbSequence(first);
 }
 
 function lastSequence(messages: UIMessage[]): number | null {
@@ -435,7 +438,7 @@ export function useHydrateOnStreamEnd({
           ? preserveUnpersistedUserBubbles(
               prev,
               replaced,
-              firstSequence(finalized),
+              firstStoredRow(finalized),
             )
           : replaced;
       });
@@ -462,7 +465,7 @@ export function useHydrateOnStreamEnd({
         ? preserveUnpersistedUserBubbles(
             prev,
             replaced,
-            firstSequence(finalized),
+            firstStoredRow(finalized),
           )
         : replaced;
     });

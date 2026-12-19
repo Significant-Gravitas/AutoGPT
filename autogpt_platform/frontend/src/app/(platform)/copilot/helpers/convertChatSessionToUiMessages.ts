@@ -250,6 +250,20 @@ export function extractDbSequence(uiMessage: UIMessage): number | null {
   return match ? Number(match[1]) : null;
 }
 
+// A bubble's id names only its last row, so the rows it starts with are known
+// part by part. Held beside the parts, never in message metadata: any
+// metadata stops two bubbles joining (`concatWithAssistantMerge`).
+const storedRowOfPart = new WeakMap<object, number>();
+
+/** The stored row a hydrated part was drawn from; null for a streamed part. */
+export function storedRowOf(part: object): number | null {
+  return storedRowOfPart.get(part) ?? null;
+}
+
+function recordStoredRow(part: object, sequence: number | null) {
+  if (sequence !== null) storedRowOfPart.set(part, sequence);
+}
+
 /**
  * Concatenate two UIMessage arrays, merging consecutive assistant messages
  * at the join point so that reasoning + response parts stay in a single bubble.
@@ -408,6 +422,7 @@ export function convertChatSessionMessagesToUiMessages(
       // chat, so this adds no visible bubble content.
       const orphanPart = orphanTodoWriteResultToPart(msg, consumedToolCallIds);
       if (orphanPart) {
+        recordStoredRow(orphanPart, msg.sequence);
         const prevUI = uiMessages[uiMessages.length - 1];
         if (prevUI && prevUI.role === "assistant") {
           prevUI.parts.push(orphanPart);
@@ -450,6 +465,7 @@ export function convertChatSessionMessagesToUiMessages(
       unanswered: options?.isComplete ? "completed" : "input-available",
     });
     if (parts.length === 0) return;
+    for (const part of parts) recordStoredRow(part, msg.sequence);
 
     // Merge consecutive assistant messages (including reasoning rows) into a
     // single UIMessage to avoid split bubbles on page reload.
