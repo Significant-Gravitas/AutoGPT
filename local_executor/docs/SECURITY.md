@@ -97,7 +97,15 @@ names a setting still decides it.
 - Same-user code accessing the account's credentials or executor configuration.
 - Elevated operations — the shim does not drop privileges. Do not run it as root
   or an administrator; commands and computer use, which are on unless turned
-  off, can request elevation.
+  off, can request elevation. Nothing refuses it: on a Mac and on Linux the
+  one command and `autogpt-shim connect` warn once when they are run as
+  root, before anything is downloaded or signed in, and then go on as for
+  any account ([README](../README.md#one-command-that-also-connects-the-computer)).
+  The shim then runs as root, a chat's commands with it, and its file
+  operations read and write as root in the folder chosen for the chat. The
+  other commands and the Windows app say nothing of it. A run as root
+  goes by root's own home folder, whatever home folder `sudo` handed it,
+  and writes nothing into a home folder that belongs to another account.
 
 ---
 

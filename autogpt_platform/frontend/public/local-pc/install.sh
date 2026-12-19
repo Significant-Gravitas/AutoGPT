@@ -86,6 +86,81 @@ fail() {
     exit 1
 }
 
+warn_of_root() {
+    # Run as root, this says so before anything else, and goes on as for
+    # anybody: nothing is refused, left out or ended differently for it.
+    # Whose computer it is decides whether AutoGPT is set up as root.
+    [ "$(id -u 2>/dev/null || true)" = 0 ] || return 0
+    warning='Warning: you are running this as root, so AutoGPT will run as root on this computer, and so will anything a chat does on it.'
+    # sudo names the account it was run from, by its number, and that
+    # account can run the command by itself. Somebody logged in as root may
+    # have no other, and root can run sudo too.
+    case "${SUDO_UID:-}" in
+        '' | *[!0-9]*) ;;
+        *[1-9]*) warning="$warning To set it up for your own account instead, run this again without sudo." ;;
+    esac
+    printf '%s\n\n' "$warning" >&2
+    # The build says the same before it signs a computer in, where it is
+    # run as root by itself (`autogpt-shim connect`). It is told that this
+    # run has said it by this run's own process ID, and takes that from the
+    # process that started it and from no other.
+    export AUTOGPT_SHIM_WARNED_OF_ROOT_BY=$$
+}
+
+belongs_to_another() {
+    # Whether the folder $1 belongs to another account than root: the
+    # folder itself, or, where it is not there yet, the nearest one above
+    # it that is, which is where it would be made. Asked by root alone. A
+    # path that is not absolute, and a folder nothing can be learned of,
+    # belong to nobody else.
+    case "$1" in
+        /*) asked=$1 ;;
+        *) return 1 ;;
+    esac
+    while [ ! -e "$asked" ] && [ "$asked" != / ]; do
+        asked=$(dirname "$asked") || return 1
+    done
+    # `find` names the folder where its owner is another than the account
+    # numbered 0, and with -L it is asked of the folder a link leads to.
+    [ -n "$(find -L "$asked" -prune ! -user 0 2>/dev/null)" ]
+}
+
+go_by_roots_own_home() {
+    # A run as root writes into no home folder that belongs to another
+    # account. sudo can be set to hand a command the home folder of whoever
+    # ran it (a Mac's is, and `sudo -E` does it anywhere). Installed there,
+    # AutoGPT was root's, in that person's own folders, and their next run,
+    # without sudo, failed on them.
+    #
+    # So where root's HOME is another account's, this goes by root's own
+    # home, as the account database has it, and by none of the folders
+    # that account's environment names: each is left to its default, under
+    # that home. A home folder that root owns is left as it is. The build
+    # is started with what is left, and does the same for what it reads
+    # itself (autogpt_local_executor/as_root.py).
+    [ "$(id -u 2>/dev/null || true)" = 0 ] || return 0
+    if belongs_to_another "${HOME:-}"; then
+        own=$(getent passwd 0 2>/dev/null | cut -d : -f 6) || own=''
+        # Where there is no getent (a Mac): as a shell reads `~root`.
+        [ -n "$own" ] || own=~root
+        case "$own" in
+            /*)
+                HOME=$own
+                export HOME
+                ;;
+        esac
+    fi
+    if belongs_to_another "${XDG_DATA_HOME:-}"; then
+        unset XDG_DATA_HOME
+    fi
+    if belongs_to_another "${XDG_CONFIG_HOME:-}"; then
+        unset XDG_CONFIG_HOME
+    fi
+    if belongs_to_another "${ZDOTDIR:-}"; then
+        unset ZDOTDIR
+    fi
+}
+
 cleanup() {
     if [ -n "$new_link" ]; then
         rm -f "$new_link" 2>/dev/null || true
@@ -872,6 +947,9 @@ connect_this_computer() {
 }
 
 main() {
+    # Before anything is read, downloaded or written.
+    warn_of_root
+    go_by_roots_own_home
     read_options "$@"
     find_target
     if [ -z "${HOME:-}" ]; then

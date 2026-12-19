@@ -367,6 +367,42 @@ terminal's settings above, or anything
 status. On Windows `connect` only says that AutoGPT is an
 [app](#the-windows-app) there, which does all this itself.
 
+**Run as root.** The command is for your own account, with no `sudo` in
+front of it. Run as root it says so first, before it downloads anything,
+and then goes on as it does for anybody: it refuses nothing, leaves no
+step out and ends with the same status. With `sudo` in front it says:
+
+```text
+Warning: you are running this as root, so AutoGPT will run as root on this computer, and so will anything a chat does on it. To set it up for your own account instead, run this again without sudo.
+```
+
+Logged in as root, it says the first sentence alone. The warning goes to
+standard error, once for a run of the command; `autogpt-shim connect` run
+as root by itself says it before the sign-in. AutoGPT set up as root is
+root's: the install is in root's home folder, the sign-in in root's
+keychain, and it starts at root's login, so the shim and a chat's commands
+run as root ([SECURITY.md](docs/SECURITY.md#what-a-connected-computer-allows)).
+
+A run as root goes by root's own home folder (`/root`, `/var/root` on a
+Mac), and writes into no home folder that belongs to another account.
+`sudo` can hand a command your folders: a Mac's keeps `HOME`, `sudo -E`
+keeps all of your environment, and some systems hand every session an
+`XDG_CONFIG_HOME`. Installed there, AutoGPT would be root's in your own
+folders, and your next run, without `sudo`, would fail on them. So where
+`HOME` belongs to another account, the script and every `autogpt-shim`
+command use root's own home in its place, and where one of
+`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` and
+`XDG_RUNTIME_DIR` does (for the script, `ZDOTDIR` as well), the default
+under that home. A folder root owns is used as it is, and so is one you
+name yourself (`--config`, `--allowed-root`, `AUTOGPT_SHIM_FALLBACK_DIR`).
+
+So with `sudo` in front, AutoGPT is installed in root's home folder, and
+the run then ends with status 1, saying that no keychain can be reached:
+on Linux `sudo` hands it no login session to reach one through, and on a
+Mac root has none unless somebody made it one. Nothing is signed in or
+started, nothing of your own account has changed, and the command run
+again without `sudo` goes as if the first had not been run.
+
 **A build from before `connect`.** Your deployment serves the script, and
 the build is the newest release's, so the two are of different ages: a
 deployment can serve this script while the newest release is from before
