@@ -217,7 +217,7 @@ class _Database:
             patch(
                 "backend.copilot.db._newest_rows_within",
                 AsyncMock(
-                    side_effect=lambda _s, limit, *_: SimpleNamespace(
+                    side_effect=lambda _s, limit, *_, **__: SimpleNamespace(
                         rows=limit, cut=False, size=0
                     )
                 ),
