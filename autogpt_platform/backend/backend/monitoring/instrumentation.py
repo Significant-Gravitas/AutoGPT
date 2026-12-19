@@ -61,6 +61,13 @@ WEBSOCKET_CONNECTIONS = Gauge(
     # Removed user_id label - track total only to prevent cardinality explosion
 )
 
+# What slow WebSocket clients hold in this process, waiting to be sent to them;
+# bounded by ws_outbox.MAX_QUEUED_BYTES_PER_PROCESS.
+WEBSOCKET_QUEUED_BYTES = Gauge(
+    "autogpt_websocket_queued_bytes",
+    "Bytes of events waiting for WebSocket clients that read slower than they come",
+)
+
 SCHEDULER_JOBS = Gauge(
     "autogpt_scheduler_jobs",
     "Current number of scheduled jobs",
@@ -133,6 +140,15 @@ RATE_LIMIT_HITS = Counter(
     "autogpt_rate_limit_hits_total",
     "Number of rate limit hits",
     labelnames=["endpoint"],  # Removed user_id to prevent cardinality explosion
+)
+
+ONBOARDING_VOICE_REFUSALS = Counter(
+    "autogpt_onboarding_voice_refusals_total",
+    "Onboarding voice calls refused at a budget, by scope (voice_interview: "
+    "the account's voice budget; voice_start: the start budget) and the "
+    "window that refused it (hour or day for the start budget, lifetime for "
+    "the voice budget, which has no window)",
+    labelnames=["scope", "window"],
 )
 
 SERVICE_INFO = Info(
@@ -310,6 +326,11 @@ def update_websocket_connections(user_id: str, delta: int):
         WEBSOCKET_CONNECTIONS.dec(abs(delta))
 
 
+def update_websocket_queued_bytes(delta: int) -> None:
+    """Change the bytes waiting for WebSocket clients by ``delta``."""
+    WEBSOCKET_QUEUED_BYTES.inc(delta)
+
+
 def record_stripe_request(resource: str, method: str, outcome: str, duration: float):
     """Record one Stripe API call. ``outcome`` is one of ok / rate_limited /
     connection_error / timeout / api_error (see backend.data.stripe_client)."""
@@ -345,6 +366,13 @@ def record_rate_limit_hit(endpoint: str, user_id: str):
         user_id: User identifier (kept for future sampling/debugging)
     """
     RATE_LIMIT_HITS.labels(endpoint=endpoint).inc()
+
+
+def record_onboarding_voice_refusal(scope: str, window: str):
+    """Record an onboarding voice call refused at the budget *scope*, by
+    the *window* that refused it: ``hour`` or ``day`` for the start budget,
+    ``lifetime`` for the account's voice budget."""
+    ONBOARDING_VOICE_REFUSALS.labels(scope=scope, window=window).inc()
 
 
 def record_graph_operation(operation: str, status: str):

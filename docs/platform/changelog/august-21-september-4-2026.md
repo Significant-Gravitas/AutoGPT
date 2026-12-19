@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates from 21 August to 4 September 2026: a chat that shows its work, clickable answers and Memory settings for what Otto remembers."
+layout:
+  description:
+    visible: false
+---
+
 # A cleaner chat that shows its work, clickable answers, emails worth opening
 
 *August 21 – September 4, 2026*

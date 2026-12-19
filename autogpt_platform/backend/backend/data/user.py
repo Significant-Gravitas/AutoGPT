@@ -4,9 +4,9 @@ import contextvars
 import hashlib
 import hmac
 import logging
-import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from time import time
 from typing import TYPE_CHECKING, Literal, Optional, cast
 from urllib.parse import quote_plus
 
@@ -22,6 +22,11 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.data.account_deletion import is_account_closed
 from backend.data.auth.ban import is_ban_active
+from backend.data.cookie_consent import (
+    CookieConsentReport,
+    get_cookie_marketing_consent,
+    record_cookie_consent,
+)
 from backend.data.db import prisma, query_raw_with_schema, transaction
 from backend.data.db_accessors import user_db
 from backend.data.model import (
@@ -52,6 +57,7 @@ from backend.util.exceptions import DatabaseError, NotFoundError
 from backend.util.json import SafeJson
 from backend.util.product_analytics import track_signup_completed
 from backend.util.settings import Settings
+from backend.util.sql import escape_like
 
 if TYPE_CHECKING:
     from backend.integrations.credentials_store import IntegrationCredentialsStore
@@ -83,11 +89,17 @@ async def get_or_create_user(user_data: dict) -> User:
     return (await _get_or_create_user(user_data)).user
 
 
-async def get_or_create_user_with_status(user_data: dict) -> UserCreationResult:
-    return await _get_or_create_user(user_data)
+async def get_or_create_user_with_status(
+    user_data: dict, cookie_consent: CookieConsentReport | None = None
+) -> UserCreationResult:
+    """``cookie_consent`` is the signing-in browser's Cookiebot answer, which a
+    new account records before ``signup_completed`` carries it."""
+    return await _get_or_create_user(user_data, cookie_consent)
 
 
-async def _get_or_create_user(user_data: dict) -> UserCreationResult:
+async def _get_or_create_user(
+    user_data: dict, cookie_consent: CookieConsentReport | None = None
+) -> UserCreationResult:
     try:
         user_id = user_data.get("sub")
         if not user_id:
@@ -143,7 +155,13 @@ async def _get_or_create_user(user_data: dict) -> UserCreationResult:
         was_created = row_created or org_created
         if was_created:
             signup_method = await _signup_method(user.id, user_data)
-            track_signup_completed(user_id=user.id, signup_method=signup_method)
+            track_signup_completed(
+                user_id=user.id,
+                signup_method=signup_method,
+                marketing_consent=await _signup_marketing_consent(
+                    user.id, cookie_consent
+                ),
+            )
             set_account_properties(
                 user.id, user.email, signup_method, user_data.get("role")
             )
@@ -198,6 +216,24 @@ async def _signup_method(user_id: str, user_data: dict) -> str | None:
             return "email"
         return account.providerId
     return _legacy_signup_method(user_data)
+
+
+async def _signup_marketing_consent(
+    user_id: str, report: CookieConsentReport | None
+) -> bool | None:
+    """The marketing answer ``signup_completed`` carries: the signup browser's,
+    settled against one a page of the new session may have reported first.
+    Analytics only: a failed write must not fail the signup, and the event
+    then carries none."""
+    try:
+        if report is None:
+            return await get_cookie_marketing_consent(user_id)
+        return (await record_cookie_consent(user_id, report)).value
+    except Exception:
+        logger.warning(
+            "Failed to record the signup cookie answer of %s", user_id, exc_info=True
+        )
+        return None
 
 
 def _legacy_signup_method(user_data: dict) -> str | None:
@@ -269,7 +305,20 @@ async def get_auth_user_flag_fields(user_id: str) -> Optional[AuthUserFlagFields
     )
 
 
-@cached(maxsize=1000, ttl_seconds=30, shared_cache=True)
+# Every message a WebSocket handles checks its account, and while Redis can't be
+# reached every check misses. Under the shared cache's default cap on misses, a
+# busy process's checks would queue behind each other past their 5 s bound, and
+# every socket would close with 1013. These are cheap primary-key lookups, and
+# one user's concurrent checks already share one, so they get room for all.
+_ACCOUNT_LOOKUP_MISSES = 1000
+
+
+@cached(
+    maxsize=1000,
+    ttl_seconds=30,
+    shared_cache=True,
+    max_concurrent_misses=_ACCOUNT_LOOKUP_MISSES,
+)
 async def is_user_banned(user_id: str) -> bool:
     """Whether an admin ban (Better Auth's ``banned``/``banExpires``) holds now.
 
@@ -279,7 +328,12 @@ async def is_user_banned(user_id: str) -> bool:
     return await user_db().is_auth_user_banned(user_id)
 
 
-@cached(maxsize=1000, ttl_seconds=30, shared_cache=True)
+@cached(
+    maxsize=1000,
+    ttl_seconds=30,
+    shared_cache=True,
+    max_concurrent_misses=_ACCOUNT_LOOKUP_MISSES,
+)
 async def is_user_account_closed(user_id: str) -> bool:
     """Whether the owner asked to delete the account (an AccountDeletionRequest
     exists), from any process. Lookup errors propagate, as for the ban."""
@@ -330,6 +384,12 @@ async def is_auth_user_banned(user_id: str) -> bool:
     if user is None:
         return False
     return is_ban_active(user.banned, user.banExpires, datetime.now(timezone.utc))
+
+
+async def get_account_created_at(user_ids: list[str]) -> dict[str, datetime]:
+    """When each account signed up, read from its auth identity."""
+    users = await AuthUser.prisma().find_many(where={"id": {"in": user_ids}})
+    return {user.id: user.createdAt for user in users}
 
 
 class OrphanedAuthIdentity(BaseModel):
@@ -455,11 +515,13 @@ async def search_users(query: str, limit: int = 20) -> list[tuple[str, str | Non
     query = query.strip()
     if not query or len(query) < 3:
         return []
+    # `contains` is an unescaped ILIKE: match `_` and `%` literally.
+    pattern = escape_like(query)
     users = await prisma.user.find_many(
         where={
             "OR": [
-                {"email": {"contains": query, "mode": "insensitive"}},
-                {"name": {"contains": query, "mode": "insensitive"}},
+                {"email": {"contains": pattern, "mode": "insensitive"}},
+                {"name": {"contains": pattern, "mode": "insensitive"}},
             ],
         },
         take=limit,
@@ -545,7 +607,7 @@ async def get_near_expiry_oauth_credentials(
     rows = await prisma.integrationcredential.find_many(
         where={"ownerType": "USER", "status": "active", "credentialType": "oauth2"}
     )
-    now = int(time.time())
+    now = int(time())
     cryptor = JSONCryptor()
     candidates: list[tuple[str, OAuth2Credentials]] = []
 
@@ -731,14 +793,6 @@ async def get_active_user_ids_in_timerange(start_time: str, end_time: str) -> li
         raise DatabaseError(
             f"Failed to get active user ids in timerange {start_time} to {end_time}: {e}"
         ) from e
-
-
-async def get_active_users_ids() -> list[str]:
-    user_ids = await get_active_user_ids_in_timerange(
-        (datetime.now() - timedelta(days=30)).isoformat(),
-        datetime.now().isoformat(),
-    )
-    return user_ids
 
 
 async def get_user_notification_preference(user_id: str) -> NotificationPreference:
@@ -1195,11 +1249,6 @@ async def unsubscribe_from_marketing(user_id: str, email: str) -> None:
         )
 
 
-def _escape_like(value: str) -> str:
-    """`value` as a literal LIKE/ILIKE pattern (backslash is the default escape)."""
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
 async def record_marketing_opt_out_by_email(email: str, source: str) -> str | None:
     """Record that the account at `email` refused marketing, from `source`.
 
@@ -1216,7 +1265,7 @@ async def record_marketing_opt_out_by_email(email: str, source: str) -> str | No
             # and `%` are wildcards: escape them so only this address matches,
             # and act only when exactly one account does.
             matches = await PrismaUser.prisma().find_many(
-                where={"email": {"equals": _escape_like(email), "mode": "insensitive"}},
+                where={"email": {"equals": escape_like(email), "mode": "insensitive"}},
                 take=2,
             )
             row = matches[0] if len(matches) == 1 else None

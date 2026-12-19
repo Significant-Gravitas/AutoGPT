@@ -47,6 +47,11 @@ class MissingConfigError(Exception):
     """The attempted operation requires configuration which is not available"""
 
 
+class CredentialsExpiredError(ValueError):
+    """A stored API key is past its ``expires_at``. A ``ValueError``, so the
+    executor counts it as the user's to fix, like a credential that is gone."""
+
+
 class NotFoundError(ValueError):
     """The requested record was not found, resulting in an error condition"""
 
@@ -136,6 +141,11 @@ class RoutineNotFoundError(NotFoundError):
     """No such routine on this owner."""
 
 
+class RoutineChangingError(Exception):
+    """A delete kept finding the routine's jobs rewritten under it; trying
+    again finishes it."""
+
+
 class RoutineUnansweredAsksError(ValueError):
     """The routine still has questions nobody answered.
 
@@ -147,6 +157,10 @@ class RoutineUnansweredAsksError(ValueError):
 
 class GraphNotFoundError(NotFoundError):
     """The requested Agent Graph was not found, resulting in an error condition"""
+
+
+class SubGraphsTooLargeError(ValueError):
+    """A workflow's sub-workflows are more than one read may load."""
 
 
 class GraphInUseError(Exception):
@@ -196,6 +210,15 @@ class InsufficientBalanceError(ValueError):
     def __str__(self):
         """Used to display the error message in the frontend, because we str() the error when sending the execution update"""
         return self.message
+
+
+class TopUpActivationUnconfirmedError(Exception):
+    """A top-up's payment went through, but whether its credits were made
+    active could not be confirmed: the database stayed out of reach for every
+    try (`backend.data.credit`), and a try whose connection was lost may have
+    made them active all the same. The message names the payment and the
+    transaction, for whoever settles them. Never sent again: a call that
+    raised it has already been given every try it gets."""
 
 
 class UserPaywalledError(Exception):
@@ -296,14 +319,26 @@ class ModerationError(ValueError):
 
 
 class GraphValidationError(ValueError):
-    """Structured validation error for graph validation failures"""
+    """Structured validation error for graph validation failures.
+
+    ``credentials_lookup_failed`` marks one raised when the owner's credentials
+    couldn't be read at all, because the store or the call to it failed. No
+    key is then known to be unusable, so a scheduled run fails that attempt
+    instead of telling its owner one is. Over RPC only the message and
+    ``node_errors`` are rebuilt, so it reads False there; the scheduler, which
+    validates in its own process, is what reads it."""
 
     def __init__(
-        self, message: str, node_errors: Mapping[str, Mapping[str, str]] | None = None
+        self,
+        message: str,
+        node_errors: Mapping[str, Mapping[str, str]] | None = None,
+        *,
+        credentials_lookup_failed: bool = False,
     ):
         super().__init__(message)
         self.message = message
         self.node_errors = node_errors or {}
+        self.credentials_lookup_failed = credentials_lookup_failed
 
     def __str__(self):
         return self.message + "".join(
@@ -313,6 +348,18 @@ class GraphValidationError(ValueError):
                 for node_id, errors in self.node_errors.items()
             ]
         )
+
+
+class BlockDisabledError(ValueError):
+    """A workflow uses a block that is switched off, so it can't run.
+
+    Subclasses ``ValueError``, so a handler that catches ``ValueError`` catches
+    it too. Over RPC only the message is rebuilt, so ``block_id`` is then None.
+    """
+
+    def __init__(self, message: str, block_id: str | None = None):
+        super().__init__(message)
+        self.block_id = block_id
 
 
 class GraphActivationError(ValueError):

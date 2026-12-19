@@ -11,7 +11,7 @@ import mimetypes
 import posixpath
 import re
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Optional
 
@@ -25,7 +25,11 @@ from backend.data.db_accessors import (
     workspace_skill_db,
 )
 from backend.data.skill_capacity import skill_owner_folder
-from backend.data.workspace import WorkspaceFile, storage_limit_exceeded
+from backend.data.workspace import (
+    WorkspaceFile,
+    require_storable_file_attributes,
+    storage_limit_exceeded,
+)
 from backend.data.workspace_internal import is_internal_workspace_file
 from backend.data.workspace_scope import (
     EXPERT_FILE_ACCESS_DENIED,
@@ -52,6 +56,10 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+
+class WorkspaceFileExistsError(ValueError):
+    """The path holds a file this write may not replace."""
 
 
 class SkillPackageFile(BaseModel):
@@ -265,6 +273,7 @@ class WorkspaceManager:
         metadata: Optional[dict] = None,
         scanned_checksums: Collection[str] = (),
         rename_on_conflict: bool = False,
+        replace_internal_only: bool = False,
     ) -> WorkspaceFile:
         """
         Write file to workspace.
@@ -286,6 +295,10 @@ class WorkspaceManager:
                 again. Never pass hashes a client supplied.
             rename_on_conflict: When the path is taken, store beside it as
                 ``name (n).ext`` instead of failing or replacing the file.
+            replace_internal_only: With ``overwrite``, replace only one of
+                Otto's own working files. A file of the user's at the path,
+                including one saved there while this write runs, is refused
+                with :class:`WorkspaceFileExistsError`.
 
         Returns:
             Created WorkspaceFile instance
@@ -323,6 +336,7 @@ class WorkspaceManager:
             path = await self._free_path(requested_path)
             if path != requested_path:
                 filename = posixpath.basename(path)
+        require_storable_file_attributes(filename, path, mime_type)
         is_internal = is_internal_workspace_file(
             name=filename, path=path, metadata=metadata
         )
@@ -330,20 +344,32 @@ class WorkspaceManager:
         # Both refusals come before virus scanning, so a cheap check isn't
         # blocked by a potentially slow or unavailable scanner. The quota one
         # is early only: the row's own transaction holds it against concurrent
-        # writes. An overwrite does not count the file it replaces.
+        # writes. An overwrite does not count the file it replaces. The file
+        # at the path is read beside the quota; a failed read is raised in the
+        # order the reads ran when the path was read after the quota.
         db = workspace_db()
-        storage_limit, current_usage = await asyncio.gather(
+        storage_limit, current_usage, existing = await asyncio.gather(
             get_workspace_storage_limit_bytes(self.user_id),
             db.get_workspace_total_size(self.workspace_id),
+            # A renamed write replaces nothing, even a file that took its free
+            # name since.
+            (
+                _no_file()
+                if rename_on_conflict
+                else db.get_workspace_file_by_path(self.workspace_id, path)
+            ),
+            return_exceptions=True,
         )
-        # A renamed write replaces nothing, even a file that took its free name since.
-        existing = (
-            None
-            if rename_on_conflict
-            else await db.get_workspace_file_by_path(self.workspace_id, path)
-        )
+        if isinstance(storage_limit, BaseException):
+            raise storage_limit
+        if isinstance(current_usage, BaseException):
+            raise current_usage
+        if isinstance(existing, BaseException):
+            raise existing
         if existing is not None and not overwrite:
             raise ValueError(f"File already exists at path: {path}")
+        if existing is not None and replace_internal_only and not existing.is_internal:
+            raise WorkspaceFileExistsError(f"File already exists at path: {path}")
         if existing is not None:
             current_usage = max(0, current_usage - existing.size_bytes)
 
@@ -405,6 +431,9 @@ class WorkspaceManager:
                 if retries > 0 and rename_on_conflict:
                     # Another write took the free name after we looked.
                     free = await self._free_path(requested_path)
+                    require_storable_file_attributes(
+                        posixpath.basename(free), free, mime_type
+                    )
                     return await _persist_db_record(
                         free, posixpath.basename(free), None, retries - 1
                     )
@@ -412,6 +441,16 @@ class WorkspaceManager:
                     current = await db.get_workspace_file_by_path(
                         self.workspace_id, path
                     )
+                    # The insert retires only the file it is handed, so a file
+                    # saved here since the first look is checked like that one.
+                    if (
+                        replace_internal_only
+                        and current is not None
+                        and not current.is_internal
+                    ):
+                        raise WorkspaceFileExistsError(
+                            f"File already exists at path: {path}"
+                        ) from None
                     return await _persist_db_record(path, name, current, retries - 1)
                 if overwrite:
                     raise ValueError(
@@ -544,6 +583,7 @@ class WorkspaceManager:
         scanned_checksums: Collection[str] = (),
         *,
         config: Config | None = None,
+        on_change: Callable[[], None] | None = None,
     ) -> WorkspaceFile:
         """Write a skill package as one change: ``root`` is its SKILL.md,
         ``files`` the other files that changed, and ``removed_paths`` the
@@ -552,6 +592,9 @@ class WorkspaceManager:
         Every blob is checked, scanned and stored before one transaction
         swaps the rows, so a failure anywhere leaves the previous package
         exactly as it was, rather than new files beside an old SKILL.md.
+
+        ``on_change`` marks a confirmed or uncertain publication, including a
+        lost reply. Staging failures and explicit refusals leave live rows alone.
         """
         package = [
             item.model_copy(update={"path": self._resolve_path(item.path)})
@@ -560,6 +603,10 @@ class WorkspaceManager:
         removed = [self._resolve_path(path) for path in removed_paths]
         for path in [*(item.path for item in package), *removed]:
             self._authorize_path(path, write=True)
+        for item in package:
+            require_storable_file_attributes(
+                posixpath.basename(item.path), item.path, item.mime_type
+            )
         config = config if config is not None else Config()
         storage_limit = await self._require_package_room(
             package, removed, config.max_file_size_mb
@@ -582,13 +629,23 @@ class WorkspaceManager:
                 storage_limit_bytes=storage_limit,
                 **stored[0].model_dump(),
             )
-            publication = await workspace_skill_db().publish_workspace_skill_file(write)
+            publication: WorkspaceSkillPublication | None = None
+            try:
+                publication = await workspace_skill_db().publish_workspace_skill_file(
+                    write
+                )
+            finally:
+                if on_change is not None and (
+                    publication is None or publication.status == "stored"
+                ):
+                    on_change()
         except BaseException:
             # Cancellation included: a save stopped part-way must not leave
             # blobs no row points at. Shielded so a second cancel cannot
             # interrupt the cleanup itself.
             await asyncio.shield(self._discard_unpublished(storage, stored))
             raise
+        assert publication is not None
         refusal = publication_refusal(publication, write)
         if refusal is not None:
             await asyncio.shield(self._discard_unpublished(storage, stored))
@@ -726,12 +783,17 @@ class WorkspaceManager:
             # Embedding is purely a search-quality concern — never block writes.
             logger.warning(f"Failed to schedule file embedding for {file_id}: {e}")
 
-    async def list_folders(self) -> list["WorkspaceFolder"]:
+    async def list_folders(
+        self, include_internal: bool = True
+    ) -> list["WorkspaceFolder"]:
         """The folder tree; empty for a scope without the owner's files, whose
-        folders these are."""
+        folders these are. ``include_internal`` decides whether each folder's
+        ``file_count`` counts Otto's working files; see :meth:`list_files`."""
         if self.scope is not None and not self.scope.reads_user_files:
             return []
-        return await workspace_folder_db().list_workspace_folders(self.workspace_id)
+        return await workspace_folder_db().list_workspace_folders(
+            self.workspace_id, include_internal=include_internal
+        )
 
     async def list_files(
         self,
@@ -939,6 +1001,7 @@ class WorkspaceManager:
         root_only: bool = False,
         allowed_path_prefixes: Optional[list[str]] = None,
         include_user_files: bool = False,
+        include_internal: bool = True,
     ) -> int:
         """
         Get number of files in workspace.
@@ -953,6 +1016,7 @@ class WorkspaceManager:
             folder_id: See :meth:`list_files`.
             folder_ids: See :meth:`list_files`.
             root_only: See :meth:`list_files`.
+            include_internal: See :meth:`list_files`.
 
         Returns:
             Number of files
@@ -974,4 +1038,9 @@ class WorkspaceManager:
             root_only=root_only,
             allowed_path_prefixes=self._allowed_prefixes(allowed_path_prefixes),
             include_user_files=self._include_user_files(include_user_files),
+            include_internal=include_internal,
         )
+
+
+async def _no_file() -> WorkspaceFile | None:
+    return None

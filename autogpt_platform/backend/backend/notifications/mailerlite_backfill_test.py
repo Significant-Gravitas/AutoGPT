@@ -38,7 +38,7 @@ def configured(monkeypatch):
 @pytest.fixture
 def no_sleep(monkeypatch):
     sleep = AsyncMock()
-    monkeypatch.setattr(mailerlite_backfill.asyncio, "sleep", sleep)
+    monkeypatch.setattr(mailerlite_backfill, "sleep", sleep)
     return sleep
 
 

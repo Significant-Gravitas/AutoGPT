@@ -66,6 +66,50 @@ def test_create_expert_preset_missing_workspace_returns_503(
     )
 
 
+def test_create_expert_preset_with_a_key_the_expert_was_never_granted_returns_400(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """Its every run would be refused for that key, so it isn't saved (#17376)."""
+    mocker.patch(
+        "backend.api.features.library.routes.presets.experts_db.resolve_expert_for_graph",
+        new_callable=AsyncMock,
+        return_value="expert-1",
+    )
+    mocker.patch(
+        "backend.executor.utils.get_experts_db",
+        return_value=mocker.MagicMock(
+            expert_allowed_credential_ids=AsyncMock(return_value=["cred-granted"])
+        ),
+    )
+    create = mocker.patch(
+        "backend.api.features.library.routes.presets.db.create_preset",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post(
+        "/presets",
+        json={
+            "graph_id": "graph-1",
+            "graph_version": 1,
+            "inputs": {},
+            "credentials": {
+                "notion_credentials": {
+                    "id": "cred-own",
+                    "provider": "notion",
+                    "type": "api_key",
+                }
+            },
+            "name": "Preset",
+            "description": "",
+            "is_active": True,
+        },
+    )
+
+    assert response.status_code == 400
+    assert "Grant them on the expert's page" in response.json()["detail"]
+    create.assert_not_awaited()
+
+
 def test_create_preset_from_run_without_saved_credentials_returns_400(
     mocker: pytest_mock.MockFixture,
 ) -> None:
@@ -197,7 +241,6 @@ async def test_get_library_agents_success(
                 credentials_input_schema={"type": "object", "properties": {}},
                 has_external_trigger=False,
                 has_human_in_the_loop=False,
-                has_sensitive_action=False,
                 status=library_model.LibraryAgentStatus.COMPLETED,
                 recommended_schedule_cron=None,
                 new_output=False,
@@ -221,7 +264,6 @@ async def test_get_library_agents_success(
                 credentials_input_schema={"type": "object", "properties": {}},
                 has_external_trigger=False,
                 has_human_in_the_loop=False,
-                has_sensitive_action=False,
                 status=library_model.LibraryAgentStatus.COMPLETED,
                 recommended_schedule_cron=None,
                 new_output=False,
@@ -286,7 +328,6 @@ async def test_get_favorite_library_agents_success(
                 credentials_input_schema={"type": "object", "properties": {}},
                 has_external_trigger=False,
                 has_human_in_the_loop=False,
-                has_sensitive_action=False,
                 status=library_model.LibraryAgentStatus.COMPLETED,
                 recommended_schedule_cron=None,
                 new_output=False,
@@ -366,7 +407,6 @@ def test_add_agent_to_library_success(
         credentials_input_schema={"type": "object", "properties": {}},
         has_external_trigger=False,
         has_human_in_the_loop=False,
-        has_sensitive_action=False,
         status=library_model.LibraryAgentStatus.COMPLETED,
         new_output=False,
         can_access_graph=True,
@@ -423,7 +463,6 @@ async def test_list_trigger_agents_route(
         credentials_input_schema={"type": "object", "properties": {}},
         has_external_trigger=False,
         has_human_in_the_loop=False,
-        has_sensitive_action=False,
         status=library_model.LibraryAgentStatus.COMPLETED,
         new_output=False,
         can_access_graph=True,
@@ -448,6 +487,24 @@ async def test_list_trigger_agents_route(
         user_id=test_user_id,
         library_agent_id="parent-id",
     )
+
+
+def test_bulk_move_agents_unknown_id_returns_404(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    library_agents = mocker.MagicMock()
+    library_agents.find_many = AsyncMock(return_value=[])
+    library_agents.update_many = AsyncMock()
+    mocker.patch("prisma.models.LibraryAgent.prisma", return_value=library_agents)
+
+    response = client.post(
+        "/folders/agents/bulk-move",
+        json={"agent_ids": ["unknown-agent-id"], "folder_id": None},
+    )
+
+    assert response.status_code == 404
+    assert "unknown-agent-id" in response.json()["detail"]
+    library_agents.update_many.assert_not_called()
 
 
 def _team_preset(**overrides) -> library_model.LibraryAgentPreset:
@@ -582,3 +639,137 @@ def test_a_billing_manager_role_is_refused_listing_and_running_from_the_library(
     assert response.status_code == 403
     listing.assert_not_awaited()
     preset.assert_not_awaited()
+
+
+@pytest.mark.parametrize("billing_role", ["org", "team"])
+def test_a_billing_manager_role_cannot_fork_into_the_organization(
+    mocker: pytest_mock.MockFixture, billing_role: str
+) -> None:
+    """A fork creates a workflow there, which a billing-only role can't."""
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id="test-user-id",
+        org_id="test-org",
+        team_id="test-team",
+        is_org_owner=False,
+        is_org_admin=False,
+        is_org_billing_manager=billing_role == "org",
+        is_team_admin=False,
+        is_team_billing_manager=billing_role == "team",
+        seat_status="ACTIVE",
+    )
+    fork = mocker.patch(
+        "backend.api.features.library.routes.agents.library_db.fork_library_agent",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post("/agents/la-1/fork")
+
+    assert response.status_code == 403
+    fork.assert_not_awaited()
+
+
+def test_a_fork_lands_in_the_organization_and_team_it_is_made_in(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """Forked from inside a team org, the copy is that team's, where it runs."""
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id="test-user-id",
+        org_id="test-org",
+        team_id="test-team",
+        is_org_owner=False,
+        is_org_admin=False,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+    fork = mocker.patch(
+        "backend.api.features.library.routes.agents.library_db.fork_library_agent",
+        new_callable=AsyncMock,
+        return_value=library_model.LibraryAgent(
+            id="la-copy",
+            graph_id="graph-copy",
+            graph_version=1,
+            name="Copy",
+            description="",
+            image_url=None,
+            creator_name="",
+            creator_image_url="",
+            input_schema={"type": "object", "properties": {}},
+            output_schema={"type": "object", "properties": {}},
+            credentials_input_schema={"type": "object", "properties": {}},
+            has_external_trigger=False,
+            has_human_in_the_loop=False,
+            status=library_model.LibraryAgentStatus.COMPLETED,
+            recommended_schedule_cron=None,
+            new_output=False,
+            can_access_graph=True,
+            is_latest_version=True,
+            is_favorite=False,
+            created_at=FIXED_NOW,
+            updated_at=FIXED_NOW,
+        ),
+    )
+
+    response = client.post("/agents/la-1/fork")
+
+    assert response.status_code == 200, response.text
+    kwargs = fork.await_args.kwargs
+    assert (kwargs["organization_id"], kwargs["team_id"]) == ("test-org", "test-team")
+
+
+def test_create_preset_for_a_workflow_of_no_expert_reads_no_grants(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """Grants bind an expert's workflows only: any other preset is saved on
+    the user's key as before."""
+    mocker.patch(
+        "backend.api.features.library.routes.presets.experts_db.resolve_expert_for_graph",
+        new_callable=AsyncMock,
+        return_value=None,
+    )
+    grants = mocker.patch(
+        "backend.executor.utils.get_experts_db",
+        return_value=mocker.MagicMock(
+            expert_allowed_credential_ids=AsyncMock(return_value=[])
+        ),
+    )
+    key = {"id": "cred-own", "provider": "notion", "type": "api_key"}
+    create = mocker.patch(
+        "backend.api.features.library.routes.presets.db.create_preset",
+        new_callable=AsyncMock,
+        return_value=library_model.LibraryAgentPreset.model_validate(
+            {
+                "id": "preset-1",
+                "user_id": "test-user-id",
+                "graph_id": "graph-1",
+                "graph_version": 1,
+                "inputs": {},
+                "credentials": {"notion_credentials": key},
+                "name": "Preset",
+                "description": "",
+                "created_at": FIXED_NOW,
+                "updated_at": FIXED_NOW,
+                "webhook": None,
+            }
+        ),
+    )
+
+    response = client.post(
+        "/presets",
+        json={
+            "graph_id": "graph-1",
+            "graph_version": 1,
+            "inputs": {},
+            "credentials": {"notion_credentials": key},
+            "name": "Preset",
+            "description": "",
+            "is_active": True,
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    grants.assert_not_called()
+    assert create.await_args.kwargs["expert_id"] is None

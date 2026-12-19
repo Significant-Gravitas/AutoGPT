@@ -2,12 +2,13 @@
 
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
-import { formatDistanceToNow } from "date-fns";
+import { Badge } from "@/components/atoms/Badge/Badge";
 import { IconWrapper } from "./IconWrapper";
 import { ScheduleActionsDropdown } from "./ScheduleActionsDropdown";
 import { SidebarItemCard } from "./SidebarItemCard";
 import { TimeScheduleIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
 
 interface Props {
   schedule: GraphExecutionJobInfo;
@@ -29,9 +30,16 @@ export function ScheduleListItem({
   return (
     <SidebarItemCard
       title={schedule.name}
-      description={formatDistanceToNow(schedule.next_run_time, {
-        addSuffix: true,
-      })}
+      description={
+        <span className="flex flex-wrap items-center gap-1">
+          {schedule.skipped_runs && (
+            <Badge variant="warning" size="small">
+              Skipping runs
+            </Badge>
+          )}
+          <RelativeTime date={schedule.next_run_time} />
+        </span>
+      }
       descriptionTitle={new Date(schedule.next_run_time).toString()}
       onClick={onClick}
       selected={selected}
@@ -48,6 +56,7 @@ export function ScheduleListItem({
           onRunCreated={onRunCreated}
         />
       }
+      testID={`library-schedule-item-${schedule.id}`}
     />
   );
 }

@@ -21,6 +21,7 @@ import {
   getGetV2ListLibraryFoldersQueryKey,
 } from "@/app/api/__generated__/endpoints/folders/folders";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { FOLDER_COLORS } from "../folder-constants";
 import { Folder01Icon } from "@hugeicons/core-free-icons";
@@ -61,10 +62,14 @@ export default function LibraryFolderCreationDialog() {
           description: "Your folder has been created successfully.",
         });
       },
-      onError: () => {
+      onError: (error: unknown) => {
         toast({
           title: "Error",
-          description: "Failed to create folder. Please try again.",
+          // A 400 or 409 says why the folder can't be made; a retry won't help.
+          description:
+            error instanceof ApiError && [400, 409].includes(error.status)
+              ? error.message
+              : "Failed to create folder. Please try again.",
           variant: "destructive",
         });
       },
@@ -117,8 +122,9 @@ export default function LibraryFolderCreationDialog() {
         <Form
           form={form}
           onSubmit={(values) => onSubmit(values)}
-          // oxlint-disable-next-line design-system/no-restyle -- the folder form spaces its fields; Form has no gap or padding option
-          className="flex flex-col justify-center gap-2 px-1"
+          spacing="stack-tight"
+          focusInset
+          className="justify-center"
         >
           <FormField
             control={form.control}
@@ -183,7 +189,7 @@ export default function LibraryFolderCreationDialog() {
             render={({ field }) => (
               <FormItem>
                 <div className="flex flex-col gap-2">
-                  <Text variant="large-medium" as="span">
+                  <Text variant="large" weight="medium" as="span">
                     Folder icon
                   </Text>
                   <div className="flex flex-col gap-3">

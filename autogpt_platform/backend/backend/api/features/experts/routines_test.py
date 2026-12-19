@@ -10,25 +10,33 @@ account.
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import prisma.enums
+import prisma.models
 import pytest
 from apscheduler.triggers.cron import CronTrigger
 
 from backend.api.features.experts.models import MAX_ROUTINE_CRONS
-from backend.api.features.experts.routine_jobs import spread_cron
+from backend.api.features.experts.routine_jobs import (
+    create_routine_schedules,
+    spread_cron,
+)
 from backend.api.features.experts.routines import (
     UNREADABLE_PIN,
     _credential_pins,
     _session_mode,
     create_routine,
+    delete_routine,
     enable_routine,
 )
 from backend.copilot.credential_selection import CredentialPin
 from backend.copilot.permissions import (
     CAPABILITY_GATE_NAMES,
     ROUTINE_SELF_ESCALATION_TOOLS,
+    CopilotPermissions,
     routine_disabled_tools,
 )
 from backend.copilot.tools import TOOL_REGISTRY
+from backend.executor.scheduler import CopilotTurnJobInfo
+from backend.util.exceptions import RoutineChangingError
 
 # Every routine the roster ships, as (expert, key). A routine fires unattended
 # once its owner switches it on, and what it says is written by whoever wrote
@@ -44,6 +52,9 @@ EXPECTED_ROSTER_ROUTINES: set[tuple[str, str]] = {
     ("Anika", "partner-portfolio-review"),
     ("Anika", "partner-qbr-countdown"),
     ("Anika", "weekly-partner-pulse"),
+    ("Coding Expert", "monthly-perf-re-audit"),
+    ("Coding Expert", "nightly-code-quality-audit"),
+    ("Coding Expert", "weekly-pr-and-ci-review"),
     ("Daniel", "friday-variance-and-close-watch"),
     ("Daniel", "monday-budget-pace-check"),
     ("Daniel", "monthly-board-pack-reminder"),
@@ -78,6 +89,9 @@ EXPECTED_ROSTER_ROUTINES: set[tuple[str, str]] = {
     ("Sofia", "evening-interview-prep"),
     ("Sofia", "urgent-thread-check"),
     ("Sofia", "weekly-pipeline-review"),
+    ("Text-to-CAD & CAD Expert", "monthly-printability-audit"),
+    ("Text-to-CAD & CAD Expert", "vendor-library-refresh"),
+    ("Text-to-CAD & CAD Expert", "weekly-design-review-pack"),
     ("Zara", "competitor-brief"),
     ("Zara", "launch-readiness-check"),
     ("Zara", "weekly-gtm-scorecard"),
@@ -418,11 +432,61 @@ async def test_enable_routine_names_the_jobs_its_new_times_replace():
         patch(f"{_ROUTINES}.create_routine_schedules", schedules),
     ):
         with pytest.raises(_StopAfterScheduling):
-            await enable_routine("user-1", None, "routine-1", crons=["0 9 * * *"])
+            await enable_routine(
+                "user-1", None, "routine-1", crons=["0 9 * * *"], permissions=_LIMITS
+            )
     assert schedules.await_args.kwargs["replaces"] == ["old-1", "old-2"]
+    # And the filter of the turn switching it on, which its jobs fire under.
+    assert schedules.await_args.kwargs["permissions"] == _LIMITS
 
 
 _ROUTINES = "backend.api.features.experts.routines"
+
+
+_LIMITS = CopilotPermissions(tools=["web_fetch"], tools_exclude=False)
+_OWN = CopilotPermissions(tools=["bash_exec"])
+
+
+@pytest.mark.parametrize(
+    "passed, expected",
+    [(None, _LIMITS), (_OWN, _OWN)],
+    ids=["new-cadence", "new-filter"],
+)
+async def test_new_times_for_a_routine_keep_the_filter_its_jobs_ran_under(
+    passed, expected
+):
+    """A new cadence replaces the jobs, and the filter they were set under goes
+    with them unless the turn making the change has its own."""
+    old = CopilotTurnJobInfo(
+        user_id="user-1",
+        message="Check in",
+        routine_id="routine-1",
+        permissions=_LIMITS,
+        id="old-1",
+        name="Pulse",
+        next_run_time="",
+    )
+    scheduler = MagicMock()
+    scheduler.get_execution_schedules = AsyncMock(return_value=[old])
+    scheduler.add_copilot_turn_schedule = AsyncMock(return_value=MagicMock(id="new-1"))
+    with patch(
+        "backend.api.features.experts.routine_jobs.get_scheduler_client",
+        return_value=scheduler,
+    ):
+        await create_routine_schedules(
+            user_id="user-1",
+            expert_id=None,
+            row=_row(),
+            prompt="Check in",
+            crons=["0 9 * * 1"],
+            run_at=None,
+            session_id=None,
+            user_timezone="UTC",
+            replaces=["old-1"],
+            permissions=passed,
+        )
+    stored = scheduler.add_copilot_turn_schedule.await_args.kwargs["permissions"]
+    assert stored == expected
 
 
 class _StopAfterScheduling(Exception):
@@ -442,3 +506,52 @@ def _row() -> MagicMock:
         sessionMode=prisma.enums.ExpertRoutineSession.FRESH,
         sessionId=None,
     )
+
+
+def _with_jobs(*schedule_ids: str) -> MagicMock:
+    row = _row()
+    row.scheduleIds = list(schedule_ids)
+    return row
+
+
+async def test_delete_routine_removes_jobs_a_switch_armed_mid_delete():
+    # A switch-on lands between the delete's read and its row delete: the row
+    # now names job B, so removing it there would leave B firing with no row.
+    scheduler = MagicMock(delete_schedule=AsyncMock())
+    table = MagicMock(delete_many=AsyncMock(side_effect=[0, 1]))
+    with (
+        patch(
+            f"{_ROUTINES}._owned_routine",
+            AsyncMock(side_effect=[_with_jobs("job-a"), _with_jobs("job-b")]),
+        ),
+        patch(f"{_ROUTINES}.get_scheduler_client", return_value=scheduler),
+        patch.object(prisma.models.ExpertRoutine, "prisma", return_value=table),
+        patch(f"{_ROUTINES}.forget_routine", AsyncMock()),
+    ):
+        await delete_routine("user-1", "expert-1", "routine-1")
+
+    deleted = [c.args[0] for c in scheduler.delete_schedule.await_args_list]
+    assert deleted == ["job-a", "job-b"]
+    assert table.delete_many.await_args_list[-1].kwargs["where"] == {
+        "id": "routine-1",
+        "scheduleIds": {"equals": ["job-b"]},
+    }
+
+
+async def test_delete_routine_gives_up_on_a_routine_that_keeps_changing():
+    table = MagicMock(delete_many=AsyncMock(return_value=0))
+    forget = AsyncMock()
+    with (
+        patch(f"{_ROUTINES}._owned_routine", AsyncMock(return_value=_with_jobs("j"))),
+        patch(
+            f"{_ROUTINES}.get_scheduler_client",
+            return_value=MagicMock(delete_schedule=AsyncMock()),
+        ),
+        patch.object(prisma.models.ExpertRoutine, "prisma", return_value=table),
+        patch(f"{_ROUTINES}.forget_routine", forget),
+        pytest.raises(RoutineChangingError),
+    ):
+        await delete_routine("user-1", "expert-1", "routine-1")
+
+    assert table.delete_many.await_count == 3
+    forget.assert_not_awaited()

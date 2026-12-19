@@ -3,12 +3,12 @@
 import asyncio
 import json
 import logging
-import uuid
 from collections import defaultdict
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Any
 
+from pydantic import BaseModel
 from pydantic_core import PydanticUndefined
 
 from backend.blocks import BlockType, get_block
@@ -17,7 +17,6 @@ from backend.blocks.helpers.review import ReviewReadError
 from backend.copilot.capabilities import block_meta
 from backend.copilot.capabilities.block_meta import get_block_provider
 from backend.copilot.constants import (
-    COPILOT_NODE_EXEC_ID_SEPARATOR,
     COPILOT_NODE_PREFIX,
     COPILOT_SESSION_PREFIX,
     MAX_TOOL_WAIT_SECONDS,
@@ -27,7 +26,7 @@ from backend.copilot.credential_selection import (
     host_selection_key,
     turn_credential_pins,
 )
-from backend.copilot.model import ChatSession, ChatSessionMetadata
+from backend.copilot.model import ChatSession
 from backend.copilot.pending_messages import finish_despite_cancellation
 from backend.copilot.permissions import denied_block_providers
 from backend.copilot.providers import SUPPORTED_PROVIDERS
@@ -38,14 +37,17 @@ from backend.copilot.tree import charge_credits
 from backend.data.credit import UsageTransactionMetadata
 from backend.data.db_accessors import (
     credit_db,
-    review_db,
     spend_approval_db,
     user_db,
     workspace_db,
 )
 from backend.data.execution import ExecutionContext
 from backend.data.expert_spend import add_weekly_spend
-from backend.data.model import CredentialsFieldInfo, CredentialsMetaInput
+from backend.data.model import (
+    APIKeyCredentials,
+    CredentialsFieldInfo,
+    CredentialsMetaInput,
+)
 from backend.executor.auto_credentials import (
     MissingAutoCredentialsError,
     acquire_auto_credentials,
@@ -68,7 +70,7 @@ from backend.util.exceptions import (
     InsufficientBalanceError,
 )
 from backend.util.file import separate_exec_files
-from backend.util.json import same_json
+from backend.util.json import to_dict
 from backend.util.request import HTTPClientError
 from backend.util.settings import Settings
 from backend.util.timezone_utils import get_user_timezone_or_utc
@@ -332,7 +334,6 @@ async def execute_block(
     session_id: str,
     node_exec_id: str,
     matched_credentials: dict[str, CredentialsMetaInput],
-    sensitive_action_safe_mode: bool = False,
     dry_run: bool,
     organization_id: str | None = None,
     team_id: str | None = None,
@@ -343,14 +344,13 @@ async def execute_block(
     ``expert_id`` is the session's expert; it attributes the run so
     ``workspace://`` inputs resolve inside that expert's file scope.
 
-    This is the shared execution path used by both ``run_capability`` (after
-    review check) and ``resume_capability`` (after approval).
+    This is the shared execution path used by both ``run_capability`` and
+    ``resume_capability`` (after an approval).
 
     Returns:
         BlockOutputResponse on success, ErrorResponse on failure.
     """
     # Dry-run path: simulate the block with an LLM, no real execution.
-    # HITL review is intentionally skipped — no real execution occurs.
     if dry_run:
         try:
             # Coerce types to match the block's input schema, same as real execution.
@@ -375,16 +375,18 @@ async def execute_block(
                     session_id=session_id,
                 ).from_outside(sim_error[0])
 
+            # Encoded like the real run's outputs below.
+            encoded = _encode_outputs(outputs)
             return BlockOutputResponse(
                 message=f"Block '{block.name}' executed successfully",
                 block_id=block_id,
                 block_name=block.name,
-                outputs=dict(outputs),
+                outputs=encoded,
                 provider=get_block_provider(block),
                 success=True,
                 is_dry_run=True,
                 session_id=session_id,
-            ).from_outside(outputs)
+            ).from_outside(encoded)
         except Exception as e:
             logger.error("Dry-run simulation failed: %s", e, exc_info=True)
             return ErrorResponse(
@@ -416,7 +418,6 @@ async def execute_block(
             node_exec_id=node_exec_id,
             workspace_id=workspace.id,
             session_id=session_id,
-            sensitive_action_safe_mode=sensitive_action_safe_mode,
             user_timezone=user_timezone,
             organization_id=organization_id,
             team_id=team_id,
@@ -504,6 +505,21 @@ async def execute_block(
                         message=f"Failed to retrieve credentials for {field_name}",
                         session_id=session_id,
                     ).from_outside()
+                if (
+                    isinstance(credentials, APIKeyCredentials)
+                    and credentials.is_expired()
+                ):
+                    await _release_credential_leases(credential_leases)
+                    return _credential_rejected_response(
+                        block=block,
+                        block_id=block_id,
+                        input_data=input_data,
+                        matched_credentials={field_name: cred_meta},
+                        session_id=session_id,
+                        status_code=None,
+                        exc=credentials.expired_error(user_timezone),
+                        expired=True,
+                    )
                 exec_kwargs[field_name] = credentials
         except ValueError:
             await _release_credential_leases(credential_leases)
@@ -612,15 +628,17 @@ async def execute_block(
                         _collect_block_outputs(block, input_data, exec_kwargs, outputs),
                         timeout=MAX_TOOL_WAIT_SECONDS,
                     )
+                # The judge locates the outside parts as placed, so declare these.
+                encoded = _encode_outputs(outputs)
                 return BlockOutputResponse(
                     message=f"Block '{block.name}' executed successfully",
                     block_id=block_id,
                     block_name=block.name,
-                    outputs=dict(outputs),
+                    outputs=encoded,
                     provider=get_block_provider(block),
                     success=True,
                     session_id=session_id,
-                ).from_outside(outputs)
+                ).from_outside(encoded)
             except BlockError as e:
                 # A setup card (connect or reconnect), or a saved review that
                 # could not be read, before any output means the provider did
@@ -742,6 +760,27 @@ async def execute_block(
             error=str(e),
             session_id=session_id,
         ).from_outside(str(e))
+
+
+def _encode_outputs(outputs: dict[str, list[Any]]) -> dict[str, list[Any]]:
+    """Encode block outputs by alias, as stored graph outputs are, so a Drive
+    file keeps the `_credentials_id` the next block's picker field reads.
+
+    A model leaves out its unset fields, as the response dump did for model
+    fields; an explicit None in a plain dict is data, so it stays. The encoder
+    can't tell the two apart, so models are dumped on their own first, through
+    pydantic-core like the response dump: some block models override
+    ``model_dump`` to drop fields left at their defaults.
+    sqlalchemy_safe=False keeps keys starting with `_sa`, which the encoder
+    drops by default.
+    """
+    return to_dict(
+        dict(outputs), sqlalchemy_safe=False, custom_encoder={BaseModel: _encode_model}
+    )
+
+
+def _encode_model(model: BaseModel) -> Any:
+    return json.loads(model.model_dump_json(by_alias=True, exclude_none=True))
 
 
 async def _debit_block_run(
@@ -954,8 +993,10 @@ def _credential_rejected_response(
     session_id: str,
     status_code: int | None,
     exc: BaseException,
+    expired: bool = False,
 ) -> SetupRequirementsResponse | ErrorResponse:
-    """The answer when the provider refused a stored credential.
+    """The answer when the provider refused a stored credential, or when
+    ``expired``, an API key is past the expiry its owner set.
 
     A watched turn gets the reconnect card. A scheduled turn's card would go
     unanswered (SECRT-2804), so it gets an error naming the account instead,
@@ -970,6 +1011,7 @@ def _credential_rejected_response(
             session_id=session_id,
             status_code=status_code,
             exc=exc,
+            expired=expired,
         )
     rejected, provider = _rejected_credential(block, matched_credentials)
     provider_name = provider.replace("_", " ").title() or "The provider"
@@ -984,6 +1026,8 @@ def _credential_rejected_response(
             f"{provider_name} rejected the saved credential{named} "
             f"(HTTP {status_code})"
         )
+    elif expired:
+        refused = f"The saved {provider_name} credential{named} has expired"
     else:
         refused = f"The saved {provider_name} credential{named} could not be refreshed"
     logger.warning(
@@ -992,9 +1036,11 @@ def _credential_rejected_response(
         block.name,
         refused,
     )
+    # An expired key's error names the date and what to do about it.
+    expiry = f" {exc}" if expired else ""
     return ErrorResponse(
         message=(
-            f"{refused}, so block '{block.name}' did not run. Nobody is "
+            f"{refused}, so block '{block.name}' did not run.{expiry} Nobody is "
             "watching this turn (it was scheduled), so there is no one to "
             "reconnect it now, and it did not switch to a different account. "
             "Say plainly in your reply that this step was skipped, name that "
@@ -1035,8 +1081,10 @@ def _build_credential_rejected_card(
     session_id: str,
     status_code: int | None,
     exc: BaseException,
+    expired: bool = False,
 ) -> SetupRequirementsResponse:
-    """Setup card for a credential the provider refused mid-execution.
+    """Setup card for a credential the provider refused mid-execution, or an
+    API key past its expiry.
 
     The rejected row is kept — a 401 is not proof the secret is wrong — so
     the ``rejection`` field is what stops the card re-offering it as ready.
@@ -1058,6 +1106,11 @@ def _build_credential_rejected_card(
         message = (
             f"{provider_name} rejected the saved credential{named} "
             f"(HTTP {status_code}). Connect or pick a different one, then re-run."
+        )
+    elif expired:
+        message = (
+            f"The saved {provider_name} credential{named} has expired. "
+            "Add a new key or pick a different one, then re-run."
         )
     else:
         message = (
@@ -1363,8 +1416,7 @@ async def prepare_block_for_execution(
     unrecognized-field validation.
 
     Does NOT check for missing required fields (tools differ: run_capability shows a
-    schema preview) and does NOT run the HITL review check (use check_hitl_review
-    separately).
+    schema preview).
 
     Args:
         block_id: Block UUID to prepare.
@@ -1383,7 +1435,7 @@ async def prepare_block_for_execution(
         ).from_outside()
     if block.disabled:
         return ErrorResponse(
-            message=f"Block '{block_id}' is disabled", session_id=session_id
+            message=block.disabled_message(), session_id=session_id
         ).from_outside()
 
     # Before credentials: resolving them can provision a managed profile.
@@ -1673,97 +1725,6 @@ def required_input_keys(block: AnyBlockSchema) -> set[str]:
     with the schema and runs nothing. Credentials resolve on their own."""
     credentials = set(block.input_schema.get_credentials_fields())
     return set(block.input_schema.jsonschema().get("required", [])) - credentials
-
-
-async def check_hitl_review(
-    prep: BlockPreparation,
-    user_id: str,
-    session_id: str,
-    organization_id: str | None = None,
-    team_id: str | None = None,
-    metadata: ChatSessionMetadata | None = None,
-) -> "tuple[str, dict[str, Any]] | ToolResponseBase":
-    """Check for an existing or new HITL review requirement.
-
-    If a review is needed, stores the review record and returns a
-    ReviewRequiredResponse.  Otherwise returns
-    ``(synthetic_node_exec_id, input_data)`` ready for execute_block.
-    *metadata* is the session's, which decides where the reply says the card is.
-    """
-    block = prep.block
-    block_id = prep.block_id
-    synthetic_node_id = prep.synthetic_node_id
-    input_data = prep.input_data
-
-    # Reuse an existing WAITING review for identical input (LLM retry guard)
-    existing_reviews = await review_db().get_pending_reviews_for_chat_session(
-        session_id, user_id
-    )
-    existing_review = next(
-        (
-            r
-            for r in existing_reviews
-            if r.node_id == synthetic_node_id
-            and r.status.value == "WAITING"
-            and same_json(r.payload, input_data)
-        ),
-        None,
-    )
-    if existing_review:
-        return ReviewRequiredResponse(
-            message=(
-                f"Block '{block.name}' requires human review. "
-                f"After the user approves, call resume_capability with "
-                f"review_id='{existing_review.node_exec_id}' to execute. "
-                f"{review_card_location(metadata)}"
-            ),
-            session_id=session_id,
-            block_id=block_id,
-            block_name=block.name,
-            review_id=existing_review.node_exec_id,
-            input_data=input_data,
-        ).from_outside()
-
-    synthetic_node_exec_id = (
-        f"{synthetic_node_id}{COPILOT_NODE_EXEC_ID_SEPARATOR}{uuid.uuid4().hex[:8]}"
-    )
-
-    review_context = ExecutionContext(
-        user_id=user_id,
-        node_id=synthetic_node_id,
-        node_exec_id=synthetic_node_exec_id,
-        session_id=session_id,
-        sensitive_action_safe_mode=True,
-        organization_id=organization_id,
-        team_id=team_id,
-    )
-    should_pause, input_data = await block.is_block_exec_need_review(
-        input_data,
-        user_id=user_id,
-        node_id=synthetic_node_id,
-        node_exec_id=synthetic_node_exec_id,
-        graph_exec_id=None,
-        graph_id=None,
-        graph_version=None,
-        execution_context=review_context,
-        is_graph_execution=False,
-    )
-    if should_pause:
-        return ReviewRequiredResponse(
-            message=(
-                f"Block '{block.name}' requires human review. "
-                f"After the user approves, call resume_capability with "
-                f"review_id='{synthetic_node_exec_id}' to execute. "
-                f"{review_card_location(metadata)}"
-            ),
-            session_id=session_id,
-            block_id=block_id,
-            block_name=block.name,
-            review_id=synthetic_node_exec_id,
-            input_data=input_data,
-        ).from_outside()
-
-    return synthetic_node_exec_id, input_data
 
 
 async def check_spend_approval(

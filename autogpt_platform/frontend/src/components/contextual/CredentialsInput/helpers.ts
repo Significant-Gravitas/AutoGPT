@@ -123,7 +123,39 @@ const CREDENTIAL_TYPE_LABELS: Record<CredentialsType, string> = {
   device_code: "Device Auth",
 };
 
-export function getCredentialTypeLabel(type: CredentialsType): string {
+export type ApiKeyWording = {
+  /** Title case, for labels, tabs and buttons. */
+  title: string;
+  /** Mid-sentence form. */
+  lower: string;
+  /** Where the user creates one, when the provider has a page for it. */
+  helpUrl?: string;
+};
+
+const DEFAULT_API_KEY_WORDING: ApiKeyWording = {
+  title: "API Key",
+  lower: "API key",
+};
+
+// Providers whose stored `api_key` credential is not called an API key by the
+// provider itself. The stored type stays `api_key`; only the words change.
+const API_KEY_WORDING: Partial<Record<string, ApiKeyWording>> = {
+  github: {
+    title: "Personal Access Token",
+    lower: "personal access token",
+    helpUrl: "https://github.com/settings/tokens",
+  },
+};
+
+export function getApiKeyWording(provider?: string): ApiKeyWording {
+  return (provider && API_KEY_WORDING[provider]) || DEFAULT_API_KEY_WORDING;
+}
+
+export function getCredentialTypeLabel(
+  type: CredentialsType,
+  provider?: string,
+): string {
+  if (type === "api_key") return getApiKeyWording(provider).title;
   return CREDENTIAL_TYPE_LABELS[type] ?? type;
 }
 
@@ -175,14 +207,16 @@ export function getActionButtonText(
   if (hasExistingCredentials) {
     if (supportsOAuth2) return "Connect another account";
     if (supportsDeviceCode) return "Connect another account";
-    if (supportsApiKey) return "Use a new API key";
+    if (supportsApiKey) {
+      return `Use a new ${getApiKeyWording(provider).lower}`;
+    }
     if (supportsUserPassword) return "Add a new username and password";
     if (supportsHostScoped) return "Update headers";
     return "Add new credentials";
   } else {
     if (supportsOAuth2) return "Add account";
     if (supportsDeviceCode) return "Add account";
-    if (supportsApiKey) return "Add API key";
+    if (supportsApiKey) return `Add ${getApiKeyWording(provider).lower}`;
     if (supportsUserPassword) return "Add username and password";
     if (supportsHostScoped) return "Add headers";
     return "Add credentials";
@@ -216,6 +250,22 @@ export function getRemovedCredentialMessage(
   return `${removedCredentialTitle} was removed — now using ${replacement}.`;
 }
 
+export function getRefusedPlatformKeyMessage(
+  selectedCredential:
+    | { id: string; title?: string | null; username?: string }
+    | undefined,
+  providerName: string,
+  hasOwnCredentials: boolean,
+): string {
+  const reason = `This step keeps what it creates in your ${providerName} account, so it can't use the platform's ${providerName} key.`;
+  if (selectedCredential?.id) {
+    return `${reason} Now using ${getCredentialDisplayName(selectedCredential, providerName)}.`;
+  }
+  return hasOwnCredentials
+    ? `${reason} Choose one of your own ${providerName} keys.`
+    : `${reason} Add your own ${providerName} key.`;
+}
+
 export function getMissingScopes(
   requiredScopes: string[],
   grantedScopes: string[] | null | undefined,
@@ -240,7 +290,8 @@ export function isSystemCredential(credential: {
   title?: string | null;
   is_system?: boolean;
 }): boolean {
-  if (credential.is_system === true) return true;
+  // The backend sets the flag from the key's id; the title is only a guess
+  if (typeof credential.is_system === "boolean") return credential.is_system;
   if (!credential.title) return false;
   const titleLower = credential.title.toLowerCase();
   return (
@@ -399,18 +450,38 @@ export function resolveActionTarget(
 
 export type HeaderPair = { key: string; value: string };
 
+// Trims everything the backend's str.strip() trims. trim() keeps U+001C to
+// U+001F and U+0085, so a header of only those would pass here and then be
+// refused by the backend.
+const STRIPPED_BY_BACKEND = /[\s\u001c-\u001f\u0085]/;
+
+function trimLikeBackend(text: string) {
+  let start = 0;
+  let end = text.length;
+  while (start < end && STRIPPED_BY_BACKEND.test(text[start])) start++;
+  while (end > start && STRIPPED_BY_BACKEND.test(text[end - 1])) end--;
+  return text.slice(start, end);
+}
+
 export function headerPairsToRecord(
   pairs: HeaderPair[],
 ): Record<string, string> {
   return pairs.reduce(
     (acc, pair) => {
-      if (pair.key.trim() && pair.value.trim()) {
-        acc[pair.key.trim()] = pair.value.trim();
+      if (trimLikeBackend(pair.key) && trimLikeBackend(pair.value)) {
+        acc[trimLikeBackend(pair.key)] = trimLikeBackend(pair.value);
       }
       return acc;
     },
     {} as Record<string, string>,
   );
+}
+
+export function hasRepeatedHeaderName(pairs: HeaderPair[]) {
+  const names = pairs
+    .filter((pair) => trimLikeBackend(pair.key) && trimLikeBackend(pair.value))
+    .map((pair) => trimLikeBackend(pair.key).toLowerCase());
+  return new Set(names).size !== names.length;
 }
 
 export function addHeaderPairToList(pairs: HeaderPair[]): HeaderPair[] {

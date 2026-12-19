@@ -3,6 +3,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { cn } from "@/lib/utils";
 import { ArrowLeft01Icon, Logout03Icon } from "@hugeicons/core-free-icons";
+import { LoadingSetup } from "./components/LoadingSetup/LoadingSetup";
 import { ProgressBar } from "./components/ProgressBar";
 import { ProgressError } from "./components/ProgressError";
 import { StepIndicator } from "./components/StepIndicator";
@@ -11,6 +12,8 @@ import { orderedSteps } from "./progress";
 import { AccessStep } from "./steps/AccessStep/AccessStep";
 import { BrainDumpStep } from "./steps/BrainDumpStep/BrainDumpStep";
 import { ConnectStep } from "./steps/ConnectStep/ConnectStep";
+import { ConnectToolsStep } from "./steps/ConnectToolsStep/ConnectToolsStep";
+import { InterviewStep } from "./steps/InterviewStep/InterviewStep";
 import { IntroStep } from "./steps/IntroStep/IntroStep";
 import { PreparingStep } from "./steps/PreparingStep";
 import { RoleStep } from "./steps/RoleStep";
@@ -35,9 +38,12 @@ export default function OnboardingPage() {
     progressConflict,
     retryProgress,
     completionError,
+    setupWaitingFor,
+    reportSlowSetup,
   } = useOnboardingPage();
   const prevStep = useOnboardingWizardStore((s) => s.prevStep);
   const isStepBusy = useOnboardingWizardStore((s) => s.isStepBusy);
+  const stepBack = useOnboardingWizardStore((s) => s.stepBack);
 
   if (isLoading && paidConfirmation.error)
     return (
@@ -69,9 +75,10 @@ export default function OnboardingPage() {
         retry={retryProgress}
       />
     ) : (
-      <WizardPlaceholder
-        message="Loading your setup…"
+      <LoadingSetup
         totalSteps={totalSteps}
+        waitingFor={setupWaitingFor}
+        onSlow={reportSlowSetup}
       />
     );
 
@@ -84,7 +91,10 @@ export default function OnboardingPage() {
   // buildStepLayout rather than a hardcoded position.
   const firstContentStep = steps[orderedSteps(steps)[0]]!;
   const showBack =
-    currentStep > firstContentStep && currentStep <= totalSteps && !isStepBusy;
+    currentStep > firstContentStep &&
+    currentStep <= totalSteps &&
+    currentStep !== steps.connectTools &&
+    !isStepBusy;
   const showProgressBar = currentStep <= totalSteps;
   const showLogout = currentStep <= totalSteps;
 
@@ -120,7 +130,8 @@ export default function OnboardingPage() {
           type="button"
           variant="toggle"
           size="xs"
-          onClick={prevStep}
+          shape="sharp"
+          onClick={() => (stepBack ?? prevStep)()}
           leadingIcon={ArrowLeft01Icon}
           className="absolute top-6 left-6"
         >
@@ -141,11 +152,15 @@ export default function OnboardingPage() {
         {currentStep === steps.autopilot && <IntroStep slide="autopilot" />}
         {currentStep === steps.role && <RoleStep />}
         {currentStep === steps.painPoints && <BrainDumpStep />}
+        {currentStep === steps.interview && <InterviewStep />}
         {isSelfHostConnectEnabled && currentStep === steps.connect && (
           <ConnectStep />
         )}
         {currentStep === steps.subscription && (
           <PlanTrialStep hasPaywall={isPaymentEnabled} />
+        )}
+        {!isPaymentEnabled && currentStep === steps.connectTools && (
+          <ConnectToolsStep />
         )}
         {currentStep === preparingStep && (
           <PreparingStep
@@ -171,6 +186,7 @@ export default function OnboardingPage() {
           href="/logout"
           variant="toggle"
           size="xs"
+          shape="sharp"
           leadingIcon={Logout03Icon}
           className="absolute bottom-6 left-6"
         >

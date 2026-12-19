@@ -12,7 +12,7 @@ from prisma import Prisma
 from prisma.engine.errors import EngineConnectionError
 
 from backend.data import db as db_module
-from backend.data.db import DISCONNECT_TIMEOUT, disconnect
+from backend.data.db import DISCONNECT_TIMEOUT, connect, disconnect
 from backend.util.retry import conn_retry
 
 
@@ -155,3 +155,65 @@ async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
         pass
     finally:
         writer.close()
+
+
+@pytest.mark.parametrize(
+    ("pool_mode", "level", "says"),
+    [
+        ("Session", "WARNING", "Ignored DB_POOL_MODE='Session'"),
+        ("", None, None),
+    ],
+    ids=["a mistyped mode", "unset"],
+)
+async def test_connect_says_which_pooler_mode_it_took(
+    monkeypatch, caplog, pool_mode, level, says
+):
+    """A rollout that flips the setting can read in the logs whether it took."""
+    prisma = MagicMock()
+    prisma.is_connected.side_effect = [False, True]
+    prisma.connect = AsyncMock()
+    monkeypatch.setattr(db_module, "prisma", prisma)
+    monkeypatch.setattr(db_module, "DB_POOL_MODE", pool_mode)
+    caplog.set_level("INFO", logger=db_module.__name__)
+
+    await connect()
+
+    said = [r for r in caplog.records if r.name == db_module.__name__]
+    if says is None:
+        assert said == []
+    else:
+        assert [r.levelname for r in said] == [level]
+        assert says in said[0].getMessage()
+
+
+@pytest.mark.parametrize(
+    ("rewritten", "level", "says"),
+    [
+        (True, "INFO", "rewrote database port 6543 to 5432"),
+        (False, "WARNING", "database port was not 6543"),
+    ],
+)
+async def test_session_mode_logs_the_url_change_without_credentials(
+    monkeypatch, caplog, rewritten, level, says
+):
+    prisma = MagicMock()
+    prisma.is_connected.side_effect = [False, True]
+    prisma.connect = AsyncMock()
+    monkeypatch.setattr(db_module, "prisma", prisma)
+    monkeypatch.setattr(db_module, "DB_POOL_MODE", "session")
+    monkeypatch.setattr(db_module, "SESSION_POOLER_PORT_REWRITTEN", rewritten)
+    monkeypatch.setattr(
+        db_module,
+        "DATABASE_URL",
+        "postgresql://u:private-password@pooler.example.com/db",
+    )
+    caplog.set_level("INFO", logger=db_module.__name__)
+
+    await connect()
+
+    said = [r for r in caplog.records if r.name == db_module.__name__]
+    assert [r.levelname for r in said] == [level]
+    assert says in said[0].getMessage()
+    assert "Verify it supports session pooling." in said[0].getMessage()
+    assert "private-password" not in caplog.text
+    assert "pooler.example.com" not in caplog.text

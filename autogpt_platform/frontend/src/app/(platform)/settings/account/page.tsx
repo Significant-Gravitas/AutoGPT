@@ -1,10 +1,8 @@
 "use client";
 
-import { useEffect } from "react";
-
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { useCanDeleteAccount } from "@/components/organisms/DeleteAccountFlow/useCanDeleteAccount";
-import { isConsentManagerConfigured } from "@/services/consent/consent";
+import { useConsentManagerConfigured } from "@/services/consent/useConsent";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
 import { AccountCard } from "./components/AccountCard/AccountCard";
@@ -19,10 +17,6 @@ import { TimezoneCard } from "./components/TimezoneCard/TimezoneCard";
 import { usePreferencesPage } from "./usePreferencesPage";
 
 export default function SettingsPreferencesPage() {
-  useEffect(() => {
-    document.title = "Account – AutoGPT Platform";
-  }, []);
-
   const {
     user,
     isLoading,
@@ -42,7 +36,7 @@ export default function SettingsPreferencesPage() {
 
   const showNotifications = useGetFlag(Flag.SETTINGS_NOTIFICATIONS);
   const showAccountDeletion = useCanDeleteAccount();
-  const showCookieSettings = isConsentManagerConfigured();
+  const showCookieSettings = useConsentManagerConfigured();
   const browserCardIndex = showNotifications ? 3 : 2;
   const deleteCardIndex = browserCardIndex + (showCookieSettings ? 2 : 1);
 

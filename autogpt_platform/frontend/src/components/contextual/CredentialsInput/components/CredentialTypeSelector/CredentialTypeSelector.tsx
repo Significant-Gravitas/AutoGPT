@@ -6,6 +6,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { toDateTimeLocalValue } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/components/DetailView/schema";
 import {
   TabsLine,
   TabsLineContent,
@@ -19,7 +20,12 @@ import {
   CredentialsType,
 } from "@/lib/autogpt-server-api/types";
 import { useAPIKeyCredentialsModal } from "../APIKeyCredentialsModal/useAPIKeyCredentialsModal";
-import { getCredentialTypeIcon, getCredentialTypeLabel } from "../../helpers";
+import {
+  getApiKeyWording,
+  getCredentialTypeIcon,
+  getCredentialTypeLabel,
+} from "../../helpers";
+import { ApiKeyHelpLink } from "../APIKeyCredentialsModal/ApiKeyHelpLink";
 
 type Props = {
   schema: BlockIOCredentialsSubSchema;
@@ -74,7 +80,7 @@ export function CredentialTypeSelector({
                   className="inline-flex items-center gap-1.5"
                 >
                   <Icon size={16} />
-                  {getCredentialTypeLabel(type)}
+                  {getCredentialTypeLabel(type, provider)}
                 </TabsLineTrigger>
               );
             })}
@@ -144,7 +150,7 @@ type OAuthTabContentProps = {
 function OAuthTabContent({ providerName, onOAuthLogin }: OAuthTabContentProps) {
   return (
     <div className="space-y-4">
-      <Text variant="body-tight" as="p" tone="secondary">
+      <Text variant="body" leading="5" as="p" tone="secondary">
         Sign in with your {providerName} account using OAuth.
       </Text>
       <Button
@@ -178,6 +184,7 @@ function APIKeyTabContent({
     schemaDescription,
     onSubmit,
   } = useAPIKeyCredentialsModal({ schema, siblingInputs, onCredentialsCreate });
+  const wording = getApiKeyWording(schema.credentials_provider?.[0]);
 
   if (!supportsApiKey && !isLoading) {
     return null;
@@ -200,10 +207,12 @@ function APIKeyTabContent({
   return (
     <div className="space-y-4">
       {schemaDescription && (
-        <Text variant="body-tight" as="p" tone="secondary">
+        <Text variant="body" leading="5" as="p" tone="secondary">
           {schemaDescription}
         </Text>
       )}
+
+      <ApiKeyHelpLink wording={wording} />
 
       <FormProvider {...form}>
         <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-2">
@@ -215,7 +224,7 @@ function APIKeyTabContent({
                 id="title"
                 label="Name"
                 type="text"
-                placeholder="Enter a name for this API Key..."
+                placeholder={`Enter a name for this ${wording.title}...`}
                 {...field}
               />
             )}
@@ -226,17 +235,20 @@ function APIKeyTabContent({
             render={({ field }) => (
               <Input
                 id="apiKey"
-                label="API Key"
+                label={wording.title}
                 type="password"
-                placeholder="Enter API Key..."
+                placeholder={`Enter ${wording.title}...`}
                 hint={
                   schema.credentials_scopes ? (
-                    <FormDescription className="text-body-sm leading-inherit">
+                    <FormDescription size="body-sm">
                       Required scope(s) for this block:{" "}
                       {schema.credentials_scopes?.map((s, i, a) => (
                         <span key={i}>
                           <Text
-                            variant="small-mono-bold-tight"
+                            variant="small"
+                            weight="bold"
+                            mono
+                            leading="4"
                             as="code"
                             tone="inherit"
                           >
@@ -255,13 +267,15 @@ function APIKeyTabContent({
           <FormField
             control={form.control}
             name="expiresAt"
-            render={({ field }) => (
+            render={({ field, fieldState }) => (
               <Input
                 id="expiresAt"
                 label="Expiration Date"
                 type="datetime-local"
                 placeholder="Select expiration date..."
                 value={field.value}
+                error={fieldState.error?.message}
+                min={toDateTimeLocalValue(new Date())}
                 onChange={(e) => field.onChange(e.target.value)}
                 onBlur={field.onBlur}
                 name={field.name}
@@ -274,7 +288,7 @@ function APIKeyTabContent({
             loading={isSubmitting}
             disabled={isSubmitting}
           >
-            Add API Key
+            Add {wording.title}
           </Button>
         </form>
       </FormProvider>
@@ -295,7 +309,7 @@ function SimpleActionTab({
 }: SimpleActionTabProps) {
   return (
     <div className="space-y-4">
-      <Text variant="body-tight" as="p" tone="secondary">
+      <Text variant="body" leading="5" as="p" tone="secondary">
         {description}
       </Text>
       <Button variant="primary" size="small" onClick={onClick} type="button">

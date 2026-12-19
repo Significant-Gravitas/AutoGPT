@@ -1,13 +1,25 @@
 from typing import Annotated
 
 from autogpt_libs.auth import get_user_id, requires_user
+from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from fastapi import APIRouter, HTTPException, Security
-from starlette.status import HTTP_204_NO_CONTENT, HTTP_400_BAD_REQUEST
+from starlette.status import (
+    HTTP_204_NO_CONTENT,
+    HTTP_400_BAD_REQUEST,
+    HTTP_401_UNAUTHORIZED,
+)
 
 from backend.api.features.push.model import (
+    MobilePushDeviceRemoveRequest,
+    MobilePushDeviceRequest,
     PushSubscribeRequest,
     PushUnsubscribeRequest,
     VapidPublicKeyResponse,
+)
+from backend.api.session_auth import SESSION_TOKEN_RENEWAL_REQUIRED
+from backend.data.mobile_push_device import (
+    delete_mobile_push_device,
+    register_mobile_push_device,
 )
 from backend.data.push_subscription import (
     delete_push_subscription,
@@ -62,3 +74,47 @@ async def unsubscribe_push(
     body: PushUnsubscribeRequest,
 ) -> None:
     await delete_push_subscription(user_id, body.endpoint)
+
+
+@router.post(
+    "/devices",
+    summary="Register the signed-in phone for push notifications",
+    status_code=HTTP_204_NO_CONTENT,
+    dependencies=[Security(requires_user)],
+)
+async def register_mobile_device(
+    user_id: Annotated[str, Security(get_user_id)],
+    jwt_payload: Annotated[dict, Security(get_jwt_payload)],
+    body: MobilePushDeviceRequest,
+) -> None:
+    auth_session_id = jwt_payload.get("sid")
+    if not isinstance(auth_session_id, str) or not auth_session_id:
+        raise HTTPException(
+            status_code=HTTP_401_UNAUTHORIZED,
+            detail="Session token requires renewal",
+            headers={"X-Error-Code": SESSION_TOKEN_RENEWAL_REQUIRED},
+        )
+    try:
+        await register_mobile_push_device(
+            user_id=user_id,
+            auth_session_id=auth_session_id,
+            expo_push_token=body.expo_push_token,
+            platform=body.platform,
+            app_version=body.app_version,
+            show_previews=body.show_previews,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.delete(
+    "/devices",
+    summary="Stop push notifications to a phone",
+    status_code=HTTP_204_NO_CONTENT,
+    dependencies=[Security(requires_user)],
+)
+async def unregister_mobile_device(
+    user_id: Annotated[str, Security(get_user_id)],
+    body: MobilePushDeviceRemoveRequest,
+) -> None:
+    await delete_mobile_push_device(user_id, body.expo_push_token)

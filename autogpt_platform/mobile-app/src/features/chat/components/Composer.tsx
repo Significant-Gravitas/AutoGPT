@@ -5,25 +5,30 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { IconButton } from "@/components/IconButton";
 import { tapSend } from "@/lib/haptics";
+import { useMountEffect } from "@/lib/useMountEffect";
 import { createStyles, spacing, type, useScheme } from "@/lib/theme";
 
 import { isUploading, type Attachment } from "../attachmentHelpers";
 import { appendDictation } from "../dictationHelpers";
-import { useDictation } from "../useDictation";
+import { useDictation, type DictationShortcut } from "../useDictation";
 import { AttachmentChips } from "./AttachmentChips";
 import { ComposerField } from "./ComposerField";
-import { RecordingBar } from "./RecordingBar";
+import { DictationField } from "./DictationField";
 
 interface Props {
   onSend: (text: string) => boolean | Promise<boolean>;
   onStop?: () => void;
   isBusy?: boolean;
   isDisabled?: boolean;
+  isSendDisabled?: boolean;
   placeholder?: string;
   onAttach?: () => void;
   attachments?: Attachment[];
   onRemoveAttachment?: (id: string) => void;
   onRetryAttachment?: (id: string) => void;
+  /** Starts the field with this text, focused, ready to finish and send. */
+  initialText?: string;
+  takeDictationShortcut?: () => DictationShortcut | undefined;
 }
 
 export function Composer({
@@ -31,15 +36,18 @@ export function Composer({
   onStop,
   isBusy,
   isDisabled,
-  placeholder = "Ask Otto anything",
+  isSendDisabled,
+  placeholder = "Ask anything",
   onAttach,
   attachments = [],
   onRemoveAttachment,
   onRetryAttachment,
+  initialText,
+  takeDictationShortcut,
 }: Props) {
   const styles = useStyles();
   const scheme = useScheme();
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initialText ?? "");
   const [isSending, setIsSending] = useState(false);
   // State lands a render late; the ref stops a second press in the same frame.
   const isSendingRef = useRef(false);
@@ -47,6 +55,10 @@ export function Composer({
   const dictation = useDictation({
     getDraft: () => text,
     onText: (dictated) => setText((prev) => appendDictation(prev, dictated)),
+  });
+  useMountEffect(() => {
+    const shortcut = takeDictationShortcut?.();
+    if (shortcut) void dictation.start(shortcut);
   });
   const hasReadyFile = attachments.some((item) => item.status === "ready");
   // The main button dictates until there is something to send.
@@ -56,6 +68,7 @@ export function Composer({
     !isUploading(attachments) &&
     !isBusy &&
     !isDisabled &&
+    !isSendDisabled &&
     !isSending;
 
   // The text stays until the send is accepted, so a failure keeps it.
@@ -89,7 +102,8 @@ export function Composer({
   }
 
   const body = dictation.isActive ? (
-    <RecordingBar
+    <DictationField
+      text={text}
       recorder={dictation.recorder}
       isTranscribing={dictation.isTranscribing}
       onCancel={handleCancelDictation}
@@ -99,6 +113,7 @@ export function Composer({
     <ComposerField
       text={text}
       onChangeText={setText}
+      autoFocus={!!initialText}
       placeholder={placeholder}
       canSend={canSend}
       onSend={handleSend}
@@ -140,9 +155,7 @@ export function Composer({
           onRetry={onRetryAttachment}
         />
       ) : null}
-      <View style={[styles.card, scheme === "light" && styles.shadow]}>
-        {dictation.isActive ? <View style={styles.recording}>{body}</View> : body}
-      </View>
+      <View style={[styles.card, scheme === "light" && styles.shadow]}>{body}</View>
     </View>
   );
 }
@@ -166,8 +179,6 @@ const useStyles = createStyles((colors) => ({
     shadowOffset: { width: 0, height: 6 },
     elevation: 4,
   },
-  // The card keeps its height while the recording bar stands in for the text.
-  recording: { minHeight: 104, justifyContent: "flex-end", padding: spacing.sm },
   error: {
     ...type.small,
     color: colors.error,

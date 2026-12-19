@@ -1,3 +1,4 @@
+import ctypes
 import gc
 import logging
 import os
@@ -42,6 +43,10 @@ class AppProcess(ABC):
     # Opens the flag vendor's client before `run`, so no read waits on its
     # first load. A service that never reads a flag opts out.
     reads_feature_flags: ClassVar[bool] = True
+    # How long the process drains its work after SIGTERM before it stops:
+    # `stop` waits that much longer for it to end (an RPC service drains its
+    # calls, `AppService`).
+    drain_seconds: ClassVar[float] = 0
 
     if "forkserver" in get_all_start_methods():
         set_start_method("forkserver", force=True)
@@ -65,6 +70,10 @@ class AppProcess(ABC):
     def service_name(self) -> str:
         return self.__class__.__name__
 
+    def before_threads(self):
+        """Runs in the process before anything in it starts a thread or a connection."""
+        pass
+
     def cleanup(self):
         """
         Implement this method on a subclass to do post-execution cleanup,
@@ -87,6 +96,7 @@ class AppProcess(ABC):
 
             set_service_name(self.service_name)
             logger.info(f"[{self.service_name}] Starting...")
+            self.before_threads()
             if start_flags:
                 initialize_feature_flags()
             self.run()
@@ -166,16 +176,19 @@ class AppProcess(ABC):
             self.execute_run_command(silent)
             return 0
 
-        self.process = Process(
+        process = Process(
             name=self.__class__.__name__,
             target=self.execute_run_command,
             args=(silent,),
             **proc_args,
         )
-        self.process.start()
-        logger.info(f"[{self.service_name}] started with PID {self.process.pid}")
+        process.start()
+        # Kept only once started: stop() terminates the process kept here, and
+        # an unstarted one can't be terminated.
+        self.process = process
+        logger.info(f"[{self.service_name}] started with PID {process.pid}")
 
-        return self.process.pid or 0
+        return process.pid or 0
 
     def stop(self):
         """
@@ -184,25 +197,37 @@ class AppProcess(ABC):
         Both joins are bounded. An unbounded ``join()`` here wedges whoever is
         shutting the service down when the child does not act on the SIGTERM —
         in a test session that is the session fixture's teardown, so the run
-        finishes every test and then never prints its summary line.
+        finishes every test and then never prints its summary line. The first
+        also waits out the process's drain (`drain_seconds`).
         """
         if not self.process:
             return
 
         pid = self.process.pid
+        waited = STOP_TIMEOUT_SECONDS + self.drain_seconds
         self.process.terminate()
-        self.process.join(timeout=STOP_TIMEOUT_SECONDS)
+        self.process.join(timeout=waited)
 
         if self.process.is_alive():
             logger.warning(
                 f"[{self.service_name}] with PID {pid} ignored SIGTERM "
-                f"for {STOP_TIMEOUT_SECONDS}s; killing it"
+                f"for {waited:g}s; killing it"
             )
             self.process.kill()
             self.process.join(timeout=STOP_TIMEOUT_SECONDS)
 
         logger.info(f"[{self.service_name}] with PID {pid} stopped")
         self.process = None
+
+
+def _trim_glibc_heap() -> None:
+    """Ask glibc to return freed startup heap pages to the OS on Linux."""
+    if sys.platform != "linux":
+        return
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
 
 
 def freeze_startup_heap() -> None:
@@ -216,6 +241,7 @@ def freeze_startup_heap() -> None:
     # Collect first: garbage still in the heap would otherwise be frozen in place.
     gc.collect()
     gc.freeze()
+    _trim_glibc_heap()
     logger.info(
         f"[{get_service_name()}] Froze {gc.get_freeze_count()} startup objects "
         f"out of full garbage collections in {time.monotonic() - started:.1f}s"
