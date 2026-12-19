@@ -85,6 +85,20 @@ test("a long text with markdown shows formatted, not as syntax", () => {
   expect(markdown.textContent).not.toContain("##");
 });
 
+test("markdown that would hide part of itself shows as written", () => {
+  // A reference definition renders as nothing: formatted, the person
+  // approving would never see this line of what they approve.
+  const body = `${LONG_MARKDOWN}\n\n[ref]: https://example.com/not-shown-when-formatted`;
+  const { container } = renderBody(body);
+  expect(
+    container.querySelector("[data-slot=field-value-markdown]"),
+  ).toBeNull();
+  expect(
+    container.querySelector("[data-slot=field-value-long-text-content]")
+      ?.textContent,
+  ).toBe(body);
+});
+
 test("formatted text, folded, is cut to three lines by height", () => {
   const { container } = renderBody(LONG_MARKDOWN);
   const content = container.querySelector(

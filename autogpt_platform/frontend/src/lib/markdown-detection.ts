@@ -37,3 +37,45 @@ export function looksLikeMarkdown(text: string): boolean {
   }
   return false;
 }
+
+// Markdown that drops part of its own text when rendered: a link reference
+// or footnote definition (shown nowhere, or only where it is referenced) and
+// a link's or image's title (a tooltip at most).
+const hidingPatterns = [
+  /^ {0,3}\[[^\]\n]{1,200}\]:/mu,
+  /\]\([^)\s]{1,2000}\s+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\))\s*\)/u,
+];
+
+function tableCells(line: string): number {
+  return line
+    .trim()
+    .replace(/^\||(?<!\\)\|$/g, "")
+    .split(/(?<!\\)\|/).length;
+}
+
+function isTableDelimiterRow(line: string): boolean {
+  return /^[\s|:-]+$/.test(line) && line.includes("-") && line.includes("|");
+}
+
+// A table row with more cells than its header loses the extra ones.
+function hasRowWiderThanItsHeader(text: string): boolean {
+  const lines = text.split("\n");
+  for (let i = 0; i + 1 < lines.length; i++) {
+    if (!isTableDelimiterRow(lines[i + 1])) continue;
+    const width = tableCells(lines[i]);
+    for (let j = i + 2; j < lines.length && lines[j].includes("|"); j++) {
+      if (tableCells(lines[j]) > width) return true;
+    }
+  }
+  return false;
+}
+
+// Whether rendering `text` as markdown would show less than all of it. Text
+// someone is asked to approve must show all of itself, so such text stays
+// plain there.
+export function hidesTextWhenRendered(text: string): boolean {
+  return (
+    hidingPatterns.some((pattern) => pattern.test(text)) ||
+    hasRowWiderThanItsHeader(text)
+  );
+}
