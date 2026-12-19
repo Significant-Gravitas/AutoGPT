@@ -205,6 +205,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
         undefined,
         undefined,
         TIMED_SEND,
+        undefined,
       );
     },
   );
@@ -248,6 +249,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
         undefined,
         undefined,
         TIMED_SEND,
+        undefined,
       );
       expect(queueMessage).not.toHaveBeenCalled();
       expect(toast).not.toHaveBeenCalled();
@@ -280,6 +282,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
       undefined,
       undefined,
       TIMED_SEND,
+      undefined,
     );
     expect(queueMessage).not.toHaveBeenCalled();
   });
@@ -340,6 +343,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
       undefined,
       undefined,
       expect.objectContaining({ startedAt: 100, isNewChat: false }),
+      undefined,
     );
     expect(queueMessage).not.toHaveBeenCalled();
   });
@@ -380,6 +384,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
       undefined,
       undefined,
       TIMED_SEND,
+      undefined,
     );
     expect(queueMessage).toHaveBeenCalledWith("second");
     // Both held copies are released: one went out, one is now the

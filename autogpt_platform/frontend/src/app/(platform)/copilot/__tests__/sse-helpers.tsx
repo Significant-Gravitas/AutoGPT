@@ -135,7 +135,7 @@ function Wrapper({
 }
 
 /** Keyed by session as `CopilotPage` mounts it, so creating one remounts it. */
-function SessionKeyedHost() {
+export function SessionKeyedHost() {
   const [sessionId] = useQueryState("sessionId", parseAsString);
   return (
     <CopilotChatHost
@@ -169,6 +169,9 @@ export function renderHost(
     /** Renders this instead of the chat host, e.g. the whole page when a test
      *  needs what the page mounts beside the chat. */
     ui?: ReactElement;
+    /** Keep URL changes the page makes, as a new chat does, while starting
+     *  from `searchParams`. */
+    rememberUrl?: boolean;
   } = {},
 ) {
   server.use(
@@ -225,7 +228,10 @@ export function renderHost(
     : (opts.searchParams ?? `?sessionId=${TEST_SESSION_ID}`);
   return render(opts.strictMode ? <StrictMode>{host}</StrictMode> : host, {
     wrapper: ({ children }) => (
-      <Wrapper searchParams={searchParams} hasMemory={!!opts.newChat}>
+      <Wrapper
+        searchParams={searchParams}
+        hasMemory={!!opts.newChat || !!opts.rememberUrl}
+      >
         {children}
       </Wrapper>
     ),

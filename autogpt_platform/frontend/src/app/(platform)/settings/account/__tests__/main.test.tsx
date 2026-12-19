@@ -1,6 +1,11 @@
 import type { ReactNode } from "react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import {
+  getGetV2GetAutoRoutingMockHandler200,
+  getPutV2SetAutoRoutingSettingMockHandler200,
+} from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import {
   getGetV1GetNotificationPreferencesMockHandler,
   getGetV1GetUserTimezoneMockHandler,
@@ -488,6 +493,53 @@ describe("SettingsPreferencesPage", () => {
     } finally {
       delete (globalThis as { Notification?: unknown }).Notification;
     }
+  });
+
+  test("turns automatic routing off and back on", async () => {
+    const saved: boolean[] = [];
+    setupBaseHandlers();
+    server.use(
+      getGetV2GetAutoRoutingMockHandler200({ available: true, enabled: true }),
+      getPutV2SetAutoRoutingSettingMockHandler200(async ({ request }) => {
+        const { enabled } = (await request.json()) as { enabled: boolean };
+        saved.push(enabled);
+        return { available: true, enabled };
+      }),
+    );
+    const user = userEvent.setup();
+
+    render(<SettingsPreferencesPage />);
+
+    const routing = await screen.findByRole("switch", {
+      name: "Automatic routing",
+    });
+    expect(routing.getAttribute("aria-checked")).toBe("true");
+    await user.click(routing);
+    await waitFor(() =>
+      expect(routing.getAttribute("aria-checked")).toBe("false"),
+    );
+    await user.click(routing);
+    await waitFor(() =>
+      expect(routing.getAttribute("aria-checked")).toBe("true"),
+    );
+    expect(saved).toEqual([false, true]);
+  });
+
+  test("hides automatic routing while it is not available", async () => {
+    setupBaseHandlers();
+    server.use(
+      getGetV2GetAutoRoutingMockHandler200({
+        available: false,
+        enabled: false,
+      }),
+    );
+
+    render(<SettingsPreferencesPage />);
+
+    await screen.findByText("user@example.com");
+    expect(
+      screen.queryByRole("switch", { name: "Automatic routing" }),
+    ).toBeNull();
   });
 
   test("hides the notifications card when settings-notifications is off", async () => {
