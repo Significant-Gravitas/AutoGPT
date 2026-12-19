@@ -1,7 +1,7 @@
 import logging
 import time
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager
 from typing import TYPE_CHECKING, Concatenate, ParamSpec, TypeVar, cast
 
 from prisma.enums import ContentType
@@ -138,6 +138,7 @@ from backend.data.credit import (
     reconcile_stripe_tier_for_user,
     sync_subscription_from_stripe,
 )
+from backend.data.db_errors import tracking_writes
 from backend.data.execution import (
     create_graph_execution,
     get_block_error_stats,
@@ -147,6 +148,7 @@ from backend.data.execution import (
     get_frequently_executed_graphs,
     get_graph_execution,
     get_graph_execution_meta,
+    get_graph_execution_status,
     get_graph_executions,
     get_graph_executions_count,
     get_latest_node_execution,
@@ -158,6 +160,7 @@ from backend.data.execution import (
     set_execution_kv_data,
     update_graph_execution_start_time,
     update_graph_execution_stats,
+    update_graph_execution_status,
     update_node_execution_status,
     update_node_execution_status_batch,
     upsert_execution_input,
@@ -191,7 +194,6 @@ from backend.data.human_review import (
     get_waiting_review_ids_for_execution,
     has_pending_reviews_for_graph_exec,
     process_all_reviews_for_execution,
-    record_gate_approval,
     release_review_claim,
     reopen_review,
     update_review_processed_status,
@@ -370,6 +372,7 @@ class DatabaseManager(AppService):
     async def lifespan(self, app: "FastAPI"):
         async with super().lifespan(app):
             logger.info(f"[{self.service_name}] ⏳ Connecting to Database...")
+            db.bound_pool_wait(db.DATABASE_MANAGER_POOL_WAIT_SECONDS)
             await db.connect()
 
             # Load the block registry before serving. The first RPC that needs a
@@ -402,6 +405,12 @@ class DatabaseManager(AppService):
 
         return await super().health_check()
 
+    def answering_a_call(self) -> AbstractContextManager[None]:
+        """Each call is answered tracking its writes: once one has landed, a
+        busy pool is the call's error rather than "ask again", since sent
+        again the call would write it twice (`db_errors.tracking_writes`)."""
+        return tracking_writes()
+
     @classmethod
     def get_port(cls) -> int:
         return config.database_api_port
@@ -430,6 +439,7 @@ class DatabaseManager(AppService):
     get_schedules_run_since = _(get_schedules_run_since)
     get_graph_execution = _(get_graph_execution)
     get_graph_execution_meta = _(get_graph_execution_meta)
+    get_graph_execution_status = _(get_graph_execution_status)
     create_graph_execution = _(create_graph_execution)
     get_node_execution = _(get_node_execution)
     get_node_executions = _(get_node_executions)
@@ -439,6 +449,7 @@ class DatabaseManager(AppService):
     mark_node_executions_moderated = _(mark_node_executions_moderated)
     update_graph_execution_start_time = _(update_graph_execution_start_time)
     update_graph_execution_stats = _(update_graph_execution_stats)
+    update_graph_execution_status = _(update_graph_execution_status)
     upsert_execution_input = _(upsert_execution_input)
     upsert_execution_output = _(upsert_execution_output)
     get_execution_outputs_by_node_exec_id = _(get_execution_outputs_by_node_exec_id)
@@ -518,7 +529,6 @@ class DatabaseManager(AppService):
     get_waiting_review_ids_for_execution = _(get_waiting_review_ids_for_execution)
     has_pending_reviews_for_graph_exec = _(has_pending_reviews_for_graph_exec)
     process_all_reviews_for_execution = _(process_all_reviews_for_execution)
-    record_gate_approval = _(record_gate_approval)
     release_review_claim = _(release_review_claim)
     reopen_review = _(reopen_review)
     update_review_processed_status = _(update_review_processed_status)
@@ -905,6 +915,7 @@ class DatabaseManager(AppService):
     update_chat_session_title = _(chat_db.update_chat_session_title)
     update_chat_session_llm_route = _(chat_db.update_chat_session_llm_route)
     update_chat_session_autopilot_mode = _(chat_db.update_chat_session_autopilot_mode)
+    update_chat_session_local_folders = _(chat_db.update_chat_session_local_folders)
     update_chat_session_interview_stage = _(chat_db.update_chat_session_interview_stage)
     update_chat_session_interview_ending = _(
         chat_db.update_chat_session_interview_ending
@@ -1084,11 +1095,13 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_latest_node_execution = d.get_latest_node_execution
     get_graph_execution = d.get_graph_execution
     get_graph_execution_meta = d.get_graph_execution_meta
+    get_graph_execution_status = d.get_graph_execution_status
     get_graph_executions = d.get_graph_executions
     get_schedules_run_since = d.get_schedules_run_since
     get_node_execution = d.get_node_execution
     get_node_executions = d.get_node_executions
     update_graph_execution_stats = d.update_graph_execution_stats
+    update_graph_execution_status = d.update_graph_execution_status
     update_node_execution_status = d.update_node_execution_status
     update_node_execution_status_batch = d.update_node_execution_status_batch
     mark_node_executions_moderated = d.mark_node_executions_moderated
@@ -1143,7 +1156,6 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_waiting_card_chat = d.get_waiting_card_chat
     get_waiting_review_ids_for_execution = d.get_waiting_review_ids_for_execution
     process_all_reviews_for_execution = d.process_all_reviews_for_execution
-    record_gate_approval = d.record_gate_approval
     release_review_claim = d.release_review_claim
     reopen_review = d.reopen_review
     update_review_processed_status = d.update_review_processed_status
@@ -1510,6 +1522,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     update_chat_session_title = d.update_chat_session_title
     update_chat_session_llm_route = d.update_chat_session_llm_route
     update_chat_session_autopilot_mode = d.update_chat_session_autopilot_mode
+    update_chat_session_local_folders = d.update_chat_session_local_folders
     update_chat_session_interview_stage = d.update_chat_session_interview_stage
     update_chat_session_interview_ending = d.update_chat_session_interview_ending
     update_chat_session_pinned = d.update_chat_session_pinned

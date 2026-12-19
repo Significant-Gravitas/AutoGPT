@@ -253,7 +253,7 @@ def set_turn_unattended(session: ChatSession, *, scheduled: bool) -> None:
     Nobody is when the scheduler fired the turn, even into the user's own
     chat, or when an automation opened the chat: a scheduled run's own chat, a
     sub-session, a graph's AutoPilot block. A legacy chat without an origin
-    counts as watched, the way ``pauses_irreversible_actions`` reads it.
+    counts as watched.
     """
     _current_turn_unattended.set(scheduled or session.metadata.origin == "automation")
 
@@ -315,7 +315,16 @@ def get_allowed_dirs(sandbox: ExecutorSandbox | None) -> tuple[str, ...]:
     machine.
     """
     if is_local_pc_executor(sandbox) and sandbox.allowed_root:
-        return (sandbox.allowed_root,)
+        # The chat's other folders are allowed too; each one's own session on
+        # the computer still jails its paths to that folder alone.
+        return (
+            sandbox.allowed_root,
+            *(
+                folder.allowed_root
+                for folder in sandbox.folder_shims.values()
+                if folder.allowed_root
+            ),
+        )
     return E2B_ALLOWED_DIRS
 
 

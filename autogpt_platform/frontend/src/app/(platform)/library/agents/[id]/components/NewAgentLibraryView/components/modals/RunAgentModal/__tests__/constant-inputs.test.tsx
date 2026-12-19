@@ -32,7 +32,6 @@ function triggeredAgentWithInputs() {
   return getGetV2GetLibraryAgentResponseMock({
     name: "Watcher",
     has_external_trigger: true,
-    has_sensitive_action: false,
     has_human_in_the_loop: false,
     credentials_input_schema: { properties: {}, required: [] },
     trigger_setup_info: {

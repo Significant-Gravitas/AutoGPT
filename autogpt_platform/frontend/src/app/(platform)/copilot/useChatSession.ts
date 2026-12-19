@@ -481,6 +481,7 @@ export function useChatSession({
           browseID: null,
           directoryRef: null,
           displayPath: null,
+          extraFolders: undefined,
         });
         setExecutionTargetError(message);
         setExecutionTargetPickerOpen(true);
@@ -658,6 +659,15 @@ function sessionExecutionTargetRequest(
     expected_connection_id: target.connectionID,
     browse_id: target.browseID,
     directory_ref: target.directoryRef,
+    // Left out when there are none, so a one-folder chat asks as before.
+    ...(target.extraFolders?.length
+      ? {
+          extra_directories: target.extraFolders.map((folder) => ({
+            browse_id: folder.browseID,
+            directory_ref: folder.directoryRef,
+          })),
+        }
+      : {}),
   };
 }
 
@@ -669,6 +679,11 @@ function readSessionExecutionTarget(metadata?: PublicChatSessionMetadata) {
     kind: "local" as const,
     machine_id: target.machine_id,
     allowed_root: target.allowed_root,
+    // The first folder first. A chat from before folders were added has no
+    // list, and reads as a list of one.
+    folders: target.folders?.length
+      ? target.folders
+      : [{ folder_id: "f0", allowed_root: target.allowed_root }],
   };
 }
 

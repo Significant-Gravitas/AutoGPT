@@ -19,7 +19,13 @@ import sys
 import time
 import uuid
 from asyncio import sleep
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Sequence,
+)
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
@@ -255,6 +261,7 @@ from ..tools.e2b_sandbox import (
     get_or_create_sandbox,
     pause_sandbox_direct,
 )
+from ..local_folders import LocalFolder, folder_target, local_folders
 from ..tools.local_pc_machine import (
     MachineRootGrantRefusedError,
     MachineSessionBinding,
@@ -4989,7 +4996,7 @@ _LOCAL_PC_FOLDER_CHANGED = (
 )
 
 
-async def _setup_local_pc_executor(
+async def _setup_local_folder_executor(
     session_id: str,
     user_id: str | None,
     chat_config: ChatConfig,
@@ -5102,6 +5109,47 @@ async def _setup_local_pc_executor(
     return None
 
 
+async def _setup_local_pc_executor(
+    session_id: str,
+    user_id: str | None,
+    chat_config: ChatConfig,
+    execution_target: LocalExecutionTargetMetadata,
+    extra_folders: Sequence[LocalFolder] = (),
+) -> LocalPCShim | None:
+    """Connect the turn to the chat's first folder, then to the others.
+
+    The first folder is the chat's: without it there is no executor and the
+    turn fails. A folder added later that cannot be reached (the computer
+    refuses its grant, or it never connects) is left out of this turn with a
+    note in the log, so one missing folder does not take the chat's others
+    down.
+    """
+    shim = await _setup_local_folder_executor(
+        session_id, user_id, chat_config, execution_target
+    )
+    if shim is None:
+        return None
+    for folder in extra_folders:
+        try:
+            folder_shim = await _setup_local_folder_executor(
+                folder.session_id,
+                user_id,
+                chat_config,
+                folder_target(execution_target, folder),
+            )
+        except MachineRootGrantRefusedError:
+            folder_shim = None
+        if folder_shim is None:
+            logger.warning(
+                "[LocalPC] [%s] Folder %s is unavailable this turn",
+                session_id[:12],
+                folder.folder_id,
+            )
+            continue
+        shim.add_folder_shim(folder.folder_id, folder_shim)
+    return shim
+
+
 async def _detach_turn_local_executor(
     shim: LocalPCShim,
     session: ChatSession,
@@ -5139,7 +5187,9 @@ async def _detach_turn_local_executor_unshielded(
             chat_config.local_pc_executor_oauth_client_id,
             target.machine_id,
         )
-        await detach_machine_session(presence, session.session_id)
+        for folder in local_folders(session.session_id, session.metadata):
+            if folder.is_primary or folder.folder_id in shim.folder_shims:
+                await detach_machine_session(presence, folder.session_id)
     except Exception:
         logger.warning(
             "[LocalPC] [%s] Failed to detach idle session",
@@ -5722,7 +5772,15 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             if execution_target.kind == "local":
                 try:
                     e2b_sandbox = await _setup_local_pc_executor(
-                        session_id, user_id, config, execution_target
+                        session_id,
+                        user_id,
+                        config,
+                        execution_target,
+                        [
+                            folder
+                            for folder in local_folders(session_id, session.metadata)
+                            if not folder.is_primary
+                        ],
                     )
                 except MachineRootGrantRefusedError:
                     local_pc_folder_refused = True
@@ -6164,6 +6222,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 platform=e2b_sandbox.platform,
                 arch=e2b_sandbox.arch,
                 allowed_root=e2b_sandbox.allowed_root,
+                extra_roots=[
+                    folder.allowed_root
+                    for folder in e2b_sandbox.folder_shims.values()
+                    if folder.allowed_root
+                ],
             )
         elif not use_e2b and sdk_cwd:
             env_ctx_content = f"working_dir: {sdk_cwd}"
