@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import get_args
@@ -215,6 +216,76 @@ async def test_notice_uses_shared_notification_queue(trial, outcome):
     assert track.call_count == int(outcome == "sent")
     if outcome == "sent":
         assert track.call_args.args[0] == "trial_started"
+
+
+async def _never_answers(user_id: str) -> bool | None:
+    await asyncio.Event().wait()
+    return True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["fails", "hangs"])
+async def test_a_trial_event_sent_to_meta_carries_false_when_the_answer_cant_be_read(
+    trial, stored_marketing_consent, monkeypatch, read
+):
+    # The event PostHog forwards to Meta Ads re-asserts the account's
+    # marketing answer; one that can't be read, or not before Stripe's webhook
+    # would wait too long, goes as false, never as none.
+    if read == "fails":
+        stored_marketing_consent.side_effect = RuntimeError("database manager down")
+    else:
+        monkeypatch.setattr(notices, "MARKETING_CONSENT_READ_TIMEOUT_S", 0.05)
+        stored_marketing_consent.side_effect = _never_answers
+    raw = {
+        "id": trial.subscription_id,
+        "customer": trial.customer_id,
+        "status": "trialing",
+        "trial_end": int(trial.ends_at.timestamp()),
+        "metadata": {
+            "trial_enrollment_id": trial.id,
+            "user_id": trial.user_id,
+            "trial_checkout_attempt": str(trial.checkout_attempt),
+        },
+    }
+    with (
+        patch.object(notices, "stripe_call", AsyncMock(return_value=raw)),
+        patch.object(
+            notices,
+            "credit_db",
+            return_value=MagicMock(
+                get_subscription_trial=AsyncMock(return_value=trial)
+            ),
+        ),
+        patch.object(
+            notices,
+            "user_db",
+            return_value=MagicMock(
+                get_user_by_id=AsyncMock(
+                    return_value=SimpleNamespace(
+                        id=trial.user_id,
+                        name="Sam",
+                        email="sam@example.com",
+                        marketing_opt_out_at=None,
+                        timezone="America/Chicago",
+                    )
+                )
+            ),
+        ),
+        patch.object(notices, "claim_once", AsyncMock(return_value=True)),
+        patch.object(notices, "release_claim", AsyncMock()),
+        patch.object(
+            notices,
+            "queue_notification_async",
+            AsyncMock(return_value=NotificationResult(success=True)),
+        ),
+        patch.object(notices, "_track_billing_event") as track,
+    ):
+        assert await notices.notify_trial(raw, "started")
+
+    stored_marketing_consent.assert_awaited_once_with(trial.user_id)
+    [(event, distinct_id, properties)] = [call.args for call in track.call_args_list]
+    assert (event, distinct_id) == ("trial_started", trial.user_id)
+    assert properties["$set"] == {"marketing_consent": False}
 
 
 def test_every_trial_notice_kind_has_the_analytics_plan_event_name():

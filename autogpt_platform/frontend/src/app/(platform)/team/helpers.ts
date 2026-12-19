@@ -14,6 +14,7 @@ import { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflow
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { CopilotSkillInfo } from "@/app/api/__generated__/models/copilotSkillInfo";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import { creditsToUsdLabel } from "@/lib/credits";
 
 /** Section headings sit outside the cards, so they need the cards' own content
  *  inset (1px border-box padding + p-4, matching AutopilotCard's p-5) to line
@@ -162,6 +163,19 @@ export function getLastRun(expert: Expert) {
 export function getWeeklySpend(expert: Expert) {
   if (expert.weekly_budget == null || expert.weekly_budget <= 0) return null;
   return { spent: expert.weekly_spend ?? 0, budget: expert.weekly_budget };
+}
+
+/** What the card says about this week's spend. With a budget it is "spent /
+ *  budget"; without one the spend still shows ("$2 this week, no cap") so a
+ *  missing or switched-off limit never hides what an expert costs. */
+export function getWeeklySpendLabel(expert: Expert) {
+  const budgeted = getWeeklySpend(expert);
+  if (budgeted) {
+    return `${creditsToUsdLabel(budgeted.spent)} / ${creditsToUsdLabel(budgeted.budget)}`;
+  }
+  const spent = expert.weekly_spend ?? 0;
+  if (spent > 0) return `${creditsToUsdLabel(spent)} this week, no cap`;
+  return "No budget";
 }
 
 export type ExpertRosterStatus = "idle" | "working" | "needs-you";

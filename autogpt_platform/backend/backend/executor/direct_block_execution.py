@@ -27,6 +27,8 @@ import time
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
+from pydantic_core import PydanticUndefined
+
 from backend.data.block import BlockInput
 from backend.executor import direct_block_run_parent
 from backend.executor.direct_block_run_parent import (
@@ -41,6 +43,7 @@ from backend.util.exceptions import BlockExecutionError, BlockUnknownError
 
 if TYPE_CHECKING:
     from backend.blocks._base import AnyBlockSchema
+    from backend.data.model import CredentialsFieldInfo
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +86,70 @@ class DirectBlockExecutionBusyError(DirectBlockExecutionLimitError):
             self,
             "Block execution is temporarily unavailable; please try again later.",
         )
+
+
+class DirectBlockNeedsCredentialsError(Exception):
+    """The block needs a credential for this input, and a direct run passes none.
+
+    Raised before the run is charged, so a call that can't work costs nothing.
+    """
+
+    def __init__(self, block_id: str):
+        super().__init__(
+            f"Block #{block_id} needs credentials, which a direct block run "
+            "can't use. Run it inside a workflow or through Otto."
+        )
+
+
+def check_direct_block_credentials(
+    block: "AnyBlockSchema", input_data: BlockInput
+) -> None:
+    """Refuse a block that needs a credential for *input_data*.
+
+    The block-execute routes pass no credentials, so such a block always fails,
+    and only after it was charged. A field needs a credential when it is
+    required, or when the selection it is discriminated by (the input's, or the
+    schema default) isn't credential-free: an Ollama model on the LLM blocks
+    runs without one. A picker field (Google Drive) always does. A field the
+    block reads from its own input (``credential_reference_only``) never does.
+
+    Raises:
+        DirectBlockNeedsCredentialsError: A field needs a credential.
+    """
+    schema = block.input_schema
+    required = schema.get_required_fields()
+    for field_name, field_info in schema.get_credentials_fields_info().items():
+        if field_info.credential_reference_only:
+            # The block reads this one from its input (AutoPilot's ChatGPT
+            # connection), so a direct run passes it as it does any input.
+            needed = False
+        elif field_info.is_auto_credential:
+            needed = True  # Block._execute refuses a picker without one.
+        elif field_name in required:
+            needed = True
+        elif field_info.discriminator and field_info.discriminator_mapping:
+            needed = _selection_requires_credentials(block, field_info, input_data)
+        else:
+            needed = False  # An optional credential: the block runs without it.
+        if needed:
+            raise DirectBlockNeedsCredentialsError(block.id)
+
+
+def _selection_requires_credentials(
+    block: "AnyBlockSchema",
+    field_info: "CredentialsFieldInfo",
+    input_data: BlockInput,
+) -> bool:
+    discriminator = field_info.discriminator or ""
+    value = input_data.get(discriminator)
+    if value is None:
+        field = block.input_schema.model_fields.get(discriminator)
+        if field is not None and field.default is not PydanticUndefined:
+            value = field.default
+    try:
+        return field_info.requires_credentials(value)
+    except TypeError:  # An unhashable selection is invalid input; refuse it.
+        return True
 
 
 _runs_per_user: dict[str, int] = defaultdict(int)
