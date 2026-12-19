@@ -2,8 +2,10 @@
 
 import { redactURLSecrets } from "@/lib/url-secrets";
 import { isCopilotPathname } from "@/lib/utils";
-import { isConsentManagerConfigured } from "@/services/consent/consent";
-import { useConsent } from "@/services/consent/useConsent";
+import {
+  useConsent,
+  useConsentManagerConfigured,
+} from "@/services/consent/useConsent";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { environment } from "../environment";
@@ -11,6 +13,7 @@ import { resolveAnalyticsLoading } from "./loading-policy";
 
 export function useSetupAnalytics(host: string) {
   const consent = useConsent();
+  const isConsentManaged = useConsentManagerConfigured();
   const pathname = usePathname();
   // The query too, because a page that arrives with a credential strips it with
   // `router.replace(pathname)`, which leaves the path where it was.
@@ -23,7 +26,7 @@ export function useSetupAnalytics(host: string) {
   const { googleTag, dataFast } = resolveAnalyticsLoading({
     host,
     isLocal: environment.isLocal(),
-    isConsentManaged: isConsentManagerConfigured(),
+    isConsentManaged,
     consent,
     pageHoldsCredential: holdsCredential,
   });

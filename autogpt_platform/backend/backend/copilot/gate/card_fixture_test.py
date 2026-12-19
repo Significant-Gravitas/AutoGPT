@@ -17,7 +17,6 @@ from backend.blocks.google.gmail import GmailSendBlock
 from backend.blocks.google.sheets import GoogleSheetsUpdateRowBlock
 from backend.blocks.http import SendWebRequestBlock
 from backend.copilot.constants import step_card_id
-from backend.copilot.gate import Ruling
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.review import (
     WorkflowStep,
@@ -26,7 +25,6 @@ from backend.copilot.gate.review import (
     review_payload,
 )
 from backend.copilot.gate.subject import block_subject, workflow_subject
-from backend.copilot.gate.workflow import step_card_payload, step_subject
 from backend.data.graph import GraphModel, NodeModel
 
 FIXTURE = (
@@ -220,7 +218,10 @@ def _workflow_card() -> dict[str, Any]:
 
 
 def _workflow_step_card() -> dict[str, Any]:
-    """A Gmail Send step of a workflow Otto started, parked on its own review."""
+    """A Gmail Send step of a workflow Otto started, parked on its own review.
+
+    Steps no longer pause, so the gate opens no new card like this; one opened
+    before still shows until it is answered."""
     send = GmailSendBlock()
     inputs = dict(_BLOCKS[0][2])
     step = WorkflowStep(
@@ -230,14 +231,18 @@ def _workflow_step_card() -> dict[str, Any]:
         graph_version=1,
         name="Morning digest",
     )
-    subject = step_subject(send, inputs, step.name)
-    payload = step_card_payload(
-        send,
-        inputs,
-        step,
-        Ruling(run=False, reason=subject.reason, reason_kind="subject"),
+    subject = block_subject(send, inputs, priced=False).model_copy(
+        update={"reason": f"A step of {step.name}, which reaches outside the platform."}
+    )
+    payload = review_payload(
+        "workflow_step",
+        {"input": inputs},
+        subject,
+        reason=subject.reason,
+        reason_kind="subject",
         mode="auto",
         turn=1,
+        workflow=step,
     )
     review_id = step_card_id("user-1", step.node_exec_id)
     return {
