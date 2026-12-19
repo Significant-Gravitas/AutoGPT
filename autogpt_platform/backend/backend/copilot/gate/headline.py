@@ -47,6 +47,8 @@ _ASK: dict[str, tuple[str, tuple[str, ...]]] = {
     "delete_skill": ("Delete skill", ("name",)),
     "delete_workspace_file": ("Delete workspace file", ("path",)),
     "memory_forget_confirm": ("Forget memories", ()),
+    "fal_models": ("Use a Fal model", ("model_id",)),
+    "replicate_models": ("Use a Replicate model", ("model_id",)),
     # The card names the block or workflow from the call's subject instead.
     "run_capability": ("Run a block", ()),
     "run_agent": ("Run a workflow", ()),

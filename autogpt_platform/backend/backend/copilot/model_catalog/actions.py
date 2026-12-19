@@ -24,12 +24,20 @@ class CatalogInput(BaseModel):
         description="Step in the model request."
     )
     query: str = Field("", description="Task or model keywords for search.")
-    model_id: str = Field("", description="ID from search for describe or prepare.")
+    model_id: str = Field(
+        "",
+        description="ID from search for describe or prepare.",
+        json_schema_extra={"entity": None},
+    )
     inputs: dict[str, Any] = Field(
         default_factory=dict,
         description="For prepare, match the model schema. Use workspace:// for files.",
     )
-    request_id: str = Field("", description="ID from prepare for run or status.")
+    request_id: str = Field(
+        "",
+        description="ID from prepare for run or status.",
+        json_schema_extra={"entity": None},
+    )
 
 
 async def dispatch(jobs: Jobs, data: CatalogInput) -> Schema:

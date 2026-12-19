@@ -13,6 +13,18 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     running: "Updating tasks",
     done: "Updated tasks",
   },
+  fal_models: {
+    category: "integration",
+    running: "Using Fal",
+    done: "Used Fal",
+    subject: (input) => quoted(input, "model_id"),
+  },
+  replicate_models: {
+    category: "integration",
+    running: "Using Replicate",
+    done: "Used Replicate",
+    subject: (input) => quoted(input, "model_id"),
+  },
   web_search: {
     category: "web",
     running: "Searching the web for",
