@@ -6,9 +6,63 @@ interface MarkdownNode {
   type: string;
   children?: MarkdownNode[];
   title?: string | null;
+  lang?: string | null;
   meta?: string | null;
   align?: unknown[] | null;
 }
+
+// A code block's language shows only as a class on its code. A language name
+// there costs nothing, but anything else (an address, say) would be text the
+// rendering hides, so only these names keep a code block formatted.
+const LANGUAGES = new Set([
+  "bash",
+  "c",
+  "cpp",
+  "cs",
+  "csharp",
+  "css",
+  "csv",
+  "diff",
+  "dockerfile",
+  "go",
+  "graphql",
+  "html",
+  "ini",
+  "java",
+  "javascript",
+  "js",
+  "json",
+  "jsonc",
+  "jsx",
+  "kotlin",
+  "markdown",
+  "md",
+  "php",
+  "plaintext",
+  "powershell",
+  "ps1",
+  "py",
+  "python",
+  "rb",
+  "ruby",
+  "rs",
+  "rust",
+  "scss",
+  "sh",
+  "shell",
+  "sql",
+  "swift",
+  "text",
+  "toml",
+  "ts",
+  "tsx",
+  "txt",
+  "typescript",
+  "xml",
+  "yaml",
+  "yml",
+  "zsh",
+]);
 
 // Whether rendering `text` as markdown would show less than all of it. Text
 // someone is asked to approve must show all of itself, so such text stays
@@ -30,8 +84,8 @@ export function hidesTextWhenRendered(text: string): boolean {
 
 // What the rendering drops: a link reference or footnote definition (shown
 // nowhere, or only where it is referenced), a link's or image's title (a
-// tooltip at most), a code block's words after its language, and the cells of
-// a table row past its header's count.
+// tooltip at most), a code block's words after its language or anything in
+// place of a language, and the cells of a table row past its header's count.
 function hidesItself(node: MarkdownNode): boolean {
   switch (node.type) {
     case "definition":
@@ -41,7 +95,10 @@ function hidesItself(node: MarkdownNode): boolean {
     case "image":
       return Boolean(node.title);
     case "code":
-      return Boolean(node.meta);
+      return (
+        Boolean(node.meta) ||
+        (!!node.lang && !LANGUAGES.has(node.lang.toLowerCase()))
+      );
     case "table": {
       const width = node.align?.length ?? 0;
       return (node.children ?? []).some(

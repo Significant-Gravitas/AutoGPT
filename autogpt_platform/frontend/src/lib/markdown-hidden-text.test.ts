@@ -43,6 +43,14 @@ describe("hidesTextWhenRendered", () => {
       "a tilde code block's words after its language",
       "~~~js secret-note\nconst a = 1;\n~~~",
     ],
+    [
+      "an address in place of a code block's language",
+      "```https://example.com/hidden\nconst a = 1;\n```",
+    ],
+    [
+      "a word that is no language in place of a code block's language",
+      "~~~secret-note\nconst a = 1;\n~~~",
+    ],
     ["a wider row after a row with no pipes", "a|b\n-|-\nc\nd|e|f"],
     ["a wider row under a delimiter row with no pipes", "| a |\n:-\n| 1 | 2 |"],
     ["a wider row in lines ended by carriage returns", "a|b\r-|-\r1|2|3"],
@@ -65,6 +73,11 @@ describe("hidesTextWhenRendered", () => {
       ].join("\n"),
     ],
     ["a code block that names only its language", "```ts\nconst a = 1;\n```"],
+    [
+      "a code block whose language is written in capitals",
+      "```TypeScript\nconst a = 1;\n```",
+    ],
+    ["a code block that names no language", "```\nconst a = 1;\n```"],
     // Raw HTML shows as written, in a table cell as anywhere.
     ["raw HTML", "| a | b |\n| - | - |\n| <!-- note --> | 2 |"],
     ["a row shorter than its header", "| a | b |\n| - | - |\n| 1 |"],

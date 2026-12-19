@@ -90,10 +90,15 @@ test.each([
   // approving would never see this line of what they approve.
   ["a reference definition", "[ref]: https://example.com/hidden"],
   ["a reference definition in a quote", "> [ref]: https://example.com/hidden"],
-  // A code block shows its code, never the words after its language.
+  // A code block shows its code, never the words after its language or what
+  // stands in place of one.
   [
     "words after a code block's language",
     "```js not shown when formatted\nconst a = 1;\n```",
+  ],
+  [
+    "an address in place of a code block's language",
+    "```https://example.com/hidden\nconst a = 1;\n```",
   ],
 ])("markdown with %s shows as written", (_, ending) => {
   const body = `${LONG_MARKDOWN}\n\n${ending}`;
