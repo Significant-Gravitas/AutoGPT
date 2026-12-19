@@ -1165,7 +1165,9 @@ async def test_a_run_out_of_time_stops_inside_a_customer_and_the_next_run_goes_o
         payments = fake_stripe.payments_charged(account.customer)
         await _past_the_grace(account.id)
         before = await UserCredit().get_credits(account.id)
-        cut = (await _runs_with_no_time(account.id, active=1))[-1]
+        since = len(caplog.records)
+        runs = await _runs_with_no_time(account.id, active=1)
+        cut = runs[-1]
         at_the_cut = await _states(account.id, payments)
         left = [t.transactionKey for t in await _top_ups(account.id) if not t.isActive]
         level, said = _last_run_alert(caplog)
@@ -1174,9 +1176,12 @@ async def test_a_run_out_of_time_stops_inside_a_customer_and_the_next_run_goes_o
             "at the cut": at_the_cut,
             "the cut run": {
                 "left some unreached": cut.not_reached >= 1,
-                "errors": cut.errors,
+                "failures not logged for a user": _failures_not_logged(
+                    runs, caplog, since
+                ),
+                "the job failed for it": _job_failed_for(caplog, account),
                 "said so": "not reached this run" in said,
-                "not checked": _not_checked(said),
+                "not checked": [k for k in _not_checked(said) if account.id in k],
                 "for a person": "need a person" in said,
                 "level": level,
             },
@@ -1192,7 +1197,8 @@ async def test_a_run_out_of_time_stops_inside_a_customer_and_the_next_run_goes_o
         "at the cut": ["active, keyed by its payment", "inactive, keyed as the top-up"],
         "the cut run": {
             "left some unreached": True,
-            "errors": 0,
+            "failures not logged for a user": 0,
+            "the job failed for it": False,
             "said so": True,
             "not checked": left,
             "for a person": True,
@@ -1231,7 +1237,7 @@ async def test_newer_customers_using_up_every_run_cannot_keep_an_older_paid_top_
         crowd_ledger = await _ledger(crowd.id)
         before = await UserCredit().get_credits(payer.id)
         mark = fake_stripe.mark()
-        await _runs_with_no_time(payer.id, active=1)
+        finished = (await _runs_with_no_time(payer.id, active=1))[-1]
         level, said = _last_run_alert(caplog)
         outcome = {
             "payer": (
@@ -1245,8 +1251,17 @@ async def test_newer_customers_using_up_every_run_cannot_keep_an_older_paid_top_
                 "says the next run starts with the rest": (
                     "not reached this run; the next run starts with them" in said
                 ),
-                "for a person": "need a person" in said,
-                "level": level,
+                "names either for a person": any(
+                    account.id in k
+                    for k in [
+                        *(n.transaction_key for n in finished.needs_attention),
+                        *finished.unchecked,
+                    ]
+                    for account in (crowd, payer)
+                ),
+                "its alert is as its findings call for": _the_alert_fits(
+                    finished, level, said
+                ),
             },
         }
     finally:
@@ -1261,8 +1276,8 @@ async def test_newer_customers_using_up_every_run_cannot_keep_an_older_paid_top_
         "the run that finished it": {
             "names it": [payment_id],
             "says the next run starts with the rest": True,
-            "for a person": False,
-            "level": "WARNING",
+            "names either for a person": False,
+            "its alert is as its findings call for": True,
         },
     }
 
@@ -1302,7 +1317,7 @@ async def test_a_run_out_of_time_while_listing_a_customers_payments_leaves_its_t
             ahead[0] = 61  # Past the run's budget, whenever the run began.
         finally:
             fake_stripe.release()
-            await asyncio.wait_for(run, 120)
+            summary = await asyncio.wait_for(run, 120)
         level, said = _last_run_alert(caplog)
         cut = {
             "held": held,
@@ -1312,7 +1327,17 @@ async def test_a_run_out_of_time_while_listing_a_customers_payments_leaves_its_t
             "says the next run starts with the rest": (
                 "not reached this run; the next run starts with them" in said
             ),
-            "level": level,
+            "names either for a person": any(
+                account.id in k
+                for k in [
+                    *(n.transaction_key for n in summary.needs_attention),
+                    *summary.unchecked,
+                ]
+                for account in (older, newer)
+            ),
+            "its alert is as its findings call for": _the_alert_fits(
+                summary, level, said
+            ),
         }
         before = await UserCredit().get_credits(older.id)
         await reconcile_paid_top_ups()
@@ -1331,7 +1356,8 @@ async def test_a_run_out_of_time_while_listing_a_customers_payments_leaves_its_t
         "older untouched": True,
         "the job failed for older": False,
         "says the next run starts with the rest": True,
-        "level": "WARNING",
+        "names either for a person": False,
+        "its alert is as its findings call for": True,
     }
     assert next_run == {"older": ["active, keyed by its payment"], "credited": TOP_UP}
 
@@ -1538,6 +1564,7 @@ async def test_a_run_whose_first_customers_last_page_ends_late_still_finishes_on
         await _start_the_next_run_with(account)
         ahead = _a_clock_the_test_moves(monkeypatch)
         fake_stripe.hold_later_pages(account.customer)
+        since = len(caplog.records)
         run = asyncio.create_task(reconcile_paid_top_ups(budget_seconds=60))
         try:
             held = await asyncio.to_thread(fake_stripe.wait_until_a_read_is_held)
@@ -1554,8 +1581,11 @@ async def test_a_run_whose_first_customers_last_page_ends_late_still_finishes_on
             "at the cut": at_the_cut,
             "the cut run": {
                 "pages listed": fake_stripe.pages_listed(account.customer)[:2],
-                "errors": cut.errors,
-                "not checked": _not_checked(said),
+                "failures not logged for a user": _failures_not_logged(
+                    [cut], caplog, since
+                ),
+                "the job failed for it": _job_failed_for(caplog, account),
+                "not checked": [k for k in _not_checked(said) if account.id in k],
                 "level": level,
             },
             "at the end": await _states(account.id, payments),
@@ -1571,7 +1601,8 @@ async def test_a_run_whose_first_customers_last_page_ends_late_still_finishes_on
         "at the cut": ["active, keyed by its payment", "inactive, keyed as the top-up"],
         "the cut run": {
             "pages listed": ["first", "next"],
-            "errors": 0,
+            "failures not logged for a user": 0,
+            "the job failed for it": False,
             "not checked": left,
             "level": "ERROR",
         },
@@ -1729,7 +1760,9 @@ async def test_a_top_up_that_charged_nothing_is_no_work_for_the_job(
             "the job failed for them": [
                 name for name, a in accounts.items() if _job_failed_for(caplog, a)
             ],
-            "the run's alert": _last_run_alert(caplog)[0],
+            "its alert is as its findings call for": _the_alert_fits(
+                summary, *_last_run_alert(caplog)
+            ),
         }
         listed = {
             n: len(fake_stripe.pages_listed(a.customer)) for n, a in accounts.items()
@@ -1768,7 +1801,7 @@ async def test_a_top_up_that_charged_nothing_is_no_work_for_the_job(
         },
         "named for a person": [],
         "the job failed for them": [],
-        "the run's alert": "WARNING",
+        "its alert is as its findings call for": True,
     }
     assert second == {
         "pages listed": {"dead card": 0, "no card": 0, "processing": 0},
@@ -1825,19 +1858,19 @@ async def test_a_top_up_needing_a_person_is_named_once(
         {
             "named": [(first_key, reason)],
             "listed its payments": True,
-            "left for a person": 0,
+            "left to a person": 1,
             "failed": False,
         },
         {
             "named": [],
             "listed its payments": False,
-            "left for a person": 1,
+            "left to a person": 1,
             "failed": False,
         },
         {
             "named": [(second_key, reason)],
             "listed its payments": True,
-            "left for a person": 1,
+            "left to a person": 2,
             "failed": False,
         },
     ]
@@ -1879,9 +1912,14 @@ async def test_a_run_whose_stopping_place_is_not_kept_does_not_promise_it(
         for account in accounts.values():
             await _delete(account)
 
+    ours = [
+        a
+        for a in cut.activated
+        if any(account.id in a.transaction_key for account in accounts.values())
+    ]
     assert {
-        "the cut run": (len(cut.activated), cut.not_reached > 0, cut.resume_saved),
-        "its alert": level,
+        "the cut run": (len(ours), cut.not_reached > 0, cut.resume_saved),
+        "its alert is as its findings call for": _the_alert_fits(cut, level, said),
         "says the next run may start from the top": (
             "where it stopped could not be saved, so the next run may start from"
             " the top" in said
@@ -1890,7 +1928,7 @@ async def test_a_run_whose_stopping_place_is_not_kept_does_not_promise_it(
         "balances": balances,
     } == {
         "the cut run": (1, True, False),
-        "its alert": "WARNING",
+        "its alert is as its findings call for": True,
         "says the next run may start from the top": True,
         "promises where it starts": False,
         "balances": [TOP_UP - COST + TOP_UP] * 2,
@@ -1907,9 +1945,9 @@ async def test_a_run_with_a_backlog_alerts_in_one_message_discord_takes(
 ):
     """Forty paid top-ups left inactive, each on its own account, and five
     that two payments name: one run activates the forty and names the five.
-    Its alert names the five first and fits one Discord message (under 2,000
-    characters), ending with how many more lines there are, which the log
-    holds."""
+    Its alert names the five before any activation and fits one Discord
+    message (under 2,000 characters), saying after the lines it shows how many
+    more there are, which the log holds."""
     caplog.set_level(logging.INFO, logger=REPORT_LOGGER)
     paid = {f"paid {n}": await _an_account() for n in range(40)}
     stuck = [await _an_account() for _ in range(5)]
@@ -1931,20 +1969,32 @@ async def test_a_run_with_a_backlog_alerts_in_one_message_discord_takes(
         for account in [*paid.values(), *stuck]:
             await _delete(account)
 
-    lines = alert.splitlines()
-    ends_with_more = lines[-1].startswith("- and ") and lines[-1].endswith(
-        " more; see the logs for reconcile_paid_top_ups"
+    # The alert's lines after its title: one per top-up shown, then how many
+    # more, then any lines about the run as a whole.
+    lines = alert.splitlines()[1:]
+    shown = [n for n, line in enumerate(lines) if line.startswith("- `")]
+    more = [
+        n
+        for n, line in enumerate(lines)
+        if line.startswith("- and ")
+        and line.endswith(" more; see the logs for reconcile_paid_top_ups")
+    ]
+    activations = [n for n, line in enumerate(lines) if " paid by `" in line]
+    ours_named = [
+        next((n for n, line in enumerate(lines) if key in line), len(lines))
+        for key in named
+    ]
+    counted = len(shown) + int(lines[more[0]].split()[2]) if len(more) == 1 else None
+    found = (
+        len(summary.activated) + len(summary.needs_attention) + len(summary.unchecked)
     )
-    more = int(lines[-1].split()[2]) if ends_with_more else 0
-    shown = len(lines) - 1 - ends_with_more
     assert {
         "under Discord's limit": len(alert) < 2000,
-        "ends with how many more": ends_with_more,
-        "names the five first": [
-            any(key in line for key in named) for line in lines[1:6]
-        ],
-        "shown and counted": shown + more
-        == len(summary.activated) + len(summary.needs_attention),
+        "says how many more, after the lines it shows": len(more) == 1
+        and more[0] > max(shown, default=-1),
+        "names the five before any activation": max(ours_named)
+        < min(activations, default=len(lines)),
+        "shown and counted": counted == found,
         "each activated one in the alert or the log": all(
             a.transaction_key in alert or a.transaction_key in logged
             for a in summary.activated
@@ -1952,8 +2002,8 @@ async def test_a_run_with_a_backlog_alerts_in_one_message_discord_takes(
         "balances": balances,
     } == {
         "under Discord's limit": True,
-        "ends with how many more": True,
-        "names the five first": [True] * 5,
+        "says how many more, after the lines it shows": True,
+        "names the five before any activation": True,
         "shown and counted": True,
         "each activated one in the alert or the log": True,
         "balances": {TOP_UP - COST + TOP_UP},
@@ -2183,7 +2233,7 @@ async def _a_run_about(
 ) -> dict[str, Any]:
     """A run of the job, and what it did about *account*: the top-ups it
     named for a person and why, whether it listed its payments, how many of
-    its top-ups it left to a person named before, and whether it failed."""
+    its top-ups are now left to a person, and whether it failed."""
     listed = len(fake.pages_listed(account.customer))
     summary = await reconcile_paid_top_ups()
     keys = {t.transactionKey for t in await _top_ups(account.id)}
@@ -2194,7 +2244,9 @@ async def _a_run_about(
             if n.transaction_key in keys
         ],
         "listed its payments": len(fake.pages_listed(account.customer)) > listed,
-        "left for a person": summary.left_for_a_person,
+        "left to a person": len(
+            await top_up_reconciliation_run.named_before(account.id)
+        ),
         "failed": _job_failed_for(caplog, account),
     }
 
@@ -2674,6 +2726,36 @@ def _job_failed_for(caplog: pytest.LogCaptureFixture, account: Account) -> bool:
     gave up on does."""
     failed = f"reconcile_paid_top_ups: failed for user {account.id[:8]}"
     return any(failed in r.getMessage() for r in caplog.records)
+
+
+def _the_alert_fits(summary: TopUpReconciliationSummary, level: str, said: str) -> bool:
+    """Whether a run's alert, at *level* and saying *said*, is as its whole
+    run's findings call for: at ERROR, saying some need a person, exactly
+    when something does (a failure, a top-up named for a person, one not
+    checked). Other tests' customers can't make this false."""
+    needs_a_person = bool(
+        summary.needs_attention or summary.errors or summary.unchecked
+    )
+    return (level, "need a person" in said) == (
+        "ERROR" if needs_a_person else "WARNING",
+        needs_a_person,
+    )
+
+
+def _failures_not_logged(
+    runs: list[TopUpReconciliationSummary],
+    caplog: pytest.LogCaptureFixture,
+    since: int,
+) -> int:
+    """How many of the failures *runs* counted were not logged for a user
+    (`caplog.records` from *since* on): a run out of time is no failure, so
+    none."""
+    logged = [
+        r
+        for r in caplog.records[since:]
+        if "reconcile_paid_top_ups: failed for user" in r.getMessage()
+    ]
+    return sum(run.errors for run in runs) - len(logged)
 
 
 def _last_run_alert(caplog: pytest.LogCaptureFixture) -> tuple[str, str]:
