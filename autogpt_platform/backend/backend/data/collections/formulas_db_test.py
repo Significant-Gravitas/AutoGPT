@@ -432,6 +432,31 @@ async def test_a_formula_collection_made_during_a_retype_of_its_source_waits_for
             )
 
 
+async def test_a_formula_collection_whose_link_target_is_deleted_meanwhile_is_refused(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    """Vendors is deleted after the create resolved its link to it and before
+    the create's formulas are checked."""
+    vendors = [FieldSpec(name="employees", type=NUMBER)]
+    await db.create_collection(user_id, "Vendors", vendors, writer=OWNER)
+
+    with pytest.raises(CollectionError, match="no longer exists"):
+        async with _racing(
+            monkeypatch,
+            "lock_schema_changes",
+            lambda: db.delete_collection(user_id, "Vendors"),
+        ):
+            await db.create_collection(
+                user_id,
+                "Accounts",
+                [
+                    FieldSpec(name="vendor", type=LINK, target="Vendors"),
+                    _formula("double", "vendor.employees * 2"),
+                ],
+                writer=OWNER,
+            )
+
+
 async def test_a_collection_deleted_while_a_formula_on_it_is_added_refuses_one(
     user_id: str, monkeypatch: pytest.MonkeyPatch
 ):

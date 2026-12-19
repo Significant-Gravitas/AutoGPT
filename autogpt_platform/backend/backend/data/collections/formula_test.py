@@ -156,6 +156,7 @@ def test_a_formula_checks_and_takes_the_type_it_gives(expression: str, kind: Fie
         (" + ".join(["1"] * 26), "at most 50 parts"),
         ("(" * 21 + "1" + ")" * 21, "nests brackets at most 20 deep"),
         ("   ", "can't be empty"),
+        ("true\fand false", "control character"),
     ],
 )
 def test_a_formula_is_refused_saying_why(expression: str, problem: str):

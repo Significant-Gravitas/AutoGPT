@@ -25,9 +25,13 @@ export function useCollectionView(collectionID: string) {
     query: {
       retry: false,
       select: okData,
-      // A changed formula is worked out in the background, for this page or another.
+      // A changed formula is worked out in the background, for this page or another;
+      // a 404 ends it, whatever the data it last held said.
       refetchInterval: (query) =>
-        okData(query.state.data)?.collection?.recomputing
+        !(
+          query.state.error instanceof ApiError &&
+          query.state.error.status === 404
+        ) && okData(query.state.data)?.collection?.recomputing
           ? RECOMPUTE_POLL_MS
           : false,
     },
