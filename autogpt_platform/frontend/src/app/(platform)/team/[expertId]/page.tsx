@@ -42,6 +42,7 @@ import { ExpertComputerSection } from "./components/ExpertComputerSection/Expert
 import { ExpertDetailHeader } from "./components/ExpertDetailHeader";
 import { ExpertFilesSection } from "./components/ExpertFilesSection/ExpertFilesSection";
 import { ExpertIntegrationsSection } from "./components/ExpertIntegrationsSection/ExpertIntegrationsSection";
+import { ExpertIdleSection } from "./components/ExpertIdleSection/ExpertIdleSection";
 import { ExpertModeSection } from "./components/ExpertModeSection/ExpertModeSection";
 import { ExpertNeedsYouSection } from "./components/ExpertNeedsYouSection/ExpertNeedsYouSection";
 import { ExpertOverview } from "./components/ExpertOverview/ExpertOverview";
@@ -258,6 +259,7 @@ export default function ExpertDetailPage() {
           <TabsLineContent value="settings">
             <div className="flex flex-col gap-4">
               <ExpertModeSection expert={expert} />
+              <ExpertIdleSection expert={expert} />
               <ExpertResetSection expert={expert} />
               <ExpertSettingsSection expert={expert} onFire={openFire} />
             </div>

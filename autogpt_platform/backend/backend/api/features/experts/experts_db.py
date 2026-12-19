@@ -54,6 +54,18 @@ from backend.api.features.experts.errors import (
     ExpertTemplateNotFoundError,
     RaisedExpertLifetimeLimitExceededError,
 )
+from backend.api.features.experts.idle_instructions import (
+    claim_idle_instruction as claim_idle_instruction,
+)
+from backend.api.features.experts.idle_instructions import (
+    list_due_idle_instructions as list_due_idle_instructions,
+)
+from backend.api.features.experts.idle_instructions import (
+    record_idle_run_session as record_idle_run_session,
+)
+from backend.api.features.experts.idle_instructions import (
+    record_idle_skip as record_idle_skip,
+)
 from backend.api.features.experts.models import (
     PROTECTED_SOUL_RULES,
     CheckedExpert,
