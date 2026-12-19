@@ -55,8 +55,9 @@ class FakeStripe:
         # or only the pages after the first.
         self._held_lists: set[str] = set()
         self._held_later_pages: set[str] = set()
-        # Disputes whose reads are held until `release`.
-        self._held_disputes: set[str] = set()
+        # Disputes whose reads are held until `release`: by id, how many more
+        # of its reads to hold (None: every one).
+        self._held_disputes: dict[str, int | None] = {}
         self._held = threading.Event()
         self._released = threading.Event()
         # Disputes that move on after some reads: id -> [reads left, status].
@@ -153,14 +154,17 @@ class FakeStripe:
         with self._lock:
             self._holding.add("charge")
 
-    def hold_dispute_reads(self, dispute_id: str | None = None) -> None:
+    def hold_dispute_reads(
+        self, dispute_id: str | None = None, times: int | None = None
+    ) -> None:
         """Answer each read of *dispute_id*, or of every dispute, only once
-        `release` is called, with the dispute as it was when the read came in."""
+        `release` is called, with the dispute as it was when the read came in;
+        given *times*, only that many of its next reads."""
         with self._lock:
             if dispute_id is None:
                 self._holding.add("dispute")
             else:
-                self._held_disputes.add(dispute_id)
+                self._held_disputes[dispute_id] = times
 
     def hold_payment_lists(self, customer: str) -> None:
         """Answer each list of *customer*'s payments only once `release` is
@@ -395,9 +399,12 @@ class FakeStripe:
         it has been read enough times."""
         status, found = self._read(store, key)
         with self._lock:
-            holding = kind in self._holding or (
-                kind == "dispute" and key in self._held_disputes
-            )
+            holding = kind in self._holding
+            left = self._held_disputes.get(key, 0) if kind == "dispute" else 0
+            if left is None or left > 0:
+                holding = True
+                if left is not None:
+                    self._held_disputes[key] = left - 1
             move = self._moves.get(key) if kind == "dispute" else None
             if move is not None:
                 move[0] -= 1

@@ -1231,6 +1231,9 @@ class UserCredit(UserCreditBase):
         dispute = await current_dispute(dispute)
         if not str(dispute.status).endswith("needs_response"):
             # No longer ours to answer; its closing event settles the credits.
+            # A take this delivery made after a won close ran is reported here:
+            # that close saw no take to report.
+            await _report_won_after_its_take(dispute)
             logger.warning(
                 f"Not answering dispute {dispute.id} ({dispute.status}): it no"
                 " longer waits for a response"
@@ -1462,7 +1465,8 @@ class UserCredit(UserCreditBase):
     async def _take_disputed_credits(self, user_id: str, dispute: stripe.Dispute):
         """Take, once, the credits a chargeback for part of a top-up took back,
         under the dispute's id, which the dispute handling then finds as its
-        own. No floor: they were added a moment ago, by this very payment."""
+        own and accepts. No floor: the top-up was inactive when the dispute
+        arrived, so that part is conceded whatever the balance."""
         try:
             await self._add_transaction(
                 user_id=user_id,

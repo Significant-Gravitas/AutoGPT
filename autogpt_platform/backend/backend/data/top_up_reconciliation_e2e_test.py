@@ -48,6 +48,8 @@ What the platform owes such a payment, test by test:
 17. A chargeback for part of a payment takes nothing once a close won.
 18. A run whose first customer's last page of payments ends late still
     finishes one top-up, and hands the others on.
+19. A partial chargeback's take that lands after its won close is reported
+    for a person.
 
 The stand-ins for the platform's own code are what it sends to people: the
 Discord post (delivery is a gateway login with no API base to point a fake
@@ -405,12 +407,7 @@ async def test_a_disputed_top_up_left_inactive_keeps_the_credits_its_payment_kep
             for case in DISPUTE_CASES
         }
         for_a_person = {
-            case: [
-                r.levelname
-                for r in caplog.records
-                if disputes[case] in r.getMessage()
-                and "return them by hand" in r.getMessage()
-            ]
+            case: _reported_for_a_person(caplog, disputes[case])
             for case in DISPUTE_CASES
         }
     finally:
@@ -1531,6 +1528,82 @@ async def test_a_run_whose_first_customers_last_page_ends_late_still_finishes_on
 
 
 # ---------------------------------------------------------------------------
+# 19. A partial chargeback's late take, after its won close
+# ---------------------------------------------------------------------------
+
+
+async def test_a_partial_chargebacks_take_after_its_won_close_is_reported_for_a_person(
+    fake_stripe: FakeStripe,
+    discord: list[str],
+    refund_notices: RefundNotices,
+    client: httpx.AsyncClient,
+    caplog: pytest.LogCaptureFixture,
+):
+    """A paid top-up left inactive, and a chargeback for part of it. Its
+    created event reads the dispute open, and is held there. Meanwhile the
+    dispute is won, and its closing event activates the top-up with nothing
+    taken yet, so it has nothing to report. The created event then goes on
+    with what it read and takes the disputed credits; its own read of the
+    dispute finds it won, so it reports the take for a person to return. A
+    won dispute sends the refunds team nothing."""
+    caplog.set_level(logging.ERROR, logger=CREDIT_LOGGER)
+    account = await _an_account()
+    try:
+        payment_id = await _one_paid_but_left_inactive(fake_stripe, account)
+        dispute_id = fake_stripe.dispute(payment_id, amount=600)
+        fake_stripe.hold_dispute_reads(dispute_id, times=1)
+        created = asyncio.create_task(
+            _stripe_event(
+                client,
+                "charge.dispute.created",
+                _dispute(dispute_id, payment_id, amount=600),
+            )
+        )
+        try:
+            held = await asyncio.to_thread(fake_stripe.wait_until_a_read_is_held)
+            fake_stripe.set_dispute_status(dispute_id, "won")
+            closed = await _stripe_event(
+                client,
+                "charge.dispute.closed",
+                _dispute(dispute_id, payment_id, "won", 600),
+            )
+            at_the_close = {
+                "answered": closed.status_code,
+                "standing": await _standing(account, payment_id, dispute_id),
+                "for a person": _reported_for_a_person(caplog, dispute_id),
+            }
+        finally:
+            fake_stripe.release()
+            answered = await asyncio.wait_for(created, 120)
+        outcome = {
+            "held": held,
+            "at the close": at_the_close,
+            "created answered": answered.status_code,
+            "standing": await _standing(account, payment_id, dispute_id),
+            "at Stripe": _dispute_writes(fake_stripe, dispute_id),
+            "for a person": _reported_for_a_person(caplog, dispute_id),
+            "told": list(refund_notices.sent),
+        }
+    finally:
+        await _delete(account)
+
+    active = "active, keyed by its payment"
+    assert outcome == {
+        "held": True,
+        "at the close": {
+            "answered": 200,
+            "standing": (TOP_UP - COST + TOP_UP, active, []),
+            "for a person": [],
+        },
+        "created answered": 200,
+        "standing": (TOP_UP - COST + TOP_UP - 600, active, [-600]),
+        "at Stripe": [],
+        "for a person": ["ERROR"],
+        "told": [],
+    }
+
+
+# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
@@ -1768,11 +1841,13 @@ async def _a_run_with_no_time_that_lists(
 
 
 def _a_clock_the_test_moves(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    """The clock a run's deadline reads, as it binds it in its own module:
-    the real one, plus however far ahead the test sets it (`[0]`)."""
+    """The clock a run's deadline reads, as it binds it in its own module,
+    stopped: it moves only by however far ahead the test sets it (`[0]`), so
+    no pause of the runner can spend a run's budget."""
+    stopped_at = time.monotonic()
     ahead = [0.0]
     monkeypatch.setattr(
-        top_up_reconciliation_run, "monotonic", lambda: time.monotonic() + ahead[0]
+        top_up_reconciliation_run, "monotonic", lambda: stopped_at + ahead[0]
     )
     return ahead
 
@@ -2109,6 +2184,18 @@ def _last_run_alert(caplog: pytest.LogCaptureFixture) -> tuple[str, str]:
         if r.name == ALERTING_LOGGER and "Paid top-ups reconciled" in r.getMessage()
     ]
     return (alerts[-1].levelname, alerts[-1].getMessage()) if alerts else ("", "")
+
+
+def _reported_for_a_person(
+    caplog: pytest.LogCaptureFixture, dispute_id: str
+) -> list[str]:
+    """The levels of the records asking a person to return *dispute_id*'s
+    credits: a dispute won after its credits were taken."""
+    return [
+        r.levelname
+        for r in caplog.records
+        if dispute_id in r.getMessage() and "return them by hand" in r.getMessage()
+    ]
 
 
 def _not_checked(alert: str) -> list[str]:
