@@ -2,13 +2,15 @@
 never activated (`top_up_reconciliation_e2e_test`), served over HTTP from the
 test's own process at the API base the Stripe SDK is pointed at.
 
-It models what those flows call: each customer's one card, off-session
-charges (succeeded, or declined for a customer the test marks), listing a
-customer's payments a page at a time, reading payments and their charges,
-listing a payment's disputes, reading a dispute, and accepting one. It keeps every request, so a test reads "one
-charge" and "nothing written" from it. Anything else is answered 404 "Not
-modelled", and kept too. A test can hold a charge's answer, a read or a
-customer's payment list, to force an order.
+It models what those flows call: each customer's one card (or none),
+off-session charges (succeeded, or, for a customer the test marks, declined or
+left processing until the test settles them), listing a customer's payments a
+page at a time, newest first, reading payments and their charges, listing a
+payment's disputes, reading a dispute, and accepting one. It keeps every
+request, so a test reads "one charge" and "nothing written" from it. Anything
+else is answered 404 "Not modelled", and kept too. A test can hold a charge's
+answer, a read or a customer's payment list, to force an order, and date
+payments in the past.
 
 `RefundNotices` records what the refunds team is sent instead."""
 
@@ -48,6 +50,8 @@ class FakeStripe:
         self._charges: dict[str, dict[str, Any]] = {}
         self._disputes: dict[str, dict[str, Any]] = {}
         self._declining: set[str] = set()
+        self._processing: set[str] = set()
+        self._cardless: set[str] = set()
         self._lock = threading.Lock()
         # The kinds of read held until `release`: "charge", "dispute".
         self._holding: set[str] = set()
@@ -88,6 +92,49 @@ class FakeStripe:
         """Decline every charge of *customer*'s card from now on."""
         with self._lock:
             self._declining.add(customer)
+
+    def stop_declining(self, customer: str) -> None:
+        """Charge *customer*'s card again, as once they replaced it."""
+        with self._lock:
+            self._declining.discard(customer)
+
+    def leave_processing(self, customer: str) -> None:
+        """Answer every charge of *customer*'s card as still processing, until
+        the test settles it (`settle`)."""
+        with self._lock:
+            self._processing.add(customer)
+
+    def settle(self, payment_id: str) -> None:
+        """A payment left processing goes through, with a charge to read."""
+        with self._lock:
+            payment = self._payments[payment_id]
+            charge_id = f"ch_{uuid4().hex[:24]}"
+            self._charges[charge_id] = _charge_of(charge_id, payment)
+            payment.update(status="succeeded", latest_charge=charge_id)
+
+    def remove_card(self, customer: str) -> None:
+        """*customer* has no card any more."""
+        with self._lock:
+            self._cardless.add(customer)
+
+    def add_declined_payments(
+        self, customer: str, amount: int, tags: list[dict[str, str]], created: int
+    ) -> None:
+        """A charge of *customer*'s card made at *created* (Unix seconds) and
+        declined for each of *tags*, its metadata: as a dead card's automatic
+        top-ups leave them."""
+        with self._lock:
+            for metadata in tags:
+                payment = self._new_payment(
+                    customer, amount, metadata, "requires_payment_method"
+                )
+                payment["created"] = created
+
+    def date_payments(self, payment_ids: list[str], created: int) -> None:
+        """Move *payment_ids* to *created* (Unix seconds), as made then."""
+        with self._lock:
+            for payment_id in payment_ids:
+                self._payments[payment_id]["created"] = created
 
     def refund(self, payment_id: str, cents: int) -> str:
         """Refund *cents* of a payment's charge, as the Dashboard does."""
@@ -259,7 +306,10 @@ class FakeStripe:
             self.requests.append(StripeRequest(method=method, path=path, fields=fields))
         parts = path.strip("/").split("/")
         if method == "GET" and path == "/v1/payment_methods":
-            return 200, _listed("/v1/payment_methods", [_card(fields["customer"])])
+            customer = fields["customer"]
+            with self._lock:
+                cards = [] if customer in self._cardless else [_card(customer)]
+            return 200, _listed("/v1/payment_methods", cards)
         if method == "POST" and path == "/v1/payment_intents":
             return self._charge(fields)
         if method == "GET" and path == "/v1/payment_intents":
@@ -313,11 +363,11 @@ class FakeStripe:
         }
         with self._lock:
             declined = customer in self._declining
+            status = "requires_payment_method" if declined else "succeeded"
+            if customer in self._processing:
+                status = "processing"
             payment = self._new_payment(
-                customer,
-                int(fields["amount"]),
-                metadata,
-                "requires_payment_method" if declined else "succeeded",
+                customer, int(fields["amount"]), metadata, status
             )
             self._charged.append((customer, payment["id"]))
             holding = self._holding_charges
@@ -351,16 +401,9 @@ class FakeStripe:
             f"ch_{uuid4().hex[:24]}" if status == "succeeded" and charged else None
         )
         if charge_id:
-            self._charges[charge_id] = {
-                "id": charge_id,
-                "object": "charge",
-                "amount": amount,
-                "amount_refunded": 0,
-                "refunded": False,
-                "disputed": False,
-                "payment_intent": payment_id,
-                "livemode": False,
-            }
+            self._charges[charge_id] = _charge_of(
+                charge_id, {"id": payment_id, "amount": amount}
+            )
         self._payments[payment_id] = {
             "id": payment_id,
             "object": "payment_intent",
@@ -382,11 +425,15 @@ class FakeStripe:
         them: at most `limit`, after the one `starting_after` names."""
         since = int(fields.get("created[gte]", "0"))
         with self._lock:
-            listed = [
-                json.loads(json.dumps(p))
-                for p in reversed(self._payments.values())
-                if p["customer"] == fields.get("customer") and p["created"] >= since
-            ]
+            listed = sorted(
+                (
+                    json.loads(json.dumps(p))
+                    for p in reversed(self._payments.values())
+                    if p["customer"] == fields.get("customer") and p["created"] >= since
+                ),
+                key=lambda p: p["created"],
+                reverse=True,
+            )
             customer = fields.get("customer")
             holding = customer in self._held_lists or (
                 customer in self._held_later_pages and "starting_after" in fields
@@ -457,6 +504,20 @@ class RefundNotices:
             )
         self.sent.append((event.data.kind, event.data.refund_request_id))
         return NotificationResult(success=True, message="Queued")
+
+
+def _charge_of(charge_id: str, payment: dict[str, Any]) -> dict[str, Any]:
+    """A payment's charge, as made when the payment went through."""
+    return {
+        "id": charge_id,
+        "object": "charge",
+        "amount": payment["amount"],
+        "amount_refunded": 0,
+        "refunded": False,
+        "disputed": False,
+        "payment_intent": payment["id"],
+        "livemode": False,
+    }
 
 
 def _card(customer: str) -> dict[str, Any]:

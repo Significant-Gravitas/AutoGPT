@@ -28,6 +28,7 @@ def test_personal_keys_are_not_kept(key):
         "currency",
         "block_id",
         "top_up_attempt_id",
+        "top_up_not_charged",
     ],
 )
 def test_ids_and_amounts_are_kept(key):

@@ -1,5 +1,6 @@
-"""How a run of `reconcile_paid_top_ups` keeps to its time budget, and where
-the next run starts when one ran out of it.
+"""How a run of `reconcile_paid_top_ups` keeps to its time budget, and what a
+run leaves the next: where to start when it ran out of time, and which
+top-ups it named for a person.
 
 The budget is checked before every customer after the run's first, every page
 of a customer's payments after its first, and every candidate but the run's
@@ -8,10 +9,15 @@ short records the customer the next run starts with (`save_resume_position`);
 the next run takes the customers in the same order, newest first, from there,
 and wraps around.
 
+A customer with more payments than a run lists can't be judged by any run, so
+its top-ups are named for a person once (`remember_named`), by the attempts
+that wrote them, and left to that person.
+
 `backend.data.credit` and `backend.data.top_up_payment` may import this
 module, so it imports neither.
 """
 
+import json
 import logging
 from datetime import timedelta
 from time import monotonic
@@ -23,6 +29,7 @@ from backend.data.redis_client import get_redis_async
 logger = logging.getLogger(__name__)
 
 RESUME_KEY = "top_up_reconciliation:resume"
+NAMED_KEY = "top_up_reconciliation:named:{user_id}"
 
 
 class OutOfTime(Exception):
@@ -96,3 +103,24 @@ async def clear_resume_position() -> None:
         logger.warning(
             "reconcile_paid_top_ups: resume position not cleared", exc_info=True
         )
+
+
+async def named_before(user_id: str) -> set[str]:
+    """The attempts whose top-ups of *user_id* an earlier run named for a
+    person, as its customer has more payments than a run lists. Unread, none:
+    they are named again."""
+    try:
+        stored = await (await get_redis_async()).get(NAMED_KEY.format(user_id=user_id))
+        return set(json.loads(stored)) if stored else set()
+    except Exception:
+        logger.warning("reconcile_paid_top_ups: named top-ups unread", exc_info=True)
+        return set()
+
+
+async def remember_named(user_id: str, attempts: set[str], kept_for: timedelta) -> None:
+    try:
+        await (await get_redis_async()).set(
+            NAMED_KEY.format(user_id=user_id), json.dumps(sorted(attempts)), ex=kept_for
+        )
+    except Exception:
+        logger.warning("reconcile_paid_top_ups: named top-ups unsaved", exc_info=True)

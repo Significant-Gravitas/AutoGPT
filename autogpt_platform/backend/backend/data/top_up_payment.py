@@ -43,6 +43,9 @@ USER_ID_METADATA = "user_id"
 TOP_UP_TYPE_METADATA = "top_up_type"
 # In the charge's metadata and the inactive transaction's, one per top-up.
 ATTEMPT_ID_METADATA = "top_up_attempt_id"
+# In an inactive transaction's metadata once its top-up charged nothing: every
+# card declined, or there was none to charge.
+NOT_CHARGED_METADATA = "top_up_not_charged"
 # The key a paid top-up is closed under when a chargeback took the whole
 # payment before its credits were ever activated. Nothing activates by it.
 NEVER_ACTIVATED_KEY_PREFIX = "TOP-UP-NEVER-ACTIVATED-"
@@ -56,6 +59,12 @@ PAYMENT_STAYS_STATUSES: frozenset[str] = frozenset(
 )
 MAX_PAYMENT_PAGES = 20
 _PAGE_SIZE = 100
+MAX_PAYMENTS_LISTED = MAX_PAYMENT_PAGES * _PAGE_SIZE
+
+
+class TooManyPayments(Exception):
+    """A customer has more payments to look through than one listing reads
+    (`MAX_PAYMENTS_LISTED`)."""
 
 
 class DisputeRule(str, Enum):
@@ -96,14 +105,20 @@ def paid_for(payment: stripe.PaymentIntent, transaction: CreditTransaction) -> b
     the attempt that wrote it, which a later top-up reusing the key can't
     share."""
     metadata = payment.get("metadata") or {}
-    written = transaction.metadata if isinstance(transaction.metadata, dict) else {}
     attempt_id = metadata.get(ATTEMPT_ID_METADATA)
     return bool(
         attempt_id
         and metadata.get(TRANSACTION_KEY_METADATA) == transaction.transactionKey
         and metadata.get(USER_ID_METADATA) == transaction.userId
-        and written.get(ATTEMPT_ID_METADATA) == attempt_id
+        and attempt_of(transaction) == attempt_id
     )
+
+
+def attempt_of(transaction: CreditTransaction) -> str | None:
+    """The attempt that wrote *transaction*, while it is inactive."""
+    written = transaction.metadata if isinstance(transaction.metadata, dict) else {}
+    attempt_id = written.get(ATTEMPT_ID_METADATA)
+    return attempt_id if isinstance(attempt_id, str) else None
 
 
 def never_activated_key(payment_intent_id: str) -> str:
@@ -131,7 +146,8 @@ async def tagged_payments(
     """The customer's payments since *since* whose metadata names a top-up.
     A page after the first is asked for only while *deadline* holds: one
     customer listed in part can't be judged, as its next page may hold a
-    second payment for the same top-up."""
+    second payment for the same top-up. More than `MAX_PAYMENTS_LISTED`:
+    `TooManyPayments`."""
     page = await stripe_call(
         stripe.PaymentIntent.list_async,
         customer=customer_id,
@@ -139,18 +155,20 @@ async def tagged_payments(
         limit=_PAGE_SIZE,
     )
     tagged: list[stripe.PaymentIntent] = []
-    for _ in range(MAX_PAYMENT_PAGES):
+    for listed in range(1, MAX_PAYMENT_PAGES + 1):
         tagged += [p for p in page.data if p.metadata.get(TRANSACTION_KEY_METADATA)]
         if not page.has_more:
             return tagged
+        if listed == MAX_PAYMENT_PAGES:
+            break
         if not page.data:
             raise ValueError("Stripe returned an empty page with more results")
         if deadline.passed():
             raise OutOfTime(f"Customer {customer_id}'s payments were not all listed")
         page = await stripe_call(page.next_page_async)
-    raise RuntimeError(
-        f"Customer {customer_id} has more than {MAX_PAYMENT_PAGES * _PAGE_SIZE}"
-        " payments to look through"
+    raise TooManyPayments(
+        f"Customer {customer_id} has more than {MAX_PAYMENTS_LISTED} payments"
+        " to look through"
     )
 
 

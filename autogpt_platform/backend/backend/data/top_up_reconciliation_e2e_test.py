@@ -51,6 +51,14 @@ What the platform owes such a payment, test by test:
     finishes one top-up, and hands the others on.
 19. A partial chargeback's take that lands after its won close is reported
     for a person.
+20. A top-up that charged nothing (its card declined, or no card) is no work
+    for the job, nor is one written before top-ups carried an attempt id: a
+    dead card's declines can't keep a paid top-up waiting, and nothing is
+    listed for them again. One whose charge was still processing when it gave
+    up is finished once the charge goes through.
+21. A customer with more payments than a run lists has its top-ups named for
+    a person once each, which is no failure, and later runs leave them to
+    that person without listing its payments.
 
 The stand-ins for the platform's own code are what it sends to people: the
 Discord post (delivery is a gateway login with no API base to point a fake
@@ -1642,6 +1650,199 @@ async def test_a_partial_chargebacks_take_after_its_won_close_is_reported_for_a_
 
 
 # ---------------------------------------------------------------------------
+# 20. A top-up that charged nothing is no work for the job
+# ---------------------------------------------------------------------------
+
+
+async def test_a_top_up_that_charged_nothing_is_no_work_for_the_job(
+    fake_stripe: FakeStripe, discord: list[str], caplog: pytest.LogCaptureFixture
+):
+    """A card dead for days: two automatic top-ups declined, as the platform
+    makes them, then more declined charges than a run lists, and before all
+    that, top-ups declined before they carried an attempt id. Then a new card
+    pays for a top-up whose activation fails. Beside it, an account with no
+    card, and one whose charge was still processing when its top-up gave up,
+    and went through later. One run activates the paid top-up and the
+    processed one, with no error and one page of payments listed for each;
+    the next lists no payments at all."""
+    caplog.set_level(logging.ERROR, logger=JOB_LOGGER)
+    # Last: the level capture keeps, which the run's alert must pass.
+    caplog.set_level(logging.INFO, logger=ALERTING_LOGGER)
+    dead, cardless, processing = [await _an_account() for _ in range(3)]
+    accounts = {"dead card": dead, "no card": cardless, "processing": processing}
+    try:
+        await _ready_for_an_automatic_top_up(dead)
+        fake_stripe.decline(dead.customer)
+        await _spend(dead)
+        await _spend(dead)
+        await _made_ago(fake_stripe, dead, timedelta(days=2))
+        await _unpaid_top_ups(dead, 2, timedelta(days=3), attempt_ids=False)
+        fake_stripe.add_declined_payments(
+            dead.customer,
+            TOP_UP,
+            _declined_tags(dead, top_up_payment.MAX_PAYMENTS_LISTED + 1),
+            int(time.time() - timedelta(days=1).total_seconds()),
+        )
+        fake_stripe.stop_declining(dead.customer)
+        async with _activation_refused(dead.id):
+            await _spend(dead)
+        await _ready_for_an_automatic_top_up(cardless)
+        fake_stripe.remove_card(cardless.customer)
+        await _spend(cardless)
+        await _ready_for_an_automatic_top_up(processing)
+        fake_stripe.leave_processing(processing.customer)
+        await _spend(processing)
+        fake_stripe.settle(fake_stripe.payments_charged(processing.customer)[0])
+        paid = {
+            name: fake_stripe.payments_charged(a.customer)[-1:]
+            for name, a in accounts.items()
+        }
+        for account in accounts.values():
+            await _past_the_grace(account.id)
+
+        summary = await reconcile_paid_top_ups()
+        first = {
+            "balances": {
+                name: await UserCredit().get_credits(a.id)
+                for name, a in accounts.items()
+            },
+            "top-ups": {
+                name: await _states(a.id, paid[name]) for name, a in accounts.items()
+            },
+            "pages listed": {
+                name: fake_stripe.pages_listed(a.customer)
+                for name, a in accounts.items()
+            },
+            "named for a person": [
+                n.transaction_key
+                for n in summary.needs_attention
+                if any(a.id in n.transaction_key for a in accounts.values())
+            ],
+            "the job failed for them": [
+                name for name, a in accounts.items() if _job_failed_for(caplog, a)
+            ],
+            "the run's alert": _last_run_alert(caplog)[0],
+        }
+        listed = {
+            n: len(fake_stripe.pages_listed(a.customer)) for n, a in accounts.items()
+        }
+        ledgers = {name: await _ledger(a.id) for name, a in accounts.items()}
+        await reconcile_paid_top_ups()
+        second = {
+            "pages listed": {
+                name: len(fake_stripe.pages_listed(a.customer)) - listed[name]
+                for name, a in accounts.items()
+            },
+            "ledgers unchanged": all(
+                [await _ledger(a.id) == ledgers[n] for n, a in accounts.items()]
+            ),
+        }
+    finally:
+        for account in accounts.values():
+            await _delete(account)
+
+    inactive = "inactive, keyed as the top-up"
+    assert first == {
+        "balances": {
+            "dead card": TOP_UP - 3 * COST + TOP_UP,
+            "no card": TOP_UP - COST,
+            "processing": TOP_UP - COST + TOP_UP,
+        },
+        "top-ups": {
+            "dead card": ["active, keyed by its payment", *[inactive] * 4],
+            "no card": [inactive],
+            "processing": ["active, keyed by its payment"],
+        },
+        "pages listed": {
+            "dead card": ["first"],
+            "no card": [],
+            "processing": ["first"],
+        },
+        "named for a person": [],
+        "the job failed for them": [],
+        "the run's alert": "WARNING",
+    }
+    assert second == {
+        "pages listed": {"dead card": 0, "no card": 0, "processing": 0},
+        "ledgers unchanged": True,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 21. More payments than a run lists: named for a person, once
+# ---------------------------------------------------------------------------
+
+
+async def test_a_customer_with_more_payments_than_a_run_lists_is_named_for_a_person_once(
+    fake_stripe: FakeStripe, discord: list[str], caplog: pytest.LogCaptureFixture
+):
+    """A paid top-up left inactive, then more declined charges of its
+    customer's card than a run lists: no run can judge it. The first run
+    names it for a person, with its reason, which is no failure; the next
+    leaves it to that person without listing a payment. A later top-up of the
+    same customer, paid and left inactive, is named in turn, alone."""
+    caplog.set_level(logging.ERROR, logger=JOB_LOGGER)
+    account = await _an_account()
+    try:
+        await _one_paid_but_left_inactive(fake_stripe, account)
+        [first_key] = [t.transactionKey for t in await _top_ups(account.id)]
+        fake_stripe.add_declined_payments(
+            account.customer,
+            TOP_UP,
+            _declined_tags(account, top_up_payment.MAX_PAYMENTS_LISTED + 1),
+            int(time.time()),
+        )
+        await _past_the_grace(account.id)
+        runs = [await _a_run_about(fake_stripe, account, caplog) for _ in range(2)]
+        async with _activation_refused(account.id):
+            await _spend(account)
+        [second_key] = [
+            t.transactionKey
+            for t in await _top_ups(account.id)
+            if t.transactionKey != first_key
+        ]
+        await _past_the_grace(account.id)
+        runs.append(await _a_run_about(fake_stripe, account, caplog))
+        run_alerts = [m for m in discord if "Paid top-ups reconciled" in m]
+        posted = {
+            "first": len([m for m in run_alerts if first_key in m]),
+            "second": len([m for m in run_alerts if second_key in m]),
+        }
+        balance = await UserCredit().get_credits(account.id)
+    finally:
+        await _delete(account)
+
+    reason = (
+        "its customer has more than 2,000 payments to look through;"
+        " named this once, settle it by hand"
+    )
+    assert runs == [
+        {
+            "named": [(first_key, reason)],
+            "listed its payments": True,
+            "left for a person": 0,
+            "failed": False,
+        },
+        {
+            "named": [],
+            "listed its payments": False,
+            "left for a person": 1,
+            "failed": False,
+        },
+        {
+            "named": [(second_key, reason)],
+            "listed its payments": True,
+            "left for a person": 1,
+            "failed": False,
+        },
+    ]
+    assert {"run alerts naming each": posted, "balance": balance} == {
+        "run alerts naming each": {"first": 1, "second": 1},
+        "balance": TOP_UP - 2 * COST,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
@@ -1750,25 +1951,88 @@ async def _one_paid_but_left_inactive(fake: FakeStripe, account: Account) -> str
     return (await _paid_but_left_inactive(fake, {account.id: account}))[account.id]
 
 
-async def _unpaid_top_ups(account: Account, count: int, age: timedelta) -> None:
+async def _unpaid_top_ups(
+    account: Account, count: int, age: timedelta, attempt_ids: bool = True
+) -> None:
     """*count* automatic top-ups of *account*, *age* old, that never got paid:
-    inactive, as a declined card leaves each."""
+    inactive, as a charge whose answer never came leaves each; or, without
+    *attempt_ids*, as a declined card left each before top-ups carried an
+    attempt id."""
     created = datetime.now(timezone.utc) - age
     await CreditTransaction.prisma().create_many(
         data=[
             {
-                "transactionKey": f"AUTO-TOP-UP-{account.id}-run-{run}",
+                "transactionKey": f"AUTO-TOP-UP-{account.id}-run-{uuid4()}",
                 "userId": account.id,
                 "amount": TOP_UP,
                 "type": CreditTransactionType.TOP_UP,
                 "isActive": False,
                 "runningBalance": 0,
                 "createdAt": created,
-                "metadata": SafeJson({"reason": "Auto top up"}),
+                "metadata": SafeJson(
+                    {
+                        "reason": "Auto top up",
+                        **(
+                            {top_up_payment.ATTEMPT_ID_METADATA: str(uuid4())}
+                            if attempt_ids
+                            else {}
+                        ),
+                    }
+                ),
             }
-            for run in range(count)
+            for _ in range(count)
         ]
     )
+
+
+async def _made_ago(fake: FakeStripe, account: Account, age: timedelta) -> None:
+    """*account*'s inactive top-ups so far, and the payments its charges
+    made, moved *age* back, as made then."""
+    await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"CreditTransaction"'
+        ' SET "createdAt" = "createdAt" - make_interval(secs => $2)'
+        ' WHERE "userId" = $1 AND "isActive" = false',
+        account.id,
+        age.total_seconds(),
+    )
+    fake.date_payments(
+        fake.payments_charged(account.customer), int(time.time() - age.total_seconds())
+    )
+
+
+def _declined_tags(account: Account, count: int) -> list[dict[str, str]]:
+    """The metadata of *count* charges of *account*'s automatic top-ups, each
+    its own top-up and attempt."""
+    return [
+        top_up_payment.top_up_payment_metadata(
+            f"AUTO-TOP-UP-{account.id}-run-{uuid4()}",
+            account.id,
+            TopUpType.AUTO,
+            str(uuid4()),
+        )
+        for _ in range(count)
+    ]
+
+
+async def _a_run_about(
+    fake: FakeStripe, account: Account, caplog: pytest.LogCaptureFixture
+) -> dict[str, Any]:
+    """A run of the job, and what it did about *account*: the top-ups it
+    named for a person and why, whether it listed its payments, how many of
+    its top-ups it left to a person named before, and whether it failed."""
+    listed = len(fake.pages_listed(account.customer))
+    summary = await reconcile_paid_top_ups()
+    keys = {t.transactionKey for t in await _top_ups(account.id)}
+    return {
+        "named": [
+            (n.transaction_key, n.reason)
+            for n in summary.needs_attention
+            if n.transaction_key in keys
+        ],
+        "listed its payments": len(fake.pages_listed(account.customer)) > listed,
+        "left for a person": summary.left_for_a_person,
+        "failed": _job_failed_for(caplog, account),
+    }
 
 
 async def _a_chargeback_while_the_job_is_held(
@@ -2367,11 +2631,15 @@ async def _ledger(user_id: str) -> list[tuple[str, int, bool]]:
 
 
 async def _delete(account: Account) -> None:
-    """The account, with its transactions, balance and organizations."""
+    """The account, with its transactions, balance and organizations, and
+    the top-ups of it the job named for a person."""
     orgs = [
         member.orgId
         for member in await OrgMember.prisma().find_many(where={"userId": account.id})
     ]
+    await (await get_redis_async()).delete(
+        top_up_reconciliation_run.NAMED_KEY.format(user_id=account.id)
+    )
     await CreditTransaction.prisma().delete_many(where={"userId": account.id})
     await UserBalance.prisma().delete_many(where={"userId": account.id})
     await User.prisma().delete_many(where={"id": account.id})

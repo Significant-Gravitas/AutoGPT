@@ -76,7 +76,11 @@ from backend.data.subscription_upgrade_models import (
     StoredUpgradePreview,
     UpgradePreviewUnavailable,
 )
-from backend.data.top_up_ledger import close_unactivated_top_up, closed_without_credits
+from backend.data.top_up_ledger import (
+    close_unactivated_top_up,
+    closed_without_credits,
+    mark_not_charged,
+)
 from backend.data.top_up_payment import (
     ATTEMPT_ID_METADATA,
     DisputeRule,
@@ -1550,6 +1554,7 @@ class UserCredit(UserCreditBase):
             stripe.PaymentMethod.list_async, customer=customer_id, type="card"
         )
         if not payment_methods:
+            await mark_not_charged(transaction_key, user_id, attempt_id)
             raise ValueError("No payment method found, please add it on the platform.")
 
         successful_transaction = None
@@ -1557,6 +1562,9 @@ class UserCredit(UserCreditBase):
         charged: stripe.PaymentIntent | None = None
         declined: stripe.CardError | None = None
         needs_authentication = False
+        # A payment left processing, or waiting for its customer, may still go
+        # through, so the top-up can't be called one that charged nothing.
+        may_still_go_through = False
         for payment_method in payment_methods:
             # Stripe raises a decline rather than returning a failed intent, so
             # catch it here or the first declined card stops the other cards
@@ -1611,6 +1619,7 @@ class UserCredit(UserCreditBase):
                         new_transaction_key = payment_intent.id
                         charged = payment_intent
                         break
+                    may_still_go_through = True
             except stripe.CardError as e:
                 logger.warning(
                     f"Card {payment_method.id} declined on top-up for user "
@@ -1625,6 +1634,9 @@ class UserCredit(UserCreditBase):
                     break
 
         if not successful_transaction:
+            if not may_still_go_through:
+                # Every card declined, so nothing was charged.
+                await mark_not_charged(transaction_key, user_id, attempt_id)
             if declined is not None:
                 raise CardDeclinedError(
                     declined.user_message or "Your card was declined.",

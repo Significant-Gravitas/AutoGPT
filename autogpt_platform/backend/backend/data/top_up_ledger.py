@@ -1,6 +1,7 @@
 """The ledger write that closes a paid top-up without credits when a
 chargeback took the whole payment before its credits were ever activated, and
-the check for one closed that way.
+the check for one closed that way; and the mark on a top-up that charged
+nothing.
 
 A run or chat reuses its automatic top-up key once an earlier top-up is
 activated or closed, so a key can name a later top-up by the time a write for
@@ -11,16 +12,21 @@ only the row of the attempt the payment names, as the activation is
 `backend.data.credit` imports this module, so it must not import that one.
 """
 
+import logging
+
 from prisma.models import CreditTransaction
 
 from backend.data.db import execute_raw_with_schema
 from backend.data.top_up_payment import (
     ATTEMPT_ID_METADATA,
+    NOT_CHARGED_METADATA,
     TRANSACTION_KEY_METADATA,
     UnactivatedTopUp,
     never_activated_key,
 )
 from backend.util.json import dumps
+
+logger = logging.getLogger(__name__)
 
 
 async def close_unactivated_top_up(top_up: UnactivatedTopUp, closed_by: str) -> bool:
@@ -54,6 +60,33 @@ async def close_unactivated_top_up(top_up: UnactivatedTopUp, closed_by: str) -> 
         metadata.get(ATTEMPT_ID_METADATA),
     )
     return closed > 0
+
+
+async def mark_not_charged(transaction_key: str, user_id: str, attempt_id: str) -> None:
+    """Mark the inactive top-up *attempt_id* wrote under *transaction_key* as
+    one that charged nothing (`NOT_CHARGED_METADATA`): every card declined, or
+    there was none. The reconciliation job leaves it, and its key stays taken,
+    so the run or chat doesn't try a declined card again. Best effort: left
+    unmarked, it is only looked at in vain."""
+    try:
+        await execute_raw_with_schema(
+            """
+            UPDATE {schema_prefix}"CreditTransaction"
+            SET "metadata" = "metadata" || jsonb_build_object($3::text, true)
+            WHERE "transactionKey" = $1 AND "userId" = $2
+              AND "isActive" = false AND "type" = 'TOP_UP'
+              AND "metadata"->>($4::text) = $5
+            """,
+            transaction_key,
+            user_id,
+            NOT_CHARGED_METADATA,
+            ATTEMPT_ID_METADATA,
+            attempt_id,
+        )
+    except Exception:
+        logger.warning(
+            f"Top-up {transaction_key} not marked as charging nothing", exc_info=True
+        )
 
 
 async def closed_without_credits(payment_intent_id: str) -> bool:

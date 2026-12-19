@@ -14,7 +14,9 @@ left to the webhooks (`UserCredit._settle_unactivated_top_up`).
 Customers are taken newest candidate first, within `RUN_BUDGET_SECONDS`. A run
 cut short records where it stopped, and the next run starts there and wraps
 around (`backend.data.top_up_reconciliation_run`), so every customer is
-reached within one cycle however many newer ones there are.
+reached within one cycle however many newer ones there are. A customer with
+more payments than a run lists has its top-ups named for a person once, and
+later runs leave them to that person.
 """
 
 import logging
@@ -33,7 +35,10 @@ from backend.data.top_up_candidates import (
     users_newest_first,
 )
 from backend.data.top_up_payment import (
+    MAX_PAYMENTS_LISTED,
     TOP_UP_TYPE_METADATA,
+    TooManyPayments,
+    attempt_of,
     money_went_back,
     paid_for,
     tagged_payments,
@@ -49,6 +54,8 @@ from backend.data.top_up_reconciliation_run import (
     RunDeadline,
     RunPosition,
     clear_resume_position,
+    named_before,
+    remember_named,
     resume_position,
     resumed,
     save_resume_position,
@@ -70,6 +77,10 @@ RUN_BUDGET_SECONDS = 110
 # A customer's payments are listed from this long before their oldest
 # candidate's transaction, which is written just before its charge.
 _LISTED_BEFORE_OLDEST = timedelta(hours=1)
+_TOO_MANY_PAYMENTS = (
+    f"its customer has more than {MAX_PAYMENTS_LISTED:,} payments to look"
+    " through; named this once, settle it by hand"
+)
 
 
 class _Stop(BaseModel):
@@ -101,12 +112,14 @@ async def reconcile_paid_top_ups(
     summary.resume_saved = await _remember(customers, stop)
     logger.info(
         "reconcile_paid_top_ups: candidates=%d activated=%d unpaid=%d"
-        " left_to_webhooks=%d needs_attention=%d errors=%d not_reached=%d",
+        " left_to_webhooks=%d needs_attention=%d left_for_a_person=%d errors=%d"
+        " not_reached=%d",
         summary.candidates,
         len(summary.activated),
         summary.unpaid,
         summary.left_to_webhooks,
         len(summary.needs_attention),
+        summary.left_for_a_person,
         summary.errors,
         summary.not_reached,
     )
@@ -172,11 +185,19 @@ async def _reconcile_user(
     user = await User.prisma().find_unique(where={"id": user_id})
     if not transactions or user is None or not user.stripeCustomerId:
         return
-    payments = await tagged_payments(
-        user.stripeCustomerId,
-        min(t.createdAt for t in transactions) - _LISTED_BEFORE_OLDEST,
-        deadline,
-    )
+    named = await named_before(user_id)
+    if named.issuperset(attempt_of(t) for t in transactions):
+        summary.left_for_a_person += len(transactions)
+        return
+    try:
+        payments = await tagged_payments(
+            user.stripeCustomerId,
+            min(t.createdAt for t in transactions) - _LISTED_BEFORE_OLDEST,
+            deadline,
+        )
+    except TooManyPayments:
+        await _name_once(user_id, transactions, named, summary)
+        return
     for checked, transaction in enumerate(transactions):
         # Only the run's very first candidate goes unchecked: some progress.
         if (checked or not first_of_run) and deadline.passed():
@@ -189,6 +210,29 @@ async def _reconcile_user(
             if payment.status == "succeeded" and paid_for(payment, transaction)
         ]
         await _reconcile_transaction(transaction, paid, summary)
+
+
+async def _name_once(
+    user_id: str,
+    transactions: list[CreditTransaction],
+    named: set[str],
+    summary: TopUpReconciliationSummary,
+) -> None:
+    """*user_id*'s customer has more payments than a run lists, so none of its
+    top-ups can be judged: each not named before is named for a person, and
+    later runs leave them all to that person."""
+    new = [t for t in transactions if attempt_of(t) not in named]
+    summary.needs_attention.extend(
+        TopUpNeedingAttention(
+            transaction_key=t.transactionKey,
+            payment_intent_ids=[],
+            reason=_TOO_MANY_PAYMENTS,
+        )
+        for t in new
+    )
+    summary.left_for_a_person += len(transactions) - len(new)
+    attempts = named | {attempt for t in new if (attempt := attempt_of(t))}
+    await remember_named(user_id, attempts, timedelta(days=WINDOW_DAYS))
 
 
 async def _reconcile_transaction(

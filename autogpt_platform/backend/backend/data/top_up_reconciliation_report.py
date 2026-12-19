@@ -31,6 +31,8 @@ class TopUpReconciliationSummary(BaseModel):
     unpaid: int = 0
     left_to_webhooks: int = 0
     needs_attention: list[TopUpNeedingAttention] = []
+    # Top-ups an earlier run named for a person, left to them.
+    left_for_a_person: int = 0
     errors: int = 0
     not_reached: int = 0
     # Top-ups of a customer a whole run could not finish: a person's.
