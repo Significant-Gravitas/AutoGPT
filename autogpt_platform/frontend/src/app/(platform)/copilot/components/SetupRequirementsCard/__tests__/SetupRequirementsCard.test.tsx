@@ -143,9 +143,9 @@ describe("SetupRequirementsCard (edit mode)", () => {
     expect(screen.getByText("Please configure credentials")).toBeDefined();
   });
 
-  it("renders credential section when missing credentials are provided", () => {
+  it("renders credential section when missing credentials are provided", async () => {
     renderCard({ missingCredentials: OPENAI_KEY });
-    expect(screen.getByTestId("credentials-grouped-view")).toBeDefined();
+    expect(await screen.findByTestId("credentials-grouped-view")).toBeDefined();
   });
 
   it("uses custom credentials label when provided", () => {
