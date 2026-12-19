@@ -47,6 +47,21 @@ class CopilotSkillDetail(BaseModel):
     # The package's other files (references/, scripts/, assets/).  Empty for
     # built-in defaults, which ship as one on-disk markdown file.
     files: list[CopilotSkillFile] = []
+    # Shared files the skill points at (``shared:`` in its frontmatter), by
+    # path in the owner's shared files; resolved each time the skill loads.
+    shared: list[str] = []
+
+
+class CopilotSharedFile(BaseModel):
+    """One file in an owner's shared files, which skills point at instead of
+    carrying their own copy."""
+
+    # The path a skill lists the file by.
+    path: str
+    size_bytes: int
+    is_executable: bool = False
+    # Skills that list it, so a change is made knowingly.
+    used_by: list[str] = []
 
 
 class UploadCopilotSkillRequest(BaseModel):

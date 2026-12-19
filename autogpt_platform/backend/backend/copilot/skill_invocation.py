@@ -217,6 +217,7 @@ async def resolve_invocable_skill(
                 name=found.skill.name,
                 session_id=session_id,
                 version_files=loaded.files,
+                shared=skill_registry.shared_refs(parsed.extra),
             )
         except (
             skill_registry.SkillUsePausedError,
