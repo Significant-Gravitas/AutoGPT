@@ -253,7 +253,7 @@ def set_turn_unattended(session: ChatSession, *, scheduled: bool) -> None:
     Nobody is when the scheduler fired the turn, even into the user's own
     chat, or when an automation opened the chat: a scheduled run's own chat, a
     sub-session, a graph's AutoPilot block. A legacy chat without an origin
-    counts as watched, the way ``pauses_irreversible_actions`` reads it.
+    counts as watched.
     """
     _current_turn_unattended.set(scheduled or session.metadata.origin == "automation")
 
@@ -583,13 +583,35 @@ async def get_workspace_manager(user_id: str, session_id: str) -> WorkspaceManag
     Placed here (rather than in ``tools/workspace_files``) so that modules
     like ``sdk/file_ref`` can import it without triggering the heavy
     ``tools/__init__`` import chain. Expert turns get a manager confined to
-    the expert's resolved scope (see :func:`current_workspace_scope`).
+    the expert's resolved scope (see :func:`current_workspace_scope`). An MCP
+    call gets one at the workspace root instead (see :func:`_folder_session`).
     """
     workspace, scope = await asyncio.gather(
         workspace_db().get_or_create_workspace(user_id),
         current_workspace_scope(user_id, session_id),
     )
-    return WorkspaceManager(user_id, workspace.id, session_id, scope=scope)
+    return WorkspaceManager(
+        user_id, workspace.id, _folder_session(session_id), scope=scope
+    )
+
+
+def _folder_session(session_id: str) -> str | None:
+    """The session whose folder paths resolve under, or ``None`` for the
+    workspace root.
+
+    An MCP call runs in a session made for that call alone, so in its folder
+    a file saved by one call is gone by the next. It works from the root
+    instead, as the v2 files API does, where its files keep their names. A
+    caller that names another session on purpose keeps that session's folder.
+    """
+    _, session = get_execution_context()
+    if (
+        session is not None
+        and session.external_caller
+        and session_id == session.session_id
+    ):
+        return None
+    return session_id
 
 
 def is_allowed_local_path(path: str, sdk_cwd: str | None = None) -> bool:

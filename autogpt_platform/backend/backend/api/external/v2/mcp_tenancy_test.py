@@ -1,16 +1,19 @@
 """An MCP call can't name a row in another organization than its credential's."""
 
+import copy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_mock
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 
 from backend.api.external.v2.mcp_tenancy import (
     TENANTED_ARGS,
     UNTENANTED_ARGS,
+    NotInTenant,
     check_ids_in_tenant,
+    strip_tenanted_ids,
 )
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.agent_generator.core import MAX_LIBRARY_AGENT_IDS
@@ -109,7 +112,7 @@ def _row(organization_id: str | None, **fields) -> SimpleNamespace:
 async def test_a_folder_in_another_organization_is_not_found(library: MagicMock):
     library.get_folder = AsyncMock(return_value=_row("org-2"))
 
-    with pytest.raises(ToolError, match="Folder 'folder-1' not found"):
+    with pytest.raises(NotInTenant, match="^Folder #folder-1 not found$"):
         await check_ids_in_tenant("delete_folder", {"folder_id": "folder-1"}, USER, ORG)
 
 
@@ -128,7 +131,7 @@ async def test_a_preset_in_another_organization_is_not_found(
 ):
     library.get_preset = AsyncMock(return_value=_row("org-2"))
 
-    with pytest.raises(ToolError, match="Preset 'preset-1' not found"):
+    with pytest.raises(NotInTenant, match=r"^Preset 'preset-1' not found\.$"):
         await check_ids_in_tenant(tool, {"preset_id": "preset-1"}, USER, ORG)
     library.get_preset.assert_awaited_once_with(user_id=USER, preset_id="preset-1")
 
@@ -151,7 +154,7 @@ async def test_a_library_agent_in_another_organization_is_not_found(
         "agent-1": ["org-2"]
     }
 
-    with pytest.raises(ToolError, match="Library agent 'agent-1' not found"):
+    with pytest.raises(NotInTenant, match="^Library workflow 'agent-1' not found$"):
         await check_ids_in_tenant(
             "run_agent", {"library_agent_id": "agent-1"}, USER, ORG
         )
@@ -166,7 +169,7 @@ async def test_an_id_naming_two_entries_needs_both_in_the_organization(
         "graph-1": [ORG, "org-2"]
     }
 
-    with pytest.raises(ToolError, match="Library agent 'graph-1' not found"):
+    with pytest.raises(NotInTenant, match="^Library workflow 'graph-1' not found$"):
         await check_ids_in_tenant("edit_agent", {"agent_id": "graph-1"}, USER, ORG)
 
 
@@ -175,7 +178,7 @@ async def test_an_own_graph_without_a_library_entry_is_checked_by_its_own_tag(
 ):
     graphs.get_owned_graph_organizations.return_value = {"graph-1": "org-2"}
 
-    with pytest.raises(ToolError, match="Library agent 'graph-1' not found"):
+    with pytest.raises(NotInTenant, match="^Library workflow 'graph-1' not found$"):
         await check_ids_in_tenant("edit_agent", {"agent_id": "graph-1"}, USER, ORG)
     graphs.get_owned_graph_organizations.assert_awaited_once_with(USER, ["graph-1"])
 
@@ -227,7 +230,7 @@ async def test_every_id_in_a_list_is_checked(library: MagicMock, graphs: MagicMo
         "agent-2": ["org-2"],
     }
 
-    with pytest.raises(ToolError, match="Library agent 'agent-2' not found"):
+    with pytest.raises(NotInTenant, match="^Library workflow 'agent-2' not found$"):
         await check_ids_in_tenant(
             "move_agents_to_folder",
             {"agent_ids": ["agent-1", "agent-2"]},
@@ -237,20 +240,74 @@ async def test_every_id_in_a_list_is_checked(library: MagicMock, graphs: MagicMo
 
 
 async def test_an_id_is_checked_the_way_the_tool_reads_it(library: MagicMock):
-    """The tools strip the ids they're given, so the check does too."""
+    """A padded id is checked as the tool reads it, stripped."""
     library.get_folder = AsyncMock(return_value=_row("org-2"))
 
-    with pytest.raises(ToolError):
+    with pytest.raises(NotInTenant):
         await check_ids_in_tenant(
             "delete_folder", {"folder_id": "  folder-1 "}, USER, ORG
         )
     library.get_folder.assert_awaited_once_with("folder-1", USER)
 
 
+@pytest.mark.parametrize(
+    ("tool", "sent", "received"),
+    [
+        (
+            "move_agents_to_folder",
+            {"agent_ids": [" agent-1", "agent-2 "], "folder_id": "  f-1 ", "n": " k "},
+            {"agent_ids": ["agent-1", "agent-2"], "folder_id": "f-1", "n": " k "},
+        ),
+        (
+            "move_agents_to_folder",
+            {"agent_ids": ["agent-1", "  "], "folder_id": "   "},
+            {"agent_ids": ["agent-1", "  "], "folder_id": "   "},
+        ),
+        (
+            "move_folder",
+            {"folder_id": " f-1 ", "target_parent_id": "   "},
+            {"folder_id": "f-1", "target_parent_id": "   "},
+        ),
+    ],
+    ids=["padded ids", "blank agent and folder ids", "a blank target folder"],
+)
+def test_the_tool_gets_each_checked_id_stripped(tool: str, sent: dict, received: dict):
+    """The handler strips before the check, so the id that passed is the one
+    the tool reads. A blank id stays as sent, so the tool answers it as not
+    found rather than reading "" as no folder; an argument the check doesn't
+    read is left alone."""
+    args = copy.deepcopy(sent)
+
+    strip_tenanted_ids(tool, args)
+
+    assert args == received
+
+
+@pytest.mark.parametrize(
+    "tool, args",
+    [
+        ("delete_folder", {"folder_id": ["folder-1"]}),
+        ("move_agents_to_folder", {"agent_ids": "agent-1"}),
+        ("move_agents_to_folder", {"agent_ids": [" agent-1 ", 7]}),
+    ],
+)
+def test_an_argument_the_tool_cant_take_is_refused_before_stripping(
+    tool: str, args: dict
+):
+    """Each id is stripped by its argument's name, so one of another shape is
+    refused first, as the check refuses it, and left as sent."""
+    sent = copy.deepcopy(args)
+
+    with pytest.raises(ToolError, match="must be"):
+        strip_tenanted_ids(tool, args)
+
+    assert args == sent
+
+
 async def test_a_run_in_another_organization_is_not_found(runs: MagicMock):
     runs.get_graph_execution_meta = AsyncMock(return_value=_row("org-2"))
 
-    with pytest.raises(ToolError, match="Run 'run-1' not found"):
+    with pytest.raises(NotInTenant, match="^Execution 'run-1' not found$"):
         await check_ids_in_tenant(
             "view_agent_output", {"execution_id": "run-1"}, USER, ORG
         )

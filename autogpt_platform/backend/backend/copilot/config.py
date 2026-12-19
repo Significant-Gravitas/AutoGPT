@@ -349,6 +349,23 @@ class ChatConfig(BaseSettings):
         default=2.0,
         description="Timeout for one Jev call; expiry falls through to the LLM.",
     )
+    gate_shadow_arms: dict[str, Annotated[float, Field(ge=0.0, le=1.0)]] = Field(
+        default_factory=lambda: {"tuned": 1.0, "sonnet": 1.0},
+        description="Judges that run beside the action gate's own in shadow mode "
+        "(``gate/arms/``), by name, each with the share of the shadow's chats it "
+        "judges, 0 to 1. JSON in ``CHAT_GATE_SHADOW_ARMS``; 0 turns one off and an "
+        "unknown name is ignored.",
+    )
+    gate_tuned_jev_model: str = Field(
+        default="jev-latest",
+        description="Jev model of the tuned shadow judge's first stage; each "
+        "decision records the version that answered.",
+    )
+    gate_tuned_llm_model: str = Field(
+        default="anthropic/claude-sonnet-5-5",
+        description="Model of the tuned shadow judge's second stage and of the "
+        "Sonnet-only shadow judge, on the gate's own model client.",
+    )
     read_screen_shadow_sample_rate: float = Field(
         default=1.0,
         ge=0.0,

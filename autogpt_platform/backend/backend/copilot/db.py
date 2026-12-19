@@ -25,16 +25,19 @@ from pydantic import BaseModel
 
 from backend.data import db
 from backend.data.expert_attribution import resolve_attributable_expert
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.exceptions import ExpertNotFoundError
 from backend.util.json import SafeJson, dumps, sanitize_string
 from backend.util.sql import escape_like
 
 from .duplicate_message_id import is_duplicate_chat_message_id_error
+from .limit_report import cut_to_limit
 from .model import (
     CHAT_STATUS_IDLE,
     CHAT_STATUS_RUNNING,
     INTERVIEW_STAGES,
     ONBOARDING_INTERVIEW_KIND,
+    PENDING_QUESTION_MAX_LENGTH,
     ChatMessage,
     ChatSessionGroup,
     ChatSessionInfo,
@@ -369,6 +372,9 @@ async def create_chat_session(
     ``title`` names the session from the start, for one whose first message
     is not something to generate a title from.
     """
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     requested_expert_id = expert_id
     if requested_expert_id:
         async with db.transaction() as tx:
@@ -416,7 +422,7 @@ def _chat_session_create_input(
     *,
     session_id: str,
     user_id: str,
-    organization_id: str | None,
+    organization_id: str,
     team_id: str | None,
     metadata: ChatSessionMetadata | None,
     expert_id: str | None,
@@ -428,8 +434,7 @@ def _chat_session_create_input(
         credentials=SafeJson({}),
         successfulAgentRuns=SafeJson({}),
         successfulAgentSchedules=SafeJson({}),
-        # Tenancy dual-write fields
-        **({"organizationId": organization_id} if organization_id else {}),
+        organizationId=organization_id,
         **({"teamId": team_id} if team_id else {}),
         **({"expertId": expert_id} if expert_id else {}),
         **({"title": title} if title else {}),
@@ -1238,8 +1243,11 @@ async def set_session_pending_question(
     metadata is otherwise immutable after creation, and a concurrent turn
     must not be able to clobber unrelated flags by round-tripping a stale
     copy of it. Scoped to *user_id* so a caller can never mark another
-    user's session.
+    user's session. *text* is cut to ``PENDING_QUESTION_MAX_LENGTH``.
     """
+    text = cut_to_limit(
+        text, PENDING_QUESTION_MAX_LENGTH, "pending_question_length", user_id
+    )
     await db.execute_raw_with_schema(
         'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
         "COALESCE(\"metadata\", '{{}}'::jsonb) || "
@@ -2203,11 +2211,12 @@ async def append_plain_session_message(
         return None
 
     session_id = str(uuid.uuid4())
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     data = _chat_session_create_input(
         session_id=session_id,
         user_id=user_id,
-        organization_id=None,
-        team_id=None,
+        organization_id=organization_id,
+        team_id=team_id,
         expert_id=None,
         metadata=await _default_route_metadata(user_id, origin="interactive"),
     )
