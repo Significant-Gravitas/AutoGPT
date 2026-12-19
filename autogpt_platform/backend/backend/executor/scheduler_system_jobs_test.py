@@ -63,6 +63,15 @@ def test_a_scheduler_without_system_tasks_registers_none(tmp_path):
     assert _job_table(tmp_path, register_system_tasks=False) == {}
 
 
+# Registration replaces by id, so a repeated id drops the earlier job silently.
+def test_declared_system_job_ids_are_unique():
+    ids = [
+        job.id
+        for job in scheduler_module.scheduler_system_jobs(scheduler_module.config)
+    ]
+    assert [job_id for job_id in ids if ids.count(job_id) > 1] == []
+
+
 def _pin_settings_to_their_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     for name, field in Config.model_fields.items():
         default = field.get_default(call_default_factory=True)
