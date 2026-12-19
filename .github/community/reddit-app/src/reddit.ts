@@ -23,6 +23,16 @@ export interface OwnPost {
   crosspostOf?: string;
 }
 
+// Reddit refused a crosspost into the subreddit, as a subreddit that doesn't
+// take crossposts does. Devvit reports a refused submission as "post
+// submission failed:" and Reddit's messages. Their codes aren't in Devvit's
+// docs or types, so a refusal is one whose messages name crossposts.
+export class CrosspostRefused extends Error {}
+
+export function isCrosspostRefusal(message: string): boolean {
+  return /submission failed:.*crosspost/is.test(message);
+}
+
 export interface RedditApi {
   appUsername(): Promise<string>;
   postFlairId(subredditName: string, text: string): Promise<string | undefined>;
@@ -30,7 +40,8 @@ export interface RedditApi {
   setUserFlair(subredditName: string, username: string, flairTemplateId: string): Promise<void>;
   // Returns the new post's id.
   submit(subredditName: string, title: string, body: string, flairId?: string): Promise<string>;
-  // Returns the new crosspost's id.
+  // Returns the new crosspost's id. Throws CrosspostRefused when Reddit
+  // refuses it.
   crosspost(subredditName: string, postId: string, title: string, flairId?: string): Promise<string>;
   // The app account's own newest posts, up to 100, in every subreddit.
   ownPosts(username: string): Promise<OwnPost[]>;
@@ -79,8 +90,14 @@ export const devvitReddit: RedditApi = {
   },
 
   async crosspost(subredditName, postId, title, flairId) {
-    const post = await reddit.crosspost({ subredditName, postId: t3(postId), title, flairId });
-    return post.id;
+    try {
+      const post = await reddit.crosspost({ subredditName, postId: t3(postId), title, flairId });
+      return post.id;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (isCrosspostRefusal(message)) throw new CrosspostRefused(message);
+      throw error;
+    }
   },
 
   async ownPosts(username) {

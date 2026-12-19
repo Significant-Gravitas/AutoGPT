@@ -3,7 +3,7 @@ import { GitHubError } from "../github";
 import type { PostState } from "../reddit";
 import { PAGE_SIZE, listReleases, releaseByTag, type Release } from "./github";
 import * as notes from "./notes";
-import { isPlatformTag, render, type Rendered } from "./render";
+import { compareVersions, isPlatformTag, render, versionOf, type Rendered } from "./render";
 import {
   FRESH_WINDOW,
   WATCH_WINDOW,
@@ -13,12 +13,13 @@ import {
   name,
   permalinkOf,
   postFlair,
+  putBack,
   wearBotFlair,
   type Run,
 } from "./run";
 import {
   countRead,
-  lastGoodRead,
+  markFailedRead,
   markGoodRead,
   readRecords,
   saveRecord,
@@ -63,7 +64,7 @@ function blank(release: Release): ReleaseRecord {
     digest: "",
     missing: 0,
     highlighted: false,
-    approved: false,
+    held: false,
   };
 }
 
@@ -121,17 +122,17 @@ export async function checkHome(base: Run): Promise<string[]> {
     // No moderator can fix GitHub, and the app catches up by itself, so
     // nobody is told. The team sees it in the app's logs.
     const counts = await countRead(true);
+    await markFailedRead(deps.now());
     if (error.retryAt !== null) await setWaitUntil(error.retryAt);
     log("github_refused", { status: error.status, retryAt: error.retryAt, ...counts });
     return [GITHUB_DOWN];
   }
-  const since = await lastGoodRead();
-  await markGoodRead(deps.now());
+  const failingSince = await markGoodRead(deps.now());
   log("github_read", await countRead(false));
 
   const live = releases.filter(isLive);
   // Oldest first, so posts go up in the order the releases came out.
-  for (const release of [...live].reverse()) await guard(run, release.tag, () => follow(run, release, since));
+  for (const release of [...live].reverse()) await guard(run, release.tag, () => follow(run, release, failingSince));
   const liveTags = new Set(live.map((release) => release.tag));
   for (const [tag, record] of [...run.records]) {
     if (!liveTags.has(tag)) await guard(run, tag, () => missing(run, tag, record, releases));
@@ -141,23 +142,23 @@ export async function checkHome(base: Run): Promise<string[]> {
 }
 
 // Whether the schedule posts a release by itself: published in the last 24
-// hours, or while GitHub reads were failing and in the last 7 days. `since`
-// is when a read last worked before this one.
-function postsByItself(run: Home, release: Release, since: number | null): boolean {
+// hours, or while GitHub reads were failing and in the last 7 days.
+// `failingSince` is when the failures that this read ends began.
+function postsByItself(run: Home, release: Release, failingSince: number | null): boolean {
   const published = Date.parse(release.publishedAt ?? "");
   const age = run.deps.now() - published;
   if (age < FRESH_WINDOW) return true;
-  return since !== null && published > since && age < CATCH_UP_WINDOW;
+  return failingSince !== null && published > failingSince && age < CATCH_UP_WINDOW;
 }
 
 // A release on GitHub's newest page, as the schedule sees it.
-async function follow(run: Home, release: Release, since: number | null): Promise<void> {
+async function follow(run: Home, release: Release, failingSince: number | null): Promise<void> {
   const tag = release.tag;
   const record = run.records.get(tag);
   const rendered = renderFor(run, release);
 
   if (!record || record.status === "seen") {
-    const byItself = postsByItself(run, release, since);
+    const byItself = postsByItself(run, release, failingSince);
     if (rendered.highlights && byItself) {
       await firstPost(run, release, rendered, record);
       return;
@@ -246,10 +247,13 @@ async function firstPost(run: Home, release: Release, rendered: Rendered, previo
   };
 
   // A post with this title may already be up: one made before a reinstall
-  // wiped the records, or one whose answer was lost.
+  // wiped the records, or one whose answer was lost. A post another release's
+  // record holds is that release's, as for a beta and a final tag of one
+  // version, which share a title.
   const here = run.where.subredditName.toLowerCase();
+  const taken = new Set([...run.records].filter(([other]) => other !== tag).map(([, other]) => other.postId));
   const existing = (await reddit.ownPosts(await appUsername(run))).find(
-    (post) => post.subredditName.toLowerCase() === here && post.title === rendered.title && !post.crosspostOf,
+    (post) => post.subredditName.toLowerCase() === here && post.title === rendered.title && !post.crosspostOf && !taken.has(post.id),
   );
   if (existing) {
     Object.assign(record, { status: "posted", postId: existing.id, postedAt: run.deps.now(), digest: "" });
@@ -278,37 +282,57 @@ async function firstPost(run: Home, release: Release, rendered: Rendered, previo
   log("posted", { tag, post: postId, test: run.config.testMode });
   run.done.push(`Posted ${name(tag)}.`);
 
-  // The app's account is new, and Reddit's filters may hold its post.
+  // The app's account is new, and Reddit's filters may hold its post. A held
+  // post is highlighted once a moderator approves it.
+  let up = true;
   try {
-    if (!(await watch(run, tag, record))) return;
+    up = (await watch(run, tag, record)) !== null;
   } catch (error) {
     log("read_failed", { tag, post: postId, error: errorText(error) });
   }
-  const problems = [...(flair.problem ? [flair.problem] : []), ...(await wearBotFlair(run)), ...(await highlight(run, tag, record))];
+  const problems = [...(flair.problem ? [flair.problem] : []), ...(await wearBotFlair(run))];
+  if (up) problems.push(...(await highlight(run, tag, record)));
   if (problems.length) {
     await note(run, tag, record, "by-hand", notes.byHand(name(tag), permalinkOf(run.where.subredditName, postId), problems));
   }
 }
 
-// Reads the post. One held by a filter is approved, once; any other removal
-// is left alone and reported. Returns the post while it is up.
+// Reads the post, and returns it while it is up. The app never approves its
+// own post: one AutoModerator or Reddit's filters hold waits for a moderator,
+// and modmail hears once. Any other removal is left alone and reported.
 async function watch(run: Home, tag: string, record: ReleaseRecord): Promise<PostState | null> {
   const postId = record.postId as string;
   const post = await run.deps.reddit.readPost(postId);
-  if (!post.removed) return post;
-  if (!record.approved && heldByFilter(post)) {
-    await run.deps.reddit.approve(postId);
-    record.approved = true;
-    await save(run, tag, record);
-    log("approved", { tag, post: postId, removedBy: post.removedBy ?? null });
-    run.done.push(`A filter held the post for ${name(tag)}, so the app approved it.`);
+  if (!post.removed) {
+    if (record.held) await approved(run, tag, record);
     return post;
+  }
+  if (record.held) return null;
+  if (heldByFilter(post)) {
+    record.held = true;
+    log("held", { tag, post: postId, removedBy: post.removedBy ?? null });
+    run.done.push(`Reddit's filters are holding the post for ${name(tag)}, for a moderator to approve.`);
+    await note(run, tag, record, "held", notes.held(name(tag), post.permalink));
+    return null;
   }
   record.status = "removed";
   log("removed_by_others", { tag, post: postId, removedBy: post.removedBy ?? null });
   run.done.push(`The post for ${name(tag)} was removed, so the app leaves it.`);
-  await note(run, tag, record, "removed", notes.removed(tag, post.permalink));
+  await note(run, tag, record, "removed", notes.removed(tag, post.permalink, post.removedBy === "moderator"));
   return null;
+}
+
+// A moderator approved a post the filters held. It gets the highlight it
+// would have had when it went up.
+async function approved(run: Home, tag: string, record: ReleaseRecord): Promise<void> {
+  record.held = false;
+  await save(run, tag, record);
+  log("approved_by_moderator", { tag, post: record.postId });
+  run.done.push(`A moderator approved the post for ${name(tag)}.`);
+  const problems = await highlight(run, tag, record);
+  if (problems.length) {
+    await note(run, tag, record, "by-hand", notes.byHand(name(tag), permalinkOf(run.where.subredditName, record.postId as string), problems));
+  }
 }
 
 async function edit(run: Home, tag: string, record: ReleaseRecord, rendered: Rendered): Promise<void> {
@@ -327,16 +351,29 @@ async function edit(run: Home, tag: string, record: ReleaseRecord, rendered: Ren
 // The release was published again after its post came down for it.
 async function bringBack(run: Home, tag: string, record: ReleaseRecord, rendered: Rendered): Promise<void> {
   const postId = record.postId as string;
-  await run.deps.reddit.approve(postId);
-  Object.assign(record, { status: "posted", missing: 0, note: undefined });
+  const back = await putBack(run, postId, record.held);
+  Object.assign(record, { missing: 0, note: undefined });
+  if (back.result === "removed") {
+    // Reddit took the post down meanwhile; the app leaves that.
+    record.status = "removed";
+    log("removed_by_others", { tag, post: postId, removedBy: back.post.removedBy ?? null });
+    run.done.push(`${name(tag)} is published again, but Reddit removed its post, so the app leaves it.`);
+    await note(run, tag, record, "removed", notes.removed(tag, back.post.permalink, false));
+    return;
+  }
+  Object.assign(record, { status: "posted", held: back.result === "held" });
   await save(run, tag, record);
   if (record.digest !== rendered.digest) {
     await run.deps.reddit.edit(postId, rendered.body);
     record.digest = rendered.digest;
     await save(run, tag, record);
   }
-  log("restored", { tag, post: postId });
-  run.done.push(`${name(tag)} is published again, so its post is back.`);
+  log("restored", { tag, post: postId, result: back.result });
+  run.done.push(
+    back.result === "held"
+      ? `${name(tag)} is published again. Its post waits for a moderator to approve it.`
+      : `${name(tag)} is published again, so its post is back.`,
+  );
 }
 
 // Removes the post as a moderator, which can be undone, and drops its
@@ -356,10 +393,18 @@ async function takeDown(run: Home, tag: string, record: ReleaseRecord, status: "
   await save(run, tag, record);
 }
 
-// In place of the app's highlight on an earlier release's post.
+// In place of the app's highlight on an earlier release's post, when this is
+// the newest release the app has posted.
 async function highlight(run: Home, tag: string, record: ReleaseRecord): Promise<string[]> {
-  const earlier = [...run.records].filter(([other, r]) => other !== tag && r.highlighted && r.postId);
-  const result = await highlightPost(run, record.postId as string, earlier.map(([, r]) => r.postId as string));
+  const others = [...run.records].filter(([other, r]) => other !== tag && r.postId);
+  const newest = others.every(([other]) => compareVersions(versionOf(other), versionOf(tag)) < 0);
+  const earlier = others.filter(([, r]) => r.highlighted);
+  const result = await highlightPost(
+    run,
+    record.postId as string,
+    earlier.map(([, r]) => r.postId as string),
+    newest,
+  );
   if (result.dropped) {
     for (const [other, r] of earlier) {
       r.highlighted = false;
@@ -406,27 +451,35 @@ export async function syncHome(base: Run, tag: string): Promise<string> {
   return restore(run, release, record, rendered);
 }
 
-// A sync of a release that has a post: the same post, up and in line with the
-// notes.
+// A sync of a release that has a post: the same post, in line with the notes,
+// and up where the app may put it back.
 async function restore(run: Home, release: Release, record: ReleaseRecord, rendered: Rendered): Promise<string> {
   const tag = release.tag;
   const postId = record.postId as string;
-  const { reddit } = run.deps;
-  const post = await reddit.readPost(postId);
-  if (post.removed) await reddit.approve(postId);
+  const back = await putBack(run, postId, record.held);
+  if (back.result === "removed") {
+    record.status = "removed";
+    await save(run, tag, record);
+    log("sync_refused", { tag, post: postId, removedBy: back.post.removedBy ?? null });
+    return `Reddit removed the post for ${name(tag)}, so the app can't put it back.`;
+  }
   const changed = record.digest !== rendered.digest;
-  if (changed) await reddit.edit(postId, rendered.body);
+  if (changed) await run.deps.reddit.edit(postId, rendered.body);
   Object.assign(record, {
     status: "posted",
     digest: rendered.digest,
     missing: 0,
+    held: back.result === "held",
     note: undefined,
     releaseId: release.id,
     createdAt: release.createdAt,
   });
   await save(run, tag, record);
-  log("synced", { tag, post: postId, restored: post.removed, edited: changed });
-  if (post.removed) return `Put the post for ${name(tag)} back${changed ? " and brought it in line with the notes" : ""}.`;
+  log("synced", { tag, post: postId, result: back.result, restored: back.restored, edited: changed });
+  if (back.result === "held") {
+    return `The post for ${name(tag)} is waiting for a moderator to approve it in the mod queue${changed ? ". It now matches the notes" : ""}.`;
+  }
+  if (back.restored) return `Put the post for ${name(tag)} back${changed ? " and brought it in line with the notes" : ""}.`;
   return changed ? `Edited the post for ${name(tag)} to match the notes.` : `The post for ${name(tag)} already matches the notes.`;
 }
 

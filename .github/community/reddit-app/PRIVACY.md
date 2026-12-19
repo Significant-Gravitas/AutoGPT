@@ -7,8 +7,9 @@ The Reddit app `autogpt-official-bot` posts AutoGPT Platform release announcemen
 - On Reddit, in each subreddit that installs it: the app account's own posts, the subreddit's flairs and community highlights, and, when someone uses one of its menu items, whether that person is a moderator who can manage posts.
 
 **What it stores,** in the storage Reddit gives each installation of the app:
-- in r/AutoGPT, one record per release: the release's id and tag, the id of the app's post about it, a hash of the post's text, the post's state and the last note it sent to modmail; and when it last read GitHub, when GitHub asked it to wait, and how many of its reads GitHub refused;
-- in other subreddits, one record per crosspost: the post's title, the ids of r/AutoGPT's post and of the crosspost, the crosspost's state and when it went up;
+- in r/AutoGPT, one record per release: the release's id, tag and creation date; the id of the app's post about it and when it went up; a hash of the post's text; the post's state; how many runs in a row the release was missing from GitHub; whether the app highlighted the post and whether Reddit's filters hold it; and the last note it sent to modmail;
+- in r/AutoGPT also: when it last read GitHub, since when its reads have failed, when GitHub asked it to wait, and how many reads it made and how many GitHub refused;
+- in other subreddits, one record per crosspost: the post's title, the ids of r/AutoGPT's post and of the crosspost, the crosspost's state, when it went up, whether the app highlighted it and whether Reddit's filters hold it, and the last note it sent to modmail about it;
 - which one-time notes it has sent to modmail, and whether the app's account wears the subreddit's Bot flair.
 
 **What it doesn't store or send.** Nothing about any redditor: no usernames, user ids, votes, comments or messages. It sends GitHub nothing about anyone on Reddit, and sends no data anywhere else. Its notes to moderators go to the subreddit's modmail, on Reddit.

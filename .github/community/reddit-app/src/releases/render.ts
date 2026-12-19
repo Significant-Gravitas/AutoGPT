@@ -32,6 +32,17 @@ export function titleOf(tag: string): string {
   return `AutoGPT Platform ${versionOf(tag)} is out`;
 }
 
+// Orders two versions such as "v0.12.5": below zero when `a` is the older.
+export function compareVersions(a: string, b: string): number {
+  const parts = (version: string): bigint[] =>
+    (/^v([0-9]+)\.([0-9]+)\.([0-9]+)$/.exec(version) ?? ["", "0", "0", "0"]).slice(1).map((part) => BigInt(part));
+  const [x, y] = [parts(a), parts(b)];
+  for (let index = 0; index < 3; index++) {
+    if (x[index] !== y[index]) return x[index] < y[index] ? -1 : 1;
+  }
+  return 0;
+}
+
 // --- Links -------------------------------------------------------------------
 
 const PLATFORM_TAG = String.raw`autogpt-platform-(?:beta-)?v[0-9]+\.[0-9]+\.[0-9]+`;
@@ -61,6 +72,21 @@ const BARE_WWW_RE = new RegExp(String.raw`(?<![\p{L}\p{N}_./-])www\.[^\s<>()[\]]
 const AUTOLINK_RE = /<([a-z][a-z0-9+.-]*:\/\/[^\s<>]+)>/gi;
 const DOMAIN_RE = new RegExp(String.raw`${BOUNDARY}((?:[a-z0-9-]+\.)+[a-z]{2,})${BOUNDARY}`, "giu");
 const IMAGE_RE = /!\[[^\]\n]*\]\([^)\n]*\)/g;
+// A reference link's definition, such as `[1]: https://example.com "Title"`,
+// also in quotes and list items. Reddit links what it defines. Its target
+// may be on the next line instead.
+const TITLE = String.raw`(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\))?`;
+const DEFINITION_END = String.raw`\]:[ \t]*(?<target>\S*)[ \t]*${TITLE}[ \t]*$`;
+const REFERENCE_DEF_RE = new RegExp(
+  String.raw`^(?:[ \t]*(?:>|(?:[*+-]|[0-9]{1,9}[.)])(?=[ \t])))*[ \t]*\[(?<label>[^\]\n]+)${DEFINITION_END}`,
+);
+// The last line of a definition whose label spans lines: `docs]: url` after
+// a line `[the`.
+const REFERENCE_DEF_END_RE = new RegExp(String.raw`^[^[\n]*${DEFINITION_END}`);
+// A definition's target on a line of its own, after the definition's line.
+const DEFINITION_TARGET_RE = new RegExp(String.raw`^[ \t]*\S+[ \t]*${TITLE}[ \t]*$`);
+// A reference link or image: [text][label], or [label][] for short.
+const REFERENCE_LINK_RE = /(!?)\[([^[\]\n]*)\]\[([^[\]\n]*)\]/g;
 const HTML_COMMENT_RE = /<!--[\s\S]*?(?:-->|$)/g;
 const HTML_TAG_RE = /<\/?[A-Za-z][^>\n]*>/g;
 // Group 2 is the heading's text; its trailing spaces and #s are stripped in
@@ -162,6 +188,11 @@ function replaceBareUrls(text: string, links: Links): string {
   return text.replace(BARE_URL_RE, one).replace(BARE_WWW_RE, one);
 }
 
+// How Markdown matches reference labels: any case, runs of space as one.
+function referenceLabel(label: string): string {
+  return label.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
 function plainTableRow(line: string): string | null {
   if (TABLE_RULE_RE.test(line) && [...line.trim()].every((char) => "|:- ".includes(char))) return null;
   const row = TABLE_ROW_RE.exec(line);
@@ -175,7 +206,8 @@ function plainTableRow(line: string): string | null {
 
 // A Highlights section as Reddit Markdown: bullets and emphasis pass through;
 // headings become bold lines; HTML, images, tables and code fences become
-// plain text; links are kept only when allowed.
+// plain text; links are kept only when allowed. Reference links keep only
+// their text, since their definitions are dropped.
 export function convertSection(lines: string[]): { text: string; links: Links } {
   const links = new Links();
   let text = stripInvisible(lines.join("\n").replace(HTML_COMMENT_RE, ""));
@@ -186,8 +218,23 @@ export function convertSection(lines: string[]): { text: string; links: Links } 
     if (lineBreak > 0) text = text.slice(0, lineBreak); // a whole line, so the cut never splits a link
   }
   const kept: string[] = [];
+  const definitions = new Set<string>();
+  let targetNext = false;
   for (const line of text.split("\n")) {
+    if (targetNext && DEFINITION_TARGET_RE.test(line)) {
+      targetNext = false;
+      links.removed.push(line.trim());
+      continue;
+    }
+    targetNext = false;
     if (FENCE_RE.test(line)) continue;
+    const definition = REFERENCE_DEF_RE.exec(line) ?? REFERENCE_DEF_END_RE.exec(line);
+    if (definition?.groups) {
+      if (definition.groups.label !== undefined) definitions.add(referenceLabel(definition.groups.label));
+      targetNext = !definition.groups.target;
+      links.removed.push(line.trim());
+      continue;
+    }
     const plain = plainTableRow(line);
     if (plain === null) continue;
     const heading = HEADING_RE.exec(plain);
@@ -202,6 +249,9 @@ export function convertSection(lines: string[]): { text: string; links: Links } 
   }
   text = kept.join("\n");
   text = text.replace(IMAGE_RE, "");
+  text = text.replace(REFERENCE_LINK_RE, (link: string, image: string, label: string, ref: string) =>
+    definitions.has(referenceLabel(ref || label)) ? (image ? "" : label) : link,
+  );
   text = text.replace(AUTOLINK_RE, (_, url: string) => url);
   // Until nothing changes: taking out one tag can join the text around it
   // into another, as in <<b>script>.
@@ -339,8 +389,8 @@ function blocksWithin(text: string, budget: number): { text: string; cut: boolea
 }
 
 // Every `://` and `](` left in the final text belongs to a link the renderer
-// kept, and no bare www. link or mention is left whole. This is checked on
-// the output, not trusted from the input.
+// kept, and no reference link or definition, bare www. link or mention is
+// left whole. This is checked on the output, not trusted from the input.
 function outputIsClean(text: string, links: Links): boolean {
   let rest = text;
   for (const segment of [...new Set(links.segments)].sort((a, b) => b.length - a.length)) {
@@ -349,6 +399,9 @@ function outputIsClean(text: string, links: Links): boolean {
   return (
     !rest.includes("://") &&
     !rest.includes("](") &&
+    !rest.includes("][") &&
+    !new RegExp(REFERENCE_DEF_RE.source, "m").test(rest) &&
+    !new RegExp(REFERENCE_DEF_END_RE.source, "m").test(rest) &&
     !new RegExp(BARE_WWW_RE.source, "iu").test(rest) &&
     !new RegExp(MENTION_RE.source, "iu").test(rest)
   );

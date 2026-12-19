@@ -24,30 +24,37 @@ export interface ReleaseRecord {
   missing: number;
   // The app highlighted this post, and hasn't taken the highlight off.
   highlighted: boolean;
-  // The app has approved its own post once.
-  approved: boolean;
+  // Reddit's filters held the post, and no moderator has approved it yet. The
+  // app never approves it itself.
+  held: boolean;
   // The cause of the last note sent to modmail about this release.
   note?: string;
 }
 
 // Another subreddit's records, one per home post it crossposted.
-// posted: up. hidden: taken down because the home post was removed, and put
-// back when it returns. removed: taken down with the Remove menu item, or by
-// someone else, and left down until a sync.
+// posted: up, or held for a moderator. hidden: taken down because the home
+// post was removed, and put back when it returns. removed: taken down with
+// the Remove menu item, or by someone else, and left down until a sync.
 export interface CrosspostRecord {
   title: string;
   crosspost: string;
   status: "posted" | "hidden" | "removed";
   postedAt: number;
   highlighted: boolean;
+  // As for a release's post.
+  held: boolean;
+  // The cause of the last note sent to modmail about this crosspost.
   note?: string;
 }
 
 export const LOCK = "releases:lock";
 const RECORDS = "releases:records";
 const CROSSPOSTS = "releases:crossposts";
-// When a read of GitHub last worked, and when GitHub said to try again.
+// When a read of GitHub last worked, with no pause or posting turned off
+// since; when the current run of failed reads began; and when GitHub said to
+// try again.
 const LAST_READ = "releases:github:last-read";
+const FAILING_SINCE = "releases:github:failing-since";
 const WAIT_UNTIL = "releases:github:wait-until";
 // How many reads GitHub answered and refused since the app was installed.
 const READS = "releases:github:reads";
@@ -84,14 +91,28 @@ export async function countRead(refused: boolean): Promise<{ reads: number; refu
   return { reads, refused: refusedCount };
 }
 
-export async function lastGoodRead(): Promise<number | null> {
-  const value = await redis.get(LAST_READ);
-  return value ? Number(value) : null;
+// A read that worked ends any run of failed reads. Returns when that run
+// began, or null: a release published since then still posts by itself.
+export async function markGoodRead(now: number): Promise<number | null> {
+  const since = await redis.get(FAILING_SINCE);
+  await redis.set(LAST_READ, String(now));
+  await redis.del(FAILING_SINCE);
+  await redis.del(WAIT_UNTIL);
+  return since ? Number(since) : null;
 }
 
-export async function markGoodRead(now: number): Promise<void> {
-  await redis.set(LAST_READ, String(now));
-  await redis.del(WAIT_UNTIL);
+// The first failed read of a run marks when the run began: at the last read
+// that worked, if nothing stopped the app since, or now.
+export async function markFailedRead(now: number): Promise<void> {
+  if (await redis.get(FAILING_SINCE)) return;
+  await redis.set(FAILING_SINCE, (await redis.get(LAST_READ)) ?? String(now));
+}
+
+// A pause, or posting turned off. What comes out before the app runs again
+// wasn't held back by GitHub, so it never posts by itself late.
+export async function forgetReads(): Promise<void> {
+  await redis.del(LAST_READ);
+  await redis.del(FAILING_SINCE);
 }
 
 export async function waitUntil(): Promise<number | null> {

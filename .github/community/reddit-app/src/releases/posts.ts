@@ -4,21 +4,21 @@ import { checkCrossposts, removeCrosspost, syncCrosspost } from "./crossposts";
 import { checkHome, removeHome, syncHome } from "./home";
 import { isPlatformTag } from "./render";
 import { BUSY, PAUSED, withLock } from "./run";
+import { forgetReads } from "./store";
 
 // What the schedule and the moderators' menu items run. The home subreddit
 // reads GitHub and writes the posts; every other subreddit crossposts them.
 
 const NOT_A_TAG = "That isn't a platform release tag, such as autogpt-platform-beta-v0.12.5.";
+const POSTING_OFF = "Posting releases automatically is off in the app's settings.";
 
 // The job the schedule runs every 15 minutes, and Check releases now.
 export async function checkReleases(deps: Deps, where: Where, config: Config): Promise<string[]> {
-  if (config.paused) {
-    log("check_skipped", { reason: "paused" });
-    return [PAUSED];
-  }
-  if (!config.autoPost) {
-    log("check_skipped", { reason: "posting is off" });
-    return ["Posting releases automatically is off in the app's settings."];
+  if (config.paused || !config.autoPost) {
+    log("check_skipped", { reason: config.paused ? "paused" : "posting is off" });
+    // Only a GitHub failure lets a release post by itself late, not this.
+    if (config.home) await forgetReads();
+    return [config.paused ? PAUSED : POSTING_OFF];
   }
   return withLock(deps, where, config, [BUSY], (run) => (config.home ? checkHome(run) : checkCrossposts(run)));
 }

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { HOUR, type Deps } from "../src/env";
-import type { OwnPost, PostState, RedditApi } from "../src/reddit";
+import { CrosspostRefused, type OwnPost, type PostState, type RedditApi } from "../src/reddit";
 import { REPOSITORY } from "../src/github";
 import { ENDPOINTS, handle } from "../src/router";
 
@@ -128,10 +128,12 @@ export class FakeReddit implements RedditApi {
   userFlair = new Map<string, string>();
   moderators = new Set(["t2_testuser"]);
   username = "autogpt-official-bot";
-  // Calls that throw. "submit-lost" posts, then throws, as if the answer was lost.
+  // Calls that throw. "submit-lost" posts, then throws, as if the answer was
+  // lost. "crosspost-refused" is Reddit refusing crossposts here.
   failures = new Set<string>();
-  // How a new post arrives: up, or held by a filter.
-  heldBy: string | null = null;
+  // How a new post arrives: up (null), held with a removal category, or held
+  // with none (undefined).
+  heldBy: string | null | undefined = null;
   calls: string[] = [];
   #nextPost = 1;
 
@@ -200,6 +202,7 @@ export class FakeReddit implements RedditApi {
 
   async crosspost(subredditName: string, postId: string, title: string, flairId?: string): Promise<string> {
     this.#step("crosspost");
+    if (this.failures.has("crosspost-refused")) throw new CrosspostRefused("post submission failed: crossposts aren't allowed here");
     this.post(postId);
     return this.#add({ subredditName, title, body: "", flairId, crosspostOf: postId });
   }

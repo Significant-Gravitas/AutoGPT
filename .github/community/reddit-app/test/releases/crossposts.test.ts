@@ -1,6 +1,7 @@
 import { createDevvitTest } from "@devvit/test/server/vitest";
-import { describe, expect } from "vitest";
+import { describe, expect, it } from "vitest";
 import { DAY, HOUR } from "../../src/env";
+import { isCrosspostRefusal } from "../../src/reddit";
 import { titleOf } from "../../src/releases/render";
 import { PAUSED } from "../../src/releases/run";
 import { readCrossposts } from "../../src/releases/store";
@@ -131,15 +132,63 @@ describe("a crosspost", () => {
     expect(world.reddit.count("readPost")).toBe(reads);
   });
 
-  test("held by Reddit's filter is approved once", async () => {
+  test("held by the filters is never approved by the app: modmail hears once, and it's highlighted once a moderator approves it", async ({
+    mocks,
+  }) => {
+    mocks.settings.update({ releasesHighlightDays: 7 });
+    const world = makeWorld();
+    const original = await homePost(world);
+    world.reddit.heldBy = "automod_filtered";
+    await tick(world);
+    await tick(world);
+    const [crosspost] = crossposts(world);
+    expect(crosspost.removed).toBe(true);
+    expect(world.reddit.highlights).toEqual([]);
+    expect(subjects(world)).toEqual(["The release post for AutoGPT Platform v0.12.5 is waiting for approval"]);
+    expect((await readCrossposts()).get(original.id)).toMatchObject({ status: "posted", held: true });
+
+    // While it's held, r/AutoGPT's post going and coming back changes nothing.
+    original.removed = true;
+    await tick(world);
+    original.removed = false;
+    await tick(world);
+    expect(crosspost.removed).toBe(true);
+
+    // A moderator approves it.
+    Object.assign(crosspost, { removed: false, removedBy: undefined });
+    await tick(world);
+    expect(world.reddit.highlights.map((item) => item.postId)).toEqual([crosspost.id]);
+    expect((await readCrossposts()).get(original.id)).toMatchObject({ held: false, highlighted: true });
+    expect(world.reddit.count("approve")).toBe(0);
+    expect(world.reddit.notes).toHaveLength(1);
+  });
+
+  test("held by the filters isn't approved by a sync either", async () => {
     const world = makeWorld();
     await homePost(world);
     world.reddit.heldBy = "reddit";
     await tick(world);
+    expect((await menu(world, ENDPOINTS.syncForm, { tag: TAG })).showToast).toBe(
+      "The crosspost of AutoGPT Platform v0.12.5 is waiting for a moderator to approve it in the mod queue.",
+    );
+    expect(world.reddit.count("approve")).toBe(0);
+  });
+
+  test("taken down with r/AutoGPT's post stays down if Reddit removes it meanwhile", async () => {
+    const world = makeWorld();
+    const original = await homePost(world);
     await tick(world);
     const [crosspost] = crossposts(world);
-    expect(crosspost.removed).toBe(false);
-    expect(world.reddit.count("approve")).toBe(1);
+    original.removed = true;
+    await tick(world);
+    expect(await status(original)).toBe("hidden");
+
+    crosspost.removedBy = "anti_evil_ops";
+    original.removed = false;
+    await tick(world);
+    expect(crosspost.removed).toBe(true);
+    expect(world.reddit.count("approve")).toBe(0);
+    expect(await status(original)).toBe("removed");
   });
 
   test("whose highlight or Bot flair fails stays up, and modmail hears what to set by hand", async ({ mocks }) => {
@@ -159,10 +208,10 @@ describe("a crosspost", () => {
   });
 });
 
-describe("when Reddit refuses a crosspost", () => {
-  test("modmail hears once, and the app keeps trying while the post is under 24 hours old", async () => {
+describe("when a crosspost fails", () => {
+  test("Reddit refusing it tells modmail once, and the app keeps trying while the post is under 24 hours old", async () => {
     const world = makeWorld();
-    world.reddit.failures.add("crosspost");
+    world.reddit.failures.add("crosspost-refused");
     await homePost(world, TAG);
     await homePost(world, TAG_2);
     await tick(world);
@@ -170,10 +219,32 @@ describe("when Reddit refuses a crosspost", () => {
     expect(subjects(world)).toEqual(["Release posts can't be crossposted here"]);
     expect(world.reddit.notes[0].subredditId).toBe("t5_othersub");
 
-    world.reddit.failures.delete("crosspost");
+    world.reddit.failures.delete("crosspost-refused");
     await tick(world);
     expect(crossposts(world)).toHaveLength(2);
     expect(world.reddit.notes).toHaveLength(1);
+  });
+
+  test("any other failure goes to the log only, and the next run tries again", async () => {
+    const world = makeWorld();
+    world.reddit.failures.add("crosspost");
+    await homePost(world);
+    expect((await menu(world, ENDPOINTS.checkMenu)).showToast).toBe(
+      "Crossposting AutoGPT Platform v0.12.5 failed. The app tries again on its next run.",
+    );
+    expect(world.reddit.notes).toEqual([]);
+
+    world.reddit.failures.delete("crosspost");
+    await tick(world);
+    expect(crossposts(world)).toHaveLength(1);
+  });
+
+  it("counts as Reddit refusing only when Reddit's messages name crossposts", () => {
+    expect(isCrosspostRefusal("post submission failed: crossposts aren't allowed here")).toBe(true);
+    expect(isCrosspostRefusal("post t3_abc submission failed: NO_CROSSPOSTS")).toBe(true);
+    for (const message of ["post submission failed: RATELIMIT", "fetch failed", "crosspost failed", "Error: crosspost timed out"]) {
+      expect(isCrosspostRefusal(message), message).toBe(false);
+    }
   });
 });
 
@@ -194,6 +265,20 @@ describe("highlights", () => {
     await tick(world);
     const third = crossposts(world)[2];
     expect(world.reddit.highlights.map((item) => item.postId)).toEqual([third.id]);
+  });
+
+  test("stay on the newest release's crosspost when an older one is synced", async ({ mocks }) => {
+    mocks.settings.update({ releasesHighlightDays: 7 });
+    const world = makeWorld();
+    await homePost(world, "autogpt-platform-beta-v0.12.4", 48);
+    await homePost(world, TAG);
+    await tick(world);
+    const [newest] = crossposts(world);
+    expect((await menu(world, ENDPOINTS.syncForm, { tag: "autogpt-platform-beta-v0.12.4" })).showToast).toBe(
+      "Crossposted AutoGPT Platform v0.12.4 from r/AutoGPT.",
+    );
+    expect(crossposts(world)).toHaveLength(2);
+    expect(world.reddit.highlights.map((item) => item.postId)).toEqual([newest.id]);
   });
 });
 

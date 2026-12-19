@@ -1,8 +1,8 @@
 import { HOME_SUBREDDIT } from "../config";
 import { errorText, log } from "../env";
-import type { OwnPost } from "../reddit";
+import { CrosspostRefused, type OwnPost } from "../reddit";
 import * as notes from "./notes";
-import { titleOf } from "./render";
+import { compareVersions, titleOf } from "./render";
 import {
   FRESH_WINDOW,
   WATCH_WINDOW,
@@ -14,6 +14,7 @@ import {
   noteOnce,
   permalinkOf,
   postFlair,
+  putBack,
   wearBotFlair,
   type Run,
 } from "./run";
@@ -24,7 +25,7 @@ import { readCrossposts, saveCrosspost, type CrosspostRecord } from "./store";
 
 // The release post's title. Other installs find r/AutoGPT's posts by it,
 // including installs of older versions, so it never changes.
-const TITLE_RE = /^AutoGPT Platform v[0-9]+\.[0-9]+\.[0-9]+ is out$/;
+const TITLE_RE = /^AutoGPT Platform (v[0-9]+\.[0-9]+\.[0-9]+) is out$/;
 
 interface Crossposts extends Run {
   // Keyed by the id of r/AutoGPT's post.
@@ -39,9 +40,27 @@ function releaseName(title: string): string {
   return title.replace(/ is out$/, "");
 }
 
+function versionOfTitle(title: string): string {
+  return TITLE_RE.exec(title)?.[1] ?? "v0.0.0";
+}
+
 async function save(run: Crossposts, original: string, record: CrosspostRecord): Promise<void> {
   run.records.set(original, record);
   await saveCrosspost(original, record);
+}
+
+// Once per crosspost and cause.
+async function note(run: Crossposts, original: string, record: CrosspostRecord, cause: string, message: notes.Note): Promise<void> {
+  if (record.note !== cause) {
+    try {
+      await run.deps.reddit.sendModNote(run.where.subredditId, message.subject, message.body);
+      record.note = cause;
+      log("noted", { crosspost: record.crosspost, cause });
+    } catch (error) {
+      log("note_failed", { crosspost: record.crosspost, cause, error: errorText(error) });
+    }
+  }
+  await save(run, original, record);
 }
 
 // One post's failure doesn't stop the others; the next run tries again.
@@ -99,6 +118,7 @@ async function crosspost(run: Crossposts, original: OwnPost, here: OwnPost[]): P
       status: existing.removed ? "removed" : "posted",
       postedAt: now,
       highlighted: false,
+      held: false,
     });
     log("crosspost_adopted", { original: original.id, crosspost: existing.id });
     run.done.push(`Found the crosspost of ${release} already here, and took it over.`);
@@ -110,46 +130,56 @@ async function crosspost(run: Crossposts, original: OwnPost, here: OwnPost[]): P
   try {
     id = await reddit.crosspost(run.where.subredditName, original.id, original.title, flair.id);
   } catch (error) {
-    // A subreddit that doesn't allow crossposts, or Reddit refusing an app's.
-    log("crosspost_failed", { original: original.id, error: errorText(error) });
+    log("crosspost_failed", { original: original.id, refused: error instanceof CrosspostRefused, error: errorText(error) });
+    if (!(error instanceof CrosspostRefused)) {
+      // Anything else, such as a timeout, only goes to the log.
+      run.done.push(`Crossposting ${release} failed. The app tries again on its next run.`);
+      return;
+    }
+    // A subreddit that doesn't take crossposts, or Reddit refusing an app's.
     run.done.push(`Reddit refused the crosspost of ${release}.`);
     await noteOnce(run, "crossposts-refused", "refused", notes.crosspostsRefused());
     return;
   }
   await clearNote("crossposts-refused");
-  const record: CrosspostRecord = { title: original.title, crosspost: id, status: "posted", postedAt: now, highlighted: false };
+  const record: CrosspostRecord = { title: original.title, crosspost: id, status: "posted", postedAt: now, highlighted: false, held: false };
   await save(run, original.id, record);
   log("crossposted", { original: original.id, crosspost: id });
   run.done.push(`Crossposted ${release} from r/AutoGPT.`);
 
-  // The app's account is new here too, and Reddit's filters may hold it.
+  // The app's account is new here too, and Reddit's filters may hold the
+  // crosspost. The app never approves it, and highlights it once a moderator
+  // does.
+  let up = true;
   try {
     const post = await reddit.readPost(id);
+    up = !post.removed;
     if (post.removed && heldByFilter(post)) {
-      await reddit.approve(id);
-      log("approved", { crosspost: id, removedBy: post.removedBy ?? null });
+      record.held = true;
+      log("held", { crosspost: id, removedBy: post.removedBy ?? null });
+      run.done.push(`Reddit's filters are holding the crosspost of ${release}, for a moderator to approve.`);
+      await note(run, original.id, record, "held", notes.held(release, post.permalink));
     }
   } catch (error) {
     log("read_failed", { crosspost: id, error: errorText(error) });
   }
-  const problems = [...(flair.problem ? [flair.problem] : []), ...(await wearBotFlair(run)), ...(await highlight(run, original.id, record))];
-  if (problems.length && record.note !== "by-hand") {
-    try {
-      const message = notes.byHand(release, permalinkOf(run.where.subredditName, id), problems);
-      await reddit.sendModNote(run.where.subredditId, message.subject, message.body);
-      record.note = "by-hand";
-      await save(run, original.id, record);
-    } catch (error) {
-      log("note_failed", { cause: "by-hand", error: errorText(error) });
-    }
+  const problems = [...(flair.problem ? [flair.problem] : []), ...(await wearBotFlair(run))];
+  if (up) problems.push(...(await highlight(run, original.id, record)));
+  if (problems.length) {
+    await note(run, original.id, record, "by-hand", notes.byHand(release, permalinkOf(run.where.subredditName, id), problems));
   }
 }
 
 // Takes a crosspost down while r/AutoGPT's post is removed, and puts it back
-// when that post returns. A crosspost someone here took down stays down.
+// when that post returns. A crosspost the filters hold waits for a moderator,
+// and one someone here took down stays down.
 async function mirror(run: Crossposts, original: string, record: CrosspostRecord): Promise<void> {
   const { reddit } = run.deps;
   const release = releaseName(record.title);
+  if (record.held) {
+    if ((await reddit.readPost(record.crosspost)).removed) return;
+    await approved(run, original, record);
+  }
   const home = await reddit.readPost(original);
   if (record.status === "posted" && home.removed) {
     if ((await reddit.readPost(record.crosspost)).removed) {
@@ -161,11 +191,27 @@ async function mirror(run: Crossposts, original: string, record: CrosspostRecord
     log("crosspost_hidden", { original, crosspost: record.crosspost });
     run.done.push(`r/AutoGPT's post for ${release} was removed, so its crosspost here is down too.`);
   } else if (record.status === "hidden" && !home.removed) {
-    await reddit.approve(record.crosspost);
-    record.status = "posted";
+    const back = await putBack(run, record.crosspost, record.held);
+    // Reddit removed it, or its filters hold it, after the app took it down;
+    // the app leaves that to Reddit and the moderators.
+    record.status = back.result === "up" ? "posted" : "removed";
     await save(run, original, record);
-    log("crosspost_restored", { original, crosspost: record.crosspost });
-    run.done.push(`r/AutoGPT's post for ${release} is back, so its crosspost here is too.`);
+    log("crosspost_restored", { original, crosspost: record.crosspost, result: back.result });
+    if (back.result === "up") run.done.push(`r/AutoGPT's post for ${release} is back, so its crosspost here is too.`);
+  }
+}
+
+// A moderator approved a crosspost the filters held. It gets the highlight it
+// would have had when it went up.
+async function approved(run: Crossposts, original: string, record: CrosspostRecord): Promise<void> {
+  const release = releaseName(record.title);
+  record.held = false;
+  await save(run, original, record);
+  log("approved_by_moderator", { crosspost: record.crosspost });
+  run.done.push(`A moderator approved the crosspost of ${release}.`);
+  const problems = await highlight(run, original, record);
+  if (problems.length) {
+    await note(run, original, record, "by-hand", notes.byHand(release, permalinkOf(run.where.subredditName, record.crosspost), problems));
   }
 }
 
@@ -183,10 +229,18 @@ async function takeDown(run: Crossposts, original: string, record: CrosspostReco
   await save(run, original, record);
 }
 
-// In place of the app's highlight on an earlier crosspost.
+// In place of the app's highlight on an earlier crosspost, when this is the
+// newest release crossposted here.
 async function highlight(run: Crossposts, original: string, record: CrosspostRecord): Promise<string[]> {
-  const earlier = [...run.records].filter(([other, r]) => other !== original && r.highlighted);
-  const result = await highlightPost(run, record.crosspost, earlier.map(([, r]) => r.crosspost));
+  const others = [...run.records].filter(([other]) => other !== original);
+  const newest = others.every(([, r]) => compareVersions(versionOfTitle(r.title), versionOfTitle(record.title)) < 0);
+  const earlier = others.filter(([, r]) => r.highlighted);
+  const result = await highlightPost(
+    run,
+    record.crosspost,
+    earlier.map(([, r]) => r.crosspost),
+    newest,
+  );
   if (result.dropped) {
     for (const [other, r] of earlier) {
       r.highlighted = false;
@@ -203,7 +257,7 @@ async function highlight(run: Crossposts, original: string, record: CrosspostRec
 // --- Moderators' menu items ----------------------------------------------------
 
 // Crossposts r/AutoGPT's post for a tag, with no 24-hour limit, or puts its
-// crosspost back.
+// crosspost back where the app may.
 export async function syncCrosspost(base: Run, tag: string): Promise<string> {
   const run = await crossposts(base);
   const title = titleOf(tag);
@@ -216,13 +270,18 @@ export async function syncCrosspost(base: Run, tag: string): Promise<string> {
     await crosspost(run, original, here);
     return run.done.join(" ");
   }
-  const { reddit } = run.deps;
-  const post = await reddit.readPost(record.crosspost);
-  if (post.removed) await reddit.approve(record.crosspost);
-  record.status = "posted";
+  const back = await putBack(run, record.crosspost, record.held);
+  if (back.result === "removed") {
+    record.status = "removed";
+    await save(run, original.id, record);
+    log("sync_refused", { original: original.id, crosspost: record.crosspost, removedBy: back.post.removedBy ?? null });
+    return `Reddit removed the crosspost of ${name(tag)}, so the app can't put it back.`;
+  }
+  Object.assign(record, { status: "posted", held: back.result === "held" });
   await save(run, original.id, record);
-  log("crosspost_synced", { original: original.id, crosspost: record.crosspost, restored: post.removed });
-  return post.removed ? `Put the crosspost of ${name(tag)} back.` : `${name(tag)} is already crossposted here.`;
+  log("crosspost_synced", { original: original.id, crosspost: record.crosspost, result: back.result, restored: back.restored });
+  if (back.result === "held") return `The crosspost of ${name(tag)} is waiting for a moderator to approve it in the mod queue.`;
+  return back.restored ? `Put the crosspost of ${name(tag)} back.` : `${name(tag)} is already crossposted here.`;
 }
 
 export async function removeCrosspost(base: Run, tag: string): Promise<string> {

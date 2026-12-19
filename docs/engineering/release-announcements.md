@@ -147,6 +147,7 @@ Reddit differs in what Reddit needs:
 - `u/name` is broken with a zero-width space, so nobody is pinged.
 - A bare `www.` domain is dropped like any link outside `ALLOWED_LINKS`, because Reddit links it.
 - A heading's bold line gets a blank line on each side, because Reddit runs lines together otherwise.
+- Reference links' definitions are dropped, and a reference link keeps only its text, because Reddit links them. A reference left in the output drops the whole highlights text.
 - The post is cut at 10,000 characters, and the title is `AutoGPT Platform v0.12.5 is out`, which never quotes the notes.
 
 ### What differs from Discord
@@ -155,7 +156,9 @@ Reddit differs in what Reddit needs:
 - A release moved back to draft loses its post until it's published again. On Discord the post stays.
 - There is no ping.
 - Its notes go to the subreddit's modmail, not a team channel. Notes with no Highlights section are flagged by the Discord job, and adding the section fixes both.
-- When GitHub doesn't answer, nobody is told. The app waits until the time GitHub gives, and a release published meanwhile still posts by itself on the first read that works, up to 7 days after it came out.
+- When GitHub doesn't answer, nobody is told. The app waits until the time GitHub gives, and a release published while reads fail still posts by itself on the first read that works, up to 7 days after it came out. A pause, or posting turned off, isn't a failure: a release that comes out then waits for a sync once it's over 24 hours old.
+- **The app never approves its own posts.** Devvit's rules forbid an app to get round Reddit's or Devvit's enforcement, including any against the app itself. A post or crosspost that AutoModerator or Reddit's filters hold waits for a moderator, and modmail hears once. The app puts back only a moderator's removal, its own included, never one by Reddit.
+- Other subreddits find r/AutoGPT's post among the app account's 100 newest posts, and each crosspost is one of them. At around 100 crossposting subreddits, r/AutoGPT's post can fall out of that window before every install has crossposted it.
 - The footer's agpt.co link is tagged `utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-autogpt`.
 
 ### Who owns it
@@ -204,7 +207,7 @@ Run these in `.github/community/reddit-app/`, signed in to Reddit as u/AutoGPT_O
    - `https://github.com/Significant-Gravitas/AutoGPT/blob/dev/.github/community/reddit-app/TERMS.md`
    - `https://github.com/Significant-Gravitas/AutoGPT/blob/dev/.github/community/reddit-app/PRIVACY.md`
 6. Publish it (see Publishing a version). Reddit's first review takes about a week, longer for an app that uses fetch, and pauses over some holidays.
-7. A moderator of r/AutoGPT installs it from its page on developers.reddit.com, with posting off, and sets "Highlight each release post for this many days" to 14. They run **Sync a release post** for the newest release that has no Reddit post, or wait for the next release, and turn posting on once that post reads right.
+7. A moderator of r/AutoGPT installs it from its page on developers.reddit.com, with posting off, and sets "Highlight each release post for this many days" to 14. They run **Sync a release post** for the newest release that has no Reddit post, or wait for the next release, and turn posting on once that post reads right. If the filters hold that post, modmail says so, and the moderator approves it in the mod queue.
 8. Watch the first crosspost. A private subreddit's posts can't be crossposted, so crossposts can't be tried before approval. Before any other subreddit hears of the app, sign in as u/AutoGPT_Official, make a small public subreddit, install the app there and turn posting on. The next release's crosspost shows up there within 15 minutes of r/AutoGPT's post.
 
 ### Publishing a version

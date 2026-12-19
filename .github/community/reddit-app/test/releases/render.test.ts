@@ -334,6 +334,57 @@ describe("links", () => {
     }
   });
 
+  it("never come from a reference: definitions are dropped, and reference links keep only their text", () => {
+    const TARGETS = [
+      "//evil.example/path",
+      "mailto:ops@evil.example",
+      "evil.example/path",
+      "https://evil.example/path",
+      "<https://evil.example/path>",
+      "https://agpt.co/",
+    ];
+    for (const target of TARGETS) {
+      for (const [bullet, definition] of [
+        ["See [the docs][d] now.", `[d]: ${target}`],
+        ["See [the docs][] now.", `[The  Docs]: ${target}`],
+        ["See [the docs][D] now.", `   [d]: ${target} "Title"`],
+        ["See [the docs][d] now.", `> [d]: ${target}`],
+        ["See [the docs][d] now.", `- [d]: ${target}`],
+        ["See [the docs][d] now.", `1. - [d]:\n  ${target}`],
+        ["See [the docs][d] now.![logo][d]", `[d]: ${target}`],
+      ]) {
+        const notes = `## ✨ Highlights\n\n- ${bullet}\n\n${definition}\n`;
+        const { highlights, body } = render(TAG, notes, PLAIN);
+        expect(highlights, `${definition} | ${bullet}`).toContain("See the docs now.");
+        expect(highlights, definition).not.toMatch(/\]\[|\]:|evil|agpt\.co/);
+        expect(body, definition).not.toContain("evil");
+      }
+    }
+  });
+
+  it("never come from a definition whose label spans lines", () => {
+    const notes = "## ✨ Highlights\n\n- **New.** See [the\ndocs] now.\n\n[the\ndocs]: //evil.example/path\n";
+    const { highlights } = render(TAG, notes, PLAIN);
+    expect(highlights).toContain("**New.**");
+    expect(highlights).not.toContain("evil");
+  });
+
+  it("drop the highlights when a reference is left in the output", () => {
+    for (const bullet of ["See [the docs][nowhere] now.", "Index it as `cell[0][1]`."]) {
+      const rendered = render(TAG, highlightsNotes(bullet, "**Kept.** Text."), PLAIN);
+      expect(rendered.highlights, bullet).toBe("");
+      expect(rendered.removed, bullet).toContain("the whole highlights text: a link or a mention could not be checked");
+    }
+    // A label and a colon in a sentence aren't a definition.
+    expect(highlightsOf(highlightsNotes("[Beta]: a new editor, for everyone"))).toContain("[Beta]: a new editor, for everyone");
+  });
+
+  it("drop protocol-relative and mailto: targets, keeping the text", () => {
+    const text = highlightsOf(highlightsNotes("[the docs](//evil.example/path) and [mail us](mailto:ops@evil.example)"));
+    expect(text).toContain("the docs and mail us");
+    expect(text).not.toContain("evil");
+  });
+
   it("aren't kept when their text names another domain", () => {
     expect(highlightsOf(highlightsNotes("[docs.agpt.co/fake](https://agpt.co/real)"))).not.toContain("](https://agpt.co/real)");
   });

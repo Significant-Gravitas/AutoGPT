@@ -25,10 +25,11 @@ It posts as its own account, u/autogpt-official-bot, and posts nothing until a m
 ## The post
 
 - **Title:** `AutoGPT Platform v0.12.5 is out`. Reddit titles can't be edited, so the title never quotes the notes.
-- **Body:** the Highlights section as written, then a link to the full release notes, a footer, and a line saying the post was made automatically from the release notes. Headings become bold lines. Images, HTML and code blocks are left out, and only links to AutoGPT's own pages are kept. Usernames written as u/name are broken so nobody is pinged. When the notes mention a breaking change, a line tells people who self-host to read the notes.
+- **Body:** the Highlights section as written, then a link to the full release notes, a footer, and a line saying the post was made automatically from the release notes. Headings become bold lines. Images and HTML are left out, code fences are removed and their contents shown as plain text, and only links to AutoGPT's own pages are kept; a reference-style link keeps only its text. Usernames written as u/name are broken so nobody is pinged. When the notes mention a breaking change, a line tells people who self-host to read the notes.
 - **Length:** a post over 10,000 characters loses whole bullets from the end, and its link reads "More in the full release notes".
 - **Flair:** a post or crosspost gets the post flair named in the settings, `Release` by default. The app looks it up by its text and never creates flair. If the subreddit has no such flair, the post goes up without one and modmail hears once. If the subreddit has a `Bot` user flair, the app's account wears it.
-- **Community highlight:** off unless the moderators set a number of days. Then each new post or crosspost is highlighted with the Announcement label, in place of the app's last one. A subreddit holds six highlights, and a seventh pushes one out, so the app takes off its own last highlight first and then counts: if six are still up, it adds none and modmail hears once. It never touches a highlight it didn't make, and never puts back one that a person or Reddit took off.
+- **Community highlight:** off unless the moderators set a number of days. Then each new post or crosspost is highlighted with the Announcement label, in place of the app's last one. A subreddit holds six highlights, and a seventh pushes one out, so the app takes off its own last highlight first and then counts: if six are still up, it adds none and modmail hears once. It never touches a highlight it didn't make, and never puts back one that a person or Reddit took off. Only the newest release's post is highlighted, so a sync of an older release leaves the highlight where it is.
+- **Approval:** the app never approves its own posts. If AutoModerator or Reddit's filters hold a post or crosspost, it waits in the mod queue for a moderator, modmail hears once, and the app highlights it once it's approved.
 
 ## Settings
 
@@ -45,13 +46,13 @@ The footer's link to agpt.co is tagged `utm_content=r-autogpt`, so AutoGPT can c
 
 **Updates are yours to press.** A new version of the app never installs itself. When one is out, a moderator presses Update on the app's page in the App Directory. Until then the version you installed keeps working.
 
-**To stop the app at once,** turn off "Post releases automatically". Uninstalling also stops it, but deletes its records.
+**To stop the app at once,** turn off "Post releases automatically". A release that comes out while it's off waits for a sync once it's over 24 hours old. Uninstalling also stops the app, but deletes its records.
 
 ## Moderator menu
 
 In the subreddit's moderator menu. The app checks that the person using them is a moderator who can manage posts.
 
-- **Sync a release post:** takes a release tag, such as `autogpt-platform-beta-v0.12.5`. In r/AutoGPT it posts that release, or brings its post back and in line with the notes. Elsewhere it crossposts r/AutoGPT's post for that release, or puts the crosspost back. It has no 24-hour limit.
+- **Sync a release post:** takes a release tag, such as `autogpt-platform-beta-v0.12.5`. In r/AutoGPT it posts that release, or brings its post back and in line with the notes. Elsewhere it crossposts r/AutoGPT's post for that release, or puts the crosspost back. It has no 24-hour limit. It puts back only a post a moderator removed, never one Reddit removed or its filters hold.
 - **Remove a release post:** takes a tag and removes that release's post or crosspost. It stays removed, whatever happens to the release, until a sync.
 - **Check releases now:** runs the 15-minute check straight away.
 
@@ -61,9 +62,9 @@ The app sends a note to the subreddit's modmail, once per release and cause, or 
 
 | What happened | What the app does | The note says |
 | --- | --- | --- |
-| GitHub doesn't answer | Waits until the time GitHub gives, or 15 minutes, and tries again. A release published meanwhile still posts by itself, up to 7 days after it came out | Nothing: the app catches up by itself |
-| Reddit's filter holds a new post or crosspost | Approves it, once | Nothing |
-| A moderator or Reddit removes a release post in r/AutoGPT | Leaves it removed | Which post, and that a sync puts it back |
+| GitHub doesn't answer | Waits until the time GitHub gives, or 15 minutes, and tries again. A release published while reads fail still posts by itself on the first read that works, up to 7 days after it came out | Nothing: the app catches up by itself |
+| AutoModerator or Reddit's filters hold a new post or crosspost | Leaves it for a moderator to approve, and highlights it once approved | That it's waiting for approval |
+| A moderator or Reddit removes a release post in r/AutoGPT | Leaves it removed | Which post. A sync puts back a moderator's removal, never Reddit's |
 | Posting fails, or the app can't tell whether it posted | Stops for that release | Check the subreddit, then sync |
 | A release gets highlights after its first 24 hours | Nothing | Run a sync to post it |
 | The subreddit has no post flair with the setting's text | Posts without flair | Sent once in all |
@@ -81,8 +82,9 @@ The app requests one domain:
 
 The app keeps, in its own storage on Reddit, separate for each subreddit:
 
-- in r/AutoGPT, one record per release: the release's id and tag, the id of its post, a hash of the post's text, the post's state and the last note it sent; and when it last read GitHub, when GitHub asked it to wait, and how many reads GitHub refused;
-- in other subreddits, one record per crosspost: the post's title, the ids of r/AutoGPT's post and of the crosspost, the crosspost's state and when it went up;
+- in r/AutoGPT, one record per release: the release's id, tag and creation date; the id of its post and when it went up; a hash of the post's text; the post's state; how many runs in a row the release was missing from GitHub; whether the app highlighted the post and whether Reddit's filters hold it; and the last note it sent;
+- in r/AutoGPT also: when it last read GitHub, since when reads have failed, when GitHub asked it to wait, and how many reads it made and how many GitHub refused;
+- in other subreddits, one record per crosspost: the post's title, the ids of r/AutoGPT's post and of the crosspost, the crosspost's state, when it went up, whether the app highlighted it and whether Reddit's filters hold it, and the last note it sent about it;
 - which one-time notes it has sent, and whether its account wears the Bot flair.
 
 Nothing about any redditor is stored. Uninstalling the app deletes all of it.

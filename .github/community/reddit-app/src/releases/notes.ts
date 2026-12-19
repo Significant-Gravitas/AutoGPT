@@ -29,17 +29,34 @@ export function unknown(tag: string, repository: string): Note {
   };
 }
 
-export function removed(tag: string, permalink: string): Note {
+// By a moderator, which a sync undoes, or by Reddit, which the app never undoes.
+export function removed(tag: string, permalink: string, byModerator: boolean): Note {
   return {
     subject: `The release post for ${name(tag)} was removed`,
+    body: (byModerator
+      ? [
+          `[The post](${permalink}) for ${name(tag)} was removed by a moderator, so the app leaves it as it is.`,
+          `To put it back, run ${SYNC} with the tag \`${tag}\`.`,
+        ]
+      : [
+          `Reddit removed [the post](${permalink}) for ${name(tag)}, so the app leaves it as it is.`,
+          "The app never puts back a post that Reddit removed.",
+        ]
+    ).join("\n\n"),
+  };
+}
+
+// In held and byHand, `release` is its name, such as "AutoGPT Platform v0.12.5".
+export function held(release: string, permalink: string): Note {
+  return {
+    subject: `The release post for ${release} is waiting for approval`,
     body: [
-      `[The post](${permalink}) for ${name(tag)} was removed, by a moderator or by Reddit, so the app leaves it as it is.`,
-      `To put it back, run ${SYNC} with the tag \`${tag}\`.`,
+      `AutoModerator or Reddit's filters are holding [the post](${permalink}) for ${release}. The app never approves its own posts.`,
+      "If you want it up, approve it in the mod queue. The app then takes it from there, and highlights it if highlighting is on.",
     ].join("\n\n"),
   };
 }
 
-// `release` is its name, such as "AutoGPT Platform v0.12.5".
 export function byHand(release: string, permalink: string, problems: string[]): Note {
   return {
     subject: `Finish the release post for ${release} by hand`,

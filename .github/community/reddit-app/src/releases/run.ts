@@ -73,8 +73,33 @@ export async function clearNote(cause: string): Promise<void> {
   await setNoted(cause, null);
 }
 
+// Held by AutoModerator or Reddit's filters, or removed with no category
+// given. A moderator approves such a post, never the app.
 export function heldByFilter(post: PostState): boolean {
   return post.removedBy === undefined || post.removedBy === "automod_filtered" || post.removedBy === "reddit";
+}
+
+export interface PutBack {
+  // up: the post is up, whether put back now or already. held: Reddit's
+  // filters hold it, for a moderator to approve. removed: Reddit removed it.
+  result: "up" | "held" | "removed";
+  // The app approved it now.
+  restored: boolean;
+  post: PostState;
+}
+
+// Puts one of the app's posts back up where the app may: after a moderator's
+// removal, the app's own included, and never one Reddit's filters held
+// (`held`, or held now) or Reddit removed. Devvit's rules forbid an app to get
+// round Reddit's enforcement, including any against the app itself.
+export async function putBack(run: Run, postId: string, held: boolean): Promise<PutBack> {
+  const { reddit } = run.deps;
+  const post = await reddit.readPost(postId);
+  if (!post.removed) return { result: "up", restored: false, post };
+  if (held || heldByFilter(post)) return { result: "held", restored: false, post };
+  if (post.removedBy !== "moderator") return { result: "removed", restored: false, post };
+  await reddit.approve(postId);
+  return { result: "up", restored: true, post };
 }
 
 // The post flair to use, or a problem to report by hand. A missing flair is
@@ -120,14 +145,21 @@ export async function wearBotFlair(run: Run): Promise<string[]> {
 // Highlights a new post for the moderators' number of days, after taking off
 // the app's own earlier highlights. It counts first and never adds a seventh,
 // which would push out one of the moderators'. It never touches a highlight it
-// didn't make. `dropped` says the earlier ones are off.
+// didn't make. `dropped` says the earlier ones are off. Only the newest
+// release's post is highlighted, so a sync of an older release never takes
+// the highlight: `newest` says whether this is it.
 export async function highlightPost(
   run: Run,
   postId: string,
   earlier: string[],
+  newest: boolean,
 ): Promise<{ highlighted: boolean; dropped: boolean; problems: string[] }> {
   const days = run.config.highlightDays;
   if (days <= 0) return { highlighted: false, dropped: false, problems: [] };
+  if (!newest) {
+    log("highlight_skipped", { post: postId, reason: "a newer release has a post" });
+    return { highlighted: false, dropped: false, problems: [] };
+  }
   const { reddit } = run.deps;
   let dropped = false;
   try {
