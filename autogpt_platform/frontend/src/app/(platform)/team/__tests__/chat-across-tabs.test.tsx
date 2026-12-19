@@ -35,6 +35,7 @@ import {
 } from "@/tests/integrations/test-utils";
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
+import type { UIMessageChunk } from "ai";
 import { http, ws } from "msw";
 import {
   afterEach,
@@ -158,6 +159,50 @@ const THREADS = [
   },
 ];
 
+const KEEP_GOING_NOTE =
+  "Keep going: pick the task up from the checkpoint above.";
+
+// A turn the backend starts on its own has no prompt row: the switch to
+// building mode, or a task picked back up with Keep going. Its rows follow the
+// answer above it, and only the time the turn started tells them apart.
+const PICKED_UP_TURNS = [
+  {
+    name: "part of it saved",
+    saved: [row(3, "assistant", "Pulling the budget sheet")],
+    startedAt: "2026-09-27T18:00:03Z",
+    kept: ["Plan my launch", "Here is the plan"],
+    replayed: ["Pulling the budget sheet", NEW_REPLY],
+  },
+  {
+    // Keep going saves its note before the turn starts.
+    name: "nothing of it saved yet",
+    saved: [
+      row(3, "assistant", `[__COPILOT_SYSTEM_e3b0__] ${KEEP_GOING_NOTE}`),
+    ],
+    startedAt: "2026-09-27T18:00:04Z",
+    kept: ["Plan my launch", "Here is the plan", KEEP_GOING_NOTE],
+    replayed: [NEW_REPLY],
+  },
+];
+
+/** What a resume streams for a turn: its text, part by part. */
+function replayOf(texts: string[]): UIMessageChunk[] {
+  return [
+    { type: "start", messageId: "picked-up-turn" },
+    { type: "start-step" },
+    ...texts.flatMap((text, index): UIMessageChunk[] => {
+      const id = `picked-up-${index}`;
+      return [
+        { type: "text-start", id },
+        { type: "text-delta", id, delta: text },
+        { type: "text-end", id },
+      ];
+    }),
+    { type: "finish-step" },
+    { type: "finish" },
+  ];
+}
+
 /** A row as saved with the time its turn took. */
 function timed(item: SessionDetailResponseMessagesItem, durationMs: number) {
   return { ...item, duration_ms: durationMs };
@@ -209,6 +254,21 @@ function bringTabToFront() {
   act(() => {
     document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
   });
+}
+
+/** Waits for the resume to draw `text`, then checks it is on screen once. */
+async function expectReplayedOnce(panel: HTMLElement, text: string) {
+  const savedRow = `[data-message-id^="${SESSION_ID}-seq-"]`;
+  await waitFor(
+    () =>
+      expect(
+        within(panel)
+          .getAllByText(text)
+          .some((element) => !element.closest(savedRow)),
+      ).toBe(true),
+    SHOWN,
+  );
+  expect(within(panel).getAllByText(text)).toHaveLength(1);
 }
 
 beforeEach(() => {
@@ -418,6 +478,58 @@ describe("TeamPage chat across browser tabs", () => {
       expect(within(panel).getAllByText(NEW_REPLY)).toHaveLength(1);
       expect(within(panel).getByText("Here is the plan")).toBeDefined();
       expect(within(panel).getByText("Now the budget")).toBeDefined();
+    },
+    TEST_TIMEOUT,
+  );
+
+  test.each(PICKED_UP_TURNS)(
+    "an open chat keeps the answer above a turn picked back up without a prompt ($name)",
+    async ({ saved, startedAt, kept, replayed }) => {
+      const user = userEvent.setup();
+      const plan = turn(1, "Plan my launch", "Here is the plan");
+      serveThread(plan);
+      render(<TeamPage />, { queryClient: productionLikeClient() });
+      await screen.findByRole("link", { name: "View Zara" });
+      const panel = await openChatWith(user, "Zara");
+      await within(panel).findByText("Here is the plan", {}, SHOWN);
+
+      const chunks = replayOf(replayed);
+      const turnEnd = createStreamHold(chunks.length - 2);
+      server.use(
+        copilotResumeHandler({
+          baseUrl: TEST_BACKEND_BASE_URL,
+          sessionId: SESSION_ID,
+          chunks,
+          hold: turnEnd.hold,
+        }),
+      );
+      serveThread([...plan, ...saved], {
+        turn_id: "turn-picked-up",
+        last_message_id: "0-0",
+        started_at: startedAt,
+      });
+      bringTabToFront();
+
+      // The resume redraws only the running turn, so what came before it
+      // stays on screen while it streams.
+      for (const text of replayed) await expectReplayedOnce(panel, text);
+      for (const text of kept) {
+        expect(within(panel).getAllByText(text)).toHaveLength(1);
+      }
+
+      serveThread([...plan, ...saved, row(4, "assistant", NEW_REPLY)]);
+      turnEnd.release();
+
+      await waitFor(
+        () =>
+          expect(
+            panel.querySelector(`[data-message-id="${SESSION_ID}-seq-4"]`),
+          ).not.toBeNull(),
+        SHOWN,
+      );
+      for (const text of [...kept, ...replayed]) {
+        expect(within(panel).getAllByText(text)).toHaveLength(1);
+      }
     },
     TEST_TIMEOUT,
   );

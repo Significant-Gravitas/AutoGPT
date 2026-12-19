@@ -191,10 +191,16 @@ export function useExpertChatDrawer({
       refetchOnReconnect: true,
     },
   });
-  const hasActiveStream =
+  const activeStream =
     sessionQuery.data?.status === 200
-      ? !!sessionQuery.data.data.active_stream
-      : false;
+      ? sessionQuery.data.data.active_stream
+      : null;
+  const hasActiveStream = !!activeStream;
+  // A turn the backend started without a user row (Keep going, a switch to
+  // building mode) is told apart from the answer above it only by when it
+  // started. Without that, the two draw one bubble, and resuming the turn
+  // removes the answer with it.
+  const activeStreamStartedAt = activeStream?.started_at ?? null;
 
   // The stats carry each saved turn's own duration, so a turn this tab did
   // not stream is not labelled with the time of the last one it did.
@@ -203,9 +209,12 @@ export function useExpertChatDrawer({
     return convertChatSessionMessagesToUiMessages(
       sessionId,
       sessionQuery.data.data.messages ?? [],
-      { isComplete: !hasActiveStream },
+      {
+        isComplete: !hasActiveStream,
+        activeTurnStartedAt: activeStreamStartedAt,
+      },
     );
-  }, [sessionQuery.data, sessionId, hasActiveStream]);
+  }, [sessionQuery.data, sessionId, hasActiveStream, activeStreamStartedAt]);
   const hydratedMessages = hydrated?.messages as UiMessages | undefined;
 
   const {
@@ -221,6 +230,8 @@ export function useExpertChatDrawer({
     userId,
     sessionId,
     hydratedMessages,
+    activeTurnStartMessageId: hydrated?.activeTurnStartId ?? null,
+    activeTurnStartedAt: activeStreamStartedAt,
     hasActiveStream,
     refetchSession: sessionQuery.refetch,
     copilotModel: undefined,
