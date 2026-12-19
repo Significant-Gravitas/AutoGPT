@@ -1,6 +1,7 @@
 "use client";
 
 import { lazyComponent } from "@/lib/lazy-component";
+import { looksLikeMarkdown } from "@/lib/markdown-detection";
 import React from "react";
 import {
   OutputRenderer,
@@ -17,26 +18,6 @@ const markdownContent = lazyComponent(() =>
 
 export const preloadMarkdownContent = markdownContent.preload;
 const MarkdownContent = markdownContent.Loaded;
-
-const markdownPatterns = [
-  /```[\s\S]*?```/u, // Fenced code blocks (check first)
-  /^#{1,6}\s+\S+/gmu, // ATX headers (require content)
-  /\*\*[^*\n]+?\*\*/u, // **bold**
-  /__(?!_)[^_\n]+?__(?!_)/u, // __bold__ (avoid ___/snake_case_)
-  /(?<!\*)\*(?!\*)(?:[^*\n]|(?<=\\)\*)+?(?<!\\)\*(?!\*)/u, // *italic* (try to avoid **)
-  /(?<!_)_(?!_)(?:[^_\n]|(?<=\\)_)+?(?<!\\)_(?!_)/u, // _italic_ with guards
-  /\[([^\]\n]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/u, // Links with optional title (simple)
-  /!\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/u, // Images with optional title (simple)
-  /`[^`\n]+`/u, // Inline code
-  // [^\S\n\r\u2028\u2029] is whitespace other than a line break: an indent stays on its line.
-  /^(?:[^\S\n\r\u2028\u2029]*[-*+]\s+\S.*)(?:\n\s*[-*+]\s+\S.*)+$/gmu, // UL list (≥2 items)
-  /^(?:[^\S\n\r\u2028\u2029]*\d+\.\s+\S.*)(?:\n\s*\d+\.\s+\S.*)+$/gmu, // OL list (≥2 items)
-  /^>\s+\S.*/gm, // Blockquotes
-  /^\|[^|\n]+(\|[^|\n]+)+\|\s*$/gm, // Table row (at least two cells)
-  /^[^\S\n\r\u2028\u2029]*\|(?:\s*:?[-=]{3,}\s*\|)+\s*$/gm, // Table separator row
-  /\$\$[\s\S]+?\$\$/u, // Display math
-  /(?<!\\)(?<!\w)\$[^$\n]+?\$(?!\w)/u, // Inline math: avoid prices/ids
-];
 
 function canRenderMarkdown(value: unknown, metadata?: OutputMetadata): boolean {
   if (
@@ -55,19 +36,7 @@ function canRenderMarkdown(value: unknown, metadata?: OutputMetadata): boolean {
     return true;
   }
 
-  let matchCount = 0;
-  const requiredMatches = 2;
-
-  for (const pattern of markdownPatterns) {
-    if (pattern.test(value)) {
-      matchCount++;
-      if (matchCount >= requiredMatches) {
-        return true;
-      }
-    }
-  }
-
-  return false;
+  return looksLikeMarkdown(value);
 }
 
 function renderMarkdown(

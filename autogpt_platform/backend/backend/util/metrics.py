@@ -5,9 +5,11 @@ import sys
 from collections import deque
 from enum import Enum
 from types import TracebackType
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
-from openai import RateLimitError
+if TYPE_CHECKING:
+    from openai import RateLimitError as _OpenAIRateLimitError
+
 from pydantic import BaseModel, ConfigDict, SecretStr
 from sentry_sdk._init_implementation import init as _sentry_init
 from sentry_sdk.api import capture_exception as _sentry_capture_exception
@@ -16,11 +18,6 @@ from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations.asyncio import AsyncioIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.scrubber import DEFAULT_DENYLIST, DEFAULT_PII_DENYLIST
-
-try:
-    from sentry_sdk.integrations.anthropic import AnthropicIntegration
-except ImportError:
-    AnthropicIntegration = None  # type: ignore[assignment,misc]
 
 from backend.util.exceptions import get_execution_failure_reason
 from backend.util.request_credentials import select_credentials
@@ -123,12 +120,34 @@ _SENTRY_SENSITIVE_FIELDS = sorted(
         "shareToken",
         "webhook_id",
         "webhookId",
+        # The names a saved credential's secret is held under once unwrapped, in
+        # our code and the clients it calls (architecture_frame_secrets_test.py).
+        "anthropic_api_key",
+        "api_token",
+        "appid",
+        "bearer_token",
+        "browserbase_api_key",
+        "e2b_api_key",
+        "explicit_token",
+        "model_api_key",
+        "profile_key",
+        "proxy_password",
+        "proxy_username",
+        "smtp_password",
+        "smtp_username",
     }
 )
-# A user is known to Sentry by their id only, so their email and IP address are
-# filtered wherever else they turn up, such as in extras or a frame's locals.
+# A user is known to Sentry by their id only, so their email, IP address and
+# usernames are filtered wherever else they turn up, such as in a frame's locals.
 # Exact names only: keys like ``email_verified`` stay readable.
-_SENTRY_PERSONAL_FIELDS = ("email", "user_email", "recipient", "ip", "ip_address")
+_SENTRY_PERSONAL_FIELDS = (
+    "email",
+    "user_email",
+    "recipient",
+    "ip",
+    "ip_address",
+    "username",
+)
 # Matched case-insensitively against every key in the event, as sentry's
 # EventScrubber does (with its PII list, since send_default_pii is off).
 _SENTRY_SENSITIVE_KEYS = frozenset(
@@ -428,11 +447,11 @@ def _scrub_keys(
 
 def _mask_headers(key: object, headers: object) -> None:
     """Mask every credential header, whatever it is called, under a ``headers``
-    key: the SDK knows a fixed list of names, which misses a webhook provider's
-    secret token such as Telegram's. Headers come as a mapping, or, in an ASGI
-    scope among a frame's variables, as name and value pairs, the names reprs of
-    bytes, such as ``["b'cookie'", "b'session=...'"]``."""
-    if key != "headers":
+    or ``extra_headers`` key: the SDK knows a fixed list of names, which misses a
+    webhook provider's secret token such as Telegram's. Headers come as a
+    mapping, or, in an ASGI scope among a frame's variables, as name and value
+    pairs, the names reprs of bytes, such as ``["b'cookie'", "b'session=...'"]``."""
+    if key not in ("headers", "extra_headers"):
         return
     if isinstance(headers, dict):
         for name in headers:
@@ -587,6 +606,10 @@ def _is_internal_service_auth_error(exc_value: BaseException | None) -> bool:
     )
 
 
+class _OpenAIModule(Protocol):
+    RateLimitError: type[BaseException]
+
+
 def _is_spent_chatgpt_quota(exc_value: BaseException | None) -> bool:
     """A ChatGPT plan whose quota is spent: the person's own state, not ours.
 
@@ -596,9 +619,13 @@ def _is_spent_chatgpt_quota(exc_value: BaseException | None) -> bool:
     dropped: any other rate limit, the platform key's ``insufficient_quota``
     included, still reaches Sentry.
     """
-    if not isinstance(exc_value, RateLimitError):
+    openai_mod = sys.modules.get("openai")
+    if openai_mod is None or "RateLimitError" not in openai_mod.__dict__:
         return False
-    body = exc_value.body
+    typed_openai = cast(_OpenAIModule, openai_mod)
+    if not isinstance(exc_value, typed_openai.RateLimitError):
+        return False
+    body = cast("_OpenAIRateLimitError", exc_value).body
     error = body.get("error", body) if isinstance(body, dict) else None
     return isinstance(error, dict) and error.get("type") == "usage_limit_reached"
 
@@ -788,11 +815,14 @@ def sentry_init():
         return
 
     sentry_dsn = settings.secrets.sentry_dsn
-    optional_integrations = (
-        [AnthropicIntegration(include_prompts=False)]
-        if AnthropicIntegration is not None
-        else []
-    )
+    optional_integrations: list[Any] = []
+    if sentry_dsn:
+        try:
+            from sentry_sdk.integrations.anthropic import AnthropicIntegration
+        except ImportError:
+            AnthropicIntegration = None  # type: ignore[assignment,misc]
+        if AnthropicIntegration is not None:
+            optional_integrations.append(AnthropicIntegration(include_prompts=False))
     _sentry_init(
         dsn=sentry_dsn,
         traces_sample_rate=1.0,

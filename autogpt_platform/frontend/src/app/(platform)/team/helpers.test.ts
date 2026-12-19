@@ -10,6 +10,7 @@ import {
   getExpertCover,
   getExpertRosterStatus,
   groupExpertsByPods,
+  getWeeklySpendLabel,
 } from "./helpers";
 
 function makeExpert(id: string, podId: string | null = null): Expert {
@@ -298,5 +299,31 @@ describe("getExpertCover", () => {
         id: "expert-4",
       }),
     ).toEqual({ art: null, color: "#A5B09A" });
+  });
+});
+
+describe("getWeeklySpendLabel", () => {
+  const withSpend = (budget: number | null, spend: number) =>
+    ({
+      ...makeExpert("e1"),
+      weekly_budget: budget,
+      weekly_spend: spend,
+    }) as Expert;
+
+  test("shows spent over budget when a budget is set", () => {
+    expect(getWeeklySpendLabel(withSpend(1000, 250))).toBe("$2.50 / $10");
+  });
+
+  test("still shows the spend when there is no cap", () => {
+    expect(getWeeklySpendLabel(withSpend(null, 250))).toBe(
+      "$2.50 this week, no cap",
+    );
+    expect(getWeeklySpendLabel(withSpend(-1, 250))).toBe(
+      "$2.50 this week, no cap",
+    );
+  });
+
+  test("says no budget only when nothing was spent either", () => {
+    expect(getWeeklySpendLabel(withSpend(null, 0))).toBe("No budget");
   });
 });
