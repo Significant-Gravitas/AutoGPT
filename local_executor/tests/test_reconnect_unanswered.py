@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import ssl
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,14 @@ def _invalid_message(cause: BaseException | None) -> websockets.exceptions.Inval
     return exc
 
 
+def _eof(what: str, after_bytes: int) -> EOFError:
+    """The EOFError websockets raises when the connection closes while it
+    reads `what`, as it chains the reader's own count of what came."""
+    eof = EOFError(f"connection closed while reading {what}")
+    eof.__cause__ = EOFError(f"stream ends after {after_bytes} bytes, before end of line")
+    return eof
+
+
 @pytest.mark.parametrize(
     "exc",
     [
@@ -39,7 +48,7 @@ def _invalid_message(cause: BaseException | None) -> websockets.exceptions.Inval
         OSError("Multiple exceptions: [Errno 61] Connect call failed ('::1', 8006, 0, 0)"),
         OSError(65, "No route to host"),
         socket.gaierror(8, "nodename nor servname provided"),
-        _invalid_message(EOFError("connection closed while reading HTTP status line")),
+        _invalid_message(_eof("HTTP status line", 0)),
         _invalid_message(ConnectionResetError("reset")),
     ],
     ids=["refused", "two-addresses", "no-route", "dns", "closed-unheard", "reset"],
@@ -54,6 +63,14 @@ def test_a_connect_nothing_answered(exc: BaseException) -> None:
         TimeoutError("timed out during opening handshake"),
         _invalid_message(None),
         _invalid_message(ValueError("garbage")),
+        # Something answered, if not all of it: half a status line, half the
+        # headers, a body that stops short of its Content-Length.
+        _invalid_message(_eof("HTTP status line", 11)),
+        _invalid_message(_eof("HTTP headers", 0)),
+        _invalid_message(EOFError("stream ends after 4 bytes, expected 10 bytes")),
+        _invalid_message(EOFError("connection closed while reading HTTP status line")),
+        ssl.SSLError("handshake failure"),
+        ssl.SSLCertVerificationError("certificate verify failed"),
         websockets.exceptions.ConnectionClosedError(None, None),
         PermissionError(13, "Permission denied"),
         FileNotFoundError(2, "No such file"),
@@ -63,6 +80,12 @@ def test_a_connect_nothing_answered(exc: BaseException) -> None:
         "handshake-timeout",
         "no-cause",
         "garbled-answer",
+        "half-a-status-line",
+        "half-the-headers",
+        "cut-off-body",
+        "eof-with-no-byte-count",
+        "tls-failure",
+        "rejected-certificate",
         "closed-after-handshake",
         "permission",
         "missing-file",
@@ -85,6 +108,27 @@ async def test_a_real_refused_connect_is_nothing_answered() -> None:
         await connect(f"ws://localhost:{_free_port()}", open_timeout=5)
 
     assert _nothing_answered(caught.value)
+
+
+async def test_a_real_truncated_http_answer_is_an_answer() -> None:
+    """A 503 cut off inside its body came from a platform that is there."""
+
+    async def cut_off(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 10\r\n\r\nbusy")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(cut_off, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        with pytest.raises(websockets.exceptions.InvalidMessage) as caught:
+            await connect(f"ws://127.0.0.1:{port}", open_timeout=5)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert not _nothing_answered(caught.value)
 
 
 async def test_a_real_connection_closed_unheard_is_nothing_answered() -> None:
@@ -114,6 +158,8 @@ def shim_config(tmp_path: Path) -> ShimConfig:
         session_id="test-session",
         machine_id="test-machine",
         reconnect_jitter_seconds=0,
+        # The short wait is for a platform on this computer.
+        platform_url="http://localhost:8006",
     )
 
 
@@ -269,3 +315,59 @@ def test_the_unanswered_delay_is_a_real_delay(tmp_path: Path, value: float) -> N
     """Zero is a tight loop, infinity a sleep that never ends."""
     with pytest.raises(ValidationError):
         ShimConfig(allowed_root=tmp_path, reconnect_unanswered_max_delay=value)
+
+
+async def test_a_platform_on_another_computer_keeps_the_long_backoff(
+    shim_config: ShimConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refused, unresolved or closed unheard at a remote platform is an outage
+    that a whole fleet of shims is waiting out: no reconnect storm."""
+    shim_config.platform_url = "https://platform.example.com"
+    refused = [ConnectionRefusedError(61, "refused")] * 8
+
+    waits = await _delays_after(shim_config, monkeypatch, refused)
+
+    assert waits == [1, 2, 4, 8, 16, 32, 60, 60]
+
+
+async def test_a_tls_failure_keeps_the_long_backoff(
+    shim_config: ShimConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rejected = [ssl.SSLCertVerificationError("certificate verify failed")] * 8
+
+    waits = await _delays_after(shim_config, monkeypatch, rejected)
+
+    assert waits == [1, 2, 4, 8, 16, 32, 60, 60]
+
+
+@pytest.mark.parametrize(
+    ("platform_url", "on_this_computer"),
+    [
+        ("http://localhost:8006", True),
+        ("http://LOCALHOST:8006", True),
+        ("http://127.0.0.1:8006", True),
+        ("http://127.0.0.2:8006", True),
+        ("http://[::1]:8006", True),
+        ("https://platform.example.com", False),
+        ("https://192.168.1.20:8006", False),
+        ("https://localhost.example.com", False),
+        ("https://127.0.0.1.example.com", False),
+    ],
+)
+def test_the_platform_is_on_this_computer_only_at_a_loopback_host(
+    shim_config: ShimConfig, platform_url: str, on_this_computer: bool
+) -> None:
+    shim_config.platform_url = platform_url
+    daemon = ShimDaemon(shim_config, token_store=None, audit=_Audit())
+
+    assert daemon._platform_is_on_this_computer() is on_this_computer
+
+
+def test_an_explicit_websocket_url_decides_where_the_platform_is(
+    shim_config: ShimConfig,
+) -> None:
+    shim_config.platform_url = "http://localhost:8006"
+    shim_config.platform_ws_url = "wss://platform.example.com/ws/local-executor"
+    daemon = ShimDaemon(shim_config, token_store=None, audit=_Audit())
+
+    assert not daemon._platform_is_on_this_computer()

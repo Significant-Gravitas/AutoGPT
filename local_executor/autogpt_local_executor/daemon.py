@@ -18,12 +18,14 @@ import collections
 import contextlib
 import contextvars
 import errno
+import ipaddress
 import json
 import logging
 import math
 import os
 import random
 import secrets
+import ssl
 import threading
 import time
 import urllib.parse
@@ -534,14 +536,37 @@ def _nothing_answered(exc: BaseException) -> bool:
 
     Those cost the platform nothing to retry, and a server on this computer
     that restarts is back within seconds, so the wait is short for them
-    (ShimDaemon._unanswered_delay). A timeout, an HTTP answer and a close
-    after the handshake are not this: each came from a platform that is
-    there, perhaps overloaded, and keeps the long backoff."""
+    (ShimDaemon._unanswered_delay). A timeout, an HTTP answer (whole or cut
+    short), a TLS failure and a close after the handshake are not this: each
+    came from a platform that is there, perhaps overloaded or misconfigured,
+    and keeps the long backoff."""
     if isinstance(exc, TimeoutError):
         return False
     if isinstance(exc, websockets.exceptions.InvalidMessage):
-        return isinstance(exc.__cause__, (EOFError, ConnectionError))
+        cause = exc.__cause__
+        if isinstance(cause, EOFError):
+            return _closed_before_any_answer(cause)
+        return isinstance(cause, ConnectionError)
+    # A rejected certificate or a failed TLS handshake is an OSError too, but
+    # it is not a missing server: it does not clear by waiting a few seconds.
+    if isinstance(exc, ssl.SSLError):
+        return False
     return isinstance(exc, OSError) and not isinstance(exc, _LOCAL_FILE_ERRORS)
+
+
+def _closed_before_any_answer(eof: EOFError) -> bool:
+    """Whether the handshake's EOF came with not one byte of an HTTP answer.
+
+    websockets reports a connection that closed while it read the status line
+    and one that closed halfway through the headers or the body with the same
+    InvalidMessage and an EOFError cause. Only the first says nothing was
+    sent; a cut-off 503 is a platform that answered. Its EOFError names what
+    it was reading and chains the reader's "stream ends after N bytes", so
+    any other shape, or a count above zero, is taken as an answer."""
+    if str(eof) != "connection closed while reading HTTP status line":
+        return False
+    reader = eof.__cause__
+    return isinstance(reader, EOFError) and str(reader).startswith("stream ends after 0 bytes")
 
 
 # RFC 6455 §5.5: a control frame carries at most 125 bytes, two of them the
@@ -1417,7 +1442,11 @@ class ShimDaemon:
                         # reach AutoGPT" is not what is happening.
                         self._report(CONNECTING, why="retrying")
                     delay = self._backoff_delay(attempt)
-                    if not self._connection_opened and _nothing_answered(exc):
+                    if (
+                        not self._connection_opened
+                        and _nothing_answered(exc)
+                        and self._platform_is_on_this_computer()
+                    ):
                         delay = min(delay, self._unanswered_delay())
                     logger.warning(
                         "Disconnected (%s). Reconnecting in %.1fs (attempt %d)",
@@ -1520,6 +1549,19 @@ class ShimDaemon:
             base = cap
         jitter = random.uniform(0, self.config.reconnect_jitter_seconds)
         return base + jitter
+
+    def _platform_is_on_this_computer(self) -> bool:
+        """Whether the platform is at localhost or a loopback address. Only
+        then is a connect nothing answered a server that is restarting here;
+        a remote platform that refuses or is unreachable keeps the long
+        backoff, so a fleet of shims does not come back in a storm."""
+        host = urllib.parse.urlsplit(self.config.derived_ws_url).hostname or ""
+        if host == "localhost" or host.endswith(".localhost"):
+            return True
+        try:
+            return ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            return False
 
     def _unanswered_delay(self) -> float:
         """The longest wait after a connect that nothing answered
