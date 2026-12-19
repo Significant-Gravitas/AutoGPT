@@ -19,6 +19,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from backend.api.features.onboarding_dump.models import SuggestedPrompt
+from backend.util.tasks import stop_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -90,10 +91,8 @@ async def race(
                 return fallback
             done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
     finally:
-        for task in running:
-            task.cancel()
         # Let the losing call finish cancelling, so nothing outlives the race.
-        await asyncio.gather(*running, return_exceptions=True)
+        await stop_tasks(running)
 
 
 def _reply_of(task: "asyncio.Task[IntroReply]", attempt: Attempt) -> IntroReply:

@@ -55,6 +55,7 @@ from backend.data.redis_client import get_redis_async
 from backend.util.e2b_template import AGENT_BROWSER_VERSION
 from backend.util.sandbox_login import LoginChainChanged, run_internal
 from backend.util.sandbox_output import read_sandbox_file
+from backend.util.tasks import stop_tasks
 
 CDP_PORT = 9222
 # agent-browser keeps a daemon per session, attached to one Chrome. A Chrome
@@ -709,11 +710,11 @@ async def call_lock(sandbox_id: str, hold_seconds: int) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        renewer.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await renewer
-        with contextlib.suppress(Exception):
-            await redis.eval(_UNLOCK_SCRIPT, 1, key, token)
+        try:
+            await stop_tasks([renewer])
+        finally:
+            with contextlib.suppress(Exception):
+                await redis.eval(_UNLOCK_SCRIPT, 1, key, token)
 
 
 # ---------------------------------------------------------------- the box

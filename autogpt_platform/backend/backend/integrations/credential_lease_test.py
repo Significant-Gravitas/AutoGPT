@@ -5,6 +5,8 @@ import pytest
 
 from backend.integrations.credential_lease import CredentialLease
 from backend.integrations.creds_manager_test import _provider_runtime_credentials
+from backend.util import tasks
+from backend.util.tasks_test import ends_within, losing_the_first_cancel
 
 
 @pytest.mark.asyncio
@@ -120,3 +122,22 @@ async def test_delete_uses_owned_lock_and_prevents_later_checkpoint():
     with pytest.raises(RuntimeError, match="deleted"):
         await lease.checkpoint(credentials)
     checkpoint.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_release_ends_though_the_heartbeat_lost_its_cancellation(monkeypatch):
+    """On Python 3.11 a library can drop the heartbeat's cancellation: the
+    lease is still released."""
+    monkeypatch.setattr(tasks, "CANCELS_CAN_BE_LOST", True)
+    lock = AsyncMock()
+    lock.locked.return_value = True
+    lock.owned.return_value = True
+    lock.timeout = 0.03
+    lock.extend.return_value = True
+    lock.extend, extending = losing_the_first_cancel(lock.extend)
+    lease = CredentialLease(_provider_runtime_credentials(), lock, AsyncMock())
+
+    lease.start_heartbeat()
+    await asyncio.wait_for(extending.wait(), timeout=10)
+    assert await ends_within(lease.release(), 10)
+    lock.release.assert_awaited_once()

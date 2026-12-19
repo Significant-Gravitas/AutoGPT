@@ -43,6 +43,7 @@ from backend.copilot.tools.local_pc_shim import (
     get_shim_manager,
 )
 from backend.data.auth.oauth import introspect_token
+from backend.util.tasks import stop_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -205,7 +206,7 @@ async def local_executor_machine_ws(websocket: WebSocket) -> None:
     try:
         await _serve_until_either_ends(relay_task, expiry_task)
     finally:
-        await _stop_tasks(relay_task, expiry_task)
+        await stop_tasks([relay_task, expiry_task])
 
 
 @router.websocket("/ws/local-executor/{session_id}")
@@ -267,7 +268,7 @@ async def local_executor_ws(
         await _serve_until_either_ends(relay_task, expiry_task)
     finally:
         try:
-            await _stop_tasks(relay_task, expiry_task)
+            await stop_tasks([relay_task, expiry_task])
         finally:
             # Even when the handler is cancelled while it stops them, so the
             # active-connection gauge stays balanced.
@@ -285,26 +286,6 @@ async def _serve_until_either_ends(
     for task in done:
         if not task.cancelled():
             task.result()
-
-
-async def _stop_tasks(*tasks: asyncio.Task[None]) -> None:
-    """Cancel *tasks* and wait for them to finish.
-
-    asyncio.wait, unlike gather, never surfaces a child's CancelledError: if
-    this handler is cancelled meanwhile, it raises its own. A server that
-    cancels the handler (Starlette's TestClient does, as soon as it closes)
-    gets back its own cancellation, which anyio recognises; a child's,
-    raised through gather, could escape its cancel scope instead.
-    """
-    for task in tasks:
-        task.cancel()
-    unfinished = [task for task in tasks if not task.done()]
-    if unfinished:
-        await asyncio.wait(unfinished)
-    for task in tasks:
-        if not task.cancelled():
-            # Retrieved, so asyncio does not log it as never retrieved.
-            task.exception()
 
 
 def _accepting_reauth(watch: AccessWatch, recheck: asyncio.Event) -> ReauthHandler:

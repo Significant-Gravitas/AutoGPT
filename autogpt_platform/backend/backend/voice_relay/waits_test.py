@@ -38,26 +38,6 @@ async def test_a_task_cancelled_as_its_bounded_wait_finishes_stays_cancelled():
         await task
 
 
-async def test_stopping_a_task_that_lost_its_cancellation_cancels_it_again():
-    lost = []
-
-    async def loses_its_first_cancellation() -> None:
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            lost.append(True)
-        await asyncio.Event().wait()
-
-    task = asyncio.create_task(loses_its_first_cancellation())
-    await asyncio.sleep(0)
-
-    async with asyncio.timeout(5):
-        await waits.stop([task], again_after_s=0.01)
-
-    assert lost == [True]
-    assert task.cancelled()
-
-
 def test_the_relay_bounds_its_waits_through_bounded_alone():
     """``asyncio.wait_for`` can lose a cancellation on Python 3.11."""
     calls = []

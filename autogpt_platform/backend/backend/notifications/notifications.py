@@ -71,6 +71,7 @@ from backend.util.service import (
     expose,
 )
 from backend.util.settings import Settings
+from backend.util.tasks import stop_tasks
 
 logger = TruncatedLogger(logging.getLogger(__name__), "[NotificationManager]")
 settings = Settings()
@@ -599,9 +600,9 @@ class NotificationManager(AppService):
             # together. When one fails and `continuous_retry` runs this again,
             # the other three must not be left consuming beside their
             # replacements: every message would then be handled twice.
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            # Past the grace a consumer gives its handlers, so a second cancel
+            # (on 3.11, where one can be lost) never cuts that grace short.
+            await stop_tasks(tasks, again_after_s=2 * HANDLER_SHUTDOWN_GRACE_SECONDS)
 
     async def _consume_queue(
         self,

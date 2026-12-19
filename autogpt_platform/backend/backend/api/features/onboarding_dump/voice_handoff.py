@@ -85,6 +85,7 @@ from backend.data.onboarding import record_onboarding_voice_interview_call
 from backend.data.redis_client import AsyncRedisClient, get_redis_async
 from backend.util.background import spawn_background_task
 from backend.util.settings import Settings
+from backend.util.tasks import stop_tasks
 from backend.voice_relay import locks
 from backend.voice_relay.locks import CallRecord, CallStatus
 
@@ -311,8 +312,7 @@ class HandOffClaim:
         try:
             yield
         finally:
-            renewal.cancel()
-            await asyncio.gather(renewal, return_exceptions=True)
+            await stop_tasks([renewal])
 
     async def _renew(self) -> None:
         while True:
@@ -701,6 +701,4 @@ async def settle(sweeper: asyncio.Task | None, wait_s: float) -> None:
     if not running:
         return
     _, unfinished = await asyncio.wait(running, timeout=wait_s)
-    for task in unfinished:
-        task.cancel()
-    await asyncio.gather(*unfinished, return_exceptions=True)
+    await stop_tasks(unfinished)

@@ -8,6 +8,7 @@ from backend.blocks._base import Block
 from backend.data.execution import ExecutionContext
 from backend.util.file import get_exec_file_path, store_media_file
 from backend.util.request import Requests
+from backend.util.tasks import stop_tasks
 from backend.util.type import MediaFileType
 
 from ._api import CustomerDetails, OrderItem, Profile
@@ -204,9 +205,7 @@ class Slant3DBlockBase(Block):
         try:
             return await asyncio.gather(*tasks)
         except BaseException:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await stop_tasks(tasks)
             raise
 
     async def _format_order_item(
