@@ -1328,6 +1328,38 @@ async def test_a_command_waits_its_turn_when_the_owner_set_a_wait(tmp_path: Path
 
 
 @pytest.mark.asyncio
+async def test_the_wait_for_a_place_counts_against_the_commands_timeout(
+    tmp_path: Path,
+) -> None:
+    config = make_config(tmp_path)
+    config.max_concurrent_commands = 1
+    config.command_wait_seconds = 5
+    handler = CommandHandler(config)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    timeouts: dict[str, float | None] = {}
+
+    async def execute(msg):
+        timeouts[msg.payload.argv[0]] = msg.payload.timeout_seconds
+        entered.set()
+        if msg.payload.argv[0] == "one":
+            await release.wait()
+        return _ok_result(msg.id)
+
+    with patch.object(handler, "_execute", side_effect=execute):
+        first = asyncio.create_task(handler.handle(_cmd_msg(argv=["one"], timeout_seconds=30)))
+        await entered.wait()
+        second = asyncio.create_task(handler.handle(_cmd_msg(argv=["two"], timeout_seconds=30)))
+        await asyncio.sleep(0.3)
+        release.set()
+        await asyncio.gather(first, second)
+
+    assert timeouts["one"] == pytest.approx(30, abs=0.5)
+    two = timeouts["two"]
+    assert two is not None and two < 29.9
+
+
+@pytest.mark.asyncio
 async def test_a_command_is_turned_away_with_a_reason_while_the_processor_is_busy(
     tmp_path: Path,
 ) -> None:

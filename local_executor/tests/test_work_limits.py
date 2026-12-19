@@ -229,6 +229,70 @@ async def test_no_load_limit_never_reads_the_load() -> None:
     assert limits.snapshot() == (1, 0, None)
 
 
+@pytest.mark.asyncio
+async def test_a_command_waiting_for_the_load_is_not_counted_as_running() -> None:
+    load = _Fixed(95)
+    limits = _limits(4, wait_seconds=5, max_cpu_percent=80, load=load)
+    waiting = asyncio.create_task(limits.acquire())
+    await asyncio.sleep(0.05)
+    assert limits.snapshot() == (0, 1, 95)
+    load.value = 10
+    assert await asyncio.wait_for(waiting, 2) is None
+    assert limits.snapshot() == (1, 0, 10)
+
+
+@pytest.mark.asyncio
+async def test_a_command_cancelled_while_waiting_for_the_load_gives_its_place_back() -> None:
+    load = _Fixed(95)
+    limits = _limits(1, wait_seconds=5, max_cpu_percent=80, load=load)
+    waiting = asyncio.create_task(limits.acquire())
+    await asyncio.sleep(0.05)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert limits.running == 0 and limits.waiting == 0
+    load.value = 10
+    assert await limits.acquire() is None  # the only place is free again
+
+
+@pytest.mark.asyncio
+async def test_commands_start_in_the_order_they_came_through_the_load_wait() -> None:
+    load = _Fixed(95)
+    limits = _limits(2, wait_seconds=5, max_cpu_percent=80, load=load)
+    started: list[str] = []
+
+    async def command(name: str) -> None:
+        assert await limits.acquire() is None
+        started.append(name)
+
+    first = asyncio.create_task(command("a"))
+    await asyncio.sleep(0.02)
+    second = asyncio.create_task(command("b"))
+    await asyncio.sleep(0.02)
+    assert started == []
+    load.value = 10
+    await asyncio.wait_for(asyncio.gather(first, second), 2)
+    assert started == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_two_commands_the_load_allows_start_together() -> None:
+    limits = _limits(2, wait_seconds=5, max_cpu_percent=80, load=_Fixed(10))
+    results = await asyncio.wait_for(asyncio.gather(limits.acquire(), limits.acquire()), 1)
+    assert results == [None, None]
+    assert limits.running == 2
+
+
+@pytest.mark.asyncio
+async def test_the_callers_deadline_caps_the_owners_wait() -> None:
+    limits = _limits(1, wait_seconds=60)
+    assert await limits.acquire() is None
+    started = asyncio.get_running_loop().time()
+    turned = await limits.acquire(max_wait=0.05)
+    assert turned is not None and turned.reason == "commands"
+    assert asyncio.get_running_loop().time() - started < 2
+
+
 # --- how the load is read and smoothed ---------------------------------------
 
 

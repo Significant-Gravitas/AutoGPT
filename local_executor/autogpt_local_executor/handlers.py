@@ -304,6 +304,9 @@ def _jailed_link_target_mode(link: Path, allowed_root: str | os.PathLike[str]) -
         return None
 
 
+# The least a command that waited out most of its time is still given to run.
+MIN_COMMAND_RUN_SECONDS = 1.0
+
 # How long a command's process group has to exit after SIGTERM before SIGKILL.
 _TERMINATE_GRACE_SECONDS = 2.0
 # How long a command's output is still read for its result once it has
@@ -822,7 +825,15 @@ class CommandHandler:
                 ErrorCode.SHIM_OVERLOADED,
                 f"Command rate limit exceeded ({self.config.max_commands_per_minute}/minute).",
             )
-        turned = await self._concurrency.acquire()
+        # A command's timeout runs from when it arrived, so the wait for a
+        # place counts against it: the caller, which waits that long and a
+        # short grace more, is always answered, with the result or the reason.
+        budget = min(
+            msg.payload.timeout_seconds or self.config.command_timeout_seconds,
+            self.config.command_timeout_seconds,
+        )
+        arrived = time.monotonic()
+        turned = await self._concurrency.acquire(max_wait=budget)
         if turned is not None:
             await self._audit(
                 msg.id,
@@ -835,6 +846,13 @@ class CommandHandler:
                 ErrorCode.SHIM_OVERLOADED,
                 turned.message,
                 details={"reason": f"command_{turned.reason}_limit"},
+            )
+        waited = time.monotonic() - arrived if self._concurrency.wait_seconds > 0 else 0.0
+        if waited > 0:
+            # What is left of the time the caller was given.
+            left = max(budget - waited, MIN_COMMAND_RUN_SECONDS)
+            msg = msg.model_copy(
+                update={"payload": msg.payload.model_copy(update={"timeout_seconds": left})}
             )
         try:
             return await self._execute(msg)

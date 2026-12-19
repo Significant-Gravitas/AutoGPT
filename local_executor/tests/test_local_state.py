@@ -3628,6 +3628,25 @@ def _run(
     return capsys.readouterr().out
 
 
+def test_status_shows_no_command_counts_once_the_daemon_has_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    monkeypatch.setattr(cli, "_asked_of_the_service_manager", lambda: (False, False))
+    state = DaemonState.open(config)
+    try:
+        state.set(CONNECTED, signed_in=True)
+        state.set_command_load(2, 1, 91.0, 80)
+        state._put(state._payload())
+        assert "Commands: 2 running, 1 waiting" in _run(monkeypatch, capsys, config, "status")
+    finally:
+        state.close("signed_out")
+
+    said = _run(monkeypatch, capsys, config, "status")
+    assert "This computer: Not signed in." in said
+    assert "running" not in said and "waiting" not in said
+
+
 def test_status_says_whether_the_computer_is_connected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

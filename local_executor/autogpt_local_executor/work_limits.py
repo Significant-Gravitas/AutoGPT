@@ -184,9 +184,14 @@ class WorkLimits:
         self.max_cpu_percent = max_cpu_percent
         self._load = load or CpuLoad()
         self._poll = poll_seconds
+        # Places taken, including those held by commands still waiting for
+        # the load: `snapshot` reports only the ones that are running.
         self.running = 0
         self._waiters: collections.deque[asyncio.Future[None]] = collections.deque()
         self._waiting_for_load = 0
+        # Commands waiting for the load, in the order they took a place.
+        self._load_line: collections.deque[object] = collections.deque()
+        self._line_moved = asyncio.Event()
 
     @property
     def waiting(self) -> int:
@@ -199,20 +204,32 @@ class WorkLimits:
         """(running, waiting, load) for the status. The load is read only where
         the owner set a limit on it: nobody asked to see it otherwise."""
         load = self._load.percent() if self.max_cpu_percent is not None else None
-        return self.running, self.waiting, load
+        running = max(self.running - self._waiting_for_load, 0)
+        return running, self.waiting, load
 
-    async def acquire(self) -> Turned | None:
+    async def acquire(self, max_wait: float | None = None) -> Turned | None:
         """Wait for a place and for the load. None: go ahead, and call
-        `release` when done. Otherwise the command is not to run."""
+        `release` when done. Otherwise the command is not to run.
+
+        `max_wait` caps the owner's wait for this command: the caller has a
+        deadline of its own and is owed an answer before it."""
         loop = asyncio.get_running_loop()
-        give_up = loop.time() + self.wait_seconds
+        wait = self.wait_seconds if max_wait is None else min(self.wait_seconds, max_wait)
+        give_up = loop.time() + max(wait, 0.0)
         if not await self._take_a_place(give_up):
             return Turned(
                 "commands",
                 "This computer is already running as many commands as it is set "
                 f"to ({self.limit}). Try again shortly.",
             )
-        if await self._wait_for_load(give_up):
+        try:
+            admitted = await self._wait_for_load(give_up)
+        except BaseException:
+            # Cancelled while waiting for the load: the place is not the
+            # caller's to release, as it was never handed over.
+            self.release()
+            raise
+        if admitted:
             return None
         self.release()
         load = self._load.percent()
@@ -266,15 +283,28 @@ class WorkLimits:
         if cap is None:
             return True
         loop = asyncio.get_running_loop()
+        # One line for the load as for the places: a command starts only when
+        # every one that came before it has started or given up, so a later
+        # one's poll can't get ahead of an earlier one's.
+        ticket = object()
+        self._load_line.append(ticket)
         self._waiting_for_load += 1
         try:
             while True:
-                load = self._load.percent()
-                if load is None or load <= cap:
-                    return True
+                moved = self._line_moved
+                if self._load_line[0] is ticket:
+                    load = self._load.percent()
+                    if load is None or load <= cap:
+                        return True
                 left = give_up - loop.time()
                 if left <= 0:
                     return False
-                await asyncio.sleep(min(self._poll, left))
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(moved.wait(), min(self._poll, left))
         finally:
             self._waiting_for_load -= 1
+            self._load_line.remove(ticket)
+            # The next in line looks at the load now, not at its next poll,
+            # so two commands the load allows still start together.
+            moved, self._line_moved = self._line_moved, asyncio.Event()
+            moved.set()
