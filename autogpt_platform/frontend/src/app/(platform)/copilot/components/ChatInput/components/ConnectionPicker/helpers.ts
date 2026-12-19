@@ -145,10 +145,15 @@ export function isLinkedAccount(offer: AIConnectionOffer): boolean {
 export function tierLock(
   offer: AIConnectionOffer | undefined,
   tier: string,
+  isBillingEnabled = true,
 ): { reason: string; href: string | null } | undefined {
   const match = tierOf(offer, tier);
   if (!match?.lock_reason) return undefined;
-  return { reason: match.lock_reason, href: "/settings/billing" };
+  // Without billing, /settings/billing is a 404: keep the reason, drop the link.
+  return {
+    reason: match.lock_reason,
+    href: isBillingEnabled ? "/settings/billing" : null,
+  };
 }
 
 /**

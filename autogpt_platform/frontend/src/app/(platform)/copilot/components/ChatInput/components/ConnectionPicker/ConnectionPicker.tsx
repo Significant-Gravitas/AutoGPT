@@ -1,5 +1,6 @@
 "use client";
 
+import { useIsBillingEnabled } from "@/hooks/useIsBillingEnabled";
 import {
   Popover,
   PopoverContent,
@@ -67,9 +68,10 @@ export function ConnectionPicker({
     isLoading,
     isError,
   } = picker;
-  const advancedLock = tierLock(active, "advanced");
+  const isBillingEnabled = useIsBillingEnabled();
+  const advancedLock = tierLock(active, "advanced", isBillingEnabled);
   const showMaxUpgrade =
-    active?.auth_method === "deployment" && Boolean(advancedLock);
+    active?.auth_method === "deployment" && Boolean(advancedLock?.href);
 
   if (isLoading && offers.length === 0) return null;
 

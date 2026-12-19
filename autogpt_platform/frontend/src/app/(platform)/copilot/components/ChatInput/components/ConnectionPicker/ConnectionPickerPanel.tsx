@@ -3,6 +3,7 @@
 import type { AIConnectionOffer } from "@/app/api/__generated__/models/aIConnectionOffer";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/IntegrationLogo";
+import { useIsBillingEnabled } from "@/hooks/useIsBillingEnabled";
 import { isComposingEvent } from "@/lib/keyboard";
 import { cn } from "@/lib/utils";
 import { CloudServerIcon } from "@hugeicons/core-free-icons";
@@ -44,9 +45,10 @@ export function ConnectionPickerPanel({ picker, rows }: Props) {
     isConnecting,
     canConnectChatGPT,
   } = picker;
-  const advancedLock = tierLock(active, "advanced");
+  const isBillingEnabled = useIsBillingEnabled();
+  const advancedLock = tierLock(active, "advanced", isBillingEnabled);
   const showMaxUpgrade =
-    active?.auth_method === "deployment" && Boolean(advancedLock);
+    active?.auth_method === "deployment" && Boolean(advancedLock?.href);
   const connectionOptions = rows.map((offer) => ({
     value: offer.offer_id,
     disabled: !isSelectable(offer),
@@ -109,7 +111,9 @@ export function ConnectionPickerPanel({ picker, rows }: Props) {
                   offer.lock_reason
                     ? {
                         reason: offer.lock_reason,
-                        href: offer.unlock_href ?? null,
+                        href: isBillingEnabled
+                          ? (offer.unlock_href ?? null)
+                          : null,
                       }
                     : undefined
                 }
@@ -147,7 +151,7 @@ export function ConnectionPickerPanel({ picker, rows }: Props) {
                 label: tierLabel(active, candidate),
                 name: tierName(active, candidate),
                 model: tierModel(active, candidate),
-                lock: tierLock(active, candidate),
+                lock: tierLock(active, candidate, isBillingEnabled),
               }))}
             />
           </div>
