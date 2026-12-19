@@ -217,16 +217,23 @@ async def test_replicate_duration_quotes_reject_media_edits(service):
     service.metric = "video_output_duration_seconds"
     args = {"action": "prepare", "model_id": "test/images"}
     inputs = {"num_outputs": 1, "duration": 1}
+    image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
+    service.stored.return_value = image
     for settings in [
         {},
         {"video_codec": "h264"},
-        {"source": "https://cdn.example/ref.jpg?token=x"},
-        {"source": "data:image/png;base64,YQ=="},
+        {"image_url": "workspace://portrait"},
     ]:
         assert (await service.run(**args, inputs={**inputs, **settings}))[
             "credits"
         ] == 8
+    service.stored.return_value = "data:image/png;base64,AAAAGGZ0eXBtcDQy"
     for field, value in [
+        ("source", "https://cdn.example/ref.jpg?token=x"),
+        ("source", "https://cdn.example/clip.png"),
+        ("source", "https://cdn.example/clip.gif"),
+        ("source", image),
+        ("image_url", "workspace://renamed-video"),
         ("source", "https://cdn.example/asset?signature=x"),
         ("source", "data:application/octet-stream;base64,YQ=="),
         ("source", "movie.avi"),

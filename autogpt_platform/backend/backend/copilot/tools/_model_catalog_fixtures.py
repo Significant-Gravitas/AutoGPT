@@ -179,6 +179,7 @@ class Service:
                                     "duration": {"type": "integer"},
                                     "video": {"type": "string"},
                                     "audio_url": {"type": "string"},
+                                    "image_url": {"type": "string", "format": "uri"},
                                     "reference_files": {"type": "array"},
                                     "source": {"type": "string"},
                                     "voice": {"type": "string", "format": "uri"},

@@ -13,6 +13,10 @@ from backend.util.file import (
 from .schema import Schema
 
 
+class WorkspaceMedia(str):
+    """A data URI loaded by the workspace, never a caller-supplied string."""
+
+
 def _media_format(field: Schema, formats: tuple[str, ...]) -> bool:
     return field.get("format") in formats or any(
         _media_format(branch, formats)
@@ -111,10 +115,12 @@ async def resolve_inputs(
                     "Choose a workspace file by ID and prepare a new quote."
                 )
             try:
-                value = await store_media_file(
-                    file=MediaFileType(value),
-                    execution_context=context,
-                    return_format="for_external_api",
+                value = WorkspaceMedia(
+                    await store_media_file(
+                        file=MediaFileType(value),
+                        execution_context=context,
+                        return_format="for_external_api",
+                    )
                 )
             except FileNotFoundError as exc:
                 raise ValueError(

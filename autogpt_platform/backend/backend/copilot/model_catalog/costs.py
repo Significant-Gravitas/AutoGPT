@@ -5,10 +5,10 @@ import logging
 import re
 from decimal import ROUND_CEILING, Decimal
 from typing import Any
-from urllib.parse import urlsplit
 
 from prometheus_client import Counter
 
+from .media import WorkspaceMedia
 from .schema import ModelSpec, Schema
 
 logger = logging.getLogger(__name__)
@@ -96,17 +96,18 @@ def _has_media_input(value: Any, schema: Schema) -> bool:
         return any(_has_media_input(item, schema.get("items", {})) for item in value)
     if not isinstance(value, str) or not value.strip():
         return False
+    if isinstance(value, WorkspaceMedia):
+        # The stored filename determines the MIME label. Check the encoded
+        # signature too, without decoding another copy of a large file.
+        return not value.startswith(
+            ("data:image/png;base64,iVBORw0KGgo", "data:image/jpeg;base64,/9j/")
+        )
     ref = value.strip().lower()
-    if ref.startswith("data:"):
-        return not ref.startswith("data:image/")
-    path = urlsplit(ref).path
-    if path.endswith((".jpg", ".jpeg", ".png", ".webp", ".avif", ".bmp", ".gif")):
-        return False
     return (
         "://" in ref
-        or ref.startswith(("//", "/", "./", "../", "file:"))
+        or ref.startswith(("//", "/", "./", "../", "file:", "data:"))
         or schema.get("format") in ("uri", "url", "binary", "data-uri")
-        or bool(re.fullmatch(r"\S+\.[a-z][a-z0-9]{1,9}", path))
+        or bool(re.fullmatch(r"\S+\.[a-z][a-z0-9]{1,9}(?:[?#].*)?", ref))
     )
 
 
