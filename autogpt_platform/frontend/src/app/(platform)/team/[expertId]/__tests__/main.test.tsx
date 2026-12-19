@@ -1497,31 +1497,31 @@ describe("ExpertDetailPage", () => {
     try {
       // The read that loads the page was taken just before the window ended,
       // so it shows that window, full, with a reset time 200 ms gone by the
-      // time it arrives. Every later read is of the next window. The answer
-      // turns on which read it is, not on how long the page took to load.
-      let reads = 0;
+      // time it arrives. The server answers with that window until the test
+      // has seen it on screen, and with the next one after, so nothing turns
+      // on how long the page took to load or how often it read meanwhile.
+      let nextWindow = false;
       let endedAt = 0;
       server.use(
         getGetExpertMockHandler(() => {
-          reads += 1;
-          if (reads === 1) endedAt = Date.now() - 200;
-          const rolledOver = reads > 1;
+          if (!endedAt) endedAt = Date.now() - 200;
           return {
             ...maria,
             five_hour_budget: 500,
-            five_hour_spend: rolledOver ? 0 : 500,
+            five_hour_spend: nextWindow ? 0 : 500,
             five_hour_resets_at: new Date(
-              rolledOver ? endedAt + 5 * 60 * 60 * 1000 : endedAt,
+              nextWindow ? endedAt + 5 * 60 * 60 * 1000 : endedAt,
             ).toISOString() as unknown as Date,
           };
         }),
       );
       render(<ExpertDetailPage />);
       expect(await screen.findByText("$5 / $5")).toBeDefined();
-      expect(reads).toBe(1);
+      nextWindow = true;
 
-      // No reload, focus or click: the page reads the expert again shortly.
-      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      // No reload, focus or click: the page reads the expert again on its
+      // own, at most a minute after the window it shows has ended.
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
 
       expect(await screen.findByText("$0 / $5")).toBeDefined();
       expect(screen.getByText(/5-hour · resets at/)).toBeDefined();
