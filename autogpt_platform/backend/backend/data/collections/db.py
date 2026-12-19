@@ -1379,7 +1379,7 @@ async def _undo_values(tx: Any, locked: Collection, plan: undo.RowPlan) -> bool:
     held = [
         f.name
         for n, v in plan.held.items()
-        if (f := fields.find(n)) and state.pending.get(f.name) == v
+        if (f := fields.find(n)) and (f.name, v) in state.pending.items()
     ]
     for name in held:
         state.drop_held(name)

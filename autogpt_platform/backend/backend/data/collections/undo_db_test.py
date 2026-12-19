@@ -254,9 +254,9 @@ async def test_undo_skips_a_row_whose_old_key_another_row_has_taken_since(
     assert await db.get_row(user_id, "Deals", key="Renewal 2") is not None
 
 
-@pytest.mark.parametrize("renamed", [False, True])
+@pytest.mark.parametrize("held, renamed", [(1, False), (1, True), (None, False)])
 async def test_undoing_a_run_drops_the_value_it_held_and_where_it_came_from(
-    user_id: str, deals: str, graph: str, renamed: bool
+    user_id: str, deals: str, graph: str, held: int | None, renamed: bool
 ):
     annual = await db.get_row(user_id, "Deals", key="Annual")
     assert annual is not None
@@ -264,14 +264,16 @@ async def test_undoing_a_run_drops_the_value_it_held_and_where_it_came_from(
         user_id, deals, annual.id, {"amount": 3300}, based_on=annual.revision
     )
     run = await _run(user_id, graph)
-    await db.update_row(
-        user_id,
-        "Deals",
-        {"amount": 1},
-        writer=workflow_writer(graph),
-        key="Annual",
-        run=run,
-    )
+    # A held empty value the run's next write lets go leaves nothing to take back.
+    for amount in [held] if held else [held, 3300]:
+        await db.update_row(
+            user_id,
+            "Deals",
+            {"amount": amount},
+            writer=workflow_writer(graph),
+            key="Annual",
+            run=run,
+        )
     if renamed:
         await db.change_schema(
             user_id,
@@ -280,11 +282,15 @@ async def test_undoing_a_run_drops_the_value_it_held_and_where_it_came_from(
             writer=OWNER,
         )
 
-    await db.undo_run(user_id, run)
+    before = await CollectionRow.prisma().find_unique(where={"id": annual.id})
+
+    undone = await db.undo_run(user_id, run)
 
     stored = await CollectionRow.prisma().find_unique(where={"id": annual.id})
-    assert stored is not None
+    assert before is not None and stored is not None
     assert (stored.pending, stored.pendingFrom) == ({}, {})
+    assert undone.put_back == (held is not None)
+    assert (stored.revision == before.revision) == (held is None)
 
 
 async def test_a_run_of_someone_else_lists_and_undoes_nothing(
