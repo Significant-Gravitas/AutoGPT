@@ -325,10 +325,10 @@ test("a deleted row is restored or deleted for good from the deleted rows", asyn
   ).toBeDefined();
   await userEvent.click(kept.getByRole("button", { name: "Restore INV-9" }));
   await waitFor(() => expect(writes).toHaveLength(1));
+  const forget = kept.getByRole("button", { name: "Delete INV-9 for good" });
+  await waitFor(() => expect(forget.hasAttribute("disabled")).toBe(false));
 
-  await userEvent.click(
-    kept.getByRole("button", { name: "Delete INV-9 for good" }),
-  );
+  await userEvent.click(forget);
   const dialog = within(await screen.findByRole("dialog"));
   expect(
     dialog.getByText(
@@ -396,11 +396,17 @@ test("a row's own history sends one put back at a time", async () => {
   );
   const panel = within(await screen.findByRole("dialog"));
   const putBack = await panel.findByRole("button", { name: "Put it back" });
-  // The row's refresh after the put back is held too, and the button waits for it.
-  const refreshes: Array<() => void> = [];
+  // The row's refresh after the put back is held too, and the button waits for it;
+  // one release frees every refresh, one that starts after it too.
+  let refreshing = false;
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   server.use(
     http.get(`${API}/invoices/rows/r1`, async () => {
-      await new Promise<void>((resolve) => refreshes.push(resolve));
+      refreshing = true;
+      await released;
       return HttpResponse.json({
         row: INV7,
         related: [],
@@ -416,11 +422,11 @@ test("a row's own history sends one put back at a time", async () => {
     await waitFor(() => expect(putBack.hasAttribute("disabled")).toBe(true));
     await userEvent.click(putBack);
     answer();
-    await waitFor(() => expect(refreshes.length).toBeGreaterThan(0));
+    await waitFor(() => expect(refreshing).toBe(true));
     expect(putBack.hasAttribute("disabled")).toBe(true);
   } finally {
     answer();
-    refreshes.forEach((release) => release());
+    release();
   }
 
   await waitFor(() => expect(putBack.hasAttribute("disabled")).toBe(false));

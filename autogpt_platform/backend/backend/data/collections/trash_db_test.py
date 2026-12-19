@@ -5,6 +5,7 @@ the limit while kept; deleted for good on request or after 30 days."""
 import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from prisma.models import (
@@ -192,15 +193,33 @@ async def test_a_restored_row_still_holds_its_newer_value_and_who_wrote_it(
     assert back.pending_from["amount"].writer == SYNC
 
 
+@pytest.mark.parametrize("taken_by", ["a new row", "two rows coming back"])
 async def test_a_key_taken_since_refuses_the_restore_and_keeps_the_row(
-    user_id: str, ledger: dict[str, str]
+    user_id: str, ledger: dict[str, str], taken_by: str
 ):
-    invoice = await db.get_row(user_id, "Invoices", key="INV-8")
+    key = "INV-8" if taken_by == "a new row" else "INV-7"
+    invoice = await db.get_row(user_id, "Invoices", key=key)
     assert invoice is not None
-    await db.delete_rows(user_id, "Invoices", keys=["INV-8"], writer=SYNC)
-    await db.write_rows(user_id, "Invoices", [{"invoice": "INV-8"}], writer=SYNC)
+    if taken_by == "a new row":
+        await db.delete_rows(user_id, "Invoices", keys=["INV-8"], writer=SYNC)
+        await db.write_rows(user_id, "Invoices", [{"invoice": "INV-8"}], writer=SYNC)
+    else:
+        kind = FieldSpec(name="kind", type=TEXT)
+        await db.change_schema(
+            user_id, "Lines", SchemaChange(add_fields=[kind]), writer=OWNER
+        )
+        for line in ("Freight", "Customs"):
+            await db.update_row(
+                user_id, "Lines", {"kind": "Fee"}, writer=SYNC, key=line
+            )
+        await db.delete_rows(
+            user_id, "Invoices", keys=["INV-7"], writer=SYNC, with_children=True
+        )
+        await db.change_schema(
+            user_id, "Lines", SchemaChange(key_field="kind"), writer=OWNER
+        )
 
-    with pytest.raises(CollectionError, match="INV-8' again"):
+    with pytest.raises(CollectionError, match="INV-8' again|'Fee'"):
         await db.restore_deleted(user_id, ledger["invoices"], invoice.id)
     assert (await db.deleted_rows(user_id, ledger["invoices"])).total == 1
 
@@ -268,6 +287,14 @@ async def test_a_row_that_went_with_another_comes_back_only_with_it(
     with pytest.raises(CollectionError, match="restore that one instead"):
         await db.restore_deleted(user_id, ledger["invoices"], line.id)
     assert (await db.deleted_rows(user_id, ledger["lines"])).total == 0
+    # Once that row's collection is deleted, each comes back on its own.
+    for collection, name in (("Lines", "invoice"), ("Payments", "invoices")):
+        await db.change_schema(
+            user_id, collection, SchemaChange(remove_fields=[name]), writer=OWNER
+        )
+    assert await db.delete_collection(user_id, "Invoices") is True
+    assert (await db.deleted_rows(user_id, ledger["lines"])).total == 2
+    assert (await db.restore_deleted(user_id, ledger["lines"], line.id)).restored == 1
 
 
 async def test_rows_kept_past_30_days_are_purged_with_their_history(
@@ -286,17 +313,23 @@ async def test_rows_kept_past_30_days_are_purged_with_their_history(
     )
     # Still counted toward the limit, so still listed to delete for good.
     assert (await db.deleted_rows(user_id, ledger["invoices"])).total == 1
-    # A restore under way holds the row, so the purge passes it by.
+    # A restore under way holds the collection, then the row: the purge passes the
+    # row by, rather than wait on the restore while the restore waits on it.
     async with transaction() as tx:
         (me,) = await query_raw_with_schema("SELECT pg_backend_pid() AS pid", client=tx)
+        await query_raw_with_schema(
+            'SELECT "id" FROM {schema_prefix}"Collection" WHERE "id" = $1 FOR UPDATE',
+            ledger["invoices"],
+            client=tx,
+        )
+        purging = asyncio.create_task(trash.purge_collection_trash())
+        await asyncio.wait_for(_blocked_by(me["pid"], purging), timeout=10)
         await query_raw_with_schema(
             'SELECT "id" FROM {schema_prefix}"CollectionDeletedRow" WHERE "id" = $1 '
             "FOR UPDATE",
             invoice.id,
             client=tx,
         )
-        purging = asyncio.create_task(trash.purge_collection_trash())
-        await asyncio.wait_for(_blocked_by(me["pid"], purging), timeout=10)
     await asyncio.wait_for(purging, timeout=10)
     assert await CollectionRowChange.prisma().count(where={"rowId": invoice.id}) > 0
 
@@ -308,7 +341,12 @@ async def test_rows_kept_past_30_days_are_purged_with_their_history(
     assert info is not None and info.deleted_rows == 0
 
 
-async def test_a_restore_fires_no_row_added_rule(user_id: str, ledger: dict[str, str]):
+async def test_a_restore_fires_no_row_added_rule(
+    user_id: str, ledger: dict[str, str], monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(
+        rule_dispatch, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
+    )
     workflow = await _workflow(user_id)
     await rule_store.set_rule(
         user_id,
@@ -316,6 +354,10 @@ async def test_a_restore_fires_no_row_added_rule(user_id: str, ledger: dict[str,
         RuleSpec(name="Welcome", event="row_added", workflow=workflow.library_agent_id),
         workflow,
     )
+    # A row added starts the rule, so the restore's answer below can fail.
+    await db.write_rows(user_id, "Invoices", [{"invoice": "INV-11"}], writer=SYNC)
+    starts = await rule_dispatch.claim_rule_starts()
+    assert [s.user_id for s in starts].count(user_id) == 1
     invoice = await db.get_row(user_id, "Invoices", key="INV-8")
     assert invoice is not None
     await db.delete_rows(user_id, "Invoices", keys=["INV-8"], writer=SYNC)
@@ -323,7 +365,7 @@ async def test_a_restore_fires_no_row_added_rule(user_id: str, ledger: dict[str,
 
     await db.restore_deleted(user_id, ledger["invoices"], invoice.id)
 
-    assert await rule_dispatch.claim_rule_starts() == []
+    assert user_id not in [s.user_id for s in await rule_dispatch.claim_rule_starts()]
 
 
 async def test_a_restored_row_still_holds_a_newer_empty_value_over_mine(
@@ -414,6 +456,40 @@ async def test_a_restored_link_names_only_rows_its_field_links_to_now(
 
     assert (await _payment(user_id)).values.get("invoices") is None
     assert await CollectionRowLink.prisma().count(where={"fromRowId": payment.id}) == 0
+
+
+@pytest.mark.parametrize("in_the_batch", [False, True])
+async def test_a_restore_refuses_links_that_would_make_a_row_its_own(
+    user_id: str, in_the_batch: bool
+):
+    tasks = await db.create_collection(
+        user_id,
+        "Tasks",
+        [
+            FieldSpec(name="task", type=TEXT),
+            FieldSpec(name="parent", type=LINK, target="Tasks", owns=True),
+            FieldSpec(name="next", type=LINK, target="Tasks"),
+        ],
+        "task",
+        writer=OWNER,
+    )
+    # b goes with a and links back as its child, or stays and links back.
+    back = {"parent": "a"} if in_the_batch else {"next": "a"}
+    await db.write_rows(user_id, "Tasks", [{"task": "a"}], writer=SYNC)
+    await db.write_rows(user_id, "Tasks", [{"task": "b", **back}], writer=SYNC)
+    a = await db.update_row(user_id, "Tasks", {"next": "b"}, writer=SYNC, key="a")
+    await db.delete_rows(user_id, "Tasks", keys=["a"], with_children=True, writer=SYNC)
+    owning = FieldSpec(name="next", type=LINK, target="Tasks", owns=True)
+    await db.change_schema(
+        user_id,
+        "Tasks",
+        SchemaChange(remove_fields=["next"], add_fields=[owning]),
+        writer=OWNER,
+    )
+
+    with pytest.raises(CollectionError, match="can't belong to itself"):
+        await db.restore_deleted(user_id, tasks.id, a.id)
+    assert (await db.deleted_rows(user_id, tasks.id)).total == 1
 
 
 async def test_a_restored_row_takes_its_key_from_the_key_field_now(

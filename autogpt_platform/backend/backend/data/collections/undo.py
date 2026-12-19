@@ -3,7 +3,6 @@ wrote. A value is put back only while its cell still holds what the change
 wrote, and a row is undone only while nothing outside the run has changed it,
 so an undo never overwrites a later edit."""
 
-from datetime import datetime
 from typing import Any, Literal
 
 from prisma.models import (
@@ -75,7 +74,8 @@ async def values_to_put_back(
     values = await without_gone_links(tx, user_id, fields, fitted)
     if not values:
         raise CollectionError(
-            "The rows that change linked to were deleted, so nothing was put back"
+            "The rows that change linked to were deleted, or its field links "
+            "elsewhere now, so nothing was put back"
         )
     written = [
         f.name for n in change.changes if (f := fields.find(n)) and not f.formula
@@ -135,7 +135,6 @@ class RowPlan(BaseModel):
     # Field -> (value before the run's first change, value after its last).
     fields: dict[str, tuple[Any, Any]] = Field(default_factory=dict)
     held: dict[str, Any] = Field(default_factory=dict)
-    last_at: datetime | None = None
     last_seq: int = 0
     change_ids: set[str] = Field(default_factory=set)
     changed_since: bool = False
@@ -152,7 +151,8 @@ class RowPlan(BaseModel):
 
     @property
     def undoable(self) -> bool:
-        if self.changed_since or self.cut:
+        # A row the run both added and deleted is as it was before the run.
+        if self.changed_since or self.cut or (self.added and self.deleted):
             return False
         if self.deleted:
             return self.kept
@@ -177,7 +177,7 @@ async def run_plan(tx: Any, user_id: str, run_id: str) -> list[RowPlan]:
     outside the run changed the row after."""
     records = await CollectionRowChange.prisma(tx).find_many(
         where={"userId": user_id, "runId": run_id, "kind": {"not": "rule_ran"}},
-        order=[{"at": "asc"}, {"seq": "asc"}],
+        order=[{"seq": "asc"}],
     )
     plans: dict[str, RowPlan] = {}
     for record in records:
@@ -192,7 +192,7 @@ async def run_plan(tx: Any, user_id: str, run_id: str) -> list[RowPlan]:
             ),
         )
         _add(plan, history.as_change(record))
-        plan.last_at, plan.last_seq = record.at, record.seq
+        plan.last_seq = record.seq
         plan.change_ids.add(record.id)
     if not plans:
         return []
@@ -250,12 +250,13 @@ async def _mark_state(tx: Any, user_id: str, plans: dict[str, RowPlan]) -> None:
     kept = await CollectionDeletedRow.prisma(tx).find_many(
         where={"id": {"in": ids}, "userId": user_id}
     )
-    first_at = min(p.last_at for p in plans.values() if p.last_at)
+    # Write order is "seq": "at" is when a write's transaction began.
+    first_seq = min(p.last_seq for p in plans.values())
     later = await CollectionRowChange.prisma(tx).find_many(
         where={
             "userId": user_id,
             "rowId": {"in": ids},
-            "at": {"gte": first_at},
+            "seq": {"gt": first_seq},
             "kind": {"not": "rule_ran"},
         }
     )
@@ -266,7 +267,7 @@ async def _mark_state(tx: Any, user_id: str, plans: dict[str, RowPlan]) -> None:
         'count(*) OVER (PARTITION BY "rowId")::int AS n '
         'FROM {schema_prefix}"CollectionRowChange" '
         'WHERE "userId" = $1 AND "rowId" = ANY($2::text[]) '
-        'ORDER BY "rowId", "at", "seq"',
+        'ORDER BY "rowId", "seq"',
         user_id,
         ids,
         client=tx,
@@ -282,17 +283,17 @@ async def _mark_state(tx: Any, user_id: str, plans: dict[str, RowPlan]) -> None:
         plans[row.id].top = row.top
     for change in later:
         plan = plans.get(change.rowId or "")
-        if plan is None or change.id in plan.change_ids or plan.last_at is None:
+        if plan is None or change.id in plan.change_ids:
             continue
-        # Within one moment, only a change written after the run's last is later.
-        if (change.at, change.seq) > (plan.last_at, plan.last_seq):
+        if change.seq > plan.last_seq:
             plan.changed_since = True
 
 
 async def without_gone_links(
     tx: Any, user_id: str, fields: FieldSet, values: dict[str, Any]
 ) -> dict[str, Any]:
-    """*values* with each link to a row that is gone left out."""
+    """*values* with each link to a row that is gone, or is not in the
+    collection its field links to now, left out."""
     linked = {
         name: _ids(value)
         for name, value in values.items()
@@ -304,13 +305,13 @@ async def without_gone_links(
     found = await CollectionRow.prisma(tx).find_many(
         where={"id": {"in": sorted(wanted)}, "userId": user_id}
     )
-    alive = {r.id for r in found}
+    alive = {r.id: r.collectionId for r in found}
     kept = dict(values)
     for name, ids in linked.items():
         if not ids:
             continue
         field = fields.require(name)
-        back = [i for i in ids if i in alive]
+        back = [i for i in ids if alive.get(i) == field.target]
         if len(back) < len(ids) and not (field.many and back):
             kept.pop(name)
             continue

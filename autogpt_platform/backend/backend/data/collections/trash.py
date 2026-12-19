@@ -14,7 +14,7 @@ from prisma.models import (
     CollectionRowNote,
 )
 
-from backend.data.db import query_raw_with_schema, transaction
+from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
 from backend.util.json import SafeJson
 
 from . import paging, titles
@@ -157,18 +157,33 @@ async def forget(tx: Any, user_id: str, ids: list[str], *, keep_record: bool) ->
     )
 
 
+async def stand_alone(tx: Any, user_id: str, collection_id: str) -> None:
+    """Kept rows elsewhere that went with a row of the collection, each made a
+    deleted row of its own, as the collection and its kept rows go."""
+    await execute_raw_with_schema(
+        'UPDATE {schema_prefix}"CollectionDeletedRow" SET "topId" = "id", "top" = true '
+        'WHERE "userId" = $1 AND "collectionId" <> $2 AND "topId" IN (SELECT "id" '
+        'FROM {schema_prefix}"CollectionDeletedRow" WHERE "collectionId" = $2)',
+        user_id,
+        collection_id,
+        client=tx,
+    )
+
+
 async def purge_collection_trash(now: datetime | None = None) -> int:
     """Rows kept past ``DELETED_RECORD_DAYS``, for every user, deleted for good with their
     history and notes, and the deletion records whose rows are gone; how many."""
     cutoff = (now or datetime.now(UTC)) - timedelta(days=DELETED_RECORD_DAYS)
     purged = 0
     while True:
-        # A batch goes whole, and passes by a row a restore or a delete for good holds.
+        # A batch goes whole, and passes by a row whose kept row or collection a
+        # restore holds, so the count its delete updates never waits on one.
         async with transaction() as tx:
             expired = await query_raw_with_schema(
-                'SELECT "id" FROM {schema_prefix}"CollectionDeletedRow" WHERE '
-                "\"deletedAt\" < ($1::timestamptz AT TIME ZONE 'UTC') "
-                "LIMIT $2 FOR UPDATE SKIP LOCKED",
+                'SELECT d."id" FROM {schema_prefix}"CollectionDeletedRow" d JOIN '
+                '{schema_prefix}"Collection" c ON c."id" = d."collectionId" WHERE '
+                "d.\"deletedAt\" < ($1::timestamptz AT TIME ZONE 'UTC') "
+                "LIMIT $2 FOR UPDATE OF d, c SKIP LOCKED",
                 cutoff,
                 PURGE_BATCH,
                 client=tx,

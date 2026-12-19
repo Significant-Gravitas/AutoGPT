@@ -17,11 +17,17 @@ from .undo_model import RestoreResult
 
 
 async def restore(
-    tx: Any, user_id: str, locked: Collection, row_id: str
+    tx: Any,
+    user_id: str,
+    locked: Collection,
+    row_id: str,
+    *,
+    leave: set[tuple[str, str]] | None = None,
 ) -> RestoreResult:
     """The batch *row_id* heads, back in place; refused when a key it held is
     another row's now. Values for fields since removed, or that no longer fit,
-    are left out, as are links to rows that are gone."""
+    are left out, as are links to rows that are gone. The (row, field) cells in
+    *leave* get no link back: the caller sets them itself."""
     kept = await trash.batch(tx, user_id, row_id)
     if kept[0].collectionId != locked.id:
         raise RowNotFoundError(f"'{locked.name}' has no deleted row with id '{row_id}'")
@@ -48,8 +54,11 @@ async def restore(
         if k.collectionId in owners
     ]
     for row in restored:
-        await links.sync(tx, row, stored_fields(owners[row.collectionId].fields))
-    relinked = await _relink(tx, user_id, kept, alive)
+        fields = FieldSet(stored_fields(owners[row.collectionId].fields))
+        # Checked as each row's links go in, so a loop between two of them is found.
+        await links.refuse_ownership_cycles(tx, fields, row.id, _dict(row.data))
+        await links.sync(tx, row, fields.fields)
+    relinked = await _relink(tx, user_id, kept, alive, leave or set())
     for collection_id in {r.collectionId for r in restored}:
         await computed.refresh_rows(
             tx,
@@ -90,15 +99,22 @@ async def _refuse_taken_keys(
     owners: dict[str, Collection],
     keys: dict[str, str | None],
 ) -> None:
+    coming: set[tuple[str, str]] = set()
     for k in kept:
         key = keys.get(k.id)
         if key is None:
             continue
+        owner = owners[k.collectionId]
+        if (k.collectionId, key) in coming:
+            raise CollectionError(
+                f"Two rows coming back to '{owner.name}' have {owner.keyField} "
+                f"'{key}', so '{k.rowTitle}' can't come back"
+            )
+        coming.add((k.collectionId, key))
         clash = await CollectionRow.prisma(tx).find_first(
             where={"collectionId": k.collectionId, "key": key}
         )
         if clash is not None:
-            owner = owners[k.collectionId]
             raise CollectionError(
                 f"'{owner.name}' has a row with {owner.keyField} '{key}' again, so "
                 f"'{k.rowTitle}' can't come back; rename or delete that row first"
@@ -180,7 +196,11 @@ def _known(fields: FieldSet, values: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _relink(
-    tx: Any, user_id: str, kept: list[CollectionDeletedRow], alive: dict[str, str]
+    tx: Any,
+    user_id: str,
+    kept: list[CollectionDeletedRow],
+    alive: dict[str, str],
+    leave: set[tuple[str, str]],
 ) -> int:
     """The link cells rows that stayed lost to the delete, put back where the
     cell has only lost links since."""
@@ -214,6 +234,8 @@ async def _relink(
         )
         if collection is None or field is None or field.type is not FieldType.LINK:
             continue
+        if (row.id, field.name) in leave:
+            continue
         data = _dict(row.data)
         now, was = _ids(data.get(field.name)), _ids(before)
         if not set(now) <= set(was):
@@ -222,6 +244,12 @@ async def _relink(
         if back == now:
             continue
         data[field.name] = back if field.many else (back[0] if back else None)
+        await links.refuse_ownership_cycles(
+            tx,
+            FieldSet(stored_fields(collection.fields)),
+            row.id,
+            {field.name: data[field.name]},
+        )
         updated = await CollectionRow.prisma(tx).update(
             where={"id": row.id},
             data={"data": SafeJson(data), "revision": {"increment": 1}},

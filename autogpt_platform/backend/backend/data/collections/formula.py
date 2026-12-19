@@ -7,6 +7,8 @@ from typing import Callable, Literal
 
 from pydantic import BaseModel
 
+from backend.util.json import POSTGRES_CONTROL_CHARS
+
 from .model import MAX_FORMULA_CHARS, CollectionError, FieldType
 
 MAX_FORMULA_PARTS = 50
@@ -61,6 +63,11 @@ class Node(BaseModel):
 def parse(text: str) -> Node:
     if len(text) > MAX_FORMULA_CHARS:
         raise CollectionError(f"A formula is at most {MAX_FORMULA_CHARS} characters")
+    # Stored through SafeJson, which drops these, so the stored text would differ.
+    if POSTGRES_CONTROL_CHARS.search(text):
+        raise CollectionError(
+            "A formula can't hold a control character, such as a form feed"
+        )
     if not text.strip():
         raise CollectionError("A formula can't be empty")
     parser = _Parser(_tokens(text))
