@@ -15,6 +15,7 @@ import jwt
 from pydantic import AliasChoices, BaseModel, Field, ValidationError
 
 from backend.sdk import BaseOAuthHandler, OAuth2Credentials, ProviderName, SecretStr
+from backend.util.request import AUTH_STATUS_CODES, Response
 from backend.util.settings import Config
 
 from ._api import QuickBooksClient, QuickBooksError, raise_for_quickbooks_error
@@ -131,7 +132,7 @@ class QuickBooksOAuthHandler(BaseOAuthHandler):
             # The form carries a code or a refresh token; a redirect would resend it.
             allow_redirects=False,
         )
-        raise_for_quickbooks_error(response)
+        _raise_for_token_error(response)
         return _TokenResponse.model_validate(response.json())
 
     def _basic_auth(self) -> dict[str, str]:
@@ -160,11 +161,61 @@ class QuickBooksOAuthHandler(BaseOAuthHandler):
         """The company's name, so the account list says which books these are."""
         try:
             return await QuickBooksClient(credentials).company_name()
+        except QuickBooksError as e:
+            if e.status_code not in AUTH_STATUS_CODES:
+                logger.warning(f"QuickBooks company name lookup failed: {e}")
+                return None
+            # The books refuse a token minted a moment ago, so every block
+            # would too: a sandbox company on the production host answers 403.
+            await self.revoke_tokens(credentials)
+            raise QuickBooksError(_BOOKS_REFUSED, e.status_code) from e
         except Exception as e:
-            # Only a label: the code is spent by now, so no failure here
-            # (HTTP, transport or an odd reply) may cost the user the sign-in.
+            # Any other failure costs only the label: the code is spent by now,
+            # so a transport error or an odd reply may not cost the sign-in.
             logger.warning(f"QuickBooks company name lookup failed: {e}")
             return None
+
+
+_BOOKS_REFUSED = (
+    "QuickBooks signed you in but would not open the company's books. An "
+    "administrator should check that QUICKBOOKS_USE_SANDBOX matches the Intuit "
+    "app's keys (true for development keys, false for production keys); "
+    "otherwise the company's QuickBooks subscription may have lapsed."
+)
+
+# Intuit's token endpoint gives its reason as an OAuth error code. Each message
+# keeps the code, which the platform's refresh-failure handling reads:
+# invalid_grant marks the connection for a reconnect.
+_TOKEN_ERRORS = {
+    "invalid_grant": (
+        "QuickBooks no longer accepts this connection (invalid_grant). "
+        "Connect QuickBooks again."
+    ),
+    "invalid_client": (
+        "QuickBooks rejected this platform's Intuit app keys (invalid_client). "
+        "An administrator should check QUICKBOOKS_CLIENT_ID and "
+        "QUICKBOOKS_CLIENT_SECRET."
+    ),
+}
+
+
+class _TokenError(BaseModel):
+    error: str = ""
+
+
+def _raise_for_token_error(response: Response) -> None:
+    if response.ok:
+        return
+    if response.status >= 500:
+        raise_for_quickbooks_error(response)
+    try:
+        code = _TokenError.model_validate_json(response.content).error
+    except ValidationError:
+        code = ""
+    message = _TOKEN_ERRORS.get(
+        code, f"QuickBooks refused the sign-in ({code or response.status})."
+    )
+    raise QuickBooksError(message, response.status)
 
 
 def _realm_id(id_token: str | None) -> str:

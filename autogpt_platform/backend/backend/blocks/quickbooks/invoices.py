@@ -342,7 +342,8 @@ class QuickBooksSendInvoiceBlock(Block):
             description="The invoice's id (from Create or Find QuickBooks Invoices)"
         )
         send_to: str = SchemaField(
-            description="Email address to send it to; empty uses the invoice's billing email",
+            description="Email address to send it to, which QuickBooks then keeps as "
+            "the invoice's billing email; empty uses the billing email it has",
             default="",
         )
 

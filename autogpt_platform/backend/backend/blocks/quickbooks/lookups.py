@@ -256,7 +256,7 @@ def with_email(
     # QuickBooks may refuse a filter on an email, so it is matched here.
     matches = [contact for contact in contacts if contact.email.lower() == email]
     if not matches and len(contacts) == MAX_CONTACTS:
-        logger.error(
+        logger.warning(
             "QuickBooks email search reached its contact cap",
             extra={"user_id": user_id, "cap": MAX_CONTACTS, "kind": kind},
         )

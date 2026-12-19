@@ -367,7 +367,13 @@ def _error_message(status: int, body: bytes) -> str:
             "access to this company's books, or its subscription may have lapsed."
         )
     if status == 429:
-        return "QuickBooks is rate limiting requests. Try again in a minute."
+        # Intuit answers 429 both to bursts and, until the month ends, to an
+        # app past its tier's monthly allowance of reads.
+        return (
+            "QuickBooks is limiting requests. Wait a minute, then try again. If "
+            "it keeps refusing, this platform's QuickBooks app may have used up "
+            "Intuit's monthly allowance of reads."
+        )
     detail = _detail(body)
     return (
         f"QuickBooks error {status}: {detail}"

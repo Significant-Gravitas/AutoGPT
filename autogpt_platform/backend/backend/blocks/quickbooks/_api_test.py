@@ -444,7 +444,7 @@ async def test_a_vendor_email_search_cut_off_at_the_cap_says_so_and_reports_it(
         patch.object(
             QuickBooksFindVendorsBlock, "find_vendors", AsyncMock(return_value=vendors)
         ),
-        caplog.at_level(logging.ERROR, logger="backend.blocks.quickbooks.lookups"),
+        caplog.at_level(logging.WARNING, logger="backend.blocks.quickbooks.lookups"),
         pytest.raises(ValueError, match="narrow the search"),
     ):
         async for _ in QuickBooksFindVendorsBlock().run(
@@ -453,7 +453,7 @@ async def test_a_vendor_email_search_cut_off_at_the_cap_says_so_and_reports_it(
             pass
 
     [record] = [r for r in caplog.records if "contact cap" in r.getMessage()]
-    assert (record.levelname, record.user_id, record.cap) == ("ERROR", "user-1", 1000)
+    assert (record.levelname, record.user_id, record.cap) == ("WARNING", "user-1", 1000)
 
 
 @pytest.mark.parametrize(

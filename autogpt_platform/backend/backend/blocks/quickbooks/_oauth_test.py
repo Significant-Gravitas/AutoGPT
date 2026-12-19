@@ -15,6 +15,7 @@ from backend.blocks.quickbooks._oauth import (
     TOKEN_URL,
     QuickBooksOAuthHandler,
 )
+from backend.integrations.oauth.refresh_failure import describe_refresh_failure
 from backend.util import json
 from backend.util.request import HTTPClientError
 
@@ -172,17 +173,60 @@ async def test_refresh_keeps_the_credential_identity_and_company():
     }
 
 
-async def test_a_refused_refresh_is_a_client_error_the_card_handles():
-    """creds_manager hands an HTTPClientError from a refresh to the
-    reconnect card; anything else becomes a bare failure."""
-    http = _http(_response(400, {"error": "invalid_grant"}))
+@pytest.mark.parametrize(
+    "status, code, final, wording",
+    [
+        (400, "invalid_grant", True, "Connect QuickBooks again"),
+        (401, "invalid_client", False, "QUICKBOOKS_CLIENT_ID"),
+    ],
+    ids=["dead-grant", "bad-app-keys"],
+)
+async def test_a_refused_refresh_says_why_and_is_final_only_for_a_dead_grant(
+    status: int, code: str, final: bool, wording: str
+):
+    """creds_manager hands an HTTPClientError from a refresh to the reconnect
+    card, and marks the connection for a reconnect only when the refusal is
+    final. Intuit's reasons are as its token endpoint answered on 2026-12-19."""
+    http = _http(_response(status, {"error": code}))
     with (
         patch.object(QuickBooksClient, "raw_requests", return_value=http),
-        pytest.raises(HTTPClientError) as caught,
+        pytest.raises(HTTPClientError, match=wording) as caught,
     ):
         await _handler().refresh_tokens(TEST_CREDENTIALS)
 
-    assert caught.value.status_code == 400
+    failure = describe_refresh_failure(caught.value, "quickbooks")
+    assert (caught.value.status_code, failure.error_code, failure.definitive) == (
+        status,
+        code,
+        final,
+    )
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_books_that_refuse_a_new_token_fail_the_sign_in_and_revoke_it(
+    status: int,
+):
+    """A sandbox company called on the production host answers 403 (seen on
+    2026-12-19). Every block would fail the same way, so the sign-in says why
+    instead of saving a connection that can't work."""
+    token_http = _http(_response(200, _tokens()), _response(200, {}))
+    company_http = _http(
+        _response(status, {"Fault": {"Error": [{"Message": "Refused"}]}})
+    )
+    with (
+        patch.object(
+            QuickBooksClient,
+            "raw_requests",
+            side_effect=lambda attempts=3: token_http if attempts == 1 else company_http,
+        ),
+        pytest.raises(QuickBooksError, match="QUICKBOOKS_USE_SANDBOX") as caught,
+    ):
+        await _handler().exchange_code_for_tokens("code-1", [], None)
+
+    assert caught.value.status_code == status
+    revoke = token_http.post.await_args_list[1]
+    assert revoke.args == (REVOKE_URL,)
+    assert revoke.kwargs["json"] == {"token": "new-refresh-token"}
 
 
 async def test_revoking_sends_the_refresh_token_with_the_app_credentials():
