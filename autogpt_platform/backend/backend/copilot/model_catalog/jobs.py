@@ -217,6 +217,7 @@ class Jobs:
             organization_id=self.context.organization_id,
             team_id=self.context.team_id,
             spend_buckets=self.reservation.spend_buckets if self.reservation else [],
+            spend_ledgers=self.reservation.spend_ledgers if self.reservation else {},
             submitted_at=time.time(),
             model=quote.model,
             request_id="",

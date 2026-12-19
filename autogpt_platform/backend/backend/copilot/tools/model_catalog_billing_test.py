@@ -12,7 +12,7 @@ import pytest
 from prometheus_client import REGISTRY
 
 from backend.blocks.fal._auth import TEST_CREDENTIALS
-from backend.copilot import model_billing
+from backend.copilot import model_billing, tree
 from backend.copilot.model_catalog import handoff, jobs, settlement
 from backend.copilot.model_catalog.costs import UNPRICED
 from backend.copilot.model_catalog.costs import credits as quote_credits
@@ -78,15 +78,38 @@ async def test_cancel_during_registration_still_allows_background_refund(
     assert not await service.store.zcard(jobs.PENDING)
 
 
+@pytest.mark.parametrize("reopen", [False, True])
 async def test_refund_retry_after_receipt_write_failure_adjusts_both_windows_once(
-    service, monkeypatch
+    service, monkeypatch, reopen
 ):
     from prisma.errors import UniqueViolationError
 
     from backend.data.credit import UserCredit
 
+    envelope = tree.root_envelope("parent", session_id="chat")
+    monkeypatch.setattr(tree, "get_redis_async", AsyncMock(return_value=service.store))
+    monkeypatch.setattr(tree, "meters_spend", AsyncMock(return_value=True))
+    monkeypatch.setattr(tree, "get_current_envelope", lambda: envelope)
+    monkeypatch.setattr(tree, "chat_ledger_id", lambda session: session + ":yesterday")
+    parent, chat = await tree.get_tree_ledger(), await tree.get_chat_ledger()
+    for ledger, name in (
+        (parent, "parent"),
+        (chat, "chat:yesterday"),
+        (chat, "chat:today"),
+    ):
+        await ledger.open(name, ceiling_microdollars=1_000_000, max_nodes=2)
     token = (await service.run(**PREPARE))["request_id"]
     await service.run(action="run", request_id=token)
+    unit = tree.MICRODOLLARS_PER_CREDIT
+    assert (await parent.snapshot("parent"))["spent"] == 21 * unit
+    assert (await chat.snapshot("chat:yesterday"))["spent"] == 21 * unit
+    monkeypatch.setattr(tree, "get_current_envelope", lambda: None)
+    monkeypatch.setattr(tree, "chat_ledger_id", lambda session: session + ":today")
+    await chat.charge("chat:today", 7 * unit)
+    if reopen:
+        await service.store.delete(parent.key("parent"))
+        await parent.open("parent", ceiling_microdollars=1_000_000, max_nodes=2)
+        await parent.charge("parent", 8 * unit)
     service.state = "COMPLETED"
     wallet = UserCredit()
     transactions = AsyncMock(
@@ -117,6 +140,9 @@ async def test_refund_retry_after_receipt_write_failure_adjusts_both_windows_onc
     first, retry = transactions.await_args_list
     assert first.kwargs["amount"] == retry.kwargs["amount"] == 6
     assert first.kwargs["transaction_key"] == retry.kwargs["transaction_key"]
+    assert (await parent.snapshot("parent"))["spent"] == (8 if reopen else 15) * unit
+    assert (await chat.snapshot("chat:yesterday"))["spent"] == 15 * unit
+    assert (await chat.snapshot("chat:today"))["spent"] == 7 * unit
     for window in expert_spend.ALL_WINDOWS:
         assert await expert_spend.get_spend("video-expert", window) == 15
     assert (await service.run(action="status", request_id=token))[

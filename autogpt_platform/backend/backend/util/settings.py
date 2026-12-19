@@ -353,7 +353,7 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         ),
     )
     model_catalog_runs_enabled: bool = Field(
-        default=True,
+        default=False,
         description="Allow new model catalog submissions. Existing jobs can still settle when disabled.",
     )
     enable_credit: bool = Field(

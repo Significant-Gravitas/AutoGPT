@@ -61,6 +61,7 @@ class Receipt(BaseModel):
     organization_id: str | None
     team_id: str | None
     spend_buckets: list[str] = []
+    spend_ledgers: dict[str, int] = {}
     submitted_at: float
     completed_at: float | None = None
     settlement: int | None = None

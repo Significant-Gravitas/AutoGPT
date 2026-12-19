@@ -24,7 +24,7 @@ from ._model_catalog_fixtures import catalog_service as catalog_service
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
-@pytest.mark.parametrize("operation", ["charge_credits", "meter_model_spend"])
+@pytest.mark.parametrize("operation", ["meter_model_credits", "meter_model_spend"])
 async def test_stop_during_reservation_refunds_without_dispatch(
     service, monkeypatch, operation
 ):

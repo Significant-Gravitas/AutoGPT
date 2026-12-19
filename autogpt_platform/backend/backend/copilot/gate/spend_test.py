@@ -687,13 +687,18 @@ async def test_expired_catalog_quote_gives_recovery_instead_of_approval_failure(
 
 
 async def test_expired_submitted_quote_directs_both_paths_to_status(
-    gate, chat, service
+    gate, service, monkeypatch
 ):
+    monkeypatch.setattr(tree, "get_redis_async", AsyncMock(return_value=service.store))
+    chat = await tree.get_chat_ledger()
     await _open(chat, ceiling=0)
     token = (await service.run(**PREPARE))["request_id"]
     (key,) = await service.store.keys("model-run:*")
     run = {"action": "run", "request_id": token}
-    await service.run(**run)
+    assert (await service.run(**run))["status"] == "pending"
+    assert (await chat.snapshot(_ledger_id()))[
+        "spent"
+    ] == 21 * tree.MICRODOLLARS_PER_CREDIT
     await service.store.delete(key)
     refusal, decision = await service.tool._gate(
         "user",

@@ -7,7 +7,7 @@ from backend.copilot.model_catalog.providers import Catalog
 from backend.copilot.model_catalog.reservations import Reservation, recover_reservations
 from backend.copilot.model_catalog.schema import Schema
 from backend.copilot.model_catalog.settlement import Receipt, reconcile_jobs
-from backend.copilot.tree import charge_credits
+from backend.copilot.tree import meter_model_credits, model_spend_ledgers
 from backend.data.credit import UsageTransactionMetadata, model_refund_key
 from backend.data.db_accessors import credit_db
 from backend.data.expert_spend import current_spend_buckets, meter_model_spend
@@ -38,6 +38,7 @@ async def refund_model_run(receipt: Receipt | Reservation, amount: int) -> None:
             ),
         ),
     )
+    await meter_model_credits(receipt.spend_ledgers, receipt.node_exec_id, -amount)
     if receipt.spend_buckets and Settings().config.enable_credit:
         await meter_model_spend(
             receipt.spend_buckets,
@@ -78,6 +79,7 @@ async def submit_model_run(jobs: Jobs, token: str) -> Schema:
             session_id=context.session_id,
             node_exec_id=context.node_exec_id,
             amount=cost,
+            spend_ledgers=await model_spend_ledgers(context.user_id),
             spend_buckets=(
                 current_spend_buckets(context.expert_id)
                 if context.expert_id and Settings().config.enable_credit
@@ -112,7 +114,7 @@ async def _charge(item: Reservation) -> None:
         ),
     )
     try:
-        await charge_credits(item.user_id, lambda: item.amount)
+        await meter_model_credits(item.spend_ledgers, item.node_exec_id, item.amount)
     finally:
         if item.spend_buckets:
             await meter_model_spend(

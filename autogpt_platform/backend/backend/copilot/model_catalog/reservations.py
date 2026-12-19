@@ -33,6 +33,7 @@ class Reservation(BaseModel):
     node_exec_id: str
     amount: int
     spend_buckets: list[str]
+    spend_ledgers: dict[str, int] = {}
     created: float = Field(default_factory=time.time)
     _record: str = PrivateAttr(default="")
     _rejected: tuple[str, str] | None = PrivateAttr(default=None)
