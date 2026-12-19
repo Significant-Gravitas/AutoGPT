@@ -615,8 +615,12 @@ def response_from_outcome(
             message=(
                 f"{actor} is still running after {elapsed:.0f}s."
                 f"{f' Watch live at {link}.' if link else ''} "
-                "Call tool:get_sub_session_result (optionally with "
-                "include_progress=true) to wait, poll, or inspect progress."
+                "Nothing wakes this chat when it finishes, so keep polling "
+                "with tool:get_sub_session_result (wait_if_running up to "
+                f"{MAX_SUB_SESSION_WAIT_SECONDS}; include_progress=true shows "
+                "progress). If you have to end your turn first, tell the user "
+                "you cannot report back on your own and that they can ask you "
+                "for the result."
             ),
             session_id=parent_session_id,
             status="running",

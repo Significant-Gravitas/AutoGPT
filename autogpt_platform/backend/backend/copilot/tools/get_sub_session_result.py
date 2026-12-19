@@ -103,7 +103,9 @@ class GetSubSessionResultTool(BaseTool):
                     "type": "integer",
                     "description": (
                         f"Seconds to wait. 0 = just check. Clamped to "
-                        f"{MAX_SUB_SESSION_WAIT_SECONDS}."
+                        f"{MAX_SUB_SESSION_WAIT_SECONDS}. "
+                        "(wait_for_result, the name run_sub_session and "
+                        "delegate_to_expert use, is accepted too.)"
                     ),
                     "default": 60,
                 },
@@ -132,11 +134,18 @@ class GetSubSessionResultTool(BaseTool):
         session: ChatSession,
         *,
         sub_session_id: str = "",
-        wait_if_running: int = 60,
+        wait_if_running: int | None = None,
+        wait_for_result: int | None = None,
         cancel: bool = False,
         include_progress: bool = False,
         **kwargs,
     ) -> ToolResponseBase:
+        # The tools that start a sub-session call this argument
+        # ``wait_for_result``. A caller reusing that name used to have it
+        # swallowed by ``**kwargs``, silently waiting the 60s default instead
+        # of the time it asked for.
+        if wait_if_running is None:
+            wait_if_running = wait_for_result if wait_for_result is not None else 60
         inner_session_id = sub_session_id.strip()
         if not inner_session_id:
             return ErrorResponse(
