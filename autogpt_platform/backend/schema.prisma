@@ -199,6 +199,14 @@ model User {
   cookieMarketingConsent   Boolean?
   cookieMarketingConsentAt DateTime?
 
+  // Whether the account's sign-up has been reported: `signup_completed`, its
+  // PostHog properties and its lifecycle sync (backend/data/user.py). NULL for
+  // a row from before this column, which keeps the old rule: the call that
+  // made the row or its personal org reports. false: the account owes the
+  // report, which only POST /api/auth/user claims. true: reported, or never
+  // owed (a seeded account).
+  signupReported Boolean?
+
   // Default AutoPilot connection for chats the caller didn't route explicitly
   // (bot links, schedules, a fresh /copilot session). NULL means "automatic" —
   // the server picks, exactly as it did before this setting existed. The
