@@ -1,7 +1,10 @@
 """Getting rows in against a real Postgres: a CSV file into a new collection or
 an existing one, and a shown table kept as a collection."""
 
+import threading
 import uuid
+from collections.abc import Callable
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -46,9 +49,13 @@ async def user_id(server: SpinTestServer) -> str:
 
 
 async def test_the_preview_guesses_each_column_and_names_the_key_candidates(
-    user_id: str,
+    user_id: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    ran_on: list[threading.Thread] = []
+    for name in ("guess", "_could_be_key"):
+        monkeypatch.setattr(importing, name, _noting(getattr(importing, name), ran_on))
     preview = await importing.preview(user_id, INVOICES, None)
+    assert ran_on and threading.current_thread() not in ran_on
 
     assert [(c.name, c.type) for c in preview.columns] == [
         ("invoice", FieldType.TEXT),
@@ -66,6 +73,9 @@ async def test_the_preview_guesses_each_column_and_names_the_key_candidates(
         user_id, b"sku,name,mail\nab-1,Oko,Ann@Oko.io\nAB-1,Lumen,ann@oko.io\n", None
     )
     assert cased.key_candidates == ["sku", "name"]
+    ran_on.clear()
+    await importing.import_csv(user_id, INVOICES, ImportSettings(name="Invoices"))
+    assert ran_on and threading.current_thread() not in ran_on
 
 
 async def test_a_file_becomes_a_new_collection_with_the_chosen_types_and_key(
@@ -274,8 +284,10 @@ async def test_a_row_naming_a_missing_row_is_skipped_and_every_other_row_lands(
 
 
 async def test_a_table_otto_showed_is_kept_with_its_types_guessed(
-    user_id: str,
+    user_id: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    ran_on: list[threading.Thread] = []
+    monkeypatch.setattr(importing, "guess", _noting(importing.guess, ran_on))
     result = await importing.keep_table(
         user_id,
         "Suppliers",
@@ -294,3 +306,14 @@ async def test_a_table_otto_showed_is_kept_with_its_types_guessed(
         "Site": FieldType.URL,
     }
     assert result.added == 2
+    assert ran_on and threading.current_thread() not in ran_on
+
+
+def _noting(real: Callable[..., Any], threads: list[threading.Thread]):
+    """*real*, noting the thread each call runs on."""
+
+    def call(*args: Any) -> Any:
+        threads.append(threading.current_thread())
+        return real(*args)
+
+    return call

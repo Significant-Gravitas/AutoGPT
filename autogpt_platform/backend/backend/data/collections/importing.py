@@ -75,22 +75,14 @@ class ParsedCsv(BaseModel):
 
 
 async def preview(user_id: str, raw: bytes, collection_id: str | None) -> ImportPreview:
-    parsed = await asyncio.to_thread(parse_csv, raw)
     existing = await _existing(user_id, collection_id)
     fields = FieldSet(existing.fields) if existing else None
-    columns = [
-        _column(name, [row[i] for row in parsed.rows], fields)
-        for i, name in enumerate(parsed.columns)
-    ]
+    parsed, columns, key_candidates = await asyncio.to_thread(_read, raw, fields, {})
     return ImportPreview(
         columns=columns,
         rows=[dict(zip(parsed.columns, row)) for row in parsed.rows[:PREVIEW_ROWS]],
         total=len(parsed.rows),
-        key_candidates=[
-            name
-            for i, name in enumerate(parsed.columns)
-            if _could_be_key(_stored_keys(columns[i], [row[i] for row in parsed.rows]))
-        ],
+        key_candidates=key_candidates,
         key_field=existing.key_field if existing else None,
         key_types=[t for t in FieldType if t in KEY_TYPES],
     )
@@ -103,16 +95,12 @@ async def import_csv(
     chosen types and key, or into an existing one, updating the rows whose key
     matches. An empty cell never clears a value, and a row that doesn't fit is
     skipped and counted."""
-    parsed = await asyncio.to_thread(parse_csv, raw)
     chosen = {c.name: c.type for c in settings.columns}
-    columns = [
-        _column(name, [row[i] for row in parsed.rows], None, chosen.get(name))
-        for i, name in enumerate(parsed.columns)
-    ]
+    parsed, columns, key_candidates = await asyncio.to_thread(_read, raw, None, chosen)
     if settings.collection_id:
         info = await _into_existing(user_id, settings.collection_id, columns)
     else:
-        info = await _new(user_id, settings, columns, parsed)
+        info = await _new(user_id, settings, columns, parsed, key_candidates)
     return await _write(user_id, info, columns, parsed)
 
 
@@ -129,14 +117,28 @@ async def keep_table(
         rows=[_padded([_text(cell) for cell in row], len(headers)) for row in rows],
         lines=list(range(2, len(rows) + 2)),
     )
-    columns = [
-        _column(column, [row[i] for row in parsed.rows], None)
-        for i, column in enumerate(parsed.columns)
-    ]
+    _, columns, _ = await asyncio.to_thread(_read, parsed, None, {})
     info = await db.create_collection(
         user_id, name, [_spec(c) for c in columns], writer=IMPORTED
     )
     return await _write(user_id, info, columns, parsed)
+
+
+def _read(
+    file: bytes | ParsedCsv, fields: FieldSet | None, chosen: dict[str, FieldType]
+) -> tuple[ParsedCsv, list[ImportColumn], list[str]]:
+    """The file parsed, each column typed, and the columns that could be its key."""
+    parsed = file if isinstance(file, ParsedCsv) else parse_csv(file)
+    columns = [
+        _column(name, [row[i] for row in parsed.rows], fields, chosen.get(name))
+        for i, name in enumerate(parsed.columns)
+    ]
+    keys = [
+        name
+        for i, name in enumerate(parsed.columns)
+        if _could_be_key(_stored_keys(columns[i], [row[i] for row in parsed.rows]))
+    ]
+    return parsed, columns, keys
 
 
 def parse_csv(raw: bytes) -> ParsedCsv:
@@ -282,6 +284,7 @@ async def _new(
     settings: ImportSettings,
     columns: list[ImportColumn],
     parsed: ParsedCsv,
+    key_candidates: list[str],
 ) -> CollectionInfo:
     if not settings.name or not settings.name.strip():
         raise CollectionError("Give the new collection a name")
@@ -293,8 +296,7 @@ async def _new(
             FieldSet([CollectionField(name=settings.key, type=columns[index].type)]),
             settings.key,
         )
-        keys = _stored_keys(columns[index], [row[index] for row in parsed.rows])
-        if not _could_be_key(keys):
+        if settings.key not in key_candidates:
             raise CollectionError(
                 f"'{settings.key}' is empty or repeated in some rows, so it can't name each row"
             )
