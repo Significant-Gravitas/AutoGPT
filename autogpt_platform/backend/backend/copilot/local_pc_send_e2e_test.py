@@ -4,7 +4,9 @@ of its turn, then read back the way the web reloads a chat.
 A Local PC chat runs its turns on the person's own computer. When that computer
 is not connected the turn cannot start, and the reason must be saved in the
 chat: otherwise a reload shows the message with no reply and nothing saying
-why. A message whose computer is connected gets its reply and no such marker.
+why. The saved card offers Try Again, which sends the message again; while the
+computer is still not connected, the same card comes back. A message whose
+computer is connected gets its reply and no such marker.
 
 What runs is production's: the chat routes, the copilot executor's intake,
 worker thread and processor, the SDK engine, the relay a computer connects
@@ -35,18 +37,21 @@ from httpx import ASGITransport, AsyncClient
 from prisma.models import AuthUser
 
 from backend.api.features.chat import routes as chat_routes
+from backend.copilot import after_turn, chat_session_embeddings
 from backend.copilot.billing_e2e.provider import FakeProvider
 from backend.copilot.billing_e2e.replies import GREETING
 from backend.copilot.config import ChatConfig
-from backend.copilot.constants import COPILOT_ERROR_PREFIX
+from backend.copilot.constants import COPILOT_RETRYABLE_ERROR_PREFIX
 from backend.copilot.executor import processor as executor_processor
 from backend.copilot.executor.manager import CoPilotExecutor
 from backend.copilot.executor.processor import CoPilotProcessor
+from backend.copilot.executor.utils import CoPilotExecutionEntry
 from backend.copilot.model import (
     LocalExecutionTargetMetadata,
     create_chat_session,
     update_session_title,
 )
+from backend.copilot.sdk import service as sdk_service
 from backend.copilot.sdk.cli_openrouter_compat_test import _resolve_cli_path
 from backend.copilot.tools.local_pc_relay import RedisShimRelay
 from backend.copilot.tools.local_pc_relay_test_support import FakeWebSocket
@@ -56,8 +61,8 @@ from backend.data.user import get_or_create_user_with_status
 
 # What the person reads, live and after a reload.
 _NOT_CONNECTED = (
-    "Your Local PC executor is not connected. Start it for this chat session "
-    "and try again."
+    "Your Local PC executor isn't connected. Start it on your computer, then "
+    "try again."
 )
 _MACHINE = "ada-laptop"
 _ROOT = "/home/ada/Projects"
@@ -65,6 +70,27 @@ _ROOT = "/home/ada/Projects"
 # the stand-in model (``backend/copilot/load_test.py``).
 _LOAD_TEST_DOMAIN = "local-pc-e2e.example"
 _MANAGER = "backend.copilot.executor.manager"
+
+
+@pytest.fixture(autouse=True)
+def _no_memory_learning_or_search_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A turn also feeds the person's memory and skill learning, and a titled
+    chat the search index, all through clients of real providers that would
+    outlive the test. None of it is what these tests are about, so it is off,
+    as in the billing suite."""
+    monkeypatch.setattr(
+        sdk_service, "_graphiti_enabled", lambda _user_id, _session: False
+    )
+    monkeypatch.setattr(
+        sdk_service, "_fetch_graphiti_context", AsyncMock(return_value=(False, ""))
+    )
+    monkeypatch.setattr(sdk_service, "_enqueue_graphiti_turn", AsyncMock())
+    monkeypatch.setattr(sdk_service, "capture_chat_turn", AsyncMock())
+    monkeypatch.setattr(
+        chat_session_embeddings,
+        "schedule_chat_session_embedding",
+        lambda *_args, **_kwargs: None,
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -79,15 +105,27 @@ async def test_a_message_to_a_computer_that_is_not_connected_says_why_after_a_re
     async with _Pod.running(), _browser(person, email) as web:
         errors = await web.send(chat, "Tidy up my Downloads folder")
         reloaded = await web.reload(chat)
+        # Try Again sends the same message again.
+        retry_errors = await web.send(chat, "Tidy up my Downloads folder")
+        reloaded_after_retry = await web.reload(chat)
 
-    assert errors == [f"[code:local_pc_executor_unavailable] {_NOT_CONNECTED}"]
-    # The marker the web builds from that error as it streams, so a reload
-    # shows the same card: no Try Again, which the web doesn't offer for it.
-    assert _rows(reloaded) == [
+    not_connected = f"[code:local_pc_executor_unavailable] {_NOT_CONNECTED}"
+    assert errors == retry_errors == [not_connected]
+    # The card the web builds from that error as it streams, so a reload shows
+    # the same one: it says why, and offers Try Again.
+    card = ("assistant", f"{COPILOT_RETRYABLE_ERROR_PREFIX} {_NOT_CONNECTED}")
+    assert _rows(reloaded) == [("user", "Tidy up my Downloads folder"), card]
+    # Still not connected, so the retry ends with the same card.
+    assert _rows(reloaded_after_retry) == [
         ("user", "Tidy up my Downloads folder"),
-        ("assistant", f"{COPILOT_ERROR_PREFIX} {_NOT_CONNECTED}"),
+        card,
+        ("user", "Tidy up my Downloads folder"),
+        card,
     ]
-    assert (reloaded["chat_status"], reloaded["active_stream"]) == ("idle", None)
+    assert (
+        reloaded_after_retry["chat_status"],
+        reloaded_after_retry["active_stream"],
+    ) == ("idle", None)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -96,6 +134,10 @@ async def test_a_message_to_a_connected_computer_gets_its_reply_and_no_marker(
 ) -> None:
     _require_cli()
     monkeypatch.setenv("FORCE_FLAG_LOCAL_PC_EXECUTOR", "true")
+    # The stand-in answers as Anthropic does, so the turn names its model as
+    # the direct transport does. A deployment set up for OpenRouter, as CI's
+    # is, would ask it for OpenRouter's slug instead.
+    monkeypatch.setattr(sdk_service.config, "use_openrouter", False)
     async with FakeProvider() as model:
         monkeypatch.setenv("CHAT_LOAD_TEST_EMAIL_DOMAIN", _LOAD_TEST_DOMAIN)
         monkeypatch.setenv("CHAT_LOAD_TEST_MODEL_URL", f"{model.url}/anthropic/v1")
@@ -186,6 +228,7 @@ class _Pod:
             ),
         )
         self._delivered = 0
+        self._turn_ids: list[str] = []
         self._channel = SimpleNamespace(
             is_open=True,
             connection=SimpleNamespace(add_callback_threadsafe=lambda cb: cb()),
@@ -219,6 +262,9 @@ class _Pod:
         self, routing_key: str, message: str, exchange: Any
     ) -> None:
         self._delivered += 1
+        self._turn_ids.append(
+            CoPilotExecutionEntry.model_validate_json(message).turn_id
+        )
         self.executor._handle_run_message(
             self._channel,
             SimpleNamespace(delivery_tag=self._delivered),
@@ -230,14 +276,17 @@ class _Pod:
         asyncio.run_coroutine_threadsafe(coro, self.loop).result(60)
 
     async def _idle(self) -> None:
-        # The executor's threads finish on this loop, so wait, never join.
+        # The executor's threads finish on this loop, so wait, never join. A
+        # turn leaves `active_tasks` before its done-callback hands on what it
+        # deferred, and stays registered in `after_turn` until then.
         for _ in range(300):
             busy = [
                 t
                 for t in threading.enumerate()
                 if t.name.startswith(("after-turn-", "close-rejected-"))
             ]
-            if not busy and not self.executor.active_tasks:
+            registered = [t for t in self._turn_ids if after_turn.running_here(t)]
+            if not busy and not registered and not self.executor.active_tasks:
                 return
             await asyncio.sleep(0.1)
 

@@ -91,11 +91,13 @@ export const COPILOT_ERROR_PREFIX = "[__COPILOT_ERROR_f7a1__]";
 export const COPILOT_RETRYABLE_ERROR_PREFIX =
   "[__COPILOT_RETRYABLE_ERROR_a9c2__]";
 const COPILOT_SYSTEM_PREFIX = "[__COPILOT_SYSTEM_e3b0__]";
-// SDK `_RETRYABLE_STREAM_ERROR_CODES`, plus the baseline's default-retryable code.
+// SDK `_RETRYABLE_STREAM_ERROR_CODES`, plus the baseline's default-retryable
+// code and the Local PC refusal the SDK saves retryable at setup.
 const RETRYABLE_ERROR_CODES = new Set([
   "transient_api_error",
   "empty_completion",
   "baseline_error",
+  "local_pc_executor_unavailable",
 ]);
 const CODE_PREFIX_RE = /^\s*\[code:([^\]]*)\] ?/;
 
