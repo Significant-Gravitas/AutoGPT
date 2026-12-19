@@ -25,8 +25,12 @@ mkdir -p "$STABLE_SCRIPTS_DIR"
 cp "$_ORIGIN_DIR"/*.sh "$STABLE_SCRIPTS_DIR/"
 chmod +x "$STABLE_SCRIPTS_DIR"/*.sh
 SCRIPTS_DIR="$STABLE_SCRIPTS_DIR"
+# shellcheck source=injection-reports.sh
+. "$SCRIPTS_DIR/injection-reports.sh"
 
 STATE_FILE="${ORCHESTRATOR_STATE_FILE:-$HOME/.claude/orchestrator-state.json}"
+# shellcheck source=state-file.sh
+. "$SCRIPTS_DIR/state-file.sh"
 # Adaptive polling: starts at base interval, backs off up to POLL_IDLE_MAX when
 # no agents need attention, resets on any activity or waiting_approval state.
 POLL_INTERVAL="${POLL_INTERVAL:-30}"
@@ -38,16 +42,16 @@ POLL_CURRENT=$POLL_INTERVAL
 # ---------------------------------------------------------------------------
 update_state() {
   local window="$1" field="$2" value="$3"
-  jq --arg w "$window" --arg f "$field" --arg v "$value" \
+  write_state_file jq --arg w "$window" --arg f "$field" --arg v "$value" \
     '.agents |= map(if .window == $w then .[$f] = $v else . end)' \
-    "$STATE_FILE" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "$STATE_FILE"
+    "$STATE_FILE"
 }
 
 update_state_int() {
   local window="$1" field="$2" value="$3"
-  jq --arg w "$window" --arg f "$field" --argjson v "$value" \
+  write_state_file jq --arg w "$window" --arg f "$field" --argjson v "$value" \
     '.agents |= map(if .window == $w then .[$f] = $v else . end)' \
-    "$STATE_FILE" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "$STATE_FILE"
+    "$STATE_FILE"
 }
 
 agent_field() {
@@ -182,7 +186,14 @@ while true; do
     exit 0
   fi
 
-  ACTIONS=$("$SCRIPTS_DIR/poll-cycle.sh" 2>/dev/null || echo "[]")
+  # poll-cycle's stderr carries injection notices (notify.sh's stdout fallback).
+  # Discarding it drops the only delivery on a host with no Discord webhook.
+  POLL_ERR=$(mktemp)
+  ACTIONS=$(run_poll_cycle_keeping_stderr "$POLL_ERR" "$SCRIPTS_DIR/poll-cycle.sh")
+  if [ -s "$POLL_ERR" ]; then
+    cat "$POLL_ERR"
+  fi
+  rm -f "$POLL_ERR"
   KICKED=0; DONE=0
 
   while IFS= read -r action; do

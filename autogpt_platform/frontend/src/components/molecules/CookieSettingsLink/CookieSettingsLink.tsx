@@ -2,11 +2,11 @@
 
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
+import { openConsentSettings } from "@/services/consent/consent";
 import {
-  isConsentManagerConfigured,
-  openConsentSettings,
-} from "@/services/consent/consent";
-import { useConsentManagerStatus } from "@/services/consent/useConsent";
+  useConsentManagerConfigured,
+  useConsentManagerStatus,
+} from "@/services/consent/useConsent";
 
 interface Props {
   className?: string;
@@ -16,9 +16,10 @@ interface Props {
 }
 
 export function CookieSettingsLink({ className, beforeOpen }: Props) {
+  const configured = useConsentManagerConfigured();
   const status = useConsentManagerStatus();
 
-  if (!isConsentManagerConfigured() || status === "unavailable") return null;
+  if (!configured || status === "unavailable") return null;
 
   function handleClick() {
     if (!beforeOpen) return openConsentSettings();
