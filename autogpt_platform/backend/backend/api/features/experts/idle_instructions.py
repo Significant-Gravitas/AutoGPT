@@ -32,10 +32,14 @@ DEFAULT_IDLE_MINUTES = 60
 MAX_COOLDOWN_MINUTES = 30 * 24 * 60
 MAX_PROMPT_CHARS = 4000
 
-# A chat that still says "running" after this long lost its turn without
-# saying so. Treating it as busy forever would stop the expert's idle runs for
-# good, so past this it no longer counts.
+# A chat that says "running" and has not changed for this long is not trusted
+# on its own word: a long command (a test suite, a build) leaves the chat
+# quiet, but so does a turn that was lost without saying so. Past this the
+# sweep asks the live turn registry before deciding (see ``stale_in_flight``).
 BUSY_STALE_AFTER = timedelta(hours=6)
+
+# Most stale-looking chats handed on to the live check for one expert.
+_STALE_IN_FLIGHT_MAX = 20
 
 # Sessions read per page when looking for the expert's last real activity.
 _ACTIVITY_PAGE = 50
@@ -111,6 +115,10 @@ class DueIdleInstruction(BaseModel):
     # The value ``last_run_at`` had when this was judged due. Claiming compares
     # against it, so two sweeps that both saw the same row cannot both run it.
     observed_last_run_at: datetime | None
+    # Chats that say a turn is queued or running but have been quiet for longer
+    # than ``BUSY_STALE_AFTER``. Each is either a long command still going or a
+    # lost turn; the run starter checks the live turn registry for each.
+    stale_in_flight_session_ids: list[str] = []
 
 
 def is_due(
@@ -340,6 +348,28 @@ async def expert_activity(
     return floor, busy
 
 
+async def stale_in_flight(user_id: str, expert_id: str, *, now: datetime) -> list[str]:
+    """Chats of this expert that still say a turn is queued or running but have
+    not changed for ``BUSY_STALE_AFTER``. They do not make the expert busy by
+    themselves, but a live turn among them must still block an idle run."""
+    rows = await prisma.models.ChatSession.prisma().find_many(
+        where={
+            "userId": user_id,
+            "expertId": expert_id,
+            "archivedAt": None,
+            "chatStatus": {
+                "in": [
+                    prisma.enums.ChatSessionStatus.queued,
+                    prisma.enums.ChatSessionStatus.running,
+                ]
+            },
+            "updatedAt": {"lt": now - BUSY_STALE_AFTER},
+        },
+        take=_STALE_IN_FLIGHT_MAX,
+    )
+    return [row.id for row in rows]
+
+
 async def list_due_idle_instructions(
     now: datetime | None = None,
 ) -> list[DueIdleInstruction]:
@@ -396,6 +426,7 @@ async def list_due_idle_instructions(
             ):
                 continue
             workflow = row.Workflow
+            stale = await stale_in_flight(row.userId, row.expertId, now=now)
             due.append(
                 DueIdleInstruction(
                     id=row.id,
@@ -408,6 +439,7 @@ async def list_due_idle_instructions(
                     ),
                     idle_minutes=row.idleMinutes,
                     observed_last_run_at=row.lastRunAt,
+                    stale_in_flight_session_ids=stale,
                 )
             )
         if len(rows) < _SWEEP_PAGE:

@@ -320,8 +320,26 @@ async def test_a_queued_or_running_chat_makes_the_expert_busy():
         prisma.enums.ChatSessionStatus.queued,
         prisma.enums.ChatSessionStatus.running,
     }
-    # A chat stuck on "running" for good must not block the expert forever.
+    # A chat that has been quiet for hours is judged by the live check instead.
     assert where["updatedAt"] == {"gte": NOW - idle.BUSY_STALE_AFTER}
+
+
+async def test_quiet_in_flight_chats_are_handed_to_the_live_check():
+    sessions = MagicMock()
+    sessions.find_many = AsyncMock(
+        return_value=[SimpleNamespace(id="chat-a"), SimpleNamespace(id="chat-b")]
+    )
+    with patch.object(prisma.models.ChatSession, "prisma", return_value=sessions):
+        ids = await idle.stale_in_flight("user-1", "expert-1", now=NOW)
+
+    assert ids == ["chat-a", "chat-b"]
+    where = sessions.find_many.await_args.kwargs["where"]
+    assert where["userId"] == "user-1" and where["expertId"] == "expert-1"
+    assert where["updatedAt"] == {"lt": NOW - idle.BUSY_STALE_AFTER}
+    assert set(where["chatStatus"]["in"]) == {
+        prisma.enums.ChatSessionStatus.queued,
+        prisma.enums.ChatSessionStatus.running,
+    }
 
 
 async def test_the_sweep_lists_only_due_rows_for_the_experts_own_owner():
@@ -337,10 +355,12 @@ async def test_the_sweep_lists_only_due_rows_for_the_experts_own_owner():
             "expert_activity",
             AsyncMock(return_value=(NOW - timedelta(hours=2), False)),
         ),
+        patch.object(idle, "stale_in_flight", AsyncMock(return_value=["chat-x"])),
     ):
         result = await idle.list_due_idle_instructions(NOW)
 
     assert [d.id for d in result] == ["idle-1"]
+    assert result[0].stale_in_flight_session_ids == ["chat-x"]
     where = rows.find_many.await_args.kwargs["where"]
     assert where["pausedAt"] is None
     assert where["Expert"]["is"] == {

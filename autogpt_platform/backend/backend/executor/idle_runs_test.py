@@ -137,6 +137,46 @@ async def test_the_owners_usage_limit_stops_the_run(started):
     started.db.record_idle_skip.assert_awaited_once_with("idle-1", None, SKIP_USAGE)
 
 
+def _registry(**sessions):
+    """A stand-in turn registry: chat id to a registry entry, or an error."""
+
+    async def get_session(session_id):
+        value = sessions.get(session_id)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    return patch(f"{_M}.stream_registry.get_session", get_session)
+
+
+async def test_a_live_turn_in_a_quiet_chat_blocks_the_run(started):
+    # A long command: the chat has been quiet for hours but the turn is alive.
+    due = _due(stale_in_flight_session_ids=["chat-old"])
+    with _registry(**{"chat-old": SimpleNamespace(status="running")}):
+        assert await idle_runs.start_idle_run(due, now=NOW) == "skipped"
+
+    started.schedule.assert_not_awaited()
+    started.db.claim_idle_instruction.assert_not_awaited()
+    started.db.record_idle_skip.assert_awaited_once_with("idle-1", None, SKIP_BUSY)
+
+
+async def test_a_lost_turn_in_a_quiet_chat_does_not_block_the_run(started):
+    due = _due(stale_in_flight_session_ids=["chat-gone", "chat-done"])
+    with _registry(**{"chat-done": SimpleNamespace(status="completed")}):
+        assert await idle_runs.start_idle_run(due, now=NOW) == "started"
+
+    started.schedule.assert_awaited_once()
+
+
+async def test_an_unreachable_turn_registry_counts_as_busy(started):
+    due = _due(stale_in_flight_session_ids=["chat-old"])
+    with _registry(**{"chat-old": ConnectionError("redis down")}):
+        assert await idle_runs.start_idle_run(due, now=NOW) == "skipped"
+
+    started.schedule.assert_not_awaited()
+    started.db.record_idle_skip.assert_awaited_once_with("idle-1", None, SKIP_BUSY)
+
+
 async def test_losing_the_claim_starts_nothing(started):
     started.db.claim_idle_instruction.return_value = False
 

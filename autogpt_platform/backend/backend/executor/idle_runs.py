@@ -30,6 +30,7 @@ from backend.api.features.experts.idle_instructions import (
     DueIdleInstruction,
     idle_turn_message,
 )
+from backend.copilot import stream_registry
 from backend.copilot.active_turns import ConcurrentTurnLimitError, SessionNotIdle
 from backend.copilot.executor.utils import ScheduledTurnOrigin, schedule_turn
 from backend.copilot.model import create_chat_session
@@ -71,6 +72,28 @@ async def _enforce_expert_run_budget(user_id: str, expert_id: str) -> None:
         )
 
 
+async def _live_turn_running(due: DueIdleInstruction) -> bool:
+    """Whether a turn is really still going in a chat that looks stale.
+
+    A chat quiet for hours can be a long command (a test suite) still running,
+    or a turn that was lost. The turn registry knows which: a live turn keeps
+    its entry fresh. If it cannot be asked, assume the turn is live.
+    """
+    for session_id in due.stale_in_flight_session_ids:
+        try:
+            active = await stream_registry.get_session(session_id)
+        except Exception:
+            logger.warning(
+                f"Idle run for expert {due.expert_id[:12]}: could not check "
+                f"chat {session_id[:12]}, treating it as busy",
+                exc_info=True,
+            )
+            return True
+        if active is not None and active.status == "running":
+            return True
+    return False
+
+
 async def start_idle_run(
     due: DueIdleInstruction, *, now: datetime | None = None
 ) -> IdleRunOutcome:
@@ -99,6 +122,9 @@ async def start_idle_run(
             f"owner {refusal.reason}"
         )
         return await skip(SKIP_USAGE)
+
+    if await _live_turn_running(due):
+        return await skip(SKIP_BUSY)
 
     if not await db.claim_idle_instruction(due.id, due.observed_last_run_at, now):
         return "lost_claim"
