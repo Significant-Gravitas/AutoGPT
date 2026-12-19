@@ -12,6 +12,7 @@ import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
 import { CARD } from "./ResultCards";
 import { asObject, str, unescapePromptTags } from "./resultHelpers";
+import { useCardExpertTitle } from "./useCardExpertTitle";
 
 interface Props {
   output: Record<string, unknown>;
@@ -52,6 +53,7 @@ export function ConsultVerdictCard({ output }: Props) {
   const verdict = str(output, "verdict") ?? "";
   const style = VERDICTS[verdict];
   const reviewer = asObject(output.reviewer);
+  const reviewerTitle = useCardExpertTitle(reviewer);
   if (!style || !reviewer) return null;
 
   const quotes = Array.isArray(output.quotes)
@@ -80,7 +82,7 @@ export function ConsultVerdictCard({ output }: Props) {
             {str(reviewer, "name") ?? "A teammate"}
           </Text>
           <Text tone="muted" variant="small" className="truncate">
-            {str(reviewer, "role") ?? "checked this"}
+            {reviewerTitle ?? "checked this"}
           </Text>
         </div>
         <span

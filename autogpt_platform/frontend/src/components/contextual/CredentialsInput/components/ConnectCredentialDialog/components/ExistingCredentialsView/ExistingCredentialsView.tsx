@@ -6,6 +6,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { ProviderAvatar } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/components/DetailView/ProviderAvatar";
 import { Key01Icon, SecurityCheckIcon } from "@hugeicons/core-free-icons";
 import type { ExistingCredential } from "../../helpers";
+import { getApiKeyWording } from "@/components/contextual/CredentialsInput/helpers";
 
 interface Props {
   provider: string;
@@ -114,7 +115,9 @@ export function ExistingCredentialsView({
                   {credential.title}
                 </Text>
                 <Text variant="small" leading="4" as="span" tone="muted">
-                  {credential.type === "oauth2" ? "OAuth" : "API key"}
+                  {credential.type === "oauth2"
+                    ? "OAuth"
+                    : getApiKeyWording(provider).lower}
                 </Text>
               </span>
               <span
