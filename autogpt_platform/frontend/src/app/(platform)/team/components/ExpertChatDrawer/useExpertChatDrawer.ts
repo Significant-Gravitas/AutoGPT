@@ -181,24 +181,41 @@ export function useExpertChatDrawer({
   const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {
     query: {
       enabled: !!sessionId,
-      staleTime: Infinity,
-      refetchOnWindowFocus: false,
-      refetchOnMount: true,
+      // Another tab (or a turn that finished while this chat was closed) may
+      // have saved messages this cache has never seen, so a cached thread is
+      // never trusted: it shows at once, then catches up on open, on regaining
+      // focus and on reconnecting.
+      staleTime: 0,
+      refetchOnMount: "always",
+      refetchOnWindowFocus: true,
+      refetchOnReconnect: true,
     },
   });
-  const hasActiveStream =
+  const activeStream =
     sessionQuery.data?.status === 200
-      ? !!sessionQuery.data.data.active_stream
-      : false;
+      ? sessionQuery.data.data.active_stream
+      : null;
+  const hasActiveStream = !!activeStream;
+  // A turn the backend started without a user row (Keep going, a switch to
+  // building mode) is told apart from the answer above it only by when it
+  // started. Without that, the two draw one bubble, and resuming the turn
+  // removes the answer with it.
+  const activeStreamStartedAt = activeStream?.started_at ?? null;
 
-  const hydratedMessages = useMemo<UiMessages | undefined>(() => {
+  // The stats carry each saved turn's own duration, so a turn this tab did
+  // not stream is not labelled with the time of the last one it did.
+  const hydrated = useMemo(() => {
     if (sessionQuery.data?.status !== 200 || !sessionId) return undefined;
     return convertChatSessionMessagesToUiMessages(
       sessionId,
       sessionQuery.data.data.messages ?? [],
-      { isComplete: !hasActiveStream },
-    ).messages as UiMessages;
-  }, [sessionQuery.data, sessionId, hasActiveStream]);
+      {
+        isComplete: !hasActiveStream,
+        activeTurnStartedAt: activeStreamStartedAt,
+      },
+    );
+  }, [sessionQuery.data, sessionId, hasActiveStream, activeStreamStartedAt]);
+  const hydratedMessages = hydrated?.messages as UiMessages | undefined;
 
   const {
     messages,
@@ -213,6 +230,8 @@ export function useExpertChatDrawer({
     userId,
     sessionId,
     hydratedMessages,
+    activeTurnStartMessageId: hydrated?.activeTurnStartId ?? null,
+    activeTurnStartedAt: activeStreamStartedAt,
     hasActiveStream,
     refetchSession: sessionQuery.refetch,
     copilotModel: undefined,
@@ -557,6 +576,7 @@ export function useExpertChatDrawer({
     sessionId,
     startNewThread,
     messages,
+    turnStats: hydrated?.stats,
     status,
     error,
     stop,

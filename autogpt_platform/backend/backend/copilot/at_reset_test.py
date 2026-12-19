@@ -14,6 +14,7 @@ from backend.copilot.at_reset import (
 )
 from backend.copilot.continuation import KEEP_GOING_NOTE, RESUMED_AT_RESET_NOTE
 from backend.copilot.db import PaginatedMessages
+from backend.copilot.limit_tracking import LimitReading
 from backend.copilot.model import ChatMessage, ChatSessionInfo, ChatSessionMetadata
 from backend.copilot.pending_message_helpers import StreamRegistryUnavailable
 from backend.copilot.rate_limit import (
@@ -68,6 +69,18 @@ def limits():
         ) as global_limits,
         patch(f"{_MOD}.get_usage_status", AsyncMock()) as status,
         patch(f"{_MOD}.check_rate_limit", AsyncMock()) as gate,
+        # What an account with nothing allowed reads as. Left real, it reads
+        # the usage state through the database manager, which no test here
+        # runs, and retries for minutes before falling back to this.
+        patch(
+            f"{_MOD}.no_allowance_reading",
+            AsyncMock(
+                return_value=(
+                    "weekly",
+                    LimitReading(tier=SubscriptionTier.NO_TIER.value, cap=0.0),
+                )
+            ),
+        ),
     ):
         yield global_limits, status, gate
 
