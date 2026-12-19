@@ -76,6 +76,9 @@ class ModelSpec(BaseModel):
             # with Python re. Reject it and prevent nested dialect switches.
             if "patternProperties" in value:
                 raise ValueError("This model uses unsupported pattern properties.")
+            # Draft 7 falls back to pairwise comparisons for unhashable items.
+            if value.get("uniqueItems"):
+                raise ValueError("This model uses unsupported uniqueItems validation.")
             if "$ref" in value:
                 ref = value["$ref"]
                 name = ref.removeprefix("#/components/schemas/")

@@ -89,6 +89,14 @@ async def test_prepare_rejects_unsafe_patterns_before_pricing(
     assert not service.wallet.debits and not service.submissions
 
 
+async def test_unsafe_array_constraint_is_rejected_before_pricing(service, monkeypatch):
+    field = {"type": "array", "uniqueItems": True}
+    monkeypatch.setitem(INPUT_SCHEMA["properties"], "references", {"anyOf": [field]})
+    result = await service.run(**{**PREPARE, "inputs": {**INPUTS, "references": [{}]}})
+    assert "uniqueItems" in result["error"]
+    assert not service.wallet.debits and not service.submissions
+
+
 async def test_changed_workspace_content_never_reaches_the_second_fal_estimate(
     service, monkeypatch
 ):
@@ -129,9 +137,15 @@ async def test_schema_literals_survive_description_and_submission(service, monke
     service.credential = TEST_CREDENTIALS
     literal = {
         "$schema": "v",
+        "uniqueItems": True,
         "patternProperties": [{"$ref": "literal", "examples": 1}],
     }
     field = {"type": "object", "const": literal, "enum": [literal], "default": literal}
+    monkeypatch.setitem(
+        INPUT_SCHEMA["properties"],
+        "uniqueItems",
+        {"type": "array", "uniqueItems": False},
+    )
     monkeypatch.setitem(INPUT_SCHEMA["properties"], "config", field)
     description = await service.run(action="describe", model_id=MODEL)
     assert description["inputs"]["properties"]["config"] == field
