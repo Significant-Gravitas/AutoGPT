@@ -153,6 +153,11 @@ def _patched_introspect():
             "backend.api.features.local_executor.websocket.is_local_executor_enabled",
             return_value=True,
         ),
+        # The same switch, as a renewal on an open connection reads it.
+        patch(
+            "backend.api.features.local_executor.websocket.local_executor_flag",
+            return_value=True,
+        ),
     ):
         yield
 
@@ -505,7 +510,7 @@ class TestHandshake:
         client = TestClient(_make_app())
         machine = path == "/ws/local-executor"
         with (
-            patch(f"{_WEBSOCKET}.is_local_executor_enabled", return_value=True) as on,
+            patch(f"{_WEBSOCKET}.local_executor_flag", return_value=True) as on,
             patch(
                 f"{_WEBSOCKET}.get_chat_session_metadata", side_effect=_owned_session
             ) as chats,
@@ -533,6 +538,85 @@ class TestHandshake:
                 with pytest.raises(WebSocketDisconnect) as closed:
                     ws.receive_text()
         assert closed.value.code == 4403
+
+    @pytest.mark.parametrize(
+        "path", ["/ws/local-executor/sess-1", "/ws/local-executor"]
+    )
+    def test_reauth_is_asked_again_when_the_rollout_flag_cannot_be_read(
+        self, _patched_introspect, _fresh_manager, path: str
+    ):
+        """A flag read that fails (PostHog out of reach, or no answer for the
+        flag) returns its default, off. A new connection is refused on that,
+        but it says nothing about one already open: read as off, it ended
+        every connection that renewed its token during an outage. The
+        companion is asked to send the token again, the connection goes on,
+        and the token is taken once the flag answers."""
+        client = TestClient(_make_app())
+        machine = path == "/ws/local-executor"
+        with (
+            patch(f"{_WEBSOCKET}.local_executor_flag", return_value=None) as flag,
+            patch(f"{_WEBSOCKET}.local_executor_turned_off", return_value=False),
+            patch(
+                f"{_WEBSOCKET}.get_local_pc_relay",
+                return_value=RedisShimRelay(FakeRedis()),
+            ),
+        ):
+            with client.websocket_connect(path, headers=_AUTH_HEADERS) as ws:
+                ws.send_text(_reauth_hello(["files", "token_refresh"], machine=machine))
+                assert json.loads(ws.receive_text())["type"] == "HELLO_ACK"
+                ws.send_text(_envelope("REAUTH", {"access_token": "test-token"}, "r-1"))
+                reply = json.loads(ws.receive_text())
+                assert reply["type"] == "ERROR" and reply["id"] == "r-1"
+                assert reply["payload"]["code"] == "INTERNAL_ERROR"
+                assert reply["payload"]["fatal"] is False
+                flag.return_value = True  # the flag answers again
+                ws.send_text(_envelope("REAUTH", {"access_token": "test-token"}, "r-2"))
+                reply = json.loads(ws.receive_text())
+                assert reply["type"] == "ACK" and reply["id"] == "r-2"
+
+    def test_reauth_to_a_token_that_runs_out_sooner_closes_the_connection_then(
+        self, _patched_introspect, _fresh_manager
+    ):
+        """The token watch sleeps toward the expiry it last read, up to a
+        minute at a time (an hour here), so it read a new token's expiry only
+        when it next woke: a connection outlived a new token that ran out
+        sooner than the old one. Taking the token wakes the watch, which then
+        closes the connection when the new token runs out."""
+        client = TestClient(_make_app())
+        clock = SimpleNamespace(now=1_000_000.0)
+        first = _FAKE_TOKEN_INFO.model_copy(update={"exp": 1_003_600})
+        sooner = _FAKE_TOKEN_INFO.model_copy(update={"exp": 1_000_001})
+        disconnected = threading.Event()
+
+        def introspect(token: str, **_kwargs: object) -> TokenIntrospectionResult:
+            return sooner if token == "sooner-token" else first
+
+        with (
+            patch(f"{_WEBSOCKET}.wall_clock", lambda: clock.now),
+            patch(f"{_WEBSOCKET}._TOKEN_RECHECK_SECONDS", 3600),
+            patch(f"{_WEBSOCKET}.introspect_token", side_effect=introspect),
+            patch(f"{_WEBSOCKET}.local_executor_turned_off", return_value=False),
+            patch(
+                f"{_WEBSOCKET}.record_shim_disconnected",
+                side_effect=lambda **_: disconnected.set(),
+            ),
+        ):
+            with client.websocket_connect(
+                "/ws/local-executor/sess-1", headers=_AUTH_HEADERS
+            ) as ws:
+                ws.send_text(_reauth_hello(["files", "token_refresh"]))
+                assert json.loads(ws.receive_text())["type"] == "HELLO_ACK"
+                ws.send_text(
+                    _envelope("REAUTH", {"access_token": "sooner-token"}, "r-1")
+                )
+                reply = json.loads(ws.receive_text())
+                assert reply["type"] == "ACK"
+                assert reply["payload"]["access_token_expires_at"] == sooner.exp
+                clock.now = sooner.exp + 1.0
+                assert disconnected.wait(10), "the connection outlived its token"
+                with pytest.raises(WebSocketDisconnect) as closed:
+                    ws.receive_text()
+        assert closed.value.code == 4401
 
     def test_reauth_with_another_users_token_is_refused_and_changes_nothing(
         self, _patched_introspect, _fresh_manager

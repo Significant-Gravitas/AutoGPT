@@ -286,9 +286,7 @@ def _token_info(**overrides: object) -> SimpleNamespace:
 @pytest.fixture
 def _local_pc_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """The rollout switch, on for the owner, as a REAUTH checks it."""
-    monkeypatch.setattr(
-        ws_module, "is_local_executor_enabled", AsyncMock(return_value=True)
-    )
+    monkeypatch.setattr(ws_module, "local_executor_flag", AsyncMock(return_value=True))
 
 
 @pytest.mark.asyncio
@@ -357,7 +355,7 @@ async def test_a_reauth_for_a_connection_that_may_no_longer_be_held_ends_it(
         ws_module, "introspect_token", AsyncMock(return_value=_token_info())
     )
     monkeypatch.setattr(
-        ws_module, "is_local_executor_enabled", AsyncMock(return_value=local_pc_on)
+        ws_module, "local_executor_flag", AsyncMock(return_value=local_pc_on)
     )
     chat = (
         None
@@ -379,6 +377,70 @@ async def test_a_reauth_for_a_connection_that_may_no_longer_be_held_ends_it(
 
     assert refused.value.close_code == 4403, what_changed
     assert (watch.token, watch.expires_at) == before
+
+
+def _checks_take_until(
+    monkeypatch: pytest.MonkeyPatch, clock: SimpleNamespace, until: float
+) -> None:
+    """A REAUTH's rollout check, which answers on, by when *until* has come."""
+
+    async def slow_check(_user_id: str) -> bool:
+        clock.now = until
+        return True
+
+    monkeypatch.setattr(ws_module, "local_executor_flag", slow_check)
+
+
+@pytest.mark.asyncio
+async def test_a_new_token_that_runs_out_while_it_is_checked_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its expiry was checked when it was looked up, before the session and
+    rollout checks, which take time. Taken after them, a token that had run
+    out meanwhile became the connection's, as one already expired."""
+    clock = SimpleNamespace(now=1_000.0)
+    monkeypatch.setattr(ws_module, "wall_clock", lambda: clock.now)
+    monkeypatch.setattr(
+        ws_module, "introspect_token", AsyncMock(return_value=_token_info(exp=1_005))
+    )
+    _checks_take_until(monkeypatch, clock, 1_006.0)
+    watch = _watch(1_000 + 3600, "old-token")
+    before = (watch.token, watch.expires_at)
+
+    with pytest.raises(ReauthRejected) as refused:
+        await watch.accept_reauth("new-token")
+
+    assert refused.value.close_code is None and not refused.value.retryable
+    assert (watch.token, watch.expires_at) == before
+
+
+@pytest.mark.asyncio
+async def test_a_reauth_does_not_revive_a_connection_whose_token_ran_out_meanwhile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The connection's own token ran out while the new one was checked.
+    Taken then, the new token moved the expiry the watch was to close the
+    connection at, so a connection whose token had run out went on. It is
+    refused, and the watch closes the connection as expired; the companion
+    reconnects with the token it has."""
+    clock = SimpleNamespace(now=1_000.0)
+    monkeypatch.setattr(ws_module, "wall_clock", lambda: clock.now)
+    monkeypatch.setattr(
+        ws_module,
+        "introspect_token",
+        AsyncMock(return_value=_token_info(exp=1_000 + 3600)),
+    )
+    _checks_take_until(monkeypatch, clock, 1_011.0)
+    watch = _watch(1_010, "old-token")
+    websocket = _websocket()
+
+    with pytest.raises(ReauthRejected) as refused:
+        await watch.accept_reauth("new-token")
+    await ws_module._close_when_access_ends(websocket, watch)
+
+    assert refused.value.close_code is None and not refused.value.retryable
+    assert (watch.token, watch.expires_at) == ("old-token", 1_010)
+    websocket.close.assert_awaited_once_with(code=4401, reason="Access token expired")
 
 
 @pytest.mark.asyncio

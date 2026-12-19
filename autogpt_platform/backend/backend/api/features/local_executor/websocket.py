@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from backend.api.features.local_executor.gating import (
     is_local_executor_enabled,
+    local_executor_flag,
     local_executor_turned_off,
 )
 from backend.api.features.local_executor.models import SessionID
@@ -31,6 +32,7 @@ from backend.copilot.tools.local_pc_metrics import (
 )
 from backend.copilot.tools.local_pc_relay import get_local_pc_relay
 from backend.copilot.tools.local_pc_relay_protocol import (
+    ReauthHandler,
     ReauthRejected,
     machine_scope_id,
 )
@@ -112,8 +114,12 @@ class AccessWatch(BaseModel):
         connection keeps its old token. A token that passes them while the
         connection itself may no longer be held (Local PC turned off for its
         owner, the chat no longer bound to a Local PC) ends the connection,
-        as a new one would be refused. A refusal says why in words the
-        companion logs; a check that could not be made raises what it raised.
+        as a new one would be refused (``_check_connection_may_go_on``).
+        The checks take time, so the swap is refused if either token ran
+        out meanwhile: a renewal never revives a connection whose own token
+        has run out, which the watch then closes. A refusal says why in
+        words the companion logs; a check that could not be made raises
+        what it raised.
         """
         try:
             owner = await _check_token(token)
@@ -122,12 +128,15 @@ class AccessWatch(BaseModel):
         if owner.user_id != self.user_id or owner.client_id != self.client_id:
             # Never another account's token on this account's connection.
             raise ReauthRejected("The new token belongs to another sign-in.")
-        try:
-            await _check_connection_allowed(self.user_id, self.session_id)
-        except AccessRefused as refusal:
+        await _check_connection_may_go_on(self.user_id, self.session_id)
+        now = wall_clock()
+        if self.expires_at <= now:
             raise ReauthRejected(
-                refusal.detail, close_code=refusal.close_code
-            ) from None
+                "The connection's access token ran out before the new one "
+                "could be taken."
+            )
+        if owner.expires_at <= now:
+            raise ReauthRejected("Invalid or expired token")
         self.token = token
         self.expires_at = owner.expires_at
         return owner.expires_at
@@ -182,7 +191,7 @@ async def local_executor_machine_ws(websocket: WebSocket) -> None:
             client_id=identity.client_id,
             connection_id=connection_id,
             on_token_recheck=token_recheck.set,
-            on_reauth=watch.accept_reauth,
+            on_reauth=_accepting_reauth(watch, token_recheck),
         )
     )
     expiry_task = asyncio.create_task(
@@ -243,7 +252,7 @@ async def local_executor_ws(
             user_id=user_id,
             client_id=client_id,
             on_token_recheck=token_recheck.set,
-            on_reauth=watch.accept_reauth,
+            on_reauth=_accepting_reauth(watch, token_recheck),
         )
     )
     expiry_task = asyncio.create_task(
@@ -293,6 +302,20 @@ async def _stop_tasks(*tasks: asyncio.Task[None]) -> None:
         if not task.cancelled():
             # Retrieved, so asyncio does not log it as never retrieved.
             task.exception()
+
+
+def _accepting_reauth(watch: AccessWatch, recheck: asyncio.Event) -> ReauthHandler:
+    """The REAUTH handler of a connection held to *watch*. Once a new token
+    is taken it wakes the token watch through *recheck*: the watch sleeps
+    toward the expiry it last read, up to a minute at a time, and must wait
+    toward the new token's from now on, which can come sooner."""
+
+    async def accept(token: str) -> int:
+        expires_at = await watch.accept_reauth(token)
+        recheck.set()
+        return expires_at
+
+    return accept
 
 
 async def _authenticate_shim_session(
@@ -379,26 +402,63 @@ async def _check_token(token: str) -> ShimIdentity:
 async def _check_connection_allowed(
     user_id: str, session_id: str | None
 ) -> LocalExecutionTargetMetadata | None:
-    """Whether *user_id* may hold a Local PC connection: for a chat's, the
+    """Whether *user_id* may open a Local PC connection: for a chat's, the
     chat is theirs and bound to a Local PC, and that binding is returned;
-    and the Local PC executor is on for them. The handshake's check, and a
-    REAUTH's for a connection already open; raises AccessRefused."""
-    execution_target = None
-    if session_id is not None:
-        session = await get_chat_session_metadata(session_id, user_id)
-        if session is None or session.metadata.execution_target.kind != "local":
-            raise AccessRefused(
-                "session_access_denied",
-                403,
-                4403,
-                "Session is not bound to this Local PC executor",
-            )
-        execution_target = session.metadata.execution_target
+    and the Local PC executor is on for them. The handshake's check, which
+    takes a rollout flag that could not be read as off: no connection is let
+    in without an answer. Raises AccessRefused."""
+    execution_target = await _check_chat_binding(user_id, session_id)
     if not await is_local_executor_enabled(user_id):
         raise AccessRefused(
             "feature_disabled", 403, 4403, "Local PC executor is not enabled"
         )
     return execution_target
+
+
+async def _check_connection_may_go_on(user_id: str, session_id: str | None) -> None:
+    """A REAUTH's check of the connection it renews: the handshake's, except
+    that only a confirmed off of the rollout flag refuses, as for the watch
+    on an open connection (``local_executor_turned_off``). A flag that could
+    not be read says nothing, so the companion is asked to send the token
+    again. A chat no longer bound to a Local PC, or Local PC turned off,
+    ends the connection, as the handshake refuses a new one for them.
+    Raises ReauthRejected."""
+    try:
+        await _check_chat_binding(user_id, session_id)
+    except AccessRefused as refusal:
+        raise ReauthRejected(refusal.detail, close_code=refusal.close_code) from None
+    local_pc_on = await local_executor_flag(user_id)
+    if local_pc_on is None:
+        logger.warning(
+            "[LocalPC] Could not read the rollout flag for a re-authentication; "
+            "asked the companion to send it again"
+        )
+        raise ReauthRejected(
+            "The platform could not tell whether Local PC is on for this "
+            "account; try again shortly.",
+            retryable=True,
+        )
+    if not local_pc_on:
+        raise ReauthRejected("Local PC executor is not enabled", close_code=4403)
+
+
+async def _check_chat_binding(
+    user_id: str, session_id: str | None
+) -> LocalExecutionTargetMetadata | None:
+    """For a chat's connection, that the chat is *user_id*'s and bound to a
+    Local PC, and that binding; None for the machine's own connection.
+    Raises AccessRefused."""
+    if session_id is None:
+        return None
+    session = await get_chat_session_metadata(session_id, user_id)
+    if session is None or session.metadata.execution_target.kind != "local":
+        raise AccessRefused(
+            "session_access_denied",
+            403,
+            4403,
+            "Session is not bound to this Local PC executor",
+        )
+    return session.metadata.execution_target
 
 
 async def _deny(
@@ -451,7 +511,8 @@ async def _close_when_access_ends(
     A REAUTH moves the watch to a new token and its expiry, so the
     connection runs past the token it opened with: both are read afresh at
     each step, and a lookup the swap overtook says nothing about the token
-    the connection now holds."""
+    the connection now holds. A REAUTH that is taken sets ``recheck`` too,
+    so the watch waits toward the new expiry at once."""
     while (remaining := watch.expires_at - wall_clock()) > 0:
         await _wait_for_recheck(recheck, min(remaining, _TOKEN_RECHECK_SECONDS))
         if watch.expires_at - wall_clock() <= 0:

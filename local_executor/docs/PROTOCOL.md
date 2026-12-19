@@ -1357,7 +1357,7 @@ Error codes:
 - `AUTH_FAILED` — token invalid or expired
 - `SHIM_OVERLOADED` — too many concurrent requests (exceeded `max_concurrent`)
 - `INTERNAL_ERROR` — unexpected shim error; in the platform's answer to a
-  `REAUTH`, the platform could not check the token (see
+  `REAUTH`, the platform could not make its checks (see
   [Token renewal](#token-renewal))
 - `FILE_TOO_LARGE` — file or command output exceeded
   `HELLO_ACK.max_file_size_bytes`
@@ -1443,21 +1443,26 @@ same computer has. The platform answers with the same `id`, and handles it
 itself: it is not routed to a request, stored or logged.
 
 - **`ACK`** with `payload: {"ok": true, "access_token_expires_at": <Unix seconds>}`:
-  the token is taken, and the connection stays open until the new expiry. The
-  shim renews again before then.
+  the token is taken, and the connection stays open until the new expiry, also
+  when that comes sooner than the old one. The shim renews again before then.
 - **`ERROR`** with `AUTH_FAILED` and `fatal: false`: the token is refused,
   because it isn't active, isn't an access token, has run out, was issued for
-  another user or client, or lacks the local-executor scope. The connection
-  stays open until the old token's expiry and then closes with 4401. The shim
-  logs it and reconnects with a refreshed token, as it did before `REAUTH`.
+  another user or client, or lacks the local-executor scope, or because it or
+  the connection's old token ran out while the platform checked it. The
+  connection stays open until the old token's expiry, which may already have
+  passed, and then closes with 4401: a renewal never revives a connection
+  whose token has run out. The shim logs it and reconnects with a refreshed
+  token, as it did before `REAUTH`.
 - **`ERROR`** with `AUTH_FAILED` and `fatal: true`, then close code 4403: the
   connection may no longer be held, because the local executor was turned off
   for the user, or a chat's connection is for a chat that is gone or no longer
   bound to a Local PC. A `REAUTH` goes through the same checks as a new
   connection's handshake, and this is the refusal a new connection gets.
 - **`ERROR`** with `INTERNAL_ERROR` and `fatal: false`: the platform could not
-  check the token (its lookup failed, or took over 10 seconds). Nothing is said
-  about the token, and the shim sends it again.
+  make its checks: a lookup failed or took over 10 seconds, or the platform
+  could not tell whether the local executor is still on for the user (a new
+  connection is refused on that, but an open one is not ended on it). Nothing
+  is said about the token, and the shim sends it again.
 
 A new token for the same user and client is the only change a `REAUTH` makes.
 It can't switch the connection to another account. A revoked session (4428) is
