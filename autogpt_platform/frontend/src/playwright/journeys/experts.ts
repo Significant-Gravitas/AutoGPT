@@ -73,6 +73,23 @@ export async function listTemplates(page: Page) {
 }
 
 /**
+ * A roster expert with a job title to be found by, and writing samples, since
+ * its hire's voice pick is where the journey puts the model script's marker.
+ */
+export function rosterExpert(templates: Expert[]) {
+  const expert = templates.find(
+    (template) => template.job_title && template.voice_samples.length > 0,
+  );
+  if (!expert) {
+    throw new Error(
+      "no roster expert has a job title and writing samples. Roster: " +
+        JSON.stringify(templates.map((t) => [t.name, t.job_title])),
+    );
+  }
+  return expert;
+}
+
+/**
  * The roster expert whose hire brings a workflow on a cadence: the one that
  * can need setup on Team. It also needs a job title to be found by, and
  * writing samples, since its hire's voice pick is where the journey puts the

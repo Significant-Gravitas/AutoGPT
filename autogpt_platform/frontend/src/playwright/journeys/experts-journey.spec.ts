@@ -24,6 +24,7 @@ import {
   onboardingCard,
   pendingOnboarding,
   pickOption,
+  rosterExpert,
   type Schedule,
   scheduledExpert,
   scheduledWorkflow,
@@ -50,8 +51,8 @@ import { JOURNEY_USER_AGENT } from "./user-agent";
 // Hire an expert from the Marketplace, work through its kickoff, chat with it
 // from Team, connect what it needs, then let it go and hire it again.
 //
-// The expert is the roster's one with a workflow on a cadence (see
-// `scheduledExpert`): the roster comes from the skills catalog, and its
+// The expert comes from the roster (see `rosterExpert`, and `scheduledExpert`
+// for Setup needed): the roster comes from the skills catalog, and its
 // workflows are official listings the journeys leg loads before publishing it.
 
 const KICKOFF: ModelScript = kickoffScript;
@@ -102,7 +103,7 @@ test.describe("experts journey", () => {
     baseURL,
   }) => {
     test.setTimeout(ONBOARDING_TEST_TIMEOUT);
-    const expert = scheduledExpert(await listTemplates(page));
+    const expert = rosterExpert(await listTemplates(page));
     const jobTitle = expert.job_title as string;
 
     await test.step("its public profile names it in the server's HTML", async () => {
@@ -454,7 +455,7 @@ test.describe("experts journey", () => {
     journeyUser: _user,
   }) => {
     test.setTimeout(REHIRE_TEST_TIMEOUT);
-    const roster = scheduledExpert(await listTemplates(page));
+    const roster = rosterExpert(await listTemplates(page));
     const expert = await hireThroughAPI(page, roster.id);
     const before = await waitForSetup(page, expert.id);
     const own = await createOwnWorkflow(
