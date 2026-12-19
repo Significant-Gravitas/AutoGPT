@@ -1,6 +1,7 @@
 import { getGetFeatureFlagsQueryKey } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags";
 import type { DefaultOrgResponse } from "@/app/api/__generated__/models/defaultOrgResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
+import { getSystemHeaders } from "@/lib/impersonation";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
 import {
@@ -27,7 +28,13 @@ async function lookUp<T>(
 ): Promise<Lookup<T>> {
   let res: Response;
   try {
-    res = await fetch(url, init);
+    // With the headers every request carries, so an admin acting as someone
+    // opens that person's workspace: every other request goes out as them,
+    // and the server refuses one that names an organization they aren't in.
+    res = await fetch(url, {
+      ...init,
+      headers: { ...init.headers, ...getSystemHeaders() },
+    });
   } catch {
     return { ok: false, refused: false };
   }
