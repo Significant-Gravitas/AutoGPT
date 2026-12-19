@@ -171,8 +171,9 @@ def render_seen_capabilities(seen: SeenCapabilities) -> str:
         lines.append(
             "Already described or run this session (do not call "
             "describe_capability on these again, except with expand=true when "
-            "the summarised schema lacks what you need; call run_capability "
-            "directly — an input error returns the schema): "
+            "the summarised schema lacks what you need, or with query or tool "
+            "on an MCP server to search its tools or read one tool's schema; "
+            "call run_capability directly — an input error returns the schema): "
             + ", ".join(seen.described)
         )
     if seen.skills:

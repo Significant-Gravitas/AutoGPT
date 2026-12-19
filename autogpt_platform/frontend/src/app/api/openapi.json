@@ -34136,6 +34136,27 @@
             "items": { "$ref": "#/components/schemas/MCPToolInfo" },
             "type": "array",
             "title": "Tools"
+          },
+          "listing": {
+            "type": "string",
+            "enum": ["all", "names", "search", "tool"],
+            "title": "Listing",
+            "default": "all"
+          },
+          "total_tools": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Total Tools"
+          },
+          "tool_names": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Tool Names"
+          },
+          "query": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Query"
           }
         },
         "type": "object",

@@ -214,6 +214,23 @@ def test_the_notice_still_allows_an_expanded_describe():
     assert "except with expand=true" in build_seen_capabilities_notice(session)
 
 
+def test_the_notice_still_allows_searching_a_described_mcp_server():
+    session = _session()
+    session.messages.extend(
+        [
+            _assistant(
+                _call("describe_capability", {"id": "mcp:mcp.example.com"}, "c1")
+            ),
+            _result("c1", {"type": "mcp_tools_discovered"}),
+        ]
+    )
+
+    assert (
+        "or with query or tool on an MCP server to search its tools or read one "
+        "tool's schema" in build_seen_capabilities_notice(session)
+    )
+
+
 def test_render_of_nothing_is_empty():
     assert render_seen_capabilities(seen_capabilities(_session())) == ""
 

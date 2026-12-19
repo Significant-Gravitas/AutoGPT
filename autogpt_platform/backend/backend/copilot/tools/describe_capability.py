@@ -18,6 +18,7 @@ from backend.copilot.permissions import BLOCK_GATE, MCP_GATE
 
 from .base import BaseTool
 from .capability_gates import gate_denied, gate_denied_error
+from .mcp_discovery import MCPToolLookup
 from .models import (
     BlockDetailsResponse,
     CapabilityDetailsResponse,
@@ -66,8 +67,9 @@ class DescribeCapabilityTool(BaseTool):
         return (
             "Inputs and outputs of one capability, before its first use. "
             "Skip ids in the latest <seen_capabilities> block unless you need "
-            "expand=true. Blocks return their schema, MCP servers their tools, "
-            "platform tools their parameters. Large enums are sampled and "
+            "expand=true. Blocks return their schema, MCP servers their tools "
+            "(query searches them, tool returns one tool's schema), platform "
+            "tools their parameters. Large enums are sampled and "
             "nested block outputs list field names only, unless expand=true."
         )
 
@@ -85,6 +87,20 @@ class DescribeCapabilityTool(BaseTool):
                     "description": "Every enum value and nested output field.",
                     "default": False,
                 },
+                "query": {
+                    "type": "string",
+                    "description": (
+                        "MCP servers only: words to search the server's tools "
+                        "by, e.g. 'list projects'."
+                    ),
+                },
+                "tool": {
+                    "type": "string",
+                    "description": (
+                        "MCP servers only: one tool's exact name, for its "
+                        "description and input schema."
+                    ),
+                },
             },
             "required": ["id"],
         }
@@ -99,6 +115,8 @@ class DescribeCapabilityTool(BaseTool):
         session: ChatSession,
         id: str = "",
         expand: bool = False,
+        query: str = "",
+        tool: str = "",
         **kwargs,
     ) -> ToolResponseBase:
         """Describe a capability through its existing permission and discovery gates."""
@@ -134,7 +152,7 @@ class DescribeCapabilityTool(BaseTool):
         if entry.kind == "mcp_server":
             if gate_denied(MCP_GATE):
                 return gate_denied_error("MCP servers", session_id, describing=True)
-            return await _describe_mcp(entry, user_id, session)
+            return await _describe_mcp(entry, user_id, session, query, tool, expand)
         return ErrorResponse(
             message=f"Capabilities of kind '{entry.kind}' cannot be described yet.",
             session_id=session_id,
@@ -240,7 +258,12 @@ def _describe_tool(
 
 
 async def _describe_mcp(
-    entry: CapabilityEntry, user_id: str, session: ChatSession
+    entry: CapabilityEntry,
+    user_id: str,
+    session: ChatSession,
+    query: str,
+    tool: str,
+    expand: bool,
 ) -> ToolResponseBase:
     server_url = entry.implementations[0].ref
     if not server_url:
@@ -248,8 +271,17 @@ async def _describe_mcp(
             message=setup_hint(entry.schema_ref or entry.id),
             session_id=session.session_id,
         )
-    result = await RunMCPToolTool()._execute(user_id, session, server_url=server_url)
-    if isinstance(result, MCPToolsDiscoveredResponse):
+    lookup = MCPToolLookup(
+        query=query,
+        tool=tool.strip(),
+        expand=expand,
+        capability_id=entry.id,
+        server_name=entry.name,
+    )
+    result = await RunMCPToolTool()._execute(
+        user_id, session, server_url=server_url, lookup=lookup
+    )
+    if isinstance(result, MCPToolsDiscoveredResponse) and result.listing == "all":
         result.message = (
             f"{entry.name} exposes {len(result.tools)} tool(s); `params` lists each "
             "tool's arguments with required ones marked *. Run one with "

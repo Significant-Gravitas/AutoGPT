@@ -1400,6 +1400,10 @@ class MCPToolsDiscoveredResponse(ToolResponseBase):
     type: ResponseType = ResponseType.MCP_TOOLS_DISCOVERED
     server_url: str
     tools: list[MCPToolInfo]
+    listing: Literal["all", "names", "search", "tool"] = "all"
+    total_tools: int | None = None
+    tool_names: list[str] | None = None
+    query: str | None = None
 
 
 class MCPToolOutputResponse(ToolResponseBase):

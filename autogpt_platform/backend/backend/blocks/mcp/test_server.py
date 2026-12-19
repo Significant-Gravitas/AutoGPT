@@ -128,6 +128,18 @@ MODERN_TEST_TOOLS = TEST_TOOLS + MODERN_EXTRA_TOOLS
 _CONFIRMATION_STATE = "confirm-me"
 
 
+def _listed_tools(app: web.Application, sample: list[dict]) -> list[dict]:
+    return sample if app["tools"] is None else app["tools"]
+
+
+def _call_result(app: web.Application, params: dict) -> dict:
+    """A call to one of the tools the app was given answers ``ran <name>``."""
+    name = params.get("name")
+    if app["tools"] is not None and any(t["name"] == name for t in app["tools"]):
+        return {"content": [{"type": "text", "text": f"ran {name}"}]}
+    return _tool_result(params)
+
+
 def _tool_result(params: dict) -> dict:
     tool_name = params.get("name", "")
     arguments = params.get("arguments", {})
@@ -194,7 +206,7 @@ def _tool_result(params: dict) -> dict:
 # ─────────────────────────── legacy era ───────────────────────────
 
 
-def _handle_initialize(params: dict) -> dict:
+def _handle_initialize(app: web.Application, params: dict) -> dict:
     return {
         "protocolVersion": LEGACY_PROTOCOL_VERSION,
         "capabilities": {"tools": {"listChanged": False}},
@@ -202,12 +214,12 @@ def _handle_initialize(params: dict) -> dict:
     }
 
 
-def _handle_tools_list(params: dict) -> dict:
-    return {"tools": TEST_TOOLS}
+def _handle_tools_list(app: web.Application, params: dict) -> dict:
+    return {"tools": _listed_tools(app, TEST_TOOLS)}
 
 
-def _handle_tools_call(params: dict) -> dict:
-    return _tool_result(params)
+def _handle_tools_call(app: web.Application, params: dict) -> dict:
+    return _call_result(app, params)
 
 
 HANDLERS = {
@@ -244,7 +256,7 @@ def _legacy_response(app: web.Application, request: web.Request, body: dict):
             request_id, ERROR_METHOD_NOT_FOUND, f"Method not found: {method}"
         )
 
-    result = handler(params)
+    result = handler(app, params)
     response = web.json_response({"jsonrpc": "2.0", "result": result, "id": request_id})
     if method == "initialize" and app["sessions_enabled"]:
         session_id = uuid.uuid4().hex
@@ -321,9 +333,13 @@ def _modern_response(app: web.Application, request: web.Request, body: dict):
             "cacheScope": "public",
         }
     elif method == "tools/list":
-        result = {"tools": MODERN_TEST_TOOLS, "ttlMs": 300_000, "cacheScope": "public"}
+        result = {
+            "tools": _listed_tools(app, MODERN_TEST_TOOLS),
+            "ttlMs": 300_000,
+            "cacheScope": "public",
+        }
     elif method == "tools/call":
-        result = _tool_result(params)
+        result = _call_result(app, params)
     else:
         return _jsonrpc_error(
             request_id,
@@ -418,6 +434,7 @@ def create_test_mcp_app(
     sessions: bool = False,
     supported_versions: tuple[str, ...] = (MODERN_PROTOCOL_VERSION,),
     slash_redirect: int | None = None,
+    tools: list[dict] | None = None,
 ) -> web.Application:
     """Create an aiohttp app that acts as an MCP server.
 
@@ -432,6 +449,8 @@ def create_test_mcp_app(
         slash_redirect: serve the endpoint at ``/mcp/`` only, and answer
             ``/mcp`` with this redirect status to it, as nginx does for a
             ``location /mcp/``; the methods redirected go in ``redirected``.
+        tools: list these in either era in place of the sample tools; a call
+            to one of them answers ``ran <name>``.
     """
     app = web.Application()
     path = "/mcp" if slash_redirect is None else "/mcp/"
@@ -447,6 +466,7 @@ def create_test_mcp_app(
     app["sessions"] = set()
     app["deleted_sessions"] = []
     app["requests"] = []
+    app["tools"] = tools
     if auth_token:
         app["auth_token"] = auth_token
     return app
