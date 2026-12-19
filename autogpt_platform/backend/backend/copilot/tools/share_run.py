@@ -20,7 +20,7 @@ from .base import BaseTool
 from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 # What the public page shows, which a caller must know before sharing.
-_SHARED_PAGE = "the workflow's name and the run's outputs and output files"
+_SHARED_PAGE = "the run's outputs and output files"
 
 
 class RunShareResponse(ToolResponseBase):
@@ -50,10 +50,7 @@ class _RunShareTool(BaseTool):
             "properties": {
                 "run_id": {
                     "type": "string",
-                    "description": (
-                        "ID of the run: the execution_id run_agent or "
-                        "view_agent_output gave."
-                    ),
+                    "description": "execution_id from run_agent or tool:view_agent_output.",
                     "title": "Run",
                     "entity": None,
                 },
@@ -109,10 +106,9 @@ class ShareRunTool(_RunShareTool):
     @property
     def description(self) -> str:
         return (
-            "Share a run on a public page and get its link. Anyone with the "
-            f"link sees {_SHARED_PAGE}, so share only when the user asks. "
-            "Sharing again gives a new link and the old one stops working. "
-            "Stop sharing with tool:unshare_run."
+            "Share a run on a public page and return its link. Anyone with the "
+            f"link sees {_SHARED_PAGE}: share only when the user asks. Sharing "
+            "again replaces the link. Undo with tool:unshare_run."
         )
 
     async def _change(
@@ -141,10 +137,7 @@ class UnshareRunTool(_RunShareTool):
 
     @property
     def description(self) -> str:
-        return (
-            "Stop sharing a run. Its public link, and the file downloads it "
-            "allowed, stop working."
-        )
+        return "Stop sharing a run: its public link stops working."
 
     async def _change(
         self, user_id: str, run_id: str, session_id: str | None
