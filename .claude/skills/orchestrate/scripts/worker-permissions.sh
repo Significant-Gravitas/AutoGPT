@@ -7,6 +7,13 @@
 # (AGENTS.md, "Untrusted GitHub text"). Deny rules still hold under bypassPermissions
 # (checked on Claude Code 2.1.347, #18196). curl is not denied: pr-test calls the local
 # stack with it, and a deny rule can't be narrowed by an allow rule.
+#
+# Deny rules only match a command's start, so a PreToolUse hook, worker-guard-hook.sh,
+# checks each Bash command whatever its argument order. It needs python3; building
+# its settings needs jq. Sourcing this file (from bash or zsh) copies the hook to
+# ~/.claude/orchestrator/scripts, the folder run-loop.sh runs from, so spawned and
+# resumed workers run the same copy and a branch checkout can't take it away. Sourcing
+# fails when the hook can't be installed there.
 
 WORKER_DENY=(
   # Merging, secrets and destructive API calls
@@ -22,7 +29,7 @@ WORKER_DENY=(
   "Read(~/.aws/**)"
   # Fetching from arbitrary hosts with a tool no skill uses
   "Bash(wget:*)"
-  # History rewrites and pushes to the protected branches
+  # History rewrites, on any branch, and pushes to the protected branches
   "Bash(git push --force:*)"
   "Bash(git push --force-with-lease:*)"
   "Bash(git push -f:*)"
@@ -30,19 +37,38 @@ WORKER_DENY=(
   "Bash(git push origin master:*)"
 )
 
-_PERMS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-_WORKER_GUARD_HOOK="${_PERMS_DIR}/worker-guard-hook.sh"
-printf -v _WORKER_GUARD_HOOK_CMD '%q' "$_WORKER_GUARD_HOOK"
-WORKER_SETTINGS_JSON=$(jq -nc --arg hook "$_WORKER_GUARD_HOOK_CMD" '{
-  hooks: {
-    PreToolUse: [
-      {
-        matcher: "Bash",
-        hooks: [{type: "command", command: $hook}]
-      }
-    ]
-  }
-}')
+# This file's folder. zsh has no BASH_SOURCE; it names the sourced file with %x.
+if [ -n "${BASH_SOURCE[0]:-}" ]; then
+  _PERMS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+elif [ -n "${ZSH_VERSION:-}" ]; then
+  eval '_PERMS_DIR=$(cd "$(dirname "${(%):-%x}")" && pwd)'
+else
+  _PERMS_DIR=""
+fi
+if [ -z "$_PERMS_DIR" ] || [ ! -f "$_PERMS_DIR/worker-guard-hook.sh" ]; then
+  echo "worker-permissions.sh: no worker-guard-hook.sh beside this file; source it from bash or zsh" >&2
+  return 1
+fi
+
+WORKER_GUARD_HOOK="$HOME/.claude/orchestrator/scripts/worker-guard-hook.sh"
+if [ ! "$_PERMS_DIR/worker-guard-hook.sh" -ef "$WORKER_GUARD_HOOK" ] \
+  && ! cmp -s "$_PERMS_DIR/worker-guard-hook.sh" "$WORKER_GUARD_HOOK"; then
+  # Replace it with a rename, so a worker running the old copy never reads half a file.
+  mkdir -p "${WORKER_GUARD_HOOK%/*}" \
+    && cp "$_PERMS_DIR/worker-guard-hook.sh" "$WORKER_GUARD_HOOK.$$" \
+    && mv -f "$WORKER_GUARD_HOOK.$$" "$WORKER_GUARD_HOOK"
+fi
+chmod +x "$WORKER_GUARD_HOOK" 2>/dev/null || true
+if [ ! -x "$WORKER_GUARD_HOOK" ]; then
+  echo "worker-permissions.sh: could not install $WORKER_GUARD_HOOK" >&2
+  return 1
+fi
+
+# Claude Code lets a command run when its hook fails any way but exit 2, so while the
+# installed hook is missing, the hook command exits 2 and every command is refused.
+WORKER_SETTINGS_JSON=$(jq -nc --arg hook "$WORKER_GUARD_HOOK" '
+  (@sh "if [ -x \($hook) ]; then exec \($hook); fi; echo \("worker guard hook missing: " + $hook) >&2; exit 2") as $command
+  | {hooks: {PreToolUse: [{matcher: "Bash", hooks: [{type: "command", command: $command}]}]}}') || return 1
 
 WORKER_CLAUDE_FLAGS=(
   --permission-mode bypassPermissions
