@@ -324,6 +324,8 @@ class GetSubSessionResultTool(BaseTool):
                 elapsed=elapsed,
                 workspace_files=workspace_files,
                 actor=actor,
+                # A background child has a record; the sweep wakes this chat.
+                wakes_chat=recorded is not None,
             ),
             delegate,
         )
