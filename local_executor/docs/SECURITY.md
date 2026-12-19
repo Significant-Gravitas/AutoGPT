@@ -328,7 +328,8 @@ by writing `enable_computer_use` or `enable_shell` into `config.toml`.
 With both on unless turned off, whatever loses a person's "off" turns it
 back on. The tray program holds a switch off when a person turned it off
 in its menu, when a service it took the place of ran without it, and, for
-both switches, when its `tray.json` is there and can't be read. What it
+both switches, when its `tray.json` is there and can't be read, or when a
+service's entry is there that it can't read (macOS). What it
 holds off it starts the daemon without (`--disable-shell`,
 `--disable-computer-use`), whatever the config file or the environment
 says: the option outranks them, so a setting that turns one on takes
@@ -352,6 +353,41 @@ nothing back. Only choosing the entry in the menu turns it on again.
   the service is still there (it could not be removed, or the file could
   not be written) the menu greys the switch, since the service says it
   again at every start.
+- **A service's entry that can't be read (macOS).** On a Mac the service's
+  entry is a file in the account's `LaunchAgents`, so the app knows that
+  one is there even where it can't read what the entry starts: a file
+  that `autogpt-shim install` did not write, or one that can't be opened.
+  Every entry
+  a login could start the terminal's service from counts, and not only
+  the one whose command is read: the one under the service's label, the
+  one under the label it had before (`FORMER_LAUNCHD_LABEL` in
+  `install.py`), which no reading covers, and either of them that launchd
+  has loaded though its file is gone, of which nothing is left to read.
+  `autogpt-shim uninstall` stops and removes each of those, and the app
+  runs the same code to take a service's place, so it removes nothing
+  while one of them is unread. Such an entry
+  may have been set up without commands or without computer use, so the
+  app turns both off and starts its own connection without them, at every
+  start, until it has said so. It says so once, in its first window or in
+  a dialog, and writes it down then, in `tray.json`, with a name for what
+  the entry holds. The entry is left as it is: it is not known to be for
+  the app's address. What a person then chooses in the menu stands for as
+  long as the entry holds the same. An entry that is written again has
+  another name, and both are off for it again. One that can't be opened
+  has no name to know it by, and both are off for it at every start. The
+  same where launchd can't be asked about a label that has no file:
+  whether a service is there can't be told then, which is not "none is".
+
+  The app starts no second connection beside one the service holds: an
+  address has one connection, by the lock in its state folder, and the
+  app's own daemon ends at once where the service's has it. While that is
+  so, what runs is what the terminal set up: the menu shows that
+  connection's switches and can't change them, the first window lists
+  what that connection has, and the app says nothing of switches being
+  off, since none is that a person could turn on. It says it once its own
+  daemon has said something of itself, which is when its own connection
+  is the one this Mac has (the service was stopped, or the app's daemon
+  was first at a login).
 - **macOS.** A permission check that finds Accessibility or Screen
   Recording gone takes back the yes an earlier check gave, so computer use
   stops being offered.
@@ -398,11 +434,26 @@ An off can still be lost in these ways, which this version does not close:
   It is off for that run, and the tray program says at once that it may be
   back at the next start. It writes the file once more as it quits; where
   that fails too, the switch is on at the next start.
-- A service's command can't be read (Task Scheduler can't be asked, or the
-  task is not one `install` wrote). The service is left in place and tells
-  the tray program nothing, so the tray program's own daemon runs with its
-  own settings. Where that daemon, and not the service's, has the
-  connection, what the service was set up without is on.
+- A service's command can't be read on Windows (Task Scheduler can't be
+  asked, or the task is not one `install` wrote). The entry there is a
+  task, and nothing but Task Scheduler says whether one is registered. The
+  service is left in place and tells the tray program nothing, so the tray
+  program's own daemon runs with its own settings. Where that daemon, and
+  not the service's, has the connection, what the service was set up
+  without is on. (On a Mac the entry is a file, and one that can't be read
+  turns both off, above.)
+- On a Mac, a switch is turned on in the app's menu after the app turned it
+  off for an entry it couldn't read, and the service was set up without
+  it. That is a person's own choice of on, and it stands until the entry
+  is written again: the app can't say that it differs from what the
+  terminal was told.
+- On a Mac, AutoGPT is kept connected by something that is not the
+  service `install` sets up: a LaunchAgent of a person's own making under
+  another label, or `autogpt-shim start --disable-shell` left running in a
+  terminal. The app knows the terminal's service by the two labels
+  `install` has given it, and by nothing else. While that connection runs
+  it has the Mac, as it was started. Once it ends, the app's own
+  connection runs with the app's own switches.
 - `autogpt-shim install` is run again without the option. It writes the
   service's command from what it is given this time, and does not read
   what the service had: set up with `--disable-shell` and set up again
@@ -432,6 +483,52 @@ An off can still be lost in these ways, which this version does not close:
 - An install from before 2026-12 had both off unless asked for, and
   nothing written down said so. Updated, it has both on
   ([What a connected computer allows](#what-a-connected-computer-allows)).
+
+---
+
+## The Mac app
+
+A Mac with Apple silicon has an app in the making, `AutoGPT.app`
+([README](../README.md#the-mac-app)): built with every change, attached
+to no release, with no installer and no updates. What it changes for
+trust is little, and is said here so that it is not looked for:
+
+- **Its menu is the Windows app's.** **Computer use** and **Commands** are
+  on from the start and ask nothing either way, they are kept in the same
+  `tray.json`, and what this page says of the Windows app's menu holds for
+  it.
+- **Beside the terminal's service, the app goes by what that service was
+  set up with**, as the Windows app does: it reads the service's command
+  from its LaunchAgent, keeps off what the service ran without, and only
+  then takes the service's place.
+- **Beside an entry of that service that it can't read, both start off.**
+  That is an entry under the label the service had before, one launchd
+  has loaded though its file is gone, or a file `autogpt-shim install`
+  did not write: the app can't tell whether it was set up without
+  commands or computer use, nor which AutoGPT it is for. It turns both
+  off for its own connection, says so once that connection is the one
+  the Mac has, and leaves the entry in place
+  ([What keeps an off](#what-keeps-an-off-and-where-one-can-still-be-lost)).
+  That is so also where the entry was set up with both on, or is for
+  another AutoGPT: a person turns them on in the app's menu, once.
+- **It is not signed** with an Apple Developer ID, and not notarized. Its
+  signature is ad hoc, made by the build, which says nothing of who built
+  it: macOS refuses a copy a browser downloaded until a person allows it.
+  macOS takes each build for a new program, so the keychain asks again
+  before a new build reads a sign-in an earlier one stored.
+- **Start at login is a file in the account's own folder**,
+  `~/Library/LaunchAgents/co.agpt.autogpt.localpc.plist`, which any program
+  of the account can write, as it can the Windows entry in the registry.
+  It names the app's program by its path: whoever can replace the app
+  where it is decides what a login starts. So the app writes it with
+  nobody asked only where it is kept in `/Applications` or in the
+  account's own `Applications` folder, and not from a folder it was
+  unpacked or downloaded to, where a person can still choose the entry.
+- **The app's end is the connection's end.** macOS ends nothing with the
+  program that started it, so the app has a watcher ask its daemon to
+  stop once the app is gone, however it went, and end it if it has not
+  stopped 20 seconds later. A daemon left behind would keep the Mac
+  connected, with commands and computer use on, and no icon to say so.
 
 ---
 

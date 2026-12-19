@@ -43,7 +43,8 @@ the repository is set up to sign (SIGNING_SET_UP), is not made: this
 script stops before it runs anything, and says where to start the run
 instead (unsigned_release).
 
-Windows only: Linux keeps the command, and macOS has no app yet.
+Windows only: Linux keeps the command, and the Mac's app is made by
+scripts/build_standalone.py, with no installer yet.
 """
 
 from __future__ import annotations

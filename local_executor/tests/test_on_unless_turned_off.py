@@ -397,6 +397,7 @@ def test_computer_use_is_the_one_name_in_every_sentence_a_person_is_shown(
         )
         said.append(model._what_it_can_do(allowed))
         said.append(model.settings_not_read(allowed) or "")
+        said.append(model.service_not_read(allowed) or "")
         config = _config(
             tmp_path, session_id=None, enable_computer_use=computer_use, enable_shell=commands
         )
