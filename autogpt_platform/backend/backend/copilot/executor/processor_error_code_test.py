@@ -37,6 +37,16 @@ def allowance_admits_every_turn(mocker):
 
 
 @pytest.fixture(autouse=True)
+def no_background_subtasks(mocker):
+    """A cancelled turn's cleanup asks the database manager for its subtasks;
+    unstubbed, it waits out the client's retries when no stack runs."""
+    mocker.patch(
+        "backend.copilot.background_execution.background_task_db",
+        return_value=MagicMock(cancel_background_tasks=AsyncMock(return_value=[])),
+    )
+
+
+@pytest.fixture(autouse=True)
 def no_trial_attribution(mocker):
     store = MagicMock()
     store.get_usage_activation_state = AsyncMock(
