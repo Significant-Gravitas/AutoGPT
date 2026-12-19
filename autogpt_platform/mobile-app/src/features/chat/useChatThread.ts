@@ -44,9 +44,23 @@ interface Args {
   isCached: boolean;
   /** Once the chat's first message has gone out, from Home or from this screen. */
   onFirstSend?: () => void;
+  /** Each time a message goes out from this phone. */
+  onSent?: () => void;
+  /** A reply streamed to its end on this screen. */
+  onReplySeen?: () => void;
+  /** The server refused the send on purpose (a usage limit, no plan): no turn runs. */
+  onRefused?: () => void;
 }
 
-export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args) {
+export function useChatThread({
+  sessionID,
+  detail,
+  isCached,
+  onFirstSend,
+  onSent,
+  onReplySeen,
+  onRefused,
+}: Args) {
   const [chat] = useState(
     () =>
       new Chat<UIMessage>({
@@ -55,8 +69,9 @@ export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args
           activeTurnStartedAt: detail.active_stream?.started_at,
         }),
         transport: createChatTransport(sessionID),
-        onFinish: ({ isError }) => {
+        onFinish: ({ isError, isAbort, isDisconnect }) => {
           if (!isError) recoveries.current = 0;
+          if (!isError && !isAbort && !isDisconnect) onReplySeen?.();
           void queryClient.invalidateQueries({ queryKey: chatKeys.sessions });
           // A finished turn can settle something Home lists as waiting.
           void queryClient.invalidateQueries({ queryKey: homeKeys.dashboard });
@@ -72,6 +87,7 @@ export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args
           if (chatError instanceof SignedOutError) void signOut();
           else if (isRecoverableChatError(chatError))
             void recover().catch(() => undefined);
+          else onRefused?.();
         },
       }),
   );
@@ -297,6 +313,7 @@ export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args
     const isFirst =
       !earlier.hasEarlier && !chat.messages.some((message) => message.role === "user");
     void chat.sendMessage({ text, metadata });
+    onSent?.();
     if (isFirst) onFirstSend?.();
     return true;
   }

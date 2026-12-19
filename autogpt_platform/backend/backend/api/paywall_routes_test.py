@@ -118,6 +118,10 @@ OPEN_WHILE_PAYWALLED = {
     # A phone registers and leaves like a browser's Web Push subscription.
     "DELETE /api/push/devices",
     "POST /api/push/devices",
+    # So do the lock screen tasks it follows: a paywalled account starts no
+    # turn to follow, and one that ends must still be able to leave.
+    "DELETE /api/push/live-activities",
+    "POST /api/push/live-activities",
     "POST /api/push/subscribe",
     "POST /api/push/unsubscribe",
     "GET /api/store/profile",

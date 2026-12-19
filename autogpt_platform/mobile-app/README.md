@@ -25,6 +25,7 @@ An Expo Router app for iOS and Android that talks to the same web app and backen
 - **Marketplace:** "Hire an expert" shows your team first, with an open seat for each area nobody covers, then the experts grouped by area (uncovered areas first) and a search by job or name; hire with the + on a row or from an expert's page (their area, first skills and all skills), and the new expert says hello in their first chat.
 - **Settings:** a native screen reached from your avatar at the bottom of the drawer: your account, your plan (read only), appearance, help and legal links, sign out and delete account. Notifications sets the email briefing, alerts and your time zone (with an offer to use the phone's). Memory shows what Otto knows about your work and its recent memories; forget one, or erase all. "Share usage data" turns usage analytics on or off.
 - **Push:** on a phone, a notification when a reply is ready or something waits on your approval; tapping it opens what it is about. Once you send the first message of a new chat, a sheet says what push is for before the phone asks; it shows only once. Settings → Notifications has a Push group: turn push on or off for this phone, and choose whether the lock screen shows what a message says. If the phone's settings block notifications, the group says so and opens them.
+- **Lock screen and Dynamic Island (iPhone):** once the server has an APNs key (see "Lock screen tasks" below), a task you start from the phone shows on the lock screen and in the Dynamic Island while it runs: who is on it (Otto or the expert, with their picture), the current step ("Step 3 of 5" when Otto keeps a checklist) and how long it has run. When an approval or a question waits it says "Needs you" with an Open chat button; when the task ends it says "Done" with the first line of the reply (or "Didn't finish" or "Stopped"). A tap opens the chat; nothing is approved from the lock screen. With message previews off in Settings it shows only "Working…", "Needs you" and "Done". A reply you watch finish in the app takes the task off the lock screen, unless it waits on you, and signing out takes every task off.
 - **Usage analytics:** Home asks once whether you'll share usage data, and nothing goes to PostHog until you allow it. A build without `EXPO_PUBLIC_POSTHOG_KEY` never asks.
 - **Themes:** light and dark, following the phone's setting.
 
@@ -86,6 +87,15 @@ Push needs a development or store build on a real phone. A simulator gets no pus
 - **Backend:** set `EXPO_PUSH_ACCESS_TOKEN`. Without it the backend sends nothing.
 
 The newest registration owns a phone's token, so the app registers again each time it opens. That way the account signed in on the phone in hand gets its pushes.
+
+### Lock screen tasks (Live Activities)
+
+Needs a development or store build of version 0.4.0 or later on an iPhone with iOS 16.4 or later; Expo Go has none of it. The simulator shows the activity but gets no push token, so there it never moves past "Working…".
+
+- **How it fits together:** `modules/task-activity` is a small local Expo module. When you send a message it starts an ActivityKit activity with a push token and passes the token to `POST /api/push/live-activities` (`src/features/taskActivity/taskActivity.ts`). The backend pushes each step, "Needs you" and the end to that token through APNs, at most once every 5 seconds per task, and forgets the token when the task ends, the chat is deleted or the phone signs out. The app saves the expert's picture to the App Group `group.co.agpt.autogpt.app` for the widget to read.
+- **Widget extension:** `targets/widget` is the app's one widget extension, built by `@bacons/apple-targets` at prebuild. `AutoGPTWidgets.swift` lists every widget and Live Activity in it, one per line; the Live Activity's code is in `TaskActivity*.swift`. `TaskActivityAttributes.swift` has a copy in `modules/task-activity/ios`, since ActivityKit pairs the two by type; a test keeps them the same.
+- **Apple:** the App ID needs the App Group above, and so does `co.agpt.autogpt.app.widget`; EAS sets both up when it manages credentials (`eas credentials`).
+- **Backend:** set `APNS_AUTH_KEY` (the contents of an APNs `.p8` key; `\n` stands for a new line), `APNS_KEY_ID` and `APNS_TEAM_ID`. `APNS_TOPIC` is the app's bundle id, and `APNS_USE_SANDBOX=true` is for a build run from Xcode, whose tokens only Apple's sandbox takes; EAS builds, internal ones included, use Apple's production service. With any of the first three blank the feature is off everywhere: the backend logs once, sends nothing and refuses tokens (`409`), and `GET /api/platform-config` says `live_activities_enabled: false`, so the app starts no activity and registers no token. The app asks again at launch and each time it comes back to the front, so setting the key in an environment turns the feature on with no app release. Signing out still ends any activity on the phone, whatever the switch says.
 
 ### Siri and Shortcuts
 
@@ -185,6 +195,7 @@ CI (`.github/workflows/platform-mobile-app-ci.yml`) runs lint, types and tests o
 - Siri and Shortcuts never send a message by themselves: Send Message opens the chat with the message ready, and you tap send. Any app or web page can open the prompt link, so the app never sends from it.
 - Siri can't take an expert's name in the first sentence ("Message Mina in AutoGPT"); it asks who the message is for. The actions offer the team as the app last loaded it, so open the app once after hiring someone.
 - The Siri and Shortcuts actions are iPhone only; on Android, only the link works.
+- A lock screen task is shown only for tasks started on the phone: a routine, a subtask or a task started on the web never shows. Its step is the tool Otto is using or its checklist, not the full step list the chat shows.
 - Only `http` and `https` links open.
 - Plain HTTP only works in development; release builds need HTTPS.
 - If the server can't be reached for the plan check, the app lets you in; the server still refuses chats and runs for an account with no plan, and the app checks again when it does.
