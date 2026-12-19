@@ -218,10 +218,16 @@ export function formatResetTime(
 // Read the expert again this long after a window rolls over, so the server's
 // clock has passed the reset too.
 const LIMIT_RESET_REFETCH_DELAY_MS = 1_000;
+// The longest the page waits to read again while it still shows a window
+// that has ended.
+const LIMIT_RESET_RETRY_MAX_MS = 60_000;
 
-/** How long until the soonest reset of a daily or 5-hour limit the expert has
- *  set, plus a moment, so its page reads the expert again then and the meter
- *  starts the new window without a reload. False when no such limit is set. */
+/** How long until the page should read the expert again for a daily or
+ *  5-hour limit it has set, so the meter starts the new window without a
+ *  reload: just after the soonest reset. A window already over when its read
+ *  arrived (taken just before the reset, or by a server whose clock is behind
+ *  the browser's) is read again after as long as it has been over, from a
+ *  second up to a minute. False when no such limit is set. */
 export function msUntilLimitReset(
   expert: Expert | null | undefined,
   now = Date.now(),
@@ -231,10 +237,17 @@ export function msUntilLimitReset(
     const resetsAt = getShortWindowSpend(expert, window)?.resetsAt;
     if (!resetsAt) return [];
     const wait = new Date(resetsAt).getTime() - now;
-    return wait > 0 ? [wait] : [];
+    if (Number.isNaN(wait)) return [];
+    if (wait > 0) return [wait + LIMIT_RESET_REFETCH_DELAY_MS];
+    return [
+      Math.min(
+        Math.max(-wait, LIMIT_RESET_REFETCH_DELAY_MS),
+        LIMIT_RESET_RETRY_MAX_MS,
+      ),
+    ];
   });
   if (waits.length === 0) return false;
-  return Math.min(...waits) + LIMIT_RESET_REFETCH_DELAY_MS;
+  return Math.min(...waits);
 }
 
 export type ExpertRosterStatus = "idle" | "working" | "needs-you";

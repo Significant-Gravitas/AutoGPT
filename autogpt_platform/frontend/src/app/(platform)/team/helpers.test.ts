@@ -363,16 +363,38 @@ describe("limit reset times", () => {
     expect(msUntilLimitReset(expert, NOW)).toBe(61 * 1000);
   });
 
-  test("nothing to wait for without a limit, or once its reset has passed", () => {
+  test("nothing to wait for without a limit", () => {
     const unset = { ...makeExpert("a"), daily_resets_at: inMs(60 * 1000) };
-    const passed = {
+    const unreadable = {
       ...makeExpert("a"),
       five_hour_budget: 300,
-      five_hour_resets_at: inMs(-1),
+      five_hour_resets_at: "not a time" as unknown as Date,
     };
     expect(msUntilLimitReset(unset, NOW)).toBe(false);
-    expect(msUntilLimitReset(passed, NOW)).toBe(false);
+    expect(msUntilLimitReset(unreadable, NOW)).toBe(false);
     expect(msUntilLimitReset(null, NOW)).toBe(false);
+  });
+
+  test("a window already over when it was read is read again, sooner the more recently it ended", () => {
+    const endedAgo = (ms: number) => ({
+      ...makeExpert("a"),
+      five_hour_budget: 300,
+      five_hour_resets_at: inMs(-ms),
+    });
+    expect(msUntilLimitReset(endedAgo(1), NOW)).toBe(1000);
+    expect(msUntilLimitReset(endedAgo(5 * 1000), NOW)).toBe(5 * 1000);
+    expect(msUntilLimitReset(endedAgo(60 * 60 * 1000), NOW)).toBe(60 * 1000);
+  });
+
+  test("reads again at the sooner of an ended window's retry and another window's reset", () => {
+    const expert = {
+      ...makeExpert("a"),
+      daily_budget: 1000,
+      daily_resets_at: inMs(-30 * 60 * 1000),
+      five_hour_budget: 300,
+      five_hour_resets_at: inMs(10 * 1000),
+    };
+    expect(msUntilLimitReset(expert, NOW)).toBe(11 * 1000);
   });
 
   test("a reset time shows only while it is still ahead", () => {

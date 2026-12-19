@@ -1488,6 +1488,38 @@ describe("ExpertDetailPage", () => {
     }
   });
 
+  test("a full 5-hour meter whose window ended before its read arrived starts the next one", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      // The server still shows the window that ended a moment ago, full, for
+      // half a second more: the read that loads the page was taken then.
+      const endedAt = Date.now() - 200;
+      server.use(
+        getGetExpertMockHandler(() => {
+          const rolledOver = Date.now() >= endedAt + 700;
+          return {
+            ...maria,
+            five_hour_budget: 500,
+            five_hour_spend: rolledOver ? 0 : 500,
+            five_hour_resets_at: new Date(
+              rolledOver ? endedAt + 5 * 60 * 60 * 1000 : endedAt,
+            ).toISOString() as unknown as Date,
+          };
+        }),
+      );
+      render(<ExpertDetailPage />);
+      expect(await screen.findByText("$5 / $5")).toBeDefined();
+
+      // No reload, focus or click: the page reads the expert again shortly.
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+
+      expect(await screen.findByText("$0 / $5")).toBeDefined();
+      expect(screen.getByText(/5-hour · resets at/)).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("the budget dialog says when the current 5-hour window ends", async () => {
     server.use(
       getGetExpertMockHandler(() => ({
