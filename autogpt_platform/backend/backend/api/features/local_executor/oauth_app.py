@@ -11,6 +11,8 @@ here, and ``GET /api/oauth/admin/local-executor`` holds a deployment's row to it
 """
 
 import asyncio
+import functools
+import os
 import secrets
 import uuid
 from typing import Literal
@@ -68,7 +70,18 @@ def is_local_pc_app(client_id: str) -> bool:
     other app gets the page that names the app and lists what it asks for,
     and the OAuth routes don't take its row for a self-registered app when it
     has no owner."""
-    return client_id == ChatConfig().local_pc_executor_oauth_client_id
+    return client_id == _local_pc_client_id(
+        os.environ.get("CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID")
+    )
+
+
+# Building ChatConfig reads the environment and the .env file (about 75 ms),
+# and the OAuth routes ask is_local_pc_app about every app with no owner
+# they look up, more than once a request. So the ID is read once for each
+# value its variable takes, and a test that sets the variable reads its own.
+@functools.lru_cache(maxsize=8)
+def _local_pc_client_id(variable: str | None) -> str:
+    return ChatConfig().local_pc_executor_oauth_client_id
 
 
 async def ensure_local_executor_oauth_app(
