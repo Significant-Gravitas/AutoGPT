@@ -9,6 +9,7 @@ from backend.util.file import (
     check_total_file_size,
     store_media_file,
 )
+from backend.util.request import ResponseTooLargeError
 
 from .schema import Schema
 
@@ -180,6 +181,7 @@ async def normalize_output(
 ) -> Schema:
     _check_structure(output)
     saved: dict[str, str] = {}
+    oversized: set[str] = set()
 
     async def visit(value: Any, field: Schema) -> Any:
         if isinstance(value, dict):
@@ -204,25 +206,38 @@ async def normalize_output(
             )
             and ";base64," in value[:128]
         )
-        if not inline and not value.startswith("https://"):
-            return value
-        host = "" if inline else urlsplit(value).hostname or ""
-        if (
-            not inline
-            and not _media_format(field, ("uri", "url"))
-            and not any(
+        if not inline:
+            if not value.startswith("https://") or value in oversized:
+                return value
+            try:
+                host = urlsplit(value).hostname
+            except ValueError:
+                return value
+            if not host:
+                return value
+            if not _media_format(field, ("uri", "url")) and not any(
                 host == domain or host.endswith("." + domain)
                 for domain in ("replicate.delivery", "fal.media")
-            )
-        ):
-            return value
+            ):
+                return value
         if value not in saved:
-            saved[value] = await save(value)
+            try:
+                saved[value] = await save(value)
+            except ResponseTooLargeError:
+                if inline:
+                    raise
+                oversized.add(value)
+                return value
         return saved[value]
 
     data = await visit(output, schema)
     result: Schema = {"data": data, "files": list(saved.values())}
-    if isinstance(data, str) and not saved:
+    if oversized:
+        result["delivery_warning"] = (
+            "Some files exceeded the workspace size limit and were not saved. "
+            "Their original links are in the result and may expire."
+        )
+    if isinstance(data, str) and not saved and not oversized:
         result["text"] = data
     elif isinstance(data, dict) and isinstance(data.get("text"), str):
         result["text"] = data["text"]

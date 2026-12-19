@@ -8,6 +8,7 @@ from backend.copilot.model_catalog import handoff, jobs, reservations, settlemen
 from backend.integrations.credentials_store import (
     replicate_credentials,
 )
+from backend.util.request import ResponseTooLargeError
 
 from ._model_catalog_fixtures import INPUT_SCHEMA, OUTPUT_SCHEMA, PREPARE
 from ._model_catalog_fixtures import catalog_service as catalog_service
@@ -96,6 +97,39 @@ async def test_incomplete_billing_stays_pending_after_grace(
     assert service.wallet.debits == [21, -12]
     assert 0 < await service.store.ttl(key) <= jobs.JOB_TTL
     assert not await service.store.zcard(jobs.PENDING)
+
+
+async def test_oversized_download_preserves_the_rest_of_the_result(
+    service, monkeypatch
+):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state = "COMPLETED"
+    respond = service.respond
+    movie = "https://cdn.fal.media/movie.mp4"
+    text = "https://[docs]/page"
+
+    def completed(request):
+        if request.url.path.endswith("/requests/abc"):
+            return {
+                "text": text,
+                "video": {"url": movie},
+                "preview": "https://cdn.fal.media/preview.png",
+            }
+        return respond(request)
+
+    monkeypatch.setattr(service, "respond", completed)
+    service.stored.side_effect = [ResponseTooLargeError(100), "workspace://preview"]
+    result = await service.run(action="status", request_id=token)
+    assert result["text"] == text
+    assert result["data"]["video"]["url"] == movie
+    assert result["files"] == ["workspace://preview"]
+    assert "size limit" in result["delivery_warning"]
+    assert result["credits_charged"] == 15 and not await service.store.zcard(
+        jobs.PENDING
+    )
+    assert await service.run(action="status", request_id=token) == result
+    assert service.stored.await_count == 2
 
 
 async def test_billing_settles_while_workspace_is_full(service):
