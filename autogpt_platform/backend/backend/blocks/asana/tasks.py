@@ -92,43 +92,23 @@ class AsanaCreateTaskBlock(Block):
                 ("task", TEST_TASK),
                 ("url", TEST_TASK.permalink_url),
             ],
-            test_mock={
-                "create": lambda credentials, fields, section_id: (TEST_TASK, "")
-            },
+            test_mock={"create": lambda credentials, fields: TEST_TASK},
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     @staticmethod
     async def create(
-        credentials: AsanaCredentials, fields: dict[str, Any], section_id: str
-    ) -> tuple[AsanaTask, str]:
-        """The new task, and why it is not in the section if the move failed."""
-        client = AsanaClient(credentials)
-        task = await client.create_task(fields)
-        if not section_id:
-            return task, ""
-        try:
-            await client.add_task_to_section(section_id, task.gid)
-        # The task exists by now, so any failure must still hand back its ID.
-        except Exception as e:
-            return task, str(e) or type(e).__name__
-        return task, ""
+        credentials: AsanaCredentials, fields: dict[str, Any]
+    ) -> AsanaTask:
+        return await AsanaClient(credentials).create_task(fields)
 
     async def run(
         self, input_data: Input, *, credentials: AsanaCredentials, **kwargs
     ) -> BlockOutput:
-        task, not_moved = await self.create(
-            credentials, create_task_fields(input_data), input_data.section_id
-        )
+        task = await self.create(credentials, create_task_fields(input_data))
         yield "task_id", task.gid
         yield "task", task
         yield "url", task.permalink_url
-        if not_moved:
-            yield "error", (
-                f"Created task {task.gid} ({task.permalink_url}), but could not put "
-                f"it in section {input_data.section_id}: {not_moved.rstrip('.')}. "
-                "Move it there in Asana; running this block again makes a second task."
-            )
 
 
 def create_task_fields(data: AsanaCreateTaskBlock.Input) -> dict[str, Any]:
@@ -137,14 +117,18 @@ def create_task_fields(data: AsanaCreateTaskBlock.Input) -> dict[str, Any]:
         raise ValueError("Give a project ID or a workspace ID for the new task.")
     if data.section_id and not data.project_id:
         raise ValueError("A section belongs to a project: give its project ID too.")
-    if data.section_id:
-        # The move into the section comes after the create, so check its ID first.
-        checked_gid(data.section_id)
     fields = task_fields(data.name, data.notes, data.assignee, data.due_on)
     if data.project_id:
         fields["projects"] = [data.project_id]
     else:
         fields["workspace"] = data.workspace_id
+    if data.section_id:
+        # In the create itself: Asana refuses a section of another project
+        # ("Section must be in project"), where a move afterwards would add
+        # the task to that project too.
+        fields["memberships"] = [
+            {"project": data.project_id, "section": checked_gid(data.section_id)}
+        ]
     return fields
 
 

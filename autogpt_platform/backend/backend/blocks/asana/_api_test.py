@@ -374,29 +374,37 @@ def test_a_task_with_nowhere_to_go_is_refused(fields, reason):
         create_task_fields(_create_input(**fields))
 
 
-@pytest.mark.parametrize(
-    "move_reply, error_start",
-    [
-        (_response(200, {"data": {}}), None),
-        (_response(404, {"data": {}}), "Created task t1 ("),
-        (TimeoutError(), "Created task t1 ("),
-    ],
-    ids=["moved", "move-refused-keeps-the-task", "move-timed-out"],
-)
-async def test_a_new_task_with_a_section_is_moved_into_it(move_reply, error_start):
+async def test_a_new_task_goes_into_its_section_in_the_create_itself():
+    """One request: Asana refuses a section of another project there, where a
+    move afterwards would add the task to that project too."""
     client, request = _client(
-        _response(201, {"data": {"gid": "t1", "name": "Chase the quote"}}),
-        move_reply,
+        _response(201, {"data": {"gid": "t1", "name": "Chase the quote"}})
     )
 
     outputs = await _create(client, project_id="201", section_id="301")
 
-    assert outputs["task_id"] == "t1"
-    assert ("error" in outputs) == (error_start is not None)
-    assert outputs.get("error", "").startswith(error_start or "")
-    move = request.await_args_list[1]
-    assert move.args == ("POST", f"{API}/sections/301/addTask")
-    assert move.kwargs["json"] == {"data": {"task": "t1"}}
+    assert outputs == {
+        "task_id": "t1",
+        "task": outputs["task"],
+        "url": outputs["url"],
+    }
+    (call,) = request.await_args_list
+    assert call.args == ("POST", f"{API}/tasks")
+    assert call.kwargs["json"]["data"]["projects"] == ["201"]
+    assert call.kwargs["json"]["data"]["memberships"] == [
+        {"project": "201", "section": "301"}
+    ]
+
+
+async def test_a_section_of_another_project_fails_with_asanas_reason():
+    client, request = _client(
+        _response(400, {"errors": [{"message": "Section must be in project"}]})
+    )
+
+    with pytest.raises(AsanaError, match="Section must be in project"):
+        await _create(client, project_id="201", section_id="999")
+
+    request.assert_awaited_once()
 
 
 async def _create(client: AsanaClient, **fields) -> dict:
