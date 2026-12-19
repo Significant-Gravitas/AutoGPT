@@ -652,7 +652,7 @@ def _stub_boundaries(mocker: pytest_mock.MockerFixture) -> _World:
         ),
     )
 
-    async def release_slot(*_) -> None:
+    async def release_slot(*_, **__) -> None:
         world.chat_status = "idle"
 
     mocker.patch.object(stream_registry, "release_turn_slot", new=release_slot)

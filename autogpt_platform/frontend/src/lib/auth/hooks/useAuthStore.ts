@@ -663,7 +663,6 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
 useAuthStore.subscribe((state, previousState) => {
   if (previousState.user && previousState.user.id !== state.user?.id) {
     resetAnalyticsIdentity();
-    clearCopilotCompletedSessions();
     getQueryClient().clear();
     // Another account took over. A dropped session keeps its drafts for the
     // same person signing back in; a draft is only ever restored for the
@@ -710,15 +709,4 @@ function clearAccountDraftsQuietly(outgoingOwnerId?: string) {
   clearAccountDrafts(outgoingOwnerId).catch((error) => {
     console.debug("Couldn't clear unsaved drafts:", error);
   });
-}
-
-// Loaded lazily: the copilot store pulls in React hooks the auth store
-// otherwise has no reason to load.
-function clearCopilotCompletedSessions() {
-  if (typeof window === "undefined") return;
-  import("@/app/(platform)/copilot/store")
-    .then(({ useCopilotUIStore }) =>
-      useCopilotUIStore.getState().clearAllCompletedSessions(),
-    )
-    .catch(() => {});
 }
