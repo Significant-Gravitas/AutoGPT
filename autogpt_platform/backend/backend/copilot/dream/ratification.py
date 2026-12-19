@@ -36,6 +36,7 @@ from backend.copilot.graphiti.guarded_writes import (
     WriteOutcome,
     supersede_unless_recalled,
 )
+from backend.copilot.graphiti.recall import awaits_the_user_predicate
 from backend.copilot.graphiti.recall_stamp import RecallProtection, stamp_recalls
 from backend.copilot.graphiti.scope import HIT_TRACKER_KEY_PREFIX, MemoryScope
 
@@ -50,6 +51,10 @@ from .recall_guard import DemotionGuard
 logger = logging.getLogger(__name__)
 
 UNRATIFIED_REASON = "unratified"
+
+# A tentative fact that only the user stating it can ratify: one taken from
+# the assistant's own replies. Recalls and the sweep pass it by.
+_AWAITS_THE_USER = awaits_the_user_predicate("e")
 
 # Re-export so callers (scheduler wrapper, warm-context retrieval, the
 # nightly batch fan-out) only have to know one module name.
@@ -254,6 +259,7 @@ async def _process_edge(
         protection=protection,
         user_id=scope.owner_user_id,
         expected_status="tentative",
+        spare_awaiting_user=True,
     )
     if outcome is WriteOutcome.CHANGED:
         result.superseded_count += 1
@@ -282,11 +288,14 @@ async def _list_tentative_edges(
     """Return ``status='tentative'`` edges with their uuid and created_at.
 
     Excludes edges that are already retracted (``expired_at IS NOT NULL``)
-    so an edge demoted by a parallel operation isn't ratified back to life.
+    so an edge demoted by a parallel operation isn't ratified back to life,
+    and the ones awaiting the user (``_AWAITS_THE_USER``), which the sweep
+    neither promotes nor retires.
     """
-    query = """
+    query = f"""
     MATCH ()-[e:RELATES_TO]->()
     WHERE e.status = 'tentative' AND e.expired_at IS NULL
+      AND NOT {_AWAITS_THE_USER}
     RETURN e.uuid AS uuid, e.created_at AS created_at
     """
     result = await driver.execute_query(query)
@@ -365,26 +374,24 @@ async def try_ratify_on_hit(
     return result
 
 
-async def _promote_if_tentative(driver: GraphDriver, edge_uuid: str) -> WriteOutcome:
+async def _promote_if_tentative(
+    driver: GraphDriver, edge_uuid: str, *, restated: bool = False
+) -> WriteOutcome:
     """Flip a still-tentative, unexpired edge to ``status='active'`` with a
     ``ratified_at`` stamp: ``CHANGED`` when it did, ``UNMATCHED`` when the
     edge is no longer one to promote, and ``UNKNOWN`` when the write raised
     (logged; it may have committed, never arrived, or still land).
 
-    The one promotion write, for the hit hook and the nightly sweep alike.
+    The one promotion write, for the hit hook, the nightly sweep and a
+    user's restatement (``restated``) alike. Only a restatement promotes an
+    edge awaiting the user (``_AWAITS_THE_USER``).
     The guard makes a repeat hit on an active edge a no-op (its first
     ``ratified_at`` stays) and keeps a forget that lands between the sweep's
     listing and this write: a retracted or forgotten edge is never made
     active again.
     ``now`` comes from Python: FalkorDB has no no-arg ``datetime()``.
     """
-    query = """
-    MATCH ()-[e:RELATES_TO {uuid: $uuid}]->()
-    WHERE e.status = 'tentative' AND e.expired_at IS NULL
-      AND e.forgotten_at IS NULL
-    SET e.status = 'active', e.ratified_at = $now
-    RETURN e.uuid AS uuid
-    """
+    query = _PROMOTE_RESTATED_QUERY if restated else _PROMOTE_RECALLED_QUERY
     try:
         result = await driver.execute_query(
             query, uuid=edge_uuid, now=datetime.now(timezone.utc).isoformat()
@@ -398,6 +405,23 @@ async def _promote_if_tentative(driver: GraphDriver, edge_uuid: str) -> WriteOut
         return WriteOutcome.UNKNOWN
     records = result[0] if result else []
     return WriteOutcome.CHANGED if records else WriteOutcome.UNMATCHED
+
+
+_PROMOTE_RESTATED_QUERY = """
+MATCH ()-[e:RELATES_TO {uuid: $uuid}]->()
+WHERE e.status = 'tentative' AND e.expired_at IS NULL
+  AND e.forgotten_at IS NULL
+SET e.status = 'active', e.ratified_at = $now
+RETURN e.uuid AS uuid
+"""
+
+_PROMOTE_RECALLED_QUERY = f"""
+MATCH ()-[e:RELATES_TO {{uuid: $uuid}}]->()
+WHERE e.status = 'tentative' AND e.expired_at IS NULL
+  AND e.forgotten_at IS NULL AND NOT {_AWAITS_THE_USER}
+SET e.status = 'active', e.ratified_at = $now
+RETURN e.uuid AS uuid
+"""
 
 
 # Local indirection so tests can mock ``_get_hit_count`` on this module

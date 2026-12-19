@@ -46,7 +46,7 @@ from graphiti_core.search.search_utils import DEFAULT_MIN_SCORE
 from backend.copilot.dream.ratification_hits import record_memory_hit
 
 from .client import get_graphiti_client
-from .memory_model import MemoryStatus
+from .memory_model import DERIVED_FROM_FINDING, MemoryStatus
 from .scope import MemoryScope
 
 # The ``expiration_reason`` a user's forget records (``recall_forget.retract``).
@@ -82,6 +82,13 @@ def live_fact_predicate(alias: str = "e", *, include_tentative: bool = True) -> 
         f"{alias}.expired_at IS NULL AND {alias}.forgotten_at IS NULL"
         f" AND ({alias}.status IS NULL OR {alias}.status IN [{statuses}])"
     )
+
+
+def awaits_the_user_predicate(alias: str = "e") -> str:
+    """As a Cypher boolean on edge ``alias``: a fact only the user stating it
+    may ratify (``memory_model.DERIVED_FROM_FINDING``). A recall or the
+    ratification sweep neither promotes nor retires one."""
+    return f"coalesce({alias}.derived_from = '{DERIVED_FROM_FINDING}', false)"
 
 
 def is_live(fact: EntityEdge, *, include_tentative: bool = True) -> bool:

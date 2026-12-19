@@ -289,6 +289,34 @@ class TestExpectedStatus:
         )
 
         assert driver.execute_query.call_args.kwargs["expected_status"] is None
+        assert driver.execute_query.call_args.kwargs["spare_awaiting_user"] is False
+
+    @pytest.mark.asyncio
+    async def test_a_fact_awaiting_the_user_can_be_spared_in_the_statement(
+        self,
+    ) -> None:
+        """The ratification sweep's write re-checks the finding label itself,
+        so a fact labelled after the sweep listed it is not retired."""
+        driver = AsyncMock()
+        driver.execute_query.return_value = ([], None, None)
+
+        await supersede_unless_recalled(
+            driver,
+            ["finding-1"],
+            reason="unratified",
+            new_status="superseded",
+            group_id="user_x",
+            protection=RecallProtection(),
+            expected_status="tentative",
+            spare_awaiting_user=True,
+        )
+
+        query = driver.execute_query.call_args.args[0]
+        assert (
+            "AND NOT ($spare_awaiting_user AND "
+            "coalesce(e.derived_from = 'finding', false))"
+        ) in query
+        assert driver.execute_query.call_args.kwargs["spare_awaiting_user"] is True
 
 
 class TestLiveFactUuids:
