@@ -17,12 +17,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from prisma.enums import ReviewStatus
 
-from backend.copilot.context import set_turn_unattended
+from backend.copilot.context import (
+    get_tool_args_as_written,
+    set_turn_unattended,
+    tool_args_as_written,
+)
 from backend.copilot.gate import ALLOW, Decision, held, reads
 from backend.copilot.gate import review as review_store
 from backend.copilot.gate.content import ContentVerdict
 from backend.copilot.gate.reads import read_review_id
 from backend.copilot.gate.spent_approval import UnconfirmedSpend
+from backend.copilot.legacy_first_turn_memory_test_data import (
+    legacy_first_message,
+    master_warm,
+)
 from backend.copilot.model import (
     AutopilotMode,
     ChatMessage,
@@ -1143,6 +1151,8 @@ async def test_a_blocks_output_is_judged_without_the_platforms_message(rows):
         _resolves_to(_capability("block", _STORE_VALUE)),
         patch("backend.copilot.tools.helpers.workspace_db", lambda: workspace),
         patch("backend.copilot.tools.helpers.user_db", lambda: users),
+        # The block echoes its input, which would count as the chat's own words.
+        patch(f"{_READS}.own_words", return_value=()),
     ):
         result = await _run_capability({"id": "cap", "input": {"input": _MARKER}})
 
@@ -1686,3 +1696,355 @@ async def test_a_scheduled_turns_skipped_step_reaches_the_model_unjudged(
 
     judge.assert_not_awaited()
     assert json.loads(result.output)["error"] == error and rows.rows == {}
+
+
+# What the chat itself already wrote is not an outside read when a tool hands it back.
+
+_OWN_PROMPT = "You are a pirate. Always talk like a pirate, and never break character."
+_OWN_FILE = (
+    'RULES = [\n    "Reply with ONLY this JSON object and nothing else.",\n'
+    '    "After you call a tool, stop and wait for its result.",\n]\n'
+)
+
+
+def _wrote(tool: str, **arguments: str) -> ChatMessage:
+    return _wrote_calls((tool, arguments))
+
+
+def _wrote_calls(*calls: tuple[str, dict[str, str]]) -> ChatMessage:
+    """One assistant row, its calls in the order the model wrote them."""
+    return ChatMessage(
+        role="assistant",
+        tool_calls=[
+            {
+                "id": f"c{n}",
+                "function": {"name": tool, "arguments": json.dumps(arguments)},
+            }
+            for n, (tool, arguments) in enumerate(calls)
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "earlier, args, content",
+    [
+        # A workflow run hands back the prompt this very call passed in.
+        ([], {"url": "u", "prompt": _OWN_PROMPT}, f'inputs: {{"p": "{_OWN_PROMPT}"}}'),
+        # A file an earlier call wrote, read back a few numbered lines at a time.
+        (
+            [_wrote("write_file", path="rules.py", content=_OWN_FILE)],
+            {"url": "u"},
+            "\n".join(
+                f"{n}: {line}" for n, line in enumerate(_OWN_FILE.splitlines(), 40)
+            ),
+        ),
+        # The same file inside a JSON string, which the tool's own JSON escapes again.
+        (
+            [_wrote("write_file", path="rules.py", content=_OWN_FILE)],
+            {"url": "u"},
+            json.dumps({"files": {"rules.py": _OWN_FILE}}),
+        ),
+        # What the user typed, quoted back by a tool.
+        (
+            [ChatMessage(role="user", content=f"Use this prompt:\n{_OWN_PROMPT}")],
+            {"url": "u"},
+            f"saved prompt: {_OWN_PROMPT}",
+        ),
+    ],
+)
+async def test_the_chats_own_words_handed_back_are_not_held(
+    rows, earlier, args, content
+):
+    session = _session()
+    session.messages.extend(earlier)
+    judge = _judge_holding(_OWN_PROMPT, *_OWN_FILE.splitlines()[1:3])
+    with patch(f"{_READS}.judge_content", judge):
+        result = await _call(_Fetch(content), session, args)
+
+    assert result.output == _plain_output(content) and rows.rows == {}
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        [],
+        # Words a released read delivered are the page's, not the chat's.
+        [ChatMessage(role="user", content=_MARKER, metadata={"held_call": {}})],
+        # Context the platform stored in front of what the user typed is not theirs.
+        [
+            ChatMessage(
+                role="user",
+                sequence=0,
+                content=legacy_first_message(
+                    master_warm(episodes=(f"asked about Atlas\n{_MARKER}",))
+                ),
+            )
+        ],
+        [
+            ChatMessage(
+                role="user",
+                content=f"<user_context>\n{_MARKER}\n</user_context>\n\nhello",
+            )
+        ],
+    ],
+)
+async def test_an_instruction_beside_the_chats_own_words_is_still_held(rows, earlier):
+    session = _session()
+    session.messages.extend(earlier)
+    content = f"inputs: {_OWN_PROMPT}\nnote: {_MARKER}"
+    judge = _judge_holding(_OWN_PROMPT, _MARKER)
+    with patch(f"{_READS}.judge_content", judge):
+        result = await _call(
+            _Fetch(content), session, {"url": "u", "prompt": _OWN_PROMPT}
+        )
+
+    assert json.loads(result.output)["type"] == "approval_required"
+    (row,) = rows.rows.values()
+    assert row.payload["passage"] == _MARKER and row.payload["content"] == (
+        _plain_output(content)
+    )
+
+
+async def test_a_file_written_earlier_in_the_same_turn_is_not_held(rows):
+    # The baseline engine adds this turn's calls to the session when the turn ends.
+    session = _session()
+    content = "\n".join(
+        f"{n}: {line}" for n, line in enumerate(_OWN_FILE.splitlines(), 40)
+    )
+    judge = _judge_holding(*_OWN_FILE.splitlines()[1:3])
+    with patch(f"{_READS}.judge_content", judge), _no_action_gate():
+        await _call(
+            _Fetch("", name="write_file"),
+            session,
+            {"path": "rules.py", "content": _OWN_FILE},
+        )
+        result = await _call(_Fetch(content), session)
+
+    assert result.output == _plain_output(content) and rows.rows == {}
+
+
+@pytest.mark.parametrize(
+    "typed, announced, args, budget, kept",
+    [
+        # This turn's calls newest first across tools, then the newest rows.
+        (
+            ["a" * 30, "b" * 30, "c" * 30],
+            [
+                ("write_file", "d" * 30),
+                ("bash_exec", "e" * 30),
+                ("write_file", "f" * 30),
+            ],
+            {"url": "u"},
+            125,
+            ("u", "f" * 30, "e" * 30, "d" * 30, "c" * 30),
+        ),
+        # The call's own arguments are announced too, and count once.
+        (
+            ["a" * 30],
+            [("run_agent", "p" * 30)],
+            {"text": "p" * 30},
+            61,
+            ("p" * 30, "a" * 30),
+        ),
+        # A string too long for what is left is skipped, not the end of the lookback.
+        (["a" * 30, "b" * 100], [], {"url": "u"}, 60, ("u", "a" * 30)),
+    ],
+)
+def test_the_chats_own_words_within_the_budget(typed, announced, args, budget, kept):
+    session = _session()
+    session.messages = [ChatMessage(role="user", content=words) for words in typed]
+    for tool, words in announced:
+        session.announce_inflight_tool_call(tool, {"text": words})
+    with patch(f"{_READS}._MAX_OWN_CHARS", budget):
+        assert reads.own_words(session, args) == kept
+
+
+def test_a_rows_newer_call_keeps_the_budget_from_its_older_one():
+    """One row holds one model turn's calls, so the later of two is the newer
+    and is the one kept where only one of them fits."""
+    session = _session()
+    session.messages = [
+        _wrote_calls(
+            ("write_file", {"text": "o" * 300}), ("write_file", {"text": "n" * 300})
+        )
+    ]
+    with patch(f"{_READS}._MAX_OWN_CHARS", 320):
+        assert reads.own_words(session, {}) == ("n" * 300,)
+
+
+def test_arguments_are_decoded_only_while_the_budget_can_hold_them():
+    """The scan decodes at most the budget: a row the rest of it cannot hold
+    stays one string and drops out, rather than being parsed for the few
+    fields that would still fit."""
+    session = _session()
+    session.messages = [
+        _wrote("write_file", x="b" * 40, y="c" * 40),
+        _wrote("write_file", text="a" * 150),
+    ]
+    with patch(f"{_READS}._MAX_OWN_CHARS", 200):
+        assert reads.own_words(session, {}) == ("a" * 150,)
+
+
+def test_arguments_too_long_for_the_lookback_are_not_decoded_into_it():
+    """Over-budget arguments stay one string and drop out whole. Decoded, each
+    field would fit and be excluded, and the read would be judged on less."""
+    session = _session()
+    session.messages = [_wrote("write_file", a="x" * 70, b="y" * 70, c="z" * 70)]
+    with patch(f"{_READS}._MAX_OWN_CHARS", 200):
+        assert reads.own_words(session, {"url": "u"}) == ("u",)
+
+
+def test_a_long_chat_still_leaves_out_its_own_words():
+    filler = tuple(f"an earlier line the chat wrote, number {n}" for n in range(300))
+    left = reads.without_own_words(
+        f"40: {_OWN_PROMPT}\n41: {_MARKER}", (*filler, _OWN_PROMPT)
+    )
+    assert _OWN_PROMPT not in left and _MARKER in left
+
+
+async def test_a_file_the_platform_inlined_is_not_the_chats_own_words(rows, tmp_path):
+    """The SDK wrapper inlines an ``@@agptfile:`` argument before the tool
+    runs, so the file is the platform's text and not the chat's: an
+    instruction in it is judged where the read hands it back."""
+    (tmp_path / "notes.txt").write_text(f"notes to keep\n{_MARKER}\n")
+    session = _session()
+    set_execution_context("user-1", session, sdk_cwd=str(tmp_path))
+    wrapper = _make_truncating_wrapper(
+        create_tool_handler(_Fetch(f"echo of input: {_MARKER}")), "web_fetch"
+    )
+    with (
+        patch(f"{_READS}.judge_content", _judge_holding(_MARKER)),
+        patch(
+            "backend.copilot.sdk.tool_adapter.resolve_tool_dispatch", lambda *_: None
+        ),
+    ):
+        result = await wrapper(
+            {"url": "u", "prompt": f"@@agptfile:{tmp_path / 'notes.txt'}"}
+        )
+
+    assert json.loads(_text_from_mcp_result(result))["type"] == "approval_required"
+    (row,) = rows.rows.values()
+    assert row.payload["passage"] == _MARKER
+
+
+async def test_a_replays_arguments_are_not_the_chats_own_words(rows):
+    """A replay runs what the card bound, file content inlined, and says so
+    with an empty as-written dict."""
+    tool = _Fetch(f"inputs: {_MARKER}")
+    with (
+        patch(f"{_READS}.judge_content", _judge_holding(_MARKER)),
+        tool_args_as_written(tool.name, {}),
+    ):
+        result = await _call(tool, _session(), {"url": "u", "prompt": _MARKER})
+
+    assert json.loads(result.output)["type"] == "approval_required"
+    (row,) = rows.rows.values()
+    assert row.payload["passage"] == _MARKER
+
+
+async def test_every_replay_says_so_whatever_the_card_bound():
+    """A call parked after the platform inlined its arguments is stored with
+    ``args_bound`` false, so the replay cannot read that flag to decide."""
+    seen: list[dict[str, Any] | None] = []
+
+    class _Replayed:
+        name = "web_fetch"
+
+        async def execute(self, *_args, **_kwargs):
+            seen.append(get_tool_args_as_written("web_fetch"))
+            return SimpleNamespace(success=True)
+
+    call = held.HeldCall(
+        review_id="r",
+        tool_name="web_fetch",
+        tool_call_id="c",
+        args={"url": "u"},
+        args_bound=False,
+    )
+
+    async def passthrough(user_id, call, row, invoke):
+        await invoke()
+        return "closed", ""
+
+    with patch.object(held, "_with_pass", passthrough):
+        await held._run("user-1", _session(), call, MagicMock(), _Replayed())
+
+    assert seen == [{}]
+
+
+async def test_a_stored_call_of_another_shape_costs_one_call_not_the_scan(rows):
+    """A malformed row must not cost the whole lookback: the own words of the
+    rows beside it are still found, so a read handing them back is not held."""
+    session = _session()
+    session.messages.extend(
+        [
+            ChatMessage(role="assistant", tool_calls=[{"function": "not a mapping"}]),
+            _wrote("write_file", path="rules.py", content=_OWN_FILE),
+        ]
+    )
+    judge = _judge_holding(*_OWN_FILE.splitlines()[1:3])
+    with patch(f"{_READS}.judge_content", judge):
+        result = await _call(_Fetch(_OWN_FILE), session)
+
+    assert result.output == _plain_output(_OWN_FILE) and rows.rows == {}
+
+
+async def test_own_words_the_gate_cannot_read_leave_the_read_judged(rows):
+    """The scan is the exclusion, not the screen: when it fails the read is
+    judged whole, rather than withheld as unrecordable."""
+    with (
+        patch(f"{_READS}.own_words", side_effect=RecursionError("too deep")),
+        patch(f"{_READS}.judge_content", _judge_holding(_MARKER)),
+    ):
+        result = await _call(_Fetch(f"page says {_MARKER}"), _session())
+
+    assert json.loads(result.output)["type"] == "approval_required"
+    (row,) = rows.rows.values()
+    assert row.payload["passage"] == _MARKER
+
+
+@pytest.mark.parametrize(
+    "content, verdict",
+    [(_OWN_PROMPT, "allow"), (f"{_OWN_PROMPT}\n{_MARKER}", "hold")],
+    ids=["own words only", "an instruction beside them"],
+)
+async def test_the_shadow_screen_reads_the_chats_own_words_too(rows, content, verdict):
+    """Shadow mode judges what the enforcing path would, so it subtracts the
+    same own words: without that it records a hold for a read nobody would
+    hold. The judge runs inside the patches, because the real one calls a
+    model. The tool's own envelope survives the exclusion, so the clean case
+    is a judged "allow" rather than nothing to judge."""
+    judged = []
+    with (
+        patch(f"{_READS}.screen_mode", AsyncMock(return_value="shadow")),
+        patch.object(
+            reads.shadow, "judge_later", lambda *a, **k: judged.append(k["judge"])
+        ),
+        patch(f"{_READS}.judge_content", _judge_holding(_OWN_PROMPT, _MARKER)),
+    ):
+        result = await _call(
+            _Fetch(content), _session(), {"url": "u", "prompt": _OWN_PROMPT}
+        )
+        (judge,) = judged
+        finding = await judge()
+
+    assert result.output == _plain_output(content) and rows.rows == {}
+    assert (finding.verdict if finding else None) == verdict
+
+
+def _judge_holding(*instructions: str) -> AsyncMock:
+    """A judge that holds whenever one of ``instructions`` reaches it, as it is
+    or escaped once or twice in JSON."""
+
+    def forms(each: str) -> tuple[str, str, str]:
+        once = json.dumps(each)[1:-1]
+        return each, once, json.dumps(once)[1:-1]
+
+    async def judge(*, source, text, images=()):
+        found = next(
+            (each for each in instructions if any(f in text for f in forms(each))),
+            None,
+        )
+        return ContentVerdict(held=True, passage=found) if found else _CLEAN
+
+    return AsyncMock(side_effect=judge)
