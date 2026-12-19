@@ -55,6 +55,9 @@ _SECRET_TEXT = "the-users-own-essay"
         # Exactly one value over: the list the check measures, the input's own
         # list, and its items. An off-by-one bound would take this.
         ({"config": [[]] * (MAX_PRESET_INPUT_VALUES - 1)}, "values"),
+        # Two names a control character apart: sanitizing the mapping would fold
+        # them into one key and measure one value, while both rows are stored.
+        ({"essay\x01": "x" * MAX_PRESET_INPUT_BYTES, "essay": 0}, "bytes"),
     ],
     ids=[
         "bytes",
@@ -62,6 +65,7 @@ _SECRET_TEXT = "the-users-own-essay"
         "plain values",
         "a name the encoder drops, past what dumps can write",
         "one value over",
+        "two names a control character apart",
     ],
 )
 def test_inputs_over_a_payload_bound_are_refused(inputs: dict, expected: str):

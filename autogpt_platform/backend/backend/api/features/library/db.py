@@ -2990,9 +2990,9 @@ def check_preset_inputs(entries: Mapping[str, object], *, user_id: str) -> None:
     """The bounds on what one preset's inputs may be: how many, how big, and how
     many JSON values they hold."""
     check_preset_input_count(entries)
-    # Measured on the serialization the rows store, which `SafeJson` builds with
-    # `sanitize_json`, so no key, depth or type can be bounded and stored apart.
-    stored = sanitize_json(dict(entries))
+    # Row by row, as stored: each value through `SafeJson`'s own `sanitize_json`,
+    # under the name as given, which sanitizing the mapping folds together.
+    stored = {name: sanitize_json(value) for name, value in entries.items()}
     payload_bytes = len(
         json.dumps(stored, ensure_ascii=False, separators=(",", ":")).encode()
     )
