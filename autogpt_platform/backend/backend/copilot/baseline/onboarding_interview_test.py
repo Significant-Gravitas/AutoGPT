@@ -951,7 +951,7 @@ async def test_an_interview_follow_up_turn_reads_and_writes_no_memory(
 
     sent = await _run_turn(monkeypatch, _session(kind))
 
-    assert (get_graphiti_supplement().strip() in sent.system) is memory_on
+    assert (get_graphiti_supplement("autopilot").strip() in sent.system) is memory_on
     assert calls.follow_up_gate == [memory_on]
     assert calls.ingest.called is memory_on
 
