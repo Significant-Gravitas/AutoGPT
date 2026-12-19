@@ -24,7 +24,7 @@ from backend.util.file import separate_exec_files
 from backend.util.request import HTTPClientError, HTTPServerError
 
 from .costs import credits
-from .media import normalize_output, save_output
+from .media import ModelDataTooComplex, normalize_output, save_output
 from .providers import Catalog, Prediction, Provider
 from .schema import Schema
 
@@ -203,6 +203,9 @@ async def _deliver(
                 receipt.result.update(
                     await normalize_output(output, receipt.outputs, save)
                 )
+    except ModelDataTooComplex as exc:
+        receipt.delivery_pending = False
+        receipt.result["delivery_error"] = str(exc)
     except Exception:
         logger.exception("Could not deliver model output for %s", key)
         receipt.delivery_failures += 1

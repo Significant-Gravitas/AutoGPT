@@ -88,6 +88,47 @@ async def test_prepare_rejects_unsafe_patterns_before_pricing(
     assert not service.wallet.debits and not service.submissions
 
 
+@pytest.mark.parametrize("keyword", ["anyOf", "oneOf", "allOf"])
+async def test_prepare_bounds_schema_alternatives(service, monkeypatch, keyword):
+    field = {"items": {keyword: [{"type": "array"}] * 33}}
+    monkeypatch.setitem(INPUT_SCHEMA["properties"], "references", field)
+    inputs = {**INPUTS, "references": [[]]}
+    result = await service.run(**{**PREPARE, "inputs": inputs})
+    assert "schema alternatives" in result["error"]
+    assert not service.wallet.debits and not service.submissions
+
+
+async def test_prepare_bounds_containers_before_loading_files(service, monkeypatch):
+    monkeypatch.setitem(INPUT_SCHEMA["properties"], "images", {"type": "array"})
+    inputs = {**INPUTS, "images": ["workspace://portrait", *([[]] * 512)]}
+    result = await service.run(**{**PREPARE, "inputs": inputs})
+    assert "too complex" in result["error"]
+    service.stored.assert_not_awaited()
+    assert not service.wallet.debits
+
+
+async def test_excessive_output_settles_without_repeating_delivery(
+    service, monkeypatch
+):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    service.state = "COMPLETED"
+    respond = service.respond
+
+    def large_output(request):
+        if request.url.path.endswith("/requests/abc"):
+            return {"frames": [{}] * 512}
+        return respond(request)
+
+    monkeypatch.setattr(service, "respond", large_output)
+    result = await service.run(action="status", request_id=token)
+    assert "too complex" in result["delivery_error"]
+    assert result["credits_charged"] == 15
+    await service.reconcile()
+    assert await service.run(action="status", request_id=token) == result
+    assert service.wallet.debits == [21, -6]
+
+
 async def test_unsafe_array_constraint_is_rejected_before_pricing(service, monkeypatch):
     field = {"type": "array", "uniqueItems": True}
     monkeypatch.setitem(INPUT_SCHEMA["properties"], "references", {"anyOf": [field]})

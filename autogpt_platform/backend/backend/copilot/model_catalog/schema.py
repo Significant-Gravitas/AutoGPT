@@ -79,6 +79,11 @@ class ModelSpec(BaseModel):
             # Draft 7 falls back to pairwise comparisons for unhashable items.
             if value.get("uniqueItems"):
                 raise ValueError("This model uses unsupported uniqueItems validation.")
+            for keyword in ("anyOf", "oneOf", "allOf"):
+                if keyword in value and (
+                    not isinstance(value[keyword], list) or len(value[keyword]) > 32
+                ):
+                    raise ValueError("This model has unsupported schema alternatives.")
             if "$ref" in value:
                 ref = value["$ref"]
                 name = ref.removeprefix("#/components/schemas/")

@@ -17,6 +17,30 @@ class WorkspaceMedia(str):
     """A data URI loaded by the workspace, never a caller-supplied string."""
 
 
+class ModelDataTooComplex(ValueError):
+    """The payload exceeds the work budget even before resolving files."""
+
+
+def _check_structure(data: Any) -> None:
+    # Each container can trigger a full walk of the applicable schema branches.
+    containers, entries = 512, 8192
+
+    def check(value: Any, depth: int) -> None:
+        nonlocal containers, entries
+        if not isinstance(value, (dict, list)):
+            return
+        containers -= 1
+        entries -= len(value)
+        if containers < 0 or entries < 0 or depth > 32:
+            raise ModelDataTooComplex(
+                "The model data is too complex to process safely."
+            )
+        for child in value.values() if isinstance(value, dict) else value:
+            check(child, depth + 1)
+
+    check(data, 0)
+
+
 def _media_format(field: Schema, formats: tuple[str, ...]) -> bool:
     return field.get("format") in formats or any(
         _media_format(branch, formats)
@@ -88,6 +112,7 @@ async def resolve_inputs(
     *,
     require_file_ids: bool = False
 ) -> Schema:
+    _check_structure(inputs)
     total = 0
 
     async def resolve(value: Any, field: Schema, name: str) -> Any:
@@ -153,6 +178,7 @@ async def save_output(url: str, context: ExecutionContext, output_key: str) -> s
 async def normalize_output(
     output: Any, schema: Schema, save: Callable[[str], Awaitable[str]]
 ) -> Schema:
+    _check_structure(output)
     saved: dict[str, str] = {}
 
     async def visit(value: Any, field: Schema) -> Any:
