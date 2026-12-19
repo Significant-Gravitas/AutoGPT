@@ -27,6 +27,9 @@ from enum import IntEnum
 from typing import Any, cast
 
 from redis.crc import key_slot
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import LockNotOwnedError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from backend.data.redis_client import AsyncRedisClient, RedisClient
 
@@ -67,6 +70,14 @@ for i = 8, #ARGV, 2 do
 end
 return 1
 """
+
+_HASH_FIELD_COMPARE_DELETE_LUA = """
+if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then
+    return 0
+end
+return redis.call('HDEL', KEYS[1], ARGV[1])
+"""
+
 
 _HASH_COMPARE_DELETE_LUA = """
 if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then
@@ -302,6 +313,32 @@ if count >= tonumber(ARGV[4]) then
 end
 redis.call('ZADD', KEYS[1], ARGV[2], ARGV[1])
 redis.call('EXPIRE', KEYS[1], ARGV[5])
+return 1
+"""
+
+
+_TRANSFER_HASH_ITEM_LUA = """
+if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2]
+    or redis.call('EXISTS', KEYS[3]) == 1 then
+    return 0
+end
+if redis.call('HSETNX', KEYS[2], ARGV[3], ARGV[4]) == 0 then
+    return 0
+end
+redis.call('HDEL', KEYS[1], ARGV[1])
+return 1
+"""
+
+
+_REGISTER_PENDING_ITEM_LUA = """
+local record = redis.call('HGET', KEYS[3], KEYS[2])
+if record and string.sub(record, 1, 9) ~= 'dispatch:' then
+    if redis.call('EXISTS', KEYS[2]) == 0 then
+        redis.call('ZADD', KEYS[1], ARGV[1], KEYS[2])
+        redis.call('SET', KEYS[2], record)
+    end
+    redis.call('HDEL', KEYS[3], KEYS[2])
+end
 return 1
 """
 
@@ -721,6 +758,16 @@ async def hash_compare_and_set(
     return int(result) == 1
 
 
+async def hash_delete_field_if_matches(
+    redis: AsyncRedisClient, key: str, field: str, *, expected: str
+) -> bool:
+    """Remove only the matching field in a shared hash."""
+    result = await cast(
+        "Any", redis.eval(_HASH_FIELD_COMPARE_DELETE_LUA, 1, key, field, expected)
+    )
+    return int(result) == 1
+
+
 async def hash_compare_and_delete(
     redis: AsyncRedisClient, key: str, field: str, *, expected: str
 ) -> bool:
@@ -773,3 +820,94 @@ async def string_compare_and_set(
         ),
     )
     return int(result) == 1
+
+
+async def set_if_lease_owned(
+    redis: AsyncRedisClient,
+    key: str,
+    value: str,
+    lease: str,
+    token: bytes,
+    ttl: int | None,
+) -> bool:
+    """Fence a checkpoint against lock expiry between verification and write."""
+    script = """
+    if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
+    redis.call('SET', KEYS[1], ARGV[2])
+    if tonumber(ARGV[3]) > 0 then redis.call('EXPIRE', KEYS[1], ARGV[3]) end
+    return 1
+    """
+    return bool(
+        await cast(Any, redis.eval(script, 2, key, lease, token, value, ttl or 0))
+    )
+
+
+async def update_pending_if_lease_owned(
+    redis: AsyncRedisClient,
+    index: str,
+    key: str,
+    lease: str,
+    token: bytes,
+    *,
+    due: float | None = None,
+) -> None:
+    """Reschedule or remove a pending item only under the current worker's lease."""
+    script = """
+    if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
+    if ARGV[3] == '' then
+        redis.call('ZREM', KEYS[1], ARGV[2])
+    else
+        redis.call('ZADD', KEYS[1], 'XX', ARGV[3], ARGV[2])
+    end
+    return 1
+    """
+    if not await cast(
+        Any,
+        redis.eval(
+            script, 2, index, lease, token, key, "" if due is None else str(due)
+        ),
+    ):
+        raise LockNotOwnedError("Pending item lease expired")
+
+
+async def transfer_hash_item(
+    redis: AsyncRedisClient,
+    *,
+    source: tuple[str, str, str],
+    target: tuple[str, str, str],
+    unless_exists: str,
+) -> bool:
+    """Atomically move ownership between hashes unless a final record exists.
+
+    Source and target each carry a hash key, field and value. Match the source
+    and require the destination field to be vacant before changing either.
+    """
+    keys = (source[0], target[0], unless_exists)
+    if len({key_slot(k.encode()) for k in keys}) != 1:
+        raise ValueError("Transfer keys must share a Redis slot")
+    return bool(
+        await cast(
+            Any, redis.eval(_TRANSFER_HASH_ITEM_LUA, 3, *keys, *source[1:], *target[1:])
+        )
+    )
+
+
+async def register_pending_item(
+    redis: AsyncRedisClient,
+    index: str,
+    key: str,
+    staging: str,
+    *,
+    due: float,
+) -> None:
+    """Move an encrypted acceptance into the scheduler without expiring outstanding work."""
+    if len({key_slot(k.encode()) for k in (key, index, staging)}) != 1:
+        raise ValueError("Pending keys must share a Redis slot")
+    try:
+        await cast(
+            Any,
+            redis.eval(_REGISTER_PENDING_ITEM_LUA, 3, index, key, staging, str(due)),
+        )
+    except (RedisTimeoutError, RedisConnectionError):
+        if not await redis.exists(key):
+            raise

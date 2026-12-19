@@ -350,7 +350,9 @@ from ._test_data import make_session
 #     merged tree                                 85,774
 #     + headroom                       +300       86,074
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 86_074
+#     registry with Fal and Replicate             87,556
+#     + headroom                         +300     87,856
+_CHAR_BUDGET = 87_856
 
 
 @pytest.fixture(scope="module")
@@ -603,7 +605,9 @@ def test_total_schema_char_budget() -> None:
 #     + desktop_browser                +1,509     76,879
 #     + headroom                         +300     77,179
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 77_179
+#     session with Fal and Replicate              78,647
+#     + headroom                         +300     78,947
+_SESSION_WIRE_BUDGET = 78_947
 
 
 def test_largest_declared_session_wire_budget() -> None:

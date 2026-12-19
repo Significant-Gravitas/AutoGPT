@@ -17,6 +17,7 @@ from prisma.enums import ReviewStatus
 
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.basic import StoreValueBlock
+from backend.blocks.fal._auth import TEST_CREDENTIALS
 from backend.blocks.llm import AITextGeneratorBlock
 from backend.blocks.pinecone import PineconeQueryBlock
 from backend.blocks.talking_head import CreateTalkingAvatarVideoBlock
@@ -29,6 +30,12 @@ from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.review import open_review, review_id_for, review_payload
 from backend.copilot.gate.subject import Subject, block_subject
 from backend.copilot.model import AutopilotMode, ChatSession, ChatSessionMetadata
+from backend.copilot.tools._model_catalog_fixtures import (
+    PREPARE,
+)
+from backend.copilot.tools._model_catalog_fixtures import (
+    catalog_service as catalog_service,
+)
 from backend.copilot.tools.gate_subject_test import _graph, _node, _sub
 from backend.copilot.tools.helpers import _charge_block_credits
 from backend.copilot.tools.run_agent import RunAgentTool
@@ -200,6 +207,23 @@ async def test_over_the_ceiling_a_paid_workspace_block_asks(gate, chat):
     assert not decision.allowed and decision.review_id
     _, kwargs = gate.open_review.await_args
     assert kwargs["spend"]["estimate"] == 1_000_000
+
+
+async def test_catalog_gate_holds_the_exact_prepared_quote(gate, chat, service):
+    await _open(chat, ceiling=0)
+    quote = await service.run(**PREPARE)
+    subject = await service.tool.gate_subject(
+        "user",
+        service.session,
+        {"action": "run", "request_id": quote["request_id"]},
+    )
+    assert (
+        subject and subject.estimate == quote["credits"] * tree.MICRODOLLARS_PER_CREDIT
+    )
+    decision = await _check(subject)
+    assert not decision.allowed and decision.review_id
+    assert gate.open_review.await_args.kwargs["spend"]["estimate"] == subject.estimate
+    assert not service.wallet.debits and not service.submissions
 
 
 async def test_consulting_a_teammate_is_a_paid_read(gate, chat):
@@ -625,3 +649,74 @@ async def test_a_chat_ceiling_is_not_clamped_to_what_is_left_of_today():
     ):
         assert await tree.resolve_chat_ceiling_microdollars("user-1") == 1_250_000
         assert await tree.resolve_root_ceiling_microdollars("user-1") == 300_000
+
+
+async def test_fal_price_discloses_external_file_transfer_before_quote(
+    gate, chat, service
+):
+    await _open(chat, ceiling=0)
+    args = {**PREPARE, "inputs": {"image_url": "workspace://portrait"}}
+    subject = await service.tool.gate_subject("user", service.session, args)
+    assert subject and subject.effect == Effect.EXTERNAL and subject.estimate == 0
+    decision = await _check(subject)
+    assert not decision.allowed and decision.review_id
+    assert (
+        "contents of selected workspace files" in decision.reason
+        and "Fal" in decision.reason
+    )
+    service.stored.assert_not_called()
+    assert not service.wallet.debits and not service.submissions
+
+
+async def test_personal_fal_prepare_does_not_request_a_transfer(gate, chat, service):
+    await _open(chat, ceiling=0)
+    service.credential = TEST_CREDENTIALS
+    bound = await service.tool.bind_args("user", service.session, PREPARE)
+    subject = await service.tool.gate_subject("user", service.session, bound)
+    assert (await _check(subject)).allowed
+    gate.open_review.assert_not_called()
+    assert not service.wallet.debits and not service.submissions
+
+
+async def test_expired_catalog_quote_gives_recovery_instead_of_approval_failure(
+    gate, chat, service
+):
+    await _open(chat, ceiling=0)
+    quote = await service.run(**PREPARE)
+    await service.store.flushdb()
+    refusal, decision = await service.tool._gate(
+        "user",
+        service.session,
+        "expired-call",
+        {"action": "run", "request_id": quote["request_id"]},
+    )
+    assert decision is None and refusal and not refusal.success
+    assert "prepare again" in str(refusal.output)
+    assert "approval settings" not in str(refusal.output)
+    gate.open_review.assert_not_called()
+    assert not service.wallet.debits and not service.submissions
+
+
+async def test_expired_submitted_quote_directs_both_paths_to_status(
+    gate, service, monkeypatch
+):
+    monkeypatch.setattr(tree, "get_redis_async", AsyncMock(return_value=service.store))
+    chat = await tree.get_chat_ledger()
+    await _open(chat, ceiling=0)
+    token = (await service.run(**PREPARE))["request_id"]
+    (key,) = await service.store.keys("model-run:*")
+    run = {"action": "run", "request_id": token}
+    assert (await service.run(**run))["status"] == "pending"
+    assert (await chat.snapshot(_ledger_id()))[
+        "spent"
+    ] == 21 * tree.MICRODOLLARS_PER_CREDIT
+    await service.store.delete(key)
+    refusal, decision = await service.tool._gate(
+        "user",
+        service.session,
+        "repeat",
+        run,
+    )
+    assert decision is None and refusal and "Use status" in str(refusal.output)
+    assert "Use status" in (await service.run(**run))["error"]
+    assert service.wallet.debits == [21] and len(service.submissions) == 1

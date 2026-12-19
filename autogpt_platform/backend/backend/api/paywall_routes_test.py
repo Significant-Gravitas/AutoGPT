@@ -384,6 +384,8 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/integrations/providers/enum-example",
     "GET /api/integrations/providers/names",
     "GET /api/integrations/providers/system",
+    # Signed provider callbacks recover already-funded jobs even after a plan expires.
+    "POST /api/integrations/model-catalog/webhooks/{webhook_id}/ingress",
     "POST /api/integrations/{provider}/webhooks/{webhook_id}/ingress",
     # A Claude Code block run's model calls, on the user's own Anthropic key and
     # authenticated by the run's relay token; the run was admitted when it started.

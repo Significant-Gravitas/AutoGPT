@@ -151,6 +151,8 @@ EXTERNAL_USE_EXCLUSIONS: dict[str, str] = {
     "run_capability": "runs blocks, MCP servers and any deferred tool by id, "
     "past each tool's own permission",
     "resume_capability": "resumes a run_capability review",
+    "fal_models": "quotes and reservations require the original chat and its spending limits",
+    "replicate_models": "quotes and reservations require the original chat and its spending limits",
     "connect_integration": "OAuth flows are web-UI only in v2",
     "post_to_chat_platform": "posts as the platform bot; no permission model yet",
     "edit_chat_platform_message": "posts as the platform bot; no permission model yet",

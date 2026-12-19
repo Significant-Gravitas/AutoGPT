@@ -1752,6 +1752,21 @@ async def check_spend_approval(
     cost, _ = _pre_run_charge(prep.block, {**prep.input_data, **resolved})
     if cost <= 0:
         return None
+    return await check_paid_action(
+        user_id, session, prep.block_id, prep.block.name, prep.input_data
+    )
+
+
+async def check_paid_action(
+    user_id: str,
+    session: ChatSession,
+    capability_id: str,
+    name: str,
+    inputs: dict[str, Any],
+) -> ReviewRequiredResponse | None:
+    """Ask for a budget increase when the expert has reached a spending limit."""
+    if session.expert_id is None:
+        return None
     needed = await spend_approval_db().spend_approval_required(
         user_id, session.expert_id
     )
@@ -1761,7 +1776,7 @@ async def check_spend_approval(
         user_id=user_id,
         session_id=session.session_id,
         needed=needed,
-        block_name=prep.block.name,
+        block_name=name,
         organization_id=session.organization_id,
         team_id=session.team_id,
     )
@@ -1772,10 +1787,10 @@ async def check_spend_approval(
             f"{review_card_location(session.metadata)}"
         ),
         session_id=session.session_id,
-        block_id=prep.block_id,
-        block_name=prep.block.name,
+        block_id=capability_id,
+        block_name=name,
         review_id=review_id,
-        input_data=prep.input_data,
+        input_data=inputs,
     ).from_outside()
 
 

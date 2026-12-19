@@ -36,7 +36,6 @@ from backend.copilot.pending_messages import (
     claim_client_message,
     drain_pending_messages,
     drain_pending_or_close,
-    finish_despite_cancellation,
     peek_pending_count,
     pending_message_text,
     push_pending_message,
@@ -63,6 +62,7 @@ from backend.data.redis_helpers import (
 from backend.data.workspace import build_files_block, resolve_attachable_workspace_files
 from backend.data.workspace_folder import resolve_attachable_workspace_folders
 from backend.data.workspace_scope import WorkspaceAccessDeniedError
+from backend.util.concurrency import finish_despite_cancellation
 
 if TYPE_CHECKING:
     from prisma.models import UserWorkspaceFile
