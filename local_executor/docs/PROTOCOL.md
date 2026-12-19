@@ -1443,7 +1443,9 @@ same computer has. Each renewal after the first on a connection also waits at
 least 30 seconds, and at least half of what is left of the token, so a token
 that lasts five minutes or less, or a clock that runs ahead, is renewed at its
 half-life rather than again at once. The platform answers with the same `id`,
-and handles it itself: it is not routed to a request, stored or logged.
+and handles it itself: it is not routed to a request, stored or logged. It
+checks one `REAUTH` at a time while it goes on reading the shim's other
+frames, so a check never holds up the responses to requests.
 
 - **`ACK`** with `payload: {"ok": true, "access_token_expires_at": <Unix seconds>}`:
   the token is taken, and the connection stays open until the new expiry, also
@@ -1468,8 +1470,10 @@ and handles it itself: it is not routed to a request, stored or logged.
 - **`ERROR`** with `INTERNAL_ERROR` and `fatal: false`: the platform could not
   make its checks: a lookup failed or took over 10 seconds, or the platform
   could not tell whether the local executor is still on for the user (a new
-  connection is refused on that, but an open one is not ended on it). Nothing
-  is said about the token, and the shim sends it again.
+  connection is refused on that, but an open one is not ended on it). Also, at
+  once and without a check, when two `REAUTH`s are already waiting for one
+  that is being checked. Nothing is said about the token, and the shim sends
+  it again.
 
 A new token for the same user and client is the only change a `REAUTH` makes.
 It can't switch the connection to another account. A revoked session (4428) is

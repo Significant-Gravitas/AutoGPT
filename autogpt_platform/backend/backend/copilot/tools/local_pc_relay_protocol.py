@@ -105,8 +105,14 @@ REAUTH = "REAUTH"
 # the longest token the companion sends (8 KiB), so every REAUTH it can send
 # is looked at, envelope and all.
 MAX_REAUTH_BYTES = 16 * 1024
-# How long checking a REAUTH's token may hold the connection's replies.
+# How long checking a REAUTH's token may take; one that takes longer says
+# nothing about the token, which the companion sends again.
 REAUTH_CHECK_SECONDS = 10.0
+# REAUTH frames that may wait while another is checked: checks run one at a
+# time beside the connection's reader. The companion has one REAUTH out at a
+# time and waits 30 seconds for its answer, so one past these is refused at
+# once, to be sent again.
+MAX_WAITING_REAUTHS = 2
 
 
 class ReauthRejected(Exception):

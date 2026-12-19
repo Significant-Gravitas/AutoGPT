@@ -240,7 +240,14 @@ tells the shim not to reconnect) or when the flag is turned off (4403).
 A shim that advertises `token_refresh` is told in `HELLO_ACK` when its token
 expires (`access_token_expires_at`) and sends the next token in a `REAUTH`
 message on the open connection, which the relay answers itself
-(`AccessWatch.accept_reauth`). The new token goes through the handshake's own
+(`AccessWatch.accept_reauth`). The relay's reader hands each `REAUTH` to a task
+of the connection's own (`pump_reauths`) and goes on routing responses: a
+check takes up to 10 seconds, and a response held behind it could reach its
+worker after the worker stopped waiting. That task checks one `REAUTH` at a
+time, since each may swap the token the watch holds; two may wait meanwhile,
+and one past them gets a non-fatal `INTERNAL_ERROR` at once. The connection's
+end cancels a check under way, as it does the connection's other tasks. The
+new token goes through the handshake's own
 checks, steps 2 to 5 above (`_check_token`, then `_check_connection_may_go_on`),
 and must be for the same user and client; once it is taken, the expiry watch
 is woken and moves to the new token's expiry at once, also when that comes

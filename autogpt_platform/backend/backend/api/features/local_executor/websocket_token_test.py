@@ -14,6 +14,7 @@ from backend.copilot.tools.local_pc_relay import RedisShimRelay
 from backend.copilot.tools.local_pc_relay_protocol import (
     ReauthHandler,
     ReauthRejected,
+    status_stream_key,
 )
 from backend.copilot.tools.local_pc_relay_test_support import FakeRedis, FakeWebSocket
 from backend.copilot.tools.local_pc_shim import ShimConnectionManager
@@ -568,9 +569,10 @@ def _reauth_frame(message_id: str, token: str) -> str:
 @contextlib.asynccontextmanager
 async def _relay_serving(
     on_reauth: ReauthHandler | None = None,
+    relay: RedisShimRelay | None = None,
 ) -> AsyncIterator[tuple[FakeWebSocket, asyncio.Task[None]]]:
     """A companion's connection served by the relay, and its serving task."""
-    relay = RedisShimRelay(FakeRedis())
+    relay = relay or RedisShimRelay(FakeRedis())
     websocket = FakeWebSocket()
     serve = asyncio.create_task(
         relay.serve_websocket(
@@ -682,3 +684,170 @@ async def test_a_reauth_whose_check_cannot_be_made_is_refused_to_be_sent_again(
         assert reply["payload"]["fatal"] is False
         assert "try again" in reply["payload"]["message"]
         assert not serve.done()
+
+
+def _envelope(message_type: str, message_id: str, payload: dict) -> str:
+    return json.dumps(
+        {"type": message_type, "id": message_id, "ts": 0.0, "payload": payload}
+    )
+
+
+async def _stored(redis: FakeRedis, key: str) -> None:
+    """Until the relay has stored a frame under *key*."""
+    async with asyncio.timeout(5):
+        while not redis.streams.get(key):
+            await asyncio.sleep(0.005)
+
+
+@pytest.fixture
+def _checks_without_a_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A REAUTH's check holds for as long as its test says: its own time
+    limit would end it, and a check ending would free the reader."""
+    monkeypatch.setattr(relay_module, "REAUTH_CHECK_SECONDS", 3600)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_checks_without_a_limit")
+async def test_a_response_reaches_its_worker_while_a_reauth_is_checked() -> None:
+    """The connection's one reader awaited each REAUTH's check, up to
+    REAUTH_CHECK_SECONDS, and the responses that came meanwhile waited behind
+    it: a write's ACK could reach its worker after the worker had given up on
+    it, and a write that was done was reported as unconfirmed."""
+    checking = asyncio.Event()
+    release = asyncio.Event()
+
+    async def on_reauth(token: str) -> int:
+        checking.set()
+        await release.wait()
+        return 1_234
+
+    relay = RedisShimRelay(FakeRedis())
+    async with _relay_serving(on_reauth, relay) as (websocket, serve):
+        presence = await relay.get_presence("session-1")
+        assert presence is not None
+        worker = await relay.open_transport(presence)
+        await worker.send_text(
+            _envelope("FILE_WRITE", "write-1", {"path": "notes.txt", "content": "x"})
+        )
+        sent = json.loads(await asyncio.wait_for(websocket.outbound.get(), 5))
+        assert sent["id"] == "write-1"
+
+        await websocket.inbound.put(_reauth_frame("r-1", "t"))
+        await asyncio.wait_for(checking.wait(), 5)
+        await websocket.inbound.put(_envelope("ACK", "write-1", {"ok": True}))
+        try:
+            # The check goes on until the release below.
+            async with contextlib.aclosing(worker.iter_text()) as responses:
+                response = json.loads(await asyncio.wait_for(anext(responses), 5))
+        finally:
+            release.set()
+
+        assert response["type"] == "ACK" and response["id"] == "write-1"
+        reply = await _answer(websocket)
+        assert reply["type"] == "ACK" and reply["id"] == "r-1"
+        assert not serve.done()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_checks_without_a_limit")
+async def test_reauths_are_checked_one_at_a_time() -> None:
+    """Each check may swap the token the connection is held to, so a REAUTH
+    that comes while another is checked waits for it."""
+    started: list[str] = []
+    checking = asyncio.Event()
+    release = asyncio.Event()
+
+    async def on_reauth(token: str) -> int:
+        started.append(token)
+        checking.set()
+        await release.wait()
+        return 1_234
+
+    redis = FakeRedis()
+    relay = RedisShimRelay(redis)
+    async with _relay_serving(on_reauth, relay) as (websocket, serve):
+        presence = await relay.get_presence("session-1")
+        assert presence is not None
+        await websocket.inbound.put(_reauth_frame("r-1", "first"))
+        await websocket.inbound.put(_reauth_frame("r-2", "second"))
+        # Read after both: once it is stored, both have been handed over.
+        await websocket.inbound.put(_envelope("STATUS", "status-1", {}))
+        await _stored(redis, status_stream_key("session-1", presence.connection_id))
+        await asyncio.wait_for(checking.wait(), 5)
+
+        assert started == ["first"]
+        release.set()
+        replies = [await _answer(websocket) for _ in range(2)]
+        assert [(reply["type"], reply["id"]) for reply in replies] == [
+            ("ACK", "r-1"),
+            ("ACK", "r-2"),
+        ]
+        assert started == ["first", "second"]
+        assert not serve.done()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_checks_without_a_limit")
+async def test_a_reauth_past_those_that_may_wait_is_refused_at_once() -> None:
+    """The companion has one REAUTH out at a time; one past the few that may
+    wait while another is checked is told to try again, without being looked
+    at, and the connection goes on."""
+    waiting = relay_module.MAX_WAITING_REAUTHS
+    checking = asyncio.Event()
+    release = asyncio.Event()
+
+    async def on_reauth(token: str) -> int:
+        checking.set()
+        await release.wait()
+        return 1_234
+
+    async with _relay_serving(on_reauth) as (websocket, serve):
+        await websocket.inbound.put(_reauth_frame("r-0", "t"))
+        await asyncio.wait_for(checking.wait(), 5)
+        for n in range(1, waiting + 2):
+            await websocket.inbound.put(_reauth_frame(f"r-{n}", "t"))
+
+        refused = await _answer(websocket)
+        assert refused["type"] == "ERROR" and refused["id"] == f"r-{waiting + 1}"
+        assert refused["payload"]["code"] == "INTERNAL_ERROR"
+        assert refused["payload"]["fatal"] is False
+        assert "try again" in refused["payload"]["message"]
+
+        release.set()
+        replies = [await _answer(websocket) for _ in range(waiting + 1)]
+        assert [(reply["type"], reply["id"]) for reply in replies] == [
+            ("ACK", f"r-{n}") for n in range(waiting + 1)
+        ]
+        assert not serve.done()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_checks_without_a_limit")
+@pytest.mark.parametrize("check", ["takes the cancel", "loses the cancel"])
+async def test_a_reauth_checked_when_the_connection_ends_is_cancelled(
+    check: str,
+) -> None:
+    """The connection's end cancels a check under way, as it does the
+    connection's other work, and is not held up by it. A check can lose that
+    cancel (anyio's connect drops one) and finish as if none came; the
+    connection still ends."""
+    checking = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def on_reauth(token: str) -> int:
+        checking.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            if check == "takes the cancel":
+                raise
+        return 1_234
+
+    async with _relay_serving(on_reauth) as (websocket, serve):
+        await websocket.inbound.put(_reauth_frame("r-1", "t"))
+        await asyncio.wait_for(checking.wait(), 5)
+        await websocket.close()
+
+        await asyncio.wait_for(serve, 5)
+        assert cancelled.is_set()

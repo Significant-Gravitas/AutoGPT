@@ -26,6 +26,7 @@ from .local_pc_relay_presence import (
 )
 from .local_pc_relay_protocol import (
     MAX_REAUTH_BYTES,
+    MAX_WAITING_REAUTHS,
     REAUTH,
     REAUTH_CHECK_SECONDS,
     SHIM_RESPONSE_TYPES,
@@ -194,6 +195,13 @@ class RedisShimRelay:
                 response_router.remove_request(message["id"])
                 raise
 
+        # REAUTH frames the reader handed over, for pump_reauths to check one
+        # at a time: a check takes up to REAUTH_CHECK_SECONDS, and responses
+        # held behind it could reach their workers after those stopped waiting.
+        reauths: asyncio.Queue[tuple[str, str | None]] = asyncio.Queue(
+            MAX_WAITING_REAUTHS
+        )
+
         async def answer_reauth(
             message_id: str, token: str | None
         ) -> ReauthRejected | None:
@@ -205,9 +213,10 @@ class RedisShimRelay:
             try:
                 if on_reauth is None or token is None:
                     raise ReauthRejected("Re-authentication is not supported here.")
-                expires_at = await asyncio.wait_for(
-                    on_reauth(token), REAUTH_CHECK_SECONDS
-                )
+                # Not wait_for, which on 3.11 can drop the cancel of the
+                # connection's cleanup as the check finishes.
+                async with asyncio.timeout(REAUTH_CHECK_SECONDS):
+                    expires_at = await on_reauth(token)
             except ReauthRejected as rejected:
                 refusal = rejected
             except Exception:
@@ -227,6 +236,22 @@ class RedisShimRelay:
             await send_to_shim(_reauth_error(message_id, refusal))
             return refusal
 
+        async def pump_reauths() -> None:
+            # One at a time: each check may swap the token the connection is
+            # held to.
+            this = asyncio.current_task()
+            while True:
+                # A cancel lost inside a check (anyio's connect drops one)
+                # would leave this waiting on the queue, and cleanup on it.
+                if this is not None and this.cancelling():
+                    raise asyncio.CancelledError()
+                refusal = await answer_reauth(*await reauths.get())
+                if refusal is not None and refusal.close_code is not None:
+                    # Held to what a new connection would be, this one may
+                    # not go on: closed the way such a connection is refused.
+                    await websocket.close(code=refusal.close_code, reason=str(refusal))
+                    return
+
         async def pump_responses() -> None:
             async for raw in websocket.iter_text():
                 reauth = _reauth_request(raw)
@@ -234,12 +259,16 @@ class RedisShimRelay:
                     message = validate_envelope(raw, SHIM_RESPONSE_TYPES)
                     await response_router.route(raw, message)
                     continue
-                refusal = await answer_reauth(*reauth)
-                if refusal is not None and refusal.close_code is not None:
-                    # Held to what a new connection would be, this one may
-                    # not go on: closed the way such a connection is refused.
-                    await websocket.close(code=refusal.close_code, reason=str(refusal))
-                    return
+                try:
+                    reauths.put_nowait(reauth)
+                except asyncio.QueueFull:
+                    # More than the companion ever has out: not looked at.
+                    busy = ReauthRejected(
+                        "The platform is still checking an earlier token; "
+                        "try again shortly.",
+                        retryable=True,
+                    )
+                    await send_to_shim(_reauth_error(reauth[0], busy))
 
         async def pump_control() -> None:
             key = stream_key(session_id, presence.connection_id, "control")
@@ -277,6 +306,7 @@ class RedisShimRelay:
         tasks = {
             asyncio.create_task(pump_requests()),
             asyncio.create_task(pump_responses()),
+            asyncio.create_task(pump_reauths()),
             asyncio.create_task(pump_control()),
             asyncio.create_task(heartbeat()),
         }
