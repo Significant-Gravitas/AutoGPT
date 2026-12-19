@@ -314,9 +314,16 @@ export function ChatMessagesContainer({
   // Hide the container for one frame when messages first load so
   // StickToBottom can scroll to the bottom before the user sees it.
   const [settled, setSettled] = useState(false);
+  // Where each tool call's row was last keyed; see `assignStableRowKeys`.
+  // Keying writes to it during render, which is safe because a repeated
+  // render writes the same keys. Each session starts with an empty map.
+  const [knownRowKeys, setKnownRowKeys] = useState(
+    () => new Map<string, string>(),
+  );
   const [prevSessionID, setPrevSessionID] = useState(sessionID);
   if (sessionID !== prevSessionID) {
     setPrevSessionID(sessionID);
+    setKnownRowKeys(new Map());
     if (settled) setSettled(false);
   }
   const messagesReady = messages.length > 0 || !isLoading;
@@ -339,8 +346,6 @@ export function ChatMessagesContainer({
     [messages],
   );
   const messageIndexById = buildMessageIndexById(messages);
-  // Where each tool call's row was last keyed; see `assignStableRowKeys`.
-  const [knownRowKeys] = useState(() => new Map<string, string>());
   const transcriptRows = useMemo(
     () => toTranscriptRows(renderRows, knownRowKeys),
     [renderRows, knownRowKeys],
