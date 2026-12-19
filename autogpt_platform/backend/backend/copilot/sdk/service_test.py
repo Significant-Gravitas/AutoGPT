@@ -66,7 +66,7 @@ from .service import (
     _setup_local_pc_executor,
     _start_follow_up_warm_context,
     _StreamContext,
-    _strip_ephemeral_memory_from_cli_jsonl,
+    _strip_hints_from_failed_send,
     _strip_synthetic_reprompt_from_cli_jsonl,
     _TokenUsage,
 )
@@ -3100,8 +3100,8 @@ def test_local_pc_shell_tools_follow_hello_capabilities(
     assert _hidden_short_names_for_local_pc(shim) == expected
 
 
-# SECRT-2378: warm context must not accumulate in the CLI --resume transcript.
-class TestStripEphemeralMemoryFromCliJsonl:
+# A transient retry sends the failed query again with a fresh memory block.
+class TestStripHintsFromFailedSend:
     def _user_line(self, text: str) -> bytes:
         return (
             b'{"type":"user","message":{"role":"user","content":'
@@ -3115,7 +3115,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
             "<temporal_context>\n<FACTS>\n  - stale fact\n</FACTS>\n</temporal_context>"
         )
         line = self._user_line(f"deploy staging now\n\n{block}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"temporal_context" not in result
         assert b"stale fact" not in result
         assert b"deploy staging now" in result
@@ -3125,27 +3125,27 @@ class TestStripEphemeralMemoryFromCliJsonl:
         line = self._user_line(
             "how do I use <temporal_context>? <memory_context>x</memory_context>"
         )
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
     def test_preserves_user_block_with_forged_marker(self):
         # A user can type the marker attribute with any value; one that is not
-        # this process's nonce leaves their text to survive the upload scrub
-        # verbatim. A pasted matching nonce is the documented limit, pinned in
+        # a 32-hex stamp leaves their text to survive the scrub verbatim. A
+        # pasted stamp is the documented limit, pinned in
         # test_a_user_block_carrying_this_process_nonce_is_scrubbed.
         forged = (
             '<temporal_context data-agpt-injected="1">my own notes'
             "</temporal_context>"
         )
         line = self._user_line(f"remember this\n\n{forged}")
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
-    def test_preserves_block_marked_with_a_foreign_nonce(self):
-        # Only THIS process's nonce is scrubbed — a stamp from anywhere else
-        # (another process, a replayed transcript) is treated as user content.
+    def test_preserves_a_block_whose_stamp_is_not_32_hex(self):
+        # Any process's stamp is 32 hex characters; a shorter value is the
+        # user's own text.
         foreign = INJECTED_MEMORY_MARKER.replace(INJECTED_MEMORY_NONCE, "deadbeef")
         block = f"<temporal_context {foreign}>stale</temporal_context>"
         line = self._user_line(f"the user turn\n\n{block}")
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
     def test_marks_an_open_tag_that_carries_attributes(self):
         # The producer (_format_context) lives in another module. If it ever
@@ -3160,7 +3160,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
         assert 'role="memory"' in block, "producer attributes must survive"
 
         line = self._user_line(f"deploy staging now\n\n{block}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"stale fact" not in result
         assert b"deploy staging now" in result
 
@@ -3177,12 +3177,11 @@ class TestStripEphemeralMemoryFromCliJsonl:
         assert "temporal_context" in caplog.text
 
     def test_a_user_block_carrying_this_process_nonce_is_scrubbed(self):
-        # The nonce is not a proof of authorship: the model reads it in the
-        # prompt, and a block carrying it is removed whoever wrote it. The
-        # documented limit of the scrub (``INJECTED_MEMORY_NONCE``).
+        # The stamp is not a proof of authorship: a block carrying one is
+        # removed whoever wrote it, the limit ``context_marker.py`` documents.
         pasted = f"<temporal_context {INJECTED_MEMORY_MARKER}>mine</temporal_context>"
         line = self._user_line(f"my notes\n\n{pasted}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"mine" not in result
         assert b"my notes" in result
 
@@ -3197,7 +3196,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
         # No injected block: the line must come back byte-for-byte, even with
         # trailing whitespace that a naive .strip() would have altered.
         line = self._user_line("hello there   ")
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
     def test_preserves_user_whitespace_around_removed_block(self):
         # When a block IS removed, the user's own leading/trailing whitespace
@@ -3207,7 +3206,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
         block = mark_injected_memory_block("<temporal_context>x</temporal_context>")
         # Exactly how _append_warm_context builds it: text + "\n\n" + block.
         line = self._user_line(f"{user_text}\n\n{block}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"temporal_context" not in result
         restored = json.loads(result.strip())["message"]["content"][0]["text"]
         assert restored == user_text
@@ -3225,7 +3224,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
             + json.dumps(content).encode()
             + b"}}\n"
         )
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         blocks = json.loads(result.strip())["message"]["content"]
         # The emptied injected block is dropped; the real question survives.
         assert len(blocks) == 1
@@ -3239,7 +3238,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
         )
         assert block is not None
         line = self._user_line(block)
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
     def _user_line_str(self, text: str) -> bytes:
         """A user entry whose ``content`` is a BARE STRING.
@@ -3261,12 +3260,30 @@ class TestStripEphemeralMemoryFromCliJsonl:
             "<temporal_context>\n  - stale fact\n</temporal_context>"
         )
         line = self._user_line_str(f"deploy staging now\n\n{block}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"temporal_context" not in result
         assert b"stale fact" not in result
         restored = json.loads(result.strip())["message"]["content"]
         # Still a bare string, and the user's own text is byte-identical.
         assert restored == "deploy staging now"
+
+    def test_earlier_queries_keep_their_blocks_as_sent(self):
+        # The provider caches each request's prefix, so an earlier query must
+        # stay byte for byte what was sent (SECRT-4108).
+        earlier = self._user_line(
+            "first question\n\n"
+            + mark_injected_memory_block("<temporal_context>a</temporal_context>")
+        )
+        answer = b'{"type":"assistant","message":{"role":"assistant","content":"ok"}}\n'
+        failed = self._user_line(
+            "second question\n\n"
+            + mark_injected_memory_block("<temporal_context>b</temporal_context>")
+        )
+        result = _strip_hints_from_failed_send(earlier + answer + failed)
+        assert result.startswith(earlier + answer)
+        assert json.loads(result.splitlines()[-1])["message"]["content"] == [
+            {"type": "text", "text": "second question"}
+        ]
 
     def test_bare_string_that_is_only_the_block_is_left_intact(self):
         # Emptying the content is what --resume rejects, so this fails safe
@@ -3276,14 +3293,14 @@ class TestStripEphemeralMemoryFromCliJsonl:
         )
         assert block is not None
         line = self._user_line_str(block)
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
     def test_round_trips_with_the_injector(self):
         # What _append_warm_context stamps, the stripper removes.
         block = mark_injected_memory_block("<temporal_context>fresh</temporal_context>")
         assert block is not None
         line = self._user_line("the user turn\n\n" + block)
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"temporal_context" not in result
         assert b"the user turn" in result
 
@@ -3310,7 +3327,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
             },
         }
         result = json.loads(
-            _strip_ephemeral_memory_from_cli_jsonl(json.dumps(entry).encode() + b"\n")
+            _strip_hints_from_failed_send(json.dumps(entry).encode() + b"\n")
         )
         assert result["parentUuid"] == "p1"
         assert result["uuid"] == "u1"
@@ -3330,39 +3347,14 @@ class TestStripEphemeralMemoryFromCliJsonl:
             b'[{"type":"image","source":{"data":"AAA"}}]}}\n'
         )
         garbage = b"not-json\n"
-        assert _strip_ephemeral_memory_from_cli_jsonl(image) == image
-        assert _strip_ephemeral_memory_from_cli_jsonl(garbage) == garbage
-        assert _strip_ephemeral_memory_from_cli_jsonl(b"") == b""
-
-    def test_warns_when_a_nonce_line_is_not_valid_json(self, caplog):
-        """The fail-safe branch: a line carries THIS process's nonce but does
-        not parse. It must survive byte-identical (never eat user text) AND
-        warn — the warning is the only signal that the transcript is growing
-        and will replay stale memory on --resume."""
-        line = b'{"type":"user","message":' + INJECTED_MEMORY_NONCE.encode() + b"\n"
-        with caplog.at_level(logging.WARNING):
-            result = _strip_ephemeral_memory_from_cli_jsonl(line)
-        assert result == line
-        assert "survived the transcript scrub" in caplog.text
-
-    def test_warns_when_a_nonce_line_is_not_a_cli_user_entry(self, caplog):
-        """Same fail-safe, other arm: valid JSON carrying the nonce that does
-        not match ``CLIUserEntry`` (e.g. an assistant entry)."""
-        entry = {
-            "type": "assistant",
-            "message": {"role": "assistant", "content": INJECTED_MEMORY_MARKER},
-        }
-        line = json.dumps(entry).encode() + b"\n"
-        with caplog.at_level(logging.WARNING):
-            result = _strip_ephemeral_memory_from_cli_jsonl(line)
-        assert result == line
-        assert "survived the transcript scrub" in caplog.text
+        assert _strip_hints_from_failed_send(image) == image
+        assert _strip_hints_from_failed_send(garbage) == garbage
+        assert _strip_hints_from_failed_send(b"") == b""
 
     def test_rewrites_only_the_marked_line_of_a_long_transcript(self):
-        """The ``marker not in line`` fast path is what keeps the scrub from
-        re-validating every prior line on every turn. Pin that the other lines
-        come back byte-identical, not merely semantically equal — a reformat
-        would rewrite the whole transcript each turn."""
+        """Only the failed send's line is rewritten: the other lines come back
+        byte-identical, not merely semantically equal, or the next request
+        would no longer begin with what the previous ones sent."""
         block = mark_injected_memory_block(
             "<temporal_context>\n  - stale fact\n</temporal_context>"
         )
@@ -3372,7 +3364,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
             self._user_line("second question"),
         ]
         marked = self._user_line(f"deploy staging now\n\n{block}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(b"".join(prior + [marked]))
+        result = _strip_hints_from_failed_send(b"".join(prior + [marked]))
 
         assert result.startswith(b"".join(prior)), "untouched lines must be verbatim"
         assert b"stale fact" not in result
@@ -3745,7 +3737,7 @@ class TestAppendWarmContext:
     @pytest.mark.asyncio
     async def test_first_send_of_a_first_turn_carries_its_fetch_marked(self):
         """The first turn's block, read during setup, goes into the query
-        only, stamped like a refresh's so the upload scrub removes it; it is
+        only, stamped like a refresh's so a later restore can drop it; it is
         not read again."""
         with patch(
             "backend.copilot.graphiti.context_refresh.refresh_warm_context",
