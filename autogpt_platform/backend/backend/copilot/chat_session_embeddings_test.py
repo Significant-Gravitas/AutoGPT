@@ -123,7 +123,7 @@ def copilot_executor_db(mocker):
         return_value=MagicMock(data=[MagicMock(embedding=[0.5, 0.25])])
     )
     mocker.patch(
-        "backend.api.features.search.embeddings.get_openai_client",
+        "backend.api.features.search.embeddings.get_embedding_client",
         return_value=openai,
     )
 
