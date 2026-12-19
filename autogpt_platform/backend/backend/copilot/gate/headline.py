@@ -33,6 +33,8 @@ _ASK: dict[str, tuple[str, tuple[str, ...]]] = {
     "resume_schedule": ("Resume a schedule", ()),
     "delete_schedule": ("Delete a schedule", ()),
     "setup_agent_webhook_trigger": ("Set up the trigger", ("name",)),
+    "share_run": ("Share a run publicly", ()),
+    "unshare_run": ("Stop sharing a run", ()),
     "create_feature_request": ("File a feature request", ("title",)),
     "confirm_expert_change": ("Confirm the team change", ()),
     "confirm_expert_soul_update": ("Confirm the teammate change", ()),

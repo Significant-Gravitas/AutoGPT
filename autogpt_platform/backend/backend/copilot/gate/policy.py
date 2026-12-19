@@ -131,6 +131,10 @@ _PLATFORM = frozenset(
         "schedule_followup",
         "schedule_routine",
         "setup_agent_webhook_trigger",
+        # Turn a run's public link on or off; the link reaches nobody until
+        # someone hands it out.
+        "share_run",
+        "unshare_run",
         "create_feature_request",
         "confirm_expert_change",
         "confirm_expert_soul_update",

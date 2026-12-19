@@ -72,6 +72,8 @@ TENANTED_ARGS: dict[str, dict[str, IdKind]] = {
     "find_library_agent": {"agent_id": AGENT},
     "run_agent": {"library_agent_id": AGENT},
     "view_agent_output": {"library_agent_id": AGENT, "execution_id": RUN},
+    "share_run": {"run_id": RUN},
+    "unshare_run": {"run_id": RUN},
     "list_schedules": {"library_agent_id": AGENT},
     "create_folder": {"parent_id": FOLDER},
     "list_folders": {"parent_id": FOLDER},

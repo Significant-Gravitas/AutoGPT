@@ -184,6 +184,12 @@ UNSCOPED_EXTERNAL_TOOLS: dict[str, str] = {
     "find_agent": "public marketplace listings, as v2's own /marketplace serves",
 }
 
+# Tools on the organization's runs that any role may call, with the reason, as
+# REST v2 leaves the routes they mirror open (`resource_roles_test.py`).
+OPEN_TO_ANY_ROLE: dict[str, str] = {
+    "unshare_run": "it only withdraws a share, as DELETE /runs/{run_id}/share",
+}
+
 
 # ---------------------------------------------------------------------------
 # Server factory
@@ -522,7 +528,9 @@ def _create_tool_handler(
     the credential's organization, its retry key, the caller to an active plan,
     and a tool that spends platform money to the caller's allowance.
     """
-    reaches_resources = acts_on_resources(required_scopes)
+    reaches_resources = (
+        acts_on_resources(required_scopes) and tool.name not in OPEN_TO_ANY_ROLE
+    )
 
     async def handler(ctx: Context, **kwargs: Any) -> str | CallToolResult:
         # Raised, not returned: a rejection returned as content is reported to

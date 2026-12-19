@@ -12,6 +12,10 @@ from backend.api.features.experts import kickoff as experts_kickoff
 from backend.api.features.experts import routine_jobs as experts_routine_jobs
 from backend.api.features.experts import scheduling as experts_scheduling
 from backend.api.features.experts import spend_approval as experts_spend_approval
+from backend.api.features.graph_executions.sharing import (
+    share_execution,
+    unshare_execution,
+)
 from backend.api.features.library.db import (
     add_store_agent_to_library,
     bulk_move_agents_to_folder,
@@ -441,6 +445,9 @@ class DatabaseManager(AppService):
     get_graph_execution_meta = _(get_graph_execution_meta)
     get_graph_execution_status = _(get_graph_execution_status)
     create_graph_execution = _(create_graph_execution)
+    # Otto's share_run and unshare_run tools, which run without Prisma.
+    share_execution = _(share_execution)
+    unshare_execution = _(unshare_execution)
     get_node_execution = _(get_node_execution)
     get_node_executions = _(get_node_executions)
     get_latest_node_execution = _(get_latest_node_execution)
@@ -1097,6 +1104,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_graph_execution_status = d.get_graph_execution_status
     get_graph_executions = d.get_graph_executions
     get_schedules_run_since = d.get_schedules_run_since
+    share_execution = d.share_execution
+    unshare_execution = d.unshare_execution
     get_node_execution = d.get_node_execution
     get_node_executions = d.get_node_executions
     update_graph_execution_stats = d.update_graph_execution_stats
