@@ -18,13 +18,15 @@ from prisma.models import Expert
 from pytest_mock import MockerFixture
 
 from backend.copilot import model as chat_model
-from backend.copilot.constants import COPILOT_SYSTEM_PREFIX
+from backend.copilot.constants import COPILOT_ERROR_PREFIX, COPILOT_SYSTEM_PREFIX
 from backend.copilot.continuation import KEEP_GOING_NOTE
 from backend.data.redis_client import get_redis_async
 from backend.util.exceptions import NotFoundError, RedisError
 
 from .db import add_chat_messages_batch
 from .model import (
+    INTERVIEW_STAGE_CLOSED,
+    ONBOARDING_INTERVIEW_KIND,
     ChatMessage,
     ChatSession,
     ChatSessionMetadata,
@@ -128,6 +130,18 @@ def test_public_local_session_metadata_redacts_restore_credentials() -> None:
     assert "root_grant" not in serialized
     assert "root_fingerprint" not in serialized
     assert "directory_ref" not in serialized
+
+
+def test_public_session_metadata_carries_the_interview_stage() -> None:
+    metadata = ChatSessionMetadata(
+        kind=ONBOARDING_INTERVIEW_KIND,
+        onboarding_interview_stage=INTERVIEW_STAGE_CLOSED,
+    )
+
+    public = PublicChatSessionMetadata.from_internal(metadata)
+
+    assert public.kind == ONBOARDING_INTERVIEW_KIND
+    assert public.onboarding_interview_stage == INTERVIEW_STAGE_CLOSED
 
 
 @pytest.mark.asyncio
@@ -920,6 +934,42 @@ def test_maybe_append_user_message_skips_duplicate():
     assert len(session.messages) == 2
 
 
+def test_maybe_append_user_message_never_stores_a_hidden_row_twice():
+    """A kickoff dispatched again after its turn failed: the error row that
+    turn wrote ends the pending turn, but the hidden kickoff is already
+    stored, its text since prefixed with the first turn's context, so no
+    second copy is added."""
+    hidden = {"hidden": True, "kind": "onboarding_interview_kickoff"}
+    session = ChatSession.new(user_id="u", dry_run=False)
+    session.messages = [
+        ChatMessage(
+            role="user",
+            content="<session_context>\nNew chat.\n</session_context>\n\n"
+            "Start the interview.",
+            metadata=hidden,
+        ),
+        ChatMessage(role="assistant", content=f"{COPILOT_ERROR_PREFIX} Key refused."),
+    ]
+
+    assert (
+        maybe_append_user_message(session, "Start the interview.", True, hidden)
+        is False
+    )
+    assert len(session.messages) == 2
+
+
+def test_maybe_append_user_message_takes_a_message_sent_again_after_a_failed_turn():
+    """The person's own message sent again once a turn failed is a new turn."""
+    session = ChatSession.new(user_id="u", dry_run=False)
+    session.messages = [
+        ChatMessage(role="user", content="hello"),
+        ChatMessage(role="assistant", content=f"{COPILOT_ERROR_PREFIX} Key refused."),
+    ]
+
+    assert maybe_append_user_message(session, "hello", is_user_message=True) is True
+    assert [m.content for m in session.messages][-1] == "hello"
+
+
 def test_maybe_append_user_message_none_message():
     """None/empty message returns False without appending."""
     session = ChatSession.new(user_id="u", dry_run=False)
@@ -1612,7 +1662,11 @@ async def test_save_session_to_db_creates_new_row_with_expert_scope(
     )
     mock_db = mocker.MagicMock()
     mock_db.get_chat_session_metadata = mocker.AsyncMock(return_value=None)
-    mock_db.create_chat_session = mocker.AsyncMock()
+    mock_db.create_chat_session = mocker.AsyncMock(
+        return_value=mocker.MagicMock(
+            organization_id="personal-org", team_id="personal-team"
+        )
+    )
     mock_db.update_chat_session = mocker.AsyncMock()
     mock_db.add_chat_messages_batch = mocker.AsyncMock(return_value=0)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_db)
@@ -1620,6 +1674,11 @@ async def test_save_session_to_db_creates_new_row_with_expert_scope(
     await _save_session_to_db(session, existing_message_count=0)
 
     assert mock_db.create_chat_session.await_args.kwargs["expert_id"] == "expert-1"
+    # The new row's tenancy is the session's from here on.
+    assert (session.organization_id, session.team_id) == (
+        "personal-org",
+        "personal-team",
+    )
     update = mock_db.update_chat_session.await_args.kwargs
     assert "organization_id" not in update
     assert "team_id" not in update
@@ -1668,7 +1727,11 @@ async def test_create_expert_session_forces_personal_tenancy(
     mock_experts_db.get_autopilot_mode = mocker.AsyncMock(return_value=None)
     mock_chat_db = mocker.MagicMock()
     mock_chat_db.create_chat_session = mocker.AsyncMock(
-        return_value=mocker.MagicMock(expert_id="expert-1")
+        return_value=mocker.MagicMock(
+            expert_id="expert-1",
+            organization_id="personal-org",
+            team_id="personal-team",
+        )
     )
     mocker.patch("backend.copilot.model.experts_db", return_value=mock_experts_db)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_chat_db)
@@ -1734,7 +1797,11 @@ async def test_create_autopilot_session_keeps_caller_tenancy(
     mock_experts_db = mocker.MagicMock()
     mock_experts_db.resolve_private_expert_tenancy = mocker.AsyncMock()
     mock_chat_db = mocker.MagicMock()
-    mock_chat_db.create_chat_session = mocker.AsyncMock()
+    mock_chat_db.create_chat_session = mocker.AsyncMock(
+        return_value=mocker.MagicMock(
+            expert_id=None, organization_id="caller-org", team_id="caller-team"
+        )
+    )
     mocker.patch("backend.copilot.model.experts_db", return_value=mock_experts_db)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_chat_db)
     mocker.patch(
@@ -1756,6 +1823,33 @@ async def test_create_autopilot_session_keeps_caller_tenancy(
     )
     assert mock_chat_db.create_chat_session.await_args.kwargs["team_id"] == (
         "caller-team"
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_session_made_without_an_org_takes_its_rows_org_and_team(
+    mocker: MockerFixture,
+) -> None:
+    """The row is written with the personal org when the caller names none,
+    and the session takes it from the row. Kept as None, a background
+    subtask's scope check refused the chat it was launched from."""
+    mock_chat_db = mocker.MagicMock()
+    mock_chat_db.create_chat_session = mocker.AsyncMock(
+        return_value=mocker.MagicMock(
+            expert_id=None, organization_id="personal-org", team_id="personal-team"
+        )
+    )
+    mocker.patch("backend.copilot.model.chat_db", return_value=mock_chat_db)
+    mocker.patch(
+        "backend.copilot.model.cache_chat_session", new_callable=mocker.AsyncMock
+    )
+
+    session = await create_chat_session("owner-1", dry_run=False)
+
+    assert mock_chat_db.create_chat_session.await_args.kwargs["organization_id"] is None
+    assert (session.organization_id, session.team_id) == (
+        "personal-org",
+        "personal-team",
     )
 
 

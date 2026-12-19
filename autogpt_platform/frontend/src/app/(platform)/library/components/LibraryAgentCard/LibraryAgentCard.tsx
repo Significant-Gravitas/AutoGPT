@@ -94,7 +94,7 @@ export function LibraryAgentCard({
               <StatusBadge status={statusInfo.status} />
             )}
             <Text variant="small" tone="subtle">
-              {statusInfo.totalRuns} tasks
+              {`${statusInfo.totalRuns} ${statusInfo.totalRuns === 1 ? "task" : "tasks"}`}
             </Text>
           </div>
         </NextLink>

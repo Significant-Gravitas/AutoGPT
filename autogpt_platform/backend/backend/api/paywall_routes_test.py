@@ -49,6 +49,9 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/api-keys/{key_id}/suspend",
     "POST /api/auth/user",
     "POST /api/auth/user/consent",
+    # Recording or withdrawing cookie consent must work even while the account
+    # is paywalled.
+    "POST /api/auth/user/cookie-consent",
     "GET /api/auth/user/preferences",
     "POST /api/auth/user/preferences",
     "GET /api/auth/user/timezone",
@@ -86,7 +89,6 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/orgs/{org_id}",
     "GET /api/orgs/{org_id}/aliases",
     "POST /api/orgs/{org_id}/aliases",
-    "POST /api/orgs/{org_id}/convert",
     "GET /api/orgs/{org_id}/invitations",
     "POST /api/orgs/{org_id}/invitations",
     "DELETE /api/orgs/{org_id}/invitations/{invitation_id}",
@@ -120,11 +122,6 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/push/unsubscribe",
     "GET /api/store/profile",
     "POST /api/store/profile",
-    "GET /api/transfers",
-    "POST /api/transfers",
-    "POST /api/transfers/{transfer_id}/approve",
-    "POST /api/transfers/{transfer_id}/execute",
-    "POST /api/transfers/{transfer_id}/reject",
     # Paying, and seeing what the account is billed.
     "POST /api/chat/usage/reset",
     "GET /api/credits",
@@ -157,6 +154,8 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/onboarding",
     "PATCH /api/onboarding",
     "GET /api/onboarding/agents",
+    "GET /api/onboarding/brain-dump/detected-tools",
+    "POST /api/onboarding/brain-dump/detected-tools/{slug}/dismiss",
     "DELETE /api/onboarding/brain-dump",
     "POST /api/onboarding/brain-dump/finalize",
     "GET /api/onboarding/brain-dump/intro",
@@ -174,6 +173,33 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/onboarding/profile",
     "POST /api/onboarding/reset",
     "POST /api/onboarding/step",
+    # The onboarding interview: a chat with Otto that runs before the plan
+    # step, so before anything can be paid for. The person's own turn budget
+    # (onboarding_dump.rate_limit.enforce_interview_turn_budget), counted
+    # across all their interviews, one started over included, and each
+    # interview's reply cap bound it instead.
+    "POST /api/onboarding/brain-dump/interview",
+    "POST /api/onboarding/brain-dump/interview/finish",
+    # Reading the interview as it stands, for the step's talk-or-type choice:
+    # it starts, greets and charges nothing.
+    "GET /api/onboarding/brain-dump/interview",
+    # What the interview has heard, for its ending screen: the model is asked
+    # at most twice per turn of the person's, whatever reads arrive, and every
+    # result is kept, so the person's turn budget, across their interviews,
+    # bounds it.
+    "GET /api/onboarding/brain-dump/interview/details",
+    # The onboarding voice call starts before the plan step, so before anything
+    # is paid for. The account's own voice budget and the platform's daily
+    # voice budget bound it.
+    "POST /api/onboarding/brain-dump/interview/voice",
+    # The person's own call after it starts, still before the plan step:
+    # reading its state, ending it from another device, and confirming or
+    # retrying its hand-off, which the person's personalization budget and
+    # one take per call bound.
+    "GET /api/onboarding/brain-dump/interview/voice",
+    "GET /api/onboarding/brain-dump/interview/voice/{call_id}",
+    "POST /api/onboarding/brain-dump/interview/voice/{call_id}/end",
+    "POST /api/onboarding/brain-dump/interview/voice/{call_id}/finish",
     # Reading the account's own data, or the catalog.
     "GET /api/blocks",
     "GET /api/briefings/latest",
@@ -199,6 +225,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/copilot/executors",
     "GET /api/copilot/sessions/{session_id}/executor",
     "GET /api/desktop-preview",
+    "GET /api/desktop-preview/stream",
     "GET /api/executions",
     "GET /api/executions/cost-summary",
     "GET /api/experts",
@@ -212,6 +239,8 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/experts/{expert_id}/credentials",
     "GET /api/experts/{expert_id}/detach-preview",
     "GET /api/experts/{expert_id}/onboarding",
+    "GET /api/experts/{expert_id}/routines",
+    "GET /api/experts/{expert_id}/routines/{routine_id}/runs",
     "GET /api/experts/{expert_id}/runs",
     "GET /api/graphs",
     "GET /api/graphs/{graph_id}",
@@ -278,6 +307,10 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/experts/{expert_id}/reset",
     "DELETE /api/experts/{expert_id}/credentials/{credential_id}",
     "DELETE /api/experts/{expert_id}/workflows/{workflow_id}",
+    # Switching a routine off or removing it stops work; switching one on is
+    # what checks the paywall.
+    "POST /api/experts/{expert_id}/routines/{routine_id}/disable",
+    "DELETE /api/experts/{expert_id}/routines/{routine_id}",
     "DELETE /api/graphs/{graph_id}",
     "DELETE /api/graphs/{graph_id}/executions/{graph_exec_id}/share",
     "POST /api/graphs/{graph_id}/executions/{graph_exec_id}/stop",
