@@ -113,6 +113,38 @@ async def test_a_removed_members_runs_in_the_org_are_stopped_once_they_are_out(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_removed_members_run_waiting_for_review_is_ended_once(
+    server: SpinTestServer, users: list[str], monkeypatch: pytest.MonkeyPatch
+):
+    owner, member = await _user(users), await _user(users)
+    org = await _create_org(owner)
+    await orgs_db.add_org_member(org.id, member)
+    paused = await _run(member, org.id, ExecutionStatus.REVIEW)
+    stops: list[str] = []
+    stop_run = member_runs.stop_graph_execution
+
+    async def stop(**kwargs) -> None:
+        stops.append(kwargs["graph_exec_id"])
+        await stop_run(**kwargs)
+
+    monkeypatch.setattr(member_runs, "stop_graph_execution", stop)
+    monkeypatch.setattr(
+        "backend.executor.utils.get_async_execution_queue",
+        AsyncMock(return_value=AsyncMock()),
+    )
+
+    async with _as_owner(owner, org.id) as client:
+        response = await client.delete(f"/orgs/{org.id}/members/{member}")
+
+    assert response.status_code == 204, response.text
+    assert stops == [paused]
+    ended = await prisma.models.AgentGraphExecution.prisma().find_unique(
+        where={"id": paused}
+    )
+    assert ended and ended.executionStatus == ExecutionStatus.TERMINATED
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_child_run_given_the_members_own_org_is_stopped_with_its_parent(
     server: SpinTestServer, users: list[str], monkeypatch: pytest.MonkeyPatch
 ):

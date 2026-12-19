@@ -4,7 +4,7 @@ import asyncio
 import logging
 
 from backend.data import execution as execution_db
-from backend.data.execution import ExecutionStatus
+from backend.data.execution import UNFINISHED_GRAPH_EXECUTION_STATUSES
 from backend.executor.utils import (
     CHILD_STOP_WAIT_SECONDS,
     send_graph_execution_cancels,
@@ -13,15 +13,6 @@ from backend.executor.utils import (
 from backend.util.concurrency import gather_bounded
 
 logger = logging.getLogger(__name__)
-
-# A run in any of these hasn't finished: it's waiting in the queue or for
-# input, running, or paused for a review.
-UNFINISHED_STATUSES = [
-    ExecutionStatus.QUEUED,
-    ExecutionStatus.INCOMPLETE,
-    ExecutionStatus.RUNNING,
-    ExecutionStatus.REVIEW,
-]
 
 # How many of the member's runs are stopped at a time.
 STOP_CONCURRENCY = 4
@@ -77,7 +68,7 @@ async def _unfinished_runs(org_id: str, user_id: str, deleted: bool) -> list[str
         return await execution_db.get_graph_execution_ids(
             user_id=user_id,
             organization_id=org_id,
-            statuses=UNFINISHED_STATUSES,
+            statuses=UNFINISHED_GRAPH_EXECUTION_STATUSES,
             deleted=deleted,
         )
     except Exception:

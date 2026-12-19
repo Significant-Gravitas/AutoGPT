@@ -97,11 +97,7 @@ async def _stop_graph_run(
         user_id=user_id,
         graph_id=graph_id,
         graph_exec_id=graph_exec_id,
-        statuses=[
-            execution_db.ExecutionStatus.INCOMPLETE,
-            execution_db.ExecutionStatus.QUEUED,
-            execution_db.ExecutionStatus.RUNNING,
-        ],
+        statuses=execution_db.UNFINISHED_GRAPH_EXECUTION_STATUSES,
     )
     stopped_execs = [
         execution_utils.stop_graph_execution(graph_exec_id=exec.id, user_id=user_id)
