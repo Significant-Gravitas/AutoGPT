@@ -1,5 +1,6 @@
 """Projects: the per-user store, the folder walk and what the expert is told."""
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from itertools import count
 from types import SimpleNamespace
@@ -74,6 +75,16 @@ def table(mocker: pytest_mock.MockerFixture) -> FakeTable:
     fake = FakeTable()
     mocker.patch.object(local_projects.PrismaLocalProject, "prisma", return_value=fake)
     mocker.patch.object(local_projects, "SafeJson", side_effect=lambda value: value)
+    fake.locks = []  # type: ignore[attr-defined]
+
+    @asynccontextmanager
+    async def _transaction():
+        async def _execute_raw(query, *args):
+            fake.locks.append(args)  # type: ignore[attr-defined]
+
+        yield SimpleNamespace(execute_raw=_execute_raw)
+
+    mocker.patch.object(local_projects.db, "transaction", _transaction)
     return fake
 
 
@@ -384,3 +395,58 @@ def _snapshot(
         environments=environments,
         missing_folders=missing or [],
     )
+
+
+@pytest.mark.asyncio
+async def test_a_create_counts_and_inserts_under_the_users_lock(table: FakeTable):
+    await create_project("user-1", _input())
+
+    assert table.locks == [("local-projects:user-1",)]  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_blank_environment_label_is_refused(table: FakeTable):
+    with pytest.raises(ValidationError):
+        ProjectEnvironment.model_validate({"label": "  ", "note": "x"})
+
+
+@pytest.mark.asyncio
+async def test_a_posix_folder_with_a_backslash_is_found(mocker):
+    fake = FakeComputer(["/home/u/data\\archive"])
+    mocker.patch.object(local_projects, "machine_rpc", side_effect=fake.rpc)
+
+    found = await find_folder(PRESENCE, "/home/u/data\\archive")
+
+    assert found is not None and found.path == "/home/u/data\\archive"
+
+
+def test_a_windows_folder_keeps_the_spelling_the_project_saved():
+    entries = [
+        {"path": "C:\\work\\foo", "directory_ref": "a"},
+        {"path": "C:\\work\\Foo", "directory_ref": "b"},
+    ]
+
+    picked = local_projects._pick(
+        entries,
+        "C:\\work\\Foo",
+        local_projects.same_path,
+        local_projects._exactly_same,
+    )
+
+    assert [e["directory_ref"] for e in picked] == ["b"]
+
+
+def test_an_ambiguous_loose_windows_match_is_not_guessed():
+    entries = [
+        {"path": "C:\\work\\foo", "directory_ref": "a"},
+        {"path": "C:\\work\\Foo", "directory_ref": "b"},
+    ]
+
+    picked = local_projects._pick(
+        entries,
+        "C:\\work\\FOO",
+        local_projects.same_path,
+        local_projects._exactly_same,
+    )
+
+    assert picked == []

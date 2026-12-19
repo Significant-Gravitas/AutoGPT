@@ -39,11 +39,23 @@ export function useChatFolders({ sessionID, machineID }: Props) {
       ? machinesQuery.data.data.executors
       : NO_MACHINES;
 
+  // Refetches the chat so its folder list shows the change. A refetch that
+  // fails is reported on its own: the folder change itself went through, but
+  // the list on screen may be behind it.
   function refreshSession() {
     if (!sessionID) return Promise.resolve();
-    return queryClient.invalidateQueries({
-      queryKey: getGetV2GetSessionQueryKey(sessionID),
-    });
+    return queryClient
+      .refetchQueries(
+        { queryKey: getGetV2GetSessionQueryKey(sessionID) },
+        { throwOnError: true },
+      )
+      .catch(() => {
+        toast({
+          variant: "destructive",
+          title: "Folder list may be out of date",
+          description: "Reload the page to refresh it.",
+        });
+      });
   }
 
   function addFolder(
@@ -91,9 +103,48 @@ export function useChatFolders({ sessionID, machineID }: Props) {
       .finally(() => setBusy(false));
   }
 
-  function removeFolder(folderID: string) {
-    if (!sessionID) return Promise.resolve();
+  // The path the chat holds for a folder id right now, read after a fresh
+  // fetch; undefined when it cannot be told.
+  async function currentRoot(folderID: string) {
+    if (!sessionID) return undefined;
+    const queryKey = getGetV2GetSessionQueryKey(sessionID);
+    await queryClient.refetchQueries({ queryKey }, { throwOnError: true });
+    const cached = queryClient.getQueryData<{
+      status: number;
+      data?: {
+        metadata?: {
+          execution_target?: {
+            folders?: { folder_id: string; allowed_root: string }[];
+          };
+        };
+      };
+    }>(queryKey);
+    if (cached?.status !== 200) return undefined;
+    return cached.data?.metadata?.execution_target?.folders?.find(
+      (folder) => folder.folder_id === folderID,
+    )?.allowed_root;
+  }
+
+  // The folder is named by the path the person saw. The chat is refetched
+  // first, and if that id now holds another folder (changed from another tab)
+  // nothing is removed.
+  async function removeFolder(folderID: string, shownRoot: string) {
+    if (!sessionID) return;
     setBusy(true);
+    try {
+      const current = await currentRoot(folderID);
+      if (current !== undefined && current !== shownRoot) {
+        toast({
+          variant: "destructive",
+          title: "The folders changed",
+          description: "Nothing was removed. Check the list and try again.",
+        });
+        setBusy(false);
+        return;
+      }
+    } catch {
+      // The list could not be checked; the removal below still reports.
+    }
     return deleteV2RemoveLocalFolder(sessionID, folderID)
       .then((response) => {
         if (response.status !== 200) {

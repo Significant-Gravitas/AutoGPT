@@ -155,6 +155,7 @@ async def test_a_folder_the_computer_refuses_is_left_out_not_fatal(restored):
 
     assert shim is not None
     assert set(shim.folder_shims) == {"f2"}
+    assert len(shim.unavailable_folder_roots) == 1
 
 
 @pytest.mark.asyncio
@@ -169,6 +170,7 @@ async def test_a_folder_that_never_connects_is_left_out(restored):
 
     assert shim is not None
     assert set(shim.folder_shims) == {"f2"}
+    assert len(shim.unavailable_folder_roots) == 1
 
 
 @pytest.mark.asyncio
@@ -294,3 +296,32 @@ def test_a_follow_up_is_told_of_a_folder_added_since_the_first_message():
     assert query.endswith("next")
     assert service._maybe_prepend_folder_update(session, False, shim, "next") == "next"
     assert service._maybe_prepend_folder_update(session, True, None, "next") == "next"
+
+
+@pytest.mark.asyncio
+async def test_one_folder_failing_to_detach_does_not_leave_the_rest_attached():
+    session = _session("f1")
+    shim = _shim("/work/one")
+    shim.add_folder_shim("f1", _shim("/work/f1"))
+    config = MagicMock(local_pc_executor_oauth_client_id="autogpt-local-executor")
+
+    async def _detach(_presence, session_id):
+        if session_id == CHAT:
+            raise RuntimeError("machine gone")
+
+    with (
+        patch(
+            "backend.copilot.sdk.service.get_machine_presence",
+            new_callable=AsyncMock,
+            return_value=object(),
+        ),
+        patch(
+            "backend.copilot.sdk.service.detach_machine_session",
+            new_callable=AsyncMock,
+            side_effect=_detach,
+        ) as detach,
+    ):
+        await _detach_turn_local_executor_unshielded(shim, session, "user-1", config)
+
+    assert [call.args[1] for call in detach.await_args_list] == [CHAT, f"{CHAT}-f1"]
+    shim.kill.assert_awaited_once()

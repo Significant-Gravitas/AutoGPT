@@ -53,7 +53,15 @@ class ProjectEnvironment(BaseModel):
     variables: dict[str, str] = Field(default_factory=dict)
     note: str | None = Field(default=None, max_length=500)
 
-    @field_validator("label", "command", "flags", "note", "folder", "path")
+    @field_validator("label")
+    @classmethod
+    def _label_is_not_blank(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("An environment needs a label")
+        return text
+
+    @field_validator("command", "flags", "note", "folder", "path")
     @classmethod
     def _one_line_text(cls, value: str | None) -> str | None:
         if value is None:

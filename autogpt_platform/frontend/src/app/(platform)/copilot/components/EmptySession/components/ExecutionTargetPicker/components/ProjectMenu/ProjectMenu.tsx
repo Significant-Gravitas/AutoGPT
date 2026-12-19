@@ -26,6 +26,9 @@ interface Props {
   chosenID: string | null;
   chosenName: string | null;
   isLoading: boolean;
+  // The lookup failed, which is not the same as having no projects.
+  isError: boolean;
+  onRetry: () => void;
   onOpenChange: (open: boolean) => void;
   onSelect: (project: LocalProject) => void;
   onClear: () => void;
@@ -37,6 +40,8 @@ export function ProjectMenu({
   chosenID,
   chosenName,
   isLoading,
+  isError,
+  onRetry,
   onOpenChange,
   onSelect,
   onClear,
@@ -108,6 +113,20 @@ export function ProjectMenu({
             <Text role="status" variant="small" tone="muted">
               Looking for your projects…
             </Text>
+          </div>
+        ) : isError ? (
+          <div className="flex flex-col items-start gap-1 py-1.5 pr-2 pl-8">
+            <Text role="alert" variant="small" tone="warning-strong">
+              Could not load your projects.
+            </Text>
+            <Button
+              type="button"
+              variant="secondary"
+              size="small"
+              onClick={onRetry}
+            >
+              Retry
+            </Button>
           </div>
         ) : projects.length === 0 ? (
           <div className="py-1.5 pr-2 pl-8">

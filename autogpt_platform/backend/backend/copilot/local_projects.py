@@ -19,6 +19,7 @@ from typing import Any
 from prisma.models import LocalProject as PrismaLocalProject
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from backend.data import db
 from backend.util.json import SafeJson
 
 from .local_project_types import (
@@ -39,7 +40,7 @@ _MAX_PAGES = 5
 # Folders deeper than this are not walked to.
 _MAX_DEPTH = 40
 # Codes the computer gives for a folder that moved, went away or can't be read.
-_MISSING_FOLDER_CODES = {"DIRECTORY_REFERENCE_INVALID", "DIRECTORY_UNAVAILABLE"}
+MISSING_FOLDER_CODES = {"DIRECTORY_REFERENCE_INVALID", "DIRECTORY_UNAVAILABLE"}
 
 
 class LocalProjectInput(BaseModel):
@@ -140,14 +141,22 @@ async def get_project(user_id: str, project_id: str) -> LocalProject | None:
 
 
 async def create_project(user_id: str, data: LocalProjectInput) -> LocalProject:
-    existing = await PrismaLocalProject.prisma().count(where={"userId": user_id})
-    if existing >= MAX_PROJECTS_PER_USER:
-        raise TooManyProjectsError(
-            f"You can keep up to {MAX_PROJECTS_PER_USER} projects. Delete one first."
+    # The count and the insert run under one per-user lock, so two creates that
+    # both read one below the cap cannot both insert.
+    async with db.transaction() as tx:
+        # execute_raw, not query_raw: pg_advisory_xact_lock returns void.
+        await tx.execute_raw(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            f"local-projects:{user_id}",
         )
-    row = await PrismaLocalProject.prisma().create(
-        data={"userId": user_id, **_payload(data)}  # type: ignore[typeddict-item]
-    )
+        existing = await PrismaLocalProject.prisma(tx).count(where={"userId": user_id})
+        if existing >= MAX_PROJECTS_PER_USER:
+            raise TooManyProjectsError(
+                f"You can keep up to {MAX_PROJECTS_PER_USER} projects. Delete one first."
+            )
+        row = await PrismaLocalProject.prisma(tx).create(
+            data={"userId": user_id, **_payload(data)}  # type: ignore[typeddict-item]
+        )
     return LocalProject.from_row(row)
 
 
@@ -184,8 +193,13 @@ class FoundFolder:
 
 
 def _as_path(value: str) -> PurePosixPath | PureWindowsPath:
-    windows = "\\" in value or (len(value) > 1 and value[1] == ":")
-    return PureWindowsPath(value) if windows else PurePosixPath(value)
+    """The path in the syntax of the computer that reported it.
+
+    A path from a POSIX computer starts with a slash, and a backslash in it is
+    an ordinary character. Anything else (a drive letter, a UNC share) is a
+    Windows path.
+    """
+    return PurePosixPath(value) if value.startswith("/") else PureWindowsPath(value)
 
 
 def same_path(a: str, b: str) -> bool:
@@ -197,6 +211,37 @@ def is_inside(parent: str, child: str) -> bool:
     """Whether *child* is somewhere below *parent* (not the same folder)."""
     outer, inner = _as_path(parent), _as_path(child)
     return type(outer) is type(inner) and outer in inner.parents
+
+
+def _exactly_same(a: str, b: str) -> bool:
+    return same_path(a, b) and _as_path(a).parts == _as_path(b).parts
+
+
+def _exactly_inside(parent: str, child: str) -> bool:
+    outer, inner = _as_path(parent), _as_path(child)
+    return is_inside(parent, child) and inner.parts[: len(outer.parts)] == outer.parts
+
+
+def _pick(
+    entries: list[dict[str, Any]],
+    path: str,
+    related: Any,
+    exactly_related: Any,
+) -> list[dict[str, Any]]:
+    """The entries related to *path*, taking the exact spelling when there is
+    one. A Windows path compares without regard to case, but the browser keeps
+    names that differ only by case apart, so the first loose match is never
+    taken for the one the project saved: loose matches count only when they
+    are one folder."""
+    loose = [e for e in entries if related(e["path"], path)]
+    exact = [e for e in loose if exactly_related(e["path"], path)]
+    if exact:
+        return exact
+    if not loose:
+        return []
+    deepest = max(len(_as_path(e["path"]).parts) for e in loose)
+    nearest = [e for e in loose if len(_as_path(e["path"]).parts) == deepest]
+    return nearest if len({_as_path(e["path"]).parts for e in nearest}) == 1 else []
 
 
 async def _entries(
@@ -237,14 +282,14 @@ async def find_folder(presence: RelayPresence, path: str) -> FoundFolder | None:
     """
     browse_id, entries = await _entries(presence, None, None)
     for _ in range(_MAX_DEPTH):
-        for entry in entries:
-            if same_path(entry["path"], path):
-                return FoundFolder(
-                    path=entry["path"],
-                    browse_id=browse_id,
-                    directory_ref=entry["directory_ref"],
-                )
-        ancestors = [e for e in entries if is_inside(e["path"], path)]
+        same = _pick(entries, path, same_path, _exactly_same)
+        if same:
+            return FoundFolder(
+                path=same[0]["path"],
+                browse_id=browse_id,
+                directory_ref=same[0]["directory_ref"],
+            )
+        ancestors = _pick(entries, path, is_inside, _exactly_inside)
         if not ancestors:
             return None
         deepest = max(ancestors, key=lambda e: len(_as_path(e["path"]).parts))
@@ -253,7 +298,7 @@ async def find_folder(presence: RelayPresence, path: str) -> FoundFolder | None:
                 presence, browse_id, deepest["directory_ref"]
             )
         except MachineControlError as exc:
-            if exc.code in _MISSING_FOLDER_CODES:
+            if exc.code in MISSING_FOLDER_CODES:
                 return None
             raise
     return None
@@ -269,7 +314,7 @@ async def find_project_folders(
         try:
             result = await find_folder(presence, folder.path)
         except MachineControlError as exc:
-            if exc.code not in _MISSING_FOLDER_CODES:
+            if exc.code not in MISSING_FOLDER_CODES:
                 raise
             result = None
         if result is None:

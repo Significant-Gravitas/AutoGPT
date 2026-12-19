@@ -40,3 +40,14 @@ def test_a_folder_name_with_markup_is_escaped_and_compared_unescaped():
     notice = build_folder_update_notice(_first_message(), [root])
     assert "&lt;a&amp;b&gt;" in notice
     assert "</folder_update>" in notice and notice.count("<folder_update>") == 1
+
+
+def test_a_folder_that_could_not_be_reached_is_named_even_with_the_list_unchanged():
+    notice = build_folder_update_notice(
+        _first_message("/work/f2"), [], unavailable_roots=["/work/f2"]
+    )
+    assert "unavailable_folder: /work/f2" in notice
+    assert notice.count("<folder_update>") == 1
+    assert (
+        build_folder_update_notice(_first_message("/work/f2"), ["/work/f2"], []) == ""
+    )

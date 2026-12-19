@@ -1738,6 +1738,12 @@ class LocalPCShim(LocalPCExecutorMarker):
         built without ``__init__`` (a test double) has an empty set."""
         return self.__dict__.setdefault("_folder_shims", {})
 
+    @property
+    def unavailable_folder_roots(self) -> list[str]:
+        """Roots of the chat's other folders that could not be reached this
+        turn, so the turn can say so instead of leaving them out silently."""
+        return self.__dict__.setdefault("_unavailable_folder_roots", [])
+
     def add_folder_shim(self, folder_id: str, folder_shim: "LocalPCShim") -> None:
         """Serve *folder_shim*'s folder from this chat's file and command
         tools."""

@@ -1,7 +1,7 @@
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
 import { server } from "@/mocks/mock-server";
 import { Key, storage } from "@/services/storage/local-storage";
-import { render, screen } from "@/tests/integrations/test-utils";
+import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -88,9 +88,14 @@ describe("ExecutionTargetPicker with several folders", () => {
     await screen.findByRole("dialog", {
       name: "Choose a Folder on Workstation",
     });
-    await user.click(
-      await screen.findByRole("button", { name: "Use This Folder" }),
-    );
+    const useFolder = await screen.findByRole("button", {
+      name: "Use This Folder",
+    });
+    // It shows before the folder listing arrives, disabled until then.
+    await waitFor(() => {
+      expect(useFolder).toHaveProperty("disabled", false);
+    });
+    await user.click(useFolder);
 
     expect(useCopilotUIStore.getState().newChatExecutionTarget).toMatchObject({
       directoryRef: "app-ref",
@@ -142,9 +147,14 @@ describe("ExecutionTargetPicker with several folders", () => {
     await user.click(
       screen.getByRole("button", { name: "Add another folder" }),
     );
-    await user.click(
-      await screen.findByRole("button", { name: "Use This Folder" }),
-    );
+    const useFolder = await screen.findByRole("button", {
+      name: "Use This Folder",
+    });
+    // It shows before the folder listing arrives, disabled until then.
+    await waitFor(() => {
+      expect(useFolder).toHaveProperty("disabled", false);
+    });
+    await user.click(useFolder);
 
     const target = useCopilotUIStore.getState().newChatExecutionTarget;
     expect(target.kind === "local" ? (target.extraFolders ?? []) : []).toEqual(

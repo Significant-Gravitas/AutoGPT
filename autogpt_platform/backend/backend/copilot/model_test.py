@@ -124,6 +124,7 @@ def test_public_local_session_metadata_redacts_restore_credentials() -> None:
         "revision": 2,
         # A chat with one folder lists one.
         "folders": [{"folder_id": "f0", "allowed_root": "/workspace"}],
+        "project": None,
     }
     assert public["llm_auth_provider"] == "codex"
     assert public["llm_credential_id"] == "credential-1"

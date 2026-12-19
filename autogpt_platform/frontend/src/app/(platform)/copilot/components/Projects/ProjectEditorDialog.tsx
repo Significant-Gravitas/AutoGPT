@@ -31,6 +31,9 @@ interface Props {
   onSave: (draft: ProjectDraft) => void;
 }
 
+// An environment with no folder applies to the whole project.
+const WHOLE_PROJECT = "__whole_project__";
+
 const KIND_OPTIONS = Object.values(ProjectEnvironmentKind).map((kind) => ({
   value: kind,
   label: ENVIRONMENT_KIND_LABELS[kind],
@@ -80,7 +83,12 @@ function ProjectForm({
       label: "This project's computer",
     });
   }
-  const folderCount = parseFolders(draft.foldersText).length;
+  const folders = parseFolders(draft.foldersText);
+  const folderCount = folders.length;
+  const folderOptions = [
+    { value: WHOLE_PROJECT, label: "Whole project" },
+    ...folders.map((folder) => ({ value: folder, label: folder })),
+  ];
 
   function setEnvironment(index: number, change: Partial<ProjectEnvironment>) {
     setDraft((current) => ({
@@ -159,7 +167,7 @@ function ProjectForm({
         {draft.environments.map((environment, index) => (
           <div
             key={index}
-            className="flex flex-col gap-2 rounded-lg border border-border p-3"
+            className="flex flex-col gap-2 rounded-lg border border-border-base p-3"
           >
             <Input
               id={`project-env-${index}-label`}
@@ -181,6 +189,24 @@ function ProjectForm({
                 setEnvironment(index, { kind: kind as ProjectEnvironmentKind })
               }
             />
+            {folders.length > 1 ? (
+              <Select
+                id={`project-env-${index}-folder`}
+                label="Folder"
+                size="small"
+                value={
+                  environment.folder && folders.includes(environment.folder)
+                    ? environment.folder
+                    : WHOLE_PROJECT
+                }
+                options={folderOptions}
+                onValueChange={(folder) =>
+                  setEnvironment(index, {
+                    folder: folder === WHOLE_PROJECT ? null : folder,
+                  })
+                }
+              />
+            ) : null}
             <Input
               id={`project-env-${index}-path`}
               label="Path"

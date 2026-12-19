@@ -33,6 +33,8 @@ class _World:
 
     def __init__(self, mocker: pytest_mock.MockerFixture) -> None:
         self.present = list(FOLDERS)
+        # Listed in the browser, but the computer refuses to share them.
+        self.unshareable: set[str] = set()
         self.rows: dict[str, ChatSession] = {}
         self.attached: dict[str, MachineSessionBinding] = {}
         self.projects: dict[str, tuple[str, LocalProject]] = {}
@@ -60,6 +62,10 @@ class _World:
 
         async def _attach(_presence, *, session_id, browse_id, directory_ref):
             path = directory_ref[4:]
+            if path in self.unshareable:
+                raise MachineControlError(
+                    "DIRECTORY_UNAVAILABLE", "read-only", refused=True
+                )
             if path not in self.present:
                 raise MachineControlError("DIRECTORY_REFERENCE_INVALID", "unknown")
             binding = MachineSessionBinding(
@@ -256,6 +262,51 @@ async def test_the_first_folder_missing_starts_with_the_next(world: _World):
     session = await world.start()
 
     assert _roots(session) == ["/work/web", "/work/docs"]
+
+
+@pytest.mark.asyncio
+async def test_a_first_folder_that_cannot_be_shared_starts_with_the_next(
+    world: _World,
+):
+    world.add_project()
+    world.unshareable.add("/work/api")
+
+    session = await world.start()
+
+    assert _roots(session) == ["/work/web", "/work/docs"]
+    target = session.metadata.execution_target
+    assert isinstance(target, LocalExecutionTargetMetadata)
+    assert target.project is not None
+    assert target.project.missing_folders == ["/work/api"]
+
+
+@pytest.mark.asyncio
+async def test_a_later_folder_that_cannot_be_shared_is_left_out(world: _World):
+    world.add_project()
+    world.unshareable.add("/work/web")
+
+    session = await world.start()
+
+    assert _roots(session) == ["/work/api", "/work/docs"]
+    target = session.metadata.execution_target
+    assert isinstance(target, LocalExecutionTargetMetadata)
+    assert target.project is not None
+    assert target.project.missing_folders == ["/work/web"]
+
+
+@pytest.mark.asyncio
+async def test_no_folder_that_can_be_shared_refuses_and_says_which(world: _World):
+    world.add_project()
+    world.unshareable.update(FOLDERS)
+
+    with pytest.raises(HTTPException) as refused:
+        await world.start()
+
+    assert refused.value.status_code == 409
+    assert refused.value.detail["code"] == "PROJECT_FOLDERS_MISSING"
+    assert refused.value.detail["missing_folders"] == FOLDERS
+    assert world.rows == {}
+    assert world.attached == {}
 
 
 @pytest.mark.asyncio

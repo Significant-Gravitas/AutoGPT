@@ -5124,9 +5124,9 @@ async def _setup_local_pc_executor(
 
     The first folder is the chat's: without it there is no executor and the
     turn fails. A folder added later that cannot be reached (the computer
-    refuses its grant, or it never connects) is left out of this turn with a
-    note in the log, so one missing folder does not take the chat's others
-    down.
+    refuses its grant, or it never connects) is left out of this turn, logged
+    and recorded on the shim so the turn tells the model, so one missing
+    folder does not take the chat's others down.
     """
     shim = await _setup_local_folder_executor(
         session_id, user_id, chat_config, execution_target
@@ -5150,6 +5150,7 @@ async def _setup_local_pc_executor(
                     session_id[:12],
                     folder.folder_id,
                 )
+                shim.unavailable_folder_roots.append(folder.allowed_root)
                 continue
             shim.add_folder_shim(folder.folder_id, folder_shim)
     except BaseException:
@@ -5265,15 +5266,29 @@ async def _detach_turn_local_executor_unshielded(
             chat_config.local_pc_executor_oauth_client_id,
             target.machine_id,
         )
-        for folder in local_folders(session.session_id, session.metadata):
-            if folder.is_primary or folder.folder_id in shim.folder_shims:
-                await detach_machine_session(presence, folder.session_id)
     except Exception:
         logger.warning(
             "[LocalPC] [%s] Failed to detach idle session",
             session.session_id[:12],
             exc_info=True,
         )
+        await shim.kill()
+        return
+    try:
+        for folder in local_folders(session.session_id, session.metadata):
+            if not (folder.is_primary or folder.folder_id in shim.folder_shims):
+                continue
+            # One folder failing to detach must not leave the others attached
+            # on the computer: the relay transport's close does not release them.
+            try:
+                await detach_machine_session(presence, folder.session_id)
+            except Exception:
+                logger.warning(
+                    "[LocalPC] [%s] Failed to detach folder %s",
+                    session.session_id[:12],
+                    folder.folder_id,
+                    exc_info=True,
+                )
     finally:
         await shim.kill()
 
@@ -5513,6 +5528,7 @@ def _maybe_prepend_folder_update(
                 for folder in sandbox.folder_shims.values()
                 if folder.allowed_root
             ],
+            sandbox.unavailable_folder_roots,
         )
         + query_message
     )

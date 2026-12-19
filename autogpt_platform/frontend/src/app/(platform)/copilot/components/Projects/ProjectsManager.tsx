@@ -50,12 +50,16 @@ export function ProjectsManager() {
 
   function handleSave(draft: ProjectDraft) {
     if (!editing) return;
+    const started = editing;
     const input = inputFromDraft(draft);
-    const saved = editing.projectID
-      ? projects.updateProject(editing.projectID, input)
+    const saved = started.projectID
+      ? projects.updateProject(started.projectID, input)
       : projects.createProject(input);
+    // Close only the editor this save came from: the person may have
+    // cancelled it and opened another project while the request ran.
     void saved.then((project) => {
-      if (project) setEditing(null);
+      if (project)
+        setEditing((current) => (current === started ? null : current));
     });
   }
 
@@ -114,7 +118,7 @@ export function ProjectsManager() {
           {projects.projects.map((project) => (
             <li
               key={project.id}
-              className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface p-3"
+              className="flex items-center justify-between gap-3 rounded-lg border border-border-base bg-surface p-3"
             >
               <div className="flex min-w-0 flex-col">
                 <Text variant="body" weight="medium" className="truncate">

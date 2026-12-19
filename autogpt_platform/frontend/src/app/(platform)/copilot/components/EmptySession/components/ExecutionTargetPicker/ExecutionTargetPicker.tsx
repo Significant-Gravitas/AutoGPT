@@ -96,6 +96,8 @@ export function ExecutionTargetPicker() {
                 chosenID={projectID}
                 chosenName={projectName}
                 isLoading={picker.isLoadingProjects}
+                isError={picker.isProjectsError}
+                onRetry={() => void picker.retryProjects()}
                 onOpenChange={picker.setProjectMenuOpen}
                 onSelect={picker.selectProject}
                 onClear={picker.clearProject}

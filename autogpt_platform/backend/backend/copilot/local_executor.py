@@ -96,13 +96,17 @@ _ADDITIONAL_FOLDER_RE = re.compile(r"^additional_folder: (.*)$", re.MULTILINE)
 def build_folder_update_notice(
     first_user_message: str | None,
     current_extra_roots: Sequence[str],
+    unavailable_roots: Sequence[str] = (),
 ) -> str:
     """The per-turn ``<folder_update>`` notice for a follow-up Local PC message.
 
     The ``<env_context>`` of the first user message names the folders granted
     when the conversation started. Folders added or removed since then are not
     in it, so the model is told the current list with each follow-up message.
-    Empty when the list is unchanged, or when the first message carries no
+    ``unavailable_roots`` are folders of the chat that could not be reached
+    this turn; they are named so the model tells the person instead of
+    working as if they were there. Empty when the list is unchanged and
+    nothing is unavailable, or when the first message carries no
     ``<env_context>`` to compare against. Query-only: re-derived every turn.
     """
     match = _ENV_CONTEXT_RE.search(first_user_message or "")
@@ -111,7 +115,7 @@ def build_folder_update_notice(
     baseline = [
         unescape(root) for root in _ADDITIONAL_FOLDER_RE.findall(match.group(1))
     ]
-    if set(baseline) == set(current_extra_roots):
+    if set(baseline) == set(current_extra_roots) and not unavailable_roots:
         return ""
     lines = [
         "The folders you can reach on this machine changed since the first "
@@ -123,4 +127,13 @@ def build_folder_update_notice(
     ]
     if not current_extra_roots:
         lines.append("(no additional folders)")
+    if unavailable_roots:
+        lines.append(
+            "These folders of the chat could not be reached this turn. Tell the "
+            "person, and do not work in them:"
+        )
+        lines.extend(
+            f"unavailable_folder: {_escape_context_value(root)}"
+            for root in unavailable_roots
+        )
     return "<folder_update>\n" + "\n".join(lines) + "\n</folder_update>\n\n"

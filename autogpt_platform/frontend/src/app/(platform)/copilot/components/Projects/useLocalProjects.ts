@@ -10,6 +10,7 @@ import {
 import type { LocalProject } from "@/app/api/__generated__/models/localProject";
 import type { LocalProjectInput } from "@/app/api/__generated__/models/localProjectInput";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -46,6 +47,22 @@ export function useLocalProjects(enabled = true) {
     });
   }
 
+  // The configured mutator throws an ApiError for a non-success response, so a
+  // refusal (project limit, invalid entry, project gone) arrives here with its
+  // status and the server's reason. Only a transport failure gets the generic
+  // advice.
+  function reportError(title: string, error: unknown, fallback: string) {
+    if (error instanceof ApiError && error.status >= 400) {
+      const reason =
+        (error.status === 409 || error.status === 422) && error.message
+          ? error.message
+          : failureText(error.status, fallback);
+      toast({ variant: "destructive", title, description: reason });
+      return;
+    }
+    report(title, 0, fallback);
+  }
+
   // Each resolves to the saved project, or null after telling the person why
   // it was not saved.
   function createProject(input: LocalProjectInput) {
@@ -63,8 +80,12 @@ export function useLocalProjects(enabled = true) {
         void refresh();
         return response.data;
       })
-      .catch(() => {
-        report("Could not save the project", 0, "");
+      .catch((error: unknown) => {
+        reportError(
+          "Could not save the project",
+          error,
+          "You may have reached the limit of saved projects, or one of the entries is not valid.",
+        );
         return null;
       })
       .finally(() => setBusy(false));
@@ -85,8 +106,12 @@ export function useLocalProjects(enabled = true) {
         void refresh();
         return response.data;
       })
-      .catch(() => {
-        report("Could not save the project", 0, "");
+      .catch((error: unknown) => {
+        reportError(
+          "Could not save the project",
+          error,
+          "One of the entries is not valid.",
+        );
         return null;
       })
       .finally(() => setBusy(false));
@@ -103,8 +128,8 @@ export function useLocalProjects(enabled = true) {
         void refresh();
         return true;
       })
-      .catch(() => {
-        report("Could not delete the project", 0, "");
+      .catch((error: unknown) => {
+        reportError("Could not delete the project", error, "");
         return false;
       })
       .finally(() => setBusy(false));
@@ -114,6 +139,7 @@ export function useLocalProjects(enabled = true) {
     projects,
     isLoading: query.isLoading,
     isError: query.isError,
+    retry: query.refetch,
     isBusy,
     createProject,
     updateProject,

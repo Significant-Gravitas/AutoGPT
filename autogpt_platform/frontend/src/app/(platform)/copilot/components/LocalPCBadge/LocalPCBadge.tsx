@@ -17,6 +17,7 @@ import type { LocalProjectSnapshot } from "@/app/api/__generated__/models/localP
 import { useState } from "react";
 import {
   draftFromFolders,
+  type ProjectDraft,
   inputFromDraft,
   missingFoldersText,
 } from "../Projects/helpers";
@@ -50,7 +51,9 @@ export function LocalPCBadge({
 }: Props) {
   const chatFolders = useChatFolders({ sessionID, machineID });
   const projects = useLocalProjects(false);
-  const [isSavingProject, setSavingProject] = useState(false);
+  // The draft is captured when the editor opens, so folders refreshing behind
+  // it (a removal finishing) never reset what the person has typed.
+  const [projectDraft, setProjectDraft] = useState<ProjectDraft | null>(null);
   const missingText = missingFoldersText(project?.missing_folders);
   const canAddFolder = !!sessionID && folders.length < MAX_CHAT_FOLDERS;
   const {
@@ -188,7 +191,10 @@ export function LocalPCBadge({
                         disabled={chatFolders.isBusy}
                         aria-label={`Remove folder ${folder.allowed_root}`}
                         onClick={() =>
-                          void chatFolders.removeFolder(folder.folder_id)
+                          void chatFolders.removeFolder(
+                            folder.folder_id,
+                            folder.allowed_root,
+                          )
                         }
                       >
                         Remove
@@ -226,7 +232,19 @@ export function LocalPCBadge({
                 variant="secondary"
                 size="small"
                 leadingIcon={FolderAddIcon}
-                onClick={() => setSavingProject(true)}
+                disabled={chatFolders.isBusy}
+                onClick={() =>
+                  setProjectDraft(
+                    draftFromFolders(
+                      machineID,
+                      folders.length
+                        ? folders.map((folder) => folder.allowed_root)
+                        : allowedRoot
+                          ? [allowedRoot]
+                          : [],
+                    ),
+                  )
+                }
               >
                 Save these folders as a project
               </Button>
@@ -253,28 +271,21 @@ export function LocalPCBadge({
           </div>
         </PopoverContent>
       </Popover>
-      {isSavingProject && machineID ? (
+      {projectDraft && machineID ? (
         <ProjectEditorDialog
           isOpen
           title="Save as a project"
-          initial={draftFromFolders(
-            machineID,
-            folders.length
-              ? folders.map((folder) => folder.allowed_root)
-              : allowedRoot
-                ? [allowedRoot]
-                : [],
-          )}
+          initial={projectDraft}
           machines={chatFolders.machines}
           isMachineLocked
           isSaving={projects.isBusy}
           onOpenChange={(open) => {
-            if (!open) setSavingProject(false);
+            if (!open) setProjectDraft(null);
           }}
           onSave={(draft) =>
             void projects.createProject(inputFromDraft(draft)).then((saved) => {
               if (!saved) return;
-              setSavingProject(false);
+              setProjectDraft(null);
               toast({
                 title: "Project saved",
                 description: "Pick it when you start a new chat.",
@@ -297,6 +308,7 @@ export function LocalPCBadge({
           void chatFolders.addFolder(machine, browseID, directory)
         }
         onStale={() => chatFolders.setPickerOpen(false)}
+        offlineText="This chat's computer is offline. Restart autogpt-shim on that computer, then refresh this page to add a folder."
       />
     </>
   );

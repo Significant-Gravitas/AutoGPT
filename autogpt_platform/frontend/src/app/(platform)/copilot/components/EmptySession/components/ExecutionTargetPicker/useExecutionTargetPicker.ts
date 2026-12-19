@@ -266,5 +266,7 @@ export function useExecutionTargetPicker() {
     projects,
     setProjectMenuOpen,
     isLoadingProjects: savedProjects.isLoading,
+    isProjectsError: savedProjects.isError,
+    retryProjects: savedProjects.retry,
   };
 }
