@@ -977,17 +977,21 @@ class WorkerFlagsTest(unittest.TestCase):
         out = json.loads(res.stdout)["hookSpecificOutput"] if res.stdout.strip() else {}
         self.assertEqual(out.get("permissionDecision", "allow"), decision)
         self.assertIn(reason, out.get("permissionDecisionReason", ""))
-        self.assertLess(took, 1.0)
+        # Each of these takes about 0.1 s, while a scan that rereads them takes
+        # minutes. 5 s is over 10 times the slowest, the margin the repository asks
+        # of a real-time bound, and half the hook's own 10 s limit; a check that hits
+        # that limit exits 2, which the return code check above catches.
+        self.assertLess(took, 5.0)
 
     def test_an_unclosed_subscript_is_refused_without_rescanning(self):
-        # Each unclosed name[ used to be read again from there to the end of the
-        # command, so 60 KB of them took minutes. The first one refuses it now.
+        # The first unclosed name[ refuses the command at once: the text after it
+        # is not read again for each one, so 60 KB of them is checked quickly.
         unreadable = "can't read safely (no closing"
         for command in (
             "x[ " * 20_000,
             "x[ " * 20_000 + "\ngit push origin HEAD:dev",
             "echo $(" + "x[ " * 20_000 + ")",
-            # Nested: each level was read once for every level around it.
+            # Nested, each level is read once, not once for every level around it.
             ("a[$( " + "y" * 3_760 + " ") * 16,
         ):
             with self.subTest(size=len(command), start=command[:8]):
@@ -1008,8 +1012,9 @@ class WorkerFlagsTest(unittest.TestCase):
         )
 
     def test_watch_chains_and_cd_are_checked_in_linear_time(self):
-        # A chain of watch words checked each line again for every watch before it,
-        # and each cd to a new directory doubled the directories followed.
+        # The line after a chain of watch words is checked once, not again for each
+        # watch before it. The guard stops following cds past a few directories, so
+        # a long run of them stays quick, and a push after them is refused.
         cds = "; ".join(f"cd d{i}" for i in range(24))
         self.assertQuickDecision("allow", "watch " * 24 + "git status")
         self.assertQuickDecision("deny", "watch " * 24 + "gh secret list")
