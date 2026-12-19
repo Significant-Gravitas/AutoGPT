@@ -250,7 +250,7 @@ class Jobs:
         # A lost response or an interruption after dispatch does not prove
         # the provider rejected the work. Keep the debit through registration.
         may_have_run = True
-        request_id = None
+        request_id = ""
         try:
             request_id = await self.catalog.submit(spec, inputs, webhook=webhook)
         except (ClientConnectorError, UnresolvableHostError):
