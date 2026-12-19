@@ -33,7 +33,7 @@ test.each(["audio/x-wav", "audio/wav", "audio/mpeg"])(
     expect(await screen.findByText("track")).toBeDefined();
     await waitFor(() =>
       expect(document.querySelector("audio source")?.getAttribute("src")).toBe(
-        `/api/proxy/api/public/shared/${TOKEN}/files/file-1/download`,
+        `/api/proxy/api/internal/public/shared/${TOKEN}/files/file-1/download`,
       ),
     );
   },

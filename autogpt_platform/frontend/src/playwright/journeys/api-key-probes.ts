@@ -190,7 +190,7 @@ export async function someoneElsesWork(
   theirWorkflows.push(workflow);
   const topic = `their topic ${uniqueStamp()}`;
   const started = await page.request.post(
-    `/api/proxy/api/graphs/${workflow.graphID}/execute/${workflow.version}`,
+    `/api/proxy/api/internal/graphs/${workflow.graphID}/execute/${workflow.version}`,
     { data: { inputs: { topic }, credentials_inputs: {} } },
   );
   expect(started.ok(), `starting their run: ${started.status()}`).toBe(true);
@@ -202,7 +202,7 @@ export async function someoneElsesWork(
     })
     .toBe("COMPLETED");
   const scheduled = await page.request.post(
-    `/api/proxy/api/graphs/${workflow.graphID}/schedules`,
+    `/api/proxy/api/internal/graphs/${workflow.graphID}/schedules`,
     {
       data: {
         name: `Their schedule ${uniqueStamp()}`,
@@ -329,7 +329,7 @@ export async function expectUntouched(page: Page, theirs: TheirWork) {
   );
   expect(run.is_shared ?? false, "their run should not be shared").toBe(false);
   const runs = await page.request.get(
-    `/api/proxy/api/graphs/${theirs.workflow.graphID}/executions`,
+    `/api/proxy/api/internal/graphs/${theirs.workflow.graphID}/executions`,
   );
   expect(runs.ok(), `listing their runs: ${runs.status()}`).toBe(true);
   expect(
@@ -343,7 +343,7 @@ export async function expectUntouched(page: Page, theirs: TheirWork) {
     "their schedule should still be there",
   ).toEqual([theirs.scheduleID]);
   const entry = await page.request.get(
-    `/api/proxy/api/library/agents/${theirs.workflow.libraryAgentID}`,
+    `/api/proxy/api/internal/library/agents/${theirs.workflow.libraryAgentID}`,
   );
   expect(entry.ok(), `reading their Library entry: ${entry.status()}`).toBe(
     true,
@@ -353,7 +353,7 @@ export async function expectUntouched(page: Page, theirs: TheirWork) {
     "their workflow should be unchanged",
   ).toMatchObject({ is_favorite: false });
   const versions = await page.request.get(
-    `/api/proxy/api/graphs/${theirs.workflow.graphID}/versions`,
+    `/api/proxy/api/internal/graphs/${theirs.workflow.graphID}/versions`,
   );
   expect(
     versions.ok(),
@@ -367,7 +367,7 @@ export async function expectUntouched(page: Page, theirs: TheirWork) {
 
 async function theirRun(page: Page, workflow: Workflow, runID: string) {
   const response = await page.request.get(
-    `/api/proxy/api/graphs/${workflow.graphID}/executions/${runID}`,
+    `/api/proxy/api/internal/graphs/${workflow.graphID}/executions/${runID}`,
   );
   expect(response.ok(), `reading their run: ${response.status()}`).toBe(true);
   return (await response.json()) as { status: string; is_shared?: boolean };

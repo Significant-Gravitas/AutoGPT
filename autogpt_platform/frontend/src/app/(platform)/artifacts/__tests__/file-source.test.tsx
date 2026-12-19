@@ -260,7 +260,7 @@ describe("ArtifactsPage - file source", () => {
       }),
       // Only the search reaches into folders, so only its answer holds the
       // file that lives in one.
-      http.get("/api/proxy/api/workspace/files", ({ request }) => {
+      http.get("/api/proxy/api/internal/workspace/files", ({ request }) => {
         const query = new URL(request.url).searchParams.get("q");
         const files = query === "report" ? [inFolder, atRoot] : [atRoot];
         return HttpResponse.json({ files, offset: 0, has_more: false });

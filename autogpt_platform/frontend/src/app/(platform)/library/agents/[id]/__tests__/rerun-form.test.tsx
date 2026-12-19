@@ -302,19 +302,19 @@ function setup({
         recommended_schedule_cron: null,
       }),
     ),
-    http.get("*/api/integrations/providers", () =>
+    http.get("*/api/internal/integrations/providers", () =>
       HttpResponse.json(
         providers.map((name) => ({ name, description: `${name} provider` })),
       ),
     ),
-    http.get("*/api/integrations/providers/system", () =>
+    http.get("*/api/internal/integrations/providers/system", () =>
       HttpResponse.json(systemProviders),
     ),
-    http.get("*/api/integrations/credentials", () => {
+    http.get("*/api/internal/integrations/credentials", () => {
       credentialReads += 1;
       return HttpResponse.json(savedCredentials());
     }),
-    http.get("*/api/graphs/:graphId", async ({ request }) => {
+    http.get("*/api/internal/graphs/:graphId", async ({ request }) => {
       const version = new URL(request.url).searchParams.get("version");
       graphReads.push(version);
       return version === String(RUN_VERSION) && libraryVersion !== RUN_VERSION
@@ -350,7 +350,7 @@ function setup({
       },
     }),
     http.post(
-      "/api/proxy/api/graphs/:graphId/execute/:graphVersion",
+      "/api/proxy/api/internal/graphs/:graphId/execute/:graphVersion",
       async ({ request }) => {
         runRequests.push(request.url);
         executeBodies.push((await request.json()) as ExecuteBody);

@@ -112,7 +112,7 @@ function libraryRequests() {
           "http://localhost",
         ),
     )
-    .filter((url) => url.pathname.endsWith("/api/library/agents"))
+    .filter((url) => url.pathname.endsWith("/api/internal/library/agents"))
     .map((url) => url.searchParams);
 }
 

@@ -22,7 +22,7 @@ vi.mock("@/lib/oauth-popup", () => ({
 }));
 
 const CODEX_LOGIN_URL =
-  "http://localhost:3000/api/proxy/api/integrations/codex/login";
+  "http://localhost:3000/api/proxy/api/internal/integrations/codex/login";
 const MAX_TITLE = "Connecting ChatGPT needs a Max plan";
 
 beforeEach(() => {

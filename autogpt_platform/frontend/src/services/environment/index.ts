@@ -27,24 +27,13 @@ function getAppEnv(): AppEnv {
 }
 
 function getAGPTServerApiUrl() {
-  if (environment.isServerSide() && process.env.AGPT_SERVER_URL) {
-    return process.env.AGPT_SERVER_URL;
-  }
-
-  return resolveBrowserURL(getPublicAGPTServerApiUrl());
-}
-
-// The backend's address as a browser is given it, on the server too, where
-// getAGPTServerApiUrl() may name one only the server can reach. It may be
-// relative to the page's origin.
-function getPublicAGPTServerApiUrl() {
-  return process.env.NEXT_PUBLIC_AGPT_SERVER_URL || "http://localhost:8006/api";
+  return `${getAGPTServerBaseUrl()}/api/internal`;
 }
 
 function getAGPTServerBaseUrl() {
   // Only strip a trailing "/api"; a plain replace("/api", "") would hit the
   // first "/api" anywhere, e.g. the host in https://api.example.com/api.
-  return getAGPTServerApiUrl().replace(/\/api\/?$/, "");
+  return getConfiguredServerURL().replace(/\/api\/?$/, "");
 }
 
 function getAGPTWsServerUrl() {
@@ -60,6 +49,22 @@ function getAGPTWsServerUrl() {
   if (url.protocol === "http:") url.protocol = "ws:";
   if (url.protocol === "https:") url.protocol = "wss:";
   return url.toString();
+}
+
+// The backend's /api root, as AGPT_SERVER_URL and NEXT_PUBLIC_AGPT_SERVER_URL name it.
+function getConfiguredServerURL() {
+  if (environment.isServerSide() && process.env.AGPT_SERVER_URL) {
+    return process.env.AGPT_SERVER_URL;
+  }
+
+  return resolveBrowserURL(getPublicAGPTServerApiUrl());
+}
+
+// The backend's address as a browser is given it, on the server too, where
+// getConfiguredServerURL() may name one only the server can reach. It may be
+// relative to the page's origin.
+function getPublicAGPTServerApiUrl() {
+  return process.env.NEXT_PUBLIC_AGPT_SERVER_URL || "http://localhost:8006/api";
 }
 
 function resolveBrowserURL(url: string) {

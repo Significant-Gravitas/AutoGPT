@@ -1,8 +1,8 @@
 // No `@/` imports: jest has no alias, and the chat's steps import this too.
 
 // `create_preview_link` in backend/util/desktop_preview.py: the web's proxy
-// path, then a token that only the computer's owner can redeem.
-const WEB_PREVIEW_LINK = /^\/api\/proxy\/api\/desktop-preview\?token=([A-Za-z0-9_.%-]+)$/;
+// path, with or without /internal, then a token only the computer's owner can redeem.
+const WEB_PREVIEW_LINK = /^\/api\/proxy\/api\/(?:internal\/)?desktop-preview\?token=([A-Za-z0-9_.%-]+)$/;
 // noVNC's page, where the preview link leads its owner.
 const STREAM_PAGE_PATH = "/vnc.html";
 

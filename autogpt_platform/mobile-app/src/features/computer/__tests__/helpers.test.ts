@@ -12,12 +12,16 @@ const LINK = "/api/proxy/api/desktop-preview?token=gAAAAAB_abc-123%3D%3D";
 const STREAM = "https://6080-box.e2b.app/vnc.html?autoconnect=true&password=secret";
 
 describe("previewToken", () => {
-  it("reads the token from the web's link, still encoded", () => {
-    expect(previewToken(LINK)).toBe("gAAAAAB_abc-123%3D%3D");
+  it.each([
+    ["the web's link", LINK],
+    ["a link from after the move to /api/internal", "/api/proxy/api/internal/desktop-preview?token=gAAAAAB_abc-123%3D%3D"],
+  ])("reads the token from %s, still encoded", (_case, link) => {
+    expect(previewToken(link)).toBe("gAAAAAB_abc-123%3D%3D");
   });
 
   it.each([
     ["another route", "/api/proxy/api/other?token=abc"],
+    ["another segment before it", "/api/proxy/api/other/desktop-preview?token=abc"],
     ["another origin", "https://evil.example.com/api/proxy/api/desktop-preview?token=abc"],
     ["a protocol-relative link", "//evil.example.com/api/proxy/api/desktop-preview?token=abc"],
     [

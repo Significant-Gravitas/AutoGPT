@@ -200,7 +200,7 @@ export async function runInBuilder(
     .poll(
       async () => {
         const response = await page.request.get(
-          `/api/proxy/api/graphs/${graphID}/executions/${runID}`,
+          `/api/proxy/api/internal/graphs/${graphID}/executions/${runID}`,
         );
         if (response.ok()) run = (await response.json()) as WorkflowRun;
         return run.status;
@@ -245,6 +245,8 @@ function toolCard(dialog: Locator, tool: string) {
 function isDiscovery(response: Response) {
   return (
     response.request().method() === "POST" &&
-    new URL(response.url()).pathname.endsWith("/api/mcp/discover-tools")
+    new URL(response.url()).pathname.endsWith(
+      "/api/internal/mcp/discover-tools",
+    )
   );
 }

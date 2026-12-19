@@ -111,12 +111,12 @@ async def test_orgs_off_hides_a_team_org_from_the_list(
     org_id = await _team_org(owner)
     await add_org_member(org_id, member.user_id)
 
-    listed = await _as(client, member, "GET", "/api/orgs")
+    listed = await _as(client, member, "GET", "/api/internal/orgs")
     assert listed.status_code == 200, listed.text
     assert [org["is_personal"] for org in listed.json()] == [True]
 
     await org_access.grant_org_access(member.user_id, admin.user_id, None)
-    listed = await _as(client, member, "GET", "/api/orgs")
+    listed = await _as(client, member, "GET", "/api/internal/orgs")
     assert [org["id"] for org in listed.json() if not org["is_personal"]] == [org_id]
 
 
@@ -128,7 +128,7 @@ async def test_an_org_header_is_refused_with_orgs_off(
     await add_org_member(org_id, member.user_id)
     in_org = {"X-Org-Id": org_id}
 
-    for url in ("/api/library/agents", "/api/credits"):
+    for url in ("/api/internal/library/agents", "/api/internal/credits"):
         refused = await _as(client, member, "GET", url, headers=in_org)
         assert refused.status_code == 403, refused.text
         assert refused.json()["detail"] == REFUSED
@@ -136,9 +136,11 @@ async def test_an_org_header_is_refused_with_orgs_off(
     # With organizations on, the org's own permissions answer: a plain member
     # reads the Library, and isn't the one who sees the balance.
     await org_access.grant_org_access(member.user_id, admin.user_id, None)
-    library = await _as(client, member, "GET", "/api/library/agents", headers=in_org)
+    library = await _as(
+        client, member, "GET", "/api/internal/library/agents", headers=in_org
+    )
     assert library.status_code == 200, library.text
-    credits = await _as(client, member, "GET", "/api/credits", headers=in_org)
+    credits = await _as(client, member, "GET", "/api/internal/credits", headers=in_org)
     assert credits.json()["detail"] == "Missing org permission: MANAGE_BILLING"
 
 
@@ -158,7 +160,7 @@ async def test_a_named_team_the_resolver_would_drop_is_refused_with_orgs_off(
     await team_db.join_team(team.id, member.user_id, org_id)
     _, default_team = await get_user_default_team(member.user_id)
     assert default_team is not None
-    library = "/api/library/agents"
+    library = "/api/internal/library/agents"
 
     own = await _as(client, member, "GET", library, headers={"X-Team-Id": default_team})
     assert own.status_code == 200, own.text
@@ -188,7 +190,7 @@ async def test_no_header_reads_nothing(
         AsyncMock(wraps=org_rollout.org_collaboration_enabled),
     )
 
-    response = await _as(client, member, "GET", "/api/library/agents")
+    response = await _as(client, member, "GET", "/api/internal/library/agents")
 
     assert response.status_code == 200, response.text
     lookup.assert_not_awaited()
@@ -216,19 +218,19 @@ async def test_cleanup_routes_stay_open_with_orgs_off(
     # Organizations off for the company: the owner's account switch reaches it.
     await org_access.revoke_org_access(owner.user_id, admin.user_id)
     in_org = {"X-Org-Id": org_id}
-    members = f"/api/orgs/{org_id}/members"
+    members = f"/api/internal/orgs/{org_id}/members"
     off = await _as(client, owner, "GET", members, headers=in_org)
     assert (off.status_code, off.json()["detail"]) == (403, REFUSED)
 
-    teams = f"/api/orgs/{org_id}/workspaces/{team.id}"
+    teams = f"/api/internal/orgs/{org_id}/workspaces/{team.id}"
     for account, method, url in [
         (member, "POST", f"{teams}/leave"),
-        (invitee, "POST", f"/api/invitations/{declined.token}/decline"),
-        (owner, "DELETE", f"/api/orgs/{org_id}/invitations/{revoked.id}"),
+        (invitee, "POST", f"/api/internal/invitations/{declined.token}/decline"),
+        (owner, "DELETE", f"/api/internal/orgs/{org_id}/invitations/{revoked.id}"),
         (owner, "DELETE", f"{teams}/members/{other.user_id}"),
         (owner, "DELETE", f"{members}/{member.user_id}"),
         (owner, "DELETE", teams),
-        (owner, "DELETE", f"/api/orgs/{org_id}"),
+        (owner, "DELETE", f"/api/internal/orgs/{org_id}"),
     ]:
         response = await _as(client, account, method, url, headers=in_org)
         assert response.status_code == 204, (method, url, response.text)

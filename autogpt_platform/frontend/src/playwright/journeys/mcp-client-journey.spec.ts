@@ -308,7 +308,9 @@ interface SavedNode {
 }
 
 async function savedNodes(page: Page, graphID: string) {
-  const response = await page.request.get(`/api/proxy/api/graphs/${graphID}`);
+  const response = await page.request.get(
+    `/api/proxy/api/internal/graphs/${graphID}`,
+  );
   expect(response.ok(), `GET the workflow: ${response.status()}`).toBe(true);
   return ((await response.json()) as { nodes: SavedNode[] }).nodes;
 }

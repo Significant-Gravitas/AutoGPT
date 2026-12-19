@@ -68,6 +68,8 @@ def create_preview_link(
             stream_password=password or None,
         ).model_dump()
     )
+    # Kept on the old path, which the rewrite serves: older mobile builds read only it.
+    # It moves to /api/internal once a mobile update that reads both forms is out.
     return f"/api/proxy/api/desktop-preview?{urlencode({'token': token})}"
 
 

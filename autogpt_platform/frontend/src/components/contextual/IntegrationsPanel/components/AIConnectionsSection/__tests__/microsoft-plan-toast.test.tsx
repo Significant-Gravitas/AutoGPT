@@ -25,15 +25,15 @@ beforeEach(() => {
   server.use(
     getGetPlatformConfigMockHandler200({ payment_enabled: true }),
     getGetV2ListChatConnectionsMockHandler200({ offers: [] }),
-    http.get("*/api/integrations/:provider/credentials", () =>
+    http.get("*/api/internal/integrations/:provider/credentials", () =>
       HttpResponse.json([]),
     ),
-    http.get("*/api/integrations/:provider/login", ({ params }) => {
+    http.get("*/api/internal/integrations/:provider/login", ({ params }) => {
       loginRequests.push(String(params.provider));
       return refusal();
     }),
     http.post(
-      "*/api/integrations/:provider/device-auth/initiate",
+      "*/api/internal/integrations/:provider/device-auth/initiate",
       ({ params }) => {
         codeRequests.push(String(params.provider));
         return refusal();
@@ -79,7 +79,7 @@ function refusal() {
 
 function mockBrowserSignIn(available: boolean) {
   server.use(
-    http.get("*/api/integrations/providers", () =>
+    http.get("*/api/internal/integrations/providers", () =>
       HttpResponse.json([
         {
           name: "microsoft",

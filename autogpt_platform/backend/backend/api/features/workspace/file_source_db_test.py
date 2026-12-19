@@ -150,7 +150,9 @@ async def test_files_list_and_rename_in_an_organization_the_user_is_not_in(
     await _file(user_id, "brief.md", with_expert.session_id)
     away = {"X-Org-Id": not_theirs}
 
-    listed = await _as(client, user_id, "GET", "/api/workspace/files", headers=away)
+    listed = await _as(
+        client, user_id, "GET", "/api/internal/workspace/files", headers=away
+    )
     assert listed.status_code == 200, listed.text
     assert _links(listed.json()["files"]) == {
         "notes.md": (None, None),
@@ -160,7 +162,7 @@ async def test_files_list_and_rename_in_an_organization_the_user_is_not_in(
         client,
         user_id,
         "PATCH",
-        f"/api/workspace/files/{notes_id}",
+        f"/api/internal/workspace/files/{notes_id}",
         headers=away,
         json={"name": "minutes.md"},
     )
@@ -168,7 +170,7 @@ async def test_files_list_and_rename_in_an_organization_the_user_is_not_in(
     assert _links([renamed.json()]) == {"minutes.md": (None, None)}
 
     # Naming no organization opens the personal one, where both chats open.
-    listed = await _as(client, user_id, "GET", "/api/workspace/files")
+    listed = await _as(client, user_id, "GET", "/api/internal/workspace/files")
     assert listed.status_code == 200, listed.text
     assert _links(listed.json()["files"]) == {
         "minutes.md": (None, chat.session_id),
@@ -178,7 +180,7 @@ async def test_files_list_and_rename_in_an_organization_the_user_is_not_in(
         client,
         user_id,
         "PATCH",
-        f"/api/workspace/files/{notes_id}",
+        f"/api/internal/workspace/files/{notes_id}",
         json={"name": "notes.md"},
     )
     assert renamed.status_code == 200, renamed.text

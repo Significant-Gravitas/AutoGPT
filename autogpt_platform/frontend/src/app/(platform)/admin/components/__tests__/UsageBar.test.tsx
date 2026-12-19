@@ -5,7 +5,7 @@ import { UsageBar } from "../UsageBar";
 describe("UsageBar", () => {
   it('renders "Unlimited" when the limit is negative (no cap)', () => {
     // A negative limit is the backend's "no cap" sentinel and the self-hosted
-    // default, so GET /api/copilot/admin/rate_limit returns -1 for both
+    // default, so GET /api/internal/copilot/admin/rate_limit returns -1 for both
     // windows. Formatting it as money read "$-0.00 limit, 0.0% used".
     render(<UsageBar used={1_234_567} limit={-1} />);
     expect(screen.getByText("$1.23 spent")).toBeDefined();

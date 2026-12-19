@@ -226,7 +226,7 @@ function serveThread(
   );
 }
 
-const STREAM_URL = `${TEST_BACKEND_BASE_URL}/api/chat/sessions/${SESSION_ID}/stream`;
+const STREAM_URL = `${TEST_BACKEND_BASE_URL}/api/internal/chat/sessions/${SESSION_ID}/stream`;
 
 // Matches production: a minute of freshness, so only the drawer's own
 // options decide whether a cached thread is trusted.

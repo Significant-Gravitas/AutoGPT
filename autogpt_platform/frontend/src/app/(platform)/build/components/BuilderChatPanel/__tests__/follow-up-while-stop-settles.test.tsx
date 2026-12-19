@@ -18,9 +18,9 @@ import { useBuilderChatSend } from "../useBuilderChatSend";
 
 const BASE_URL = "http://localhost:18006";
 const SESSION_ID = "builder-stop-session";
-const SESSION_URL = `${BASE_URL}/api/chat/sessions/${SESSION_ID}`;
+const SESSION_URL = `${BASE_URL}/api/internal/chat/sessions/${SESSION_ID}`;
 // The generated client reaches these through the app's proxy.
-const PROXIED_SESSION_URL = `*/api/chat/sessions/${SESSION_ID}`;
+const PROXIED_SESSION_URL = `*/api/internal/chat/sessions/${SESSION_ID}`;
 const FIRST = "Build me a weekly report workflow";
 const FOLLOW_UP = "Use my Gmail account instead";
 const LIVE_PARTIAL = "Adding a Gmail block";

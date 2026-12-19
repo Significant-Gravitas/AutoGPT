@@ -67,8 +67,8 @@ def diff(before: Recording, after: Recording) -> str:
     each: its status and the start of its body, before and after. A route that
     timed out in both recordings has no answer to compare, so it is listed
     apart and counted as neither."""
-    old = {(a.variant, a.route): a for a in before.answers}
-    new = {(a.variant, a.route): a for a in after.answers}
+    old = {(a.variant, _canonical_route(a.route)): a for a in before.answers}
+    new = {(a.variant, _canonical_route(a.route)): a for a in after.answers}
     lines: list[str] = []
     for variant in dict.fromkeys(a.variant for a in [*before.answers, *after.answers]):
         pairs = [
@@ -94,6 +94,11 @@ def diff(before: Recording, after: Recording) -> str:
                 "Timed out in both: " + ", ".join(f"`{r}`" for r in unanswered)
             )
     return "\n".join(lines)
+
+
+def _canonical_route(route: str) -> str:
+    # A recording from before the move to /api/internal compares with one after it.
+    return route.replace(" /api/internal/", " /api/", 1)
 
 
 def _timed_out(answer: Answer | None) -> bool:

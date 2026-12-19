@@ -40,10 +40,10 @@ const TAKEN = "A folder with this name already exists in this location";
 
 // The bodies api/utils/exceptions.py sends for a refused create.
 function refusal(status: number, detail: string, hint: string) {
-  return http.post("/api/proxy/api/library/folders", () =>
+  return http.post("/api/proxy/api/internal/library/folders", () =>
     HttpResponse.json(
       {
-        message: "Failed to process POST /api/library/folders",
+        message: "Failed to process POST /api/internal/library/folders",
         detail,
         hint,
       },

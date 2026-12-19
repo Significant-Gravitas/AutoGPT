@@ -183,11 +183,11 @@ test("the run view shows each file of a list of saved files", async () => {
       image.getAttribute("src"),
     );
   expect(sources(await shownOutput("files"))).toEqual([
-    "/api/proxy/api/workspace/files/file-1/download",
-    "/api/proxy/api/workspace/files/file-2/download",
+    "/api/proxy/api/internal/workspace/files/file-1/download",
+    "/api/proxy/api/internal/workspace/files/file-2/download",
   ]);
   expect(sources(await shownOutput("one_file"))).toEqual([
-    "/api/proxy/api/workspace/files/file-3/download",
+    "/api/proxy/api/internal/workspace/files/file-3/download",
   ]);
 });
 

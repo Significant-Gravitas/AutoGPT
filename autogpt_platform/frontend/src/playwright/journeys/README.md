@@ -18,7 +18,9 @@ product does what the user expects.
     A journey that provokes an error on purpose declares it:
     ```ts
     test.use({
-      expectedResponses: [{ status: 401, url: "/api/proxy/api/auth/user" }],
+      expectedResponses: [
+        { status: 401, url: "/api/proxy/api/internal/auth/user" },
+      ],
     });
     ```
     Give `test.use` one entry, with a RegExp `url` to cover several URLs:
@@ -530,7 +532,7 @@ event the backend sends stays in it. `fake-posthog.ts` reads it:
   person property, in order, and `waitForEvents(userID, event)` waits for one.
 - `untilReceived(page, userID)` waits until everything the backend sent for
   the person so far has arrived: it asks for the account again
-  (`POST /api/auth/user`), which sends the person's tier after anything queued
+  (`POST /api/internal/auth/user`), which sends the person's tier after anything queued
   before it. An absence ("nothing was recorded") is checked after it, so it
   isn't an event still on its way.
 - `expectLastMarketingConsent(page, userID, expected)` is the

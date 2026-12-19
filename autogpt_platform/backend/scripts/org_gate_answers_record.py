@@ -46,18 +46,27 @@ from scripts.org_gate_answers import Answer, Recording, Seed, SeededAccount
 PLACEHOLDER_ID = "00000000-0000-4000-8000-000000000000"
 REQUEST_TIMEOUT_SECONDS = 20
 # Sent last for an account: it closes the account for every request after it.
-ACCOUNT_ENDING = {"POST /api/account/deletion"}
+ACCOUNT_ENDING = {"POST /api/internal/account/deletion"}
 # Bodies the organization routes accept, so their handlers run; every other
 # route gets an empty object.
 BODIES: dict[str, dict[str, Any]] = {
-    "POST /api/orgs": {"name": "Route answers", "slug": "route-answers-{variant}"},
-    "PATCH /api/orgs/{org_id}": {"name": "Route answers"},
-    "POST /api/orgs/{org_id}/aliases": {"alias_slug": "route-alias-{variant}"},
-    "POST /api/orgs/{org_id}/transfer-ownership": {"new_owner_id": PLACEHOLDER_ID},
-    "POST /api/orgs/{org_id}/invitations": {"email": "invitee-{variant}@example.com"},
-    "POST /api/orgs/{org_id}/workspaces": {"name": "Route answers {variant}"},
-    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}": {"name": "Route answers"},
-    "POST /api/orgs/{org_id}/workspaces/{ws_id}/members": {"user_id": PLACEHOLDER_ID},
+    "POST /api/internal/orgs": {
+        "name": "Route answers",
+        "slug": "route-answers-{variant}",
+    },
+    "PATCH /api/internal/orgs/{org_id}": {"name": "Route answers"},
+    "POST /api/internal/orgs/{org_id}/aliases": {"alias_slug": "route-alias-{variant}"},
+    "POST /api/internal/orgs/{org_id}/transfer-ownership": {
+        "new_owner_id": PLACEHOLDER_ID
+    },
+    "POST /api/internal/orgs/{org_id}/invitations": {
+        "email": "invitee-{variant}@example.com"
+    },
+    "POST /api/internal/orgs/{org_id}/workspaces": {"name": "Route answers {variant}"},
+    "PATCH /api/internal/orgs/{org_id}/workspaces/{ws_id}": {"name": "Route answers"},
+    "POST /api/internal/orgs/{org_id}/workspaces/{ws_id}/members": {
+        "user_id": PLACEHOLDER_ID
+    },
 }
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _TIME = re.compile(

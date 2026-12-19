@@ -68,7 +68,7 @@ def test_the_mcp_host_serves_the_server_and_its_document_without_redirecting(
     [
         ("GET", "/health"),
         ("POST", f"{MCP_RESOURCE_PATH}/"),
-        ("POST", "/api/oauth/token"),
+        ("POST", "/api/internal/oauth/token"),
         ("GET", "/.well-known/oauth-authorization-server"),
         ("GET", WELL_KNOWN_PROTECTED_RESOURCE_PATH),
         ("POST", "/mcpx"),

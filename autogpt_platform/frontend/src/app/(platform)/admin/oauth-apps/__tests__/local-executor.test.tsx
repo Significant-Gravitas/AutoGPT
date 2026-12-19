@@ -178,7 +178,7 @@ describe("Local PC sign-in card", () => {
   test("shows a skeleton while checking and an error card when the check fails", async () => {
     serve();
     server.use(
-      http.get("/api/proxy/api/oauth/admin/local-executor", () =>
+      http.get("/api/proxy/api/internal/oauth/admin/local-executor", () =>
         HttpResponse.json({ detail: "Database unavailable" }, { status: 500 }),
       ),
     );

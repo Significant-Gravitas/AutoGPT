@@ -181,7 +181,7 @@ describe("Register an OAuth app", () => {
   test("puts a taken client ID's refusal on the client ID field and keeps the form", async () => {
     serve();
     server.use(
-      http.post("/api/proxy/api/oauth/admin/apps", () =>
+      http.post("/api/proxy/api/internal/oauth/admin/apps", () =>
         HttpResponse.json(
           { detail: "The client ID 'taken-id' is already taken." },
           { status: 409 },
@@ -213,7 +213,7 @@ describe("Register an OAuth app", () => {
   test("shows the server's refusals against the form", async () => {
     serve();
     server.use(
-      http.post("/api/proxy/api/oauth/admin/apps", () =>
+      http.post("/api/proxy/api/internal/oauth/admin/apps", () =>
         HttpResponse.json(
           {
             message: "Invalid request",

@@ -83,7 +83,7 @@ async def test_a_sign_up_records_the_answer_and_signup_completed_carries_it(
 ):
     account = _Account()
 
-    created = await _as(client, account, "/api/auth/user", report)
+    created = await _as(client, account, "/api/internal/auth/user", report)
 
     assert created.status_code == 200, created.text
     assert created.headers["X-AutoGPT-User-Created"] == "true"
@@ -106,7 +106,7 @@ async def test_every_sign_in_sends_the_stored_answer_again(
     declined = {"marketing": False, "answered_at": (T + timedelta(hours=1)).isoformat()}
 
     for report in (accepted, accepted, declined, declined, None):
-        signed_in = await _as(client, account, "/api/auth/user", report)
+        signed_in = await _as(client, account, "/api/internal/auth/user", report)
         assert signed_in.status_code == 200, signed_in.text
 
     sent = _marketing_consents(_received(fake_posthog, account.user_id))
@@ -125,7 +125,9 @@ async def test_a_signed_in_browser_reports_each_change_once(
     declined = {"marketing": False, "answered_at": None}
 
     for report in (accepted, accepted, declined, declined):
-        reported = await _as(client, account, "/api/auth/user/cookie-consent", report)
+        reported = await _as(
+            client, account, "/api/internal/auth/user/cookie-consent", report
+        )
         assert reported.status_code == 204, reported.text
 
     sent = _marketing_consents(_received(fake_posthog, account.user_id))
@@ -147,7 +149,9 @@ async def test_an_accept_dated_ahead_of_the_server_never_undoes_a_decline(
     declined = {"marketing": False, "answered_at": None}
 
     for report in (accepted_ahead, declined, accepted_ahead):
-        reported = await _as(client, account, "/api/auth/user/cookie-consent", report)
+        reported = await _as(
+            client, account, "/api/internal/auth/user/cookie-consent", report
+        )
         assert reported.status_code == 204, reported.text
 
     sent = _marketing_consents(_received(fake_posthog, account.user_id))
@@ -170,7 +174,9 @@ async def test_a_decline_dated_before_the_stored_accept_still_withdraws_it(
     }
 
     for report in (accepted, declined_behind):
-        reported = await _as(client, account, "/api/auth/user/cookie-consent", report)
+        reported = await _as(
+            client, account, "/api/internal/auth/user/cookie-consent", report
+        )
         assert reported.status_code == 204, reported.text
 
     sent = _marketing_consents(_received(fake_posthog, account.user_id))
@@ -196,7 +202,9 @@ async def test_a_report_that_cant_be_settled_is_refused_to_be_sent_again(
     monkeypatch.setattr(cookie_consent, "execute_raw_with_schema", _lost_write)
     declined = {"marketing": False, "answered_at": None}
 
-    reported = await _as(client, account, "/api/auth/user/cookie-consent", declined)
+    reported = await _as(
+        client, account, "/api/internal/auth/user/cookie-consent", declined
+    )
 
     assert reported.status_code == 409, reported.text
     assert _marketing_consents(_received(fake_posthog, account.user_id)) == []
@@ -218,7 +226,7 @@ async def test_an_entry_goes_on_when_the_answer_cant_be_stored(
     monkeypatch.setattr(cookie_consent, "execute_raw_with_schema", _refused_write)
     accepted = {"marketing": True, "answered_at": T.isoformat()}
 
-    entered = await _as(client, account, "/api/auth/user", accepted)
+    entered = await _as(client, account, "/api/internal/auth/user", accepted)
 
     assert entered.status_code == 200, entered.text
     assert entered.json()["id"] == account.user_id
@@ -255,7 +263,7 @@ async def test_a_sign_in_whose_answer_cant_be_stored_sends_the_stored_one(
     # Given after the stored decline, so it would replace it if it were stored.
     accepted = {"marketing": True, "answered_at": (T + timedelta(hours=1)).isoformat()}
 
-    signed_in = await _as(client, account, "/api/auth/user", accepted)
+    signed_in = await _as(client, account, "/api/internal/auth/user", accepted)
 
     assert signed_in.status_code == 200, signed_in.text
     assert signed_in.json()["id"] == account.user_id
@@ -277,10 +285,12 @@ async def test_an_admin_acting_as_the_user_records_nothing(
     app.dependency_overrides[get_jwt_payload] = admin.payload
     app.dependency_overrides[get_user_id] = lambda: user.user_id
     reported = await client.post(
-        "/api/auth/user/cookie-consent", json=report, headers=acting
+        "/api/internal/auth/user/cookie-consent", json=report, headers=acting
     )
     app.dependency_overrides[get_user_id] = lambda: admin.user_id
-    signed_in = await client.post("/api/auth/user", json=report, headers=acting)
+    signed_in = await client.post(
+        "/api/internal/auth/user", json=report, headers=acting
+    )
 
     assert (reported.status_code, signed_in.status_code) == (204, 200)
     for account in (user, admin):

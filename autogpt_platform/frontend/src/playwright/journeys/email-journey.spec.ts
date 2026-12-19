@@ -393,7 +393,7 @@ async function turnOffMarketplaceReviews(page: Page) {
     (response) =>
       response.request().method() === "POST" &&
       new URL(response.url()).pathname ===
-        "/api/proxy/api/auth/user/preferences",
+        "/api/proxy/api/internal/auth/user/preferences",
   );
   await page.getByRole("button", { name: "Save changes" }).click();
   expect((await saved).ok(), "saving the preference").toBe(true);
