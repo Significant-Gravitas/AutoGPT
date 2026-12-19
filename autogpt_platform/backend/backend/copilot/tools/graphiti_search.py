@@ -6,6 +6,7 @@ from typing import Any
 
 from graphiti_core.edges import EntityEdge
 
+from backend.copilot.graphiti.health import failure_message
 from backend.copilot.graphiti.recall import recent_episodes, search_facts
 from backend.copilot.graphiti.recall_recheck import recheck
 from backend.copilot.graphiti.recall_render import episode_scope, render, render_episode
@@ -110,12 +111,12 @@ class MemorySearchTool(BaseTool):
             # The last read before rendering: a forget that answered while
             # the search ran is not shown (``recall_recheck.py``).
             edges, episodes = await recheck(memory_scope, edges, episodes)
-        except Exception:
+        except Exception as exc:
             logger.warning(
                 "Memory search failed for user %s", user_id[:12], exc_info=True
             )
             return ErrorResponse(
-                message="Memory search is temporarily unavailable.",
+                message=failure_message(exc),
                 session_id=session.session_id,
             )
 

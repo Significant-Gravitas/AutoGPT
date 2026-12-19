@@ -2,9 +2,11 @@ import {
   useGetV2GetExecutionDiagnostics,
   useGetV2GetAgentDiagnostics,
   useGetV2GetScheduleDiagnostics,
+  useGetV2GetMemoryHealth,
 } from "@/app/api/__generated__/endpoints/admin/admin";
 import type { ExecutionDiagnosticsResponse } from "@/app/api/__generated__/models/executionDiagnosticsResponse";
 import type { AgentDiagnosticsResponse } from "@/app/api/__generated__/models/agentDiagnosticsResponse";
+import type { MemoryHealthResponse } from "@/app/api/__generated__/models/memoryHealthResponse";
 import type { ScheduleHealthMetrics } from "@/app/api/__generated__/models/scheduleHealthMetrics";
 
 export function useDiagnosticsContent() {
@@ -32,6 +34,18 @@ export function useDiagnosticsContent() {
     refetch: refetchSchedules,
   } = useGetV2GetScheduleDiagnostics();
 
+  // Memory is checked on its own: a failing check must not hide the rest of
+  // the page, and the check costs one tiny embedding request, so it is not
+  // refetched on every window focus.
+  const {
+    data: memoryResponse,
+    isLoading: isLoadingMemory,
+    isError: isMemoryError,
+    refetch: refetchMemory,
+  } = useGetV2GetMemoryHealth({
+    query: { refetchOnWindowFocus: false, retry: false },
+  });
+
   const isLoading =
     isLoadingExecutions || isLoadingAgents || isLoadingSchedules;
   const isError = isExecutionError || isAgentError || isScheduleError;
@@ -45,7 +59,10 @@ export function useDiagnosticsContent() {
     | ScheduleHealthMetrics
     | undefined;
 
+  const memoryHealth = memoryResponse?.data as MemoryHealthResponse | undefined;
+
   const refresh = () => {
+    refetchMemory();
     refetchExecutions();
     refetchAgents();
     refetchSchedules();
@@ -55,6 +72,9 @@ export function useDiagnosticsContent() {
     executionData,
     agentData,
     scheduleData,
+    memoryHealth,
+    isLoadingMemory,
+    isMemoryError,
     isLoading,
     isError,
     error,

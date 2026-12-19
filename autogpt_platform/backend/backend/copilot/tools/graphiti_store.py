@@ -3,6 +3,7 @@
 import logging
 from typing import Any
 
+from backend.copilot.graphiti.health import setup_problem
 from backend.copilot.graphiti.ingest import (
     MAX_EPISODE_BODY_BYTES,
     enqueue_episode,
@@ -261,6 +262,12 @@ class MemoryStoreTool(BaseTool):
                 ),
                 session_id=session.session_id,
             )
+
+        # Without a key every queued memory fails later in the background
+        # worker and is lost. Say so now, while the chat can tell the user.
+        problem = setup_problem()
+        if problem is not None:
+            return ErrorResponse(message=problem, session_id=session.session_id)
 
         queued = await enqueue_episode(
             memory_scope,
