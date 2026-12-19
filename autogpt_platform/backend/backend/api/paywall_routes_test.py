@@ -432,7 +432,6 @@ CLOSED_SAMPLES = [
     "POST /api/library/presets/setup-trigger",
     "POST /api/mcp/discover-tools",
     "POST /api/oauth/apps/a-1/logo/upload",
-    "POST /api/otto/ask",
     "POST /api/review/action",
     "GET /api/search/global?q=weekly report",
     "POST /api/skill-learning/run",
