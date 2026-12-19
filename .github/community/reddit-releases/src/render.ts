@@ -203,7 +203,13 @@ export function convertSection(lines: string[]): { text: string; links: Links } 
   text = kept.join("\n");
   text = text.replace(IMAGE_RE, "");
   text = text.replace(AUTOLINK_RE, (_, url: string) => url);
-  text = text.replace(HTML_TAG_RE, "");
+  // Until nothing changes: taking out one tag can join the text around it
+  // into another, as in <<b>script>.
+  let previous: string;
+  do {
+    previous = text;
+    text = text.replace(HTML_TAG_RE, "");
+  } while (text !== previous);
   text = replaceLinks(text, links);
   text = replaceBareUrls(text, links);
   text = breakMentions(text);
@@ -353,7 +359,7 @@ function outputIsClean(text: string, links: Links): boolean {
 export interface RenderOptions {
   // The repository the release notes link points into.
   repository: string;
-  // Moderators' footer; {version} becomes the release's version.
+  // The moderators' footer, as posted.
   footer: string;
 }
 
@@ -383,10 +389,9 @@ function bodyText(url: string, highlights: string, breaking: boolean, cut: boole
 }
 
 export function render(tag: string, notes: string | null | undefined, options: RenderOptions): Rendered {
-  const version = versionOf(tag);
   const title = titleOf(tag);
   const url = `https://github.com/${options.repository}/releases/tag/${tag}`;
-  const footer = options.footer.replaceAll("{version}", version).trim();
+  const footer = options.footer.trim();
   const lines = (notes ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
   const found = headings(lines);
   const breaking = found.some(({ level, text }) => (level === 2 || level === 3) && text.toLowerCase().includes("breaking"));

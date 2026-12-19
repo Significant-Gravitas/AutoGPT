@@ -9,13 +9,14 @@ export const DEFAULTS = {
   highlightDays: 14,
   postFlair: "Release",
   footer:
-    "Try it on [agpt.co](https://agpt.co/?utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content={version}), or self-host from [GitHub](https://github.com/Significant-Gravitas/AutoGPT).",
+    "Try it on [agpt.co](https://agpt.co/?utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-{subreddit}), or self-host from [GitHub](https://github.com/Significant-Gravitas/AutoGPT).",
 };
 
 export interface Config {
   autoPost: boolean;
   highlightDays: number;
   postFlair: string;
+  // As posted: {subreddit} is already this subreddit's name, in lowercase.
   footer: string;
   repository: string;
   // In the developer's test subreddit the app reads the scratch repository and
@@ -40,7 +41,7 @@ export async function readConfig(subredditName: string): Promise<Config> {
     autoPost: testMode || values.autoPost === true,
     highlightDays: Number.isFinite(days) ? Math.max(0, Math.floor(days)) : DEFAULTS.highlightDays,
     postFlair: text(values.postFlair, DEFAULTS.postFlair).trim(),
-    footer: text(values.footer, DEFAULTS.footer),
+    footer: text(values.footer, DEFAULTS.footer).replaceAll("{subreddit}", subredditName.toLowerCase()),
     repository: testMode ? testRepository : REPOSITORY,
     testMode,
   };

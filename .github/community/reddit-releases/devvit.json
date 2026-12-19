@@ -75,8 +75,8 @@
       "footer": {
         "type": "string",
         "label": "Footer",
-        "helpText": "Markdown, below the release notes link. {version} becomes the release's version, such as v0.12.5.",
-        "defaultValue": "Try it on [agpt.co](https://agpt.co/?utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content={version}), or self-host from [GitHub](https://github.com/Significant-Gravitas/AutoGPT)."
+        "helpText": "Markdown, below the release notes link. {subreddit} becomes this subreddit's name, in lowercase.",
+        "defaultValue": "Try it on [agpt.co](https://agpt.co/?utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-{subreddit}), or self-host from [GitHub](https://github.com/Significant-Gravitas/AutoGPT)."
       }
     },
     "global": {

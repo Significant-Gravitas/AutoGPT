@@ -7,6 +7,7 @@ import { ENDPOINTS } from "../src/router";
 import { NOTES, TAG, highlightsNotes, makeWorld, menu, tick, type World } from "./world";
 
 const test = createDevvitTest({ settings: { autoPost: true } });
+const inAutoGPT = createDevvitTest({ subredditName: "AutoGPT", subredditId: "t5_autogpt", settings: { autoPost: true } });
 const TAG_2 = "autogpt-platform-beta-v0.12.6";
 const NO_HIGHLIGHTS = "## 🔥 What's New?\n\n- **#3** - Fix a typo\n";
 
@@ -347,11 +348,11 @@ describe("when something goes wrong", () => {
     expect(subjects(world)).toEqual(["Check the release post for AutoGPT Platform v0.12.5"]);
   });
 
-  test("a missing flair, a failed highlight and a missing Bot flair keep the post and say what to set by hand", async () => {
+  test("a missing flair, a failed highlight and a failed Bot flair keep the post and say what to set by hand", async () => {
     const world = makeWorld();
     world.reddit.postFlairs = [];
-    world.reddit.userFlairs = [];
     world.reddit.failures.add("highlight");
+    world.reddit.failures.add("setUserFlair");
     const post = await posted(world);
     expect(post.flairId).toBeUndefined();
     expect(post.removed).toBe(false);
@@ -359,8 +360,16 @@ describe("when something goes wrong", () => {
     const { body } = world.reddit.notes[0];
     expect(body).toContain('no post flair called "Release"');
     expect(body).toContain("Highlighting the post failed");
-    expect(body).toContain('no user flair called "Bot"');
+    expect(body).toContain('"Bot" user flair failed');
     expect(body).toContain(`https://www.reddit.com/r/testsub/comments/${post.id.slice(3)}/`);
+  });
+
+  test("a subreddit without a Bot user flair isn't told about it", async () => {
+    const world = makeWorld();
+    world.reddit.userFlairs = [];
+    await posted(world);
+    expect(world.reddit.userFlair.size).toBe(0);
+    expect(world.reddit.notes).toEqual([]);
   });
 
   test("highlights added after 24 hours post nothing, and modmail hears once to run a sync", async () => {
@@ -462,10 +471,10 @@ describe("settings", () => {
   });
 
   test("the footer and flair come from the moderators' settings", async ({ mocks }) => {
-    mocks.settings.update({ footer: "Read more about {version} on our blog.", postFlair: "release" });
+    mocks.settings.update({ footer: "Ask in [our thread](https://agpt.co/?from=r-{subreddit}).", postFlair: "release" });
     const world = makeWorld();
     const post = await posted(world);
-    expect(post.body).toContain("\n\nRead more about v0.12.5 on our blog.\n\n");
+    expect(post.body).toContain("\n\nAsk in [our thread](https://agpt.co/?from=r-testsub).\n\n");
     expect(post.flairId).toBe("flair-release");
   });
 
@@ -565,6 +574,19 @@ describe("the menu items", () => {
   test("remove says when there's no post", async () => {
     const world = makeWorld();
     expect((await menu(world, ENDPOINTS.removeForm, { tag: TAG })).showToast).toBe("No post is recorded for AutoGPT Platform v0.12.5.");
+  });
+});
+
+describe("any subreddit", () => {
+  inAutoGPT("gets the default footer's link tagged with its own name, in lowercase, and the notes in its own modmail", async () => {
+    const world = makeWorld();
+    world.reddit.postFlairs = [];
+    const post = await posted(world);
+    expect(post.subredditName).toBe("AutoGPT");
+    expect(post.body).toContain(
+      "(https://agpt.co/?utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-autogpt)",
+    );
+    expect(world.reddit.notes.map((note) => note.subredditId)).toEqual(["t5_autogpt"]);
   });
 });
 

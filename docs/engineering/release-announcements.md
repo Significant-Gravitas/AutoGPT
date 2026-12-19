@@ -131,7 +131,7 @@ New inputs need defaults.
 
 ## Reddit
 
-The same highlights are posted to r/AutoGPT by a Devvit app, `.github/community/reddit-releases/`. It runs on Reddit as its own account, u/autogpt-releases, and reads GitHub's public API every 15 minutes, so nothing in this repository's workflows calls Reddit and no Reddit login is kept in GitHub. Its [README](../../.github/community/reddit-releases/README.md) says what it posts, what moderators set and what modmail hears; this section is for the team.
+The same highlights are posted to r/AutoGPT by a Devvit app, `.github/community/reddit-releases/`. The app is listed publicly, so any subreddit can install it and get the same posts. It runs on Reddit as its own account, u/autogpt-releases, and reads GitHub's public API every 15 minutes, so nothing in this repository's workflows calls Reddit and no Reddit login is kept in GitHub. Its [README](../../.github/community/reddit-releases/README.md) says what it posts, what moderators set and what modmail hears; this section is for the team.
 
 ### The rules are written twice
 
@@ -149,7 +149,8 @@ Reddit differs in what Reddit needs:
 - The app follows GitHub's 30 newest releases. An edit to an older one needs a sync from the subreddit's moderator menu.
 - A release moved back to draft loses its post until it's published again. On Discord the post stays.
 - There is no ping.
-- Its notes go to r/AutoGPT's modmail, not a team channel. Notes with no Highlights section are flagged by the Discord job, and adding the section fixes both.
+- Its notes go to the modmail of each subreddit that installs it, not a team channel. Notes with no Highlights section are flagged by the Discord job, and adding the section fixes both.
+- The default footer's agpt.co link is tagged `utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-<subreddit>`, with the installing subreddit's name in lowercase, such as `r-autogpt`.
 
 ### Shipping
 
@@ -158,7 +159,7 @@ Reddit offers no credential for CI, so the app ships by hand from the team's des
 A code change goes through a pull request, CI (`.github/workflows/community-reddit-releases-ci.yml`, which type-checks, tests and builds it with no secret) and a merge to `dev`. Then, from a clean checkout of that commit, in the app's folder:
 
 1. `pnpm install`, then `npx devvit upload`. That makes a private build and installs it in the private test subreddit.
-2. Check it there (below), then `npx devvit publish`. Reddit reviews every version, usually in 1–2 business days for an update.
+2. Check it there (below), then `npx devvit publish --public`. Reddit reviews every version, usually in 1–2 business days for an update.
 3. An approved version doesn't install itself: press Update for r/AutoGPT in the app's page on developers.reddit.com.
 
 A settings change needs no upload: a moderator edits the app's settings on Reddit.

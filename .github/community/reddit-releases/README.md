@@ -1,8 +1,8 @@
 # AutoGPT release posts
 
-A Reddit app for r/AutoGPT. When a new version of the AutoGPT Platform comes out, the app posts its highlights to the subreddit, and keeps that post in step with the release notes on GitHub. It is made by the AutoGPT team for its own subreddit.
+A Reddit app that posts each new release of the AutoGPT Platform to your subreddit. When AutoGPT publishes a release whose notes on GitHub have a "Highlights" section, the app posts those highlights and keeps the post in step with the notes. The AutoGPT team made it for r/AutoGPT, and any subreddit that wants AutoGPT's release posts can install it.
 
-It posts as its own account, u/autogpt-releases. Moderators turn it on, and can sync or remove any release post from the subreddit's moderator menu. It reads AutoGPT's public release notes on GitHub, and stores nothing about any redditor.
+It posts as its own account, u/autogpt-releases, and posts nothing until a moderator turns it on. Moderators can sync or remove any release post from the subreddit's moderator menu. The app reads AutoGPT's public release notes on GitHub, and stores nothing about any redditor.
 
 ## What it does
 
@@ -18,21 +18,23 @@ It posts as its own account, u/autogpt-releases. Moderators turn it on, and can 
 - **Title:** `AutoGPT Platform v0.12.5 is out`. Reddit titles can't be edited, so the title never quotes the notes.
 - **Body:** the Highlights section as written, then a link to the full release notes, the footer from the settings, and a line saying the post was made automatically from the release notes. Headings become bold lines. Images, HTML and code blocks are left out, and only links to AutoGPT's own pages are kept. Usernames written as u/name are broken so nobody is pinged. When the notes mention a breaking change, a line tells people who self-host to read the notes.
 - **Length:** a post over 10,000 characters loses whole bullets from the end, and its link reads "More in the full release notes".
-- **Flair:** the post flair set in the settings, `Release` by default. The app looks it up by its text and never creates flair; if it's missing, the post goes up without it and modmail hears. The app's account wears the `Bot` user flair, if the subreddit has one.
-- **Community highlight:** each new post is highlighted for 14 days with the Announcement label, in place of the last release's. The app only moves highlights it made, and never puts back one that a person or Reddit took off.
+- **Flair:** the post flair named in the settings, `Release` by default. The app looks it up by its text and never creates flair. If the subreddit has no such flair, the post goes up without one and modmail hears. If the subreddit has a `Bot` user flair, the app's account wears it.
+- **Community highlight:** each new post is highlighted with the Announcement label for the days set in the settings, in place of the last release's post. The app only moves highlights it made, and never puts back one that a person or Reddit took off. A subreddit holds six highlights, and highlighting a seventh post drops the last one, so a subreddit whose six are taken should set the days to 0.
 
 ## Settings
 
-Moderators change these in the app's settings for the subreddit.
+Moderators change these in the app's settings for their subreddit.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Post releases automatically | Off | Off: the app posts nothing by itself. Installing it posts nothing. |
+| Post releases automatically | Off | Off: the app posts nothing by itself, and installing it posts nothing. |
 | Highlight each release post for this many days | 14 | 0 turns highlighting off. |
 | Post flair | `Release` | The text of an existing post flair. |
-| Footer | "Try it on agpt.co, or self-host from GitHub", with links | Markdown, shown below the release notes link. `{version}` becomes the release's version, such as `v0.12.5`. |
+| Footer | "Try it on agpt.co, or self-host from GitHub", with links | Markdown, shown below the release notes link. `{subreddit}` becomes the subreddit's name, in lowercase. |
 
-**To stop it at once,** turn off "Post releases automatically". Uninstalling also stops it, but deletes its records.
+The default footer's link to agpt.co is tagged `utm_content=r-<subreddit>`, so AutoGPT can count visits from each subreddit. It names the subreddit, not anyone in it. Edit the footer to drop the tag.
+
+**To stop the app at once,** turn off "Post releases automatically". Uninstalling also stops it, but deletes its records.
 
 ## Moderator menu
 
@@ -52,7 +54,7 @@ The app sends a note to the subreddit's modmail, once per release and cause.
 | Reddit's filter holds the new post | Approves its own post, once | Only if the post is removed again |
 | A moderator or Reddit removes the post | Leaves it removed | Which post, and that a sync puts it back |
 | Posting fails, or the app can't tell whether it posted | Stops for that release | Check the subreddit, then sync |
-| The flair or the highlight can't be set | Keeps the post | What to set by hand |
+| The post flair is missing, or the flair or highlight can't be set | Keeps the post | What to set by hand |
 | A release gets highlights after its first 24 hours | Nothing | Run a sync to post it |
 
 ## Fetch Domains
@@ -69,7 +71,7 @@ The app keeps, in its own storage on Reddit, one record per release: the release
 
 ## For developers
 
-The code is in `src/`; `src/render.ts` turns release notes into a post with the same rules as the Discord announcement script. The team's runbook, with how the app is uploaded and tested, is `docs/engineering/release-announcements.md` in the AutoGPT repository.
+The code is in `src/`; `src/render.ts` turns release notes into a post with the same rules as the AutoGPT repository's Discord announcement script. The team's runbook, with how the app is uploaded and tested, is `docs/engineering/release-announcements.md` in the AutoGPT repository.
 
 ```sh
 pnpm install

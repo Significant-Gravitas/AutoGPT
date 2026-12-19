@@ -402,12 +402,17 @@ async function postFlair(run: Run): Promise<{ id?: string; problem?: string }> {
   }
 }
 
+// The Bot user flair, where the subreddit has one. A subreddit without one
+// isn't told about it: not every subreddit flairs its bots.
 async function wearBotFlair(run: Run): Promise<string[]> {
   if (await botFlairSet()) return [];
   const { reddit } = run.deps;
   try {
     const id = await reddit.userFlairId(run.where.subredditName, BOT_FLAIR);
-    if (!id) return [`There is no user flair called "${BOT_FLAIR}" for the app's account. Create one, then give it to the account by hand.`];
+    if (!id) {
+      log("bot_flair_missing");
+      return [];
+    }
     await reddit.setUserFlair(run.where.subredditName, await appUsername(run), id);
     await markBotFlairSet();
     return [];

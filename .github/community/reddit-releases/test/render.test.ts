@@ -24,6 +24,9 @@ import { NOTES, fixture, highlightsNotes } from "./world";
 const TAG = "autogpt-platform-beta-v0.12.1";
 const LINK = `https://github.com/${REPOSITORY}/releases/tag/${TAG}`;
 const PLAIN = { repository: REPOSITORY, footer: "" };
+// The default footer as r/AutoGPT gets it.
+const FOOTER = DEFAULTS.footer.replaceAll("{subreddit}", "autogpt");
+const WITH_FOOTER = { repository: REPOSITORY, footer: FOOTER };
 const ZWSP = "\u200b";
 const VERSIONS = ["v0.8.3", "v0.9.0", "v0.10.0", "v0.11.1", "v0.11.3", "v0.12.0", "v0.12.1", "v0.12.2"];
 const WITH_HIGHLIGHTS = ["v0.12.0", "v0.12.1"];
@@ -42,7 +45,7 @@ function sectionOf(notes: string): string {
 describe("the fixtures", () => {
   it("fit a post, and only v0.12.0 and v0.12.1 have highlights", () => {
     for (const version of VERSIONS) {
-      const rendered = render(`autogpt-platform-beta-${version}`, fixture(version), { repository: REPOSITORY, footer: DEFAULTS.footer });
+      const rendered = render(`autogpt-platform-beta-${version}`, fixture(version), WITH_FOOTER);
       const has = WITH_HIGHLIGHTS.includes(version);
       expect(rendered.body.length, version).toBeLessThanOrEqual(BODY_LIMIT);
       expect(Boolean(rendered.highlights), version).toBe(has);
@@ -65,12 +68,11 @@ describe("the fixtures", () => {
   it("copy only the highlights from the notes", () => {
     for (const version of WITH_HIGHLIGHTS) {
       const tag = `autogpt-platform-beta-${version}`;
-      const rendered = render(tag, fixture(version), { repository: REPOSITORY, footer: DEFAULTS.footer });
+      const rendered = render(tag, fixture(version), WITH_FOOTER);
       expect(rendered.body.startsWith(`${rendered.highlights}\n\n`), version).toBe(true);
       const tail = rendered.body.slice(rendered.highlights.length);
-      const footer = DEFAULTS.footer.replaceAll("{version}", version);
       expect(tail).toBe(
-        `\n\n${version === "v0.12.0" ? `${BREAKING_LINE}\n\n` : ""}[${FULL_NOTES}](https://github.com/${REPOSITORY}/releases/tag/${tag})\n\n${footer}\n\n${AUTOMATIC_LINE}`,
+        `\n\n${version === "v0.12.0" ? `${BREAKING_LINE}\n\n` : ""}[${FULL_NOTES}](https://github.com/${REPOSITORY}/releases/tag/${tag})\n\n${FOOTER}\n\n${AUTOMATIC_LINE}`,
       );
     }
   });
@@ -149,17 +151,23 @@ describe("the Highlights section", () => {
     );
     expect(text).toBe("- **One.**  Text bold.\ncode\nA — B\n1 — 2");
   });
+
+  it("leaves no tag that taking out another one put together", () => {
+    const text = highlightsOf(highlightsNotes("**One.** <<b>script>x<</b>/script> and <<i>img src=x>"));
+    expect(text).not.toMatch(/<\/?[A-Za-z]/);
+    expect(text).toContain("**One.**");
+  });
 });
 
 describe("the post", () => {
   it("is the highlights, the notes link, the footer and the automatic line", () => {
-    const rendered = render(TAG, NOTES, { repository: REPOSITORY, footer: DEFAULTS.footer });
+    const rendered = render(TAG, NOTES, WITH_FOOTER);
     expect(rendered.title).toBe("AutoGPT Platform v0.12.1 is out");
     expect(rendered.body).toBe(
       "- **Faster sign-up.** Fewer steps. (#1)\n" +
         "- **More tools.** Otto connects to more services. (#2)\n\n" +
         `[${FULL_NOTES}](${LINK})\n\n` +
-        "Try it on [agpt.co](https://agpt.co/?utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=v0.12.1), " +
+        "Try it on [agpt.co](https://agpt.co/?utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-autogpt), " +
         "or self-host from [GitHub](https://github.com/Significant-Gravitas/AutoGPT).\n\n" +
         AUTOMATIC_LINE,
     );
@@ -197,7 +205,7 @@ describe("the post", () => {
   it("loses whole bullets from the end past 10,000 characters, and says so in the link", () => {
     const bullets = Array.from({ length: 60 }, (_, i) => `**Item ${i}.** ${"word ".repeat(40)}`);
     for (const notes of [highlightsNotes(...bullets), `${highlightsNotes(...bullets)}## Breaking changes\n`]) {
-      const rendered = render(TAG, notes, { repository: REPOSITORY, footer: DEFAULTS.footer });
+      const rendered = render(TAG, notes, WITH_FOOTER);
       expect(rendered.body.length).toBeLessThanOrEqual(BODY_LIMIT);
       expect(rendered.body).toContain(`\n\n[${MORE_NOTES}](${LINK})\n\n`);
       expect(rendered.highlights).toContain("Item 0.");

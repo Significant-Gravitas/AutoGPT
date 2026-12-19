@@ -22,5 +22,15 @@
     "esbuild": "0.28.2",
     "typescript": "5.9.3",
     "vitest": "4.1.12"
+  },
+  "pnpm": {
+    "//isomorphic-git": "SECURITY PIN (dev-only): the devvit CLI pins isomorphic-git 1.33.1, which GHSA-9qw7-j9xw-fv9c, GHSA-6fxm-h49m-4fg3 and GHSA-pvh8-4vwp-j58p affect. 1.38.8 is the first release with all three fixed. The CLI uses it only to run git init.",
+    "//ws": "SECURITY PIN (dev-only): the devvit CLI pins ws 8.21.0, which GHSA-37g9-w4hg-h9qr affects. 8.23.0 is the first fixed 8.x release.",
+    "//tmp": "SECURITY PIN (dev-only): external-editor, under the devvit CLI's inquirer, asks for tmp 0.0.33, which GHSA-ph9p-34f9-6g65 affects. 0.2.7 has it fixed and keeps tmpNameSync, the one call external-editor makes.",
+    "overrides": {
+      "isomorphic-git": "1.38.8",
+      "tmp": "0.2.7",
+      "ws": "8.23.0"
+    }
   }
 }
