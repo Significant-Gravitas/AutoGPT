@@ -253,6 +253,63 @@ async def test_a_child_of_a_run_that_never_ends_is_still_sent_its_cancel(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_slow_first_cancel_send_comes_out_of_the_waits(
+    server: SpinTestServer, users: list[str], monkeypatch: pytest.MonkeyPatch
+):
+    """The deadline runs from the start of the stops, so a first cancel send
+    slower than it leaves the waits nothing: the removal answers within the
+    deadline plus the children's cap, and every run and the stuck run's child
+    are still sent their cancels."""
+    owner, member = await _user(users), await _user(users)
+    org, own = await _create_org(owner), await _create_org(member)
+    await orgs_db.add_org_member(org.id, member)
+    stuck = await _run(member, org.id, ExecutionStatus.RUNNING)
+    others = [await _run(member, org.id, ExecutionStatus.RUNNING) for _ in range(2)]
+    child = await _run(member, own.id, ExecutionStatus.RUNNING, parent=stuck)
+    deadline = 1.0
+    loop = asyncio.get_running_loop()
+    never = asyncio.Event()
+    waited: list[float] = []
+
+    async def stop(**_) -> None:
+        began = loop.time()
+        try:
+            await never.wait()
+        finally:
+            waited.append(loop.time() - began)
+
+    sent: list[str] = []
+
+    async def publish_message(*, message: str, **_) -> None:
+        run_id = CancelExecutionEvent.model_validate_json(message).graph_exec_id
+        if run_id != child:
+            # The first send, the listed runs': slower than the whole deadline.
+            await asyncio.sleep(1.5 * deadline)
+        sent.append(run_id)
+
+    queue = AsyncMock()
+    queue.publish_message.side_effect = publish_message
+    monkeypatch.setattr(member_runs, "stop_graph_execution", stop)
+    monkeypatch.setattr(member_runs, "RUN_STOPS_DEADLINE_SECONDS", deadline)
+    monkeypatch.setattr(
+        "backend.executor.utils.get_async_execution_queue",
+        AsyncMock(return_value=queue),
+    )
+
+    began = loop.time()
+    async with _as_owner(owner, org.id) as client:
+        response = await client.delete(f"/orgs/{org.id}/members/{member}")
+    took = loop.time() - began
+
+    assert response.status_code == 204, response.text
+    assert sorted(sent) == sorted([stuck, *others, child])
+    # No wait outlived the deadline that the first send used up: a deadline
+    # counted from the start of the waits would have given each its own.
+    assert all(time < deadline / 2 for time in waited), waited
+    assert took < deadline + member_runs.CHILD_CANCELS_TIMEOUT_SECONDS
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_run_the_member_deleted_from_their_history_is_sent_its_cancel(
     server: SpinTestServer, users: list[str], monkeypatch: pytest.MonkeyPatch
 ):

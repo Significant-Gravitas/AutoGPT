@@ -47,13 +47,19 @@ async def stop_member_runs(
     the other lookup found are still stopped.
 
     Every run is sent its cancel before any wait, and so is each unfinished
-    child of a run once the waits are over, so only the waits are bounded:
-    the removal waits for the runs to end for ``RUN_STOPS_DEADLINE_SECONDS``
-    at most, as account deletion does, and logs the runs not seen to end.
+    child of a run once the waits are over; those are never cut off. The
+    waits are: they end ``RUN_STOPS_DEADLINE_SECONDS`` after this starts, as
+    account deletion's do, so the lookups and the first cancels come out of
+    that time, and the runs not seen to end by then are logged. The stops
+    take at most ``RUN_STOPS_DEADLINE_SECONDS`` plus
+    ``CHILD_CANCELS_TIMEOUT_SECONDS`` (25 s) whenever the lookups and the
+    first cancels end within the deadline; the cancels give up after
+    ``CANCELS_TIMEOUT_SECONDS``.
     """
     logger.info(
         f"Stopping the runs of user {user_id}, who was removed from org {org_id}"
     )
+    started = asyncio.get_running_loop().time()
     visible, deleted = await asyncio.gather(
         _unfinished_runs(org_id, user_id, team_id, deleted=False),
         _unfinished_runs(org_id, user_id, team_id, deleted=True),
@@ -63,7 +69,8 @@ async def stop_member_runs(
     # wait for it, and nothing resumes a deleted run.
     await send_graph_execution_cancels(listed)
     unconfirmed = set(visible)
-    deadline = asyncio.timeout(RUN_STOPS_DEADLINE_SECONDS)
+    # The waits get what is left of the deadline, which may be nothing.
+    deadline = asyncio.timeout_at(started + RUN_STOPS_DEADLINE_SECONDS)
     try:
         async with deadline:
             await _wait_for_runs(org_id, user_id, visible, listed, unconfirmed)
