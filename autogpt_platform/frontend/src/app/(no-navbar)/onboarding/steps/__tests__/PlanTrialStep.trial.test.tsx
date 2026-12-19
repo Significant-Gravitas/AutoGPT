@@ -107,6 +107,13 @@ function eligible(offer = trialOffer) {
   return trialResponse({ eligible: true, active: false, status: null, offer });
 }
 
+// The backend's EMAIL_NOT_VERIFIED_DETAIL, as its 428 carries it.
+const VERIFY_REFUSAL = {
+  message: "Failed to process POST /api/credits/trial",
+  detail: "Verify your email address to continue.",
+  hint: "Adjust the request and retry.",
+};
+
 function mockStatus(response = eligible()) {
   server.use(getGetTrialsGetTrialStatusMockHandler200(response));
 }
@@ -676,3 +683,24 @@ test.each(["failed", "left with Back"])(
     expect(pro.querySelector(".animate-spin")).toBeNull();
   },
 );
+
+// A new account reaches the trial here first, often before opening its link.
+test("offers a new verification link when the trial needs a proven address", async () => {
+  mockStatus();
+  server.use(
+    http.post("*/api/credits/trial", () =>
+      HttpResponse.json(VERIFY_REFUSAL, { status: 428 }),
+    ),
+  );
+
+  render(<PlanTrialStep hasPaywall />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Start my free trial" }),
+  );
+
+  expect(
+    await screen.findByRole("button", { name: "Resend verification email" }),
+  ).toBeDefined();
+  expect(screen.getAllByText(VERIFY_REFUSAL.detail)).toHaveLength(1);
+  expect(checkoutLocation.assign).not.toHaveBeenCalled();
+});

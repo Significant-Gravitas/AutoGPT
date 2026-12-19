@@ -8107,6 +8107,7 @@
               }
             }
           },
+          "428": { "description": "Email address not verified" },
           "502": { "description": "Stripe checkout unavailable" },
           "503": { "description": "Billing return URL not configured" }
         }
@@ -8258,7 +8259,8 @@
                 "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
               }
             }
-          }
+          },
+          "428": { "description": "Email address not verified" }
         }
       }
     },
@@ -44871,6 +44873,11 @@
             "type": "array",
             "title": "Rewardedfor"
           },
+          "heldRewards": {
+            "items": { "$ref": "#/components/schemas/OnboardingStep" },
+            "type": "array",
+            "title": "Heldrewards"
+          },
           "usageReason": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Usagereason"
@@ -44919,6 +44926,7 @@
           "walletShown",
           "notified",
           "rewardedFor",
+          "heldRewards",
           "usageReason",
           "integrations",
           "otherIntegrations",

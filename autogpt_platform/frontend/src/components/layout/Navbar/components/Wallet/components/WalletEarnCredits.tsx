@@ -12,22 +12,32 @@ import {
   ArrowDown01Icon,
   CheckmarkBadge01Icon,
   CircleIcon,
+  Clock01Icon,
 } from "@hugeicons/core-free-icons";
 import { useId, useState } from "react";
+import { VerifyEmailNotice } from "@/components/auth/VerifyEmailNotice/VerifyEmailNotice";
 import { EarnGroup, EarnRow, getEarnGroups, TaskGroup } from "../helpers";
 
 interface Props {
   groups: TaskGroup[];
   completedSteps: string[] | undefined;
+  heldRewards: string[] | undefined;
 }
 
-export function WalletEarnCredits({ groups, completedSteps }: Props) {
+export function WalletEarnCredits({
+  groups,
+  completedSteps,
+  heldRewards,
+}: Props) {
   const headingID = useId();
   const [open, setOpen] = useState(true);
-  const earnGroups = getEarnGroups(groups, completedSteps);
+  const earnGroups = getEarnGroups(groups, completedSteps, heldRewards);
   const available = earnGroups.reduce(
     (total, group) => total + group.amount,
     0,
+  );
+  const anyHeld = earnGroups.some((group) =>
+    group.rows.some((row) => row.held),
   );
 
   return (
@@ -49,6 +59,11 @@ export function WalletEarnCredits({ groups, completedSteps }: Props) {
                 group={group}
               />
             ))}
+            {anyHeld ? (
+              <div className="px-3">
+                <VerifyEmailNotice />
+              </div>
+            ) : null}
           </div>
         </CollapsibleContent>
       </section>
@@ -145,23 +160,35 @@ function EarnTaskRow({ row }: { row: EarnRow }) {
   return (
     <div className="flex items-start justify-between gap-3 py-1.5 pr-3 pl-8">
       <div className="flex min-w-0 items-start gap-2.5">
-        <StatusIcon done={row.done} />
+        <StatusIcon done={row.done} held={row.held} />
         <Text variant="body">{row.label}</Text>
       </div>
       <Text
         variant="body"
         leading="5"
         as="span"
-        tone="muted"
+        tone={row.held ? "warning" : "muted"}
         className="shrink-0"
       >
-        {row.done ? "Done" : `$${row.amount.toFixed(2)}`}
+        {row.held ? "On hold" : row.done ? "Done" : `$${row.amount.toFixed(2)}`}
       </Text>
     </div>
   );
 }
 
-function StatusIcon({ done }: { done: boolean }) {
+function StatusIcon({ done, held }: { done: boolean; held?: boolean }) {
+  if (held) {
+    return (
+      <span className="mt-0.5 shrink-0">
+        <Icon
+          icon={Clock01Icon}
+          size={18}
+          tone="warning"
+          aria-label="on hold"
+        />
+      </span>
+    );
+  }
   return (
     <span className="mt-0.5 shrink-0">
       {done ? (

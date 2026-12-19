@@ -15,7 +15,7 @@ import { getTaskGroups } from "./helpers";
 import { useRefreshBalanceOnSpend } from "./useRefreshBalanceOnSpend";
 
 export function useWallet() {
-  const { state, updateState } = useOnboarding();
+  const { state, updateState, refreshState } = useOnboarding();
   const api = useBackendAPI();
   const identityKey = useAuthStore((store) => store.user?.id ?? null);
   const { credits, formatCredits, fetchCredits } = useCredits({
@@ -67,6 +67,8 @@ export function useWallet() {
     }
     // Refresh credits when the wallet is opened
     fetchCredits();
+    // A payout made before this page subscribed sent its notice to no one.
+    if (state?.heldRewards?.length) refreshState();
   }
 
   function onAddCredits() {
@@ -96,13 +98,19 @@ export function useWallet() {
   function handleNotification(notification: WebSocketNotification) {
     if (
       notification.type !== "onboarding" ||
-      notification.event !== "step_completed"
+      (notification.event !== "step_completed" &&
+        notification.event !== "reward_granted")
     ) {
       return;
     }
 
     // Always refresh credits when any onboarding step completes
     fetchCredits();
+
+    // Celebrated when it is paid, which a `reward_granted` notice says.
+    if (notification.event === "step_completed" && notification.reward_held) {
+      return;
+    }
 
     // Only trigger confetti for tasks that are in displayed groups
     if (!walletRef.current) {

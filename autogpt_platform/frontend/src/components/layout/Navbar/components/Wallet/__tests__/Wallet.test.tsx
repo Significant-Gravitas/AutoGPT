@@ -28,6 +28,7 @@ const confettiMock = vi.hoisted(() => vi.fn());
 const fetchCreditsMock = vi.hoisted(() => vi.fn());
 const creditsOptionsMock = vi.hoisted(() => vi.fn());
 const updateStateMock = vi.hoisted(() => vi.fn());
+const refreshStateMock = vi.hoisted(() => vi.fn());
 const connectWebSocketMock = vi.hoisted(() => vi.fn());
 const detachMessageMock = vi.hoisted(() => vi.fn());
 const onWebSocketMessageMock = vi.hoisted(() => vi.fn());
@@ -70,6 +71,7 @@ vi.mock("@/providers/onboarding/onboarding-provider", () => ({
     step: 1,
     setStep: vi.fn(),
     completeStep: vi.fn(),
+    refreshState: refreshStateMock,
   }),
 }));
 
@@ -109,6 +111,7 @@ function buildOnboarding(
     walletShown: false,
     notified: [],
     rewardedFor: [],
+    heldRewards: [],
     usageReason: null,
     integrations: [],
     otherIntegrations: null,
@@ -185,6 +188,25 @@ describe("Wallet", () => {
     expect(updateStateMock).toHaveBeenCalledWith({ walletShown: true });
     expect(fetchCreditsMock).toHaveBeenCalled();
   });
+
+  // A payout made before the page subscribed reaches it only by reading again.
+  it.each([
+    { held: ["SCHEDULE_AGENT"], reads: 1 },
+    { held: [], reads: 0 },
+  ])(
+    "reads onboarding again on open only with a reward on hold ($held)",
+    async ({ held, reads }) => {
+      onboardingState.state = buildOnboarding({
+        completedSteps: ["ONBOARDING_COMPLETE", "SCHEDULE_AGENT"],
+        heldRewards: held,
+      });
+      render(<Wallet />);
+
+      await userEvent.click(screen.getByRole("button"));
+
+      expect(refreshStateMock).toHaveBeenCalledTimes(reads);
+    },
+  );
 
   it("opens the compact panel and swaps it for the add-credits dialog", async () => {
     render(<Wallet compact />);
@@ -366,6 +388,33 @@ describe("Wallet onboarding notifications", () => {
     confettiMock.mockClear();
 
     emit({ type: "onboarding", event: "step_completed", step: "RUN_3_DAYS" });
+
+    expect(fetchCreditsMock).toHaveBeenCalledTimes(1);
+    expect(confettiMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes credits but holds the confetti for a step whose reward is held", () => {
+    render(<Wallet />);
+    fetchCreditsMock.mockClear();
+    confettiMock.mockClear();
+
+    emit({
+      type: "onboarding",
+      event: "step_completed",
+      step: "RUN_3_DAYS",
+      reward_held: true,
+    });
+
+    expect(fetchCreditsMock).toHaveBeenCalledTimes(1);
+    expect(confettiMock).not.toHaveBeenCalled();
+  });
+
+  it("celebrates a held reward when it is granted", () => {
+    render(<Wallet />);
+    fetchCreditsMock.mockClear();
+    confettiMock.mockClear();
+
+    emit({ type: "onboarding", event: "reward_granted", step: "RUN_3_DAYS" });
 
     expect(fetchCreditsMock).toHaveBeenCalledTimes(1);
     expect(confettiMock).toHaveBeenCalledTimes(2);

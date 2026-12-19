@@ -54,6 +54,7 @@ export function usePaywallStep() {
     isStarting,
     isBlocked,
     error,
+    needsVerifiedEmail: !saveError && trial.needsVerifiedEmail,
     price: formatWholeMoney(
       pricing?.chargedToday ?? 0,
       subscription.country.currencyCode,

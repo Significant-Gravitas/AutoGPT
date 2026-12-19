@@ -1,4 +1,5 @@
 import { Button } from "@/components/atoms/Button/Button";
+import { VerifyEmailNotice } from "@/components/auth/VerifyEmailNotice/VerifyEmailNotice";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { SquareLock02Icon } from "@hugeicons/core-free-icons";
@@ -9,6 +10,7 @@ interface Props {
   isProcessing: boolean;
   isBlocked: boolean;
   error?: string | null;
+  needsVerifiedEmail?: boolean;
   onClick: () => void;
 }
 
@@ -20,6 +22,7 @@ export function CheckoutAction({
   isProcessing,
   isBlocked,
   error,
+  needsVerifiedEmail = false,
   onClick,
 }: Props) {
   return (
@@ -35,7 +38,9 @@ export function CheckoutAction({
       >
         {label}
       </Button>
-      {error ? (
+      {needsVerifiedEmail ? (
+        <VerifyEmailNotice />
+      ) : error ? (
         <Text variant="body" role="alert" tone="danger">
           {error}
         </Text>
