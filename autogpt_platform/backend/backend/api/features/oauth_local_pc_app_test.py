@@ -268,8 +268,8 @@ async def test_the_installer_registers_no_app_under_a_client_id_that_is_a_web_ad
     assert status == (1 if refused else 0)
     assert after == before
     error = capsys.readouterr().err
-    assert (client_id in error) is refused
     assert ("CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID" in error) is refused
+    assert ("delete it in the admin area first" in error) is refused
 
 
 async def _authorize(
