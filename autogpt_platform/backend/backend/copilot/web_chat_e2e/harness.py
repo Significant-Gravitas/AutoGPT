@@ -11,6 +11,7 @@ running until a scenario ends it the way the executor does.
 """
 
 import asyncio
+import gc
 import json
 import sys
 import uuid
@@ -129,6 +130,7 @@ class World:
             cleanup.push_async_callback(world._delete_everything)
             cleanup.push_async_callback(turns.close, world.chats)
             cleanup.push_async_callback(world._settle)
+            cleanup.push_async_callback(world._stop_listeners)
             cleanup.push_async_callback(client.aclose)
             yield world
 
@@ -347,6 +349,28 @@ class World:
             raise AssertionError(
                 f"background work still running after {SETTLE_SECONDS} s: {names}"
             )
+
+    async def _stop_listeners(self) -> None:
+        """Stop the stream listeners still reading these chats.
+
+        The chat stream route stops its turn's listener when the stream's
+        generator closes. A browser that leaves only drops that generator, and
+        on Python 3.11 it can stay open until the loop shuts down. With no
+        executor to end the turn, its listener then polls Redis into later
+        scenarios, and the session's last test finds the client left open.
+        Collecting closes the dropped generators, as a running app eventually
+        does; any listener still reading after that is cancelled."""
+        gc.collect()
+        for _ in range(3):
+            await asyncio.sleep(0)  # let the closes the collection scheduled run
+        listeners = [
+            task
+            for chat_id, task in list(stream_registry._listener_sessions.values())
+            if chat_id in self.chats and not task.done()
+        ]
+        for task in listeners:
+            task.cancel()
+        await asyncio.gather(*listeners, return_exceptions=True)
 
     async def _delete_everything(self) -> None:
         sessions = prisma.models.ChatSession.prisma()
