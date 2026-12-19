@@ -68,7 +68,11 @@ class QuickBooksFindCustomersBlock(Block):
             default="",
         )
         email: str = SchemaField(
-            description="Only the customer with exactly this email", default=""
+            description=(
+                "Only the customer whose email is exactly this; one with "
+                "several addresses matches any of them"
+            ),
+            default="",
         )
         limit: int = SchemaField(
             description="Most customers to return", default=25, ge=1, le=MAX_CONTACTS
@@ -136,7 +140,11 @@ class QuickBooksFindVendorsBlock(Block):
             default="",
         )
         email: str = SchemaField(
-            description="Only the vendor with exactly this email", default=""
+            description=(
+                "Only the vendor whose email is exactly this; one with "
+                "several addresses matches any of them"
+            ),
+            default="",
         )
         limit: int = SchemaField(
             description="Most vendors to return", default=25, ge=1, le=MAX_CONTACTS
@@ -255,8 +263,13 @@ Contact = TypeVar("Contact", QuickBooksCustomer, QuickBooksVendor)
 def with_email(
     contacts: list[Contact], email: str, limit: int, kind: str, user_id: str | None
 ) -> list[Contact]:
-    # QuickBooks may refuse a filter on an email, so it is matched here.
-    matches = [contact for contact in contacts if contact.email.lower() == email]
+    # QuickBooks may refuse a filter on an email, so it is matched here. Its
+    # email field can hold several addresses, separated by commas.
+    matches = [
+        contact
+        for contact in contacts
+        if email in (part.strip().lower() for part in contact.email.split(","))
+    ]
     if not matches and len(contacts) == MAX_CONTACTS:
         logger.warning(
             "QuickBooks email search reached its contact cap",

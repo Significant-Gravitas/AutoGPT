@@ -21,7 +21,9 @@ def status_filters(status: PaymentStatus, today: date) -> list[str]:
     if status == "overdue":
         return ["Balance > '0'", f"DueDate < {literal(today.isoformat())}"]
     if status == "paid":
-        return ["Balance = '0'"]
+        # Voiding zeroes a document's total as well as its balance, so a
+        # voided invoice or bill would otherwise count as paid.
+        return ["Balance = '0'", "TotalAmt > '0'"]
     return []
 
 

@@ -366,7 +366,8 @@ def test_a_literal_escapes_quotes_and_backslashes(value: str, quoted: str):
         ("any", "", []),
         ("unpaid", "", ["Balance > '0'"]),
         ("overdue", "", ["Balance > '0'", "DueDate < '2026-11-28'"]),
-        ("paid", "", ["Balance = '0'"]),
+        # Voiding zeroes the total too, so a voided document is not paid.
+        ("paid", "", ["Balance = '0'", "TotalAmt > '0'"]),
         # A number names one document, so it is found whether paid or not.
         ("unpaid", "1037", ["DocNumber = '1037'"]),
     ],
@@ -444,6 +445,39 @@ async def test_an_email_is_matched_among_the_contacts_found_by_name(
 
     assert outputs == [(output, [hicks])]
     assert find.await_args.args[1:] == (["DisplayName LIKE '%Hicks%'"], MAX_CONTACTS)
+
+
+@pytest.mark.parametrize(
+    "block, fetch, model, output",
+    [
+        (QuickBooksFindVendorsBlock, "find_vendors", QuickBooksVendor, "vendors"),
+        (
+            QuickBooksFindCustomersBlock,
+            "find_customers",
+            QuickBooksCustomer,
+            "customers",
+        ),
+    ],
+    ids=["vendors", "customers"],
+)
+@pytest.mark.parametrize(
+    "searched, matched",
+    [("b@example.com", True), ("A@EXAMPLE.COM", True), ("example.com", False)],
+)
+async def test_an_email_is_matched_among_several_addresses(
+    block, fetch, model, output, searched: str, matched: bool
+):
+    """QuickBooks lets an email field hold several addresses, separated by commas."""
+    two_inboxes = model(
+        id="7", display_name="Hicks", email="a@example.com, B@example.com"
+    )
+    data = block.Input(credentials=TEST_CREDENTIALS_INPUT, email=searched)
+    with patch.object(block, fetch, AsyncMock(return_value=[two_inboxes])):
+        outputs = [
+            output async for output in block().run(data, credentials=TEST_CREDENTIALS)
+        ]
+
+    assert outputs == [(output, [two_inboxes] if matched else [])]
 
 
 async def test_a_vendor_email_search_cut_off_at_the_cap_says_so_and_reports_it(

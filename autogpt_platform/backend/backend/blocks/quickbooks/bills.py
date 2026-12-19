@@ -62,7 +62,8 @@ class QuickBooksFindBillsBlock(Block):
         status: PaymentStatus = SchemaField(
             description=(
                 "unpaid: something still owed; overdue: owed and past its due "
-                "date (UTC); paid: nothing owed; any: all"
+                "date (UTC); paid: a total above 0 with nothing left owing, which "
+                "leaves out voided ones; any: all, voided included"
             ),
             default="unpaid",
         )
