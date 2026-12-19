@@ -15,6 +15,7 @@ from backend.util.file_content_parser import (
     infer_format_from_uri,
     parse_file_content,
 )
+from backend.util.yaml_test_helpers import MALFORMED_YAML_SCALARS
 from backend.util.zip_member import ZipMemberError
 
 # ---------------------------------------------------------------------------
@@ -344,6 +345,7 @@ class TestParseYaml:
         result = parse_file_content("hello world", "yaml")
         assert result == "hello world"
 
+    @pytest.mark.parametrize("malformed_yaml_scalar", MALFORMED_YAML_SCALARS)
     def test_malformed_yaml_scalar(self, malformed_yaml_scalar: str) -> None:
         assert (
             parse_file_content(malformed_yaml_scalar, "yaml") == malformed_yaml_scalar
