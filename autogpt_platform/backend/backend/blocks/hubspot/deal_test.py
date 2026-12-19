@@ -15,6 +15,7 @@ from backend.blocks.hubspot.deal import (
     HubSpotGetDealBlock,
     HubSpotSearchDealsBlock,
 )
+from backend.util.request import HTTPClientError
 
 DEALS = "https://api.hubapi.com/crm/v3/objects/deals"
 
@@ -232,6 +233,97 @@ async def test_search_sends_one_group_of_filters_and_pages_on(
     }
 
 
+async def test_search_sends_six_filters_counting_pipeline_and_stage(hubspot):
+    request = hubspot("post", {"total": 0, "results": []})
+
+    await _run(
+        HubSpotSearchDealsBlock(),
+        pipeline_id="default",
+        stage_id="s1",
+        filters=_amount_filters(4),
+    )
+
+    _, kwargs = _sent(request)
+    assert len(kwargs["json"]["filterGroups"][0]["filters"]) == 6
+
+
+async def test_search_refuses_a_seventh_filter_before_sending(hubspot):
+    # HubSpot answers 7 filters in one group with a 400.
+    request = hubspot("post", {"total": 0, "results": []})
+
+    with pytest.raises(ValueError, match="at most 6 filters .* this one has 7"):
+        await _run(
+            HubSpotSearchDealsBlock(),
+            pipeline_id="default",
+            stage_id="s1",
+            filters=_amount_filters(5),
+        )
+
+    request.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("block", "inputs"),
+    [
+        (HubSpotGetDealBlock, {"deal_id": "123"}),
+        (HubSpotDealBlock, {"operation": "update", "deal_id": "123"}),
+    ],
+    ids=["get", "update"],
+)
+async def test_a_deal_hubspot_does_not_have_is_named_not_shown_as_its_404_page(
+    hubspot, block, inputs
+):
+    request = hubspot("get", {})
+    # HubSpot's 404 for a missing deal is an HTML page.
+    page = b"<html><head><title>Error 404 Not Found</title></head></html>"
+    request.side_effect = HTTPClientError("HTTP 404 Error: Not Found", 404, page)
+
+    with pytest.raises(ValueError) as caught:
+        await _run(block(), **inputs)
+
+    assert str(caught.value) == "HubSpot has no deal 123 (it may have been deleted)"
+
+
+async def test_other_http_errors_still_surface_as_hubspot_sent_them(hubspot):
+    request = hubspot("get", {})
+    request.side_effect = HTTPClientError("HTTP 403 Error: Forbidden", 403, b"{}")
+
+    with pytest.raises(HTTPClientError, match="403"):
+        await _run(HubSpotGetDealBlock(), deal_id="123")
+
+
+@pytest.mark.parametrize(
+    ("block", "inputs", "retried"),
+    [
+        (HubSpotGetDealBlock, {"deal_id": "1"}, True),
+        (HubSpotSearchDealsBlock, {"query": "acme"}, True),
+        (HubSpotDealPipelinesBlock, {}, True),
+        (HubSpotDealBlock, {"deal_data": {"dealname": "Acme"}}, False),
+        (HubSpotDealBlock, {"operation": "update", "deal_id": "1"}, False),
+        (HubSpotAssociateDealBlock, {"deal_id": "1", "object_id": "2"}, False),
+    ],
+    ids=["get", "search", "pipelines", "create", "update", "associate"],
+)
+async def test_reads_retry_throttling_and_writes_never_do(
+    mocker: MockerFixture, block, inputs, retried
+):
+    requests_cls = mocker.patch("backend.blocks.hubspot.deal.Requests")
+    response = Mock()
+    response.json.return_value = {
+        "id": "1",
+        "status": "COMPLETE",
+        "results": [],
+        "total": 0,
+    }
+    requests_cls.return_value.request = AsyncMock(return_value=response)
+
+    await _run(block(), **inputs)
+
+    # A retried create or association could run twice in HubSpot.
+    expected = {"retry_max_attempts": 3} if retried else {}
+    assert [c.kwargs for c in requests_cls.call_args_list] == [expected]
+
+
 @pytest.mark.parametrize("object_type", ["contact", "company"])
 async def test_associate_creates_the_default_association(hubspot, object_type):
     result = {"status": "COMPLETE", "results": [{"from": {"id": "9"}}], "numErrors": 0}
@@ -344,3 +436,10 @@ def _sent(request: AsyncMock) -> tuple[str, dict[str, Any]]:
     kwargs = request.await_args.kwargs
     assert kwargs["headers"]["Authorization"] == "Bearer mock-hubspot-access-token"
     return url, kwargs
+
+
+def _amount_filters(count: int) -> list[dict[str, str]]:
+    return [
+        {"propertyName": "amount", "operator": "GT", "value": str(i)}
+        for i in range(count)
+    ]

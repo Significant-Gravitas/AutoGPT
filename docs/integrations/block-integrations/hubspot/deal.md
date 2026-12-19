@@ -58,7 +58,7 @@ Creates or updates a HubSpot deal
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-With `operation` set to `create`, the block creates a deal from `deal_data`, a dictionary of HubSpot deal properties by their internal names, such as `dealname`, `amount`, `dealstage`, `pipeline` and `closedate`. With `update`, it changes those properties on the deal whose ID is `deal_id`, and fails without calling HubSpot when no ID is given.
+With `operation` set to `create`, the block creates a deal from `deal_data`, a dictionary of HubSpot deal properties by their internal names, such as `dealname`, `amount`, `dealstage`, `pipeline` and `closedate`. With `update`, it changes those properties on the deal whose ID is `deal_id`, and fails without calling HubSpot when no ID is given. If HubSpot has no deal with that ID, the block fails with "HubSpot has no deal N (it may have been deleted)".
 
 `dealstage` and `pipeline` take HubSpot's internal IDs, not their labels; the HubSpot Deal Pipelines block lists them. HubSpot recommends setting `dealname` and `dealstage` on a new deal, and uses the default pipeline when none is given.
 <!-- END MANUAL -->
@@ -129,9 +129,9 @@ Gets a HubSpot deal by ID, with its contacts and companies
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-The block fetches one deal by its HubSpot ID, with the properties named in `properties`, and asks HubSpot for the contacts and companies associated with it. `contact_ids` and `company_ids` list each associated record once, even when HubSpot links it under more than one association type.
+The block fetches one deal by its HubSpot ID, with the properties named in `properties`, and asks HubSpot for the contacts and companies associated with it. HubSpot puts only the first 100 of each in the deal it returns, so `deal.associations` stops there, while `contact_ids` and `company_ids` read the remaining pages and list every associated record once, even when HubSpot links it under more than one association type.
 
-A property name HubSpot does not know is left out of the deal rather than causing an error, and a defined property with no value comes back as `null`.
+A property name HubSpot does not know is left out of the deal rather than causing an error, and a defined property with no value comes back as `null`. If HubSpot has no deal with that ID, the block fails with "HubSpot has no deal N (it may have been deleted)".
 <!-- END MANUAL -->
 
 ### Inputs
@@ -146,9 +146,9 @@ A property name HubSpot does not know is left out of the deal rather than causin
 | Output | Description | Type |
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
-| deal | The deal as HubSpot returns it | Dict[str, Any] |
-| contact_ids | IDs of the contacts on the deal | List[str] |
-| company_ids | IDs of the companies on the deal | List[str] |
+| deal | The deal as HubSpot returns it. Its associations hold only HubSpot's first page; contact_ids and company_ids list them all. | Dict[str, Any] |
+| contact_ids | IDs of all the contacts on the deal | List[str] |
+| company_ids | IDs of all the companies on the deal | List[str] |
 | status | Operation status | str |
 
 ### Possible use case
@@ -165,13 +165,13 @@ A property name HubSpot does not know is left out of the deal rather than causin
 ## Hub Spot Search Deals
 
 ### What it is
-Searches HubSpot deals by text, pipeline, stage or any deal property
+Searches HubSpot deals by text, pipeline, stage or any deal property; HubSpot's search trails writes by a few seconds, so a deal created or changed just before may not be found yet
 
 ### How it works
 <!-- MANUAL: how_it_works -->
 The block runs HubSpot's CRM search over deals. `query` searches the deal name, pipeline, stage, description and type; `pipeline_id`, `stage_id` and any extra `filters` are combined so that a deal must match all of them. Results can be sorted by one property, and `properties` picks which properties each deal carries.
 
-HubSpot returns at most 200 deals per page and 10,000 per search. When there are more, pass `next_after` back in as `after` to get the next page; it is empty on the last page.
+HubSpot allows 6 filters in one search, `pipeline_id` and `stage_id` included, and the block refuses more before calling HubSpot. It returns at most 200 deals per page and 10,000 per search; when there are more, pass `next_after` back in as `after` to get the next page, which is empty on the last one. HubSpot's search index trails writes by a few seconds (1 to 4 in testing), so a deal created or changed in the step before may not match yet.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -181,7 +181,7 @@ HubSpot returns at most 200 deals per page and 10,000 per search. When there are
 | query | Text to find in the deal name, pipeline, stage, description or type | str | No |
 | pipeline_id | Only deals in this pipeline | str | No |
 | stage_id | Only deals in this stage | str | No |
-| filters | More HubSpot filters, all of which must match, e.g. {"propertyName": "amount", "operator": "GT", "value": "1000"} | List[Dict[str, Any]] | No |
+| filters | More HubSpot filters, all of which must match, e.g. {"propertyName": "amount", "operator": "GT", "value": "1000"}. HubSpot allows 6 per search, counting pipeline_id and stage_id. | List[Dict[str, Any]] | No |
 | sort_by | Deal property to sort by, e.g. closedate | str | No |
 | sort_direction | Sort order when sort_by is set | "ASCENDING" \| "DESCENDING" | No |
 | properties | Deal properties to return | List[str] | No |

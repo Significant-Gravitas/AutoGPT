@@ -24,10 +24,12 @@ from backend.blocks.hubspot._auth import (
     HubSpotCredentialsInput,
 )
 from backend.data.model import SchemaField
-from backend.util.request import Requests
+from backend.util.request import HTTPClientError, Requests
 
 API_URL = "https://api.hubapi.com"
 DEALS_URL = f"{API_URL}/crm/v3/objects/deals"
+# HubSpot's limit for one filter group, the only one Search Deals sends.
+MAX_SEARCH_FILTERS = 6
 # What HubSpot's search returns for a deal by default, plus the owner.
 DEFAULT_DEAL_PROPERTIES = [
     "dealname",
@@ -57,11 +59,28 @@ class _HubSpotDealsAPI:
 
     @staticmethod
     async def call_hubspot(
-        credentials: HubSpotCredentials, method: str, url: str, **kwargs: Any
+        credentials: HubSpotCredentials,
+        method: str,
+        url: str,
+        *,
+        read_only: bool = False,
+        missing_deal: str = "",
+        **kwargs: Any,
     ) -> dict[str, Any]:
-        response = await Requests().request(
-            method, url, headers=_headers(credentials), **kwargs
-        )
+        # A read is retried on a 429 or 5xx; a write never is, so a retried
+        # create can't make a second deal.
+        requests = Requests(retry_max_attempts=3) if read_only else Requests()
+        try:
+            response = await requests.request(
+                method, url, headers=_headers(credentials), **kwargs
+            )
+        except HTTPClientError as e:
+            # HubSpot answers for a deal it doesn't have with an HTML 404 page.
+            if missing_deal and e.status_code == 404:
+                raise ValueError(
+                    f"HubSpot has no deal {missing_deal} (it may have been deleted)"
+                ) from e
+            raise
         return response.json()
 
 
@@ -122,8 +141,9 @@ class HubSpotDealBlock(_HubSpotDealsAPI, Block):
 
         if not input_data.deal_id:
             raise ValueError("Set deal_id to the ID of the deal to update")
+        deal_id = _record_id(input_data.deal_id, "deal_id")
         yield "deal", await self.call_hubspot(
-            credentials, "PATCH", _deal_url(input_data.deal_id), json=body
+            credentials, "PATCH", _deal_url(deal_id), missing_deal=deal_id, json=body
         )
         yield "status", "updated"
 
@@ -139,12 +159,15 @@ class HubSpotGetDealBlock(_HubSpotDealsAPI, Block):
         )
 
     class Output(BlockSchemaOutput):
-        deal: dict = SchemaField(description="The deal as HubSpot returns it")
+        deal: dict = SchemaField(
+            description="The deal as HubSpot returns it. Its associations hold only "
+            "HubSpot's first page; contact_ids and company_ids list them all."
+        )
         contact_ids: list[str] = SchemaField(
-            description="IDs of the contacts on the deal"
+            description="IDs of all the contacts on the deal"
         )
         company_ids: list[str] = SchemaField(
-            description="IDs of the companies on the deal"
+            description="IDs of all the companies on the deal"
         )
         status: str = SchemaField(description="Operation status")
 
@@ -175,10 +198,13 @@ class HubSpotGetDealBlock(_HubSpotDealsAPI, Block):
     async def run(
         self, input_data: Input, *, credentials: HubSpotCredentials, **kwargs
     ) -> BlockOutput:
+        deal_id = _record_id(input_data.deal_id, "deal_id")
         deal = await self.call_hubspot(
             credentials,
             "GET",
-            _deal_url(input_data.deal_id),
+            _deal_url(deal_id),
+            read_only=True,
+            missing_deal=deal_id,
             params={
                 "properties": ",".join(input_data.properties),
                 "associations": "contacts,companies",
@@ -187,10 +213,10 @@ class HubSpotGetDealBlock(_HubSpotDealsAPI, Block):
         associations = deal.get("associations") or {}
         yield "deal", deal
         yield "contact_ids", await self._associated_ids(
-            credentials, input_data.deal_id, associations, "contacts"
+            credentials, deal_id, associations, "contacts"
         )
         yield "company_ids", await self._associated_ids(
-            credentials, input_data.deal_id, associations, "companies"
+            credentials, deal_id, associations, "companies"
         )
         yield "status", "retrieved"
 
@@ -210,6 +236,7 @@ class HubSpotGetDealBlock(_HubSpotDealsAPI, Block):
                 credentials,
                 "GET",
                 f"{_deal_url(deal_id)}/associations/{object_type}",
+                read_only=True,
                 # A cursor can come back percent-encoded; decoded once, it's sent
                 # as HubSpot issued it, and a plain one is unchanged.
                 params={"after": unquote(after)},
@@ -235,7 +262,8 @@ class HubSpotSearchDealsBlock(_HubSpotDealsAPI, Block):
         )
         filters: list[dict] = SchemaField(
             description="More HubSpot filters, all of which must match, e.g. "
-            '{"propertyName": "amount", "operator": "GT", "value": "1000"}',
+            '{"propertyName": "amount", "operator": "GT", "value": "1000"}. '
+            "HubSpot allows 6 per search, counting pipeline_id and stage_id.",
             default_factory=list,
         )
         sort_by: str = SchemaField(
@@ -270,7 +298,8 @@ class HubSpotSearchDealsBlock(_HubSpotDealsAPI, Block):
         super().__init__(
             id="34fc71d1-3f07-4d15-a35a-67663849e4eb",
             description="Searches HubSpot deals by text, pipeline, stage or any "
-            "deal property",
+            "deal property; HubSpot's search trails writes by a few seconds, so a "
+            "deal created or changed just before may not be found yet",
             categories={BlockCategory.CRM},
             input_schema=HubSpotSearchDealsBlock.Input,
             output_schema=HubSpotSearchDealsBlock.Output,
@@ -296,7 +325,11 @@ class HubSpotSearchDealsBlock(_HubSpotDealsAPI, Block):
         self, input_data: Input, *, credentials: HubSpotCredentials, **kwargs
     ) -> BlockOutput:
         result = await self.call_hubspot(
-            credentials, "POST", f"{DEALS_URL}/search", json=_search_body(input_data)
+            credentials,
+            "POST",
+            f"{DEALS_URL}/search",
+            read_only=True,
+            json=_search_body(input_data),
         )
         yield "deals", result.get("results", [])
         yield "total", result.get("total", 0)
@@ -421,7 +454,7 @@ class HubSpotDealPipelinesBlock(_HubSpotDealsAPI, Block):
         self, input_data: Input, *, credentials: HubSpotCredentials, **kwargs
     ) -> BlockOutput:
         response = await self.call_hubspot(
-            credentials, "GET", f"{API_URL}/crm/v3/pipelines/deals"
+            credentials, "GET", f"{API_URL}/crm/v3/pipelines/deals", read_only=True
         )
         pipelines = response.get("results", [])
         yield "pipelines", pipelines
@@ -487,6 +520,11 @@ def _search_body(input_data: HubSpotSearchDealsBlock.Input) -> dict[str, Any]:
                 "operator": "EQ",
                 "value": input_data.stage_id,
             }
+        )
+    if len(filters) > MAX_SEARCH_FILTERS:
+        raise ValueError(
+            f"HubSpot allows at most {MAX_SEARCH_FILTERS} filters in a search, "
+            f"counting pipeline_id and stage_id; this one has {len(filters)}"
         )
     body: dict[str, Any] = {
         "filterGroups": [{"filters": filters}] if filters else [],
