@@ -21,6 +21,16 @@ BackgroundOutcome = Literal["completed", "failed", "cancelled", "timed_out"]
 BackgroundStage = Literal["child", "followup"]
 
 
+class BackgroundChildScope(BaseModel):
+    """Where a delegated child lives when that is not the parent's scope: a
+    teammate's thread belongs to the teammate, so the record checks the child
+    against this while the parent still matches the launching chat."""
+
+    organization_id: str | None = None
+    team_id: str | None = None
+    expert_id: str | None = None
+
+
 class BackgroundContext(BaseModel):
     envelope: TurnEnvelope
     child_envelope: TurnEnvelope
@@ -33,6 +43,9 @@ class BackgroundContext(BaseModel):
     llm_credential_id: str | None = None
     credential_pins: CredentialPins = Field(default_factory=dict)
     impersonated: bool = False
+    # None for a child in the parent's own scope (run_sub_session). Set for a
+    # background delegation to a teammate.
+    child_scope: BackgroundChildScope | None = None
 
 
 class BackgroundTask(BaseModel):
@@ -108,7 +121,9 @@ def task_metadata(
         "llm_credential_id": task.context.llm_credential_id,
         "impersonated": task.context.impersonated,
         "tool_name": (
-            "run_sub_session" if stage == "child" else "background_subtask_followup"
+            ("delegate_to_expert" if task.context.child_scope else "run_sub_session")
+            if stage == "child"
+            else "background_subtask_followup"
         ),
         "tool_call_id": task.id,
     }

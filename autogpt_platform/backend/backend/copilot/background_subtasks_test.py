@@ -181,3 +181,52 @@ async def test_a_pickup_another_worker_claimed_says_so_before_its_cleanup(
 
     assert raised.value is cleanup_error
     assert told == ["claimed elsewhere", "cleanup"]
+
+
+def _scoped_task(child_scope=None):
+    from types import SimpleNamespace
+
+    from backend.copilot.background_task import BackgroundChildScope
+
+    return SimpleNamespace(
+        user_id="alice",
+        context=SimpleNamespace(
+            organization_id="org-a",
+            team_id=None,
+            expert_id="expert-a",
+            child_scope=(
+                BackgroundChildScope(
+                    organization_id="org-b", team_id=None, expert_id="expert-b"
+                )
+                if child_scope
+                else None
+            ),
+        ),
+    )
+
+
+def _chat(org, expert):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        userId="alice", organizationId=org, teamId=None, expertId=expert
+    )
+
+
+def test_a_delegated_child_is_checked_in_the_teammates_scope():
+    from backend.copilot.background_task_db import _matches_scope
+
+    task = _scoped_task(child_scope=True)
+    assert _matches_scope(_chat("org-b", "expert-b"), task, child=True)
+    # The launching chat is still the parent's scope.
+    assert _matches_scope(_chat("org-a", "expert-a"), task)
+    assert not _matches_scope(_chat("org-b", "expert-b"), task)
+    assert not _matches_scope(_chat("org-a", "expert-a"), task, child=True)
+
+
+def test_a_child_without_its_own_scope_stays_in_the_parents():
+    from backend.copilot.background_task_db import _matches_scope
+
+    task = _scoped_task()
+    assert _matches_scope(_chat("org-a", "expert-a"), task, child=True)
+    assert not _matches_scope(_chat("org-b", "expert-b"), task, child=True)
