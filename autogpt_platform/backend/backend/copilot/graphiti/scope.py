@@ -17,7 +17,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .client import derive_memory_group_id, derive_memory_scope_key
 
 RedisKeyFamily = Literal[
-    "dream_lock", "last_completed", "hits", "rebuild_lock", "write_lock"
+    "dream_lock",
+    "last_completed",
+    "hits",
+    "rebuild_lock",
+    "write_lock",
+    "reset_generation",
 ]
 
 # One in-flight dream per scope (dream/locks.py).
@@ -32,12 +37,21 @@ REBUILD_LOCK_KEY_PREFIX = "graphiti:community_rebuild_lock:"
 # One writer at a time per graph: an ingestion, a forget or the
 # legacy-forget backfill (graphiti/scope_lock.py).
 WRITE_LOCK_KEY_PREFIX = "graphiti:write_lock:"
+# Moved on by each reset of the graph, so an episode queued before it is not
+# written after it (graphiti/reset_generation.py).
+RESET_GENERATION_KEY_PREFIX = "graphiti:reset_generation:"
 
 
 def write_lock_key(group_id: str) -> str:
     """The write lock of graph ``group_id``. Keyed on the graph, not the
     scope: the ingestion worker that takes it knows only the graph."""
     return f"{WRITE_LOCK_KEY_PREFIX}{group_id}"
+
+
+def reset_generation_key(group_id: str) -> str:
+    """The reset generation of graph ``group_id``. Keyed on the graph, like
+    the write lock, for the same reason."""
+    return f"{RESET_GENERATION_KEY_PREFIX}{group_id}"
 
 
 class MemoryScope(BaseModel):
@@ -92,8 +106,8 @@ class MemoryScope(BaseModel):
         before this class existed.
 
         Every family keys on ``scope_key`` (the raw user id for the account,
-        the group id for an expert) except ``rebuild_lock`` and
-        ``write_lock``, which key on ``group_id``. ``hits`` needs the
+        the group id for an expert) except ``rebuild_lock``, ``write_lock``
+        and ``reset_generation``, which key on ``group_id``. ``hits`` needs the
         counted ``edge_uuid``.
         """
         match family:
@@ -109,6 +123,8 @@ class MemoryScope(BaseModel):
                 return f"{REBUILD_LOCK_KEY_PREFIX}{self.group_id}"
             case "write_lock":
                 return write_lock_key(self.group_id)
+            case "reset_generation":
+                return reset_generation_key(self.group_id)
 
     @model_validator(mode="after")
     def _ids_match_derivation(self) -> "MemoryScope":
