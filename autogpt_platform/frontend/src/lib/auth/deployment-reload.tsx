@@ -51,6 +51,32 @@ export function isUnrecognizedActionError(error: unknown): boolean {
   return error instanceof Error && error.name === "UnrecognizedActionError";
 }
 
+// What webpack's runtime throws when this bundle is asked for a module only a
+// newer deployment has, e.g. while decoding a server action's reply: Firefox
+// says `can't access property "call", e[d] is undefined`, Chrome and Safari
+// that they can't read "call" of undefined.
+const MISSING_WEBPACK_MODULE_MESSAGES = [
+  /can't access property "call", .+ is undefined/,
+  /Cannot read properties of undefined \(reading 'call'\)/,
+  /undefined is not an object \(evaluating '.+\.call'\)/,
+];
+
+/**
+ * Whether the error means the server now runs a deployment this bundle
+ * can't talk to, so only loading the new build can help.
+ */
+export function isDeploymentSkewError(error: unknown): boolean {
+  if (isUnrecognizedActionError(error)) return true;
+  if (!(error instanceof Error)) return false;
+  if (error.name === "ChunkLoadError") return true;
+  return (
+    error instanceof TypeError &&
+    MISSING_WEBPACK_MODULE_MESSAGES.some((pattern) =>
+      pattern.test(error.message),
+    )
+  );
+}
+
 // The guard goes straight to the browser's sessionStorage, not the safe
 // wrapper: the wrapper falls back to memory, which the reload itself wipes.
 function readReloadGuard(): string | null {
