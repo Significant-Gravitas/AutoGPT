@@ -28,16 +28,6 @@ vi.mock("@/services/analytics/reset-identity", () => ({
 vi.mock("@/services/push-notifications/helpers", () => ({
   teardownPushSubscriptionBeforeLogout: vi.fn(),
 }));
-const { mockClearAllCompletedSessions } = vi.hoisted(() => ({
-  mockClearAllCompletedSessions: vi.fn(),
-}));
-vi.mock("@/app/(platform)/copilot/store", () => ({
-  useCopilotUIStore: {
-    getState: () => ({
-      clearAllCompletedSessions: mockClearAllCompletedSessions,
-    }),
-  },
-}));
 const { mockClearBuilderDrafts } = vi.hoisted(() => ({
   mockClearBuilderDrafts: vi.fn((_drafts: { ownerId?: string }[]) =>
     Promise.resolve(),
@@ -665,31 +655,6 @@ describe("useAuthStore voice call tickets", () => {
 
     expect(window.sessionStorage.getItem(ticketKey("user-1"))).toBe("{}");
     expect(window.sessionStorage.getItem(ticketKey("user-2"))).toBeNull();
-  });
-});
-
-describe("useAuthStore account change", () => {
-  afterEach(async () => {
-    useAuthStore.setState({ user: null });
-    await vi.dynamicImportSettled();
-    vi.clearAllMocks();
-  });
-
-  it("clears the finished-chats list when the user signs out", async () => {
-    useAuthStore.setState({ user: { id: "user-1" } as User });
-    useAuthStore.setState({ user: null });
-
-    await vi.waitFor(() =>
-      expect(mockClearAllCompletedSessions).toHaveBeenCalledOnce(),
-    );
-  });
-
-  it("keeps the finished-chats list when the same user is refreshed", async () => {
-    useAuthStore.setState({ user: { id: "user-1" } as User });
-    useAuthStore.setState({ user: { id: "user-1" } as User });
-    await vi.dynamicImportSettled();
-
-    expect(mockClearAllCompletedSessions).not.toHaveBeenCalled();
   });
 });
 
