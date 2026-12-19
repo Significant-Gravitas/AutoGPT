@@ -385,9 +385,24 @@ from ._test_data import make_session
 # Re-measured on that branch merged with dev f57cfe2989e (96 tools):
 #     merged tree                                 88,910
 #     + headroom                       +300       89,210
+# Re-measured on that PR merged with dev 63766ead7cb (95 tools):
+#     merged tree                                 86,939
+#     + headroom                       +300       87,239
+# Re-measured on that branch merged with dev 63766ead7cb (96 tools):
+#     merged tree                                 88,574
+#     + headroom                       +300       88,874
+# Re-measured on that branch merged with dev 63766ead7cb (96 tools):
+#     merged tree                                 88,594
+#     + headroom                       +300       88,894
+# Re-measured on that branch merged with dev 63766ead7cb (96 tools):
+#     merged tree                                 88,803
+#     + headroom                       +300       89,103
+# Re-measured on that branch merged with dev 63766ead7cb (96 tools):
+#     merged tree                                 88,921
+#     + headroom                       +300       89,221
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_CHAR_BUDGET = 89_210
+_CHAR_BUDGET = 89_221
 
 
 @pytest.fixture(scope="module")
@@ -658,9 +673,24 @@ def test_total_schema_char_budget() -> None:
 # branch merged with SECRT-3808 at 0b132651fec:
 #     merged tree                                 80,056
 #     + headroom                       +300       80,356
+# Re-measured on that PR merged with dev 63766ead7cb:
+#     merged tree                                 78,208
+#     + headroom                       +300       78,508
+# Re-measured on that branch merged with dev 63766ead7cb:
+#     merged tree                                 79,737
+#     + headroom                       +300       80,037
+# Re-measured on that branch merged with dev 63766ead7cb:
+#     merged tree                                 79,757
+#     + headroom                       +300       80,057
+# Re-measured on that branch merged with dev 63766ead7cb:
+#     merged tree                                 79,956
+#     + headroom                       +300       80,256
+# Re-measured on that branch merged with dev 63766ead7cb:
+#     merged tree                                 80,067
+#     + headroom                       +300       80,367
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_SESSION_WIRE_BUDGET = 80_356
+_SESSION_WIRE_BUDGET = 80_367
 
 
 def test_largest_declared_session_wire_budget() -> None:
