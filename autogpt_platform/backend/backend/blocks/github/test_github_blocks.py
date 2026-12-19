@@ -894,6 +894,23 @@ class TestListBranchesRequest:
         )
         assert result == [{"name": "main", "url": f"{REPO_URL}/tree/main"}]
 
+    @pytest.mark.parametrize(
+        "name,encoded",
+        [
+            ("fix#123", "fix%23123"),
+            ("feature/fix#123", "feature/fix%23123"),
+            ("release%candidate", "release%25candidate"),
+        ],
+    )
+    def test_branch_tree_url_is_percent_encoded(self, name, encoded):
+        result, _ = _capture_paginated(
+            repo_branches,
+            GithubListBranchesBlock,
+            {"repo_url": REPO_URL},
+            page=[{"name": name}],
+        )
+        assert result == [{"name": name, "url": f"{REPO_URL}/tree/{encoded}"}]
+
 
 class TestListIssuesRequest:
     def _call(self, **kwargs):
@@ -1245,6 +1262,27 @@ class TestSimpleRepoLists:
             )
         assert captured["url"] == f"{REPO_URL}/tags"
         assert result == [{"name": "v1.0.0", "url": f"{REPO_URL}/tree/v1.0.0"}]
+
+    @pytest.mark.parametrize(
+        "name,encoded",
+        [
+            ("v2#hotfix", "v2%23hotfix"),
+            ("release/v2#hotfix", "release/v2%23hotfix"),
+            ("v1%candidate", "v1%25candidate"),
+        ],
+    )
+    def test_tag_tree_url_is_percent_encoded(self, name, encoded):
+        async def fake_get_paginated(api, url, **kwargs):
+            return [{"name": name}]
+
+        with (
+            mock.patch.object(repo, "get_api", lambda *a, **kw: object()),
+            mock.patch.object(repo, "get_paginated", fake_get_paginated),
+        ):
+            result = asyncio.run(
+                GithubListTagsBlock.list_tags(TEST_CREDENTIALS, REPO_URL, 5)
+            )
+        assert result == [{"name": name, "url": f"{REPO_URL}/tree/{encoded}"}]
 
     def test_stargazers_are_mapped(self):
         captured: dict = {}
