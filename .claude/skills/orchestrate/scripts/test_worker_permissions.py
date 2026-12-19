@@ -602,6 +602,27 @@ class WorkerFlagsTest(unittest.TestCase):
         self.assertGreater(len(prefixes), 10)
         self.assertDecisions("deny", [p + suffix for p in prefixes for suffix in ("", " x")])
 
+    def test_no_file_tool_may_change_the_guard_or_claude_settings(self):
+        # The hook sees only Bash commands. Edit rules keep every file tool (Write,
+        # Edit, MultiEdit, NotebookEdit) off the folder the hook is installed in and
+        # Claude Code's user settings; Claude Code matches no path in a Write,
+        # MultiEdit or NotebookEdit rule. Nothing wider: the worktree and Claude
+        # Code's memory under ~/.claude/projects stay writable.
+        installed = source_permissions(self.tmp, 'printf "%s" "$WORKER_GUARD_HOOK"')
+        self.assertEqual(Path(installed.stdout), self.tmp / INSTALLED_HOOK)
+        file_rules = [
+            rule for rule in deny_list(self.tmp)
+            if rule.startswith(("Edit(", "Write(", "MultiEdit(", "NotebookEdit("))
+        ]
+        self.assertEqual(
+            file_rules,
+            [
+                f"Edit(~/{INSTALLED_HOOK.parent.as_posix()}/**)",
+                "Edit(~/.claude/settings.json)",
+                "Edit(~/.claude/settings.local.json)",
+            ],
+        )
+
     def test_guard_hook_fails_closed(self):
         for payload in ("not json", "[1]", json.dumps({"tool_input": {"command": 5}})):
             with self.subTest(payload=payload):

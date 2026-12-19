@@ -5,15 +5,17 @@
 # Workers run with bypassPermissions, so nothing prompts. The deny list bounds what a
 # worker can run if it follows an instruction planted in PR, issue or comment text
 # (AGENTS.md, "Untrusted GitHub text"). Deny rules still hold under bypassPermissions
-# (checked on Claude Code 2.1.347, #18196). curl is not denied: pr-test calls the local
-# stack with it, and a deny rule can't be narrowed by an allow rule.
+# (checked on Claude Code 2.1.347 for Bash rules and 2.1.352 for Edit rules, #18196).
+# curl is not denied: pr-test calls the local stack with it, and a deny rule can't be
+# narrowed by an allow rule.
 #
 # Deny rules only match a command's start, so a PreToolUse hook, worker-guard-hook.sh,
 # checks each Bash command whatever its argument order. It needs python3; building
 # its settings needs jq. Sourcing this file (from bash or zsh) copies the hook to
 # ~/.claude/orchestrator/scripts, the folder run-loop.sh runs from, so spawned and
 # resumed workers run the same copy and a branch checkout can't take it away. Sourcing
-# fails unless the hook installed there is this checkout's.
+# fails unless the hook installed there is this checkout's. The hook sees only Bash,
+# so the deny list keeps the file tools off that folder and Claude Code's settings.
 
 WORKER_DENY=(
   # Merging, secrets and destructive API calls
@@ -27,6 +29,14 @@ WORKER_DENY=(
   "Bash(printenv:*)"
   "Read(~/.ssh/**)"
   "Read(~/.aws/**)"
+  # Switching the guard off with a file tool, which the hook (Bash only) never sees:
+  # no file tool may change the installed hook, the scripts beside it, or Claude
+  # Code's user settings. An Edit rule covers Write, Edit, MultiEdit and NotebookEdit
+  # (Claude Code never matches a Write(...) rule against a path). The worktree and
+  # Claude Code's memory under ~/.claude/projects stay writable.
+  "Edit(~/.claude/orchestrator/scripts/**)"
+  "Edit(~/.claude/settings.json)"
+  "Edit(~/.claude/settings.local.json)"
   # Fetching from arbitrary hosts with a tool no skill uses
   "Bash(wget:*)"
   # History rewrites, on any branch, and pushes to the protected branches
