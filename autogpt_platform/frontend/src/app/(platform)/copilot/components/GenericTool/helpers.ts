@@ -247,10 +247,13 @@ function _isDeepWebSearch(part: ToolUIPart): boolean {
 export function getAnimationText(
   part: ToolUIPart,
   category: ToolCategory,
+  // The inline line is cut to 60 characters; pass Infinity for the whole text
+  // (the hover shows it).
+  summaryLimit = 60,
 ): string {
   const toolName = extractToolName(part);
   const summary = getInputSummary(toolName, part.input);
-  const shortSummary = summary ? truncate(summary, 60) : null;
+  const shortSummary = summary ? truncate(summary, summaryLimit) : null;
 
   switch (part.state) {
     case "input-streaming":
