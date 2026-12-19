@@ -38,6 +38,10 @@ async def refund_model_run(receipt: Receipt | Reservation, amount: int) -> None:
             ),
         ),
     )
+    await _return_spend(receipt, amount)
+
+
+async def _return_spend(receipt: Receipt | Reservation, amount: int) -> None:
     await meter_model_credits(receipt.spend_ledgers, receipt.node_exec_id, -amount)
     if receipt.spend_buckets and Settings().config.enable_credit:
         await meter_model_spend(
@@ -49,6 +53,16 @@ async def refund_model_run(receipt: Receipt | Reservation, amount: int) -> None:
         )
 
 
+async def _already_refunded(receipt: Receipt, amount: int) -> bool:
+    if not await credit_db().model_refund_committed(
+        receipt.user_id, receipt.session_id, receipt.node_exec_id, amount
+    ):
+        return False
+    # The original Redis outage may also have interrupted the spend adjustment.
+    await _return_spend(receipt, amount)
+    return True
+
+
 async def settle_pending_runs() -> None:
     await recover_reservations(refund_model_run)
     await reconcile_jobs(
@@ -57,6 +71,7 @@ async def settle_pending_runs() -> None:
             "replicate": Catalog("replicate", replicate_credentials.api_key),
         },
         refund_model_run,
+        _already_refunded,
     )
 
 

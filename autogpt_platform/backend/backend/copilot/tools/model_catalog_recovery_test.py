@@ -10,6 +10,12 @@ import pytest
 from backend.blocks.fal._auth import TEST_CREDENTIALS
 from backend.copilot import model_billing
 from backend.copilot.model_catalog import handoff, jobs, reservations, settlement
+from backend.data.credit import (
+    CreditTransaction,
+    CreditTransactionType,
+    model_refund_committed,
+    model_refund_key,
+)
 from backend.integrations.credentials_store import (
     replicate_credentials,
 )
@@ -46,7 +52,10 @@ async def test_lost_claim_ack_does_not_fake_a_charge_or_block_retry(
     assert service.wallet.paid == 21 and len(service.submissions) == 1
 
 
-async def test_rejected_dispatch_is_cleared_even_if_restore_fails(service, monkeypatch):
+@pytest.mark.parametrize("delete_fails", [True, False])
+async def test_rejected_dispatch_is_cleared_even_if_restore_fails(
+    service, monkeypatch, delete_fails
+):
     from redis.exceptions import ConnectionError as RedisConnectionError
 
     token = (await service.run(**PREPARE))["request_id"]
@@ -54,21 +63,61 @@ async def test_rejected_dispatch_is_cleared_even_if_restore_fails(service, monke
 
     def reject(request):
         if request.url.path == "/" + MODEL:
-            monkeypatch.setattr(
+            outage.setattr(
                 reservations,
                 "transfer_hash_item",
                 AsyncMock(side_effect=RedisConnectionError),
             )
+            if delete_fails:
+                outage.setattr(
+                    reservations,
+                    "hash_delete_field_if_matches",
+                    AsyncMock(side_effect=RedisConnectionError),
+                )
             return httpx.Response(400, json={})
         return respond(request)
 
-    monkeypatch.setattr(service, "respond", reject)
-    assert "error" in await service.run(action="run", request_id=token)
+    with monkeypatch.context() as outage:
+        outage.setattr(service, "respond", reject)
+        assert "error" in await service.run(action="run", request_id=token)
     assert service.wallet.debits == [21, -21]
+    if delete_fails:
+        (staged,) = await service.store.hvals(jobs.ACCEPTED)
+        receipt = settlement.Receipt.from_dispatch(staged)
+        lookup = AsyncMock(return_value=None)
+        monkeypatch.setattr(
+            CreditTransaction, "prisma", lambda: SimpleNamespace(find_first=lookup)
+        )
+        monkeypatch.setattr(
+            service.wallet,
+            "model_refund_committed",
+            model_refund_committed,
+            raising=False,
+        )
+        monkeypatch.setattr(settlement, "REFUND_RECHECK_SECONDS", 0)
+        await service.reconcile()
+        lookup.assert_awaited_once_with(
+            where={
+                "userId": "user",
+                "transactionKey": model_refund_key(
+                    "user", service.session.session_id, receipt.node_exec_id
+                ),
+                "amount": 21,
+                "type": CreditTransactionType.USAGE,
+                "isActive": True,
+            }
+        )
+        assert await service.store.hlen(jobs.ACCEPTED) == 1
+        lookup.return_value = object()
+        await service.reconcile()
+        await service.reconcile()
+        assert service.wallet.debits == [21, -21]
     assert not await service.store.hlen(jobs.ACCEPTED)
     assert "credits_reserved" not in await service.run(
         action="status", request_id=token
     )
+    assert (await service.run(action="run", request_id=token))["status"] == "pending"
+    assert service.wallet.paid == 21 and len(service.submissions) == 1
 
 
 async def test_invalid_submission_id_keeps_reservation_and_guidance(
@@ -128,6 +177,32 @@ async def test_busy_receipt_reports_completed_output_while_billing_pending(servi
         result = await service.run(action="status", request_id=token)
     assert result["status"] == "succeeded" and result["credits_reserved"] == 21
     assert result["files"] == ["workspace://movie.mp4"]
+
+
+@pytest.mark.parametrize("delivery_failed", [True, False])
+async def test_expired_worker_cannot_move_or_remove_newer_retry(
+    service, monkeypatch, delivery_failed
+):
+    token = (await service.run(**PREPARE))["request_id"]
+    await service.run(action="run", request_id=token)
+    (key,) = await service.store.zrange(jobs.PENDING, 0, -1)
+    service.state = "COMPLETED"
+    if delivery_failed:
+        service.stored.side_effect = ValueError("quota")
+    save = settlement.save_record
+    newer_due = settlement.time.time() + 900
+
+    async def expire_after_checkpoint(key, value, ttl):
+        await save(key, value, ttl)
+        if "delivery_error" in value.result or not value.delivery_pending:
+            await service.store.set(key + ":saving", "other-worker", ex=300)
+            await service.store.zadd(jobs.PENDING, {key: newer_due})
+
+    monkeypatch.setattr(settlement, "save_record", expire_after_checkpoint)
+    await service.reconcile()
+    assert await service.store.get(key + ":saving") == "other-worker"
+    assert await service.store.zscore(jobs.PENDING, key) == newer_due
+    assert service.wallet.debits == [21, -6]
 
 
 async def test_expired_worker_cannot_overwrite_newer_receipt(service, monkeypatch):

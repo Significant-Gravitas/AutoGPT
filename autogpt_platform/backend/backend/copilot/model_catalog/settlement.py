@@ -18,8 +18,10 @@ from backend.data.execution import ExecutionContext
 from backend.data.redis_client import get_redis_async
 from backend.data.redis_helpers import (
     as_str,
+    hash_delete_field_if_matches,
     register_pending_item,
     set_if_lease_owned,
+    update_pending_if_lease_owned,
 )
 from backend.util.encryption import JSONCryptor
 from backend.util.file import separate_exec_files
@@ -33,6 +35,7 @@ from .schema import Schema
 JOB_TTL = 86400
 REPLICATE_OUTPUT_TTL = 3600
 STALE_DISPATCH_SECONDS = 3600
+REFUND_RECHECK_SECONDS = 60
 FILE_SAVE_TIMEOUT = 120
 REFUND_TIMEOUT = 15
 JOB_ATTEMPT_TIMEOUT = 240  # Leave time to release the 300-second receipt lock.
@@ -245,6 +248,14 @@ async def _deliver(
         receipt.result.pop("delivery_error", None)
 
 
+async def _update_pending(
+    key: str, lease_token: bytes, *, due: float | None = None
+) -> None:
+    await update_pending_if_lease_owned(
+        await get_redis_async(), PENDING, key, key + ":saving", lease_token, due=due
+    )
+
+
 async def advance_job(
     key: str, receipt: Receipt, catalog: Catalog, refund: Refund, lease_token: bytes
 ) -> None:
@@ -253,7 +264,7 @@ async def advance_job(
     held = credits(receipt.usd)
     if receipt.charged is not None and not receipt.delivery_pending:
         if held:
-            await (await get_redis_async()).zrem(PENDING, key)
+            await _update_pending(key, lease_token)
         return
     prediction = None
     if receipt.result is None:
@@ -279,27 +290,46 @@ async def advance_job(
     complete = receipt.charged is not None and not receipt.delivery_pending
     await save_record(key, receipt, JOB_TTL if complete or not held else None)
     if held and complete:
-        await (await get_redis_async()).zrem(PENDING, key)
+        await _update_pending(key, lease_token)
     elif held and receipt.charged is not None and receipt.delivery_pending:
         delay = 60 * 2 ** min(receipt.delivery_failures - 1, 3)
-        await (await get_redis_async()).zadd(
-            PENDING, {key: time.time() + delay}, xx=True
-        )
+        await _update_pending(key, lease_token, due=time.time() + delay)
 
 
-async def reconcile_jobs(catalogs: dict[Provider, Catalog], refund: Refund) -> None:
+async def reconcile_jobs(
+    catalogs: dict[Provider, Catalog],
+    refund: Refund,
+    already_refunded: Callable[[Receipt, int], Awaitable[bool]],
+) -> None:
     """Finish billing even if the chat stopped before polling the provider."""
     redis = await get_redis_async()
     stale = 0
-    cutoff = time.time() - STALE_DISPATCH_SECONDS
+    now = time.time()
+    # Share one time budget so a wallet outage cannot delay every delivery
+    # by a full timeout per unconfirmed submission.
+    loop = asyncio.get_running_loop()
+    refund_deadline = loop.time() + REFUND_TIMEOUT
     async for accepted, value in redis.hscan_iter(ACCEPTED):
         staged = as_str(value) or ""
         if staged.startswith("dispatch:"):
             try:
-                if Receipt.from_dispatch(staged).submitted_at < cutoff:
-                    stale += 1
+                dispatch = Receipt.from_dispatch(staged)
             except Exception:
                 logger.error("Unreadable model dispatch %s", accepted)
+                continue
+            age = now - dispatch.submitted_at
+            if age >= REFUND_RECHECK_SECONDS and loop.time() < refund_deadline:
+                try:
+                    async with asyncio.timeout_at(refund_deadline):
+                        if await already_refunded(dispatch, credits(dispatch.usd)):
+                            await hash_delete_field_if_matches(
+                                redis, ACCEPTED, as_str(accepted) or "", expected=staged
+                            )
+                            continue
+                except Exception:
+                    logger.exception("Could not verify model refund for %s", accepted)
+            if age >= STALE_DISPATCH_SECONDS:
+                stale += 1
             continue
         await register_pending_item(
             redis, PENDING, as_str(accepted) or "", ACCEPTED, due=time.time()
@@ -319,10 +349,10 @@ async def reconcile_jobs(catalogs: dict[Provider, Catalog], refund: Refund) -> N
                     return
                 if not await redis.exists(key):
                     logger.error("Missing model receipt before settlement: %s", key)
-                    await redis.zrem(PENDING, key)
+                    await _update_pending(key, lock.local.token)
                     return
                 # Unreadable receipts must also yield their place in the batch.
-                await redis.zadd(PENDING, {key: time.time() + 60}, xx=True)
+                await _update_pending(key, lock.local.token, due=time.time() + 60)
                 receipt = Receipt.model_validate(await read_record(key))
                 async with asyncio.timeout(JOB_ATTEMPT_TIMEOUT):
                     await advance_job(

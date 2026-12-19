@@ -410,7 +410,14 @@ async def test_lost_submission_response_is_never_retried(service, monkeypatch):
     await service.reconcile()
     assert REGISTRY.get_sample_value("model_catalog_stale_dispatches") == 0
     monkeypatch.setattr(settlement, "STALE_DISPATCH_SECONDS", 0)
+    monkeypatch.setattr(settlement, "REFUND_RECHECK_SECONDS", 0)
+    lookup = AsyncMock(return_value=False)
+    monkeypatch.setattr(service.wallet, "model_refund_committed", lookup, raising=False)
     await service.reconcile()
+    lookup.assert_awaited_once()
+    assert (await service.run(action="status", request_id=token))[
+        "credits_reserved"
+    ] == 21
     assert REGISTRY.get_sample_value("model_catalog_stale_dispatches") == 1
     assert service.wallet.paid == 21 and len(service.submissions) == 1
 

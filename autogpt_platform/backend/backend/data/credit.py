@@ -866,33 +866,41 @@ class UserCreditBase(ABC):
         raise ValueError(f"Transaction failed for user {user_id}, amount {amount}")
 
 
+async def model_refund_committed(
+    user_id: str, session_id: str, node_exec_id: str, amount: int
+) -> bool:
+    """Verify the exact wallet return before retiring a rejected dispatch."""
+    return amount > 0 and await _model_usage_exists(
+        user_id, model_refund_key(user_id, session_id, node_exec_id), amount
+    )
+
+
+async def _model_usage_exists(user_id: str, transaction_key: str, amount: int) -> bool:
+    return (
+        await CreditTransaction.prisma().find_first(
+            where={
+                "userId": user_id,
+                "transactionKey": transaction_key,
+                "amount": amount,
+                "type": CreditTransactionType.USAGE,
+                "isActive": True,
+            }
+        )
+        is not None
+    )
+
+
 async def _model_debit_committed(
     user_id: str, transaction_key: str, cost: int, *, fence_missing: bool = False
 ) -> bool:
-    ledger = CreditTransaction.prisma()
-
-    async def find_debit() -> bool:
-        return (
-            await ledger.find_first(
-                where={
-                    "userId": user_id,
-                    "transactionKey": transaction_key,
-                    "amount": -cost,
-                    "type": CreditTransactionType.USAGE,
-                    "isActive": True,
-                }
-            )
-            is not None
-        )
-
-    if await find_debit():
+    if await _model_usage_exists(user_id, transaction_key, -cost):
         return True
     if fence_missing:
         # Recovery may race a delayed debit. Claim the same unique key with
         # an inactive zero row. A concurrent wallet update must win this key
         # or roll back together with its ledger insert.
         try:
-            await ledger.create(
+            await CreditTransaction.prisma().create(
                 data={
                     "userId": user_id,
                     "transactionKey": transaction_key,
@@ -902,7 +910,7 @@ async def _model_debit_committed(
                 }
             )
         except UniqueViolationError:
-            return await find_debit()
+            return await _model_usage_exists(user_id, transaction_key, -cost)
     return False
 
 

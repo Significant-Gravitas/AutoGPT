@@ -28,6 +28,7 @@ from typing import Any, cast
 
 from redis.crc import key_slot
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import LockNotOwnedError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from backend.data.redis_client import AsyncRedisClient, RedisClient
@@ -839,6 +840,34 @@ async def set_if_lease_owned(
     return bool(
         await cast(Any, redis.eval(script, 2, key, lease, token, value, ttl or 0))
     )
+
+
+async def update_pending_if_lease_owned(
+    redis: AsyncRedisClient,
+    index: str,
+    key: str,
+    lease: str,
+    token: bytes,
+    *,
+    due: float | None = None,
+) -> None:
+    """Reschedule or remove a pending item only under the current worker's lease."""
+    script = """
+    if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
+    if ARGV[3] == '' then
+        redis.call('ZREM', KEYS[1], ARGV[2])
+    else
+        redis.call('ZADD', KEYS[1], 'XX', ARGV[3], ARGV[2])
+    end
+    return 1
+    """
+    if not await cast(
+        Any,
+        redis.eval(
+            script, 2, index, lease, token, key, "" if due is None else str(due)
+        ),
+    ):
+        raise LockNotOwnedError("Pending item lease expired")
 
 
 async def transfer_hash_item(
