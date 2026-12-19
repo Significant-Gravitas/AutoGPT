@@ -48,7 +48,7 @@ List the open tasks in an Asana project or section, or the tasks assigned to som
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Reads [`GET /sections/{section_gid}/tasks`](https://developers.asana.com/reference/gettasksforsection) when a section is given, else [`GET /projects/{project_gid}/tasks`](https://developers.asana.com/reference/gettasksforproject), else [`GET /tasks`](https://developers.asana.com/reference/gettasks) with an assignee and a workspace. An assignee given with a section or project is refused, because those lists can't be filtered by assignee; Search Tasks can do that. Unless completed tasks are asked for, it passes `completed_since` set to now, which leaves only open tasks.
+Reads [`GET /sections/{section_gid}/tasks`](https://developers.asana.com/reference/gettasksforsection) when a section is given, else [`GET /projects/{project_gid}/tasks`](https://developers.asana.com/reference/gettasksforproject), else [`GET /tasks`](https://developers.asana.com/reference/gettasks) with an assignee and a workspace. An assignee given with a section or project is refused, because those lists can't be filtered by assignee; Search Tasks can do that. Unless completed tasks are asked for, it passes `completed_since=now`, which leaves only open tasks, and drops any task Asana still marks completed: Asana can return a task completed in the last second.
 <!-- END MANUAL -->
 
 ### Inputs

@@ -1,7 +1,7 @@
 """Client for the Asana REST API (https://developers.asana.com/reference)."""
 
 import re
-from datetime import UTC, datetime
+from collections.abc import Callable
 from typing import Any, TypeVar
 
 from pydantic import ValidationError
@@ -151,8 +151,9 @@ class AsanaClient:
             )
         params = {"opt_fields": TASK_FIELDS}
         if not include_completed:
-            # "Incomplete, or completed since now" leaves only the open tasks.
-            params["completed_since"] = datetime.now(UTC).isoformat()
+            # "Incomplete, or completed since now". Asana still returns a task
+            # completed in the last second or so, marked completed: drop those.
+            params["completed_since"] = "now"
         if section_id:
             path = f"/sections/{checked_gid(section_id)}/tasks"
         elif project_id:
@@ -160,7 +161,8 @@ class AsanaClient:
         else:
             path = "/tasks"
             params |= {"assignee": assignee, "workspace": workspace_id}
-        return await self._list(path, AsanaTask, limit, params)
+        keep = None if include_completed else _is_open
+        return await self._list(path, AsanaTask, limit, params, keep=keep)
 
     async def search_tasks(
         self, workspace_id: str, filters: dict[str, str], limit: int
@@ -243,6 +245,7 @@ class AsanaClient:
         params: dict[str, str],
         *,
         sized_pages: bool = True,
+        keep: Callable[[Item], bool] | None = None,
     ) -> list[Item]:
         items: list[Item] = []
         offset: dict[str, str] = {}
@@ -253,7 +256,8 @@ class AsanaClient:
             page = _Page.model_validate(
                 await self._request("GET", path, params=page_params)
             )
-            items.extend(model.model_validate(item) for item in page.data)
+            listed = (model.model_validate(item) for item in page.data)
+            items.extend(item for item in listed if keep is None or keep(item))
             # Stop on an empty page even if Asana still sends a next_page.
             if not page.data or len(items) >= limit or page.next_page is None:
                 return items[:limit]
@@ -282,6 +286,10 @@ class AsanaClient:
         if response.status >= 500:
             raise HTTPServerError(message, response.status)
         raise AsanaError(message, response.status)
+
+
+def _is_open(task: AsanaTask) -> bool:
+    return not task.completed
 
 
 def checked_gid(value: str) -> str:
