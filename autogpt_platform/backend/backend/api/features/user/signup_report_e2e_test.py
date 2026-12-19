@@ -13,6 +13,7 @@ reports. A seeded account is never reported.
 """
 
 import asyncio
+import contextlib
 from datetime import datetime, timezone
 
 import httpx
@@ -28,7 +29,7 @@ from backend.api.features.user.posthog_e2e_test_support import (
     sign_in_as,
 )
 from backend.data import posthog_lifecycle_sync
-from backend.data.db import execute_raw_with_schema
+from backend.data.db import execute_raw_with_schema, prisma
 from backend.data.org_migration import ensure_personal_org
 from backend.data.user import (
     create_default_user,
@@ -127,9 +128,28 @@ async def test_a_sign_up_the_timezone_lookup_set_up_first_is_reported_once(
 
 
 async def test_two_tabs_signing_up_at_once_report_it_once(
-    server: SpinTestServer, client: httpx.AsyncClient, fake_posthog: str
+    server: SpinTestServer,
+    client: httpx.AsyncClient,
+    fake_posthog: str,
+    monkeypatch: pytest.MonkeyPatch,
 ):
+    """Both tabs find the report owed before either claims it: each claim
+    waits until both tabs have reached it, so a claim that read the mark and
+    then wrote it would report twice. The conditional claim lets one win."""
     account = await _signed_up()
+    both_there = asyncio.Barrier(2)
+    write = prisma.user.update_many
+
+    async def claim_once_both_are_there(*args, **kwargs):
+        where, data = kwargs.get("where") or {}, kwargs.get("data") or {}
+        if where.get("id") == account.user_id and "signupReported" in data:
+            # Code that kept the second tab from getting this far would only
+            # make the first wait out the timeout.
+            with contextlib.suppress(TimeoutError, asyncio.BrokenBarrierError):
+                await asyncio.wait_for(both_there.wait(), timeout=10)
+        return await write(*args, **kwargs)
+
+    monkeypatch.setattr(prisma.user, "update_many", claim_once_both_are_there)
 
     responses = await _settled(
         asyncio.gather(
@@ -187,7 +207,10 @@ async def test_a_seeded_account_reports_nothing(
     server: SpinTestServer, client: httpx.AsyncClient, fake_posthog: str
 ):
     """A seeded account (the default user, or one a seed made and marked) is
-    not a sign-up: its first sign-in reports nothing."""
+    not a sign-up: its first sign-in reports nothing. The default user's row
+    is the one the test server wrote when the session started, so this checks
+    ``create_default_user``'s mark on a fresh database, as CI's is. A reused
+    one can hold a default user from before the column."""
     seeded = await _signed_up()
     await get_or_create_user(seeded.payload())
     await mark_signup_reported(seeded.user_id)
