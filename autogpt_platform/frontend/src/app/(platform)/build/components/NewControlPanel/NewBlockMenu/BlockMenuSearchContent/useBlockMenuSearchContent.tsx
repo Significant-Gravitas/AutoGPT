@@ -17,6 +17,7 @@ import {
   usePostV2AddMarketplaceAgent,
 } from "@/app/api/__generated__/endpoints/library/library";
 import {
+  getGetV2BuilderSearchInfiniteQueryKey,
   getV2GetSpecificAgent,
   useGetV2BuilderSearchInfinite,
 } from "@/app/api/__generated__/endpoints/store/store";
@@ -66,6 +67,13 @@ export const useBlockMenuSearchContent = () => {
     string | null
   >(null);
 
+  const searchParams = {
+    page: 1,
+    page_size: 8,
+    search_query: searchQuery,
+    filter: filters.length > 0 ? filters.join(",") : undefined,
+    by_creator: creators.length > 0 ? creators : undefined,
+  };
   const {
     data: searchQueryData,
     fetchNextPage,
@@ -73,16 +81,15 @@ export const useBlockMenuSearchContent = () => {
     isFetchingNextPage,
     isLoading: searchLoading,
   } = useGetV2BuilderSearchInfinite(
+    { ...searchParams, search_id: searchId },
     {
-      page: 1,
-      page_size: 8,
-      search_query: searchQuery,
-      search_id: searchId,
-      filter: filters.length > 0 ? filters.join(",") : undefined,
-      by_creator: creators.length > 0 ? creators : undefined,
-    },
-    {
-      query: { getNextPageParam: getPaginationNextPageNumber },
+      query: {
+        // The search id names the history entry each request updates; the
+        // results don't depend on it. Keyed on it, the id the first page
+        // answers with would load that page again.
+        queryKey: getGetV2BuilderSearchInfiniteQueryKey(searchParams),
+        getNextPageParam: getPaginationNextPageNumber,
+      },
     },
   );
 
