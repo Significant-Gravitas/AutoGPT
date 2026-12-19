@@ -447,16 +447,19 @@ def _rows(text: str, delimiter: str) -> list[tuple[int, list[str]]]:
 
 
 def _names(header: list[str]) -> list[str]:
-    names: list[str] = []
+    names = [""] * len(header)
     seen: set[str] = set()
-    for index, raw in enumerate(header):
+    # Names as written go first, so a real id column keeps id over an _id one.
+    renamed = [raw.strip()[:1] in ("", "_") for raw in header]
+    for index in sorted(range(len(header)), key=lambda i: renamed[i]):
+        raw = header[index]
         # A field name can't start with _, so an _id column imports as id.
         base = raw.strip().lstrip("_ ")[:MAX_FIELD_NAME_CHARS] or f"column {index + 1}"
         name, n = base, 2
         while name.casefold() in seen:
             name, n = f"{base[: MAX_FIELD_NAME_CHARS - 4]} {n}", n + 1
         seen.add(name.casefold())
-        names.append(name)
+        names[index] = name
     return names
 
 
