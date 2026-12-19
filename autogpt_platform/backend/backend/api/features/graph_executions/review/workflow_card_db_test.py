@@ -276,6 +276,25 @@ async def test_a_waiting_step_card_answers_its_step_and_resumes_the_run(
     assert await run.step() == (False, _INPUT)
 
 
+async def test_a_workflow_section_shows_a_step_whose_card_waits_in_chat(
+    setup_test_user, test_user_id, flags
+):
+    _, run = await _parked(test_user_id)
+
+    by_workflow = await get_pending_reviews_for_user(
+        test_user_id, 1, 50, graph_id=run.graph_id
+    )
+    by_run = await get_pending_reviews_for_user(
+        test_user_id, 1, 50, graph_exec_ids=[run.graph_exec_id]
+    )
+    home = {r.node_exec_id for r in await get_pending_reviews_for_user(test_user_id)}
+
+    # The card is outside a workflow's own lists, so there the step stands for itself.
+    assert [r.node_exec_id for r in by_workflow] == [run.node_exec_id]
+    assert [r.node_exec_id for r in by_run] == [run.node_exec_id]
+    assert run.card_id in home and run.node_exec_id not in home
+
+
 async def test_a_card_declined_in_chat_rejects_the_step_and_asks_from_now_on(
     setup_test_user, test_user_id, flags, client, resumed
 ):

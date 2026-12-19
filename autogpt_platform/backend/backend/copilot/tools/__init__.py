@@ -41,6 +41,7 @@ __all__ = [
     "execute_tool",
     "expert_tool_disabled_groups",
     "find_agent_tool",
+    "flag_disabled_tools",
     "get_available_tools",
     "get_tool",
     "interview_disabled_tools",
@@ -93,6 +94,7 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
         from .decompose_goal import DecomposeGoalTool
         from .delegate_to_expert import DelegateToExpertTool
         from .describe_capability import DescribeCapabilityTool
+        from .design_page import DesignPageTool
         from .desktop_browser import DesktopBrowserTool
         from .edit_agent import EditAgentTool
         from .end_interview import END_INTERVIEW_TOOL, EndInterviewTool
@@ -184,6 +186,7 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
             "add_understanding": AddUnderstandingTool(),
             "ask_question": AskQuestionTool(),
             "render_ui": RenderUITool(),
+            "design_page": DesignPageTool(),
             "create_agent": CreateAgentTool(),
             "customize_agent": CustomizeAgentTool(),
             "decompose_goal": DecomposeGoalTool(),
@@ -449,6 +452,14 @@ def origin_disabled_tools(origin: "ChatSessionOrigin | None") -> frozenset[str]:
     it would refuse, this stops us declaring.
     """
     return frozenset() if origin == "interactive" else INTERACTIVE_ORIGIN_TOOLS
+
+
+async def flag_disabled_tools(session: "ChatSession") -> frozenset[str]:
+    """Tools this turn's surface or a per-user flag keeps out; both engines hide them."""
+    from .design_page import pages_disabled_tools
+    from .render_ui import render_ui_disabled_tools
+
+    return render_ui_disabled_tools(session) | await pages_disabled_tools(session)
 
 
 # The tools only an onboarding interview is offered: its end signal closes the

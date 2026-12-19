@@ -17,6 +17,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from prisma.enums import ReviewStatus
 
+from backend.api.features.pages.resolved import (
+    PageField,
+    PageLatestResult,
+    PageRunForm,
+    ResolvedPage,
+)
+from backend.api.features.pages.sources import PageSources
 from backend.copilot.context import set_turn_unattended
 from backend.copilot.gate import ALLOW, Decision, held, reads
 from backend.copilot.gate import review as review_store
@@ -39,6 +46,7 @@ from backend.copilot.sdk.tool_adapter import (
     set_execution_context,
 )
 from backend.copilot.tools.base import BaseTool
+from backend.copilot.tools.design_page import DesignPageTool
 from backend.copilot.tools.find_library_agent import FindLibraryAgentTool
 from backend.copilot.tools.models import ResponseType, ToolResponseBase
 from backend.copilot.tools.workspace_files import ReadWorkspaceFileTool
@@ -1469,6 +1477,55 @@ async def test_a_sandbox_files_lines_are_judged_and_an_empty_grep_is_not(
         empty = await grep({"pattern": "nothing"})
     judge.assert_not_awaited()
     assert "No matches found." in _text_from_mcp_result(empty)
+
+
+_DIGEST = {"library_agent_id": "lib-1", "workflow_name": "Digest"}
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        PageLatestResult(
+            kind="latest_result", index=0, **_DIGEST, other_outputs={"news": [_MARKER]}
+        ),
+        PageRunForm(
+            kind="run_form",
+            index=0,
+            **_DIGEST,
+            fields=[
+                PageField(
+                    input="topic",
+                    label="Topic",
+                    default=_MARKER,
+                    input_schema={"type": "string"},
+                )
+            ],
+            button_label="Run",
+        ),
+    ],
+    ids=["a result", "a form's default from another workflow"],
+)
+async def test_a_page_is_judged_on_what_its_workflows_returned(rows, section):
+    judge = _judge(_HELD)
+    design = "backend.copilot.tools.design_page"
+    with (
+        patch(f"{_READS}.judge_content", judge),
+        patch(f"{design}.is_feature_enabled", AsyncMock(return_value=True)),
+        patch(f"{design}.check", AsyncMock(return_value=(PageSources(), []))),
+        patch(
+            f"{design}.resolve_page",
+            AsyncMock(return_value=ResolvedPage(title="Digest", sections=[section])),
+        ),
+    ):
+        result = await _call(
+            DesignPageTool(),
+            _session(),
+            {"page": {"title": "Digest", "sections": [{"kind": "text", "body": "Hi"}]}},
+        )
+
+    judge.assert_awaited_once()
+    assert _MARKER in judge.await_args.kwargs["text"]
+    assert _MARKER not in result.output and len(rows.rows) == 1
 
 
 @pytest.mark.parametrize("lookup", [{"agent_id": "graph-1"}, {"query": "digest"}])

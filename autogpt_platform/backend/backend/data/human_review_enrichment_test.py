@@ -274,3 +274,75 @@ async def test_enrichment_never_resolves_foreign_node_executions(
     finally:
         await _cleanup(user_id, [], [])
         await _cleanup(other_user_id, [other_graph_id], [])
+
+
+async def test_an_experts_scope_holds_her_run_and_chat_approvals_only(
+    server: SpinTestServer,
+):
+    user_id = f"review-enrich-expert-{uuid4()}"
+    graph_id = str(uuid4())
+    run_id = str(uuid4())
+    session_ids: list[str] = []
+
+    await _create_user(user_id)
+    try:
+        await _create_graph(graph_id, user_id, "Lead Finder")
+        ana, ben = [
+            await Expert.prisma().create(
+                data={
+                    "ownerUserId": user_id,
+                    "name": name,
+                    "avatarUrl": "https://example.com/avatar.png",
+                    "role": "Researcher",
+                    "identity": f"You are {name}, a research expert.",
+                }
+            )
+            for name in ("Ana", "Ben")
+        ]
+        await AgentGraphExecution.prisma().create(
+            data={
+                "id": run_id,
+                "agentGraphId": graph_id,
+                "agentGraphVersion": 1,
+                "userId": user_id,
+                "expertId": ana.id,
+            }
+        )
+        chats = {}
+        for expert in (ana, ben):
+            session = await create_chat_session(
+                f"sess-{uuid4().hex[:8]}", user_id, expert_id=expert.id
+            )
+            session_ids.append(session.session_id)
+            chats[expert.id] = session.session_id
+        ids = {
+            "her run": f"node-exec-{uuid4()}",
+            "her chat": f"{COPILOT_NODE_PREFIX}spend:{uuid4().hex[:8]}",
+            "his chat": f"{COPILOT_NODE_PREFIX}spend:{uuid4().hex[:8]}",
+        }
+        for source, row in [
+            (
+                "her run",
+                {"graphExecId": run_id, "graphId": graph_id, "graphVersion": 1},
+            ),
+            ("her chat", {"chatSessionId": chats[ana.id]}),
+            ("his chat", {"chatSessionId": chats[ben.id]}),
+        ]:
+            await PendingHumanReview.prisma().create(
+                data={
+                    "nodeExecId": ids[source],
+                    "userId": user_id,
+                    "payload": SafeJson({"amount": 2400}),
+                    "editable": False,
+                    "status": ReviewStatus.WAITING,
+                    **row,
+                }
+            )
+
+        reviews = await get_pending_reviews_for_user(
+            user_id, 1, 50, graph_exec_ids=[run_id], chat_expert_id=ana.id
+        )
+
+        assert {r.node_exec_id for r in reviews} == {ids["her run"], ids["her chat"]}
+    finally:
+        await _cleanup(user_id, [graph_id], session_ids)

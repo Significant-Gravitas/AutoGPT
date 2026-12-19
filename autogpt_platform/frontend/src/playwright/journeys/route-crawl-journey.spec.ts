@@ -12,6 +12,7 @@ import {
   type JourneyUser,
   provisionNewJourneyUser,
 } from "./journey-user";
+import hostedFlags from "./hosted-flags.json";
 import { pinKnownFailure } from "./known-failure";
 import {
   crawl,
@@ -538,7 +539,10 @@ async function crawlPages(
   session: Session,
   more: Visit[] = [],
 ) {
-  const served = await servedHere(page, routes);
+  const served = await servedHere(page, routes, {
+    ...hostedFlags,
+    ...env.flagOverrides,
+  });
   return crawl(env, [
     ...served.map((route) => planVisit(route, session)),
     ...more,
@@ -547,20 +551,31 @@ async function crawlPages(
 
 // A page only some stacks serve is crawled where it is served, and noted
 // elsewhere.
-async function servedHere(page: Page, routes: string[]) {
+async function servedHere(
+  page: Page,
+  routes: string[],
+  flags: Record<string, unknown>,
+) {
   const paymentsOn =
     routes.some((route) => ROUTE_RULES[route]?.hostedOnly) &&
     (await takesPayments(page));
   return routes.filter((route) => {
-    const why = whyNotServed(route, paymentsOn);
+    const why = whyNotServed(route, paymentsOn, flags);
     if (why) annotate("page not served here", `${route}: ${why}`);
     return !why;
   });
 }
 
-function whyNotServed(route: string, paymentsOn: boolean) {
+function whyNotServed(
+  route: string,
+  paymentsOn: boolean,
+  flags: Record<string, unknown>,
+) {
   const rule = ROUTE_RULES[route];
   if (rule?.localOnly && !isLocalStack()) return "only a local stack serves it";
+  if (rule?.flag && flags[rule.flag] !== true) {
+    return `the ${rule.flag} flag is off for this crawl`;
+  }
   if (rule?.hostedOnly && !paymentsOn) {
     return "only a stack that takes payments serves it, and this one doesn't";
   }

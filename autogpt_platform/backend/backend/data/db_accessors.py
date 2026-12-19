@@ -200,6 +200,16 @@ def execution_db():
     return execution_db
 
 
+def pages_db():
+    if db.is_connected():
+        from backend.api.features.pages import db as _pages_db
+
+        return _pages_db
+    from backend.util.clients import get_database_manager_async_client
+
+    return get_database_manager_async_client()
+
+
 def user_db():
     if db.is_connected():
         from backend.data import user as _user_db
@@ -337,6 +347,16 @@ def platform_cost_db():
         platform_cost_db = get_database_manager_async_client()
 
     return platform_cost_db
+
+
+def execution_cost_db():
+    if db.is_connected():
+        from backend.data import execution_cost_summary as _execution_cost_db
+
+        return _execution_cost_db
+    from backend.util.clients import get_database_manager_async_client
+
+    return get_database_manager_async_client()
 
 
 def activity_event_db():
