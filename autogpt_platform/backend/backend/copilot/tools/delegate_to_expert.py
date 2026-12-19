@@ -93,8 +93,9 @@ class DelegateToExpertTool(BaseTool):
             "budget. Use run_sub_session instead for isolating your own "
             f"work. Waits up to wait_for_result sec (max "
             f"{MAX_SUB_SESSION_WAIT_SECONDS}); if not done, returns "
-            "status=running + sub_session_id — poll via "
-            "tool:get_sub_session_result."
+            "status=running + sub_session_id. You are not woken when it "
+            "finishes: poll via tool:get_sub_session_result "
+            "(wait_if_running)."
         )
 
     @property
