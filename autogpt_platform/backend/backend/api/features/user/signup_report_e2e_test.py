@@ -6,10 +6,10 @@ created header the browser counts its sign-up by, on that response only.
 
 `User.signupReported` holds whether the report is owed. An account that owes
 it (false) is reported by `POST /api/auth/user` alone, whichever request set
-the account up first: the workspace lookup, the self-heal, the timezone
-lookup, or another tab. A row from before the column (NULL) keeps the old
-rule: the call that made the row or its personal organization reports. A
-seeded account is never reported.
+the account up first: a write that needs its tenancy, the self-heal, the
+timezone lookup, or another tab. A row from before the column (NULL) keeps
+the old rule: the call that made the row or its personal organization
+reports. A seeded account is never reported.
 """
 
 import asyncio
@@ -63,10 +63,12 @@ async def test_a_sign_up_another_request_set_up_first_is_reported_once(
     report: dict | None,
     expected: bool | None,
 ):
-    """The browser asks for its workspace the moment the session exists, and
-    that request can set the account up before the sign-up's own call does."""
+    """A first request that needs the account's tenancy (a write, or on the
+    organizations branch the workspace lookup the browser sends as soon as
+    the session exists) can set the account up before the sign-up's own call
+    does."""
     account = await _signed_up()
-    # The bootstrap the workspace lookup runs, before the sign-up's call.
+    # The bootstrap those requests run, before the sign-up's call.
     org_id, _ = await get_user_default_team(account.user_id)
     assert org_id is not None
 
