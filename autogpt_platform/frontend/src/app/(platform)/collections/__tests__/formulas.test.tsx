@@ -149,3 +149,31 @@ test("a collection recomputing a changed formula says so until it's done", async
     vi.useRealTimers();
   }
 });
+
+test("a collection that is gone while it recomputes stops being polled", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    serve({ recomputing: true });
+    render(<CollectionViewPage />);
+    await screen.findByRole("status");
+
+    let calls = 0;
+    server.use(
+      http.get(API, () => {
+        calls += 1;
+        return HttpResponse.json({ detail: "Not found" }, { status: 404 });
+      }),
+    );
+    for (let poll = 0; poll < 4; poll++) {
+      await act(async () => {
+        vi.advanceTimersByTime(RECOMPUTE_POLL_MS);
+      });
+    }
+    expect(
+      await screen.findByText("This collection is no longer available"),
+    ).toBeDefined();
+    expect(calls).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
