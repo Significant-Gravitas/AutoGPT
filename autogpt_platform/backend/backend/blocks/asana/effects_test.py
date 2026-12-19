@@ -45,6 +45,7 @@ from backend.blocks.asana.workspaces import (
     ],
 )
 def test_block_declares_what_it_does(block: type[Block], effect: BlockEffect):
-    # AutoPilot runs reads without asking; anything that changes Asana goes
-    # through the action gate, which asks unless the user has a standing rule.
+    # Reads run without asking. A write is EXTERNAL_JUDGED: the action gate asks
+    # the user in Ask first mode, and in Auto mode the supervisor judges it
+    # (EXTERNAL would ask the user there too).
     assert block().effect is effect
