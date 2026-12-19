@@ -1,0 +1,148 @@
+"""Relevance reranking on Anthropic, for deployments whose memory LLM is Claude.
+
+The OpenAI reranker (``reranker.py``) scores a passage from the log-probability
+of a ``True``/``False`` first token. Anthropic returns no logprobs, so this one
+asks the model for a 0 to 1 relevance score per passage instead, a batch of
+passages per call (forced tool use, so the answer is structured). A passage the
+model leaves out or scores with something unusable scores zero, so scores stay
+aligned with passages and one bad answer cannot abort a rerank.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+from typing import Any
+
+import anthropic
+from graphiti_core.cross_encoder.client import CrossEncoderClient
+from graphiti_core.llm_client import LLMConfig, RateLimitError
+
+logger = logging.getLogger(__name__)
+
+# Passages scored per call. Small enough that the model's answer stays short
+# and reliable, large enough that a typical 40-candidate warm-context rerank
+# is a couple of calls run at once.
+BATCH_SIZE = 20
+
+_TOOL_NAME = "score_passages"
+_TOOL = {
+    "name": _TOOL_NAME,
+    "description": "Report how relevant each passage is to the query.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "scores": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "index": {
+                            "type": "integer",
+                            "description": "The passage's number, as given.",
+                        },
+                        "score": {
+                            "type": "number",
+                            "description": (
+                                "0 (unrelated) to 1 (directly answers or "
+                                "relates to the query)."
+                            ),
+                        },
+                    },
+                    "required": ["index", "score"],
+                },
+            }
+        },
+        "required": ["scores"],
+    },
+}
+_SYSTEM = (
+    "You are an expert tasked with determining how relevant each numbered "
+    "passage is to the query. Score every passage from 0 to 1."
+)
+
+
+def _scores_from(tool_input: Any, count: int) -> list[float]:
+    """The ``count`` scores in a tool answer, by passage index; zero for any
+    passage that is missing, repeated badly, out of range or not a number."""
+    scores = [0.0] * count
+    items = tool_input.get("scores") if isinstance(tool_input, dict) else None
+    if not isinstance(items, list):
+        return scores
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        index, score = item.get("index"), item.get("score")
+        if (
+            isinstance(index, bool)
+            or not isinstance(index, int)
+            or not 0 <= index < count
+            or isinstance(score, bool)
+            or not isinstance(score, (int, float))
+            or not math.isfinite(score)
+        ):
+            continue
+        scores[index] = min(1.0, max(0.0, float(score)))
+    return scores
+
+
+class AnthropicRerankerClient(CrossEncoderClient):
+    """Graphiti cross-encoder that scores passages with a Claude model."""
+
+    def __init__(
+        self,
+        config: LLMConfig,
+        client: anthropic.AsyncAnthropic | None = None,
+    ) -> None:
+        self.config = config
+        self.client = client or anthropic.AsyncAnthropic(
+            api_key=config.api_key, max_retries=2
+        )
+
+    async def _score_batch(self, query: str, passages: list[str]) -> list[float]:
+        listing = "\n".join(
+            f"<PASSAGE index={i}>\n{p}\n</PASSAGE>" for i, p in enumerate(passages)
+        )
+        result = await self.client.messages.create(
+            model=self.config.model or "claude-haiku-4-5",
+            max_tokens=64 + 24 * len(passages),
+            temperature=0,
+            system=_SYSTEM,
+            messages=[
+                {
+                    "role": "user",
+                    "content": f"<QUERY>\n{query}\n</QUERY>\n{listing}",
+                }
+            ],
+            tools=[_TOOL],  # type: ignore[list-item]
+            tool_choice={"type": "tool", "name": _TOOL_NAME},
+        )
+        for block in result.content:
+            if block.type == "tool_use":
+                return _scores_from(block.input, len(passages))
+        logger.warning("Reranker returned no scores for a batch; scoring zero")
+        return [0.0] * len(passages)
+
+    async def rank(self, query: str, passages: list[str]) -> list[tuple[str, float]]:
+        if not passages:
+            return []
+        batches = [
+            passages[i : i + BATCH_SIZE] for i in range(0, len(passages), BATCH_SIZE)
+        ]
+        try:
+            batch_scores = await asyncio.gather(
+                *(self._score_batch(query, batch) for batch in batches)
+            )
+        except anthropic.RateLimitError as e:
+            raise RateLimitError from e
+        except Exception as e:
+            logger.error(f"Error in generating LLM response: {e}")
+            raise
+        scores = [score for batch in batch_scores for score in batch]
+        results = list(zip(passages, scores, strict=True))
+        results.sort(reverse=True, key=lambda x: x[1])
+        return results
+
+
+__all__ = ["AnthropicRerankerClient", "BATCH_SIZE"]

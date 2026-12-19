@@ -186,6 +186,17 @@ def _build_llm_config():
     )
 
 
+def _new_llm_client():
+    """The memory LLM client on the configured provider (default tier)."""
+    if graphiti_config.llm_provider == "anthropic":
+        from graphiti_core.llm_client.anthropic_client import AnthropicClient
+
+        return AnthropicClient(config=_build_llm_config())
+    from .llm_client import GraphitiOpenAIClient
+
+    return GraphitiOpenAIClient(config=_build_llm_config())
+
+
 def _build_graphiti(
     group_id: str,
     llm_client,
@@ -216,6 +227,7 @@ def _build_graphiti(
     from graphiti_core.embedder import OpenAIEmbedder, OpenAIEmbedderConfig
     from graphiti_core.llm_client import LLMConfig
 
+    from .anthropic_reranker import AnthropicRerankerClient
     from .recall_ingest import ForgetAwareLLMClient
     from .reranker import CompatOpenAIRerankerClient
 
@@ -241,7 +253,11 @@ def _build_graphiti(
             model=graphiti_config.resolve_reranker_model(),
             base_url=graphiti_config.resolve_llm_base_url(),
         )
-        cross_encoder = CompatOpenAIRerankerClient(config=reranker_config)
+        cross_encoder = (
+            AnthropicRerankerClient(config=reranker_config)
+            if graphiti_config.llm_provider == "anthropic"
+            else CompatOpenAIRerankerClient(config=reranker_config)
+        )
 
     return Graphiti(
         llm_client=ForgetAwareLLMClient(llm_client),
@@ -302,12 +318,9 @@ def _new_graphiti_client(group_id: str):
     the driver schedules no index build, which its default skips anyway."""
     from .falkordb_connect import new_falkordb_client
     from .falkordb_driver import AutoGPTFalkorDriver
-    from .llm_client import GraphitiOpenAIClient
 
     driver = AutoGPTFalkorDriver(falkor_db=new_falkordb_client(), database=group_id)
-    return _build_graphiti(
-        group_id, GraphitiOpenAIClient(config=_build_llm_config()), graph_driver=driver
-    )
+    return _build_graphiti(group_id, _new_llm_client(), graph_driver=driver)
 
 
 def _built(state: _LoopState, group_id: str, task: asyncio.Task) -> None:
@@ -380,7 +393,10 @@ async def make_flex_graphiti_client(group_id: str):
     from .falkordb_driver import connect_driver
     from .flex_client import FlexOpenAIClient
 
-    if not chat_cfg.transport.supports_flex_tier:
+    if graphiti_config.llm_provider == "anthropic":
+        # Anthropic has no flex tier: run the rebuild at the regular price.
+        llm_client = _new_llm_client()
+    elif not chat_cfg.transport.supports_flex_tier:
         from .llm_client import GraphitiOpenAIClient
 
         logger.info(
