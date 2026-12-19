@@ -9,6 +9,7 @@ import {
   ThemeProvider,
   type Theme,
 } from "expo-router";
+import { ShareIntentProvider } from "expo-share-intent";
 import { StatusBar } from "expo-status-bar";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -19,6 +20,8 @@ import { applyAppearance, readAppearance } from "@/lib/appearance";
 import { useSession } from "@/lib/auth/nativeSession";
 import { CachePersistence } from "@/components/CachePersistence";
 import { usePlanGate } from "@/features/plan/usePlanGate";
+import { ShareIntake } from "@/features/shareIn/ShareIntake";
+import { shareIntentOptions } from "@/features/shareIn/shareIntent";
 import { syncShortcutExperts } from "@/features/shortcuts/shortcutExperts";
 import { useUpdateGate } from "@/features/update/useUpdateGate";
 import { queryClient, signOutIfSessionEnded } from "@/lib/session";
@@ -63,7 +66,10 @@ export default function RootLayout() {
         <QueryClientProvider client={queryClient}>
           <ThemeProvider value={navigationTheme(scheme, colors)}>
             <StatusBar style="auto" />
-            <RootStack />
+            {/* Here, so a share that opens the app before sign-in waits for it. */}
+            <ShareIntentProvider options={shareIntentOptions()}>
+              <RootStack />
+            </ShareIntentProvider>
           </ThemeProvider>
         </QueryClientProvider>
       </KeyboardProvider>
@@ -79,6 +85,7 @@ function RootStack() {
   // An app too old for the server stops before sign-in and the plan check.
   const update = useUpdateGate();
   const isCurrent = update === "ok";
+  const canEnterApp = isCurrent && !!session && gate === "open";
   return (
     <>
       {/* Keyed by user: a new account starts from its own saved copy, or none. */}
@@ -92,7 +99,7 @@ function RootStack() {
         <Stack.Protected guard={update === "required"}>
           <Stack.Screen name="update-required" />
         </Stack.Protected>
-        <Stack.Protected guard={isCurrent && !!session && gate === "open"}>
+        <Stack.Protected guard={canEnterApp}>
           <Stack.Screen name="(app)" />
           {/* A sign-in in the system browser comes back here. */}
           <Stack.Screen name="integrations/oauth" />
@@ -107,6 +114,7 @@ function RootStack() {
           <Stack.Screen name="login" />
         </Stack.Protected>
       </Stack>
+      <ShareIntake canOpen={canEnterApp} />
     </>
   );
 }

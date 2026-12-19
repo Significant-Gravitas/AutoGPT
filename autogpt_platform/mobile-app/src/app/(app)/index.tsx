@@ -21,7 +21,7 @@ export default function HomeScreen() {
   const colors = useColors();
 
   function takeDictationShortcut(): DictationShortcut | undefined {
-    const expiresAt = draft ? takeHeldDictation(draft.key) : undefined;
+    const expiresAt = draft?.linkID !== undefined ? takeHeldDictation(draft.linkID) : undefined;
     if (expiresAt === undefined) return undefined;
     return {
       expiresAt,
