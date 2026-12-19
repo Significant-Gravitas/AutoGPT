@@ -266,6 +266,8 @@ assert ErrorResponse is not None
 assert "backend.copilot.tools.bash_exec" not in sys.modules
 assert "backend.copilot.tools.graphiti_search" not in sys.modules
 assert "backend.copilot.tools.agent_browser" not in sys.modules
+assert "backend.copilot.tools.tool_sets" not in sys.modules
+assert "backend.copilot.tools.helpers" not in sys.modules
 
 # Accessing the capability registry triggers lazy configuration without deadlocking.
 from backend.copilot.capabilities.registry import configured_tool

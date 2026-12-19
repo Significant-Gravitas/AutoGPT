@@ -56,9 +56,14 @@ class GetAgentBuildingGuideTool(BaseTool):
     def description(self) -> str:
         return (
             "Returns the agent JSON building guide (incl. dry-run loop) "
-            "inline. Fallback — prefer enter_agent_building_mode "
+            "inline. Fallback — prefer tool:enter_agent_building_mode "
             "(compaction-proof)."
         )
+
+    @property
+    def external_description(self) -> str:
+        # enter_agent_building_mode isn't on the MCP server.
+        return "Returns the agent JSON building guide (incl. dry-run loop) inline."
 
     @property
     def parameters(self) -> dict[str, Any]:

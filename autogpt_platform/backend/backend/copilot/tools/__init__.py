@@ -167,6 +167,7 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
         )
         from .start_desktop import StartDesktopTool
         from .todo_write import TodoWriteTool
+        from .tool_sets import TOOL_SET_TOOLS
         from .update_expert import UpdateExpertTool
         from .update_soul import ConfirmExpertSoulUpdateTool, UpdateExpertSoulTool
         from .validate_agent import ValidateAgentGraphTool
@@ -307,6 +308,8 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
             "grant_expert_credential": GrantExpertCredentialTool(),
             "revoke_expert_credential": RevokeExpertCredentialTool(),
             "request_credential_grant": RequestCredentialGrantTool(),
+            # Tool sets: one eager tool each, resolved into a member tool's call.
+            **TOOL_SET_TOOLS,
         }
 
         # Tools the model does not see in its tool list; they are reached by id
@@ -516,11 +519,12 @@ def get_available_tools(
     reaches them through ``run_capability``.
     """
     registry = ensure_tools_loaded()
-    hidden = tool_names_in_groups(disabled_groups) | frozenset(disabled_tools)
-    if not include_deferred:
-        hidden |= globals()["DEFERRED_TOOL_NAMES"]
+    gated = with_hidden_sets(
+        tool_names_in_groups(disabled_groups) | frozenset(disabled_tools)
+    )
+    hidden = gated if include_deferred else gated | globals()["DEFERRED_TOOL_NAMES"]
     return [
-        tool.as_openai_tool()
+        tool.for_turn(gated).as_openai_tool()
         for name, tool in registry.items()
         if tool.is_available and name not in hidden
     ]
@@ -546,7 +550,9 @@ def reachable_tool_names(
     """
     registry = ensure_tools_loaded()
     deferred = globals()["DEFERRED_TOOL_NAMES"]
-    hidden = tool_names_in_groups(disabled_groups) | frozenset(disabled_tools)
+    hidden = with_hidden_sets(
+        tool_names_in_groups(disabled_groups) | frozenset(disabled_tools)
+    )
     declared = {
         name
         for name, tool in registry.items()
@@ -602,9 +608,9 @@ async def execute_tool(
     # ``run_capability`` and the permission and envelope gates it applies.
     # Deferred-ness is a property of the tool, not of the turn, so it is
     # refused here rather than left to each caller's gate.
-    denied = tool_name in tool_names_in_groups(
-        disabled_groups
-    ) or tool_name in frozenset(disabled_tools)
+    denied = tool_name in with_hidden_sets(
+        tool_names_in_groups(disabled_groups) | frozenset(disabled_tools)
+    )
     if denied or tool_name in deferred:
         from .capability_gates import tool_refused_message
         from .models import ErrorResponse
@@ -667,7 +673,35 @@ def is_deferred_name_slip(name: str) -> bool:
 def deferred_name_message(name: str) -> str:
     """Send a model that named a deferred tool to the way it runs, instead of
     telling it the work cannot be done."""
+    from backend.copilot.capabilities.sources import TOOL_SET_OF
+
+    from .helpers import BUILD_TOOLS
+
+    if name in TOOL_SET_OF:
+        set_name, action = TOOL_SET_OF[name]
+        start_set, start = TOOL_SET_OF["enter_agent_building_mode"]
+        after = f' after {start_set}(action="{start}")' if name in BUILD_TOOLS else ""
+        return (
+            f"'{name}' is not called by name, so this call did not run. "
+            f'Run it with {set_name}(action="{action}", input={{...}}){after}.'
+        )
     return (
         f"'{name}' is not called by name, so this call did not run. "
         f'Run it with run_capability(id="tool:{name}", input={{...}}).'
+    )
+
+
+def with_hidden_sets(hidden: Iterable[str]) -> frozenset[str]:
+    """*hidden* plus every tool set with no member this turn can run."""
+    from backend.copilot.capabilities.sources import TOOL_SETS
+
+    registry = ensure_tools_loaded()
+    hidden = frozenset(hidden)
+    return hidden | frozenset(
+        name
+        for name, actions in TOOL_SETS.items()
+        if all(
+            tool in hidden or not registry[tool].is_available
+            for tool in actions.values()
+        )
     )
