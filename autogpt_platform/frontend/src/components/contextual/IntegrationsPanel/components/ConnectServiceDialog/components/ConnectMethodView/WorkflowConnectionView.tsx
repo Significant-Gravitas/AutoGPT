@@ -65,10 +65,7 @@ export function WorkflowConnectionView({
             variant="primary"
             size="small"
             loading={options.isConnecting}
-            disabled={
-              options.isConnecting ||
-              (options.server ? !options.server.isReady : false)
-            }
+            disabled={options.isConnecting}
             onClick={options.onSignIn}
           >
             {options.isConnecting

@@ -47,7 +47,6 @@ export function OAuthConnectButton({
         size="large"
         onClick={connect}
         loading={isPending}
-        disabled={!server.isReady}
         rightIcon={<Icon icon={LinkSquare01Icon} size={18} />}
       >
         {buttonLabel ?? `Continue with ${providerName}`}

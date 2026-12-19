@@ -28,7 +28,6 @@ export function useOAuthServer(provider: string, credentialID?: string) {
     value,
     host,
     isRequired,
-    isReady: !isRequired || host !== null,
     error: touched && check && "error" in check ? check.error : undefined,
     goneID,
     setValue,

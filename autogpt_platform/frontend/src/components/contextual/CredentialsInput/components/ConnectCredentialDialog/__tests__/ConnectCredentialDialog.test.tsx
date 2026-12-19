@@ -118,7 +118,6 @@ function makeOAuthReturn(overrides: Partial<{ isPending: boolean }> = {}) {
       value: "",
       host: null,
       isRequired: false,
-      isReady: true,
       error: undefined,
       setValue: vi.fn(),
       markTouched: vi.fn(),
