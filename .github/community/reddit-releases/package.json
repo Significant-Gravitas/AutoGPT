@@ -2,7 +2,7 @@
   "name": "community-reddit-releases",
   "private": true,
   "type": "module",
-  "description": "Devvit app that posts each AutoGPT platform release's highlights to r/AutoGPT",
+  "description": "Devvit app that posts each AutoGPT platform release's highlights to the subreddits that install it",
   "scripts": {
     "build": "esbuild src/index.ts --bundle --platform=node --target=node24 --format=cjs --outfile=dist/server/index.cjs",
     "test": "vitest run",
