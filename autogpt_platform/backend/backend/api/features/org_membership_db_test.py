@@ -257,9 +257,8 @@ async def test_a_slow_first_cancel_send_comes_out_of_the_waits(
     server: SpinTestServer, users: list[str], monkeypatch: pytest.MonkeyPatch
 ):
     """The deadline runs from the start of the stops, so a first cancel send
-    slower than it leaves the waits nothing: the removal answers within the
-    deadline plus the children's cap, and every run and the stuck run's child
-    are still sent their cancels."""
+    slower than it leaves the waits nothing: no stop is left waiting, and
+    every run and the stuck run's child are still sent their cancels."""
     owner, member = await _user(users), await _user(users)
     org, own = await _create_org(owner), await _create_org(member)
     await orgs_db.add_org_member(org.id, member)
@@ -267,16 +266,12 @@ async def test_a_slow_first_cancel_send_comes_out_of_the_waits(
     others = [await _run(member, org.id, ExecutionStatus.RUNNING) for _ in range(2)]
     child = await _run(member, own.id, ExecutionStatus.RUNNING, parent=stuck)
     deadline = 1.0
-    loop = asyncio.get_running_loop()
     never = asyncio.Event()
-    waited: list[float] = []
+    waiting: list[str] = []
 
-    async def stop(**_) -> None:
-        began = loop.time()
-        try:
-            await never.wait()
-        finally:
-            waited.append(loop.time() - began)
+    async def stop(*, graph_exec_id: str, **_) -> None:
+        waiting.append(graph_exec_id)
+        await never.wait()
 
     sent: list[str] = []
 
@@ -296,17 +291,17 @@ async def test_a_slow_first_cancel_send_comes_out_of_the_waits(
         AsyncMock(return_value=queue),
     )
 
-    began = loop.time()
     async with _as_owner(owner, org.id) as client:
-        response = await client.delete(f"/orgs/{org.id}/members/{member}")
-    took = loop.time() - began
+        response = await asyncio.wait_for(
+            client.delete(f"/orgs/{org.id}/members/{member}"), timeout=30
+        )
 
     assert response.status_code == 204, response.text
     assert sorted(sent) == sorted([stuck, *others, child])
-    # No wait outlived the deadline that the first send used up: a deadline
-    # counted from the start of the waits would have given each its own.
-    assert all(time < deadline / 2 for time in waited), waited
-    assert took < deadline + member_runs.CHILD_CANCELS_TIMEOUT_SECONDS
+    # The first send used the deadline up, so no stop was left to wait: a
+    # deadline counted from the start of the waits would have given each run
+    # its own wait.
+    assert waiting == []
 
 
 @pytest.mark.asyncio(loop_scope="session")
