@@ -584,9 +584,14 @@ async def undo_run(user_id: str, run_id: str) -> UndoResult:
             for p in await undo.run_plan(tx, user_id, run_id)
             if p.collection_id in locked
         ]
-        # A row that went with a deleted one comes back with it, and counts with it.
+        # A row that went with a deleted one comes back with it, and counts with it;
+        # one the run both added and deleted counts for nothing.
         went_with = {p.row_id for p in plans if p.deleted and p.kept and not p.top}
-        tops = [p for p in plans if p.row_id not in went_with]
+        tops = [
+            p
+            for p in plans
+            if p.row_id not in went_with and not (p.added and p.deleted)
+        ]
         result = UndoResult(skipped=sum(not p.undoable for p in tops))
         ours = {p.row_id for p in tops if p.added and p.undoable}
         undoable = [p for p in plans if p.undoable]

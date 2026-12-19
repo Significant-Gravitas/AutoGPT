@@ -156,7 +156,14 @@ async def test_undoing_a_run_takes_back_each_row_nothing_changed_since(
 ):
     run = await _run(user_id, graph)
     writer = workflow_writer(graph)
-    await db.write_rows(user_id, "Deals", [{"deal": "Upsell"}], writer=writer, run=run)
+    await db.write_rows(
+        user_id,
+        "Deals",
+        [{"deal": "Upsell"}, {"deal": "Trial"}],
+        writer=writer,
+        run=run,
+    )
+    await db.delete_rows(user_id, "Deals", keys=["Trial"], writer=writer, run=run)
     await db.update_row(
         user_id, "Deals", {"amount": 1}, writer=writer, key="Annual", run=run
     )
@@ -171,9 +178,10 @@ async def test_undoing_a_run_takes_back_each_row_nothing_changed_since(
     )
 
     listed = await db.run_writes(user_id, run)
-    assert (listed.total, listed.undoable) == (4, 3)
+    assert (listed.total, listed.undoable) == (5, 3)
     assert {(w.row_title, w.did, w.undoable, w.row_gone) for w in listed.rows} == {
         ("Upsell", "added", True, False),
+        ("Trial", "added", False, True),
         ("Annual", "changed", True, False),
         ("Pilot", "changed", False, False),
         ("Renewal", "deleted", True, True),
@@ -194,12 +202,13 @@ async def test_undoing_a_run_takes_back_each_row_nothing_changed_since(
     renewal = await db.get_row(user_id, "Deals", key="Renewal")
     assert renewal is not None and renewal.values["amount"] == 500
     assert (await db.get_row(user_id, "Deals", key="Pilot")).values["amount"] == 2
-    assert (
-        await CollectionDeletedRow.prisma().count(
-            where={"collectionId": deals, "rowTitle": "Upsell"}
+    for title in ("Upsell", "Trial"):
+        assert (
+            await CollectionDeletedRow.prisma().count(
+                where={"collectionId": deals, "rowTitle": title}
+            )
+            == 1
         )
-        == 1
-    )
     await db.write_rows(
         user_id,
         "Deals",

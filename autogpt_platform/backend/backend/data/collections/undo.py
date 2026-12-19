@@ -152,7 +152,8 @@ class RowPlan(BaseModel):
 
     @property
     def undoable(self) -> bool:
-        if self.changed_since or self.cut:
+        # A row the run both added and deleted is as it was before the run.
+        if self.changed_since or self.cut or (self.added and self.deleted):
             return False
         if self.deleted:
             return self.kept
