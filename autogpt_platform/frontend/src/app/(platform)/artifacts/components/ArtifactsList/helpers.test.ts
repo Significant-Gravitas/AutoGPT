@@ -9,6 +9,7 @@ import {
   getEmptyMessage,
   getFileDownloadUrl,
   getFilePreviewUrl,
+  getFileSource,
   getFileTypeIcon,
   getFileTypeLabel,
   getPreviewKind,
@@ -539,5 +540,65 @@ describe("getEmptyMessage - nested folders and the expert filter", () => {
         expertName: null,
       }),
     ).toBe("No files from this expert here");
+  });
+});
+
+describe("getFileSource", () => {
+  const base = {
+    path: "/report.md",
+    origin: "generated" as const,
+    expert_id: null,
+    session_id: null,
+    session_title: null,
+  };
+
+  test("a personal chat file is Otto's, linked to its chat", () => {
+    expect(
+      getFileSource({
+        ...base,
+        path: "/sessions/s1/report.md",
+        session_id: "s1",
+        session_title: "  Q3 plan  ",
+      }),
+    ).toEqual({
+      label: "Otto",
+      chat: { title: "Q3 plan", href: "/copilot?sessionId=s1" },
+    });
+  });
+
+  test("an untitled chat still gets a link", () => {
+    expect(
+      getFileSource({
+        ...base,
+        path: "/sessions/s1/report.md",
+        session_id: "s1",
+      }).chat,
+    ).toEqual({ title: "Untitled chat", href: "/copilot?sessionId=s1" });
+  });
+
+  test("an expert's chat file leaves the name to the expert badge", () => {
+    const source = getFileSource({
+      ...base,
+      path: "/sessions/s1/report.md",
+      expert_id: "expert-a",
+      session_id: "s1",
+      session_title: "Launch",
+    });
+    expect(source.label).toBeNull();
+    expect(source.chat?.title).toBe("Launch");
+  });
+
+  test("a file in a chat the API left out has no link and no reason given", () => {
+    expect(
+      getFileSource({ ...base, path: "/sessions/gone/report.md" }),
+    ).toEqual({ label: "Chat unavailable", chat: null });
+  });
+
+  test("labels files made outside a chat by where they came from", () => {
+    expect(getFileSource({ ...base, origin: "uploaded" })).toEqual({
+      label: "Upload",
+      chat: null,
+    });
+    expect(getFileSource(base)).toEqual({ label: "Builder", chat: null });
   });
 });
