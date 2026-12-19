@@ -11,8 +11,11 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 
 from backend.api.features.pages.db import RepeatedWorkflow
+from backend.copilot.expert_context import escape_prompt_xml_tags
 from backend.copilot.model import ChatSession
+from backend.copilot.permissions import denied_tool_names
 from backend.copilot.service import PAGE_SUGGESTION_TAG
+from backend.copilot.session_permissions import resolve_session_permissions
 from backend.data.collections.tenancy import acting_tenancy
 from backend.data.db_accessors import pages_db
 
@@ -33,7 +36,9 @@ async def build_page_suggestion_notice(
     if not user_id:
         return ""
     try:
-        if DESIGN_PAGE_TOOL in await pages_disabled_tools(session):
+        # An onboarding interview's allowlist withholds it too.
+        hidden = denied_tool_names(resolve_session_permissions(session))
+        if DESIGN_PAGE_TOOL in hidden | await pages_disabled_tools(session):
             return ""
         since = datetime.now(timezone.utc) - WINDOW
         tenancy = await acting_tenancy(
@@ -54,8 +59,10 @@ async def build_page_suggestion_notice(
 def render_page_suggestion(workflows: list[RepeatedWorkflow]) -> str:
     if not workflows:
         return ""
+    # A name is the user's text: a tag in it would cut the block short.
     lines = [
-        f"- {w.name} (library workflow {w.library_agent_id}): {_uses(w)}"
+        f"- {escape_prompt_xml_tags(w.name)} (library workflow "
+        f"{w.library_agent_id}): {_uses(w)}"
         for w in workflows
     ]
     body = "\n".join(

@@ -27,8 +27,6 @@ export function WaitingSection({ section, live }: Props) {
   }
   return (
     <PendingReviewsList
-      // Remount on a new set: the list keeps its own per-review edits.
-      key={section.reviews.map((r) => r.node_exec_id).join(",")}
       reviews={section.reviews}
       onReviewComplete={live.onReviewed}
       emptyMessage="Nothing is waiting on you."

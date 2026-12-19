@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from backend.api.features.pages import service as pages
 from backend.api.features.pages.collection_resolve import resolve_collection
-from backend.api.features.pages.resolve import owner_today
+from backend.api.features.pages.resolve import owner_today, owner_zone
 from backend.api.features.pages.resolved import PageSection, ResolvedPage
 from backend.api.features.pages.row_sources import CollectionRowSource
 from backend.api.features.pages.sources import PageSources
@@ -144,6 +144,7 @@ async def resolve_view(
         PageSources(collections={info.id: info}, organization_id=ctx.org_id),
         ctx.user_id,
         await owner_today(ctx.user_id),
+        await owner_zone(ctx.user_id),
     )
 
 

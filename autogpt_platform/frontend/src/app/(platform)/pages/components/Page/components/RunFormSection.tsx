@@ -4,11 +4,13 @@ import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { PageField } from "@/app/api/__generated__/models/pageField";
 import type { PageRunForm } from "@/app/api/__generated__/models/pageRunForm";
 import { okData } from "@/app/api/helpers";
+import { withCalendarDates } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/modals/RunAgentInputs/helpers";
 import { RunAgentInputs } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/modals/RunAgentInputs/RunAgentInputs";
 import { useAgentRunModal } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/modals/RunAgentModal/useAgentRunModal";
 import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { CredentialsGroupedView } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/CredentialsGroupedView";
 import type { BlockIOSubSchema } from "@/lib/autogpt-server-api/types";
 import { trackPageRunStarted } from "@/services/pages/pages-analytics";
@@ -27,6 +29,19 @@ export function RunFormSection({ section, live }: Props) {
   });
   if (!live) return <PreviewForm section={section} />;
   if (query.isLoading) return <Skeleton className="h-32 w-full rounded-xl" />;
+  if (query.isError) {
+    return (
+      <ErrorCard
+        context="this workflow"
+        responseError={
+          query.error instanceof Error
+            ? { message: query.error.message }
+            : undefined
+        }
+        onRetry={() => void query.refetch()}
+      />
+    );
+  }
   if (!query.data) return <PreviewForm section={section} />;
   if (query.data.trigger_setup_info) {
     return (
@@ -36,10 +51,10 @@ export function RunFormSection({ section, live }: Props) {
       </Text>
     );
   }
+  // Keyed by workflow: a slot that now holds another one starts from its values.
   return (
     <LiveForm
-      // A bound field's source finished a new run: start the form from it.
-      key={JSON.stringify(defaultValues(section.fields))}
+      key={section.library_agent_id}
       section={section}
       agent={query.data}
       live={live}
@@ -61,21 +76,26 @@ function LiveForm({
     },
     initialInputValues,
   });
+  const [edited, setEdited] = useState<string[]>([]);
+  const defaults = defaultValues(section.fields);
+  const [shownDefaults, setShownDefaults] = useState(() =>
+    JSON.stringify(defaults),
+  );
+  // A bound field's source finished a new run: refresh the fields not typed in.
+  if (JSON.stringify(defaults) !== shownDefaults) {
+    setShownDefaults(JSON.stringify(defaults));
+    run.setInputValues((prev) => ({
+      ...prev,
+      ...withCalendarDates(agent.input_schema, untouched(defaults, edited)),
+    }));
+  }
   const credentialFields = Object.entries(
     run.agentCredentialsInputFields ?? {},
   );
 
   function setInput(key: string, value: unknown) {
+    setEdited((prev) => (prev.includes(key) ? prev : [...prev, key]));
     run.setInputValues((prev) => ({ ...prev, [key]: value }));
-  }
-
-  function setCredential(key: string, value: unknown) {
-    run.setInputCredentials((prev) => {
-      const next = { ...prev };
-      if (value === undefined) delete next[key];
-      else next[key] = value;
-      return next;
-    });
   }
 
   return (
@@ -91,7 +111,10 @@ function LiveForm({
         values={run.inputValues}
         onChange={setInput}
       />
-      {credentialFields.length ? (
+      {credentialFields.length && run.isResolvingCredentials ? (
+        // Shown early, the picker would claim a field before the steps' keys arrive.
+        <Skeleton className="h-14 w-full" />
+      ) : credentialFields.length ? (
         <CredentialsGroupedView
           credentialFields={credentialFields}
           requiredCredentials={
@@ -101,7 +124,11 @@ function LiveForm({
           }
           inputCredentials={run.inputCredentials}
           inputValues={run.inputValues}
-          onCredentialChange={setCredential}
+          onCredentialChange={run.handleCredentialChange}
+          onAutoSelect={run.handleCredentialAutoSelect}
+          nodeCredentials={run.nodeCredentials}
+          nodeCredentialsUnknown={run.nodeCredentialsUnknown}
+          clearedFields={run.clearedFields}
         />
       ) : null}
       <div>
@@ -160,6 +187,12 @@ function Fields({ fields, values, onChange, readOnly }: FieldsProps) {
         </fieldset>
       ))}
     </>
+  );
+}
+
+function untouched(values: Record<string, unknown>, edited: string[]) {
+  return Object.fromEntries(
+    Object.entries(values).filter(([key]) => !edited.includes(key)),
   );
 }
 

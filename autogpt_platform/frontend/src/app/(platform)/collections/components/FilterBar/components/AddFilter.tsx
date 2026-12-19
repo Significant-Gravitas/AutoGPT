@@ -5,6 +5,7 @@ import type { ConditionOp } from "@/app/api/__generated__/models/conditionOp";
 import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
 import { Select } from "@/components/atoms/Select/Select";
+import { Text } from "@/components/atoms/Text/Text";
 import {
   Popover,
   PopoverContent,
@@ -28,12 +29,17 @@ interface Props {
 export function AddFilter({ columns, onAdd }: Props) {
   const [open, setOpen] = useState(false);
   const [field, setField] = useState(columns[0]?.field ?? WRITTEN_BY);
-  const [op, setOp] = useState<ConditionOp>("is");
+  const [pickedOp, setOp] = useState<ConditionOp>("is");
   const [value, setValue] = useState("");
   const column = columns.find((c) => c.field === field);
   const type = field === WRITTEN_BY ? "writer" : (column?.type ?? "text");
   const ops = opsFor(type);
+  // A file field takes no "is", so it starts on the first condition it does take.
+  const op = ops.includes(pickedOp) ? pickedOp : ops[0];
   const choices = valueChoices(type, column);
+  const counted = op === "last_days" || op === "next_days";
+  // The rows route refuses any other count, which would leave the table empty.
+  const badDays = counted && Boolean(value.trim()) && !isDayCount(value);
 
   function pickField(next: string) {
     setField(next);
@@ -98,24 +104,23 @@ export function AddFilter({ columns, onAdd }: Props) {
           ) : (
             <Input
               id="filter-value"
-              label={
-                op === "last_days" || op === "next_days" ? "Days" : "Value"
-              }
+              label={counted ? "Days" : "Value"}
               size="small"
               labelVariant="small"
               wrapperClassName="!mb-0"
-              type={
-                op === "last_days" || op === "next_days"
-                  ? "number"
-                  : inputType(column?.type ?? "text")
-              }
+              type={counted ? "number" : inputType(column?.type ?? "text")}
               value={value}
               onChange={(e) => setValue(e.target.value)}
             />
           )}
+          {badDays ? (
+            <Text variant="small" tone="error">
+              1 to 366 days
+            </Text>
+          ) : null}
           <Button
             size="small"
-            disabled={needsValue(op) && !value.trim()}
+            disabled={(needsValue(op) && !value.trim()) || badDays}
             onClick={add}
           >
             Add filter
@@ -138,6 +143,11 @@ function valueChoices(type: string, column: TableColumn | undefined) {
     return column.options.map((o) => ({ value: o, label: o }));
   }
   return null;
+}
+
+function isDayCount(text: string) {
+  const days = Number(text.trim());
+  return Number.isInteger(days) && days >= 1 && days <= 366;
 }
 
 function typed(type: string, op: ConditionOp, text: string) {

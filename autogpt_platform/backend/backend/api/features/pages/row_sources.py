@@ -27,6 +27,8 @@ class RowSource(Protocol):
     # Whether the owner may edit, add and delete rows through a page.
     writable: bool
     recomputing: bool
+    # Whether someone other than the owner named it: outside text to Otto.
+    named_from_outside: bool
 
     async def query(self, user_id: str, query: RowQuery) -> RowPage: ...
 
@@ -63,6 +65,7 @@ class CollectionRowSource:
         self.key_field = info.key_field
         self.writable = True
         self.recomputing = info.recomputing
+        self.named_from_outside = info.named_from_outside
 
     async def query(self, user_id: str, query: RowQuery) -> RowPage:
         return await collections_db().query_rows(

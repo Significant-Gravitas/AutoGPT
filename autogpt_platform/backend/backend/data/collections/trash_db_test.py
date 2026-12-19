@@ -18,8 +18,9 @@ from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
 from . import db, limits, rule_dispatch, rule_store, trash
-from .model import CollectionError, FieldSpec, FieldType, workflow_writer
+from .model import OWNER, CollectionError, FieldSpec, FieldType, workflow_writer
 from .rule_model import RuleSpec, RuleWorkflow
+from .schema import FieldRename, SchemaChange
 
 # The organization every collection and page here is made in.
 ORG = "org-pages-test"
@@ -43,6 +44,7 @@ async def ledger(user_id: str) -> dict[str, str]:
         "Invoices",
         [FieldSpec(name="invoice", type=TEXT), FieldSpec(name="amount", type=NUMBER)],
         key_field="invoice",
+        writer=OWNER,
         organization_id=ORG,
     )
     lines = await db.create_collection(
@@ -53,6 +55,7 @@ async def ledger(user_id: str) -> dict[str, str]:
             FieldSpec(name="invoice", type=LINK, target=invoices.id, owns=True),
         ],
         key_field="line",
+        writer=OWNER,
         organization_id=ORG,
     )
     payments = await db.create_collection(
@@ -63,6 +66,7 @@ async def ledger(user_id: str) -> dict[str, str]:
             FieldSpec(name="invoices", type=LINK, target=invoices.id, many=True),
         ],
         key_field="payment",
+        writer=OWNER,
         organization_id=ORG,
     )
     await db.write_rows(
@@ -116,7 +120,12 @@ async def test_a_deleted_row_comes_back_with_its_children_links_notes_and_histor
 
     assert (
         await db.delete_rows(
-            user_id, "Invoices", keys=["INV-7"], writer=SYNC, organization_id=ORG
+            user_id,
+            "Invoices",
+            keys=["INV-7"],
+            writer=SYNC,
+            with_children=True,
+            organization_id=ORG,
         )
         == 3
     )
@@ -179,7 +188,12 @@ async def test_a_restored_row_still_holds_its_newer_value_and_who_wrote_it(
         organization_id=ORG,
     )
     await db.delete_rows(
-        user_id, "Invoices", keys=["INV-7"], writer=SYNC, organization_id=ORG
+        user_id,
+        "Invoices",
+        keys=["INV-7"],
+        writer=SYNC,
+        with_children=True,
+        organization_id=ORG,
     )
 
     await db.restore_deleted(
@@ -217,30 +231,29 @@ async def test_a_key_taken_since_refuses_the_restore_and_keeps_the_row(
 async def test_kept_rows_count_toward_the_limit_until_deleted_for_good(
     user_id: str, ledger: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ):
-    monkeypatch.setattr(limits, "MAX_ROWS", 2)
+    monkeypatch.setattr(limits, "MAX_ROWS", 3)
     invoice = await db.get_row(user_id, "Invoices", key="INV-8", organization_id=ORG)
     assert invoice is not None
     await db.delete_rows(
         user_id, "Invoices", keys=["INV-8"], writer=SYNC, organization_id=ORG
     )
+    # INV-7 and the kept INV-8 leave room for one row, so the second is refused.
+    batch = [{"invoice": "INV-9"}, {"invoice": "INV-10"}]
 
     with pytest.raises(CollectionError, match="counting the rows deleted"):
         await db.write_rows(
-            user_id,
-            "Invoices",
-            [{"invoice": "INV-9"}],
-            writer=SYNC,
-            organization_id=ORG,
+            user_id, "Invoices", batch, writer=SYNC, organization_id=ORG
         )
+    assert (
+        await db.get_row(user_id, "Invoices", key="INV-9", organization_id=ORG) is None
+    )
     assert (
         await db.forget_deleted(
             user_id, ledger["invoices"], invoice.id, organization_id=ORG
         )
         is True
     )
-    await db.write_rows(
-        user_id, "Invoices", [{"invoice": "INV-9"}], writer=SYNC, organization_id=ORG
-    )
+    await db.write_rows(user_id, "Invoices", batch, writer=SYNC, organization_id=ORG)
 
 
 async def test_a_row_deleted_for_good_takes_its_notes_and_history_with_it(
@@ -252,7 +265,12 @@ async def test_a_row_deleted_for_good_takes_its_notes_and_history_with_it(
         user_id, "Invoices", "Chased.", author=SYNC, key="INV-7", organization_id=ORG
     )
     await db.delete_rows(
-        user_id, "Invoices", keys=["INV-7"], writer=SYNC, organization_id=ORG
+        user_id,
+        "Invoices",
+        keys=["INV-7"],
+        writer=SYNC,
+        with_children=True,
+        organization_id=ORG,
     )
     lines = await CollectionDeletedRow.prisma().find_many(where={"topId": invoice.id})
 
@@ -293,7 +311,12 @@ async def test_a_row_that_went_with_another_comes_back_only_with_it(
     user_id: str, ledger: dict[str, str]
 ):
     await db.delete_rows(
-        user_id, "Invoices", keys=["INV-7"], writer=SYNC, organization_id=ORG
+        user_id,
+        "Invoices",
+        keys=["INV-7"],
+        writer=SYNC,
+        with_children=True,
+        organization_id=ORG,
     )
     (line, *_) = await CollectionDeletedRow.prisma().find_many(
         where={"collectionId": ledger["lines"]}
@@ -325,6 +348,10 @@ async def test_rows_kept_past_30_days_are_purged_with_their_history(
         where={"rowId": invoice.id},
         data={"at": datetime.now(UTC) - timedelta(days=31)},
     )
+    # Still counted toward the limit, so still listed to delete for good.
+    assert (
+        await db.deleted_rows(user_id, ledger["invoices"], organization_id=ORG)
+    ).total == 1
 
     assert await trash.purge_collection_trash() >= 1
 
@@ -355,6 +382,145 @@ async def test_a_restore_fires_no_row_added_rule(user_id: str, ledger: dict[str,
     )
 
     assert await rule_dispatch.claim_rule_starts() == []
+
+
+async def test_a_restored_row_still_holds_a_newer_empty_value_over_mine(
+    user_id: str, ledger: dict[str, str]
+):
+    invoice = await db.get_row(user_id, "Invoices", key="INV-7", organization_id=ORG)
+    assert invoice is not None
+    await db.edit_row(
+        user_id,
+        ledger["invoices"],
+        invoice.id,
+        {"amount": 3500},
+        based_on=1,
+        organization_id=ORG,
+    )
+    await db.update_row(
+        user_id,
+        "Invoices",
+        {"amount": None},
+        writer=SYNC,
+        key="INV-7",
+        organization_id=ORG,
+    )
+    await db.delete_rows(
+        user_id,
+        "Invoices",
+        keys=["INV-7"],
+        writer=SYNC,
+        with_children=True,
+        organization_id=ORG,
+    )
+
+    await db.restore_deleted(
+        user_id, ledger["invoices"], invoice.id, organization_id=ORG
+    )
+
+    back = await db.get_row(
+        user_id, ledger["invoices"], row_id=invoice.id, organization_id=ORG
+    )
+    assert back is not None and back.pending == {"amount": None}
+    assert back.pending_from["amount"].writer == SYNC
+
+
+async def test_a_restored_row_keeps_my_value_mine_under_a_field_renamed_since(
+    user_id: str, ledger: dict[str, str]
+):
+    invoice = await db.get_row(user_id, "Invoices", key="INV-7", organization_id=ORG)
+    assert invoice is not None
+    await db.edit_row(
+        user_id,
+        ledger["invoices"],
+        invoice.id,
+        {"amount": 3500},
+        based_on=1,
+        organization_id=ORG,
+    )
+    await db.delete_rows(
+        user_id,
+        "Invoices",
+        keys=["INV-7"],
+        writer=SYNC,
+        with_children=True,
+        organization_id=ORG,
+    )
+    await db.change_schema(
+        user_id,
+        "Invoices",
+        SchemaChange(rename_fields=[FieldRename(field="amount", to="total")]),
+        writer=OWNER,
+        organization_id=ORG,
+    )
+
+    await db.restore_deleted(
+        user_id, ledger["invoices"], invoice.id, organization_id=ORG
+    )
+
+    back = await db.get_row(
+        user_id, ledger["invoices"], row_id=invoice.id, organization_id=ORG
+    )
+    assert back is not None
+    assert (back.values["total"], back.manual_fields) == (3500, ["total"])
+
+
+async def test_a_restored_row_keeps_its_links_under_a_field_renamed_since(
+    user_id: str, ledger: dict[str, str]
+):
+    payment = await _payment(user_id)
+    await db.delete_rows(
+        user_id, "Payments", keys=["P-1"], writer=SYNC, organization_id=ORG
+    )
+    await db.change_schema(
+        user_id,
+        "Payments",
+        SchemaChange(rename_fields=[FieldRename(field="invoices", to="bills")]),
+        writer=OWNER,
+        organization_id=ORG,
+    )
+
+    await db.restore_deleted(
+        user_id, ledger["payments"], payment.id, organization_id=ORG
+    )
+
+    back = await db.get_row(
+        user_id, ledger["payments"], row_id=payment.id, organization_id=ORG
+    )
+    assert back is not None
+    assert back.values["bills"] == [
+        await _id(user_id, "INV-7"),
+        await _id(user_id, "INV-8"),
+    ]
+
+
+async def test_a_restored_row_takes_its_key_from_the_key_field_now(
+    user_id: str, ledger: dict[str, str]
+):
+    invoice = await db.get_row(user_id, "Invoices", key="INV-7", organization_id=ORG)
+    assert invoice is not None
+    await db.delete_rows(
+        user_id,
+        "Invoices",
+        keys=["INV-7"],
+        writer=SYNC,
+        with_children=True,
+        organization_id=ORG,
+    )
+    await db.change_schema(
+        user_id,
+        "Invoices",
+        SchemaChange(key_field="amount"),
+        writer=OWNER,
+        organization_id=ORG,
+    )
+
+    await db.restore_deleted(
+        user_id, ledger["invoices"], invoice.id, organization_id=ORG
+    )
+
+    back = await db.get_row(user_id, "Invoices", key="3400", organization_id=ORG)
+    assert back is not None and back.id == invoice.id
 
 
 async def _payment(user_id: str):

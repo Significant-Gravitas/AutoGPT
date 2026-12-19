@@ -16,6 +16,7 @@ import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graph
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import type { ResolvedPage } from "@/app/api/__generated__/models/resolvedPage";
 import { server } from "@/mocks/mock-server";
+import { FlagResolutionContext } from "@/services/feature-flags/flag-resolution";
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import {
   notifyManager,
@@ -43,19 +44,52 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
   }),
 }));
 
-const flags = vi.hoisted(() => ({ pages: false }));
-
-vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/services/feature-flags/use-get-flag")
-  >()),
-  useGetFlag: (flag: string) => flags.pages && flag === "pages",
-  useFlagStatus: () => ({ enabled: false, ready: true }),
+const flags = vi.hoisted(() => ({
+  // Undefined: the flags answer leaves the Pages flag out.
+  pages: false as boolean | undefined,
+  // The flags request answers once this settles.
+  answer: Promise.resolve(),
 }));
+
+// Flags are mocked at their one seam, so the real hooks decide when they are
+// known. Every flag but Pages answers with its default.
+vi.mock("@/services/feature-flags/flag-source", async () => {
+  const { useQuery } = await import("@tanstack/react-query");
+  return {
+    useFlagSource(key: string) {
+      const answer = useQuery({
+        queryKey: ["test-flags-answer"],
+        queryFn: () => flags.answer.then(() => true),
+      });
+      if (!answer.isSuccess) {
+        return { value: undefined, resolved: false, arrived: false };
+      }
+      if (key !== "pages") {
+        return { value: undefined, resolved: true, arrived: true };
+      }
+      return {
+        value: flags.pages,
+        resolved: flags.pages !== undefined,
+        arrived: true,
+      };
+    },
+  };
+});
 
 beforeEach(() => {
   flags.pages = false;
+  flags.answer = Promise.resolve();
 });
+
+// Holds the flags answer until the test releases it.
+function holdFlags() {
+  let release = () => {};
+  flags.answer = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  onTestFinished(() => release());
+  return release;
+}
 
 const GRAPH_ID = "graph-1";
 
@@ -135,7 +169,6 @@ function serveWorkflow(
         credentials_input_schema: { type: "object", properties: {} },
         has_external_trigger: false,
         trigger_setup_info: null,
-        has_sensitive_action: false,
         has_human_in_the_loop: false,
         recommended_schedule_cron: null,
       }),
@@ -191,16 +224,19 @@ function serveWorkflow(
   return release;
 }
 
-// Opened from the Library, so the URL names no tab or item yet.
-function renderWorkflowPage() {
+// Opened from the Library, so the URL names no tab or item yet. Without
+// `flagFallback` the flags' 5 s fallback never starts, so only an answer can open anything.
+function renderWorkflowPage({ flagFallback = true } = {}) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   const onUrlUpdate = vi.fn<(event: UrlUpdateEvent) => void>();
   render(
-    <NuqsTestingAdapter hasMemory onUrlUpdate={onUrlUpdate}>
-      <AgentLibraryPage />
-    </NuqsTestingAdapter>,
+    <FlagResolutionContext.Provider value={flagFallback}>
+      <NuqsTestingAdapter hasMemory onUrlUpdate={onUrlUpdate}>
+        <AgentLibraryPage />
+      </NuqsTestingAdapter>
+    </FlagResolutionContext.Provider>,
     { queryClient },
   );
 
@@ -306,3 +342,33 @@ test.each(ORDERS)(
     expect(page.openedInURL().item).toBeFalsy();
   },
 );
+
+test("a cold load whose tasks answer before the flags opens on the pinned page once the flag is on", async () => {
+  flags.pages = true;
+  const answerFlags = holdFlags();
+  serveWorkflow([makeRun("run-new", 1)], undefined, { pinnedPage: true });
+  const page = renderWorkflowPage();
+
+  await page.waitForAnswer("tasks");
+  expect(page.openedInURL().item).toBeFalsy();
+  answerFlags();
+
+  expect(await screen.findByTestId("page")).toBeDefined();
+  expect(page.openedInURL().item).toBeFalsy();
+});
+
+test("a cold load whose flags answer without the Pages flag opens on the latest task as soon as they land", async () => {
+  flags.pages = undefined;
+  const answerFlags = holdFlags();
+  serveWorkflow([makeRun("run-new", 1)], undefined, { pinnedPage: true });
+  // The fallback never fires, however slow the runner: the answer alone opens the task.
+  const page = renderWorkflowPage({ flagFallback: false });
+
+  await page.waitForAnswer("tasks");
+  expect(page.openedInURL().item).toBeFalsy();
+  answerFlags();
+
+  await waitFor(() =>
+    expect(page.openedInURL()).toEqual({ tab: "runs", item: "run-new" }),
+  );
+});

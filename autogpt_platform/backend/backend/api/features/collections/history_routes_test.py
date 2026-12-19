@@ -15,7 +15,7 @@ from prisma.models import AgentGraph, AgentGraphExecution
 
 from backend.api.rest_api import app as rest_app
 from backend.data.collections import db
-from backend.data.collections.model import FieldSpec, FieldType, workflow_writer
+from backend.data.collections.model import OWNER, FieldSpec, FieldType, workflow_writer
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer, acting_in
 
@@ -50,6 +50,7 @@ async def owner(server: SpinTestServer) -> dict[str, Any]:
             FieldSpec(name="amount", type=FieldType.NUMBER),
         ],
         key_field="invoice",
+        writer=OWNER,
         organization_id=ORG,
     )
     writer = workflow_writer(graph.id)

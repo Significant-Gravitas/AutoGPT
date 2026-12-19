@@ -12,13 +12,15 @@ import pytest
 from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from httpx import ASGITransport, AsyncClient
+from prisma.models import User
 
 from backend.api.features.pages import db as pages_db
 from backend.api.features.pages import sources as page_sources
 from backend.api.rest_api import app as rest_app
 from backend.data.collections import db
-from backend.data.collections.model import FieldSpec, FieldType, workflow_writer
-from backend.data.user import get_or_create_user
+from backend.data.collections.model import OWNER, FieldSpec, FieldType, workflow_writer
+from backend.data.collections.schema import SchemaChange
+from backend.data.user import get_or_create_user, get_user_by_id
 from backend.util.test import SpinTestServer, acting_in
 
 from . import filter_text, view_routes
@@ -50,6 +52,7 @@ async def deals(server: SpinTestServer) -> tuple[str, str, list[str]]:
             FieldSpec(name="amount", type=FieldType.NUMBER),
         ],
         key_field="deal",
+        writer=OWNER,
         organization_id=ORG,
     )
     written = await db.write_rows(
@@ -135,6 +138,51 @@ async def test_a_board_view_is_drawn_as_a_page_draws_it(
     assert [r["values"]["deal"] for r in columns["Won"]["rows"]] == ["Kestrel"]
 
 
+async def test_a_view_shows_its_times_in_the_owners_zone(
+    client: AsyncClient, deals: tuple[str, str, list[str]]
+) -> None:
+    user_id, collection_id, _ = deals
+    await db.change_schema(
+        user_id,
+        collection_id,
+        SchemaChange(add_fields=[FieldSpec(name="closes", type=FieldType.DATE)]),
+        writer=OWNER,
+        organization_id=ORG,
+    )
+    await User.prisma().update(where={"id": user_id}, data={"timezone": "Asia/Tokyo"})
+    get_user_by_id.cache_delete(user_id)
+
+    drawn = await client.post(
+        f"/api/collections/{collection_id}/views/resolve",
+        json={"view": {"name": "Cards", "kind": "cards"}},
+    )
+
+    assert drawn.status_code == 200, drawn.text
+    zones = {c["field"]: c.get("zone") for c in drawn.json()["card_fields"]}
+    assert (zones["stage"], zones["closes"]) == (None, "Asia/Tokyo")
+
+
+async def test_a_collection_with_no_fields_left_answers_400_not_500(
+    client: AsyncClient, deals: tuple[str, str, list[str]]
+) -> None:
+    user_id, collection_id, _ = deals
+    await db.change_schema(
+        user_id,
+        collection_id,
+        SchemaChange(remove_fields=["deal", "stage", "amount"]),
+        writer=OWNER,
+        organization_id=ORG,
+    )
+    base = f"/api/collections/{collection_id}/views"
+    cards = {"name": "Cards", "kind": "cards"}
+
+    drawn = await client.post(f"{base}/resolve", json={"view": cards})
+    added = await client.post(f"{base}/add-to-page", json={"view": cards})
+
+    assert (drawn.status_code, added.status_code) == (400, 400)
+    assert "no fields" in drawn.json()["detail"]
+
+
 async def test_chosen_rows_are_set_then_deleted(
     client: AsyncClient, deals: tuple[str, str, list[str]]
 ) -> None:
@@ -188,6 +236,7 @@ async def test_another_users_collection_answers_404(
         stranger.id,
         "Secrets",
         [FieldSpec(name="note", type=FieldType.TEXT)],
+        writer=OWNER,
         organization_id=ORG,
     )
 

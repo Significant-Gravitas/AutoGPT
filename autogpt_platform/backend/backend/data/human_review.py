@@ -8,6 +8,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Awaitable, Optional
 
+from prisma.bases import BasePendingHumanReview
 from prisma.enums import ReviewStatus
 from prisma.models import (
     AgentGraphExecution,
@@ -16,7 +17,11 @@ from prisma.models import (
     LibraryAgent,
     PendingHumanReview,
 )
-from prisma.types import PendingHumanReviewUpdateInput, PendingHumanReviewWhereInput
+from prisma.types import (
+    PendingHumanReviewCreateInput,
+    PendingHumanReviewUpdateInput,
+    PendingHumanReviewWhereInput,
+)
 from pydantic import BaseModel, ValidationError
 
 from backend.api.features.graph_executions.review.model import (
@@ -33,6 +38,7 @@ from backend.copilot.constants import (
     step_card_id,
 )
 from backend.data.execution import get_graph_execution_meta
+from backend.data.tenancy import tenancy_for_new_row
 from backend.notifications.review_alerts import sync_awaiting_review
 from backend.util.json import SafeJson
 from backend.util.models import Pagination
@@ -171,9 +177,12 @@ async def create_auto_approval_record(
     graph_exec_id, chat_session_id = _review_scope(graph_exec_id, chat_session_id)
     # A chat review's session is the caller's by construction (the review row
     # was looked up by userId); a graph execution is checked here.
-    if graph_exec_id is not None and not await get_graph_execution_meta(
-        user_id=user_id, execution_id=graph_exec_id
-    ):
+    run = (
+        await get_graph_execution_meta(user_id=user_id, execution_id=graph_exec_id)
+        if graph_exec_id is not None
+        else None
+    )
+    if graph_exec_id is not None and not run:
         raise ValueError(
             f"Graph execution {graph_exec_id} not found or doesn't belong to user {user_id}"
         )
@@ -182,24 +191,20 @@ async def create_auto_approval_record(
     assert scope_id
     auto_approve_key = get_auto_approve_key(scope_id, node_id)
 
-    await PendingHumanReview.prisma().upsert(
-        where={"nodeExecId": auto_approve_key},
-        data={
-            "create": {
-                "nodeExecId": auto_approve_key,
-                "userId": user_id,
-                **_scope_columns(
-                    graph_exec_id, graph_id, graph_version, chat_session_id
-                ),
-                "payload": SafeJson(payload),
-                "instructions": "Auto-approval record",
-                "editable": False,
-                "status": ReviewStatus.APPROVED,
-                "processed": True,
-                "reviewedAt": datetime.now(timezone.utc),
-            },
-            "update": {},  # Already exists, no update needed
+    await _find_or_create_review(
+        user_id,
+        {
+            "nodeExecId": auto_approve_key,
+            **_scope_columns(graph_exec_id, graph_id, graph_version, chat_session_id),
+            "payload": SafeJson(payload),
+            "instructions": "Auto-approval record",
+            "editable": False,
+            "status": ReviewStatus.APPROVED,
+            "processed": True,
+            "reviewedAt": datetime.now(timezone.utc),
         },
+        run.organization_id if run else None,
+        run.team_id if run else None,
     )
 
 
@@ -220,7 +225,8 @@ async def get_or_create_human_review(
     """
     Get existing review or create a new pending review entry.
 
-    Uses upsert with empty update to get existing or create new review in a single operation.
+    An existing review is returned as it is; a new one is written only when
+    there is none.
 
     Args:
         user_id: ID of the user who owns this review
@@ -241,29 +247,24 @@ async def get_or_create_human_review(
     try:
         logger.debug(f"Getting or creating review for node {node_exec_id}")
 
-        # Upsert - get existing or create new review
-        review = await PendingHumanReview.prisma().upsert(
-            where={"nodeExecId": node_exec_id},
-            data={
-                "create": {
-                    "userId": user_id,
-                    "nodeExecId": node_exec_id,
-                    **_scope_columns(
-                        graph_exec_id, graph_id, graph_version, chat_session_id
-                    ),
-                    "payload": SafeJson(input_data),
-                    "instructions": message,
-                    "editable": editable,
-                    "status": ReviewStatus.WAITING,
-                    **({"organizationId": organization_id} if organization_id else {}),
-                    **({"teamId": team_id} if team_id else {}),
-                },
-                "update": {},  # Do nothing on update - keep existing review as is
+        review, found = await _find_or_create_review(
+            user_id,
+            {
+                "nodeExecId": node_exec_id,
+                **_scope_columns(
+                    graph_exec_id, graph_id, graph_version, chat_session_id
+                ),
+                "payload": SafeJson(input_data),
+                "instructions": message,
+                "editable": editable,
+                "status": ReviewStatus.WAITING,
             },
+            organization_id,
+            team_id,
         )
 
         logger.info(
-            f"Review {'created' if review.createdAt == review.updatedAt else 'retrieved'} for node {node_exec_id} with status {review.status}"
+            f"Review {'retrieved' if found else 'created'} for node {node_exec_id} with status {review.status}"
         )
     except Exception as e:
         logger.error(
@@ -292,52 +293,41 @@ async def get_or_create_human_review(
         )
 
 
-async def record_gate_approval(
+async def _find_or_create_review(
     user_id: str,
-    node_exec_id: str,
-    graph_exec_id: str,
-    graph_id: str,
-    graph_version: int,
-    input_data: SafeJsonData,
-    block_name: str,
-    message: str,
-    organization_id: str | None = None,
-    team_id: str | None = None,
-) -> Optional[ReviewResult]:
-    """The chat's approval gate let this workflow step run: an approved row is
-    its record on the run page, and a re-run of the step finds it.
+    create: PendingHumanReviewCreateInput,
+    organization_id: str | None,
+    team_id: str | None,
+) -> tuple[PendingHumanReview, bool]:
+    """The review of ``create["nodeExecId"]`` as it stands, or a new one of
+    *user_id*'s written from *create*, and whether the read found it.
 
-    A decision already on the row stands; None means it is still waiting.
+    The org and team are resolved only for a new row, so finding one, as a
+    resumed run does, takes a single read. A row another call writes between
+    the read and the write stands as it is.
     """
+    node_exec_id = create["nodeExecId"]
+    review = await PendingHumanReview.prisma().find_unique(
+        where={"nodeExecId": node_exec_id}
+    )
+    if review is not None:
+        return review, True
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     review = await PendingHumanReview.prisma().upsert(
         where={"nodeExecId": node_exec_id},
         data={
             "create": {
+                **create,
                 "userId": user_id,
-                "nodeExecId": node_exec_id,
-                **_scope_columns(graph_exec_id, graph_id, graph_version, None),
-                "payload": SafeJson(input_data),
-                "instructions": block_name,
-                "editable": False,
-                "status": ReviewStatus.APPROVED,
-                "reviewMessage": message,
-                "processed": True,
-                "reviewedAt": datetime.now(timezone.utc),
-                **({"organizationId": organization_id} if organization_id else {}),
+                "organizationId": organization_id,
                 **({"teamId": team_id} if team_id else {}),
             },
             "update": {},
         },
     )
-    if review.status == ReviewStatus.WAITING:
-        return None
-    return ReviewResult(
-        data=review.payload,
-        status=review.status,
-        message=review.reviewMessage or "",
-        processed=review.processed,
-        node_exec_id=review.nodeExecId,
-    )
+    return review, False
 
 
 def _review_scope(
@@ -388,38 +378,6 @@ def _scope_columns(
         "graphId": graph_id,
         "graphVersion": graph_version,
     }
-
-
-async def get_pending_review_by_node_exec_id(
-    node_exec_id: str, user_id: str
-) -> Optional[PendingHumanReviewModel]:
-    """
-    Get a pending review by its node execution ID.
-
-    Args:
-        node_exec_id: The node execution ID to look up
-        user_id: User ID for authorization (only returns if review belongs to this user)
-
-    Returns:
-        The pending review if found and belongs to user, None otherwise
-    """
-    review = await PendingHumanReview.prisma().find_first(
-        where={
-            "nodeExecId": node_exec_id,
-            "userId": user_id,
-            "status": ReviewStatus.WAITING,
-        }
-    )
-
-    if not review:
-        return None
-
-    # Local import to avoid event loop conflicts in tests
-    from backend.data.execution import get_node_execution
-
-    node_exec = await get_node_execution(review.nodeExecId)
-    node_id = node_exec.node_id if node_exec else review.nodeExecId
-    return PendingHumanReviewModel.from_db(review, node_id=node_id)
 
 
 async def get_reviews_by_node_exec_ids(
@@ -503,6 +461,9 @@ async def get_reviews(
     graph_runs_only: bool = False,
     oldest_first: bool = False,
     steps_waiting_in_chat: bool = True,
+    graph_id: Optional[str] = None,
+    graph_exec_ids: Optional[list[str]] = None,
+    chat_expert_id: Optional[str] = None,
 ) -> tuple[list[PendingHumanReviewModel], Pagination]:
     """
     Get reviews for a user with pagination, optionally filtered by execution and status.
@@ -518,13 +479,29 @@ async def get_reviews(
         oldest_first: Order by creation ascending instead of newest first
         steps_waiting_in_chat: False leaves out a workflow step whose card waits
             in a chat, where the card already stands for it
+        graph_id: Optional graph to scope to
+        graph_exec_ids: Optional graph executions to scope to
+        chat_expert_id: Optional expert whose chats' reviews are also in scope,
+            beside those of graph_exec_ids
 
     Returns:
         List of reviews and pagination info
     """
-    where: PendingHumanReviewWhereInput = {"userId": user_id}
+    scope: PendingHumanReviewWhereInput = {}
     if graph_exec_id:
-        where["graphExecId"] = graph_exec_id
+        scope["graphExecId"] = graph_exec_id
+    if graph_id:
+        scope["graphId"] = graph_id
+    scopes: list[PendingHumanReviewWhereInput] = []
+    if graph_exec_ids is not None:
+        scopes.append({"graphExecId": {"in": graph_exec_ids}})
+    if chat_expert_id:
+        chats = await _chats_waiting_on(user_id, chat_expert_id)
+        scopes.append({"chatSessionId": {"in": chats}})
+    if scopes:
+        # An expert's approvals come from her runs or are asked in her chats.
+        scope["OR"] = scopes
+    where: PendingHumanReviewWhereInput = {"userId": user_id, **scope}
     if status:
         where["status"] = status
     if graph_runs_only:
@@ -537,7 +514,9 @@ async def get_reviews(
             {"OR": [{"organizationId": organization_id}, {"organizationId": None}]}
         ]
     # Left out before paging, so a page is never short of its size.
-    if not steps_waiting_in_chat and (in_chat := await _steps_waiting_in_chat(user_id)):
+    if not steps_waiting_in_chat and (
+        in_chat := await _steps_waiting_in_chat(user_id, scope)
+    ):
         where["nodeExecId"] = {"not_in": in_chat}
 
     total_count, _reviews = await asyncio.gather(
@@ -569,15 +548,24 @@ async def get_reviews(
 
 
 async def get_pending_reviews_for_user(
-    user_id: str, page: int = 1, page_size: int = 25
+    user_id: str,
+    page: int = 1,
+    page_size: int = 25,
+    graph_id: Optional[str] = None,
+    graph_exec_ids: Optional[list[str]] = None,
+    chat_expert_id: Optional[str] = None,
 ) -> list[PendingHumanReviewModel]:
-    """Get all pending reviews for a user with pagination."""
+    """Get all pending reviews for a user with pagination, optionally of one
+    graph or of some graph executions, scoped before the page is cut."""
     reviews, _ = await get_reviews(
         user_id=user_id,
         status=ReviewStatus.WAITING,
         page=page,
         page_size=page_size,
         steps_waiting_in_chat=False,
+        graph_id=graph_id,
+        graph_exec_ids=graph_exec_ids,
+        chat_expert_id=chat_expert_id,
     )
     return reviews
 
@@ -619,14 +607,18 @@ async def get_pending_reviews_for_chat_session(
     )
 
 
-async def _steps_waiting_in_chat(user_id: str) -> list[str]:
-    """A workflow step whose card waits in the chat is one decision: Home shows
-    the card, not the step's row as well."""
+async def _steps_waiting_in_chat(
+    user_id: str, scope: PendingHumanReviewWhereInput
+) -> list[str]:
+    """A workflow step whose card waits in the chat is one decision: a list
+    holding the card shows it, not the step's row as well. A list whose scope
+    leaves the card out (one workflow's) keeps the step."""
     cards = await PendingHumanReview.prisma().find_many(
         where={
             "userId": user_id,
             "status": ReviewStatus.WAITING,
             "nodeExecId": {"startswith": COPILOT_STEP_CARD_PREFIX},
+            **scope,
         }
     )
     return [step for card in cards if (step := _step_of(user_id, card))]
@@ -649,6 +641,20 @@ class _StepCard(BaseModel):
     """The part of a step card's payload that names its step."""
 
     workflow: _Step
+
+
+async def _chats_waiting_on(user_id: str, expert_id: str) -> list[str]:
+    # Found through the few waiting chat rows, not every chat she ever had.
+    waiting = await PendingHumanReview.prisma().find_many(
+        where={
+            "userId": user_id,
+            "status": ReviewStatus.WAITING,
+            "chatSessionId": {"not": None},
+        }
+    )
+    ids = list({row.chatSessionId for row in waiting if row.chatSessionId})
+    sessions = await _chat_sessions_for(user_id, ids)
+    return [session.id for session in sessions if session.expertId == expert_id]
 
 
 async def _enrich_pending_reviews(
@@ -943,13 +949,7 @@ async def cancel_pending_reviews_for_execution(graph_exec_id: str, user_id: str)
             f"Graph execution {graph_exec_id} not found or doesn't belong to user {user_id}"
         )
 
-    waiting = await PendingHumanReview.prisma().find_many(
-        where={
-            "graphExecId": graph_exec_id,
-            "userId": user_id,
-            "status": ReviewStatus.WAITING,
-        }
-    )
+    waiting = await get_waiting_review_ids_for_execution(graph_exec_id, user_id)
     result = await PendingHumanReview.prisma().update_many(
         where={
             "graphExecId": graph_exec_id,
@@ -967,14 +967,60 @@ async def cancel_pending_reviews_for_execution(graph_exec_id: str, user_id: str)
     if waiting:
         await PendingHumanReview.prisma().delete_many(
             where={
-                "nodeExecId": {
-                    "in": [step_card_id(user_id, r.nodeExecId) for r in waiting]
-                },
+                "nodeExecId": {"in": [step_card_id(user_id, s) for s in waiting]},
                 "userId": user_id,
             }
         )
     await sync_awaiting_review(user_id, graph_exec.graph_id)
     return result
+
+
+async def get_waiting_review_ids_for_execution(
+    graph_exec_id: str, user_id: str
+) -> list[str]:
+    """The node execution ids of one graph execution's waiting reviews."""
+    rows = await _WaitingReviewID.prisma().find_many(
+        where={
+            "graphExecId": graph_exec_id,
+            "userId": user_id,
+            "status": ReviewStatus.WAITING,
+        }
+    )
+    return [row.nodeExecId for row in rows]
+
+
+async def get_waiting_card_chat(node_exec_ids: list[str], user_id: str) -> str | None:
+    """The chat one of these reviews waits in, if any of them waits in a chat."""
+    if not node_exec_ids:
+        return None
+    cards = await _CardChat.prisma().find_many(
+        where={
+            "nodeExecId": {"in": node_exec_ids},
+            "userId": user_id,
+            "status": ReviewStatus.WAITING,
+        }
+    )
+    return next(
+        (
+            chat
+            for card in cards
+            if (chat := card.chatSessionId or legacy_chat_session_id(card.graphExecId))
+        ),
+        None,
+    )
+
+
+class _WaitingReviewID(BasePendingHumanReview):
+    """Prisma selects only the declared fields, so `payload` is never read."""
+
+    nodeExecId: str
+
+
+class _CardChat(BasePendingHumanReview):
+    """Prisma selects only the declared fields, so `payload` is never read."""
+
+    chatSessionId: Optional[str]
+    graphExecId: Optional[str]
 
 
 async def reopen_review(node_exec_id: str, user_id: str) -> int:

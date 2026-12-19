@@ -3,6 +3,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import {
   Popover,
   PopoverContent,
@@ -31,6 +32,7 @@ export function LinkCell({ column, row, label, readOnly, onSave }: Props) {
           key={ref.id}
           linked={ref}
           target={column.target}
+          disabled={cell.isWriting}
           onRemove={readOnly ? undefined : () => cell.remove(ref.id)}
         />
       ))}
@@ -48,6 +50,7 @@ export function LinkCell({ column, row, label, readOnly, onSave }: Props) {
               variant="ghost"
               shape="sharp"
               aria-label={`Choose ${label}`}
+              data-cell-control
             >
               {canAdd ? "Choose" : "Change"}
             </Button>
@@ -61,7 +64,9 @@ export function LinkCell({ column, row, label, readOnly, onSave }: Props) {
                 placeholder="Search"
                 loading={cell.isSearching}
               />
-              {cell.options.length ? (
+              {cell.isError ? (
+                <ErrorCard context="the rows to link" onRetry={cell.retry} />
+              ) : cell.options.length ? (
                 <ul className="flex flex-col">
                   {cell.options.map((option) => (
                     <li key={option.id}>
@@ -70,6 +75,7 @@ export function LinkCell({ column, row, label, readOnly, onSave }: Props) {
                         variant="ghost"
                         shape="sharp"
                         className="w-full justify-start"
+                        disabled={cell.isWriting}
                         onClick={() => cell.choose(option.id)}
                       >
                         {option.title}
@@ -90,13 +96,15 @@ export function LinkCell({ column, row, label, readOnly, onSave }: Props) {
   );
 }
 
-function LinkChip({
+export function LinkChip({
   linked,
   target,
+  disabled,
   onRemove,
 }: {
   linked: LinkRef;
   target: string | null | undefined;
+  disabled?: boolean;
   onRemove?: () => void;
 }) {
   return (
@@ -114,6 +122,7 @@ function LinkChip({
           variant="ghost"
           aria-label={`Remove ${linked.title}`}
           withTooltip={false}
+          disabled={disabled}
           onClick={onRemove}
         >
           <Icon icon={Cancel01Icon} size={12} />

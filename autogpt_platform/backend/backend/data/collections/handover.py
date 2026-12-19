@@ -8,6 +8,7 @@ from prisma.models import Collection
 
 from backend.data.db import execute_raw_with_schema
 
+from .fields import name_key
 from .model import MAX_NAME_CHARS
 
 logger = logging.getLogger(__name__)
@@ -37,7 +38,7 @@ async def hand_over(
         name = await _free_name(tx, organization_id, owner_id, collection.name)
         await Collection.prisma(tx).update(
             where={"id": collection.id},
-            data={"userId": owner_id, "name": name, "nameKey": name.casefold()},
+            data={"userId": owner_id, "name": name, "nameKey": name_key(name)},
         )
     ids = [c.id for c in collections]
     if ids:
@@ -99,7 +100,7 @@ async def _free_name(tx: Any, organization_id: str, owner_id: str, name: str) ->
         where={
             "organizationId": organization_id,
             "userId": owner_id,
-            "nameKey": candidate.casefold(),
+            "nameKey": name_key(candidate),
         }
     ):
         n += 1

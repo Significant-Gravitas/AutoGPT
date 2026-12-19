@@ -39,6 +39,9 @@ class PageEdit(BaseModel):
         None, max_length=64, description="A library workflow id."
     )
     unpin: bool = False
+    based_on: int | None = Field(
+        None, description="The revision the order was read from, refused once stale."
+    )
 
 
 @router.get("", operation_id="list_pages")
@@ -95,6 +98,7 @@ async def edit_page(
             page_id,
             title=edit.title,
             order=edit.order,
+            based_on=edit.based_on,
             organization_id=ctx.org_id,
         )
     return await service.read_page(ctx.user_id, page_id, organization_id=ctx.org_id)
@@ -105,10 +109,13 @@ async def remove_page_section(
     ctx: WriteContext,
     page_id: PageID,
     index: int = Path(ge=0, le=20),
+    based_on: int | None = Query(
+        None, description="The revision the index was read from, refused once stale."
+    ),
 ) -> ResolvedPage:
     await _require_flag(ctx.user_id)
     return await service.remove_section(
-        ctx.user_id, page_id, index, organization_id=ctx.org_id
+        ctx.user_id, page_id, index, based_on=based_on, organization_id=ctx.org_id
     )
 
 

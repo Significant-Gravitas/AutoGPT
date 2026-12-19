@@ -50,6 +50,40 @@ describe("transformDates", () => {
     }
   });
 
+  it("keeps a collection row's cells as stored and converts its timestamps", () => {
+    const row = {
+      updated_at: "2026-12-10T09:00:00Z",
+      values: { due: "2026-12-10T14:00:00Z", note: "2026-12-11T08:00:00Z" },
+      pending: { due: "2026-12-12T14:00:00Z" },
+      pending_from: { due: { writer: "otto", at: "2026-12-10T10:00:00Z" } },
+    };
+    const out = transformDates(row);
+
+    expect(out.values).toEqual(row.values);
+    expect(out.pending).toEqual(row.pending);
+    expect(out.updated_at).toBeInstanceOf(Date);
+    expect(out.pending_from.due.at).toBeInstanceOf(Date);
+  });
+
+  it("keeps what a row shows of other rows as the strings the server sent", () => {
+    const stamp = "2026-12-01T10:00:00Z";
+    const row = {
+      created_at: stamp,
+      links: { company: [{ id: "r2", title: stamp }] },
+      hops: { "company.since": stamp },
+      pending_from: { company: { writer: "otto", at: stamp, titles: [stamp] } },
+    };
+    const out = transformDates(row);
+    const searched = transformDates([{ id: "r2", title: stamp }]);
+
+    expect(out.links.company[0].title).toBe(stamp);
+    expect(out.hops["company.since"]).toBe(stamp);
+    expect(out.pending_from.company.titles).toEqual([stamp]);
+    expect(searched[0].title).toBe(stamp);
+    expect(out.created_at).toBeInstanceOf(Date);
+    expect(out.pending_from.company.at).toBeInstanceOf(Date);
+  });
+
   it("skips user payloads nested inside lists of executions", () => {
     const out = transformDates([
       {

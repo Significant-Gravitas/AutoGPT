@@ -3,6 +3,7 @@ values each write path records, the cap on both, and what a delete leaves."""
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from prisma.models import CollectionDeletedRow, CollectionRowChange
@@ -10,8 +11,9 @@ from prisma.models import CollectionDeletedRow, CollectionRowChange
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
-from . import db, history, notes, trash
+from . import db, history, links, notes, trash
 from .model import (
+    OWNER,
     CollectionError,
     CollectionNotFoundError,
     FieldSpec,
@@ -47,6 +49,7 @@ async def ledger(user_id: str) -> str:
             FieldSpec(name="memo", type=TEXT),
         ],
         key_field="invoice",
+        writer=OWNER,
         organization_id=ORG,
     )
     await db.write_rows(
@@ -106,6 +109,43 @@ async def test_each_write_path_records_its_kind_with_the_old_and_new_values(
     assert edited.revision > row.revision
 
 
+async def test_the_first_write_to_a_new_collection_names_its_rows_in_history(
+    user_id: str,
+):
+    written = await db.write_rows(
+        user_id, "Leads", [{"name": "Acme"}], writer=SYNC, organization_id=ORG
+    )
+
+    (created,) = await db.row_history(
+        user_id, written.collection.id, written.rows[0].id, organization_id=ORG
+    )
+    assert (created.kind, created.row_title) == ("created", "Acme")
+
+
+async def test_an_update_that_adds_the_first_text_field_names_its_row_in_history(
+    user_id: str,
+):
+    written = await db.write_rows(
+        user_id, "Deals", [{"amount": 900}], writer=SYNC, organization_id=ORG
+    )
+    row_id = written.rows[0].id
+
+    await db.update_row(
+        user_id,
+        "Deals",
+        {"name": "Acme"},
+        writer=SYNC,
+        row_id=row_id,
+        organization_id=ORG,
+    )
+
+    changed, created = await db.row_history(
+        user_id, written.collection.id, row_id, organization_id=ORG
+    )
+    assert (changed.kind, changed.row_title) == ("changed", "Acme")
+    assert created.row_title == "Untitled"
+
+
 async def test_keeping_my_value_records_kept_with_mine_and_the_declined_one(
     user_id: str, ledger: str
 ):
@@ -142,6 +182,36 @@ async def test_keeping_my_value_records_kept_with_mine_and_the_declined_one(
     newest = (await db.row_history(user_id, ledger, row.id, organization_id=ORG))[0]
     assert (newest.kind, newest.writer) == ("kept", "user")
     assert _values(newest) == {"amount": (340, 3700)}
+
+
+async def test_a_newer_empty_value_held_over_mine_is_recorded(
+    user_id: str, ledger: str
+):
+    row = await db.get_row(user_id, ledger, key="INV-7", organization_id=ORG)
+    assert row is not None
+    await db.edit_row(
+        user_id,
+        ledger,
+        row.id,
+        {"amount": 340},
+        based_on=row.revision,
+        organization_id=ORG,
+    )
+
+    held = await db.update_row(
+        user_id,
+        "Invoices",
+        {"amount": None},
+        writer=SYNC,
+        key="INV-7",
+        organization_id=ORG,
+    )
+
+    assert held.pending == {"amount": None}
+    recorded = await db.row_history(user_id, ledger, row.id, organization_id=ORG)
+    (newer,) = [c for c in recorded if c.kind == "held"]
+    assert newer.writer == SYNC
+    assert _values(newer) == {"amount": (340, None)}
 
 
 async def test_a_write_that_changes_nothing_records_nothing(user_id: str, ledger: str):
@@ -254,10 +324,15 @@ async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):
         "Companies",
         [FieldSpec(name="domain", type=TEXT), FieldSpec(name="name", type=TEXT)],
         key_field="domain",
+        writer=OWNER,
         organization_id=ORG,
     )
     await db.change_schema(
-        user_id, companies.id, SchemaChange(title_field="name"), organization_id=ORG
+        user_id,
+        companies.id,
+        SchemaChange(title_field="name"),
+        writer=OWNER,
+        organization_id=ORG,
     )
     await db.write_rows(
         user_id,
@@ -274,6 +349,7 @@ async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):
             FieldSpec(name="company", type=LINK, target=companies.id),
         ],
         key_field="deal",
+        writer=OWNER,
         organization_id=ORG,
     )
     await db.write_rows(
@@ -287,18 +363,122 @@ async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):
     assert deal is not None
 
     await db.delete_rows(
-        user_id, "Companies", keys=["tidewell.com"], writer=SYNC, organization_id=ORG
+        user_id,
+        "Companies",
+        keys=["tidewell.com"],
+        writer=SYNC,
+        session="chat-9",
+        organization_id=ORG,
     )
 
     cleared, created = await db.row_history(
         user_id, deals.id, deal.id, organization_id=ORG
     )
     assert (cleared.kind, cleared.writer) == ("link_cleared", SYNC)
+    assert cleared.session_id == "chat-9"
     assert _values(cleared) == {"company": ("Tidewell", None)}
     assert _values(created)["company"] == (None, "Tidewell")
     company_id = deal.values["company"]
     assert cleared.changes["company"].stored == StoredChange(old=company_id, new=None)
     assert created.changes["company"].stored == StoredChange(old=None, new=company_id)
+
+
+@pytest.mark.parametrize("meanwhile", [False, True], ids=["before", "meanwhile"])
+async def test_a_row_a_missing_link_adds_records_its_creation_once_with_its_formulas(
+    user_id: str, monkeypatch: pytest.MonkeyPatch, meanwhile: bool
+):
+    """*meanwhile*, the formula is added after the write read Companies and
+    before it adds the row."""
+    label = FieldSpec(name="label", type=TEXT, formula='domain & "!"')
+    companies = await db.create_collection(
+        user_id,
+        "Companies",
+        [FieldSpec(name="domain", type=TEXT), *([] if meanwhile else [label])],
+        key_field="domain",
+        writer=OWNER,
+        organization_id=ORG,
+    )
+    await db.create_collection(
+        user_id,
+        "Deals",
+        [
+            FieldSpec(name="deal", type=TEXT),
+            FieldSpec(name="company", type=LINK, target=companies.id),
+        ],
+        key_field="deal",
+        writer=OWNER,
+        organization_id=ORG,
+    )
+    real = links._collection
+    added: list[bool] = []
+
+    async def label_added_once_read(tx: Any, *args: Any) -> Any:
+        found = await real(tx, *args)
+        if meanwhile and found and found.id == companies.id and not added:
+            added.append(True)
+            add = SchemaChange(add_fields=[label])
+            await db.change_schema(
+                user_id, companies.id, add, writer=OWNER, organization_id=ORG
+            )
+        return found
+
+    monkeypatch.setattr(links, "_collection", label_added_once_read)
+    for deal in ("Annual plan", "Pilot"):
+        await db.write_rows(
+            user_id,
+            "Deals",
+            [{"deal": deal, "company": "acme.com"}],
+            writer=SYNC,
+            create_missing_links=True,
+            organization_id=ORG,
+        )
+
+    acme = await db.get_row(user_id, companies.id, key="acme.com", organization_id=ORG)
+    assert acme is not None
+    changes = await db.row_history(user_id, companies.id, acme.id, organization_id=ORG)
+    assert [(c.kind, c.writer, c.row_title) for c in changes] == [
+        ("created", SYNC, "acme.com")
+    ]
+    assert _values(changes[0])["label"] == (None, "acme.com!")
+
+
+async def test_a_row_a_missing_link_adds_carries_the_cause_of_the_write(user_id: str):
+    # A rule's loop guard rides on the cause; a row the write created must keep it.
+    companies = await db.create_collection(
+        user_id,
+        "Companies",
+        [FieldSpec(name="domain", type=TEXT)],
+        key_field="domain",
+        writer=OWNER,
+        organization_id=ORG,
+    )
+    await db.create_collection(
+        user_id,
+        "Deals",
+        [
+            FieldSpec(name="deal", type=TEXT),
+            FieldSpec(name="company", type=LINK, target=companies.id),
+        ],
+        key_field="deal",
+        writer=OWNER,
+        organization_id=ORG,
+    )
+    await db.write_rows(
+        user_id,
+        "Deals",
+        [{"deal": "Annual plan", "company": "acme.com"}],
+        writer=SYNC,
+        create_missing_links=True,
+        session="chat-7",
+        organization_id=ORG,
+    )
+
+    acme = await db.get_row(user_id, companies.id, key="acme.com", organization_id=ORG)
+    assert acme is not None
+    (created,) = await CollectionRowChange.prisma().find_many(
+        where={"rowId": acme.id, "kind": "created"}
+    )
+    assert created.sessionId == "chat-7"
 
 
 async def test_the_row_view_counts_and_lists_the_rows_linking_here(user_id: str):
@@ -307,6 +487,7 @@ async def test_the_row_view_counts_and_lists_the_rows_linking_here(user_id: str)
         "Invoices",
         [FieldSpec(name="invoice", type=TEXT)],
         key_field="invoice",
+        writer=OWNER,
         organization_id=ORG,
     )
     await db.write_rows(
@@ -323,6 +504,7 @@ async def test_the_row_view_counts_and_lists_the_rows_linking_here(user_id: str)
             FieldSpec(name="line", type=TEXT),
             FieldSpec(name="invoice", type=LINK, target=invoices.id, owns=True),
         ],
+        writer=OWNER,
         organization_id=ORG,
     )
     await db.write_rows(
@@ -362,6 +544,27 @@ async def test_the_row_view_counts_and_lists_the_rows_linking_here(user_id: str)
     assert sorted(r.values["line"] for r in page.rows) == ["Customs fee", "Freight"]
 
 
+async def test_a_row_named_by_id_is_read_even_with_a_key_its_collection_lacks(
+    user_id: str,
+):
+    notes = await db.create_collection(
+        user_id,
+        "Notes",
+        [FieldSpec(name="note", type=TEXT)],
+        writer=OWNER,
+        organization_id=ORG,
+    )
+    row = await db.add_row(
+        user_id, notes.id, {"note": "Call the bank"}, organization_id=ORG
+    )
+
+    detail = await db.row_detail(
+        user_id, notes.id, key="N-1", row_id=row.id, organization_id=ORG
+    )
+
+    assert detail is not None and detail.row.id == row.id
+
+
 async def test_notes_are_kept_newest_first_capped_and_only_the_owners(
     user_id: str, ledger: str, monkeypatch: pytest.MonkeyPatch
 ):
@@ -392,6 +595,10 @@ async def test_notes_are_kept_newest_first_capped_and_only_the_owners(
             author=SYNC,
             key="INV-7",
             organization_id=ORG,
+        )
+    with pytest.raises(CollectionError, match="NUL"):
+        await db.add_note(
+            user_id, "Invoices", "a\x00b", author=SYNC, key="INV-7", organization_id=ORG
         )
 
     stranger = await _user()

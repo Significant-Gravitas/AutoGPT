@@ -3,6 +3,7 @@ cells hold what it wrote, a run's rows undone where nothing changed them
 since, and the collection's history listed newest first by writer."""
 
 import uuid
+from typing import Any
 
 import pytest
 from prisma.models import (
@@ -10,20 +11,23 @@ from prisma.models import (
     AgentGraphExecution,
     CollectionDeletedRow,
     CollectionRow,
+    CollectionRowChange,
 )
 
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
-from . import db
+from . import db, history, undo
 from .model import (
     OTTO,
+    OWNER,
     CollectionError,
     FieldSpec,
     FieldType,
     expert_writer,
     workflow_writer,
 )
+from .schema import FieldRename, SchemaChange, TypeChange
 
 # The organization every collection and page here is made in.
 ORG = "org-pages-test"
@@ -65,6 +69,7 @@ async def deals(user_id: str, graph: str) -> str:
         "Companies",
         [FieldSpec(name="domain", type=TEXT)],
         key_field="domain",
+        writer=OWNER,
         organization_id=ORG,
     )
     created = await db.create_collection(
@@ -78,6 +83,7 @@ async def deals(user_id: str, graph: str) -> str:
             FieldSpec(name="weighted", type=NUMBER, formula="amount * 2"),
         ],
         key_field="deal",
+        writer=OWNER,
         organization_id=ORG,
     )
     await db.write_rows(
@@ -377,6 +383,324 @@ async def test_a_put_back_refuses_a_change_it_cannot_take_back(
 
     with pytest.raises(CollectionError, match="Only a change"):
         await db.put_back_change(user_id, deals, created.id, organization_id=ORG)
+
+
+async def test_a_change_to_a_field_renamed_since_is_put_back_under_its_new_name(
+    user_id: str, deals: str, graph: str
+):
+    await db.update_row(
+        user_id,
+        "Deals",
+        {"memo": "Typo?"},
+        writer=workflow_writer(graph),
+        key="Annual",
+        organization_id=ORG,
+    )
+    row = await db.get_row(user_id, "Deals", key="Annual", organization_id=ORG)
+    assert row is not None
+    (change, *_) = await db.row_history(user_id, deals, row.id, organization_id=ORG)
+    await db.change_schema(
+        user_id,
+        "Deals",
+        SchemaChange(rename_fields=[FieldRename(field="memo", to="note")]),
+        writer=OWNER,
+        organization_id=ORG,
+    )
+
+    put = await db.put_back_change(user_id, deals, change.id, organization_id=ORG)
+
+    assert (put.put_back, put.skipped) == (["note"], [])
+    assert put.row.values.get("note") is None
+
+
+async def test_a_put_back_refuses_a_value_its_field_no_longer_takes(
+    user_id: str, deals: str, graph: str
+):
+    writer = workflow_writer(graph)
+    await db.update_row(
+        user_id,
+        "Deals",
+        {"memo": "n/a"},
+        writer=writer,
+        key="Annual",
+        organization_id=ORG,
+    )
+    await db.update_row(
+        user_id,
+        "Deals",
+        {"memo": None},
+        writer=writer,
+        key="Annual",
+        organization_id=ORG,
+    )
+    row = await db.get_row(user_id, "Deals", key="Annual", organization_id=ORG)
+    assert row is not None
+    (cleared, *_) = await db.row_history(user_id, deals, row.id, organization_id=ORG)
+    await db.change_schema(
+        user_id,
+        "Deals",
+        SchemaChange(change_types=[TypeChange(field="memo", type=NUMBER)]),
+        writer=OWNER,
+        organization_id=ORG,
+    )
+
+    with pytest.raises(CollectionError, match="no longer fits"):
+        await db.put_back_change(user_id, deals, cleared.id, organization_id=ORG)
+    stored = await CollectionRow.prisma().find_unique(where={"id": row.id})
+    assert stored is not None and dict(stored.data).get("memo") is None
+
+
+async def test_undo_puts_back_a_runs_first_value_when_two_writes_share_a_moment(
+    user_id: str, deals: str, graph: str
+):
+    run = await _run(user_id, graph)
+    for amount in (1, 2):
+        await db.update_row(
+            user_id,
+            "Deals",
+            {"amount": amount},
+            writer=workflow_writer(graph),
+            key="Annual",
+            run=run,
+            organization_id=ORG,
+        )
+    first, second = await CollectionRowChange.prisma().find_many(
+        where={"runId": run}, order={"seq": "asc"}
+    )
+    # One moment for both, and ids that sort the later write first.
+    await CollectionRowChange.prisma().update(
+        where={"id": second.id},
+        data={"id": "0" + str(uuid.uuid4())[1:], "at": first.at},
+    )
+    await CollectionRowChange.prisma().update(
+        where={"id": first.id}, data={"id": "f" + str(uuid.uuid4())[1:]}
+    )
+
+    await db.undo_run(user_id, run, organization_id=ORG)
+
+    annual = await db.get_row(user_id, "Deals", key="Annual", organization_id=ORG)
+    assert annual is not None and annual.values["amount"] == 3400
+
+
+async def test_a_row_whose_history_lost_the_runs_first_change_is_left_as_it_is(
+    user_id: str, deals: str, graph: str, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(history, "MAX_CHANGES_PER_ROW", 3)
+    monkeypatch.setattr(undo, "MAX_CHANGES_PER_ROW", 3)
+    run = await _run(user_id, graph)
+    for amount in (1, 2, 3, 4):
+        await db.update_row(
+            user_id,
+            "Deals",
+            {"amount": amount},
+            writer=workflow_writer(graph),
+            key="Annual",
+            run=run,
+            organization_id=ORG,
+        )
+
+    listed = await db.run_writes(user_id, run)
+    undone = await db.undo_run(user_id, run, organization_id=ORG)
+
+    assert [(w.row_title, w.undoable) for w in listed.rows] == [("Annual", False)]
+    assert (undone.put_back, undone.skipped) == (0, 1)
+    annual = await db.get_row(user_id, "Deals", key="Annual", organization_id=ORG)
+    assert annual is not None and annual.values["amount"] == 4
+
+
+async def test_an_edit_that_lands_as_an_undo_starts_keeps_its_row(
+    user_id: str, deals: str, graph: str, monkeypatch: pytest.MonkeyPatch
+):
+    run = await _run(user_id, graph)
+    await db.write_rows(
+        user_id,
+        "Deals",
+        [{"deal": "Upsell"}],
+        writer=workflow_writer(graph),
+        run=run,
+        organization_id=ORG,
+    )
+    upsell = await db.get_row(user_id, "Deals", key="Upsell", organization_id=ORG)
+    assert upsell is not None
+    collections = undo.run_collections
+
+    async def then_an_edit(tx: Any, user: str, run_id: str) -> set[str]:
+        found = await collections(tx, user, run_id)
+        await db.edit_row(
+            user,
+            deals,
+            upsell.id,
+            {"memo": "Mine"},
+            based_on=upsell.revision,
+            organization_id=ORG,
+        )
+        return found
+
+    monkeypatch.setattr(undo, "run_collections", then_an_edit)
+
+    undone = await db.undo_run(user_id, run, organization_id=ORG)
+
+    assert (undone.deleted, undone.skipped) == (0, 1)
+    kept = await db.get_row(user_id, "Deals", key="Upsell", organization_id=ORG)
+    assert kept is not None and kept.values["memo"] == "Mine"
+
+
+async def test_undo_leaves_a_row_it_added_once_the_owner_adds_rows_under_it(
+    user_id: str, graph: str
+):
+    await db.create_collection(
+        user_id,
+        "Invoices",
+        [FieldSpec(name="invoice", type=TEXT)],
+        key_field="invoice",
+        writer=OWNER,
+        organization_id=ORG,
+    )
+    await db.create_collection(
+        user_id,
+        "Lines",
+        [
+            FieldSpec(name="line", type=TEXT),
+            FieldSpec(name="invoice", type=LINK, target="Invoices", owns=True),
+        ],
+        key_field="line",
+        writer=OWNER,
+        organization_id=ORG,
+    )
+    run = await _run(user_id, graph)
+    writer = workflow_writer(graph)
+    await db.write_rows(
+        user_id,
+        "Invoices",
+        [{"invoice": "INV-9"}, {"invoice": "INV-10"}],
+        writer=writer,
+        run=run,
+        organization_id=ORG,
+    )
+    await db.write_rows(
+        user_id,
+        "Lines",
+        [{"line": "Customs", "invoice": "INV-10"}],
+        writer=writer,
+        run=run,
+        organization_id=ORG,
+    )
+    await db.add_row(
+        user_id, "Lines", {"line": "Freight", "invoice": "INV-9"}, organization_id=ORG
+    )
+
+    undone = await db.undo_run(user_id, run, organization_id=ORG)
+
+    assert (undone.deleted, undone.skipped) == (2, 1)
+    assert (
+        await db.get_row(user_id, "Invoices", key="INV-9", organization_id=ORG)
+        is not None
+    )
+    assert (
+        await db.get_row(user_id, "Lines", key="Freight", organization_id=ORG)
+        is not None
+    )
+    assert (
+        await db.get_row(user_id, "Invoices", key="INV-10", organization_id=ORG) is None
+    )
+    assert (
+        await db.get_row(user_id, "Lines", key="Customs", organization_id=ORG) is None
+    )
+
+
+async def test_undo_restores_a_row_the_run_changed_then_deleted_as_it_was(
+    user_id: str, deals: str, graph: str
+):
+    run = await _run(user_id, graph)
+    writer = workflow_writer(graph)
+    await db.update_row(
+        user_id,
+        "Deals",
+        {"amount": 600},
+        writer=writer,
+        key="Renewal",
+        run=run,
+        organization_id=ORG,
+    )
+    await db.delete_rows(
+        user_id, "Deals", keys=["Renewal"], writer=writer, run=run, organization_id=ORG
+    )
+
+    undone = await db.undo_run(user_id, run, organization_id=ORG)
+
+    assert (undone.restored, undone.put_back) == (1, 0)
+    renewal = await db.get_row(user_id, "Deals", key="Renewal", organization_id=ORG)
+    assert renewal is not None and renewal.values["amount"] == 500
+
+
+async def test_undo_leaves_out_a_link_to_a_row_deleted_since_and_puts_back_the_rest(
+    user_id: str, deals: str, graph: str
+):
+    run = await _run(user_id, graph)
+    await db.update_row(
+        user_id,
+        "Deals",
+        {"company": "oko.studio", "amount": 1},
+        writer=workflow_writer(graph),
+        key="Annual",
+        run=run,
+        organization_id=ORG,
+    )
+    await db.delete_rows(
+        user_id, "Companies", keys=["tidewell.com"], writer=OTTO, organization_id=ORG
+    )
+
+    undone = await db.undo_run(user_id, run, organization_id=ORG)
+
+    oko = await db.get_row(user_id, "Companies", key="oko.studio", organization_id=ORG)
+    annual = await db.get_row(user_id, "Deals", key="Annual", organization_id=ORG)
+    assert oko is not None and annual is not None
+    assert undone.put_back == 1
+    assert (annual.values["company"], annual.values["amount"]) == (oko.id, 3400)
+
+
+async def test_undo_puts_back_under_a_field_renamed_since_and_skips_one_removed(
+    user_id: str, deals: str, graph: str
+):
+    writer = workflow_writer(graph)
+    await db.update_row(
+        user_id,
+        "Deals",
+        {"memo": "Draft"},
+        writer=writer,
+        key="Annual",
+        organization_id=ORG,
+    )
+    run = await _run(user_id, graph)
+    await db.update_row(
+        user_id,
+        "Deals",
+        {"memo": None, "amount": 1},
+        writer=writer,
+        key="Annual",
+        run=run,
+        organization_id=ORG,
+    )
+    await db.change_schema(
+        user_id,
+        "Deals",
+        SchemaChange(
+            remove_fields=["memo"],
+            rename_fields=[FieldRename(field="amount", to="total")],
+        ),
+        writer=OWNER,
+        organization_id=ORG,
+    )
+
+    undone = await db.undo_run(user_id, run, organization_id=ORG)
+
+    annual = await db.get_row(user_id, "Deals", key="Annual", organization_id=ORG)
+    assert annual is not None
+    stored = await CollectionRow.prisma().find_unique(where={"id": annual.id})
+    assert stored is not None and undone.put_back == 1
+    data, source = dict(stored.data), dict(stored.sourceData)
+    assert "memo" not in data and "memo" not in source and "amount" not in data
+    assert data["total"] == 3400
 
 
 async def _run(user_id: str, graph: str) -> str:

@@ -10,7 +10,9 @@ from backend.data.db import query_raw_with_schema, transaction
 from backend.util.exceptions import NotFoundError
 from backend.util.json import SafeJson
 
+# Documented in docs/platform/rate-limits.md: update it with any change here.
 MAX_PAGES_PER_USER = 50
+MAX_SUGGESTED_WORKFLOWS = 5
 
 
 class StaleRevisionError(ValueError):
@@ -67,11 +69,12 @@ async def repeated_workflows(
         for page in await list_pages(user_id, organization_id=organization_id)
         for ref in _page_workflows(page)
     }
+    # Capped after the filter: five shown workflows must not hide a sixth that isn't.
     return [
         RepeatedWorkflow.model_validate(row)
         for row in rows
         if row["library_agent_id"] not in shown
-    ]
+    ][:MAX_SUGGESTED_WORKFLOWS]
 
 
 # Reads come from view_agent_output's READ events; runs are the ones a person or
@@ -102,7 +105,6 @@ JOIN {schema_prefix}"AgentGraph" g
 GROUP BY uses.library_agent_id, library."name", g."name"
 HAVING SUM(uses.reads) + SUM(uses.runs) >= $3
 ORDER BY SUM(uses.reads) + SUM(uses.runs) DESC
-LIMIT 5
 """
 
 
@@ -173,27 +175,41 @@ async def save_page_design(
     current = await get_page(user_id, page_id, organization_id=organization_id)
     if current is None:
         raise NotFoundError(f"Page #{page_id} not found")
-    updated = await Page.prisma().update_many(
-        where={
-            "id": page_id,
-            "userId": user_id,
-            "organizationId": organization_id,
-            "revision": based_on,
-        },
-        data={
-            "title": title,
-            "design": SafeJson(design),
-            "previousDesign": SafeJson(current.design),
-            "revision": {"increment": 1},
-        },
-    )
-    if updated == 0:
+    # The design kept as the previous one must be revision based_on's, not an older read.
+    if current.revision != based_on:
         raise StaleRevisionError(
             f"This page changed since revision {based_on}; it is at revision {current.revision} now"
         )
-    saved = await get_page(user_id, page_id, organization_id=organization_id)
-    assert saved is not None
-    return saved
+    async with transaction() as tx:
+        updated = await Page.prisma(tx).update_many(
+            where={
+                "id": page_id,
+                "userId": user_id,
+                "organizationId": organization_id,
+                "revision": based_on,
+            },
+            data={
+                "title": title,
+                "design": SafeJson(design),
+                "previousDesign": SafeJson(current.design),
+                "revision": {"increment": 1},
+            },
+        )
+        # The update locks the row until commit, so this reads the revision it wrote.
+        row = (
+            await Page.prisma(tx).find_first(
+                where={
+                    "id": page_id,
+                    "userId": user_id,
+                    "organizationId": organization_id,
+                }
+            )
+            if updated
+            else None
+        )
+    if row is None:
+        raise StaleRevisionError(f"This page changed since revision {based_on}")
+    return _record(row)
 
 
 async def restore_previous(

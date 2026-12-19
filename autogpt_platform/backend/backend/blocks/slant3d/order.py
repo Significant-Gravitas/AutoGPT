@@ -34,7 +34,6 @@ class Slant3DCreateOrderBlock(Slant3DBlockBase):
                     "data": {"publicId": "SLANT_1234567890"}
                 },
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 

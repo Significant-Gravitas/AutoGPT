@@ -32,6 +32,7 @@ import {
   MISTAKE_PART_TYPE,
   WORK_CHECK_PART_TYPE,
 } from "../../FeedbackPrompts/helpers";
+import { CopilotChatActionsContext } from "../../CopilotChatActionsProvider/useCopilotChatActions";
 import { InterviewSurfaceContext } from "../InterviewSurfaceContext";
 import { InterviewPlainText } from "./InterviewPlainText";
 import { WorkspaceLink, WorkspaceLinksContext } from "./WorkspaceLink";
@@ -39,7 +40,9 @@ import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import {
   extractPageArtifacts,
   pageLinkID,
+  pagesOpenIn,
   resolvePageLinks,
+  unlinkPages,
 } from "../pageLinks";
 import { PageLink } from "./PageLink";
 import { ReasoningCollapse } from "./ReasoningCollapse";
@@ -100,8 +103,11 @@ function TextWithArtifactCards({
   fileUrlBuilder?: (fileId: string) => string;
   readOnly?: boolean;
 }) {
-  // A shared chat's reader can't open the owner's pages, so links stay links.
-  const withPages = useGetFlag(Flag.PAGES) && !readOnly;
+  // A shared chat's reader can't open the owner's pages, so a page link is its text.
+  const pagesOpen = pagesOpenIn(
+    useContext(CopilotChatActionsContext)?.chatSurface,
+  );
+  const withPages = useGetFlag(Flag.PAGES) && pagesOpen && !readOnly;
   // A settled part's text never changes, so this only re-runs for the part
   // that is streaming.
   const artifacts = useMemo(() => {
@@ -111,9 +117,10 @@ function TextWithArtifactCards({
   }, [text, fileUrlBuilder, withPages]);
   const resolved = useMemo(() => {
     const withFiles = resolveWorkspaceUrls(text, fileUrlBuilder);
+    if (!pagesOpen) return unlinkPages(withFiles);
     if (!withPages) return withFiles;
     return resolvePageLinks(withFiles);
-  }, [text, fileUrlBuilder, withPages]);
+  }, [text, fileUrlBuilder, withPages, pagesOpen]);
 
   // Text reads first, with the artifact cards trailing.
   return (

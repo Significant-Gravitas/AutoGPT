@@ -8,6 +8,7 @@ import pytest
 
 from backend.data.collections import db as collections_db
 from backend.data.collections.model import (
+    OWNER,
     FieldSpec,
     FieldType,
     RowQuery,
@@ -61,6 +62,7 @@ async def invoices(server: SpinTestServer) -> tuple[str, str]:
             FieldSpec(name="due", type=FieldType.DATE),
         ],
         key_field="invoice",
+        writer=OWNER,
         organization_id=ORG,
     )
     await collections_db.write_rows(
@@ -142,6 +144,36 @@ async def test_a_bar_one_query_cant_list_has_no_drill(invoices: tuple[str, str])
     assert [d is None for d in by_month.drills] == [True, True, False]
     assert isinstance(by_status, PageCollectionChart)
     assert by_status.drills and all(d is not None for d in by_status.drills)
+
+
+async def test_a_day_left_off_an_average_chart_takes_its_drill_with_it(
+    invoices: tuple[str, str],
+):
+    user_id, collection = invoices
+    # No amount, so the 20th has no average to plot.
+    await collections_db.write_rows(
+        user_id,
+        "Invoices",
+        [{"invoice": "INV-6", "due": "2026-11-20"}],
+        writer=workflow_writer("graph-billing"),
+        organization_id=ORG,
+    )
+
+    (by_day,) = await _resolve(
+        user_id,
+        collection,
+        [_chart("due", bucket="day", value="average", value_field="amount")],
+    )
+
+    assert isinstance(by_day, PageCollectionChart) and by_day.block is not None
+    assert len(by_day.block.x_labels) == len(by_day.drills) == 5
+    assert await _found(user_id, collection, by_day.drills) == [
+        ["INV-1"],
+        ["INV-2"],
+        ["INV-3"],
+        ["INV-4"],
+        ["INV-5"],
+    ]
 
 
 def _chart(group: str, **extra: object) -> dict[str, object]:

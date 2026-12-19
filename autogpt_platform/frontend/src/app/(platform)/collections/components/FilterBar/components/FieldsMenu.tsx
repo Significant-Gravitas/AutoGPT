@@ -18,15 +18,17 @@ interface Props {
 
 /** Which fields this view shows; a field added later shows until hidden. */
 export function FieldsMenu({ columns, hidden, onChange }: Props) {
-  const shown = columns.length - hidden.length;
+  // A name the collection no longer has, as after a rename, hides nothing.
+  const kept = hidden.filter((h) => columns.some((c) => c.field === h));
+  const shown = columns.length - kept.length;
   function toggle(field: string, on: boolean) {
-    onChange(on ? hidden.filter((h) => h !== field) : [...hidden, field]);
+    onChange(on ? kept.filter((h) => h !== field) : [...kept, field]);
   }
   return (
     <Popover>
       <PopoverTrigger asChild>
         <Button size="xs" shape="sharp" variant="ghost">
-          {hidden.length ? `Fields: ${shown} of ${columns.length}` : "Fields"}
+          {kept.length ? `Fields: ${shown} of ${columns.length}` : "Fields"}
         </Button>
       </PopoverTrigger>
       <PopoverContent

@@ -9,8 +9,9 @@ from prisma.models import Collection, CollectionDeletedRow, CollectionRow
 from backend.util.json import SafeJson
 
 from . import computed, history, links, titles, trash
-from .fields import FieldSet, coerce, stored_fields
+from .fields import FieldSet, coerce, key_text, stored_fields
 from .model import OWNER, CollectionError, FieldType, RowNotFoundError
+from .rule_model import TAKE_BACK
 from .undo_model import RestoreResult
 
 
@@ -24,12 +25,19 @@ async def restore(
     if kept[0].collectionId != locked.id:
         raise RowNotFoundError(f"'{locked.name}' has no deleted row with id '{row_id}'")
     owners = await titles.collections_by_id(user_id, {k.collectionId for k in kept}, tx)
-    await _refuse_taken_keys(tx, kept, owners)
+    keys = {
+        k.id: _key(k, owners[k.collectionId]) for k in kept if k.collectionId in owners
+    }
+    await _refuse_taken_keys(tx, kept, owners, keys)
     ids = {k.id for k in kept}
     alive = ids | await _live(tx, user_id, _linked_ids(kept, owners))
     restored = [
         await _insert(
-            tx, k, FieldSet(stored_fields(owners[k.collectionId].fields)), alive
+            tx,
+            k,
+            FieldSet(stored_fields(owners[k.collectionId].fields)),
+            alive,
+            keys[k.id],
         )
         for k in kept
         if k.collectionId in owners
@@ -46,7 +54,7 @@ async def restore(
             writer=OWNER,
             record=False,
         )
-    await links.refresh_readers_of(tx, user_id, ids, writer=OWNER)
+    await links.refresh_readers_of(tx, user_id, ids, writer=OWNER, cause=TAKE_BACK)
     for row in await CollectionRow.prisma(tx).find_many(
         where={"id": {"in": [r.id for r in restored]}}
     ):
@@ -62,25 +70,42 @@ async def restore(
     )
 
 
+def _key(kept: CollectionDeletedRow, owner: Collection) -> str | None:
+    """The row's key under the collection's key field now, which may not be the
+    field it was deleted under."""
+    if not owner.keyField:
+        return None
+    fields = FieldSet(stored_fields(owner.fields))
+    return key_text(_fit(fields, _dict(kept.data), set()).get(owner.keyField))
+
+
 async def _refuse_taken_keys(
-    tx: Any, kept: list[CollectionDeletedRow], owners: dict[str, Collection]
+    tx: Any,
+    kept: list[CollectionDeletedRow],
+    owners: dict[str, Collection],
+    keys: dict[str, str | None],
 ) -> None:
     for k in kept:
-        if k.key is None or k.collectionId not in owners:
+        key = keys.get(k.id)
+        if key is None:
             continue
         clash = await CollectionRow.prisma(tx).find_first(
-            where={"collectionId": k.collectionId, "key": k.key}
+            where={"collectionId": k.collectionId, "key": key}
         )
         if clash is not None:
             owner = owners[k.collectionId]
             raise CollectionError(
-                f"'{owner.name}' has a row with {owner.keyField} '{k.key}' again, so "
+                f"'{owner.name}' has a row with {owner.keyField} '{key}' again, so "
                 f"'{k.rowTitle}' can't come back; rename or delete that row first"
             )
 
 
 async def _insert(
-    tx: Any, kept: CollectionDeletedRow, fields: FieldSet, alive: set[str]
+    tx: Any,
+    kept: CollectionDeletedRow,
+    fields: FieldSet,
+    alive: set[str],
+    key: str | None,
 ) -> CollectionRow:
     data = _fit(fields, _dict(kept.data), alive)
     pending = _fit(fields, _dict(kept.pending), alive)
@@ -101,13 +126,17 @@ async def _insert(
             "id": kept.id,
             "collectionId": kept.collectionId,
             "userId": kept.userId,
-            "key": kept.key,
+            "key": key,
             "writeId": None if taken else kept.writeId,
             "data": SafeJson(data),
             "sourceData": SafeJson(_known(fields, _dict(kept.sourceData))),
             "pending": SafeJson(pending),
             "pendingFrom": SafeJson(held_from),
-            "manualFields": [m for m in kept.manualFields if m in data],
+            "manualFields": [
+                f.name
+                for m in kept.manualFields
+                if (f := fields.find(m)) and f.name in data
+            ],
             "writtenBy": kept.writtenBy,
             "revision": kept.revision + 1,
             "createdAt": kept.createdAt,
@@ -121,6 +150,10 @@ def _fit(fields: FieldSet, values: dict[str, Any], alive: set[str]) -> dict[str,
     for name, value in values.items():
         field = fields.find(name)
         if field is None or field.formula:
+            continue
+        # A cleared cell stays cleared, with the protection or proposal it carries.
+        if value is None:
+            fitted[field.name] = None
             continue
         try:
             typed = coerce(field, value)
@@ -201,9 +234,13 @@ def _linked_ids(
     for k in kept:
         if k.collectionId not in owners:
             continue
-        data = _dict(k.data)
-        for field in FieldSet(stored_fields(owners[k.collectionId].fields)).links():
-            linked.update(_ids(data.get(field.name)))
+        fields = FieldSet(stored_fields(owners[k.collectionId].fields))
+        # Under the names the fields had then, as _fit reads them, held ones too.
+        for values in (_dict(k.data), _dict(k.pending)):
+            for name, value in values.items():
+                field = fields.find(name)
+                if field is not None and field.type is FieldType.LINK:
+                    linked.update(_ids(value))
     return linked
 
 

@@ -202,6 +202,8 @@ class TestOrgDbCreateOrg:
         self.prisma.organizationprofile.create = AsyncMock()
         self.prisma.organizationseatassignment.create = AsyncMock()
         self.prisma.orgbalance.create = AsyncMock()
+        # The creator holds no admin's grant, so nothing switches the org on.
+        self.prisma.orgaccessgrant.find_unique = AsyncMock(return_value=None)
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
         mocker.patch(
             "backend.api.features.orgs.db.transaction",
@@ -699,6 +701,7 @@ class TestOrgDbTransferOwnership:
     @pytest.fixture(autouse=True)
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
+        self.prisma.execute_raw = AsyncMock()
         self.prisma.orgmember.update_many = AsyncMock(return_value=1)
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
         mocker.patch(
@@ -712,12 +715,23 @@ class TestOrgDbTransferOwnership:
 
         await transfer_ownership(ORG_ID, USER_ID, OTHER_USER_ID)
 
+        # The transaction first takes both owners' account locks, in id order.
+        locks = [call.args[1:] for call in self.prisma.execute_raw.await_args_list]
+        assert locks == [
+            (),
+            *sorted(
+                [(f"org-memberships:{USER_ID}",), (f"org-memberships:{OTHER_USER_ID}",)]
+            ),
+        ]
+        # Then the held ownership is released, the old owner staying an admin,
+        # and the new owner promoted, in that order, so the one-owner index
+        # never holds two owners.
         assert [
             c.kwargs for c in self.prisma.orgmember.update_many.await_args_list
         ] == [
             {
                 "where": {"orgId": ORG_ID, "userId": USER_ID, "isOwner": True},
-                "data": {"isOwner": False},
+                "data": {"isOwner": False, "isAdmin": True},
             },
             {
                 "where": {"orgId": ORG_ID, "userId": OTHER_USER_ID},
@@ -2972,6 +2986,7 @@ class TestPRReviewBugs:
         self.prisma.organizationprofile.create = AsyncMock()
         self.prisma.organizationseatassignment.create = AsyncMock()
         self.prisma.orgbalance.create = AsyncMock()
+        self.prisma.orgaccessgrant.find_unique = AsyncMock(return_value=None)
 
         await create_org(name="Test", slug="test", user_id=USER_ID)
 

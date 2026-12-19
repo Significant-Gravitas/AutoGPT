@@ -19,6 +19,7 @@ from prisma.models import (
 
 from backend.api.features.collections import routes
 from backend.api.features.collections import routes as collection_routes
+from backend.api.features.collections import rule_routes
 from backend.api.features.orgs.db import get_user_default_team, remove_org_member
 from backend.api.features.pages import db as pages_db
 from backend.api.features.pages import routes as page_routes
@@ -28,6 +29,7 @@ from backend.api.rest_api import app as rest_app
 from backend.blocks import collections as collection_blocks
 from backend.copilot.constants import COPILOT_SESSION_PREFIX
 from backend.copilot.model import create_chat_session
+from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.tools import collections_tool
 from backend.data.execution import ExecutionContext
 from backend.data.user import get_or_create_user
@@ -55,7 +57,7 @@ async def test_a_collection_is_found_only_in_the_organization_it_was_made_in(
     user_id: str,
 ):
     made = await db.create_collection(
-        user_id, "Invoices", INVOICE_NO, organization_id=HARBOUR
+        user_id, "Invoices", INVOICE_NO, organization_id=HARBOUR, writer=OWNER
     )
 
     elsewhere = await db.get_collection(user_id, made.id, organization_id=NORDKAI)
@@ -79,7 +81,7 @@ async def test_another_organizations_collection_answers_404_through_the_routes(
     user_id: str, monkeypatch: pytest.MonkeyPatch
 ):
     made = await db.create_collection(
-        user_id, "Invoices", INVOICE_NO, organization_id=HARBOUR
+        user_id, "Invoices", INVOICE_NO, organization_id=HARBOUR, writer=OWNER
     )
     app = fastapi.FastAPI(exception_handlers=rest_app.exception_handlers)
     app.include_router(routes.router, prefix="/api")
@@ -103,6 +105,42 @@ async def test_another_organizations_collection_answers_404_through_the_routes(
 
     assert refused.status_code == 404
     assert allowed.status_code == 200
+
+
+async def test_a_rule_refuses_a_workflow_from_another_of_its_creators_organizations(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    made = await db.create_collection(
+        user_id, "Invoices", INVOICE_NO, organization_id=HARBOUR, writer=OWNER
+    )
+    await join_org(user_id, HARBOUR)
+    await join_org(user_id, NORDKAI)
+    workflow = await _workflow(user_id, organization_id=NORDKAI)
+    app = fastapi.FastAPI(exception_handlers=rest_app.exception_handlers)
+    app.include_router(rule_routes.router, prefix="/api")
+    app.dependency_overrides[get_jwt_payload] = lambda: {
+        "sub": user_id,
+        "role": "user",
+        "email": "priya@example.com",
+    }
+    app.dependency_overrides[get_request_context] = acting_in(HARBOUR)
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    monkeypatch.setattr(rule_routes, "is_feature_enabled", _enabled)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as http:
+        refused = await http.post(
+            f"/api/collections/{made.id}/rules",
+            json={
+                "name": "Welcome",
+                "event": "row_added",
+                "workflow": workflow.library_agent_id,
+            },
+        )
+
+    assert refused.status_code == 400
+    assert "is in another organization" in refused.json()["detail"]
+    assert await CollectionRule.prisma().count(where={"collectionId": made.id}) == 0
 
 
 async def test_a_page_is_found_only_in_the_organization_it_was_made_in(user_id: str):
@@ -155,7 +193,12 @@ async def test_a_workflow_run_reads_only_its_own_organizations_collections(
     user_id: str, monkeypatch: pytest.MonkeyPatch
 ):
     made = await db.create_collection(
-        user_id, "Invoices", INVOICE_NO, key_field="invoice_no", organization_id=HARBOUR
+        user_id,
+        "Invoices",
+        INVOICE_NO,
+        key_field="invoice_no",
+        organization_id=HARBOUR,
+        writer=OWNER,
     )
     await db.write_rows(
         user_id,
@@ -191,7 +234,9 @@ async def test_a_workflow_run_reads_only_its_own_organizations_collections(
 async def test_otto_reads_only_the_chats_organizations_collections(
     user_id: str, monkeypatch: pytest.MonkeyPatch
 ):
-    await db.create_collection(user_id, "Invoices", INVOICE_NO, organization_id=HARBOUR)
+    await db.create_collection(
+        user_id, "Invoices", INVOICE_NO, organization_id=HARBOUR, writer=OWNER
+    )
     await join_org(user_id, HARBOUR)
     await join_org(user_id, NORDKAI)
     monkeypatch.setattr(collections_tool, "is_feature_enabled", _enabled)
@@ -232,9 +277,16 @@ async def test_a_leavers_pages_and_collections_stay_with_the_organizations_owner
 ):
     owner, leaver = await _user(), await _user()
     org = await _organization(owner, leaver)
-    await db.create_collection(owner, "Invoices", INVOICE_NO, organization_id=org)
+    await db.create_collection(
+        owner, "Invoices", INVOICE_NO, organization_id=org, writer=OWNER
+    )
     theirs = await db.create_collection(
-        leaver, "Invoices", INVOICE_NO, key_field="invoice_no", organization_id=org
+        leaver,
+        "Invoices",
+        INVOICE_NO,
+        key_field="invoice_no",
+        organization_id=org,
+        writer=OWNER,
     )
     await db.write_rows(
         leaver, theirs.id, [{"invoice_no": "INV-1"}], writer=OWNER, organization_id=org
@@ -254,7 +306,7 @@ async def test_a_leavers_pages_and_collections_stay_with_the_organizations_owner
         leaver, page.id, workflow.library_agent_id, organization_id=org
     )
     private = await db.create_collection(
-        leaver, "Private", INVOICE_NO, organization_id=NORDKAI
+        leaver, "Private", INVOICE_NO, organization_id=NORDKAI, writer=OWNER
     )
 
     await remove_org_member(org, leaver, requesting_user_id=owner)

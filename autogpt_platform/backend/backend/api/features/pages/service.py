@@ -5,8 +5,10 @@ the database is local, and in the copilot executor, where it is an RPC.
 """
 
 import asyncio
+import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
@@ -15,11 +17,21 @@ from backend.data.execution import GraphExecution
 from backend.util.exceptions import NotFoundError
 
 from .collection_design import CollectionSection
-from .db import PageRecord
-from .design import CardsSection, DesignProblem, PageDesign, check_design
+from .db import PageRecord, StaleRevisionError
+from .design import (
+    CardsSection,
+    DesignProblem,
+    LatestResultSection,
+    PageDesign,
+    RunFormSection,
+    TableCard,
+    check_design,
+)
 from .resolve import resolve_page
 from .resolved import ResolvedPage
 from .sources import PageSources, load_sources
+
+logger = logging.getLogger(__name__)
 
 _MAX_FOLLOWED = 6
 
@@ -147,16 +159,21 @@ def dated(design: PageDesign) -> PageDesign:
 
 
 async def remove_section(
-    user_id: str, page_id: str, index: int, *, organization_id: str
+    user_id: str,
+    page_id: str,
+    index: int,
+    *,
+    based_on: int | None = None,
+    organization_id: str,
 ) -> ResolvedPage:
-    record, design = await _stored(user_id, page_id, organization_id)
+    record, design = await _stored(user_id, page_id, organization_id, based_on)
     if not 0 <= index < len(design.sections):
         raise NotFoundError(f"This page has no section {index}")
     if len(design.sections) == 1:
         raise ValueError("A page needs one section; delete the page instead")
     kept = [s for i, s in enumerate(design.sections) if i != index]
     return await _save_edit(
-        user_id, record, design.model_copy(update={"sections": kept})
+        user_id, record, _unbind_missing(design.model_copy(update={"sections": kept}))
     )
 
 
@@ -192,6 +209,41 @@ async def add_section(
     return await _save_edit(user_id, record, grown)
 
 
+def _unbind_missing(design: PageDesign) -> PageDesign:
+    """*design* without the form defaults and row buttons that read a workflow
+    no section shows any more, which would make their whole section stale."""
+    on_page = set(design.workflow_ids())
+    return design.model_copy(
+        update={"sections": [_unbound(s, on_page) for s in design.sections]}
+    )
+
+
+def _unbound(section: Any, on_page: set[str]) -> Any:
+    if isinstance(section, RunFormSection):
+        fields = [
+            (
+                f.model_copy(update={"from_output": None})
+                if f.from_output and f.from_output.workflow not in on_page
+                else f
+            )
+            for f in section.fields
+        ]
+        return section.model_copy(update={"fields": fields})
+    if isinstance(section, LatestResultSection):
+        cards = [
+            (
+                c.model_copy(update={"row_action": None})
+                if isinstance(c, TableCard)
+                and c.row_action
+                and c.row_action.workflow not in on_page
+                else c
+            )
+            for c in section.cards
+        ]
+        return section.model_copy(update={"cards": cards})
+    return section
+
+
 async def edit_page(
     user_id: str,
     page_id: str,
@@ -199,8 +251,9 @@ async def edit_page(
     organization_id: str,
     title: str | None = None,
     order: list[int] | None = None,
+    based_on: int | None = None,
 ) -> ResolvedPage:
-    record, design = await _stored(user_id, page_id, organization_id)
+    record, design = await _stored(user_id, page_id, organization_id, based_on)
     if order is not None:
         if sorted(order) != list(range(len(design.sections))):
             raise ValueError("The new order must list every section once")
@@ -213,13 +266,18 @@ async def edit_page(
 
 
 async def _stored(
-    user_id: str, page_id: str, organization_id: str
+    user_id: str, page_id: str, organization_id: str, based_on: int | None = None
 ) -> tuple[PageRecord, PageDesign]:
     record = await pages_db().get_page(
         user_id, page_id, organization_id=organization_id
     )
     if record is None:
         raise NotFoundError(f"Page #{page_id} not found")
+    # An index or an order names a section only in the revision it was read from.
+    if based_on is not None and based_on != record.revision:
+        raise StaleRevisionError(
+            f"This page changed since revision {based_on}; it is at revision {record.revision} now"
+        )
     return record, stored_design(record)
 
 
@@ -250,13 +308,24 @@ async def _followed_runs(
 ) -> list[GraphExecution]:
     """The runs a page follows, kept only where they belong to one of its workflows."""
     graph_ids = {agent.graph_id for agent in sources.workflows.values() if agent}
-    runs = await asyncio.gather(
+    followed = list(dict.fromkeys(run_ids))[:_MAX_FOLLOWED]
+    # One run that can't be read only loses its in-progress state, not the page.
+    results = await asyncio.gather(
         *(
             execution_db().get_graph_execution(user_id=user_id, execution_id=run_id)
-            for run_id in list(dict.fromkeys(run_ids))[:_MAX_FOLLOWED]
-        )
+            for run_id in followed
+        ),
+        return_exceptions=True,
     )
-    return [run for run in runs if run is not None and run.graph_id in graph_ids]
+    runs: list[GraphExecution] = []
+    for run_id, result in zip(followed, results):
+        if isinstance(result, asyncio.CancelledError):
+            raise result
+        if isinstance(result, BaseException):
+            logger.warning(f"Followed run {run_id} could not be read: {result!r}")
+        elif result is not None and result.graph_id in graph_ids:
+            runs.append(result)
+    return runs
 
 
 def _list_item(record: PageRecord) -> PageListItem:

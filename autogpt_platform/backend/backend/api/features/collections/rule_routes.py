@@ -51,7 +51,9 @@ async def set_rule(
 ) -> CollectionRuleInfo:
     """Add a rule, or replace the one of the same name."""
     await _owned(ctx, collection_id)
-    workflow = await rule_workflow(ctx.user_id, body.workflow)
+    workflow = await rule_workflow(
+        ctx.user_id, body.workflow, organization_id=ctx.org_id
+    )
     return await rule_store.set_rule(
         ctx.user_id, collection_id, body, workflow, organization_id=ctx.org_id
     )
@@ -82,7 +84,7 @@ async def delete_rule(
 ) -> Response:
     await _owned(ctx, collection_id)
     if not await rule_store.delete_rule(
-        ctx.user_id, collection_id, rule_id, organization_id=ctx.org_id
+        ctx.user_id, collection_id, rule_id=rule_id, organization_id=ctx.org_id
     ):
         raise NotFoundError(f"Rule #{rule_id} not found")
     return Response(status_code=204)

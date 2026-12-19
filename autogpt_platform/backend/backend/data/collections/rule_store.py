@@ -9,7 +9,7 @@ from backend.data.db import query_raw_with_schema, transaction
 from backend.util.json import SafeJson
 
 from . import rule_cost, rules
-from .fields import FieldSet, coerce, stored_fields
+from .fields import FieldSet, coerce, name_key, stored_fields
 from .model import (
     CollectionError,
     CollectionField,
@@ -27,6 +27,7 @@ from .rule_model import (
     RuleValue,
     RuleWorkflow,
 )
+from .zones import owner_zone
 
 GONE_WORKFLOW = "A workflow no longer in your library"
 # The paused rules Home lists, newest first.
@@ -54,11 +55,12 @@ async def set_rule(
 ) -> CollectionRuleInfo:
     """Add the rule, or replace the one of the same name; either way it then
     runs as *user_id*."""
+    zone = await owner_zone(user_id)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, organization_id)
         fields = FieldSet(stored_fields(locked.fields))
         field = _event_field(spec, fields)
-        value = _event_value(spec, field)
+        value = _event_value(spec, field, zone)
         days = _event_days(spec)
         inputs = await _inputs(tx, user_id, spec.inputs, fields, workflow)
         existing = await CollectionRule.prisma(tx).find_first(
@@ -81,6 +83,7 @@ async def set_rule(
             "monthlyCapCents": spec.monthly_cap_cents,
             "failedStarts": 0,
             "userId": user_id,
+            "expertId": workflow.expert_id,
         }
         rule = (
             await CollectionRule.prisma(tx).update(where={"id": existing.id}, data=data)
@@ -112,7 +115,7 @@ async def estimate_rule(
     found = await _collection(user_id, collection, organization_id)
     fields = FieldSet(stored_fields(found.fields))
     field = _event_field(spec, fields)
-    value = _event_value(spec, field)
+    value = _event_value(spec, field, await owner_zone(user_id))
     _event_days(spec)
     return await rule_cost.estimate(
         user_id, found, spec, field, value, workflow, runs_per_day
@@ -128,7 +131,7 @@ async def update_rule(
     organization_id: str,
 ) -> CollectionRuleInfo:
     """Switch a rule on or off, lower its run caps or change its monthly limit;
-    switching it on unpauses it."""
+    switching it on unpauses it unless a field it names was removed."""
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, organization_id)
         rule = await _rule(tx, user_id, locked.id, rule_id)
@@ -136,7 +139,12 @@ async def update_rule(
         if update.enabled is not None:
             data["enabled"] = update.enabled
             if update.enabled:
-                data |= {"pausedReason": None, "failedStarts": 0}
+                # Back on only once every field it names is back, here or through a link.
+                fields = FieldSet(stored_fields(locked.fields))
+                gone = rules.missing_field(rule, fields)
+                gone = gone or await rules.missing_through_link(tx, rule, fields)
+                reason = rules.removed_reason(gone) if gone else None
+                data |= {"pausedReason": reason, "failedStarts": 0}
         if update.hourly_cap is not None:
             data["hourlyCap"] = update.hourly_cap
         if update.daily_cap is not None:
@@ -150,17 +158,24 @@ async def update_rule(
 
 
 async def delete_rule(
-    user_id: str, collection: str, rule: str, *, organization_id: str
+    user_id: str,
+    collection: str,
+    *,
+    rule_id: str | None = None,
+    name: str | None = None,
+    organization_id: str,
 ) -> bool:
-    """Delete the rule named, or with this id."""
+    """Delete the rule with this id, or this name: one of the two, so a rule
+    named like another's id is never taken along."""
+    if (rule_id is None) == (name is None):
+        raise CollectionError("Name the rule by its id or by its name")
+    selector = (
+        {"id": rule_id} if rule_id is not None else {"name": (name or "").strip()}
+    )
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, organization_id)
         deleted = await CollectionRule.prisma(tx).delete_many(
-            where={
-                "collectionId": locked.id,
-                "userId": user_id,
-                "OR": [{"id": rule}, {"name": rule.strip()}],
-            }
+            where={"collectionId": locked.id, "userId": user_id, **selector}
         )
         await rules.refresh_active(tx, locked.id)
     return deleted > 0
@@ -225,7 +240,9 @@ def _event_days(spec: RuleSpec) -> int | None:
     return spec.days
 
 
-def _event_value(spec: RuleSpec, field: CollectionField | None) -> RuleValue | None:
+def _event_value(
+    spec: RuleSpec, field: CollectionField | None, zone: str
+) -> RuleValue | None:
     if spec.event != "field_set_to":
         if spec.value is not None:
             raise CollectionError("Only a rule on a field changed to a value has one")
@@ -238,7 +255,11 @@ def _event_value(spec: RuleSpec, field: CollectionField | None) -> RuleValue | N
         )
     if spec.value is None:
         raise CollectionError(f"Say which value of '{field.name}' runs the rule")
-    value = coerce(field, spec.value)
+    try:
+        # Read as a row's write reads the time, so the same text names the same moment.
+        value = coerce(field, spec.value, zone=zone)
+    except (TypeError, ValueError) as e:
+        raise CollectionError(f"Field '{field.name}': {e}") from e
     value = value[0] if isinstance(value, list) and value else value
     if isinstance(value, str):
         same = [o for o in field.options if o.casefold() == value.strip().casefold()]
@@ -274,11 +295,13 @@ async def _inputs(
         )
     out: dict[str, str] = {}
     for name, source in mapping.items():
+        # A field's whole name wins over a link path, so "Company.Name" is a field.
+        whole = fields.find(source)
         link_name, _, hop = source.partition(".")
-        field = fields.require(link_name if hop else source)
-        if not hop:
-            out[name] = field.name
+        if whole is not None or not hop:
+            out[name] = (whole or fields.require(source)).name
             continue
+        field = fields.require(link_name)
         if field.type is not FieldType.LINK or field.target is None:
             raise CollectionError(f"'{field.name}' is not a link field")
         target = await Collection.prisma(tx).find_first(
@@ -362,11 +385,14 @@ async def _rule(
 
 
 async def _collection(user_id: str, ref: str, organization_id: str) -> Collection:
+    # The id first, as _lock reads it: a collection may be named like another's id.
     found = await Collection.prisma().find_first(
+        where={"id": ref, "userId": user_id, "organizationId": organization_id}
+    ) or await Collection.prisma().find_first(
         where={
             "userId": user_id,
             "organizationId": organization_id,
-            "OR": [{"id": ref}, {"nameKey": ref.strip().casefold()}],
+            "nameKey": name_key(ref),
         }
     )
     if found is None:
@@ -382,7 +408,7 @@ async def _lock(tx: Any, user_id: str, ref: str, organization_id: str) -> Collec
         'ORDER BY ("id" = $2) DESC LIMIT 1 FOR UPDATE',
         user_id,
         ref,
-        ref.strip().casefold(),
+        name_key(ref),
         organization_id,
         client=tx,
     )

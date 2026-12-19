@@ -30,6 +30,10 @@ jest.mock("../components/Markdown", () => {
 jest.mock("../components/NoticeCard/NoticeCard", () => ({ NoticeCard: () => null }));
 jest.mock("../components/OnboardingCard/OnboardingCard", () => ({ OnboardingCard: () => null }));
 jest.mock("../components/SetupCard/SetupCard", () => ({ SetupCard: () => null }));
+// The live screen loads a native web view that jest has no module for.
+jest.mock("../components/DesktopCard/DesktopCard", () => ({ DesktopCard: () => null }));
+// Its table block loads gesture-handler, which needs the real reanimated this file mocks.
+jest.mock("../components/VisualAnswer/VisualAnswer", () => ({ VisualAnswer: () => null }));
 jest.mock("@/components/Icon", () => ({ Icon: () => null }));
 
 const ALL_THINKING_PHRASES = [
