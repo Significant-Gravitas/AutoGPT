@@ -31,6 +31,7 @@
 * [Apollo Organization](block-integrations/apollo/organization.md)
 * [Apollo People](block-integrations/apollo/people.md)
 * [Apollo Person](block-integrations/apollo/person.md)
+* [Autom Search](block-integrations/autom/search.md)
 * [Ayrshare Post To Bluesky](block-integrations/ayrshare/post_to_bluesky.md)
 * [Ayrshare Post To Facebook](block-integrations/ayrshare/post_to_facebook.md)
 * [Ayrshare Post To GMB](block-integrations/ayrshare/post_to_gmb.md)
