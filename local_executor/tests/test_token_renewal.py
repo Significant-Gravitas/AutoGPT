@@ -392,6 +392,75 @@ async def test_the_task_ends_when_a_renewal_is_refused(
     assert len(ws.reauths) == 1
 
 
+@pytest.mark.parametrize(
+    ("lifetime", "every"),
+    [(120, 60.0), (45, RETRY_SECONDS)],
+    ids=["at half of what is left", "never sooner than the retry interval"],
+)
+async def test_short_lived_tokens_are_renewed_with_a_pause_between(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lifetime: int, every: float
+) -> None:
+    """Each renewal began REAUTH_LEAD_SECONDS before the token's end, which
+    for a token that lasts no longer than that (or on a clock that runs
+    ahead) is at once: a platform that hands out 2-minute tokens was sent
+    REAUTH after REAUTH, each a refresh of the sign-in and a check on the
+    platform, with no pause until the connection ended. The first renewal
+    keeps its time; each after it waits."""
+    real_sleep = asyncio.sleep
+    clock = _the_daemons_clock(monkeypatch)
+    monkeypatch.setattr(daemon_module, "REAUTH_RETRY_SECONDS", RETRY_SECONDS)
+    daemon = _daemon(tmp_path)
+    ws = _PlatformOnTheClock(
+        daemon, lambda message_id: _ack(int(clock.now) + lifetime)(message_id), clock
+    )
+    daemon._ws = ws
+    _tokens(daemon, monkeypatch, "new-token")
+    start = clock.now
+    window = 20 * 60
+    # Renewals with no pause never move the daemon's clock, so their count is
+    # capped too: past the cap the test fails rather than hangs.
+    cap = 100
+    renewal = asyncio.ensure_future(daemon._token_renewal(ws, int(start) + lifetime - 5))
+    try:
+        # Past the window, not at its end: the clock gets there only once
+        # the renewal due at the end has been sent.
+        while not renewal.done() and clock.now <= start + window and len(ws.reauths) < cap:
+            await real_sleep(0)
+    finally:
+        renewal.cancel()
+        await asyncio.gather(renewal, return_exceptions=True)
+
+    assert len(ws.reauths) < cap, "renewed again and again with no pause"
+    sent = [at - start for at in ws.sent_at if at <= start + window]
+    assert sent == [n * every for n in range(int(window // every) + 1)]
+
+
+@pytest.mark.parametrize("acked", ["the same end", "a sooner end"])
+async def test_a_renewal_that_ends_no_later_is_the_last_on_the_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, acked: str
+) -> None:
+    """A new token that runs out no later than the one it replaced bought no
+    time, and renewing it again would ask the same of the platform until that
+    end came. The platform closes the connection then (4401), and the
+    reconnect brings a refreshed token, as before REAUTH."""
+    clock = _the_daemons_clock(monkeypatch)
+    monkeypatch.setattr(daemon_module, "REAUTH_RETRY_SECONDS", RETRY_SECONDS)
+    daemon = _daemon(tmp_path)
+    expires_at = int(clock.now) + 3600
+    # Sooner, but still after the renewal is sent (300 to 360 s before the end).
+    renewed = expires_at if acked == "the same end" else expires_at - 60
+    ws = _PlatformOnTheClock(daemon, _ack(renewed), clock)
+    daemon._ws = ws
+    _tokens(daemon, monkeypatch, "new-token")
+
+    with caplog.at_level("WARNING"):
+        await asyncio.wait_for(daemon._token_renewal(ws, expires_at), timeout=10)
+
+    assert len(ws.reauths) == 1
+    assert daemon._access_expires_at == renewed
+    assert "not renewed again on this connection" in caplog.text
+
+
 async def test_an_answer_for_no_renewal_is_not_taken_for_one(tmp_path: Path) -> None:
     daemon = _daemon(tmp_path)
     ws = _Socket(daemon, None)

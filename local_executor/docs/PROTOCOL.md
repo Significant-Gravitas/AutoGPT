@@ -1439,12 +1439,19 @@ connection instead, so the connection and the work on it carry on.
 The shim sends it a few minutes before `access_token_expires_at` (five minutes
 less up to a minute's spread, so shims that signed in together don't refresh
 together), with the token it has just refreshed or that another session of the
-same computer has. The platform answers with the same `id`, and handles it
-itself: it is not routed to a request, stored or logged.
+same computer has. Each renewal after the first on a connection also waits at
+least 30 seconds, and at least half of what is left of the token, so a token
+that lasts five minutes or less, or a clock that runs ahead, is renewed at its
+half-life rather than again at once. The platform answers with the same `id`,
+and handles it itself: it is not routed to a request, stored or logged.
 
 - **`ACK`** with `payload: {"ok": true, "access_token_expires_at": <Unix seconds>}`:
   the token is taken, and the connection stays open until the new expiry, also
-  when that comes sooner than the old one. The shim renews again before then.
+  when that comes sooner than the old one. The shim renews again before then,
+  unless the new expiry is no later than the old one: such a renewal bought no
+  time, so the shim stops renewing on this connection. The platform closes it
+  at that expiry with 4401, and the shim reconnects with a refreshed token, as
+  it did before `REAUTH`.
 - **`ERROR`** with `AUTH_FAILED` and `fatal: false`: the token is refused,
   because it isn't active, isn't an access token, has run out, was issued for
   another user or client, or lacks the local-executor scope, or because it or

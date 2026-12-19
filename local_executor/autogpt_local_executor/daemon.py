@@ -695,6 +695,22 @@ def _until_the_next_reauth(tried_at: float) -> float:
     return min(REAUTH_RETRY_SECONDS, max(0.0, tried_at + REAUTH_RETRY_SECONDS - time.time()))
 
 
+def _until_the_renewal(expires_at: float, *, first: bool) -> float:
+    """How long to wait before renewing the token that runs out at
+    *expires_at*: until REAUTH_LEAD_SECONDS before then, less a random share
+    of the spread. A connection's first renewal goes by that alone. Each one
+    after it waits at least REAUTH_RETRY_SECONDS, and at least half of what is
+    left of the token: a token that lasts no longer than the lead, or a clock
+    that runs ahead, had each renewal start the next at once, a refresh of the
+    sign-in and a check on the platform every time, until the connection
+    ended."""
+    left = expires_at - time.time()
+    wait = left - REAUTH_LEAD_SECONDS - random.uniform(0, REAUTH_SPREAD_SECONDS)
+    if not first:
+        wait = max(wait, REAUTH_RETRY_SECONDS, left / 2)
+    return max(0.0, wait)
+
+
 @dataclass
 class _ActiveChild:
     daemon: ShimDaemon
@@ -2549,21 +2565,32 @@ class ShimDaemon:
     async def _token_renewal(self, ws: Any, expires_at: int) -> None:
         """Background task: send the new access token on this connection
         before the platform ends it for the old one, and again for each token
-        after. It stops when the connection does, and when a renewal can't be
-        made: the connection then ends at the token's end and reconnects with
-        a refreshed token, as it always did."""
+        after (_until_the_renewal). It stops when the connection does, when a
+        renewal can't be made, and when the platform says the new token runs
+        out no later than the one it replaced: the connection then ends at the
+        token's end and reconnects with a refreshed token, as it always did."""
+        first = True
         try:
             while self._running and self._ws is ws:
-                spread = random.uniform(0, REAUTH_SPREAD_SECONDS)
-                wait = expires_at - REAUTH_LEAD_SECONDS - spread - time.time()
-                await asyncio.sleep(max(0.0, wait))
+                await asyncio.sleep(_until_the_renewal(expires_at, first=first))
                 if self._ws is not ws:
                     return
                 renewed = await self._renew_access_token(ws, expires_at)
                 if renewed is None:
                     return
-                expires_at = renewed
                 self._access_expires_at = renewed
+                if renewed <= expires_at:
+                    # It bought no time, so the next renewal would be due at
+                    # once, and the one after it, until that end came anyway.
+                    logger.warning(
+                        "The renewed access token runs out no later than the one it "
+                        "replaced (%s); it is not renewed again on this connection, "
+                        "which reconnects with a refreshed token then.",
+                        time.strftime("%H:%M:%S", time.localtime(renewed)),
+                    )
+                    return
+                expires_at = renewed
+                first = False
         except asyncio.CancelledError:
             raise
         except Exception:
