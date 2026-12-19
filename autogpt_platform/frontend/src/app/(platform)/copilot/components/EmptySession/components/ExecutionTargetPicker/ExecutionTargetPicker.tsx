@@ -11,6 +11,7 @@ import {
 import { useState } from "react";
 import { ConnectComputerDialog } from "./components/ConnectComputerDialog/ConnectComputerDialog";
 import { LocalFolderPicker } from "./components/LocalFolderPicker/LocalFolderPicker";
+import { ProjectMenu } from "./components/ProjectMenu/ProjectMenu";
 import { RunOnMenu } from "./components/RunOnMenu/RunOnMenu";
 import { folderName } from "./helpers";
 import { MAX_CHAT_FOLDERS } from "@/app/(platform)/copilot/store";
@@ -38,6 +39,9 @@ export function ExecutionTargetPicker() {
         }
       : null;
   const displayPath = target.kind === "local" ? target.displayPath : null;
+  const projectID = target.kind === "local" ? (target.projectID ?? null) : null;
+  const projectName =
+    target.kind === "local" ? (target.projectName ?? null) : null;
   const extraFolders =
     target.kind === "local" ? (target.extraFolders ?? []) : [];
   const [isAddingFolder, setAddingFolder] = useState(false);
@@ -76,25 +80,38 @@ export function ExecutionTargetPicker() {
               aria-hidden="true"
               className="h-4 w-px shrink-0 bg-separator"
             />
-            <Button
-              type="button"
-              variant="ghost"
-              size="row"
-              tone="quiet"
-              leadingIcon={Folder01Icon}
-              title={displayPath ?? undefined}
-              aria-label={
-                displayPath
-                  ? `Folder: ${displayPath}. Change folder`
-                  : "Choose folder"
-              }
-              onClick={() => picker.setOpen(true)}
-              className="min-w-0 shrink"
-            >
-              <span className="min-w-0 truncate">
-                {displayPath ? folderName(displayPath) : "Choose folder"}
-              </span>
-            </Button>
+            {chosen ? (
+              <ProjectMenu
+                projects={picker.projects}
+                chosenID={projectID}
+                chosenName={projectName}
+                isLoading={picker.isLoadingProjects}
+                onOpenChange={picker.setProjectMenuOpen}
+                onSelect={picker.selectProject}
+                onClear={picker.clearProject}
+              />
+            ) : null}
+            {projectID ? null : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="row"
+                tone="quiet"
+                leadingIcon={Folder01Icon}
+                title={displayPath ?? undefined}
+                aria-label={
+                  displayPath
+                    ? `Folder: ${displayPath}. Change folder`
+                    : "Choose folder"
+                }
+                onClick={() => picker.setOpen(true)}
+                className="min-w-0 shrink"
+              >
+                <span className="min-w-0 truncate">
+                  {displayPath ? folderName(displayPath) : "Choose folder"}
+                </span>
+              </Button>
+            )}
             {extraFolders.map((folder) => (
               <span
                 key={folder.directoryRef}

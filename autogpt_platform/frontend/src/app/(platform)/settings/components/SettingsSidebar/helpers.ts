@@ -2,6 +2,7 @@ import {
   BrainIcon,
   ChartIncreaseIcon,
   CreditCardIcon,
+  Folder01Icon,
   Key01Icon,
   MessageMultiple01Icon,
   PlugSocketIcon,
@@ -34,6 +35,7 @@ export const settingsNavItems: SettingsNavItem[] = [
     href: "/settings/integrations",
     Icon: PlugSocketIcon,
   },
+  { label: "Projects", href: "/settings/projects", Icon: Folder01Icon },
   { label: "Bots", href: "/settings/bots", Icon: MessageMultiple01Icon },
   { label: "AutoGPT API Keys", href: "/settings/api-keys", Icon: Key01Icon },
   {

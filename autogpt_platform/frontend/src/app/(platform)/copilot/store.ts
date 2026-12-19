@@ -139,6 +139,10 @@ export type NewChatExecutionTarget =
       directoryRef: string | null;
       displayPath: string | null;
       extraFolders?: ExtraFolder[];
+      // A saved project chosen instead of folders. The folders are found on
+      // the computer when the chat starts, so none is picked here.
+      projectID?: string | null;
+      projectName?: string | null;
     };
 
 const isClient = typeof window !== "undefined";
