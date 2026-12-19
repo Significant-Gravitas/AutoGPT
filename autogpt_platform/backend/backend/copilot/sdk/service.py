@@ -2051,6 +2051,7 @@ async def _apply_building_mode_restart(
         session.expert_id,
         organization_id=session.organization_id,
         team_id=session.team_id,
+        gated=(await active_mode(session.user_id, session)) is not None,
     )
     # Same supplement order as the main assembly. The delegation and
     # chat-reading tools stay registered across a restart (registration happens
@@ -5417,6 +5418,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         session.expert_id,
         organization_id=session.organization_id,
         team_id=session.team_id,
+        gated=(await active_mode(session.user_id, session)) is not None,
     )
     expert_identity_validated = True
 
