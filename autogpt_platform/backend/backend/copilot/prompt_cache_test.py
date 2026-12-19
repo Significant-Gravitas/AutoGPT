@@ -30,6 +30,8 @@ from backend.util import posthog_prompts
 from backend.util.posthog_prompts import PromptRef
 
 _SVC = "backend.copilot.service"
+# What a process holds before its first fetch, read before any test fetches.
+_NEVER_FETCHED = service._last_prompt_revalidation
 
 
 @pytest.fixture(autouse=True)
@@ -42,7 +44,13 @@ def cold_prompt_cache(monkeypatch):
     from backend.copilot import service
 
     monkeypatch.setattr(service, "_cached_prompt", None)
-    monkeypatch.setattr(service, "_last_prompt_revalidation", 0.0)
+    monkeypatch.setattr(service, "_last_prompt_revalidation", _NEVER_FETCHED)
+
+
+@pytest.fixture
+def freshly_booted_host(monkeypatch):
+    """A host booted a second ago, whose monotonic clock reads under the TTL."""
+    monkeypatch.setattr(f"{_SVC}.monotonic", lambda: 1.0)
 
 
 class TestBuildSystemPrompt:
@@ -105,7 +113,7 @@ class TestBuildSystemPrompt:
         assert understanding is None
 
     @pytest.mark.asyncio
-    async def test_posthog_compiled_prompt_returned(self):
+    async def test_posthog_compiled_prompt_returned(self, freshly_booted_host):
         """When PostHog prompts are configured, the compiled template is returned."""
         fake_understanding = MagicMock()
         mock_db = MagicMock()
@@ -1131,7 +1139,7 @@ class TestPromptRevalidation:
         """With no copy held, a turn that loses the claim waits on the fetch in
         flight instead of making its own."""
         monkeypatch.setattr(service, "_cached_prompt", None)
-        monkeypatch.setattr(service, "_last_prompt_revalidation", 0.0)
+        monkeypatch.setattr(service, "_last_prompt_revalidation", _NEVER_FETCHED)
         started, release = asyncio.Event(), asyncio.Event()
         calls = 0
 
@@ -1172,7 +1180,7 @@ class TestPromptRevalidation:
     ):
         """Until the window ends, the turns get the copy in code."""
         monkeypatch.setattr(service, "_cached_prompt", None)
-        monkeypatch.setattr(service, "_last_prompt_revalidation", 0.0)
+        monkeypatch.setattr(service, "_last_prompt_revalidation", _NEVER_FETCHED)
         prompt_server.error = RuntimeError("posthog unreachable")
 
         for _ in range(3):
@@ -1181,12 +1189,12 @@ class TestPromptRevalidation:
 
     @pytest.mark.asyncio
     async def test_a_cancelled_cold_fetch_lets_the_next_turn_fetch(
-        self, prompt_server, monkeypatch
+        self, prompt_server, freshly_booted_host, monkeypatch
     ):
         """A turn stopped mid-fetch is no PostHog failure: the next turn gets
         the PostHog copy, not the copy in code for the rest of the window."""
         monkeypatch.setattr(service, "_cached_prompt", None)
-        monkeypatch.setattr(service, "_last_prompt_revalidation", 0.0)
+        monkeypatch.setattr(service, "_last_prompt_revalidation", _NEVER_FETCHED)
         started = asyncio.Event()
 
         async def stuck_fetch(*_args, **_kwargs) -> PromptResult:
@@ -1246,7 +1254,7 @@ class TestPromptRevalidation:
         self, prompt_server, monkeypatch
     ):
         monkeypatch.setattr(service, "_cached_prompt", None)
-        monkeypatch.setattr(service, "_last_prompt_revalidation", 0.0)
+        monkeypatch.setattr(service, "_last_prompt_revalidation", _NEVER_FETCHED)
         prompt_server.live = ""
 
         assert await _served() is None

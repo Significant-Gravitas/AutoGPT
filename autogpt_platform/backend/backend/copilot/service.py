@@ -13,8 +13,8 @@ import asyncio
 import logging
 import re
 import threading
-import time
 from concurrent.futures import Future
+from time import monotonic
 from typing import Any
 
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
@@ -99,7 +99,9 @@ class _ManagedPrompt(BaseModel):
 # concurrent.futures.Future because the executor runs turns on more than one
 # event loop.
 _cached_prompt: _ManagedPrompt | None = None
-_last_prompt_revalidation = 0.0
+# None until the first fetch: monotonic time counts from the host's boot, so 0.0
+# would read as a fetch moments ago on a host up for less than the TTL.
+_last_prompt_revalidation: float | None = None
 _prompt_in_flight: Future[_ManagedPrompt] | None = None
 _prompt_revalidation_lock = threading.Lock()
 
@@ -624,8 +626,9 @@ def _claim_prompt_revalidation() -> Future[_ManagedPrompt] | None:
     if ttl == 0:
         return Future()
     with _prompt_revalidation_lock:
-        now = time.monotonic()
-        if now - _last_prompt_revalidation < ttl:
+        now = monotonic()
+        last = _last_prompt_revalidation
+        if last is not None and now - last < ttl:
             return None
         _last_prompt_revalidation = now
         _prompt_in_flight = Future()
@@ -649,7 +652,7 @@ def _settle_prompt_fetch(
         if _prompt_in_flight is fetch:
             _prompt_in_flight = None
             if error is not None and not isinstance(error, Exception):
-                _last_prompt_revalidation = 0.0
+                _last_prompt_revalidation = None
     if prompt is not None:
         fetch.set_result(prompt)
         return
