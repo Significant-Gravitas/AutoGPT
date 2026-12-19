@@ -6,7 +6,6 @@ from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from google.oauth2.credentials import Credentials
-from googleapiclient.discovery import build
 from pydantic import BaseModel
 
 from backend.blocks._base import (
@@ -220,6 +219,8 @@ class GoogleCalendarReadEventsBlock(Block):
 
     @staticmethod
     def _build_service(credentials: GoogleCredentials, **kwargs):
+        from googleapiclient.discovery import build
+
         creds = Credentials(
             token=(
                 credentials.access_token.get_secret_value()
@@ -614,6 +615,8 @@ class GoogleCalendarCreateEventBlock(Block):
 
     @staticmethod
     def _build_service(credentials: GoogleCredentials, **kwargs):
+        from googleapiclient.discovery import build
+
         creds = Credentials(
             token=(
                 credentials.access_token.get_secret_value()

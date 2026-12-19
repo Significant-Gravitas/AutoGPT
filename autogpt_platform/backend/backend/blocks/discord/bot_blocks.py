@@ -3,10 +3,9 @@ import io
 import mimetypes
 from enum import Enum
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import unquote_to_bytes, urlparse
 
-import discord
 from pydantic import SecretStr
 
 from backend.blocks._base import (
@@ -21,6 +20,7 @@ from backend.data.execution import ExecutionContext
 from backend.data.model import APIKeyCredentials, SchemaField
 from backend.util.file import get_exec_file_path, store_media_file
 from backend.util.filename import sanitize_filename
+from backend.util.lazy_module import LazyModule
 from backend.util.request import Requests
 from backend.util.type import MediaFileType
 
@@ -30,6 +30,11 @@ from ._auth import (
     DiscordBotCredentialsField,
     DiscordBotCredentialsInput,
 )
+
+if TYPE_CHECKING:
+    import discord
+else:
+    discord = LazyModule("discord")
 
 # Keep backward compatibility alias
 DiscordCredentials = DiscordBotCredentialsInput
