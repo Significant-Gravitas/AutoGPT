@@ -44,9 +44,10 @@ The platform-side code (WebSocket route, `LocalPCShim`, `ShimConnectionManager`,
 
 Run the command for your operating system, on the computer you want AutoGPT
 to use. Nothing has to be installed first: no Python, no pipx, no Git. Your
-deployment serves the script, and its Local PC setup card (in a new chat's
-folder dialog, while no computer is connected) shows both commands with its
-own address in them.
+deployment serves the script. Its Local PC setup card (in a new chat's
+folder dialog, while no computer is connected) shows the macOS and Linux
+command with its own address in it, and for Windows a link to
+[the app](#the-windows-app) in the command's place.
 
 macOS or Linux:
 
@@ -463,6 +464,21 @@ the same folder
 as the tray program, `%LOCALAPPDATA%\AutoGPTLocalPC\current`, for a
 terminal. It is the same build as the `.zip` the command installs, and
 the two share one sign-in and one connection: use one or the other.
+
+**Which AutoGPT it connects to.** With no settings file the app connects
+to the hosted AutoGPT. For any other, its settings file
+(`%APPDATA%\autogpt-local-executor\config.toml`) names that AutoGPT's two
+addresses, `platform_url` and `platform_oauth_url`
+([Which platform](#which-platform)). The setup card of an AutoGPT that is
+not the hosted one gives a PowerShell line to run before the app is first
+opened: it puts the two addresses at the top of that file and keeps every
+other line of it. The app reads the file when it starts. The hosted
+AutoGPT's card gives the same line with its own two addresses, under
+"Connected this PC to another AutoGPT before?", which points a PC back at
+the hosted one. Taking those two lines out of the file (and
+`platform_ws_url`, if it is there) does the same. Either way, choose
+**Quit** in the icon's menu afterwards and open the app again from the
+Start menu.
 
 **It keeps itself up to date.** The app looks for a newer version when it
 starts and about every six hours, at the newest platform release's files.

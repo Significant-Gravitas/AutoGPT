@@ -68,10 +68,12 @@ SIGN_IN_PAGES = "https://autogpt.example.com/auth"
 # The hosted AutoGPT, which a build connects to where it is told no other.
 HOSTED = "agpt.co"
 
-# What the setup card says of a deployment over plain HTTP.
+# What the setup card says of a deployment over plain HTTP, and the script it
+# serves says to whoever runs the command anyway: one sentence, written once
+# in the card's helpers.ts.
 HTTPS_NEEDED = (
-    "This AutoGPT deployment is reached over plain HTTP, which the Local PC executor refuses "
-    "unless AutoGPT runs on that same computer. Serve it over HTTPS to connect a computer."
+    "This AutoGPT is reached over plain HTTP. A computer can only connect over HTTPS, unless "
+    "AutoGPT runs on that same computer."
 )
 
 # curl for an address this test serves from files: each file in
@@ -678,8 +680,7 @@ def test_a_deployment_over_plain_http_elsewhere_gives_a_command_that_says_why_no
     assert run.stderr == f"\n{FAILED} {HTTPS_NEEDED}\n"
     assert computer.curl_calls() == []
     assert not computer.base.exists()
-    card = "\n".join(
-        " ".join(source.read_text(encoding="utf-8").split())
-        for source in FRONTEND.glob("src/app/**/LocalExecutorSetup/**/*.tsx")
+    card = next(FRONTEND.glob("src/app/**/LocalExecutorSetup/helpers.ts")).read_text(
+        encoding="utf-8"
     )
-    assert HTTPS_NEEDED in card
+    assert f'"{HTTPS_NEEDED}"' in card
