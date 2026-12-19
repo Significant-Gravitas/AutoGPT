@@ -92,7 +92,7 @@ export const AnyOfField = (props: FieldProps) => {
         placeholder={props.placeholder}
         autocomplete={props.autocomplete}
         className={cn(
-          "-ml-1 h-[22px] w-fit max-w-[12rem] gap-1 px-1 pl-2 text-caption font-medium [&_[data-slot=select-item-content]]:min-w-0 [&_[data-slot=select-item-label]]:truncate [&>svg]:shrink-0",
+          "-ml-1 h-[22px] w-fit max-w-[12rem] gap-1 px-1 pl-2 text-caption font-medium",
           isAnyOfInputBroken &&
             "border-error bg-error-surface text-error-foreground line-through",
         )}
