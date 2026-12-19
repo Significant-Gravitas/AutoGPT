@@ -325,10 +325,10 @@ test("a deleted row is restored or deleted for good from the deleted rows", asyn
   ).toBeDefined();
   await userEvent.click(kept.getByRole("button", { name: "Restore INV-9" }));
   await waitFor(() => expect(writes).toHaveLength(1));
+  const forget = kept.getByRole("button", { name: "Delete INV-9 for good" });
+  await waitFor(() => expect(forget.hasAttribute("disabled")).toBe(false));
 
-  await userEvent.click(
-    kept.getByRole("button", { name: "Delete INV-9 for good" }),
-  );
+  await userEvent.click(forget);
   const dialog = within(await screen.findByRole("dialog"));
   expect(
     dialog.getByText(
