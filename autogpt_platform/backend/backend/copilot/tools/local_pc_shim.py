@@ -28,6 +28,7 @@ from .local_pc_metrics import record_rpc, record_rpc_error, record_rpc_retry
 from .local_pc_relay import get_local_pc_relay
 from .local_pc_relay_protocol import (
     EXPECTED_RESPONSE_TYPES,
+    ReauthHandler,
     RelayBackend,
     RelayWebSocket,
     TextTransport,
@@ -856,6 +857,7 @@ class ShimConnectionManager:
         user_id: str,
         client_id: str,
         on_token_recheck: Callable[[], None] | None = None,
+        on_reauth: ReauthHandler | None = None,
     ) -> None:
         await self._relay.serve_websocket(
             session_id,
@@ -864,6 +866,7 @@ class ShimConnectionManager:
             user_id=user_id,
             client_id=client_id,
             on_token_recheck=on_token_recheck,
+            on_reauth=on_reauth,
         )
 
 

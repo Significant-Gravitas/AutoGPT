@@ -30,7 +30,6 @@ function agentWithIntegerInputs() {
   return getGetV2GetLibraryAgentResponseMock({
     name: "Order Lookup",
     has_external_trigger: false,
-    has_sensitive_action: false,
     has_human_in_the_loop: false,
     trigger_setup_info: null,
     credentials_input_schema: { properties: {}, required: [] },

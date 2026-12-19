@@ -8,6 +8,11 @@ export interface TranscriptRow {
   /** Position in the full list of rendered rows, which also holds the rows
    *  the transcript leaves out (a held call's result row). */
   rowIndex: number;
+  /** The row's key, made by `assignStableRowKeys`: React mounts the row by
+   *  it, the virtualizer measures it by it, and the row keys its parts by it.
+   *  It outlives the message's id changing, which it does when a streamed
+   *  turn is replaced by its saved copy, so never key a row by its id. */
+  renderKey: string;
 }
 
 type TranscriptSegment =
