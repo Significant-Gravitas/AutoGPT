@@ -12,7 +12,6 @@ from pathlib import Path
 
 import prisma
 import pytest
-from autogpt_libs.auth.models import RequestContext
 
 from backend.api.features.home.recent_work import compose_recent_work
 from backend.api.features.home.service import _get_work_events
@@ -214,23 +213,11 @@ async def _run_block(user_id: str, session, block, provider: str) -> None:
 
 
 async def _list_files(user_id: str, session_id: str | None = None):
-    org_id, team_id = await get_user_default_team(user_id)
-    assert org_id is not None
     # What a request that names no organization resolves to.
-    ctx = RequestContext(
-        user_id=user_id,
-        org_id=org_id,
-        team_id=team_id,
-        is_org_owner=True,
-        is_org_admin=True,
-        is_org_billing_manager=False,
-        is_team_admin=True,
-        is_team_billing_manager=False,
-        seat_status="ACTIVE",
-    )
+    org_id, _ = await get_user_default_team(user_id)
     response = await list_workspace_files(
         user_id=user_id,
-        ctx=ctx,
+        chat_org_id=org_id,
         session_id=session_id,
         limit=200,
         offset=0,

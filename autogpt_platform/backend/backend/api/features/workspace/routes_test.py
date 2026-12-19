@@ -9,8 +9,6 @@ import aiohttp
 import fastapi
 import fastapi.testclient
 import pytest
-from autogpt_libs.auth.dependencies import get_request_context
-from autogpt_libs.auth.models import RequestContext
 from multidict import CIMultiDict, CIMultiDictProxy
 from prisma.errors import UniqueViolationError
 from yarl import URL
@@ -18,6 +16,7 @@ from yarl import URL
 from backend.api.features.workspace.routes import (
     RenameFileRequest,
     delete_workspace_file,
+    get_chat_link_org_id,
     rename_workspace_file_route,
     router,
 )
@@ -56,23 +55,9 @@ def setup_app_auth(mock_jwt_user):
     from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
-    app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
+    app.dependency_overrides[get_chat_link_org_id] = lambda: "test-org"
     yield
     app.dependency_overrides.clear()
-
-
-def _request_context(user_id: str) -> RequestContext:
-    return RequestContext(
-        user_id=user_id,
-        org_id="org-1",
-        team_id=None,
-        is_org_owner=True,
-        is_org_admin=True,
-        is_org_billing_manager=False,
-        is_team_admin=False,
-        is_team_billing_manager=False,
-        seat_status="ACTIVE",
-    )
 
 
 def _make_workspace(user_id: str = "test-user-id") -> Workspace:
@@ -657,7 +642,7 @@ async def test_renaming_a_skill_file_reaches_the_owners_cached_skill_index():
         assert [s.name for s in await list_user_skills("u-1", "expert-1")] == ["brief"]
         await rename_workspace_file_route(
             user_id="u-1",
-            ctx=_request_context("u-1"),
+            chat_org_id="org-1",
             file_id=f"id-{_EXPERT_SKILL}",
             payload=RenameFileRequest(name="notes.md"),
         )
@@ -1607,8 +1592,10 @@ def test_list_files_attributes_each_file_to_its_expert(
 ):
     mock_get_workspace.return_value = _make_workspace(user_id=test_user_id)
     mock_expert_ids.return_value = {
-        "sess-a": ChatSessionSource(expert_id="expert-a", title="Plan the launch"),
-        "sess-p": ChatSessionSource(expert_id=None, title=None),
+        "sess-a": ChatSessionSource(
+            expert_id="expert-a", opens=True, title="Plan the launch"
+        ),
+        "sess-p": ChatSessionSource(expert_id=None, opens=True, title=None),
     }
     mock_instance = AsyncMock()
     mock_instance.list_files.return_value = [
@@ -1640,29 +1627,65 @@ def test_list_files_returns_the_source_chat_of_each_file(
     """Two files with the same name in different chats can be told apart."""
     mock_get_workspace.return_value = _make_workspace(user_id=test_user_id)
     mock_sources.return_value = {
-        "sess-a": ChatSessionSource(expert_id="expert-a", title="Plan the launch"),
-        "sess-b": ChatSessionSource(expert_id=None, title=None),
+        "sess-a": ChatSessionSource(
+            expert_id="expert-a", opens=True, title="Plan the launch"
+        ),
+        "sess-b": ChatSessionSource(expert_id=None, opens=True, title=None),
+        # A reset expert's archived chat: still the expert's, but not opened.
+        "sess-r": ChatSessionSource(expert_id="expert-r"),
     }
     mock_instance = AsyncMock()
     mock_instance.list_files.return_value = [
         _make_file(id="f1", name="report.md", path="/sessions/sess-a/report.md"),
         _make_file(id="f2", name="report.md", path="/sessions/sess-b/report.md"),
+        _make_file(id="f3", name="report.md", path="/sessions/sess-r/report.md"),
         # A chat the lookup left out (deleted, someone else's, or in another
         # organization) has nothing to link to.
-        _make_file(id="f3", name="report.md", path="/sessions/gone/report.md"),
-        _make_file(id="f4", name="report.md", path="/report.md"),
+        _make_file(id="f4", name="report.md", path="/sessions/gone/report.md"),
+        _make_file(id="f5", name="report.md", path="/report.md"),
     ]
     mock_manager_cls.return_value = mock_instance
 
     response = client.get("/files")
     assert response.status_code == 200
     files = response.json()["files"]
-    assert [(f["session_id"], f["session_title"]) for f in files] == [
-        ("sess-a", "Plan the launch"),
-        ("sess-b", None),
-        (None, None),
-        (None, None),
+    assert [(f["expert_id"], f["session_id"], f["session_title"]) for f in files] == [
+        ("expert-a", "sess-a", "Plan the launch"),
+        (None, "sess-b", None),
+        ("expert-r", None, None),
+        (None, None, None),
+        (None, None, None),
     ]
+
+
+@patch("backend.api.features.workspace.routes.get_chat_session_sources")
+@patch("backend.api.features.workspace.routes.get_chat_session_expert_ids")
+@patch("backend.api.features.workspace.routes.get_or_create_workspace")
+@patch("backend.api.features.workspace.routes.WorkspaceManager")
+def test_list_files_without_an_organization_names_experts_and_links_no_chat(
+    mock_manager_cls, mock_get_workspace, mock_expert_ids, mock_sources, test_user_id
+):
+    """A request whose organization the gate refuses still lists the files, as
+    before chat links: each names its expert, and none links to a chat."""
+    app.dependency_overrides[get_chat_link_org_id] = lambda: None
+    mock_get_workspace.return_value = _make_workspace(user_id=test_user_id)
+    mock_expert_ids.return_value = {"sess-a": "expert-a", "sess-p": None}
+    mock_instance = AsyncMock()
+    mock_instance.list_files.return_value = [
+        _make_file(id="f1", path="/sessions/sess-a/plan.md"),
+        _make_file(id="f2", path="/sessions/sess-p/notes.md"),
+    ]
+    mock_manager_cls.return_value = mock_instance
+
+    response = client.get("/files")
+    assert response.status_code == 200
+    files = response.json()["files"]
+    assert [(f["expert_id"], f["session_id"], f["session_title"]) for f in files] == [
+        ("expert-a", None, None),
+        (None, None, None),
+    ]
+    mock_expert_ids.assert_awaited_once_with(test_user_id, ["sess-a", "sess-p"])
+    mock_sources.assert_not_called()
 
 
 @patch("backend.api.features.workspace.routes.get_chat_session_sources")
@@ -1705,7 +1728,9 @@ def test_rename_file_success(
         id="f1", name="plan.md", path="/sessions/sess-a/plan.md"
     )
     mock_expert_ids.return_value = {
-        "sess-a": ChatSessionSource(expert_id="expert-a", title="Plan the launch")
+        "sess-a": ChatSessionSource(
+            expert_id="expert-a", opens=True, title="Plan the launch"
+        )
     }
 
     response = client.patch("/files/f1", json={"name": "  plan.md "})

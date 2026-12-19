@@ -12,11 +12,10 @@ from urllib.parse import quote
 import aiohttp
 import fastapi
 from autogpt_libs.auth.dependencies import (
-    get_request_context,
+    get_unbanned_jwt_payload,
     get_user_id,
     requires_user,
 )
-from autogpt_libs.auth.models import RequestContext
 from fastapi import Depends, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from prisma.errors import UniqueViolationError
@@ -24,7 +23,12 @@ from pydantic import BaseModel, Field, field_validator
 
 from backend.api.features.workspace.preview import build_preview_response
 from backend.api.features.workspace.service import store_workspace_upload
-from backend.copilot.db import ChatSessionSource, get_chat_session_sources
+from backend.api.org_rollout import get_rollout_request_context
+from backend.copilot.db import (
+    ChatSessionSource,
+    get_chat_session_expert_ids,
+    get_chat_session_sources,
+)
 from backend.copilot.rate_limit import (
     enforce_payment_paywall,
     get_workspace_storage_limit_bytes,
@@ -83,6 +87,25 @@ logger = logging.getLogger(__name__)
 router = fastapi.APIRouter(
     dependencies=[fastapi.Security(requires_user)],
 )
+
+
+async def get_chat_link_org_id(
+    request: fastapi.Request,
+    jwt_payload: Annotated[dict, fastapi.Security(get_unbanned_jwt_payload)],
+) -> str | None:
+    """The organization the chat page resolves for this request, through the
+    same organization gate, or None where it would refuse the request: an
+    organization the user left or that was deleted, organizations switched
+    off for the user, or no personal organization to fall back on.
+
+    The workspace is the user's own, in every organization, so listing and
+    renaming files never needed one. Only the files' chat links do: a refusal
+    here costs the links, never the request."""
+    try:
+        context = await get_rollout_request_context(request, jwt_payload)
+    except fastapi.HTTPException:
+        return None
+    return context.org_id
 
 
 def _create_streaming_response(
@@ -362,7 +385,7 @@ async def delete_workspace_file(
 )
 async def rename_workspace_file_route(
     user_id: Annotated[str, fastapi.Security(get_user_id)],
-    ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
+    chat_org_id: Annotated[str | None, fastapi.Security(get_chat_link_org_id)],
     file_id: str,
     payload: RenameFileRequest,
 ) -> WorkspaceFileItem:
@@ -386,7 +409,7 @@ async def rename_workspace_file_route(
         await invalidate_skills_index_for_path(user_id, file.path)
     if renamed is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
-    source_by_session = await _sources_by_session(user_id, ctx.org_id, [renamed])
+    source_by_session = await _sources_by_session(user_id, chat_org_id, [renamed])
     return _to_file_item(renamed, source_by_session)
 
 
@@ -462,12 +485,21 @@ def _session_id_of(path: str) -> str | None:
 
 
 async def _sources_by_session(
-    user_id: str, organization_id: str, files: list[WorkspaceFile]
+    user_id: str, organization_id: str | None, files: list[WorkspaceFile]
 ) -> dict[str, ChatSessionSource]:
-    """Attribute listed files to the chat (and expert) they live in."""
+    """Attribute listed files to the chat (and expert) they live in.
+
+    Without an organization (the request's could not be resolved) no chat
+    opens, and each file still names its expert, as it always has."""
     session_ids = sorted({sid for f in files if (sid := _session_id_of(f.path))})
     if not session_ids:
         return {}
+    if organization_id is None:
+        expert_by_session = await get_chat_session_expert_ids(user_id, session_ids)
+        return {
+            sid: ChatSessionSource(expert_id=expert_id)
+            for sid, expert_id in expert_by_session.items()
+        }
     return await get_chat_session_sources(
         user_id, session_ids, organization_id=organization_id
     )
@@ -477,10 +509,11 @@ def _to_file_item(
     f: WorkspaceFile, source_by_session: dict[str, ChatSessionSource]
 ) -> WorkspaceFileItem:
     session_id_of_file = _session_id_of(f.path)
-    # A session the chat page would not open here (deleted, someone else's,
-    # or in another organization) is left out of the lookup; the file then
-    # carries no chat link rather than a dead one.
     source = source_by_session.get(session_id_of_file) if session_id_of_file else None
+    # A chat the chat page would not open here (deleted, someone else's, in
+    # another organization, archived by an expert reset, or any chat when the
+    # organization could not be resolved) gets no link rather than a dead one.
+    linked = source if source is not None and source.opens else None
     return WorkspaceFileItem(
         id=f.id,
         name=f.name,
@@ -492,8 +525,8 @@ def _to_file_item(
         origin=_derive_origin(f.metadata),
         created_at=f.created_at.isoformat(),
         expert_id=source.expert_id if source else None,
-        session_id=session_id_of_file if source else None,
-        session_title=source.title if source else None,
+        session_id=session_id_of_file if linked else None,
+        session_title=linked.title if linked else None,
         is_internal=f.is_internal,
     )
 
@@ -506,7 +539,7 @@ def _to_file_item(
 )
 async def list_workspace_files(
     user_id: Annotated[str, fastapi.Security(get_user_id)],
-    ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
+    chat_org_id: Annotated[str | None, fastapi.Security(get_chat_link_org_id)],
     session_id: str | None = Query(default=None),
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
@@ -678,7 +711,7 @@ async def list_workspace_files(
     files = await manager.list_files(**list_kwargs)
     has_more = len(files) > limit
     page = files[:limit]
-    source_by_session = await _sources_by_session(user_id, ctx.org_id, page)
+    source_by_session = await _sources_by_session(user_id, chat_org_id, page)
 
     return ListFilesResponse(
         files=[_to_file_item(f, source_by_session) for f in page],

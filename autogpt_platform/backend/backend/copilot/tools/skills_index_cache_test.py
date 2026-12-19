@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from autogpt_libs.auth.models import RequestContext
 
 from backend.api.external.v2 import files
 from backend.api.external.v2.files_test import _auth
@@ -198,20 +197,7 @@ async def test_a_committed_rename_invalidates_after_failure(error):
         assert await _names() == ["brief"]
         with pytest.raises(type(error)):
             await routes.rename_workspace_file_route(
-                USER,
-                RequestContext(
-                    user_id=USER,
-                    org_id="org-1",
-                    team_id=None,
-                    is_org_owner=True,
-                    is_org_admin=True,
-                    is_org_billing_manager=False,
-                    is_team_admin=False,
-                    is_team_billing_manager=False,
-                    seat_status="ACTIVE",
-                ),
-                "file-1",
-                routes.RenameFileRequest(name="notes.md"),
+                USER, "org-1", "file-1", routes.RenameFileRequest(name="notes.md")
             )
         assert await _names() == []
 
