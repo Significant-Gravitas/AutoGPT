@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -521,5 +521,151 @@ describe("useOAuthConnect — login request shape", () => {
       ["github", { scopes: "repo", credential_id: "deleted-in-another-tab" }],
       ["github", { scopes: "repo" }],
     ]);
+  });
+});
+
+describe("useOAuthConnect — a provider that signs in on each account's server", () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  async function initiate() {
+    const { getV1InitiateOauthFlow } = await import(
+      "@/app/api/__generated__/endpoints/integrations/integrations"
+    );
+    return vi.mocked(getV1InitiateOauthFlow);
+  }
+
+  async function exchangeOk() {
+    const { postV1ExchangeOauthCodeForTokens } = await import(
+      "@/app/api/__generated__/endpoints/integrations/integrations"
+    );
+    vi.mocked(postV1ExchangeOauthCodeForTokens).mockResolvedValue({
+      status: 200,
+      data: { id: "cred-1" },
+    } as never);
+  }
+
+  it("asks for the address before opening any window", async () => {
+    await mockInitiateOk();
+    const { preOpenOAuthPopup } = await import("@/lib/oauth-popup");
+    const { result } = renderHook(() =>
+      useOAuthConnect({ provider: "zendesk", onSuccess: vi.fn() }),
+    );
+
+    await act(() => result.current.connect());
+
+    expect(await initiate()).not.toHaveBeenCalled();
+    expect(preOpenOAuthPopup).not.toHaveBeenCalled();
+    expect(result.current.server.error).toContain(
+      "Enter your Zendesk account's address",
+    );
+  });
+
+  it("signs in on the account whose page was pasted", async () => {
+    await setupSuccessfulPopup();
+    await mockInitiateOk();
+    await exchangeOk();
+    const { result } = renderHook(() =>
+      useOAuthConnect({ provider: "zendesk", onSuccess: vi.fn() }),
+    );
+
+    act(() =>
+      result.current.server.setValue(
+        "https://Acme.zendesk.com/agent/tickets/7",
+      ),
+    );
+    await act(() => result.current.connect());
+
+    expect(await initiate()).toHaveBeenCalledWith("zendesk", {
+      server: "acme.zendesk.com",
+    });
+  });
+
+  it("upgrades a connection on its own server without asking", async () => {
+    await setupSuccessfulPopup();
+    await mockInitiateOk();
+    await exchangeOk();
+    const { result } = renderHook(() =>
+      useOAuthConnect({
+        provider: "zendesk",
+        onSuccess: vi.fn(),
+        credentialID: "cred-1",
+      }),
+    );
+
+    await act(() => result.current.connect());
+
+    expect(await initiate()).toHaveBeenCalledWith("zendesk", {
+      credential_id: "cred-1",
+    });
+  });
+
+  it("sends no server for a provider that signs everyone in at one place", async () => {
+    await setupSuccessfulPopup();
+    await mockInitiateOk();
+    await exchangeOk();
+    const { result } = renderHook(() =>
+      useOAuthConnect({ provider: "github", onSuccess: vi.fn() }),
+    );
+
+    await act(() => result.current.connect());
+
+    expect(result.current.server.isRequired).toBe(false);
+    expect(await initiate()).toHaveBeenCalledWith("github", undefined);
+  });
+
+  it("sends no typed address with an upgrade, which has its own", async () => {
+    await setupSuccessfulPopup();
+    await mockInitiateOk();
+    await exchangeOk();
+    const { result } = renderHook(() =>
+      useOAuthConnect({ provider: "zendesk", onSuccess: vi.fn() }),
+    );
+
+    act(() => result.current.server.setValue("other.zendesk.com"));
+    await act(() => result.current.connectWith({ credentialID: "cred-1" }));
+
+    expect(await initiate()).toHaveBeenCalledWith("zendesk", {
+      credential_id: "cred-1",
+    });
+  });
+
+  it("asks for the address when the connection to upgrade is gone", async () => {
+    await setupSuccessfulPopup();
+    await mockInitiateOk();
+    await exchangeOk();
+    const initiateMock = await initiate();
+    initiateMock.mockRejectedValueOnce(
+      makeApiError(404, { detail: "Credential to upgrade not found" }),
+    );
+    const { result } = renderHook(() =>
+      useOAuthConnect({
+        provider: "zendesk",
+        onSuccess: vi.fn(),
+        credentialID: "cred-gone",
+      }),
+    );
+
+    await act(() => result.current.connect());
+
+    // No blind retry: a new connection needs the account's address.
+    expect(initiateMock.mock.calls).toEqual([
+      ["zendesk", { credential_id: "cred-gone" }],
+    ]);
+    expect(result.current.server.isRequired).toBe(true);
+    expect(result.current.server.error).toContain(
+      "Enter your Zendesk account's address",
+    );
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Connection not found" }),
+    );
+
+    act(() => result.current.server.setValue("acme"));
+    await act(() => result.current.connect());
+
+    expect(initiateMock).toHaveBeenLastCalledWith("zendesk", {
+      server: "acme.zendesk.com",
+    });
   });
 });

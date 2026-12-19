@@ -99,7 +99,11 @@ class _ManagedPrompt(BaseModel):
 # concurrent.futures.Future because the executor runs turns on more than one
 # event loop.
 _cached_prompt: _ManagedPrompt | None = None
-_last_prompt_revalidation = 0.0
+# Never fetched. Not 0.0: the window is measured with time.monotonic(), which
+# counts from boot, so 0.0 would count as a fetch made when the host started
+# and a host up for less than the TTL would skip its first fetch.
+_NEVER_REVALIDATED = float("-inf")
+_last_prompt_revalidation = _NEVER_REVALIDATED
 _prompt_in_flight: Future[_ManagedPrompt] | None = None
 _prompt_revalidation_lock = threading.Lock()
 
@@ -649,7 +653,7 @@ def _settle_prompt_fetch(
         if _prompt_in_flight is fetch:
             _prompt_in_flight = None
             if error is not None and not isinstance(error, Exception):
-                _last_prompt_revalidation = 0.0
+                _last_prompt_revalidation = _NEVER_REVALIDATED
     if prompt is not None:
         fetch.set_result(prompt)
         return

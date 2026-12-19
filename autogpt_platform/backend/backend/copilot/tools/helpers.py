@@ -42,7 +42,7 @@ from backend.data.db_accessors import (
     workspace_db,
 )
 from backend.data.execution import ExecutionContext
-from backend.data.expert_spend import add_weekly_spend
+from backend.data.expert_spend import SpendReceipt, add_weekly_spend
 from backend.data.model import (
     APIKeyCredentials,
     CredentialsFieldInfo,
@@ -278,14 +278,15 @@ async def _charge_block_credits(
     cost_filter: dict[str, Any],
     session_id: str,
     expert_id: str | None = None,
-) -> None:
+) -> SpendReceipt | None:
     """Debit a block run before it starts.
 
     ``spend_credits`` checks the balance and debits in one atomic step, so it
     is the only balance check: it raises ``InsufficientBalanceError`` when the
     balance cannot cover ``cost``, and any other failure propagates too, so
     the caller never runs a block it could not charge for. ``expert_id`` also
-    meters the charge on the expert's spend counters.
+    meters the charge on the expert's spend counters; the receipt names the
+    counters that took it, for the run's settlement to give back from.
     """
     await _credit_db.spend_credits(
         user_id=user_id,
@@ -303,7 +304,7 @@ async def _charge_block_credits(
         # Before the expert metering, which can fail after the debit landed.
         await charge_credits(user_id, lambda: cost)
         if expert_id:
-            await add_weekly_spend(expert_id, cost)
+            return await add_weekly_spend(expert_id, cost)
     except Exception as e:
         # The debit landed, so the run is paid for and goes ahead; only the
         # chat's spend metering missed it. Log it for reconciliation.
@@ -323,6 +324,7 @@ async def _charge_block_credits(
                 }
             },
         )
+    return None
 
 
 async def execute_block(
@@ -598,7 +600,7 @@ async def execute_block(
             # Debited before it runs, as the graph executor charges a node,
             # and settled to what the run cost once it ends (below).
             cost, cost_filter = _pre_run_charge(block, input_data)
-            refused = await _debit_block_run(
+            refused, metered = await _debit_block_run(
                 block=block,
                 input_data=input_data,
                 cost=cost,
@@ -661,6 +663,7 @@ async def execute_block(
                             cost=cost,
                             cost_filter=cost_filter,
                             expert_id=expert_id,
+                            metered=metered,
                         )
                     )
                 raise
@@ -708,6 +711,7 @@ async def execute_block(
                             session_id=session_id,
                             node_exec_id=node_exec_id,
                             expert_id=expert_id,
+                            metered=metered,
                         )
                     )
                     try:
@@ -793,8 +797,9 @@ async def _debit_block_run(
     session_id: str,
     node_exec_id: str,
     expert_id: str | None,
-) -> ErrorResponse | None:
-    """Charge a block run before it starts, or say why it may not run.
+) -> tuple[ErrorResponse | None, SpendReceipt | None]:
+    """Charge a block run before it starts, or say why it may not run, and
+    name the expert spend counters that took the charge.
 
     The debit is the balance check: ``spend_credits`` checks the balance and
     debits it in one atomic step, refusing to overdraw.
@@ -806,7 +811,7 @@ async def _debit_block_run(
     read, which stops before its provider is called.
     """
     if cost <= 0:
-        return None
+        return None, None
     # Invalid input fails in the block before any provider call, so refuse
     # it here rather than charge for it.
     if error := block.input_schema.validate_data(input_data):
@@ -816,7 +821,7 @@ async def _debit_block_run(
             block_id=block.id,
         )
     try:
-        await _charge_block_credits(
+        metered = await _charge_block_credits(
             credit_db(),
             user_id=user_id,
             block_name=block.name,
@@ -828,14 +833,15 @@ async def _debit_block_run(
             expert_id=await metered_expert_id(user_id, expert_id),
         )
     except InsufficientBalanceError:
-        return ErrorResponse(
+        refusal = ErrorResponse(
             message=(
                 f"Insufficient credits to run '{block.name}'. "
                 "Please top up your credits to continue."
             ),
             session_id=session_id,
         ).from_outside()
-    return None
+        return refusal, None
+    return None, metered
 
 
 def _pre_run_charge(
@@ -864,6 +870,7 @@ async def _settle_block_run(
     session_id: str,
     node_exec_id: str,
     expert_id: str | None,
+    metered: SpendReceipt | None,
 ) -> None:
     """Charge, or give back, the difference between a run's debit and what
     it cost, as the graph executor settles a node
@@ -871,7 +878,9 @@ async def _settle_block_run(
     recorded and the run's wall time, plus, for a run stopped during a model
     call, that request's estimated input. A charge may take the balance
     below zero, since the provider has already been paid. A failure is
-    logged, never raised, so the run's result still reaches the user."""
+    logged, never raised, so the run's result still reaches the user.
+    ``metered`` names the expert spend counters that took the debit: a
+    refund comes off those only, as long as they still hold it."""
     try:
         stats = block.execution_stats.model_copy(update={"walltime": walltime})
         cost, cost_filter = block_usage_cost(block, input_data, stats=stats)
@@ -910,8 +919,8 @@ async def _settle_block_run(
         # ``_refund_block_run`` does.
         if delta > 0:
             await charge_credits(user_id, lambda: delta)
-        if metered := await metered_expert_id(user_id, expert_id):
-            await add_weekly_spend(metered, delta)
+        if metered_id := await metered_expert_id(user_id, expert_id):
+            await add_weekly_spend(metered_id, delta, refund_of=metered)
     except Exception as e:
         logger.error(
             "SPEND_METERING_MISSED: block run settled but spend metering "
@@ -958,9 +967,12 @@ async def _refund_block_run(
     cost: int,
     cost_filter: dict[str, Any],
     expert_id: str | None,
+    metered: SpendReceipt | None,
 ) -> None:
     """Give back a run's debit. The chat's spend ledger keeps the charge, so
-    it errs towards stopping a chat early, never late."""
+    it errs towards stopping a chat early, never late. The expert's spend
+    counters give it back only where ``metered``, the debit's receipt, says
+    they still hold it."""
     try:
         await credit_db().spend_credits(
             user_id=user_id,
@@ -980,8 +992,8 @@ async def _refund_block_run(
             f"{block.id} (node_exec_id={node_exec_id}): {e}"
         )
         return
-    if metered := await metered_expert_id(user_id, expert_id):
-        await add_weekly_spend(metered, -cost)
+    if metered_id := await metered_expert_id(user_id, expert_id):
+        await add_weekly_spend(metered_id, -cost, refund_of=metered)
 
 
 def _credential_rejected_response(
