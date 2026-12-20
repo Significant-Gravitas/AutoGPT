@@ -6,129 +6,103 @@
 -- branch migration it came from; the statements are that migration's own,
 -- except where a comment says what changed.
 --
--- On the branch this file runs whole, after the additive schema. Before it is
--- cut into its own pull request into dev: build each unique key CONCURRENTLY,
--- one per file; validate each key added NOT VALID in a file of its own; and
--- run the three de-duplicating updates only if a count on production finds
--- duplicates.
+-- Cut so that no step holds up the app's writes: each unique key is built
+-- CONCURRENTLY in a file of its own (20261219120001 to 20261219120011), each
+-- foreign key is added here NOT VALID and validated in 20261219120100, and
+-- LibraryAgent's scope key is filled in 20261219115900. What stays takes short
+-- locks, the busiest tables last, so each is held for the least time before
+-- the commit.
 
--- From 20260826120000_org_single_owner, lines 1-61.
+-- Fail rather than queue every query on a table behind a long transaction.
+-- Mark it rolled back and deploy again.
+SET LOCAL lock_timeout = '5s';
 
-WITH ranked_owners AS (
-    SELECT
-        id,
-        ROW_NUMBER() OVER (
-            PARTITION BY "orgId"
-            ORDER BY "updatedAt" DESC, "createdAt" DESC, id DESC
-        ) AS row_number
-    FROM "OrgMember"
-    WHERE "isOwner" = true
-)
-UPDATE "OrgMember"
-SET "isOwner" = false,
-    "updatedAt" = NOW()
-WHERE id IN (
-    SELECT id FROM ranked_owners WHERE row_number > 1
-);
+-- From 20260826120000_org_single_owner, lines 1-61, each update reporting
+-- what it changed (the unique keys they make room for are built CONCURRENTLY,
+-- each in a file of its own, 20261219120001 to 20261219120003). With no
+-- duplicates, as on an install that never used team organizations, each
+-- changes nothing.
 
-CREATE UNIQUE INDEX IF NOT EXISTS "OrgMember_one_owner_per_org"
-ON "OrgMember" ("orgId")
-WHERE "isOwner" = true;
-
-WITH ranked_pending AS (
-    SELECT
-        id,
-        ROW_NUMBER() OVER (
-            PARTITION BY "orgId", LOWER(email)
-            ORDER BY "createdAt" DESC, id DESC
-        ) AS row_number
-    FROM "OrgInvitation"
-    WHERE "acceptedAt" IS NULL AND "revokedAt" IS NULL
-)
-UPDATE "OrgInvitation"
-SET "revokedAt" = NOW()
-WHERE id IN (
-    SELECT id FROM ranked_pending WHERE row_number > 1
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS "OrgInvitation_one_pending_per_email"
-ON "OrgInvitation" ("orgId", LOWER(email))
-WHERE "acceptedAt" IS NULL AND "revokedAt" IS NULL;
-
-WITH ranked_transfers AS (
-    SELECT
-        id,
-        ROW_NUMBER() OVER (
-            PARTITION BY "resourceType", "resourceId"
-            ORDER BY "updatedAt" DESC, "createdAt" DESC, id DESC
-        ) AS row_number
-    FROM "TransferRequest"
-    WHERE status IN ('PENDING', 'SOURCE_APPROVED', 'TARGET_APPROVED')
-)
-UPDATE "TransferRequest"
-SET status = 'REJECTED',
-    "updatedAt" = NOW()
-WHERE id IN (
-    SELECT id FROM ranked_transfers WHERE row_number > 1
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS "TransferRequest_one_open_per_resource"
-ON "TransferRequest" ("resourceType", "resourceId")
-WHERE status IN ('PENDING', 'SOURCE_APPROVED', 'TARGET_APPROVED');
-
--- From 20260826120000_org_single_owner, lines 66-72.
--- LibraryAgent.scopeKey came in nullable with the additive schema. Its
--- fill and default come here, as the base reads it; data step 4 makes it
--- required.
-
-UPDATE "LibraryAgent"
-SET "scopeKey" = COALESCE("organizationId", '__personal__')
-    || ':' || COALESCE("teamId", '__org__')
-WHERE "scopeKey" IS NULL;
-
-ALTER TABLE "LibraryAgent"
-ALTER COLUMN "scopeKey" SET DEFAULT '__scope__';
-
--- From 20260826120000_org_single_owner, lines 76-77.
-
-CREATE UNIQUE INDEX IF NOT EXISTS "LibraryAgent_userId_agentGraphId_agentGraphVersion_scopeKey_key"
-ON "LibraryAgent" ("userId", "agentGraphId", "agentGraphVersion", "scopeKey");
-
--- From 20260826120000_org_single_owner, lines 79-92, with its search path set
--- as 20260827130000_schema_safe_trigger_search_paths sets it.
-
-CREATE OR REPLACE FUNCTION sync_library_agent_scope_key()
-RETURNS TRIGGER AS $$
-BEGIN
-    NEW."scopeKey" := COALESCE(NEW."organizationId", '__personal__')
-        || ':' || COALESCE(NEW."teamId", '__org__');
-    RETURN NEW;
-END;
-$$ LANGUAGE plpgsql
-SET search_path = pg_catalog, platform, pg_temp;
-
-DROP TRIGGER IF EXISTS sync_library_agent_scope ON "LibraryAgent";
-CREATE TRIGGER sync_library_agent_scope
-BEFORE INSERT OR UPDATE OF "organizationId", "teamId"
-ON "LibraryAgent" FOR EACH ROW EXECUTE FUNCTION sync_library_agent_scope_key();
-
-DO $$
+DO $owners$
 DECLARE
-    app_schema TEXT := current_schema();
-    function_name TEXT;
+    changed TEXT;
 BEGIN
-    FOREACH function_name IN ARRAY ARRAY[
-        'sync_library_agent_scope_key'
-    ]
-    LOOP
-        EXECUTE format(
-            'ALTER FUNCTION %I.%I() SET search_path = pg_catalog, %I, pg_temp',
-            app_schema,
-            function_name,
-            app_schema
-        );
-    END LOOP;
-END $$;
+    WITH ranked_owners AS (
+        SELECT
+            id,
+            ROW_NUMBER() OVER (
+                PARTITION BY "orgId"
+                ORDER BY "updatedAt" DESC, "createdAt" DESC, id DESC
+            ) AS row_number
+        FROM "OrgMember"
+        WHERE "isOwner" = true
+    ),
+    demoted AS (
+        UPDATE "OrgMember"
+        SET "isOwner" = false,
+            "updatedAt" = NOW()
+        WHERE id IN (SELECT id FROM ranked_owners WHERE row_number > 1)
+        RETURNING "orgId", "userId"
+    )
+    SELECT string_agg(format('organization %s, user %s', "orgId", "userId"), '; ')
+      INTO changed FROM demoted;
+    IF changed IS NOT NULL THEN
+        RAISE NOTICE 'One owner kept per organization (the most recently updated); no longer owners: %', changed;
+    END IF;
+END $owners$;
+
+DO $invitations$
+DECLARE
+    changed TEXT;
+BEGIN
+    WITH ranked_pending AS (
+        SELECT
+            id,
+            ROW_NUMBER() OVER (
+                PARTITION BY "orgId", LOWER(email)
+                ORDER BY "createdAt" DESC, id DESC
+            ) AS row_number
+        FROM "OrgInvitation"
+        WHERE "acceptedAt" IS NULL AND "revokedAt" IS NULL
+    ),
+    revoked AS (
+        UPDATE "OrgInvitation"
+        SET "revokedAt" = NOW()
+        WHERE id IN (SELECT id FROM ranked_pending WHERE row_number > 1)
+        RETURNING id
+    )
+    SELECT string_agg(id, ', ') INTO changed FROM revoked;
+    IF changed IS NOT NULL THEN
+        RAISE NOTICE 'One pending invitation kept per organization and email (the newest); revoked: %', changed;
+    END IF;
+END $invitations$;
+
+DO $transfers$
+DECLARE
+    changed TEXT;
+BEGIN
+    WITH ranked_transfers AS (
+        SELECT
+            id,
+            ROW_NUMBER() OVER (
+                PARTITION BY "resourceType", "resourceId"
+                ORDER BY "updatedAt" DESC, "createdAt" DESC, id DESC
+            ) AS row_number
+        FROM "TransferRequest"
+        WHERE status IN ('PENDING', 'SOURCE_APPROVED', 'TARGET_APPROVED')
+    ),
+    rejected AS (
+        UPDATE "TransferRequest"
+        SET status = 'REJECTED',
+            "updatedAt" = NOW()
+        WHERE id IN (SELECT id FROM ranked_transfers WHERE row_number > 1)
+        RETURNING id
+    )
+    SELECT string_agg(id, ', ') INTO changed FROM rejected;
+    IF changed IS NOT NULL THEN
+        RAISE NOTICE 'One open transfer kept per resource (the most recently updated); rejected: %', changed;
+    END IF;
+END $transfers$;
 
 -- From 20260826180000_scope_workspace_artifacts, lines 1-14 and 72-78.
 -- The additive schema added the other columns; these are required, so they
@@ -151,39 +125,6 @@ ALTER TABLE "UserWorkspaceFolder"
 ALTER COLUMN "scopeKey" SET DEFAULT '__scope__',
 ALTER COLUMN "scopeResolved" SET DEFAULT true;
 
--- From 20260826210000_scope_execution_notifications, lines 68-71, added NOT
--- VALID, then validated.
-
-ALTER TABLE "AlertCondition"
-ADD CONSTRAINT "AlertCondition_sourceGraphExecutionId_fkey"
-FOREIGN KEY ("sourceGraphExecutionId") REFERENCES "AgentGraphExecution"("id")
-ON DELETE CASCADE ON UPDATE CASCADE NOT VALID;
-ALTER TABLE "AlertCondition" VALIDATE CONSTRAINT "AlertCondition_sourceGraphExecutionId_fkey";
-
--- From 20261016120000_scope_live_workspace_names, lines 9-19.
-
-CREATE UNIQUE INDEX IF NOT EXISTS "UserWorkspaceFile_workspace_scope_path_live_key"
-ON "UserWorkspaceFile" ("workspaceId", "scopeKey", "path")
-WHERE "isDeleted" = false;
-
-CREATE UNIQUE INDEX IF NOT EXISTS "UserWorkspaceFolder_workspace_scope_parent_name_live_key"
-ON "UserWorkspaceFolder" ("workspaceId", "scopeKey", "parentId", "name")
-WHERE "isDeleted" = false;
-
-CREATE UNIQUE INDEX IF NOT EXISTS "UserWorkspaceFolder_workspace_scope_root_name_key"
-ON "UserWorkspaceFolder" ("workspaceId", "scopeKey", "name")
-WHERE "parentId" IS NULL AND "isDeleted" = false;
-
--- From 20261016173000_private_experts_skills_org, lines 3 and 5-6.
-
--- Each organization may hire its own copy of the same template.
-CREATE UNIQUE INDEX "Expert_ownerUserId_organizationId_sourceTemplateId_key"
-ON "Expert" ("ownerUserId", "organizationId", "sourceTemplateId");
-
--- From 20261016173000_private_experts_skills_org, line 129.
-
-CREATE UNIQUE INDEX "ExpertPod_userId_organizationId_name_key" ON "ExpertPod" ("userId", "organizationId", "name");
-
 -- From 20261016173500_skill_submission_org, line 1.
 
 ALTER TABLE "SkillListing" ADD COLUMN "organizationId" TEXT;
@@ -193,7 +134,6 @@ ALTER TABLE "SkillListing" ADD COLUMN "organizationId" TEXT;
 
 ALTER TABLE "ExpertRoutine" ADD CONSTRAINT "ExpertRoutine_organizationId_fkey"
   FOREIGN KEY ("organizationId") REFERENCES "Organization"("id") ON DELETE CASCADE ON UPDATE CASCADE NOT VALID;
-ALTER TABLE "ExpertRoutine" VALIDATE CONSTRAINT "ExpertRoutine_organizationId_fkey";
 
 -- From 20261016220000_personal_routine_organization, lines 10-28.
 
@@ -266,24 +206,6 @@ JOIN      "StoreListingVersion" slv     ON slv."storeListingId" = sl.id
 LEFT JOIN review_stats                  ON review_stats.version_id = slv.id
 LEFT JOIN mv_agent_run_counts run_stats ON run_stats.graph_id = slv."agentGraphId"
 WHERE     sl."isDeleted" = false;
-
--- From 20261101130000_library_folder_root_name_per_scope, lines 1-6 and 10-17.
-
--- 20261008180000_library_folder_name_unique_partial made a live root folder
--- name unique per user. Folders belong to one organization and team, and each
--- workspace lists only its own, so that index refused a root folder in one
--- workspace because the same user has one with the same name in another,
--- where it cannot be seen. Make the root rule per workspace. Nested names are
--- already per workspace: a folder's parent is in the folder's own workspace.
-
-CREATE UNIQUE INDEX "LibraryFolder_userId_scope_name_root_live_key"
-  ON "LibraryFolder"(
-    "userId",
-    COALESCE("organizationId", ''),
-    COALESCE("teamId", ''),
-    "name"
-  )
-  WHERE "parentId" IS NULL AND "isDeleted" = false;
 
 -- From 20261104150000_store_creator_live_visible_listings, lines 12-82.
 -- StoreCreator: dev's visible-listing rule and the branch's live-version
@@ -361,19 +283,6 @@ LEFT JOIN creator_categories cc  ON cc."owningUserId" = p."userId"
 LEFT JOIN "OrgMember" om ON om."userId" = p."userId" AND om."isOwner" = true
 LEFT JOIN "Organization" o ON o.id = om."orgId" AND o."isPersonal" = true;
 
--- From 20261203120000_chat_session_participants, line 6.
-
-ALTER TABLE "ChatSession" ADD COLUMN "isMultiplayer" BOOLEAN NOT NULL DEFAULT false;
-
--- From 20261203120000_chat_session_participants, lines 10-13, added NOT VALID,
--- then validated.
-
-ALTER TABLE "ChatMessage"
-    ADD CONSTRAINT "ChatMessage_authorUserId_fkey"
-    FOREIGN KEY ("authorUserId") REFERENCES "User"("id")
-    ON DELETE SET NULL ON UPDATE CASCADE NOT VALID;
-ALTER TABLE "ChatMessage" VALIDATE CONSTRAINT "ChatMessage_authorUserId_fkey";
-
 -- From 20261207120000_team_owned_workflows, lines 1-17.
 -- AgentGraph.createdByUserId and its index came with the additive schema.
 
@@ -394,6 +303,58 @@ ALTER TABLE "LibraryAgent"
     ADD COLUMN "ownerType" "OwnerType" NOT NULL DEFAULT 'USER',
     ALTER COLUMN "userId" DROP NOT NULL;
 
+-- From 20260826120000_org_single_owner, lines 66-72.
+-- LibraryAgent.scopeKey came in nullable with the additive schema.
+-- 20261219115900 fills it, without holding a lock that blocks writes; its
+-- default comes here, and data step 4 makes it required.
+
+
+ALTER TABLE "LibraryAgent"
+ALTER COLUMN "scopeKey" SET DEFAULT '__scope__';
+
+-- From 20260826120000_org_single_owner, lines 79-92, with its search path set
+-- as 20260827130000_schema_safe_trigger_search_paths sets it.
+
+CREATE OR REPLACE FUNCTION sync_library_agent_scope_key()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW."scopeKey" := COALESCE(NEW."organizationId", '__personal__')
+        || ':' || COALESCE(NEW."teamId", '__org__');
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql
+SET search_path = pg_catalog, platform, pg_temp;
+
+DROP TRIGGER IF EXISTS sync_library_agent_scope ON "LibraryAgent";
+CREATE TRIGGER sync_library_agent_scope
+BEFORE INSERT OR UPDATE OF "organizationId", "teamId"
+ON "LibraryAgent" FOR EACH ROW EXECUTE FUNCTION sync_library_agent_scope_key();
+
+-- Entries written since 20261219115900 filled the column, before the trigger
+-- above stood.
+UPDATE "LibraryAgent"
+SET "scopeKey" = COALESCE("organizationId", '__personal__')
+    || ':' || COALESCE("teamId", '__org__')
+WHERE "scopeKey" IS NULL;
+
+DO $$
+DECLARE
+    app_schema TEXT := current_schema();
+    function_name TEXT;
+BEGIN
+    FOREACH function_name IN ARRAY ARRAY[
+        'sync_library_agent_scope_key'
+    ]
+    LOOP
+        EXECUTE format(
+            'ALTER FUNCTION %I.%I() SET search_path = pg_catalog, %I, pg_temp',
+            app_schema,
+            function_name,
+            app_schema
+        );
+    END LOOP;
+END $$;
+
 -- From 20261207120000_team_owned_workflows, lines 24-38, and
 -- 20261207120001_validate_team_owned_workflows line 5.
 
@@ -401,9 +362,6 @@ ALTER TABLE "LibraryAgent"
 -- place; a person's entries are already unique per person
 -- (LibraryAgent_userId_agentGraphId_agentGraphVersion_scopeKey_key), which
 -- counts no two null userIds as equal.
-CREATE UNIQUE INDEX "LibraryAgent_shared_agentGraphId_agentGraphVersion_scopeKey_key"
-    ON "LibraryAgent"("agentGraphId", "agentGraphVersion", "scopeKey")
-    WHERE "userId" IS NULL;
 
 -- AddForeignKey
 -- NOT VALID keeps the ACCESS EXCLUSIVE window on AgentGraph to a catalog
@@ -413,4 +371,23 @@ ALTER TABLE "AgentGraph"
     ADD CONSTRAINT "AgentGraph_createdByUserId_fkey" FOREIGN KEY ("createdByUserId")
     REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE NOT VALID;
 
-ALTER TABLE "AgentGraph" VALIDATE CONSTRAINT "AgentGraph_createdByUserId_fkey";
+-- From 20260826210000_scope_execution_notifications, lines 68-71, added NOT
+-- VALID, then validated.
+
+ALTER TABLE "AlertCondition"
+ADD CONSTRAINT "AlertCondition_sourceGraphExecutionId_fkey"
+FOREIGN KEY ("sourceGraphExecutionId") REFERENCES "AgentGraphExecution"("id")
+ON DELETE CASCADE ON UPDATE CASCADE NOT VALID;
+
+-- From 20261203120000_chat_session_participants, lines 10-13, added NOT VALID,
+-- then validated.
+
+ALTER TABLE "ChatMessage"
+    ADD CONSTRAINT "ChatMessage_authorUserId_fkey"
+    FOREIGN KEY ("authorUserId") REFERENCES "User"("id")
+    ON DELETE SET NULL ON UPDATE CASCADE NOT VALID;
+
+-- From 20261203120000_chat_session_participants, line 6.
+
+ALTER TABLE "ChatSession" ADD COLUMN "isMultiplayer" BOOLEAN NOT NULL DEFAULT false;
+

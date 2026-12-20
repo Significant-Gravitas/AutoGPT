@@ -1,11 +1,12 @@
 import re
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
 
 from backend.data.db import prisma
 from backend.data.org_migration import ensure_personal_org
-from backend.util.testing import MIGRATIONS, migration_sql
+from backend.util.testing import MIGRATIONS, migration_sql, sql_statements
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
@@ -52,6 +53,36 @@ def _sql(migration: str) -> str:
     return migration_sql(migration)
 
 
+def _base_files() -> list[Path]:
+    """The base's keys and views with the files cut from it: its scope-key
+    fill, one file per unique key and the validation of its foreign keys."""
+    return sorted(
+        path / "migration.sql"
+        for path in MIGRATIONS.iterdir()
+        if path.name.startswith(("20261219115900_", "202612191200", "202612191201"))
+    )
+
+
+def _base_sql() -> str:
+    return "".join(path.read_text(encoding="utf-8") for path in _base_files())
+
+
+def test_no_base_step_holds_up_the_apps_writes() -> None:
+    """Each unique key is built CONCURRENTLY as its file's only statement, and
+    every other base file waits a bounded time for each lock it takes."""
+    keys = [path for path in _base_files() if "CREATE UNIQUE INDEX" in path.read_text()]
+    assert len(keys) == 11
+    for path in keys:
+        statements = sql_statements(path.read_text(encoding="utf-8"))
+        assert len(statements) == 1, path
+        assert statements[0].startswith("CREATE UNIQUE INDEX CONCURRENTLY"), path
+    for path in set(_base_files()) - set(keys):
+        assert "SET LOCAL lock_timeout" in path.read_text(encoding="utf-8"), path
+    base = _sql(_BASE_KEYS_AND_VIEWS)
+    assert "CREATE UNIQUE INDEX" not in base
+    assert "VALIDATE CONSTRAINT" not in base
+
+
 def _function(sql: str, name: str) -> str:
     """Function *name*'s definition in *sql*, through the clauses after its
     body."""
@@ -81,7 +112,7 @@ PERSONAL_SLOT_TABLES = (
 
 
 def test_migration_enforces_single_live_org_owner_and_invitation() -> None:
-    sql = _sql(_BASE_KEYS_AND_VIEWS)
+    sql = _base_sql()
 
     assert 'PARTITION BY "orgId"' in sql
     assert '"OrgMember_one_owner_per_org"' in sql
@@ -91,7 +122,7 @@ def test_migration_enforces_single_live_org_owner_and_invitation() -> None:
 
 
 def test_migration_enforces_one_open_transfer_per_resource() -> None:
-    sql = _sql(_BASE_KEYS_AND_VIEWS)
+    sql = _base_sql()
 
     assert 'PARTITION BY "resourceType", "resourceId"' in sql
     assert '"TransferRequest_one_open_per_resource"' in sql
@@ -100,7 +131,7 @@ def test_migration_enforces_one_open_transfer_per_resource() -> None:
 
 
 def test_migration_keeps_library_scope_key_in_sync() -> None:
-    sql = _sql(_BASE_KEYS_AND_VIEWS)
+    sql = _base_sql()
 
     assert '"LibraryAgent_userId_agentGraphId_agentGraphVersion_scopeKey_key"' in sql
     assert "CREATE OR REPLACE FUNCTION sync_library_agent_scope_key()" in sql
