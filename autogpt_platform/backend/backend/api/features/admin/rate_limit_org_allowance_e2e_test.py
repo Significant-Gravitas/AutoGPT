@@ -124,7 +124,10 @@ async def test_usage_named_in_an_organization_they_cant_work_in_is_their_own(
 async def test_the_admin_usage_route_refuses_an_organization_they_cant_work_in(
     world: World, client: httpx.AsyncClient, where: str
 ):
-    _sign_in_as_admin(world)
+    """Refused, and nothing reset first: the counters usage named there would
+    have counted in, their own, keep what they held."""
+    await _spend(world.person, world.person.personal_org_id, 0.1)
+    own_before = await _daily_used(client, world, world.person.personal_org_id)
 
     shown = await client.get(
         "/api/copilot/admin/rate_limit",
@@ -134,11 +137,13 @@ async def test_the_admin_usage_route_refuses_an_organization_they_cant_work_in(
         "/api/copilot/admin/rate_limit/reset",
         json={"user_id": world.person.user_id, "org_id": world.elsewhere[where]},
     )
+    own_after = await _daily_used(client, world, world.person.personal_org_id)
 
     assert (shown.status_code, reset.status_code) == (404, 404), (
         shown.text,
         reset.text,
     )
+    assert own_after == own_before > 0
 
 
 async def test_a_live_team_organization_they_work_in_has_their_counters_there(

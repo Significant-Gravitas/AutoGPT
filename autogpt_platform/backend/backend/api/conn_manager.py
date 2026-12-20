@@ -98,7 +98,8 @@ _TAKE_BACK_TIMEOUT_S = 2.0
 # read of whether a run is in the scope: a membership or role taken away ends
 # the stream within this long, without database reads for every event.
 SCOPE_CHECK_HOLDS_S = 5.0
-# Runs one subscription remembers before it forgets those past their hold.
+# The most runs one subscription remembers: those past their hold go first,
+# then the one read longest ago.
 _RUNS_REMEMBERED = 64
 
 WS_CLOSE_EVENT_STREAM_LOST = 1011
@@ -746,6 +747,12 @@ class ConnectionManager:
                 run for run, (_, at) in runs.items() if now - at >= SCOPE_CHECK_HOLDS_S
             ]:
                 runs.pop(stale)
+        # Still full of runs within their hold: the one read longest ago goes
+        # (the dict keeps them in the order they were read), so a subscription
+        # never remembers more than the cap.
+        while len(runs) >= _RUNS_REMEMBERED:
+            runs.pop(next(iter(runs)))
+        runs.pop(execution_id, None)
         runs[execution_id] = (in_scope, monotonic())
         return in_scope
 

@@ -1237,17 +1237,12 @@ async def list_sessions(
             status_code=400,
             detail="Pass expert_id or autopilot_only, not both.",
         )
+    await _require_live_view(user_id, ctx.org_id, ctx.team_id)
     visible_team_ids = (
         None
         if ctx.team_id is not None
         else await get_user_team_ids(user_id, ctx.org_id)
     )
-    scopes: list[tuple[str, str | None]] = [(ctx.org_id, ctx.team_id)]
-    if ctx.team_id is None:
-        scopes.extend(
-            (ctx.org_id, team_id) for team_id in sorted(set(visible_team_ids or []))
-        )
-    await _require_live_scopes(user_id, scopes)
     sessions, total_count = await get_user_sessions(
         user_id,
         limit,
@@ -1308,17 +1303,12 @@ async def list_session_groups(
     with ``GET /sessions`` and ``expert_id``, or ``autopilot_only`` for
     Otto's.
     """
+    await _require_live_view(user_id, ctx.org_id, ctx.team_id)
     visible_team_ids = (
         None
         if ctx.team_id is not None
         else await get_user_team_ids(user_id, ctx.org_id)
     )
-    scopes = [(ctx.org_id, ctx.team_id)]
-    if ctx.team_id is None:
-        scopes.extend(
-            (ctx.org_id, team_id) for team_id in sorted(set(visible_team_ids or []))
-        )
-    await _require_live_scopes(user_id, scopes)
     groups, pinned = await get_user_session_groups(
         user_id,
         min_per_group,
@@ -1344,18 +1334,15 @@ async def list_session_groups(
     )
 
 
-async def _require_live_scopes(
-    user_id: str, scopes: list[tuple[str, str | None]]
+async def _require_live_view(
+    user_id: str, organization_id: str, team_id: str | None
 ) -> None:
-    """A list's check: the reader may still view every workspace it lists
-    chats from."""
-    allowed = await asyncio.gather(
-        *(
-            has_live_resource_access(user_id, organization_id, team_id, "view")
-            for organization_id, team_id in set(scopes)
-        )
-    )
-    if not all(allowed):
+    """A list's check: the reader may still view the workspace the request
+    names. At an organization's home the list also takes in the chats of the
+    teams `get_user_team_ids` reads the reader active in, the live teams of
+    an organization they are active in, which every member may view: those
+    need no check of their own."""
+    if not await has_live_resource_access(user_id, organization_id, team_id, "view"):
         raise HTTPException(status_code=404, detail="Session not found")
 
 

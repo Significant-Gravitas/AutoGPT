@@ -105,10 +105,10 @@ async def get_rollout_request_context(
         header: request.headers.get(header, "").strip() for header in _SCOPE_HEADERS
     }
     if request.scope.get("endpoint") not in _cleanup_endpoints and any(named.values()):
-        # The team as the request names it: the resolver drops a team that
-        # isn't usable in the organization, and a named scope is refused,
-        # never rewritten. A request that names no team is checked in the
-        # team it resolved to, which the context read.
+        # The team as the request names it: the resolver refuses a team that
+        # isn't usable in the organization (403), and a named scope is
+        # refused, never rewritten. A request that names no team is checked
+        # in the team it resolved to, which the context read.
         await require_personal_scope_without_collaboration(
             ctx.user_id, ctx.org_id, named["X-Team-Id"] or ctx.team_id, context=ctx
         )

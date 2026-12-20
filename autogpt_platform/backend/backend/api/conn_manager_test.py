@@ -3077,6 +3077,37 @@ async def test_forward_aggregate_event_sends_execution_from_exact_team(
 
 
 @pytest.mark.asyncio
+async def test_a_subscription_remembers_no_more_runs_than_its_cap(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runs all within their hold still fit the cap: the one read longest ago
+    goes."""
+    monkeypatch.setattr(conn_manager_module, "_RUNS_REMEMBERED", 2)
+    scope = _ExecutionSubscriptionScope(
+        user_id="user-1",
+        organization_id="org-1",
+        team_id="team-a",
+        graph_id="g",
+        execution_id=None,
+        team_action=TeamAction.VIEW_AGENTS,
+    )
+
+    with patch(
+        "backend.api.conn_manager.get_graph_execution_exact_scope",
+        AsyncMock(return_value=_meta("g")),
+    ):
+        for run in ("run-1", "run-2", "run-3"):
+            await connection_manager._run_in_scope(mock_websocket, "chan", scope, run)
+
+    assert list(connection_manager._runs_in_scope[mock_websocket]["chan"]) == [
+        "run-2",
+        "run-3",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_forward_exec_event_noop_on_none_payload(
     connection_manager: ConnectionManager, mock_websocket: AsyncMock
 ) -> None:
