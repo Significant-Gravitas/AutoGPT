@@ -579,7 +579,7 @@ def _patch_submission(
     mocker.patch(
         "backend.api.features.store.db.transaction",
         return_value=AsyncMock(
-            __aenter__=AsyncMock(return_value=mocker.MagicMock()),
+            __aenter__=AsyncMock(return_value=MagicMock(execute_raw=AsyncMock())),
             __aexit__=AsyncMock(return_value=False),
         ),
     )
@@ -2190,7 +2190,7 @@ def review_mocks(mocker):
     mocker.patch(
         "backend.api.features.store.db.transaction",
         return_value=AsyncMock(
-            __aenter__=AsyncMock(return_value=mocker.MagicMock()),
+            __aenter__=AsyncMock(return_value=MagicMock(execute_raw=AsyncMock())),
             __aexit__=AsyncMock(return_value=False),
         ),
     )
@@ -2374,8 +2374,9 @@ async def test_an_approval_versions_its_creators_sub_agent_listing(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("approved_while_waiting", [False, True])
 async def test_parent_approval_reuses_an_approved_child_graph_version(
-    mocker, review_mocks
+    mocker, review_mocks, approved_while_waiting
 ):
     _sub_agent_listed_by(mocker, review_mocks, "owner-id")
     child = review_mocks.listing.find_first.return_value
@@ -2396,10 +2397,13 @@ async def test_parent_approval_reuses_an_approved_child_graph_version(
         }
     )
     child.Versions = [pending, approved]
+    if approved_while_waiting:
+        review_mocks.listing.find_first.side_effect = [None, child]
 
     result = await _review(is_approved=True)
 
     assert result.status == prisma.enums.SubmissionStatus.APPROVED
+    review_mocks.slv.create.assert_not_awaited()
     review_mocks.slv.update_many.assert_not_awaited()
     review_mocks.listing.update.assert_awaited_once()
 

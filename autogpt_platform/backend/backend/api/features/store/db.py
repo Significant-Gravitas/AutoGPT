@@ -2582,9 +2582,11 @@ async def _approve_sub_agent(
     listing, matching_versions = await _sub_agent_listing(
         tx, sub_graph, main_agent_user_id
     )
-    if not matching_versions:
-        # Only a missing version needs allocation. A creator or another
-        # parent may have supplied it while we waited, even on a first listing.
+    # Only the original match can be approved here. A submission that
+    # arrives while we wait can satisfy the dependency if already approved,
+    # but its standalone listing was never part of this review.
+    original_match = matching_versions[0] if matching_versions else None
+    if original_match is None:
         await _lock_submission_version(tx, sub_graph.id)
         listing, matching_versions = await _sub_agent_listing(
             tx, sub_graph, main_agent_user_id
@@ -2618,8 +2620,7 @@ async def _approve_sub_agent(
     ):
         return
 
-    if matching_versions:
-        matching_version = matching_versions[0]
+    if original_match is not None:
         # Parent approval can also approve a previously rejected dependency.
         # Take the listing lock before its version, just as withdrawal does.
         await prisma.models.StoreListing.prisma(tx).update(
@@ -2628,7 +2629,7 @@ async def _approve_sub_agent(
         versions = prisma.models.StoreListingVersion.prisma(tx)
         changed = await versions.update_many(
             where={
-                "id": matching_version.id,
+                "id": original_match.id,
                 "isDeleted": False,
                 "submissionStatus": {"not": prisma.enums.SubmissionStatus.APPROVED},
             },
@@ -2639,7 +2640,7 @@ async def _approve_sub_agent(
         )
         if not changed and not await versions.count(
             where={
-                "id": matching_version.id,
+                "id": original_match.id,
                 "isDeleted": False,
                 "submissionStatus": prisma.enums.SubmissionStatus.APPROVED,
             }
@@ -2650,7 +2651,7 @@ async def _approve_sub_agent(
             )
         return
 
-    # Create new version if no matching version found
+    # Use a hidden version so a concurrent submission stays pending.
     next_version = max((v.version for v in listing.Versions or []), default=0) + 1
     await prisma.models.StoreListingVersion.prisma(tx).create(
         data={

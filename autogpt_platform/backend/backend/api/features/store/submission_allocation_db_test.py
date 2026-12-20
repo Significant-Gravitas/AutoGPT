@@ -96,7 +96,7 @@ async def test_concurrent_submissions_keep_only_the_newest_pending(
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("listed", [False, True], ids=["first", "superseded"])
-async def test_parent_review_reuses_the_concurrent_submission(
+async def test_parent_review_keeps_the_concurrent_submission_pending(
     server, monkeypatch, listed: bool
 ):
     tag = uuid4().hex[:12]
@@ -116,13 +116,25 @@ async def test_parent_review_reuses_the_concurrent_submission(
         submitted, _ = await _overlap_submission(
             monkeypatch, owner, child, lambda: approve(parent_id, owner)
         )
-        [approved] = await versions.find_many(
-            where={"agentGraphId": child, "isDeleted": False}
+        pending, dependency = await versions.find_many(
+            where={"agentGraphId": child, "isDeleted": False}, order={"version": "asc"}
         )
-        assert approved.id == submitted.listing_version_id
-        assert approved.submissionStatus == APPROVED
+        assert pending.id == submitted.listing_version_id
+        assert pending.submissionStatus == PENDING
+        assert pending.isAvailable
+        assert dependency.version == pending.version + 1
+        assert dependency.agentGraphVersion == pending.agentGraphVersion
+        assert dependency.submissionStatus == APPROVED
+        assert not dependency.isAvailable
+        for version in (pending, dependency):
+            assert not await is_store_listing_version_available_for_install(version.id)
         assert (
             await store_db.get_store_agent_details(owner, parent)
         ).active_version_id == parent_id
+
+        # Only an explicit review of the creator's submission can release it.
+        await approve(pending.id, owner)
+        assert await is_store_listing_version_available_for_install(pending.id)
+        assert not await is_store_listing_version_available_for_install(dependency.id)
     finally:
         await clean_up(owner, [parent, child])
