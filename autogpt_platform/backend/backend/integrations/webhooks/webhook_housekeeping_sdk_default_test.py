@@ -6,10 +6,12 @@ runs against the real ``IntegrationCredentialsManager.get``, so dropping its
 ``allow_sdk_default=True`` makes the refusal fire and these tests fail.
 """
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from autogpt_libs.auth.models import RequestContext
+from prisma.enums import SubscriptionTier
 from pydantic import SecretStr
 
 from backend.api.features.integrations.router import (
@@ -19,6 +21,7 @@ from backend.api.features.integrations.router import (
 from backend.api.features.library.triggers import _prune_dangling_webhook
 from backend.data.integrations import unlink_webhook_from_graph
 from backend.data.model import APIKeyCredentials
+from backend.data.pro_activation import UsageActivationState
 from backend.integrations.credentials_store import IntegrationCredentialsStore
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 
@@ -154,9 +157,18 @@ async def test_ping_uses_the_stored_key():
     manager = _webhook_manager()
     with (
         patch(f"{path}.get_webhook", AsyncMock(return_value=_webhook())),
-        # The plan of the webhook's organization lets the caller ping it; the
-        # real check would read their account, which isn't stored here.
-        patch(f"{path}.enforce_entitlement", AsyncMock()),
+        # The plan check runs as it is: the webhook is in the caller's
+        # personal scope, where their own plan decides, and it is active.
+        patch(
+            "backend.copilot.usage_activation.pro_activation_db",
+            return_value=SimpleNamespace(
+                get_usage_activation_state=AsyncMock(
+                    return_value=UsageActivationState(
+                        user_id=USER_ID, tier=SubscriptionTier.PRO, ready=True
+                    )
+                )
+            ),
+        ),
         patch(f"{path}.get_webhook_manager", return_value=manager),
         patch(f"{path}.wait_for_webhook_event", AsyncMock(return_value=True)),
         _redis_free_credential_locks(),
