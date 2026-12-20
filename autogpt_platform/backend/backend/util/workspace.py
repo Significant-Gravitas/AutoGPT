@@ -12,13 +12,16 @@ import mimetypes
 import posixpath
 import re
 import uuid
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Sequence
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Awaitable, Optional, TypeVar
 
 from prisma.errors import DataError, UniqueViolationError
 from pydantic import BaseModel
 
+from backend.data import workspace as workspace_rows
+from backend.data import workspace_skill as workspace_skill_rows
 from backend.data.acting_for import access_to_act_for, acting_for
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
@@ -31,6 +34,7 @@ from backend.data.db_accessors import (
 )
 from backend.data.db_errors import sqlstate
 from backend.data.entitlement_limits import get_workspace_storage_limit_bytes
+from backend.data.scoped_writes import checked_writes
 from backend.data.skill_capacity import skill_owner_folder
 from backend.data.tenancy import ResourceAccess
 from backend.data.workspace import (
@@ -51,6 +55,7 @@ from backend.data.workspace_skill import (
     WorkspaceSkillWrite,
     publication_refusal,
 )
+from backend.util.exceptions import NotAuthorizedError
 from backend.util.settings import Config
 from backend.util.virus_scanner import scan_content_safe
 from backend.util.workspace_storage import (
@@ -65,6 +70,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
+
+# What `workspace_db` and `workspace_skill_db` hand out in a process with its
+# own database connection: a write made through one takes its own barrier
+# (`WorkspaceManager._checked_where_it_writes`).
+_WRITTEN_HERE = (workspace_rows, workspace_skill_rows)
 
 # How the file row's own trigger (`enforce_workspace_artifact_scope`) refuses
 # a row whose owner has lost the organization or team: a check violation, in
@@ -174,10 +184,11 @@ class WorkspaceManager:
         (`access_to_act_for`), so a manager made to view writes nothing a
         viewer couldn't, and a caller's stricter scope is never loosened. In
         a process with its own database connection, such as the API's,
-        nothing reads ``acting_for``: there the file row's own trigger
-        (``enforce_workspace_artifact_scope``) refuses a row whose owner has
-        lost the organization or team, which is answered as the guard's
-        refusal is (`LiveResourceAccessRevoked`)."""
+        nothing reads ``acting_for``: there each write takes the scope's
+        barrier itself (`_checked_where_it_writes`). Once data step 4 is in,
+        the file row's own trigger (``enforce_workspace_artifact_scope``)
+        refuses such a row too, which is answered as the guard's refusal is
+        (`LiveResourceAccessRevoked`)."""
         if self.user_global_config or self.organization_id is None:
             return await action
         scope = (self.user_id, self.organization_id, self.team_id)
@@ -207,6 +218,35 @@ class WorkspaceManager:
             # unawaited. Once handed off, guard.run owns it.
             if not handed_off and inspect.iscoroutine(action):
                 action.close()
+
+    @asynccontextmanager
+    async def _checked_where_it_writes(self, writer: object) -> AsyncIterator[None]:
+        """Around one of this workspace's row writes, made through *writer*:
+        what `workspace_db` or `workspace_skill_db` handed out. Through the
+        database manager's client, the call is checked where it writes
+        (`checked_in_call`). Through this process's own module, as in the
+        API's, no wrapper sees the call (`backend.data.acting_for`), so the
+        write takes the scope's barrier itself (`checked_writes`): a removal
+        waits for the write under way, and one that came first refuses it,
+        answered as the guard's refusal is (`LiveResourceAccessRevoked`).
+        The upload before it holds no lock."""
+        if (
+            self.user_global_config
+            or self.organization_id is None
+            or not any(writer is module for module in _WRITTEN_HERE)
+        ):
+            yield
+            return
+        scope = (self.user_id, self.organization_id, self.team_id)
+        refused = True
+        try:
+            async with checked_writes(*scope, access_to_act_for(*scope, self.access)):
+                refused = False
+                yield
+        except NotAuthorizedError as refusal:
+            if not refused:
+                raise
+            raise LiveResourceAccessRevoked("workspace_access_revoked") from refusal
 
     def _authorize_path(self, path: str, *, write: bool = False) -> None:
         if self.scope is not None and not self.scope.allows_path(path, write=write):
@@ -570,26 +610,27 @@ class WorkspaceManager:
             and the file it replaced."""
             nonlocal record_in_flight
             try:
-                record_in_flight = True
-                file = await db.create_workspace_file(
-                    workspace_id=self.workspace_id,
-                    file_id=file_id,
-                    name=name,
-                    path=path,
-                    storage_path=storage_path,
-                    mime_type=mime_type,
-                    size_bytes=len(content),
-                    checksum=checksum,
-                    metadata=metadata,
-                    organization_id=self.organization_id,
-                    team_id=self.team_id,
-                    session_id=self.session_id,
-                    execution_id=self.execution_id,
-                    user_global_config=self.user_global_config,
-                    is_internal=is_internal,
-                    storage_limit_bytes=storage_limit,
-                    replacing_file_id=replacing.id if replacing else None,
-                )
+                async with self._checked_where_it_writes(db):
+                    record_in_flight = True
+                    file = await db.create_workspace_file(
+                        workspace_id=self.workspace_id,
+                        file_id=file_id,
+                        name=name,
+                        path=path,
+                        storage_path=storage_path,
+                        mime_type=mime_type,
+                        size_bytes=len(content),
+                        checksum=checksum,
+                        metadata=metadata,
+                        organization_id=self.organization_id,
+                        team_id=self.team_id,
+                        session_id=self.session_id,
+                        execution_id=self.execution_id,
+                        user_global_config=self.user_global_config,
+                        is_internal=is_internal,
+                        storage_limit_bytes=storage_limit,
+                        replacing_file_id=replacing.id if replacing else None,
+                    )
             except UniqueViolationError:
                 # Answered: this row was not written.
                 record_in_flight = False
@@ -646,10 +687,10 @@ class WorkspaceManager:
                     metadata=metadata,
                     storage_limit_bytes=storage_limit,
                 )
-                record_in_flight = True
-                publication = await workspace_skill_db().publish_workspace_skill_file(
-                    write
-                )
+                skill_rows = workspace_skill_db()
+                async with self._checked_where_it_writes(skill_rows):
+                    record_in_flight = True
+                    publication = await skill_rows.publish_workspace_skill_file(write)
                 refusal = publication_refusal(publication, write)
                 if refusal is not None:
                     raise refusal
@@ -834,9 +875,9 @@ class WorkspaceManager:
             )
             publication: WorkspaceSkillPublication | None = None
             try:
-                publication = await workspace_skill_db().publish_workspace_skill_file(
-                    write
-                )
+                skill_rows = workspace_skill_db()
+                async with self._checked_where_it_writes(skill_rows):
+                    publication = await skill_rows.publish_workspace_skill_file(write)
             finally:
                 if on_change is not None and (
                     publication is None or publication.status == "stored"
@@ -1164,11 +1205,12 @@ class WorkspaceManager:
         # The record first, checked where it writes: a refused delete leaves
         # the file whole, never a row whose blob is gone. The blob goes after
         # it, best effort.
-        result = await db.soft_delete_workspace_file(
-            file_id,
-            self.workspace_id,
-            **self._scope_kwargs(),
-        )
+        async with self._checked_where_it_writes(db):
+            result = await db.soft_delete_workspace_file(
+                file_id,
+                self.workspace_id,
+                **self._scope_kwargs(),
+            )
         if result is not None:
             storage = await get_workspace_storage()
             try:

@@ -4,6 +4,8 @@ lands while a rebuild is still reading the folder."""
 
 import asyncio
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -174,6 +176,13 @@ async def test_external_file_delete_reaches_the_cached_index(expert_id, error):
         assert await _names(expert_id) == []
 
 
+@asynccontextmanager
+async def _let_through(*_args, **_kwargs) -> AsyncIterator[None]:
+    """The barrier the rename's write takes (`checked_writes`), letting it
+    through."""
+    yield
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error", [RuntimeError("lost acknowledgement"), asyncio.CancelledError()]
@@ -215,6 +224,7 @@ async def test_a_committed_rename_invalidates_after_failure(error):
                 has_live_resource_access=AsyncMock(return_value=True)
             ),
         ),
+        patch.object(routes, "checked_writes", _let_through),
         patch.object(routes, "rename_workspace_file", rename),
     ):
         assert await _names() == ["brief"]

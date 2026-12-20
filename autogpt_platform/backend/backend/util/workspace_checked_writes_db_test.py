@@ -3,7 +3,7 @@ database manager's own app and the retrying client Otto's executor and the
 block executor use (`WorkspaceManager._run_scoped`):
 - a member removed once the file is uploaded is refused at its record, and
   the upload is deleted; in a process with its own database connection, by
-  the file row's trigger, answered as the guard's refusal is;
+  the barrier the record takes there, answered as the guard's refusal is;
 - a write cancelled while its record is being written keeps its blob, since
   the database manager commits the record all the same: a file's or a
   skill's;
@@ -130,20 +130,15 @@ async def test_a_member_removed_after_the_upload_is_refused_at_the_record(
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="The file row's own trigger refuses the record once data step 4 adds "
-    "enforce_workspace_artifact_scope (data_steps/20261219160000_data_step_4).",
-)
-async def test_in_process_a_member_removed_after_the_upload_is_refused_by_the_row(
+async def test_in_process_a_member_removed_after_the_upload_is_refused_at_the_record(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
     """The same removal in a process with its own database connection, as
-    the API's: nothing there reads whom the write acts for, and the file
-    row's own trigger refuses the record. That refusal is answered as the
-    guard's is (`LiveResourceAccessRevoked`), not as a database error; the
-    blob is deleted and no row is left."""
+    the API's: nothing there reads whom the write acts for, so the record
+    takes the scope's barrier itself and is refused there. That refusal is
+    answered as the guard's is (`LiveResourceAccessRevoked`); the blob is
+    deleted and no row is left. Release D's file row trigger refuses such a
+    record too."""
     owner, member = await accounts.personal(), await accounts.personal()
     org_id, team_id = await accounts.team_org(owner)
     await accounts.join(member, org_id, team_id)
@@ -163,7 +158,7 @@ async def test_in_process_a_member_removed_after_the_upload_is_refused_by_the_ro
         access="create",
     )
 
-    with pytest.raises(LiveResourceAccessRevoked) as refused:
+    with pytest.raises(LiveResourceAccessRevoked):
         await manager.write_file(
             _CONTENT,
             "notes.txt",
@@ -171,13 +166,7 @@ async def test_in_process_a_member_removed_after_the_upload_is_refused_by_the_ro
         )
 
     rows = await prisma.userworkspacefile.find_many(where={"workspaceId": workspace.id})
-    assert {
-        "refused by the row's trigger": "lacks live organization access"
-        in str(refused.value.__cause__),
-        "rows": rows,
-        "blobs deleted": storage.deleted,
-    } == {
-        "refused by the row's trigger": True,
+    assert {"rows": rows, "blobs deleted": storage.deleted} == {
         "rows": [],
         "blobs deleted": storage.stored,
     }

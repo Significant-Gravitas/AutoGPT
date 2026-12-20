@@ -26,6 +26,7 @@ from backend.data import workspace as workspace_db
 from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
 from backend.data.entitlement import enforce_payment_paywall
 from backend.data.entitlement_limits import get_workspace_storage_limit_bytes
+from backend.data.scoped_writes import checked_writes
 from backend.data.skill_capacity import SkillLimitError, SkillNameTakenError
 from backend.data.workspace import (
     WorkspaceFile,
@@ -38,6 +39,7 @@ from backend.data.workspace_scope import (
     resolve_expert_workspace_scope,
     session_path_prefix,
 )
+from backend.util.exceptions import NotAuthorizedError
 from backend.util.workspace import WorkspaceManager
 from backend.util.workspace_storage import (
     WorkspaceStorageBackend,
@@ -413,14 +415,18 @@ async def rename_workspace_file_route(
         raise fastapi.HTTPException(status_code=404, detail="File not found")
     try:
         await _require_live_workspace(ctx, "create")
-        renamed = await rename_workspace_file(
-            file_id,
-            workspace.id,
-            payload.name,
-            organization_id=ctx.org_id,
-            team_id=ctx.team_id,
-        )
-    except LiveResourceAccessRevoked as exc:
+        # The rename itself under the scope's barrier, which checks again: a
+        # removal waits for the rename under way, and one that came after the
+        # check above refuses it.
+        async with checked_writes(ctx.user_id, ctx.org_id, ctx.team_id, "create"):
+            renamed = await rename_workspace_file(
+                file_id,
+                workspace.id,
+                payload.name,
+                organization_id=ctx.org_id,
+                team_id=ctx.team_id,
+            )
+    except (LiveResourceAccessRevoked, NotAuthorizedError) as exc:
         raise fastapi.HTTPException(status_code=404, detail="File not found") from exc
     except UniqueViolationError:
         raise fastapi.HTTPException(

@@ -2,6 +2,7 @@ import asyncio
 import io
 import posixpath
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -63,11 +64,18 @@ def setup_app_auth(mock_jwt_user):
 
 @pytest.fixture(autouse=True)
 def live_workspace_access(mocker):
-    """The caller may still act in their workspace."""
+    """The caller may still act in their workspace: its live checks, and the
+    barrier a write takes (`checked_writes`), let it through."""
     mocker.patch(
         "backend.api.features.workspace.routes.credit_db",
         return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
     )
+
+    @asynccontextmanager
+    async def let_through(*_args, **_kwargs) -> AsyncIterator[None]:
+        yield
+
+    mocker.patch("backend.api.features.workspace.routes.checked_writes", let_through)
 
 
 def _make_workspace(user_id: str = "test-user-id") -> Workspace:
