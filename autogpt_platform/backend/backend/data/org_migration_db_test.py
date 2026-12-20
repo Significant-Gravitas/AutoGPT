@@ -1,8 +1,11 @@
 """The start-up org bootstrap against the real schema and its triggers.
 
-The bootstrap's steps update every unassigned row in the database, so each
-test runs it inside a transaction, reads where its own rows landed through
-that transaction, and rolls everything back.
+Every workflow, listing and listing version carries an organization since
+#16963, so of the bootstrap's listing steps only the last still finds work: a
+listing version left at its organization's home takes its workflow's team.
+The bootstrap's steps update every such row in the database, so each test
+runs it inside a transaction, reads where its own rows landed through that
+transaction, and rolls everything back.
 """
 
 import uuid
@@ -17,9 +20,10 @@ from prisma.enums import SubmissionStatus
 from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
+from backend.api.features.orgs.db import create_org
 from backend.data import org_migration
 from backend.data.db import prisma, transaction
-from backend.data.org_migration import create_personal_org, run_migration
+from backend.data.org_migration import run_migration
 
 STEPS_NOT_UNDER_TEST = (
     "create_orgs_for_existing_users",
@@ -30,15 +34,16 @@ STEPS_NOT_UNDER_TEST = (
 )
 
 
-class Person(BaseModel):
-    user: str
+class Company(BaseModel):
+    """A seller and the team organization they made, with its default team."""
+
+    seller: str
     org: str
     team: str
 
 
-class PreOrgsListing(BaseModel):
-    """A workflow, its marketplace listing and one listing version, all made
-    before organizations existed, so none of them has an org yet."""
+class Listing(BaseModel):
+    """A workflow, its marketplace listing and one version of it."""
 
     graph: str
     listing: str
@@ -46,9 +51,8 @@ class PreOrgsListing(BaseModel):
 
 
 class Placement(BaseModel):
-    graph: tuple[str | None, str | None]
-    listing: str | None
-    version: tuple[str | None, str | None]
+    graph: tuple[str, str | None]
+    version: tuple[str, str | None]
     later_steps_ran: bool
 
 
@@ -57,62 +61,70 @@ class _RolledBack(Exception):
 
 
 @pytest_asyncio.fixture(loop_scope="session")
-async def db() -> AsyncIterator[None]:
+async def company() -> AsyncIterator[Company]:
     connected_here = not prisma.is_connected()
     if connected_here:
         await prisma.connect()
+    seller = f"bootstrap-{uuid.uuid4().hex[:8]}"
+    org_id = ""
     try:
-        yield
+        await prisma.user.create(data={"id": seller, "email": f"{seller}@example.com"})
+        await prisma.profile.create(
+            data={
+                "userId": seller,
+                "name": "Seller",
+                "username": f"seller-{uuid.uuid4().hex[:8]}",
+                "description": "",
+                "links": [],
+            }
+        )
+        org = await create_org("Bootstrap", f"bootstrap-{uuid.uuid4().hex[:8]}", seller)
+        org_id = org.id
+        team = await prisma.team.find_first_or_raise(
+            where={"orgId": org.id, "isDefault": True}
+        )
+        yield Company(seller=seller, org=org.id, team=team.id)
     finally:
+        await prisma.storelisting.delete_many(where={"owningUserId": seller})
+        await prisma.agentgraph.delete_many(where={"organizationId": org_id})
+        await prisma.profile.delete_many(where={"userId": seller})
+        await prisma.user.delete_many(where={"id": seller})
+        await prisma.organization.delete_many(where={"id": org_id})
         if connected_here and prisma.is_connected():
             await prisma.disconnect()
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_pre_orgs_listing_and_its_version_take_their_workflows_org(
-    db: None, mocker: MockerFixture
+async def test_a_listing_version_at_its_orgs_home_takes_its_workflows_team(
+    company: Company, mocker: MockerFixture
 ):
-    made: list[str] = []
-    try:
-        seller = await _person(made)
-        rows = await _pre_orgs_listing(seller=seller.user, workflow_owner=seller.user)
+    rows = await _listing(company, workflow_team=company.team)
 
-        placement = await _bootstrap(mocker, rows)
+    placement = await _bootstrap(mocker, rows)
 
-        assert placement == Placement(
-            graph=(seller.org, seller.team),
-            listing=seller.org,
-            version=(seller.org, seller.team),
-            later_steps_ran=True,
-        )
-    finally:
-        await _forget(made)
+    assert placement == Placement(
+        graph=(company.org, company.team),
+        version=(company.org, company.team),
+        later_steps_ran=True,
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_listing_whose_workflow_is_in_another_org_is_left_and_the_rest_runs(
-    db: None, mocker: MockerFixture
+async def test_a_version_whose_workflow_is_at_the_home_stays_there_and_the_rest_runs(
+    company: Company, mocker: MockerFixture
 ):
-    made: list[str] = []
-    try:
-        seller, workflow_owner = await _person(made), await _person(made)
-        rows = await _pre_orgs_listing(
-            seller=seller.user, workflow_owner=workflow_owner.user
-        )
+    rows = await _listing(company, workflow_team=None)
 
-        placement = await _bootstrap(mocker, rows)
+    placement = await _bootstrap(mocker, rows)
 
-        assert placement == Placement(
-            graph=(workflow_owner.org, workflow_owner.team),
-            listing=None,
-            version=(None, None),
-            later_steps_ran=True,
-        )
-    finally:
-        await _forget(made)
+    assert placement == Placement(
+        graph=(company.org, None),
+        version=(company.org, None),
+        later_steps_ran=True,
+    )
 
 
-async def _bootstrap(mocker: MockerFixture, rows: PreOrgsListing) -> Placement:
+async def _bootstrap(mocker: MockerFixture, rows: Listing) -> Placement:
     """Run ``run_migration`` in a transaction, read where *rows* landed, and
     roll the whole run back."""
     steps = {
@@ -148,60 +160,39 @@ async def _bootstrap(mocker: MockerFixture, rows: PreOrgsListing) -> Placement:
     return placements[0]
 
 
-async def _placement(
-    tx: Prisma, rows: PreOrgsListing, later_steps_ran: bool
-) -> Placement:
+async def _placement(tx: Prisma, rows: Listing, later_steps_ran: bool) -> Placement:
     graph = await tx.agentgraph.find_unique_or_raise(
         where={"graphVersionId": {"id": rows.graph, "version": 1}}
     )
-    listing = await tx.storelisting.find_unique_or_raise(where={"id": rows.listing})
     version = await tx.storelistingversion.find_unique_or_raise(
         where={"id": rows.version}
     )
     return Placement(
         graph=(graph.organizationId, graph.teamId),
-        listing=listing.owningOrgId,
         version=(version.organizationId, version.teamId),
         later_steps_ran=later_steps_ran,
     )
 
 
-async def _person(made: list[str]) -> Person:
-    """A user with their personal org, recorded in *made* before anything is
-    written, so the test's cleanup finds whatever got created."""
-    user = f"bootstrap-{uuid.uuid4().hex[:8]}"
-    made.append(user)
-    await prisma.user.create(data={"id": user, "email": f"{user}@example.com"})
-    org = await create_personal_org(user, user, user)
-    team = await prisma.team.find_first_or_raise(
-        where={"orgId": org.id, "isDefault": True}
-    )
-    return Person(user=user, org=org.id, team=team.id)
-
-
-async def _pre_orgs_listing(seller: str, workflow_owner: str) -> PreOrgsListing:
-    await prisma.profile.create(
-        data={
-            "userId": seller,
-            "name": "Seller",
-            "username": f"seller-{uuid.uuid4().hex[:8]}",
-            "description": "",
-            "links": [],
-        }
-    )
+async def _listing(company: Company, workflow_team: str | None) -> Listing:
+    """A workflow of the company's in *workflow_team* (None: at its home), its
+    listing, and a version of it at the company's home."""
     graph = await prisma.agentgraph.create(
         data={
             "id": str(uuid.uuid4()),
             "version": 1,
             "name": "Briefing",
-            "userId": workflow_owner,
+            "userId": company.seller,
+            "organizationId": company.org,
+            "teamId": workflow_team,
         }
     )
     listing = await prisma.storelisting.create(
         data={
             "slug": f"briefing-{uuid.uuid4().hex[:8]}",
             "agentGraphId": graph.id,
-            "owningUserId": seller,
+            "owningUserId": company.seller,
+            "owningOrgId": company.org,
         }
     )
     version = await prisma.storelistingversion.create(
@@ -216,16 +207,7 @@ async def _pre_orgs_listing(seller: str, workflow_owner: str) -> PreOrgsListing:
             "imageUrls": [],
             "categories": [],
             "submissionStatus": SubmissionStatus.PENDING,
+            "organizationId": company.org,
         }
     )
-    return PreOrgsListing(graph=graph.id, listing=listing.id, version=version.id)
-
-
-async def _forget(users: list[str]) -> None:
-    await prisma.storelisting.delete_many(where={"owningUserId": {"in": users}})
-    await prisma.profile.delete_many(where={"userId": {"in": users}})
-    await prisma.agentgraph.delete_many(where={"userId": {"in": users}})
-    await prisma.user.delete_many(where={"id": {"in": users}})
-    await prisma.organization.delete_many(
-        where={"isPersonal": True, "bootstrapUserId": {"in": users}}
-    )
+    return Listing(graph=graph.id, listing=listing.id, version=version.id)

@@ -44,22 +44,14 @@ def reads(mocker: pytest_mock.MockFixture) -> dict[str, AsyncMock]:
     }
 
 
-@pytest.mark.parametrize(
-    "auth, reach",
-    [
-        (_UNPINNED, {"OR": [{"organizationId": "org-a"}, {"organizationId": None}]}),
-        (_PINNED, {"organizationId": "org-a"}),
-    ],
-    ids=[
-        "not pinned: its organization and untagged folders",
-        "pinned: its organization",
-    ],
-)
+@pytest.mark.parametrize("auth", [_UNPINNED, _PINNED], ids=["not pinned", "pinned"])
 async def test_a_folder_listing_reads_only_the_credentials_organization(
     reads: dict[str, AsyncMock],
     auth: TenantContext,
-    reach: prisma.types.LibraryFolderWhereInput,
 ):
+    """Every folder carries an organization, so a listing asks for the
+    credential's and no other."""
+    reach: prisma.types.LibraryFolderWhereInput = {"organizationId": "org-a"}
     page = PageRequest(limit=50)
 
     await list_folders(parent_id=None, page=page, auth=auth)

@@ -267,7 +267,10 @@ async def test_a_spent_daily_limit_stops_the_experts_runs_until_the_owner_resets
     assert (await _team_card(user_id, expert_id)).schedules_paused_at is None
 
     await expert_routes.reset_expert_budget_window(
-        expert_id, ExpertBudgetReset(window="day"), user_id=user_id
+        expert_id,
+        ExpertBudgetReset(window="day"),
+        user_id=user_id,
+        ctx=await _on_the_team_page(user_id),
     )
 
     card = await _team_card(user_id, expert_id)
@@ -458,23 +461,27 @@ async def _expert_of(
 
 async def _team_card(user_id: str, expert_id: str) -> Expert:
     """The expert as the Team page lists it, in the user's personal org."""
-    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     experts = await expert_routes.list_experts(
-        user_id=user_id,
-        ctx=RequestContext(
-            user_id=user_id,
-            org_id=organization_id,
-            team_id=team_id,
-            is_org_owner=True,
-            is_org_admin=True,
-            is_org_billing_manager=False,
-            is_team_admin=True,
-            is_team_billing_manager=False,
-            seat_status="ACTIVE",
-        ),
+        user_id=user_id, ctx=await _on_the_team_page(user_id)
     )
     (card,) = [expert for expert in experts if expert.id == expert_id]
     return card
+
+
+async def _on_the_team_page(user_id: str) -> RequestContext:
+    """A request of the user's from the Team page, in their personal org."""
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
+    return RequestContext(
+        user_id=user_id,
+        org_id=organization_id,
+        team_id=team_id,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=True,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
 
 
 async def _chat_with_the_expert(

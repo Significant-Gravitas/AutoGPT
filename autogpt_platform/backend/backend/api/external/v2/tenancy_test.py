@@ -367,20 +367,41 @@ async def test_the_graph_listing_holds_a_pinned_key_to_what_it_opens(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "picked"])
+async def test_a_submission_is_made_for_the_workflow_of_the_requests_team(
+    mocker: pytest_mock.MockFixture, pinned: bool
+) -> None:
+    """A new submission is for the workflow in the team the request acts in:
+    the team a key is pinned to, or the one a key that isn't pinned picks
+    with `X-Team-Id`, as in the app with that team selected."""
+    from . import marketplace
+
+    query = mocker.patch(
+        "backend.api.features.store.db.create_store_submission",
+        new_callable=AsyncMock,
+    )
+    mocker.patch(
+        "backend.api.external.v2.models.MarketplaceAgentSubmission.from_internal",
+        side_effect=lambda submission: submission,
+    )
+    auth = _pinned(ORG_A, TEAM_A) if pinned else _key_for(ORG_A, team_id=TEAM_A)
+
+    await marketplace.create_submission(request=Mock(changes_summary=None), auth=auth)
+
+    assert query.await_args.kwargs["organization_id"] == ORG_A
+    assert query.await_args.kwargs["team_id_restriction"] == TEAM_A
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "unpinned"])
 @pytest.mark.parametrize(
-    "write",
-    [
-        "create_store_submission",
-        "edit_store_submission",
-        "delete_store_submission_or_raise",
-    ],
+    "write", ["edit_store_submission", "delete_store_submission_or_raise"]
 )
 async def test_a_submission_write_is_held_to_a_pinned_keys_team(
     mocker: pytest_mock.MockFixture, write: str, pinned: bool
 ) -> None:
-    """The submitted workflow must be the team's, as in the app with that
-    team selected."""
+    """A submission changed or withdrawn by id must be the team's, as in the
+    app with that team selected."""
     from . import marketplace
 
     query = mocker.patch(
@@ -392,9 +413,6 @@ async def test_a_submission_write_is_held_to_a_pinned_keys_team(
     )
     auth = _pinned(ORG_A, TEAM_A) if pinned else _key_for(ORG_A, team_id=TEAM_A)
     call = {
-        "create_store_submission": lambda: marketplace.create_submission(
-            request=Mock(changes_summary=None), auth=auth
-        ),
         "edit_store_submission": lambda: marketplace.edit_submission(
             request=Mock(), version_id="v-1", auth=auth
         ),

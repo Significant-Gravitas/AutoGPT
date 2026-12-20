@@ -69,7 +69,6 @@ HELD_BY_THE_SHARED_RULE = frozenset(
         "library/presets.delete_preset",
         "library/presets.execute_preset",
         "marketplace.list_submissions",
-        "marketplace.create_submission",
         "marketplace.edit_submission",
         "marketplace.delete_submission",
         "runs.list_reviews",
@@ -88,7 +87,8 @@ HELD_BY_THE_SHARED_RULE = frozenset(
 )
 
 # Workspace files are matched on the request's exact organization and team,
-# and new rows are written there.
+# and new rows are written there. A new submission is for the workflow in that
+# team, as the app makes one with the team selected (`store/routes.py`).
 HELD_BY_THE_REQUEST_TEAM = frozenset(
     {
         "files.list_files",
@@ -98,6 +98,7 @@ HELD_BY_THE_REQUEST_TEAM = frozenset(
         "files.download_file",
         "graphs.create_graph",
         "marketplace.add_agent_to_library",
+        "marketplace.create_submission",
     }
 )
 
