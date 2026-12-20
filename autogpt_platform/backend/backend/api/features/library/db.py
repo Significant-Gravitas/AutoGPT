@@ -2423,6 +2423,10 @@ async def _update_library_agent_locked(
         "id": library_agent_id,
         **(owner_where or {"userId": user_id}),
     }
+    if organization_id is None:
+        # Every entry carries an organization: a caller naming none reaches
+        # the personal one's.
+        organization_id, team_id_restriction = await tenancy_for_new_row(user_id, None)
     where["organizationId"] = organization_id
     where["teamId"] = team_id_restriction
     n_updated = await prisma.models.LibraryAgent.prisma().update_many(
@@ -3736,6 +3740,10 @@ async def delete_folder(
         DatabaseError: If there's a database error.
     """
     logger.debug(f"Deleting folder #{folder_id} for user #{user_id}")
+    if organization_id is None:
+        # Every folder carries an organization: a caller naming none reaches
+        # the personal one's.
+        organization_id, team_id_restriction = await tenancy_for_new_row(user_id, None)
 
     # Authorization: verify folder exists and belongs to user.
     try:

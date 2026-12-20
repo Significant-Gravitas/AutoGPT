@@ -1958,26 +1958,17 @@ async def get_graph(
     # validate_graph_execution_permissions() reuses this same filter, so
     # execute can never be looser than read. See the invariant note there.
     if graph is None and user_id is not None and not skip_access_check:
-        library_org_id, library_team_ids = organization_id, team_ids
-        if library_org_id is None:
-            # Every entry carries an organization: a caller naming none
-            # reaches the personal one's, where entries from before
-            # organizations are.
-            personal = await personal_org_ids(user_id)
-            library_org_id = personal[0] if personal else None
-            library_team_ids = (
-                await get_user_team_ids(user_id, library_org_id)
-                if library_org_id is not None
-                else []
-            )
         library_agent = await LibraryAgent.prisma().find_first(
             where=graph_in_library_filter(
                 user_id,
                 graph_id,
                 version,
-                organization_id=library_org_id,
-                team_ids=library_team_ids if library_org_id is not None else [],
+                organization_id=organization_id,
+                team_ids=team_ids if organization_id is not None else [],
                 team_id_restriction=team_id,
+                personal_organization_ids=(
+                    await personal_org_ids(user_id) if organization_id is None else None
+                ),
             ),
             include={"AgentGraph": {"include": AGENT_GRAPH_INCLUDE}},
             order={"agentGraphVersion": "desc"},
@@ -2073,8 +2064,14 @@ def graph_in_library_filter(
     organization_id: str | None = None,
     team_ids: list[str] | None = None,
     team_id_restriction: str | None = None,
+    personal_organization_ids: list[str] | None = None,
 ) -> LibraryAgentWhereInput:
     """Non-owner read access: version in the user's library AND submitted.
+
+    With no ``organization_id``, the entry must be in one of
+    ``personal_organization_ids``: every entry carries an organization, and a
+    caller naming none reaches the person's personal one, where their entries
+    from before organizations are.
 
     One joined query, not two: `AgentGraph` here is the exact `(id, version)`
     pair, so separate queries could match the library row and the submission
@@ -2115,8 +2112,7 @@ def graph_in_library_filter(
             )
         ]
     else:
-        # Every entry carries an organization, so naming none reaches none.
-        where["organizationId"] = {"in": []}
+        where["organizationId"] = {"in": personal_organization_ids or []}
     return where
 
 
@@ -3295,6 +3291,10 @@ async def get_graph_settings(
     # Archived entries stay eligible -- an archived agent still runs -- but the
     # running version's own entry wins, so a hidden version can never turn the
     # user's human_in_the_loop_safe_mode back off.
+    if organization_id is None:
+        # Every entry carries an organization: a caller naming none reads the
+        # personal one's.
+        organization_id, team_id = await tenancy_for_new_row(user_id, None)
     lib = None
     if graph_version is not None:
         lib = await LibraryAgent.prisma().find_first(
