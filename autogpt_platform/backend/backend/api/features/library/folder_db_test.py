@@ -111,7 +111,7 @@ async def test_renaming_onto_a_deleted_sibling_name_is_allowed(
 @pytest.mark.xfail(
     strict=True,
     raises=FolderAlreadyExistsError,
-    reason="The old key, one root folder name per person, stays until data step "
+    reason="Release D removes this: The old key, one root folder name per person, stays until data step "
     "3 drops it (data_steps/20261219150000_data_step_3).",
 )
 @pytest.mark.asyncio(loop_scope="session")

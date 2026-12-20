@@ -343,7 +343,7 @@ async def test_teammates_keep_their_own_builder_chats(server: SpinTestServer):
 @pytest.mark.xfail(
     strict=True,
     raises=pytest.fail.Exception,
-    reason="The database checks a row's owner against its place once data step 4 "
+    reason="Release D removes this: The database checks a row's owner against its place once data step 4 "
     "adds AgentGraph_owner_matches_placement "
     "(data_steps/20261219160000_data_step_4); until then the graph module, "
     "the one writer, keeps them together.",

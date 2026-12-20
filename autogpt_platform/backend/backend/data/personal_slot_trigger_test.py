@@ -245,7 +245,7 @@ async def test_other_api_keys_keep_their_scope(tenant: Tenant, scope: str):
 
 @pytest.mark.xfail(
     strict=True,
-    reason="The alert scope guard comes with data step 4 "
+    reason="Release D removes this: The alert scope guard comes with data step 4 "
     "(data_steps/20261219160000_data_step_4).",
 )
 async def test_an_alert_names_its_executions_exact_scope(tenant: Tenant):

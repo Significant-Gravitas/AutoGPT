@@ -78,7 +78,7 @@ async def organizations(mocker, tmp_path):
 @pytest.mark.xfail(
     strict=True,
     raises=UniqueViolationError,
-    reason="An old key, one per person from before organizations, stays until "
+    reason="Release D removes this: An old key, one per person from before organizations, stays until "
     "data step 3 drops it (data_steps/20261219150000_data_step_3).",
 )
 async def test_same_template_hires_and_rehires_are_independent(organizations, mocker):
@@ -160,7 +160,7 @@ async def test_same_template_hires_and_rehires_are_independent(organizations, mo
 @pytest.mark.xfail(
     strict=True,
     raises=SkillNameTakenError,
-    reason="A skill name in two teams of one workspace is refused until data "
+    reason="Release D removes this: A skill name in two teams of one workspace is refused until data "
     "step 3 drops the key one per workspace path "
     "(data_steps/20261219150000_data_step_3).",
 )
@@ -371,7 +371,7 @@ def _top_level(sql: str) -> str:
 @pytest.mark.xfail(
     strict=True,
     raises=SkillNameTakenError,
-    reason="A skill name in two teams of one workspace is refused until data "
+    reason="Release D removes this: A skill name in two teams of one workspace is refused until data "
     "step 3 drops the key one per workspace path "
     "(data_steps/20261219150000_data_step_3).",
 )

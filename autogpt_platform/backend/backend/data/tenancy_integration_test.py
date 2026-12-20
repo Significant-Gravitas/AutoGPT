@@ -145,7 +145,7 @@ async def test_a_cross_team_grant_runs_the_workflow_but_only_its_team_copies_it(
 @pytest.mark.xfail(
     strict=True,
     raises=pytest.fail.Exception,
-    reason="The database refuses a write by someone no longer a member once data "
+    reason="Release D removes this: The database refuses a write by someone no longer a member once data "
     "step 4 adds its guards (data_steps/20261219160000_data_step_4); until then "
     "the barrier the app writes behind refuses it.",
 )
@@ -307,7 +307,7 @@ async def test_scope_changes_wait_for_inflight_resource_writes(server):
 @pytest.mark.xfail(
     strict=True,
     raises=pytest.fail.Exception,
-    reason="The database refuses a write by someone no longer a member once data "
+    reason="Release D removes this: The database refuses a write by someone no longer a member once data "
     "step 4 adds its guards (data_steps/20261219160000_data_step_4); until then "
     "the barrier the app writes behind refuses it.",
 )

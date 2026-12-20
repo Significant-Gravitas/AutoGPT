@@ -204,7 +204,7 @@ def queue(mocker) -> AsyncMock:
             marks=pytest.mark.xfail(
                 strict=True,
                 raises=AssertionError,
-                reason="Its entry in the work organization meets the one in the "
+                reason="Release D removes this: Its entry in the work organization meets the one in the "
                 "personal library on the old per-person key until data step 3 "
                 "drops it (data_steps/20261219150000_data_step_3).",
             ),

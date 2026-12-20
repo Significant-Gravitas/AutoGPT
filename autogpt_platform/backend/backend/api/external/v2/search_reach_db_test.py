@@ -15,7 +15,6 @@ import pytest
 import pytest_asyncio
 import pytest_mock
 from prisma.enums import ContentType, OwnerType
-from prisma.errors import UniqueViolationError
 from pydantic import BaseModel
 
 from backend.api.external.v2.app import v2_app
@@ -85,12 +84,6 @@ async def v2(world: World) -> AsyncIterator[httpx.AsyncClient]:
         yield client
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=UniqueViolationError,
-    reason="One person's entry for a version in three places needs data step "
-    "3 to drop the old per-person key (data_steps/20261219150000_data_step_3).",
-)
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     ("key", "places"),
@@ -125,14 +118,6 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
     users.append(user)
     org, other = [await _org(user, f"{name}-{suffix}", orgs) for name in ("o", "x")]
     team_a, team_b = [await _team(org, user, name) for name in ("A", "B")]
-    graph = await graph_db.create_graph(
-        graph_db.make_graph_model(
-            graph_db.Graph(name="Quarterly workflow", description=""), user
-        ),
-        user,
-        organization_id=org,
-        team_id=team_a,
-    )
     workspace = await prisma.userworkspace.create(data={"userId": user})
     scopes: dict[str, tuple[str | None, str | None]] = {
         A: (org, team_a),
@@ -146,6 +131,17 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
         # The ones the pinned key can't reach say the word more, so rank first.
         times = 1 if place == A else 5
         if place in (A, B, HOME):
+            # A workflow of its own in each place: what the search keeps is
+            # decided by the library entry, whatever workflow it names.
+            graph = await graph_db.create_graph(
+                graph_db.make_graph_model(
+                    graph_db.Graph(name=f"Quarterly workflow {place}", description=""),
+                    user,
+                ),
+                user,
+                organization_id=org,
+                team_id=team_a,
+            )
             entry = await prisma.libraryagent.create(
                 data={
                     "ownerType": OwnerType.USER,

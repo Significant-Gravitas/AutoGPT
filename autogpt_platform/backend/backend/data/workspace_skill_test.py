@@ -438,7 +438,7 @@ async def live_paths(workspace_id: str, prefix: str) -> dict[str, str]:
 @pytest.mark.xfail(
     strict=True,
     raises=AssertionError,
-    reason="The same skill path in two teams is refused (status 'taken') until "
+    reason="Release D removes this: The same skill path in two teams is refused (status 'taken') until "
     "data step 3 drops the old per-workspace path key "
     "(data_steps/20261219150000_data_step_3).",
 )
