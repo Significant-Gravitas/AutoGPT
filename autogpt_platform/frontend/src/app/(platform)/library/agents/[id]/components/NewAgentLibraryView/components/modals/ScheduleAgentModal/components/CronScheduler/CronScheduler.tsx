@@ -3,9 +3,13 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   makeCronExpression,
+  expandWeekDays,
+  safeHumanizeCronExpression,
   parseCustomInterval,
 } from "@/lib/cron-expression-utils";
 import { type CustomIntervalDraft } from "@/lib/hooks/useCustomIntervalField";
+import { useSavedCron } from "@/lib/hooks/useSavedCron";
+import { Text } from "@/components/atoms/Text/Text";
 import { FrequencySelect } from "./FrequencySelect";
 import { WeeklyPicker } from "./WeeklyPicker";
 import { MonthlyPicker } from "./MonthlyPicker";
@@ -41,6 +45,8 @@ export function CronScheduler({
     value: "1",
     unit: "minutes",
   });
+
+  const { preservedCron, edit } = useSavedCron(initialCronExpression);
 
   // Parse provided cron only once to avoid feedback loops
   const parsedOnceRef = useRef(false);
@@ -156,11 +162,7 @@ export function CronScheduler({
         setSelectedTime(
           `${hourNum.toString().padStart(2, "0")}:${minuteNum.toString().padStart(2, "0")}`,
         );
-      const days = dayOfWeek
-        .split(",")
-        .map((d) => parseInt(d))
-        .filter((d) => !isNaN(d));
-      setSelectedWeekDays(days);
+      setSelectedWeekDays(expandWeekDays(dayOfWeek) ?? []);
       return;
     }
 
@@ -232,45 +234,57 @@ export function CronScheduler({
   );
 
   useEffect(() => {
-    onCronExpressionChange(cronExpression);
-  }, [cronExpression, onCronExpressionChange]);
+    onCronExpressionChange(preservedCron ?? cronExpression);
+  }, [preservedCron, cronExpression, onCronExpressionChange]);
 
   return (
     <div>
+      {preservedCron && preservedCron !== cronExpression && (
+        <Text variant="body" tone="muted">
+          {safeHumanizeCronExpression(preservedCron)}
+        </Text>
+      )}
       <FrequencySelect
         value={frequency}
-        onChange={setFrequency}
+        onChange={edit(setFrequency)}
         selectedMinute={selectedMinute}
-        onMinuteChange={setSelectedMinute}
+        onMinuteChange={edit(setSelectedMinute)}
       />
 
       {frequency === "custom" && (
-        <CustomInterval value={customInterval} onChange={setCustomInterval} />
+        <CustomInterval
+          preserveSavedTiming={!!preservedCron}
+          value={customInterval}
+          onChange={edit(setCustomInterval)}
+        />
       )}
 
       {frequency === "weekly" && (
         <WeeklyPicker
           values={selectedWeekDays}
-          onChange={setSelectedWeekDays}
+          onChange={edit(setSelectedWeekDays)}
         />
       )}
 
       {frequency === "monthly" && (
         <MonthlyPicker
           values={selectedMonthDays}
-          onChange={setSelectedMonthDays}
+          onChange={edit(setSelectedMonthDays)}
         />
       )}
 
       {frequency === "yearly" && (
-        <YearlyPicker values={selectedMonths} onChange={setSelectedMonths} />
+        <YearlyPicker
+          values={selectedMonths}
+          onChange={edit(setSelectedMonths)}
+        />
       )}
 
       {frequency !== "hourly" &&
         !(frequency === "custom" && customInterval.unit !== "days") && (
           <TimeAt
             value={selectedTime}
-            onChange={setSelectedTime}
+            onChange={edit(setSelectedTime)}
             label={
               frequency === "custom" && customInterval.unit === "days"
                 ? "Starting at"

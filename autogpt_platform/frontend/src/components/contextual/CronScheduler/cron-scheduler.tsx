@@ -1,3 +1,4 @@
+import { useSavedCron } from "@/lib/hooks/useSavedCron";
 import React, { useEffect, useId, useState } from "react";
 import {
   Select,
@@ -14,7 +15,6 @@ import {
   CronFrequency,
   CUSTOM_INTERVAL_MAX,
   expandWeekDays,
-  isSupportedCronExpression,
   makeCronExpression,
   parseCustomInterval,
   safeHumanizeCronExpression,
@@ -68,15 +68,7 @@ export function CronScheduler({
     value: "1",
     unit: "minutes",
   });
-  const [hasEdits, setHasEdits] = useState(false);
-
-  function edit<T>(set: React.Dispatch<React.SetStateAction<T>>) {
-    return (value: React.SetStateAction<T>) => {
-      setHasEdits(true);
-      set(value);
-    };
-  }
-
+  const { preservedCron, edit } = useSavedCron(initialCronExpression);
   const changeTime = edit(setSelectedTime);
   const changeWeekDays = edit(setSelectedWeekDays);
   const changeMonthDays = edit(setSelectedMonthDays);
@@ -86,21 +78,12 @@ export function CronScheduler({
     onChange: edit(setCustomInterval),
   });
   const intervalErrorId = useId();
-  // The form represents a subset of cron. Opening or renaming a schedule
-  // must not rewrite a range, a list or a saved uneven clock step.
-  const preservedCron =
-    !hasEdits &&
-    initialCronExpression &&
-    isSupportedCronExpression(initialCronExpression)
-      ? initialCronExpression
-      : undefined;
   const savedStep =
     preservedCron && intervalField.error ? preservedCron : undefined;
   const intervalError = savedStep ? undefined : intervalField.error;
 
   // Parse initial cron expression and set state
   useEffect(() => {
-    setHasEdits(false);
     if (!initialCronExpression) {
       // Reset to defaults when no initial expression
       setFrequency("daily");
@@ -282,7 +265,21 @@ export function CronScheduler({
           </Text>
         </Label>
 
-        <Select value={frequency} onValueChange={edit(setFrequency)}>
+        <Select
+          value={frequency}
+          onValueChange={(value) => {
+            if (
+              value === "hourly" ||
+              value === "daily" ||
+              value === "weekly" ||
+              value === "monthly" ||
+              value === "yearly" ||
+              value === "custom"
+            ) {
+              edit(setFrequency)(value);
+            }
+          }}
+        >
           <SelectTrigger>
             <SelectValue placeholder="Select frequency" />
           </SelectTrigger>

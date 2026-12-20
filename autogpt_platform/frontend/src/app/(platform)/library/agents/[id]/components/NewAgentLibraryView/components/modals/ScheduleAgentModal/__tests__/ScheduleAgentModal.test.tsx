@@ -58,6 +58,27 @@ function scheduleButton() {
 }
 
 describe("ScheduleAgentModal custom interval (#15275)", () => {
+  test.each(["*/45 * * * *", "0,45 * * * *", "0 8 * * 1/8", "0 8 * * 1-5"])(
+    "sends an untouched recommendation without changing its timing (%s)",
+    async (cron) => {
+      const user = userEvent.setup();
+      const crons = captureSentCrons();
+      render(
+        <ScheduleAgentModal
+          isOpen
+          onClose={vi.fn()}
+          agent={{ ...agent, recommended_schedule_cron: cron }}
+          inputValues={{}}
+          inputCredentials={{}}
+        />,
+      );
+      await screen.findByRole("combobox", { name: "Repeats" });
+      expect(screen.queryByText("Try 15 or 30 minutes")).toBeNull();
+      await user.click(scheduleButton());
+      await waitFor(() => expect(crons).toEqual([cron]));
+    },
+  );
+
   test.each([
     ["Minutes", "60", "0 * * * *"],
     ["Hours", "24", "0 0 * * *"],

@@ -11,12 +11,23 @@ import {
 
 interface Props {
   value: CustomIntervalDraft;
+  preserveSavedTiming: boolean;
   onChange: (v: CustomIntervalDraft) => void;
 }
 
-export function CustomInterval({ value, onChange }: Props) {
-  const { error, handleValueChange, handleBlur, handleUnitChange } =
-    useCustomIntervalField({ interval: value, onChange });
+export function CustomInterval({
+  value,
+  onChange,
+  preserveSavedTiming,
+}: Props) {
+  const {
+    error: intervalError,
+    handleValueChange,
+    handleBlur,
+    handleUnitChange,
+  } = useCustomIntervalField({ interval: value, onChange });
+
+  const error = preserveSavedTiming ? undefined : intervalError;
 
   return (
     <div className="flex items-end gap-3">

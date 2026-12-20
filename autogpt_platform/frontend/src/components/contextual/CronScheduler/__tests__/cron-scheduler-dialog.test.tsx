@@ -9,6 +9,20 @@ import {
 } from "../cron-scheduler-dialog";
 
 describe("CronExpressionDialog", () => {
+  test("accepts a saved weekday step longer than the rest of the week", async () => {
+    const onSubmit = vi.fn();
+    render(
+      <CronExpressionDialog
+        open
+        setOpen={vi.fn()}
+        onSubmit={onSubmit}
+        defaultCronExpression="0 8 * * 1/8"
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith("0 8 * * 1/8");
+  });
+
   test.each(["0 8 * * 1-5", "0 8 * * MON-FRI", "15,45 7,19 * * *"])(
     "renaming preserves the saved expression %s",
     async (cron) => {

@@ -361,7 +361,10 @@ export function expandWeekDays(dayOfWeek: string): number[] | null {
   for (const token of tokens) {
     const [range, stepText, extraStep] = token.split("/", 3);
     if (extraStep !== undefined) return null;
-    const step = stepText === undefined ? 1 : parseCronNumber(stepText, 1, 7);
+    const step =
+      stepText === undefined
+        ? 1
+        : parseCronNumber(stepText, 1, Number.MAX_SAFE_INTEGER);
     if (step === null) return null;
     if (stepText !== undefined && /[a-z]/i.test(range)) return null;
 
