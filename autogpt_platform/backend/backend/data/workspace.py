@@ -128,7 +128,7 @@ def workspace_scope_key(
     data step 4's checks set it. A row this code writes always carries one; a
     row written without one keeps the column default, which only an older
     server, unaware of scopes, writes (migration
-    20261219130100_resolve_unscoped_workspace_rows places it)."""
+    20261219120000_base_keys_and_views places it)."""
     if user_global_config:
         return "__user_global__"
     return f"{organization_id or '__personal__'}:{team_id or '__org__'}"

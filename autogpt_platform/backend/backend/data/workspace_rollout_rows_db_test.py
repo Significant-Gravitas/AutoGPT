@@ -1,6 +1,6 @@
 """A workspace file or folder an older server writes while this release rolls
 out, which knows no scope, is placed as data steps 1 and 2 place the rows that
-were already there (migration 20261219130100_resolve_unscoped_workspace_rows),
+were already there (the trigger migration 20261219120000_base_keys_and_views installs),
 so this release's code finds it where it finds those: Postgres, the older
 server's insert as it writes it, and the code's own reads."""
 

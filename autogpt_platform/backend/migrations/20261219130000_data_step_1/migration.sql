@@ -10,10 +10,16 @@
 -- 20260826210000 lines 10-18), stray team organizations home, activity events,
 -- and sign-in apps.
 --
--- Before this step is cut into its own pull request into dev, where the base's
--- code will have written rows by then: fill only rows whose organizationId is
--- still null, and insert the memory rows ON CONFLICT DO NOTHING, as the code
--- adds a missing one on first use.
+-- It can run again, as the release with data steps 3 and 4 runs it first for
+-- what an older server wrote while this one rolled out: each fill touches
+-- only rows whose organization (or workspace scope) is still empty, and the
+-- memory rows go in ON CONFLICT DO NOTHING, as the code adds a missing one on
+-- first use.
+
+-- Fail rather than queue every query on a table behind a long transaction,
+-- and stop a fill that runs far longer than a rehearsal's.
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '30min';
 
 -- From 20260826180000_scope_workspace_artifacts, lines 16-70, changed so that
 -- what a chat doesn't place goes to its owner's personal organization instead
@@ -177,6 +183,16 @@ WHERE e."ownerUserId" = m."userId" AND e."organizationId" IS NULL AND NOT e."isT
 -- 83-90, 95-102, 107-114.
 -- and 119-126: the fills of the columns the additive schema added.
 
+-- Source eligibility stays attached to the saved conversation, including
+-- conversations already attributed to a non-personal organization; every
+-- other source goes to its user's personal organization. (The retired
+-- migration filled the personal organization first and then overwrote it
+-- with the chat's; filling the chat's first, only where still empty, ends
+-- the same and lets the step run again.)
+UPDATE "SkillLearningSource" r SET "organizationId" = c."organizationId"
+FROM "ChatSession" c WHERE r."sourceKind" = 'chat_session'
+AND r."sourceId" = c."id" AND r."userId" = c."userId"
+AND c."organizationId" IS NOT NULL AND r."organizationId" IS NULL;
 UPDATE "SkillLearningSource" r SET "organizationId" = m."orgId"
 FROM (
     SELECT DISTINCT ON (m."userId") m."userId", m."orgId"
@@ -184,14 +200,13 @@ FROM (
     WHERE m."isOwner" AND o."isPersonal" AND o."deletedAt" IS NULL
     ORDER BY m."userId", m."createdAt", m."id"
 ) m
-WHERE r."userId" = m."userId";
--- Source eligibility stays attached to the saved conversation, including
--- conversations already attributed to a non-personal organization.
-UPDATE "SkillLearningSource" r SET "organizationId" = c."organizationId"
-FROM "ChatSession" c WHERE r."sourceKind" = 'chat_session'
-AND r."sourceId" = c."id" AND r."userId" = c."userId"
-AND c."organizationId" IS NOT NULL;
+WHERE r."userId" = m."userId" AND r."organizationId" IS NULL;
 
+-- A review goes with its source, as above: the source's first, then the
+-- personal organization, each only where still empty.
+UPDATE "SkillLearningReview" r SET "organizationId" = s."organizationId"
+FROM "SkillLearningSource" s WHERE r."sourceId" = s."id"
+AND r."organizationId" IS NULL;
 UPDATE "SkillLearningReview" r SET "organizationId" = m."orgId"
 FROM (
     SELECT DISTINCT ON (m."userId") m."userId", m."orgId"
@@ -199,9 +214,7 @@ FROM (
     WHERE m."isOwner" AND o."isPersonal" AND o."deletedAt" IS NULL
     ORDER BY m."userId", m."createdAt", m."id"
 ) m
-WHERE r."userId" = m."userId";
-UPDATE "SkillLearningReview" r SET "organizationId" = s."organizationId"
-FROM "SkillLearningSource" s WHERE r."sourceId" = s."id";
+WHERE r."userId" = m."userId" AND r."organizationId" IS NULL;
 
 UPDATE "SkillHead" r SET "organizationId" = m."orgId"
 FROM (
@@ -210,7 +223,7 @@ FROM (
     WHERE m."isOwner" AND o."isPersonal" AND o."deletedAt" IS NULL
     ORDER BY m."userId", m."createdAt", m."id"
 ) m
-WHERE r."userId" = m."userId";
+WHERE r."userId" = m."userId" AND r."organizationId" IS NULL;
 
 UPDATE "SkillVersion" r SET "organizationId" = m."orgId"
 FROM (
@@ -219,7 +232,7 @@ FROM (
     WHERE m."isOwner" AND o."isPersonal" AND o."deletedAt" IS NULL
     ORDER BY m."userId", m."createdAt", m."id"
 ) m
-WHERE r."userId" = m."userId";
+WHERE r."userId" = m."userId" AND r."organizationId" IS NULL;
 
 UPDATE "SkillSuppression" r SET "organizationId" = m."orgId"
 FROM (
@@ -228,7 +241,7 @@ FROM (
     WHERE m."isOwner" AND o."isPersonal" AND o."deletedAt" IS NULL
     ORDER BY m."userId", m."createdAt", m."id"
 ) m
-WHERE r."userId" = m."userId";
+WHERE r."userId" = m."userId" AND r."organizationId" IS NULL;
 
 UPDATE "SkillUseEvent" r SET "organizationId" = m."orgId"
 FROM (
@@ -237,7 +250,7 @@ FROM (
     WHERE m."isOwner" AND o."isPersonal" AND o."deletedAt" IS NULL
     ORDER BY m."userId", m."createdAt", m."id"
 ) m
-WHERE r."userId" = m."userId";
+WHERE r."userId" = m."userId" AND r."organizationId" IS NULL;
 
 UPDATE "ExpertPod" r SET "organizationId" = m."orgId"
 FROM (
@@ -246,7 +259,7 @@ FROM (
     WHERE m."isOwner" AND o."isPersonal" AND o."deletedAt" IS NULL
     ORDER BY m."userId", m."createdAt", m."id"
 ) m
-WHERE r."userId" = m."userId";
+WHERE r."userId" = m."userId" AND r."organizationId" IS NULL;
 
 -- From 20261016173500_skill_submission_org, lines 2-9.
 
@@ -257,24 +270,29 @@ FROM (
     WHERE m."isOwner" AND o."isPersonal" AND o."deletedAt" IS NULL
     ORDER BY m."userId", m."createdAt", m."id"
 ) m
-WHERE s."owningUserId" = m."userId";
+WHERE s."owningUserId" = m."userId" AND s."organizationId" IS NULL;
 
 -- From 20261016180000_org_private_memory, lines 6-10 and 21-28.
 
+-- ON CONFLICT DO NOTHING (added): the code adds a missing row on first use,
+-- and the step can run again.
 INSERT INTO "PersonalMemoryOrganization" ("userId", "organizationId")
 SELECT DISTINCT ON (m."userId") m."userId", m."orgId"
 FROM "OrgMember" m JOIN "Organization" o ON o."id" = m."orgId"
 WHERE m."isOwner" AND o."isPersonal" AND o."deletedAt" IS NULL
-ORDER BY m."userId", m."createdAt", m."id";
+ORDER BY m."userId", m."createdAt", m."id"
+ON CONFLICT DO NOTHING;
 
 INSERT INTO "MemoryScopeRegistry" ("scopeKey", "userId", "groupId")
-SELECT "userId", "userId", 'user_' || "userId" FROM "PersonalMemoryOrganization";
+SELECT "userId", "userId", 'user_' || "userId" FROM "PersonalMemoryOrganization"
+ON CONFLICT DO NOTHING;
 
 INSERT INTO "MemoryScopeRegistry" ("scopeKey", "userId", "expertId", "groupId")
 SELECT 'expert_' || encode(sha256(convert_to(e."id", 'UTF8')), 'hex'),
        e."ownerUserId", e."id", 'expert_' || encode(sha256(convert_to(e."id", 'UTF8')), 'hex')
 FROM "Expert" e JOIN "PersonalMemoryOrganization" p ON p."userId" = e."ownerUserId"
-WHERE NOT e."isTemplate";
+WHERE NOT e."isTemplate"
+ON CONFLICT DO NOTHING;
 
 -- From 20261016220000_personal_routine_organization, lines 6-8.
 

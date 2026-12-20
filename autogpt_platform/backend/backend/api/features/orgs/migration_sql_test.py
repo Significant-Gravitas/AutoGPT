@@ -6,7 +6,7 @@ import pytest_asyncio
 
 from backend.data.db import prisma
 from backend.data.org_migration import ensure_personal_org
-from backend.util.testing import MIGRATIONS, migration_sql, sql_statements
+from backend.util.testing import DATA_STEPS, MIGRATIONS, migration_sql, sql_statements
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
@@ -25,6 +25,7 @@ async def server():
 
 _SEARCH_PATH_FUNCTIONS = {
     "sync_library_agent_scope_key",
+    "personal_routine_organization",
     "enforce_live_tenant_resource_owner",
     "lock_org_member_tenancy_change",
     "lock_team_member_tenancy_change",
@@ -81,6 +82,38 @@ def test_no_base_step_holds_up_the_apps_writes() -> None:
     base = _sql(_BASE_KEYS_AND_VIEWS)
     assert "CREATE UNIQUE INDEX" not in base
     assert "VALIDATE CONSTRAINT" not in base
+
+
+def _landing_files() -> list[Path]:
+    """Every file of the landing: the migrations from the base's scope-key fill
+    on, and the data steps a later release applies."""
+    return sorted(
+        [
+            path / "migration.sql"
+            for path in MIGRATIONS.iterdir()
+            if path.is_dir() and path.name >= "20261219115900_"
+        ]
+        + [path / "migration.sql" for path in DATA_STEPS.iterdir() if path.is_dir()]
+    )
+
+
+def test_every_landing_file_bounds_its_lock_waits() -> None:
+    """A unique key built CONCURRENTLY takes no lock that holds up a write
+    (the test above). Every other file sets a lock timeout: a file that is one
+    transaction with SET LOCAL, and a file that commits between batches, one
+    DO block, again after each COMMIT (a setting made inside the block ends
+    there). Such a block sets no statement timeout, which it could not arm."""
+    files = _landing_files()
+    assert len(files) >= 20
+    for path in files:
+        sql = path.read_text(encoding="utf-8")
+        if "CREATE UNIQUE INDEX CONCURRENTLY" in sql:
+            continue
+        if "COMMIT;" in sql:
+            assert sql.count("set_config('lock_timeout'") >= 2, path
+            assert "statement_timeout'" not in sql, path
+            continue
+        assert "SET LOCAL lock_timeout" in sql, path
 
 
 def _function(sql: str, name: str) -> str:
@@ -165,7 +198,8 @@ def test_migration_installs_live_owner_guards_on_durable_resources() -> None:
 
 
 def test_migration_serializes_membership_changes_before_resource_writes() -> None:
-    sql = _sql(_DATA_STEP_4)
+    # In release C: they take locks and refuse nothing an older server does.
+    sql = _sql("20261219140200_membership_tenancy_locks")
 
     assert "CREATE OR REPLACE FUNCTION lock_org_member_tenancy_change()" in sql
     assert "CREATE OR REPLACE FUNCTION lock_team_member_tenancy_change()" in sql

@@ -20,6 +20,9 @@
 -- set aside ("__legacy_quarantine__"). Once the guard stands, a row's scope
 -- can't change, so nothing could place such a row afterwards.
 
+-- Fail rather than queue every query on a table behind a long transaction.
+SET LOCAL lock_timeout = '5s';
+
 -- From 20260826120000_org_single_owner, lines 71 and 73.
 
 ALTER TABLE "LibraryAgent"
@@ -29,75 +32,9 @@ ALTER COLUMN "scopeKey" SET NOT NULL;
 -- enforce_store_listing_version_tenancy (lines 267-288) is defined below in
 -- its final form, from 20260826210000_scope_execution_notifications.
 
-CREATE OR REPLACE FUNCTION lock_org_member_tenancy_change()
-RETURNS TRIGGER AS $$
-DECLARE
-    member_org_id TEXT;
-    member_user_id TEXT;
-BEGIN
-    IF TG_OP = 'DELETE' THEN
-        member_org_id := OLD."orgId";
-        member_user_id := OLD."userId";
-    ELSE
-        member_org_id := NEW."orgId";
-        member_user_id := NEW."userId";
-    END IF;
-    PERFORM pg_advisory_xact_lock(
-        hashtextextended(
-            'tenancy:org-user:' || member_org_id || ':' || member_user_id,
-            0
-        )
-    );
-    PERFORM pg_advisory_xact_lock(
-        hashtextextended('tenancy:org:' || member_org_id, 0)
-    );
-    PERFORM 1 FROM "User" WHERE id = member_user_id FOR UPDATE;
-    PERFORM 1 FROM "Organization" WHERE id = member_org_id FOR UPDATE;
-    IF TG_OP = 'DELETE' THEN
-        RETURN OLD;
-    END IF;
-    RETURN NEW;
-END;
-$$ LANGUAGE plpgsql
-SET search_path = pg_catalog, platform, pg_temp;
+-- lock_org_member_tenancy_change and lock_team_member_tenancy_change ride in
+-- release C (20261219140200_membership_tenancy_locks).
 
-CREATE OR REPLACE FUNCTION lock_team_member_tenancy_change()
-RETURNS TRIGGER AS $$
-DECLARE
-    member_org_id TEXT;
-    member_team_id TEXT;
-    member_user_id TEXT;
-BEGIN
-    IF TG_OP = 'DELETE' THEN
-        member_team_id := OLD."teamId";
-        member_user_id := OLD."userId";
-    ELSE
-        member_team_id := NEW."teamId";
-        member_user_id := NEW."userId";
-    END IF;
-    SELECT "orgId" INTO member_org_id FROM "Team" WHERE id = member_team_id;
-    PERFORM pg_advisory_xact_lock(
-        hashtextextended(
-            'tenancy:org-user:' || member_org_id || ':' || member_user_id,
-            0
-        )
-    );
-    PERFORM pg_advisory_xact_lock(
-        hashtextextended('tenancy:org:' || member_org_id, 0)
-    );
-    PERFORM pg_advisory_xact_lock(
-        hashtextextended('tenancy:team:' || member_team_id, 0)
-    );
-    PERFORM 1 FROM "User" WHERE id = member_user_id FOR UPDATE;
-    PERFORM 1 FROM "Organization" WHERE id = member_org_id FOR UPDATE;
-    PERFORM 1 FROM "Team" WHERE id = member_team_id FOR UPDATE;
-    IF TG_OP = 'DELETE' THEN
-        RETURN OLD;
-    END IF;
-    RETURN NEW;
-END;
-$$ LANGUAGE plpgsql
-SET search_path = pg_catalog, platform, pg_temp;
 
 CREATE OR REPLACE FUNCTION enforce_agent_graph_grant_tenancy()
 RETURNS TRIGGER AS $$
@@ -736,15 +673,8 @@ $$;
 
 -- From 20260826120000_org_single_owner, lines 428-446.
 
-DROP TRIGGER IF EXISTS a_lock_live_tenancy_change ON "OrgMember";
-CREATE TRIGGER a_lock_live_tenancy_change
-BEFORE INSERT OR UPDATE OR DELETE
-ON "OrgMember" FOR EACH ROW EXECUTE FUNCTION lock_org_member_tenancy_change();
-
-DROP TRIGGER IF EXISTS a_lock_live_tenancy_change ON "TeamMember";
-CREATE TRIGGER a_lock_live_tenancy_change
-BEFORE INSERT OR UPDATE OR DELETE
-ON "TeamMember" FOR EACH ROW EXECUTE FUNCTION lock_team_member_tenancy_change();
+-- The membership lock triggers ride in release C
+-- (20261219140200_membership_tenancy_locks).
 
 DROP TRIGGER IF EXISTS enforce_live_tenant_owner ON "Expert";
 CREATE TRIGGER enforce_live_tenant_owner
@@ -1117,7 +1047,7 @@ BEGIN
     RAISE NOTICE 'general_team_name: % company members put back in their default team', added;
 END $$;
 
--- From 20261219130100_resolve_unscoped_workspace_rows: no older server writes
+-- From 20261219120000_base_keys_and_views: no older server writes
 -- a workspace row without its scope any more, and this step's checks refuse
 -- one, so the rollout's placing of such rows goes.
 DROP TRIGGER IF EXISTS b_resolve_unscoped_workspace_file ON "UserWorkspaceFile";

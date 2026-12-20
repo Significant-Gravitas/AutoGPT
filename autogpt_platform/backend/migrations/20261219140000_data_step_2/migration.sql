@@ -7,6 +7,16 @@
 --
 -- The move of the rows already at org-home (20261104140000 lines 139-409)
 -- follows in 20261219140100 to 20261219140102, the large tables in batches.
+--
+-- The file is one transaction, so each table it adds a trigger to stays
+-- closed to writes until the end. A short lock timeout bounds the wait for
+-- any one table: a table busy past it fails the migration, which rolls all of
+-- it back and can run again. The busiest tables come last, so they are
+-- closed the shortest time.
+
+-- Fail rather than queue every write to the tables already locked.
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '30min';
 
 -- From 20260826210000_scope_execution_notifications, lines 23-27.
 
@@ -117,26 +127,32 @@ BEGIN
 END
 $search_path$;
 
+DROP TRIGGER IF EXISTS a0_normalize_personal_team ON "APIKey";
+CREATE TRIGGER a0_normalize_personal_team
+BEFORE INSERT OR UPDATE OF "organizationId", "teamId", "teamIdRestriction"
+ON "APIKey" FOR EACH ROW EXECUTE FUNCTION normalize_personal_api_key_team();
+
 DO $triggers$
 DECLARE
     tenant_table TEXT;
 BEGIN
+    -- The least written first; the busiest last.
     FOREACH tenant_table IN ARRAY ARRAY[
-        'AgentGraph',
-        'AgentGraphExecution',
-        'AgentPreset',
         'AlertCondition',
-        'BuilderSearchHistory',
-        'ChatSession',
-        'Expert',
-        'IntegrationWebhook',
-        'LibraryAgent',
-        'LibraryFolder',
-        'PendingHumanReview',
         'StoreListingVersion',
+        'LibraryFolder',
+        'AgentPreset',
+        'IntegrationWebhook',
+        'Expert',
+        'UserWorkspaceFolder',
+        'BuilderSearchHistory',
+        'AgentGraph',
+        'LibraryAgent',
+        'PendingHumanReview',
         'UserNotificationBatch',
         'UserWorkspaceFile',
-        'UserWorkspaceFolder'
+        'ChatSession',
+        'AgentGraphExecution'
     ] LOOP
         EXECUTE format(
             'DROP TRIGGER IF EXISTS a0_normalize_personal_team ON %I',
@@ -151,8 +167,3 @@ BEGIN
     END LOOP;
 END
 $triggers$;
-
-DROP TRIGGER IF EXISTS a0_normalize_personal_team ON "APIKey";
-CREATE TRIGGER a0_normalize_personal_team
-BEFORE INSERT OR UPDATE OF "organizationId", "teamId", "teamIdRestriction"
-ON "APIKey" FOR EACH ROW EXECUTE FUNCTION normalize_personal_api_key_team();

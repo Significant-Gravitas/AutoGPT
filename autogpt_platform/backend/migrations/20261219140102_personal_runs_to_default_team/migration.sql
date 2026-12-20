@@ -9,6 +9,14 @@
 -- One DO block is the only statement in the file, so that it can commit
 -- between batches: Prisma sends a migration's statements together, and a
 -- second one would put the whole file in one transaction.
+--
+-- So no statement can set its timeout: PostgreSQL arms a statement's timer
+-- when it starts, and a setting made inside the block neither re-arms it nor
+-- outlives the block's first COMMIT. The move runs as one statement under
+-- the migration connection's own statement_timeout; run it with none. If it
+-- stops partway, the batches already committed stay moved: mark the
+-- migration rolled back (`prisma migrate resolve --rolled-back <this
+-- folder's name>`) and deploy again, and it moves the rest.
 DO $move$
 DECLARE
     batch_size CONSTANT INTEGER := 5000;
@@ -18,7 +26,6 @@ DECLARE
     batch_moved INTEGER;
 BEGIN
     PERFORM set_config('lock_timeout', '5s', true);
-    PERFORM set_config('statement_timeout', '30min', true);
     DROP TABLE IF EXISTS personal_runs_to_move;
     CREATE TEMP TABLE personal_runs_to_move AS
     SELECT
