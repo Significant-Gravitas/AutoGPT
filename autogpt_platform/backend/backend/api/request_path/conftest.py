@@ -164,6 +164,19 @@ class Accounts:
         )
         return Account(user_id=user_id, org_id=org.id, team_id=team.id)
 
+    async def prove_email(self, account: Account) -> None:
+        """Give *account* the auth identity Better Auth marks verified once its
+        emailed link opens, as accepting an invitation that makes someone an
+        admin or a billing manager needs."""
+        await prisma.authuser.create(
+            data={
+                "id": account.user_id,
+                "name": account.user_id,
+                "email": f"{account.user_id}@example.com",
+                "emailVerified": True,
+            }
+        )
+
     async def team_org(self, owner: Account) -> tuple[str, str]:
         """A team organization *owner* made, and its default team."""
         slug = f"request-path-{uuid.uuid4().hex[:8]}"
@@ -274,6 +287,7 @@ class Accounts:
         await prisma.agentgraph.delete_many(
             where={"organizationId": {"in": self._org_ids}}
         )
+        await prisma.authuser.delete_many(where={"id": {"in": self._user_ids}})
         await prisma.user.delete_many(where={"id": {"in": self._user_ids}})
         await prisma.organization.delete_many(where={"id": {"in": self._org_ids}})
 

@@ -235,6 +235,13 @@ def _accepting_a_billing_invitation(mocker, inviter) -> tuple[MagicMock, AsyncMo
     mocker.patch.object(invitation_routes, "check_membership_count", AsyncMock())
     mocker.patch.object(invitation_routes, "lock_org_membership", AsyncMock())
     mocker.patch.object(invitation_routes, "assert_free_seat", AsyncMock())
+    # A billing invitation takes an account that has proved its address
+    # (`owner_only_roles_db_test.py` runs that check for real).
+    mocker.patch.object(
+        invitation_routes,
+        "get_user_email_verification",
+        AsyncMock(return_value=True),
+    )
     return client, client.orgmember.upsert
 
 

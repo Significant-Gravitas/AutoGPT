@@ -2117,6 +2117,13 @@ class TestInvitationAcceptance:
             new_callable=AsyncMock,
             return_value=1,
         )
+        # An admin or billing invitation takes an account that has proved its
+        # address (`owner_only_roles_db_test.py` runs that check for real).
+        mocker.patch(
+            "backend.api.features.orgs.invitation_routes.get_user_email_verification",
+            new_callable=AsyncMock,
+            return_value=True,
+        )
         _configure_membership_lock(mocker)
 
     def _make_invitation(

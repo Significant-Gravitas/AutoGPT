@@ -33,7 +33,7 @@ from .model import (
     InvitationResponse,
     UserInvitationResponse,
 )
-from .roles import require_owner_for_role_change
+from .roles import require_owner_for_role_change, require_owner_for_role_holder
 from .rollout import require_org_collaboration
 from .seats import assert_free_seat
 
@@ -48,6 +48,10 @@ INVITATION_TTL_DAYS = 7
 PERSONAL_ORG_INVITE_REFUSED = (
     "A personal organization has a single member. Create a team "
     "organization to invite people."
+)
+ROLE_INVITATION_NEEDS_A_PROVEN_EMAIL = (
+    "Verify your email address to accept an invitation that makes you an admin "
+    "or billing manager."
 )
 PERSONAL_ORG_JOIN_REFUSED = (
     "This invitation is to a personal organization, which has a single "
@@ -316,8 +320,15 @@ async def revoke_invitation(
     _verify_org_path(ctx, org_id)
     preliminary = await _get_org_invitation(org_id, invitation_id)
     async with transaction() as tx:
-        await _lock_invitation_admin(tx, org_id, ctx.user_id, preliminary.targetUserId)
-        await _get_org_invitation(org_id, invitation_id, tx)
+        actor = await _lock_invitation_admin(
+            tx, org_id, ctx.user_id, preliminary.targetUserId
+        )
+        invitation = await _get_org_invitation(org_id, invitation_id, tx)
+        require_owner_for_role_holder(
+            actor,
+            is_admin=invitation.isAdmin,
+            is_billing_manager=invitation.isBillingManager,
+        )
         changed = await tx.orginvitation.update_many(
             where={
                 "id": invitation_id,
@@ -359,8 +370,15 @@ async def resend_invitation(
     await check_invitation_rate(org_id, invitation_id)
     preliminary = await _get_org_invitation(org_id, invitation_id)
     async with transaction() as tx:
-        await _lock_invitation_admin(tx, org_id, ctx.user_id, preliminary.targetUserId)
+        actor = await _lock_invitation_admin(
+            tx, org_id, ctx.user_id, preliminary.targetUserId
+        )
         invitation = await _get_org_invitation(org_id, invitation_id, tx)
+        require_owner_for_role_holder(
+            actor,
+            is_admin=invitation.isAdmin,
+            is_billing_manager=invitation.isBillingManager,
+        )
         _reject_if_not_pending(invitation)
         if invitation_expired(invitation):
             # An expired invitation gave its seat back; reviving it takes one.
@@ -475,6 +493,13 @@ async def join_from_invitation(
             403,
             detail="This invitation was sent to a different email address",
         )
+    # One that makes someone an admin or a billing manager is accepted only
+    # by an account that has proved the address is its own, by its link or
+    # by its id alike.
+    if (
+        invitation.isAdmin or invitation.isBillingManager
+    ) and not await get_user_email_verification(user_id):
+        raise HTTPException(403, detail=ROLE_INVITATION_NEEDS_A_PROVEN_EMAIL)
 
     accepted_at = datetime.now(timezone.utc)
     already_member = False

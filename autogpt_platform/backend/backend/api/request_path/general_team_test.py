@@ -921,6 +921,9 @@ async def test_accepting_an_invitation_puts_them_in_general_with_their_organizat
     role too."""
     owner, _, org_id, general, other = await _company(accounts)
     newcomer = await accounts.personal()
+    # An invitation that makes someone an admin or a billing manager is
+    # accepted only by an account that has verified its address.
+    await accounts.prove_email(newcomer)
     created = await prisma.orginvitation.create(
         data={
             "orgId": org_id,

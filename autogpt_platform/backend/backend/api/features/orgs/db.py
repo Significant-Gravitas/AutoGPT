@@ -45,7 +45,7 @@ from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundE
 from . import general_team, team_use
 from .memory_model import SharedMemoryOrgAccess, SharedMemoryTeamAccess
 from .model import OrgAliasResponse, OrgMemberResponse, OrgResponse, UpdateOrgData
-from .roles import require_owner_for_role_change
+from .roles import require_owner_for_role_change, require_owner_for_role_holder
 from .team_model import TeamResponse
 
 logger = logging.getLogger(__name__)
@@ -1147,7 +1147,7 @@ async def start_org_member_removal(
     nothing new of theirs starts or is made in the organization while their
     part of it is cleared (`member_removal.py`)."""
     async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
-        await _lock_authorized_org_action(
+        actor = await _lock_authorized_org_action(
             tx,
             org_id,
             requesting_user_id,
@@ -1162,6 +1162,11 @@ async def start_org_member_removal(
             raise NotFoundError(f"Member {user_id} not found in org {org_id}")
         if member.isOwner:
             raise ValueError("Cannot remove the org owner. Transfer ownership first.")
+        require_owner_for_role_holder(
+            actor,
+            is_admin=member.isAdmin,
+            is_billing_manager=member.isBillingManager,
+        )
         if user_id == requesting_user_id:
             raise ValueError("Cannot remove yourself from an organization.")
         other_memberships = await tx.orgmember.count(

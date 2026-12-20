@@ -42,6 +42,7 @@ async def test_someone_invited_as_billing_manager_opens_general_and_joins_an_ope
     in_general = await _team_workflow(owner, org_id, general)
     in_open_team = await _team_workflow(owner, org_id, open_team)
     newcomer = await accounts.personal()
+    await accounts.prove_email(newcomer)
     invitation = await prisma.orginvitation.create(
         data={
             "orgId": org_id,
