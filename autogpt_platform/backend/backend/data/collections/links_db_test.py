@@ -17,7 +17,7 @@ from backend.data.user import get_or_create_user
 from backend.util.clients import get_database_manager_async_client
 from backend.util.test import SpinTestServer
 
-from . import db, links
+from . import db, limits, links
 from .fields import FieldSet, stored_fields
 from .model import (
     OTTO,
@@ -229,8 +229,7 @@ async def test_a_link_finds_or_adds_an_email_keyed_row_in_any_case(
     assert [row.key for row in await _rows(user_id, "People")] == ["ana@acme.com"]
 
     # One row left: two spellings of a new address in one cell add one row.
-    monkeypatch.setattr(db, "MAX_ROWS", 2)
-    monkeypatch.setattr(links, "MAX_ROWS", 2)
+    monkeypatch.setattr(limits, "MAX_ROWS", 2)
     result = await db.write_rows(
         user_id,
         "Tasks",
@@ -433,8 +432,7 @@ async def test_an_ownership_chain_deeper_than_fifty_rows_is_walked_to_its_end(
 async def test_a_row_a_missing_self_link_adds_counts_toward_the_row_limit(
     user_id: str, monkeypatch: pytest.MonkeyPatch
 ):
-    monkeypatch.setattr(db, "MAX_ROWS", 2)
-    monkeypatch.setattr(links, "MAX_ROWS", 2)
+    monkeypatch.setattr(limits, "MAX_ROWS", 2)
     await db.create_collection(
         user_id,
         "Tasks",
@@ -457,6 +455,17 @@ async def test_a_row_a_missing_self_link_adds_counts_toward_the_row_limit(
             create_missing_links=True,
         )
     assert [r.key for r in await _rows(user_id, "Tasks")] == ["Plan"]
+
+    # A match adds no row, so it goes ahead and reports the row its link added.
+    matched = await db.write_rows(
+        user_id,
+        "Tasks",
+        [{"task": "Plan", "after": "Build"}],
+        writer=SYNC,
+        match_on_key=True,
+        create_missing_links=True,
+    )
+    assert matched.collection.row_count == 2
 
 
 async def test_another_users_collection_and_rows_are_no_link_target(

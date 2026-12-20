@@ -141,12 +141,19 @@ async def test_a_date_sorts_among_the_times_of_its_day_where_the_owner_is(
     ]
     await db.write_rows(user_id, collection_id, rows, writer=OTTO)
 
-    page = await db.query_rows(
-        user_id, collection_id, RowQuery(sort=Sort(field="at", direction="asc"))
-    )
+    by_at = Sort(field="at", direction="asc")
+    page = await db.query_rows(user_id, collection_id, RowQuery(sort=by_at))
+    # A cursor reads the same wall time, so paging one row at a time keeps the order.
+    paged: list[str] = []
+    cursor: str | None = None
+    for _ in range(4):
+        one = await db.query_rows(
+            user_id, collection_id, RowQuery(sort=by_at, limit=1, cursor=cursor)
+        )
+        paged += [r.values["name"] for r in one.rows]
+        if (cursor := one.next_cursor) is None:
+            break
 
-    assert [r.values["name"] for r in page.rows] == [
-        "16th, 23:00",
-        "17th, all day",
-        "17th, 05:00",
-    ]
+    order = ["16th, 23:00", "17th, all day", "17th, 05:00"]
+    assert [r.values["name"] for r in page.rows] == order
+    assert paged == order

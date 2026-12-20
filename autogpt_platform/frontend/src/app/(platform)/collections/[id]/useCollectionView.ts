@@ -80,6 +80,7 @@ export function useCollectionView(collectionID: string) {
     zone: collection.data?.zone,
     rows: rows.data?.rows ?? [],
     total: rows.data?.total ?? 0,
+    nextCursor: rows.data?.next_cursor ?? null,
     waiting: rows.data?.waiting ?? 0,
     rowsError: rows.error,
     retryRows: () => rows.refetch(),

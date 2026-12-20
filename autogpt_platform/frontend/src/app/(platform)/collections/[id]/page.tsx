@@ -112,6 +112,7 @@ function CollectionView() {
           columns={columnsOf(collection.fields, view.zone ?? null)}
           rows={view.rows}
           total={view.total}
+          nextCursor={view.nextCursor}
           waiting={view.waiting}
           readOnly={false}
         />

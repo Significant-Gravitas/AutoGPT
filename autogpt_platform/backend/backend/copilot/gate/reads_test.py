@@ -63,6 +63,7 @@ from backend.data.collections.model import (
     CollectionInfo,
     CollectionRowRecord,
     FieldType,
+    GroupValue,
     RowPage,
 )
 from backend.data.graph import GraphModel, NodeModel
@@ -1616,20 +1617,48 @@ async def test_a_page_is_judged_on_the_keys_of_its_collection_rows(rows):
             "collection": "Leads",
             "change": {"rename": "Deals"},
         },
+        {"action": "summarize", "collection": "Leads", "find": {"op": "count"}},
+        {
+            "action": "summarize",
+            "collection": "Leads",
+            "find": {"op": "count", "group_by": "stage"},
+        },
     ],
-    ids=lambda args: args["action"],
+    ids=["list", "describe", "change_schema", "summarize", "summarize by group"],
 )
 async def test_a_collection_is_judged_on_what_someone_else_gave_its_fields(
     rows, args, field, judged
 ):
-    judge = _judge(_HELD)
+    # A grouped summary also judges its labels, which carry no marker and pass.
+    judge = AsyncMock(
+        side_effect=lambda *a, **kw: _HELD if _MARKER in kw["text"] else _CLEAN
+    )
     leads = _LEADS.model_copy(update={"fields": [field]})
     with patch(f"{_READS}.judge_content", judge), _collections(leads, []):
         result = await _call(CollectionTool(), _session(), args)
 
     judged_texts = [call.kwargs["text"] for call in judge.await_args_list]
-    assert [_MARKER in text for text in judged_texts] == [True] * judged
+    assert sum(_MARKER in text for text in judged_texts) == judged
     assert (_MARKER in result.output) is not judged and len(rows.rows) == judged
+
+
+async def test_a_grouped_summary_is_judged_on_its_group_labels(rows):
+    judge = _judge(_HELD)
+    groups = [GroupValue(label=_MARKER, value=1)]
+    with patch(f"{_READS}.judge_content", judge), _collections(_LEADS, [], groups):
+        result = await _call(
+            CollectionTool(),
+            _session(),
+            {
+                "action": "summarize",
+                "collection": "Leads",
+                "find": {"op": "count", "group_by": "note"},
+            },
+        )
+
+    judge.assert_awaited_once()
+    assert _MARKER in judge.await_args.kwargs["text"]
+    assert _MARKER not in result.output and len(rows.rows) == 1
 
 
 async def test_a_page_is_judged_on_the_options_its_collection_learned(rows):
@@ -1699,12 +1728,19 @@ def _row(**update: Any) -> CollectionRowRecord:
     return row.model_copy(update=update)
 
 
-def _collections(collection: CollectionInfo, found: list[CollectionRowRecord]):
-    """The collection tool on a store holding *collection* and its rows *found*."""
+def _collections(
+    collection: CollectionInfo,
+    found: list[CollectionRowRecord],
+    groups: list[GroupValue] | None = None,
+):
+    """The collection tool on a store holding *collection*, its rows *found* and
+    the *groups* a summary reads."""
     store = SimpleNamespace(
         list_collections=AsyncMock(return_value=[collection]),
         get_collection=AsyncMock(return_value=collection),
         query_rows=AsyncMock(return_value=RowPage(rows=found, total=len(found))),
+        aggregate_rows=AsyncMock(return_value=[float(len(found))]),
+        group_rows=AsyncMock(return_value=groups or []),
         create_collection=AsyncMock(return_value=collection),
         change_schema=AsyncMock(return_value=collection),
     )
