@@ -90,12 +90,7 @@ export function useOnboardingLayout({
     userID,
     !!hasPayment && !environment.isLocal(),
   );
-  // A team organization's plan covers its members as their own plan would:
-  // nothing in the wizard asks them to pay. Their own tier is unchanged.
-  const userHasActivePlan =
-    trialConfirmation.active ||
-    paidConfirmation.active ||
-    paidConfirmation.isCoveredByOrgPlan;
+  const userHasActivePlan = trialConfirmation.active || paidConfirmation.active;
   const isPaymentEnabled = !!hasPayment && !userHasActivePlan;
   const isSelfHostConnectEnabled = !isPaymentEnabled && environment.isLocal();
   const steps = buildStepLayout({

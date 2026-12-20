@@ -1,7 +1,8 @@
 """Whether someone may use paid features, and at which tier: the one check.
 
-Every route, background job and Otto tool asks here, passing the
-organization the work runs in:
+Every route, background job and Otto tool asks here. A caller that passes no
+organization, as every caller does for now, gets the user's own plan; one that
+passes the organization the work runs in gets that organization's rule:
 
 - **A personal organization, or no organization known**: the user's own plan
   (``subscriptionTier``, trials included), exactly as
@@ -185,43 +186,6 @@ async def get_user_tier(user_id: str, org_id: str | None = None) -> Subscription
     if await _org_paywall_reason(user_id, team) is not None:
         return SubscriptionTier.NO_TIER
     return _plan_tier(team)
-
-
-async def is_covered_by_org_plan(user_id: str) -> bool:
-    """Whether a team organization's plan covers *user_id* somewhere: they're
-    an active member of a live team organization whose plan counts, so they
-    may work there without a plan of their own.
-
-    Unlike :func:`get_entitlement`, this names no organization, so it asks of
-    every one they belong to. Payments being off doesn't count as cover. It
-    doesn't change what they get anywhere: their personal organization still
-    goes by their own plan.
-    """
-    return await covering_org_id(user_id) is not None
-
-
-async def covering_org_to_open(user_id: str, personal_org_id: str) -> str | None:
-    """Where a device with no workspace saved opens *user_id* instead of their
-    personal organization: the organization whose plan covers them
-    (:func:`covering_org_id`), when the personal one would refuse them, as it
-    does someone with no plan of their own while payments are on. Someone
-    their own plan lets in there opens there, as before."""
-    if await paywall_reason(user_id, personal_org_id) is None:
-        return None
-    return await covering_org_id(user_id)
-
-
-async def covering_org_id(user_id: str) -> str | None:
-    """The team organization whose plan covers *user_id*, as
-    :func:`is_covered_by_org_plan` decides cover, or None. Of several, the one
-    they joined most recently: the company they work in now."""
-    for org_id in await org_plan_db().query_member_org_ids(user_id):
-        team = await team_org_snapshot(org_id)
-        if team is None or team.counting_plan() is None:
-            continue
-        if await _org_paywall_reason(user_id, team) is None:
-            return org_id
-    return None
 
 
 async def require_entitlement(
