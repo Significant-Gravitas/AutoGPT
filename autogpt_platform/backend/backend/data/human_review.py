@@ -461,6 +461,9 @@ async def get_reviews(
     graph_runs_only: bool = False,
     oldest_first: bool = False,
     steps_waiting_in_chat: bool = True,
+    graph_id: Optional[str] = None,
+    graph_exec_ids: Optional[list[str]] = None,
+    chat_expert_id: Optional[str] = None,
 ) -> tuple[list[PendingHumanReviewModel], Pagination]:
     """
     Get reviews for a user with pagination, optionally filtered by execution and status.
@@ -476,13 +479,29 @@ async def get_reviews(
         oldest_first: Order by creation ascending instead of newest first
         steps_waiting_in_chat: False leaves out a workflow step whose card waits
             in a chat, where the card already stands for it
+        graph_id: Optional graph to scope to
+        graph_exec_ids: Optional graph executions to scope to
+        chat_expert_id: Optional expert whose chats' reviews are also in scope,
+            beside those of graph_exec_ids
 
     Returns:
         List of reviews and pagination info
     """
-    where: PendingHumanReviewWhereInput = {"userId": user_id}
+    scope: PendingHumanReviewWhereInput = {}
     if graph_exec_id:
-        where["graphExecId"] = graph_exec_id
+        scope["graphExecId"] = graph_exec_id
+    if graph_id:
+        scope["graphId"] = graph_id
+    scopes: list[PendingHumanReviewWhereInput] = []
+    if graph_exec_ids is not None:
+        scopes.append({"graphExecId": {"in": graph_exec_ids}})
+    if chat_expert_id:
+        chats = await _chats_waiting_on(user_id, chat_expert_id)
+        scopes.append({"chatSessionId": {"in": chats}})
+    if scopes:
+        # An expert's approvals come from her runs or are asked in her chats.
+        scope["OR"] = scopes
+    where: PendingHumanReviewWhereInput = {"userId": user_id, **scope}
     if status:
         where["status"] = status
     if graph_runs_only:
@@ -492,7 +511,9 @@ async def get_reviews(
     if organization_id is not None:
         where["organizationId"] = organization_id
     # Left out before paging, so a page is never short of its size.
-    if not steps_waiting_in_chat and (in_chat := await _steps_waiting_in_chat(user_id)):
+    if not steps_waiting_in_chat and (
+        in_chat := await _steps_waiting_in_chat(user_id, scope)
+    ):
         where["nodeExecId"] = {"not_in": in_chat}
 
     total_count, _reviews = await asyncio.gather(
@@ -524,15 +545,24 @@ async def get_reviews(
 
 
 async def get_pending_reviews_for_user(
-    user_id: str, page: int = 1, page_size: int = 25
+    user_id: str,
+    page: int = 1,
+    page_size: int = 25,
+    graph_id: Optional[str] = None,
+    graph_exec_ids: Optional[list[str]] = None,
+    chat_expert_id: Optional[str] = None,
 ) -> list[PendingHumanReviewModel]:
-    """Get all pending reviews for a user with pagination."""
+    """Get all pending reviews for a user with pagination, optionally of one
+    graph or of some graph executions, scoped before the page is cut."""
     reviews, _ = await get_reviews(
         user_id=user_id,
         status=ReviewStatus.WAITING,
         page=page,
         page_size=page_size,
         steps_waiting_in_chat=False,
+        graph_id=graph_id,
+        graph_exec_ids=graph_exec_ids,
+        chat_expert_id=chat_expert_id,
     )
     return reviews
 
@@ -574,14 +604,18 @@ async def get_pending_reviews_for_chat_session(
     )
 
 
-async def _steps_waiting_in_chat(user_id: str) -> list[str]:
-    """A workflow step whose card waits in the chat is one decision: Home shows
-    the card, not the step's row as well."""
+async def _steps_waiting_in_chat(
+    user_id: str, scope: PendingHumanReviewWhereInput
+) -> list[str]:
+    """A workflow step whose card waits in the chat is one decision: a list
+    holding the card shows it, not the step's row as well. A list whose scope
+    leaves the card out (one workflow's) keeps the step."""
     cards = await PendingHumanReview.prisma().find_many(
         where={
             "userId": user_id,
             "status": ReviewStatus.WAITING,
             "nodeExecId": {"startswith": COPILOT_STEP_CARD_PREFIX},
+            **scope,
         }
     )
     return [step for card in cards if (step := _step_of(user_id, card))]
@@ -604,6 +638,20 @@ class _StepCard(BaseModel):
     """The part of a step card's payload that names its step."""
 
     workflow: _Step
+
+
+async def _chats_waiting_on(user_id: str, expert_id: str) -> list[str]:
+    # Found through the few waiting chat rows, not every chat she ever had.
+    waiting = await PendingHumanReview.prisma().find_many(
+        where={
+            "userId": user_id,
+            "status": ReviewStatus.WAITING,
+            "chatSessionId": {"not": None},
+        }
+    )
+    ids = list({row.chatSessionId for row in waiting if row.chatSessionId})
+    sessions = await _chat_sessions_for(user_id, ids)
+    return [session.id for session in sessions if session.expertId == expert_id]
 
 
 async def _enrich_pending_reviews(
