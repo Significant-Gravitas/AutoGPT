@@ -1,8 +1,8 @@
 """Whether someone may use paid features, and at which tier: the one check.
 
 Every route, background job and Otto tool asks here. A caller that passes no
-organization, as every caller does for now, gets the user's own plan; one that
-passes the organization the work runs in gets that organization's rule:
+organization gets the user's own plan; one that passes the organization the
+work runs in gets that organization's rule:
 
 - **A personal organization, or no organization known**: the user's own plan
   (``subscriptionTier``, trials included), exactly as
@@ -286,8 +286,7 @@ async def enforce_payment_paywall(
 ) -> None:
     """Route dependency: ``dependencies=[Depends(enforce_payment_paywall)]``.
 
-    Asks about the signed-in user's own plan, as every caller of the check
-    does until the organization a request acts in is handed in with it.
+    Asks about the signed-in user's own plan: it passes no organization.
     Routes authenticated another way (API keys) call
     :func:`enforce_entitlement` themselves.
     """

@@ -189,8 +189,9 @@ async def persist_and_record_usage(
         expert_id: The expert the spend is attributed to on the cost log
             row (``PlatformCostLog.expertId``); ``None`` for the account's own.
         org_id: The organization the cost was spent in, read only by work
-            with no usage attribution of its own. No caller passes one yet,
-            so usage counts on the person's own counters.
+            with no usage attribution of its own: in a team organization the
+            usage counts in the person's counters there; in any other, or
+            with none, in their own.
         charge_plan: ``False`` for spend the platform pays for, such as the
             onboarding voice interview: the cost log row is still written,
             and the user's plan windows, credit balance and turn tree are

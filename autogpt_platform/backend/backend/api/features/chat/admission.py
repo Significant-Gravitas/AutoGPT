@@ -1,15 +1,16 @@
 """The plan check every chat entry point makes before a turn starts.
 
-A chat on the platform's models passes the paywall of the organization it
-runs in, which refuses one whose plan has ended too. A chat that needs no
-plan of its own, on the person's own AI connection or an onboarding
-interview, is still refused while that organization's plan has ended: it is
-read-only whatever the chat. Every entry point asks here, so a new one can't
-leave the plan out; ``admission_test.py`` holds the chat routes to it.
+A chat on the platform's models passes the paywall: the person's own plan
+when it names no organization or a personal one, and a team organization's
+plan in that organization, which refuses one that has ended too. A chat that
+needs no plan of its own, on the person's own AI connection or an onboarding
+interview, passes with no organization, and is refused in a team
+organization whose plan has ended: it is read-only whatever the chat. Every
+entry point asks here, so a new one can't leave the plan out;
+``admission_test.py`` holds the chat routes to it.
 
 The chat is the app's own surface, so an ended plan's refusal names the
-organization's owner to an active member who can't renew it, as the banner
-does.
+organization's owner to an active member who can't renew it.
 """
 
 from backend.copilot.config import CopilotLlmAuthProvider

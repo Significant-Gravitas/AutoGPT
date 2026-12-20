@@ -189,8 +189,8 @@ async def test_the_http_gate_answers_503_when_the_plan_cant_be_read(world, mocke
 
 @pytest.mark.asyncio
 async def test_the_route_dependency_asks_with_the_person_only(world):
-    """Until the organization a request acts in is handed in with it, the
-    route dependency reads no organization's plan: the person's own decides."""
+    """The route dependency passes no organization, so it reads no
+    organization's plan: the person's own decides."""
     world.snapshot = _team(None)
 
     await entitlement.enforce_payment_paywall("u")

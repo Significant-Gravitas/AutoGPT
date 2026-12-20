@@ -8,7 +8,6 @@ setup_test_user, and setup_admin_user are defined in the parent conftest.py
 import asyncio
 import pickle
 import uuid
-from datetime import datetime, timedelta, timezone
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
@@ -18,9 +17,8 @@ from pytest_snapshot.plugin import Snapshot
 
 from backend.api.features import oauth_client_metadata, oauth_registration
 from backend.api.utils.rate_limit import RateLimiter
-from backend.copilot.rate_limit import SubscriptionTier as PlanTier
-from backend.data import entitlement, org_plan
-from backend.data.org_plan import OrgPlan, OrgPlanSnapshot
+from backend.data import entitlement
+from backend.data.org_plan import OrgPlanSnapshot
 from backend.data.pro_activation import UsageActivationState
 from backend.data.user import is_user_account_closed as _REAL_IS_USER_ACCOUNT_CLOSED
 from backend.data.user import is_user_banned as _REAL_IS_USER_BANNED
@@ -226,35 +224,6 @@ def real_entitlement(mocker):
     for site in _ORG_PLAN_ENDED_SITES:
         mocker.patch(site, new=_REAL_ORG_PLAN_HAS_ENDED)
     mocker.patch.object(entitlement, "org_plan_db", new=_REAL_ORG_PLAN_DB)
-
-
-@pytest.fixture
-def ended_org_plan(mocker, set_platform_payment) -> str:
-    """The id of a team organization whose plan has ended, judged by the real
-    plan-ended check (``org_plan_has_ended``) with payments on. Every other
-    organization reads as a personal one."""
-    org_id = "org-whose-plan-ended"
-    ended_at = datetime.now(timezone.utc) - timedelta(days=1)
-    ended = OrgPlan(
-        tier=PlanTier.BUSINESS,
-        seats=3,
-        status="active",
-        ends_at=ended_at,
-        note=None,
-        updated_at=ended_at,
-    )
-
-    async def snapshot(requested: str) -> OrgPlanSnapshot:
-        if requested != org_id:
-            return OrgPlanSnapshot(org_id=requested, exists=True, is_personal=True)
-        return OrgPlanSnapshot(org_id=org_id, exists=True, is_live=True, plan=ended)
-
-    for site in _ORG_PLAN_ENDED_SITES:
-        mocker.patch(site, new=_REAL_ORG_PLAN_HAS_ENDED)
-    mocker.patch.object(entitlement, "get_org_plan_snapshot", new=snapshot)
-    mocker.patch.object(org_plan.settings.config, "org_plan_grace_days", 0)
-    set_platform_payment(True)
-    return org_id
 
 
 @pytest.fixture
