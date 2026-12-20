@@ -19,6 +19,7 @@ from prisma.models import (
 )
 
 from backend.data.db import transaction
+from backend.data.org_migration import personal_org_tenancy
 from backend.data.user import get_or_create_user
 from backend.util.exceptions import NotFoundError
 from backend.util.test import SpinTestServer
@@ -81,20 +82,29 @@ async def _organization(member: str) -> str:
     return org.id
 
 
-async def _folder(user_id: str, organization_id: str = "org-a") -> str:
-    """A folder of the user's, in the org `_agent`'s entries are in unless
-    another is named: every folder carries an organization."""
+async def _folder(user_id: str, organization_id: str | None = None) -> str:
+    """A folder of the user's, in the organization named, or else where
+    `_agent`'s entries are: their personal one and its default team, which a
+    call naming no organization reaches."""
+    team_id = None
+    if organization_id is None:
+        organization_id, team_id = await personal_org_tenancy(user_id)
     folder = await LibraryFolder.prisma().create(
         data={
             "userId": user_id,
             "name": f"Folder {uuid.uuid4().hex[:8]}",
             "organizationId": organization_id,
+            "teamId": team_id,
         }
     )
     return folder.id
 
 
 async def _agent(user_id: str, **flags: bool) -> LibraryAgent:
+    """An entry of the user's own workflow, in their personal organization's
+    default team, as one made before organizations is."""
+    organization_id, team_id = await personal_org_tenancy(user_id)
+    here = {"organizationId": organization_id, "teamId": team_id}
     graph = await AgentGraph.prisma().create(
         data={
             "id": str(uuid.uuid4()),
@@ -102,7 +112,7 @@ async def _agent(user_id: str, **flags: bool) -> LibraryAgent:
             "name": "Folder Move Test",
             "userId": user_id,
             "isActive": True,
-            "organizationId": "org-a",
+            **here,
         }
     )
     return await LibraryAgent.prisma().create(
@@ -111,7 +121,7 @@ async def _agent(user_id: str, **flags: bool) -> LibraryAgent:
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
             "isCreatedByUser": True,
-            "organizationId": "org-a",
+            **here,
             **flags,
         }
     )

@@ -73,13 +73,11 @@ async def folder_in_tenant(folder_id: str, auth: TenantContext) -> InternalFolde
 
 def folder_reach_where(auth: TenantContext) -> prisma.types.LibraryFolderWhereInput:
     """Where `folder_reach` can find a folder, as a filter on the query that
-    lists them: the credential's organization, and for a key not pinned to a
-    team its untagged folders too. A listing then reads one organization's
-    folders, not every folder its user has. The team is left to
-    `folder_reach`, which judges each folder read."""
-    if auth.team_id_restriction is not None:
-        return {"organizationId": auth.organization_id}
-    return {"OR": [{"organizationId": auth.organization_id}, {"organizationId": None}]}
+    lists them: the credential's organization, which every folder carries one
+    of. A listing then reads one organization's folders, not every folder its
+    user has. The team is left to `folder_reach`, which judges each folder
+    read."""
+    return {"organizationId": auth.organization_id}
 
 
 async def folder_reach(
