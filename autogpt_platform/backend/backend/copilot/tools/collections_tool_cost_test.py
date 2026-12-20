@@ -33,7 +33,7 @@ SET_RULE = {
     "action": "set_rule",
     "collection": "Deals",
     "rule": {"name": "Welcome", "event": "row_added", "workflow": "la-1"},
-    "runs_per_day": 10,
+    "times_per_day": 10,
 }
 
 
@@ -128,8 +128,8 @@ async def test_a_rules_cost_is_worked_out_for_the_workflow_set_rule_would_take(
         asked.append(chat)
         raise AccountsMissing("Gmail isn't connected", "Send welcome pack", None, {})  # type: ignore[arg-type]
 
-    async def card(_user_id: str, *_args: object) -> str:
-        return "the accounts card"
+    async def card(_user_id: str, *_args: object, then: str) -> str:
+        return f"the accounts card, then {then}"
 
     monkeypatch.setattr(
         collections_tool, "collection_rules_db", lambda: _Rules(ESTIMATE)
@@ -142,7 +142,7 @@ async def test_a_rules_cost_is_worked_out_for_the_workflow_set_rule_would_take(
         "user-1", session, **{**SET_RULE, "action": "estimate_rule"}
     )
 
-    assert shown == "the accounts card"
+    assert shown == "the accounts card, then estimate the rule again"
     assert asked == [("expert-1", session.session_id)]
 
 
@@ -153,7 +153,7 @@ async def test_otto_is_told_to_ask_how_often_when_the_rate_is_unknown(
     monkeypatch.setattr(
         collections_tool, "collection_rules_db", lambda: _Rules(unknown)
     )
-    args = {k: v for k, v in SET_RULE.items() if k != "runs_per_day"}
+    args = {k: v for k, v in SET_RULE.items() if k != "times_per_day"}
 
     result = await collections_tool.CollectionTool()._execute(
         "user-1", make_session("user-1"), **{**args, "action": "estimate_rule"}
@@ -161,7 +161,7 @@ async def test_otto_is_told_to_ask_how_often_when_the_rate_is_unknown(
 
     assert result.message == (
         f"{unknown.describe()} Ask the user how many times a day they expect it to "
-        "run, then estimate again with runs_per_day."
+        "run, then estimate again with times_per_day."
     )
 
 
@@ -175,21 +175,23 @@ async def test_a_rate_that_isnt_a_number_of_runs_a_day_is_refused(
     result = await collections_tool.CollectionTool()._execute(
         "user-1",
         make_session("user-1"),
-        **{**SET_RULE, "action": "estimate_rule", "runs_per_day": runs_per_day},
+        **{**SET_RULE, "action": "estimate_rule", "times_per_day": runs_per_day},
     )
 
-    assert result.message.startswith("runs_per_day is a number of runs a day")
+    assert result.message.startswith("times_per_day is a number of runs a day")
     assert rules.asked == []
 
 
 @pytest.mark.parametrize(
-    "answered, approved, estimated, sets",
+    "answered, approved, estimated, priced, sets",
     [
-        (False, False, {}, False),
-        (True, False, {}, True),
-        (True, False, {"workflow": "la-2"}, False),
-        (True, False, {"runs_per_day": None}, False),
-        (False, True, {}, True),
+        (False, False, {}, True, False),
+        (True, False, {}, True, True),
+        (True, False, {"workflow": "la-2"}, True, False),
+        (True, False, {"times_per_day": None}, True, False),
+        # The estimate came back without a figure.
+        (True, False, {}, False, False),
+        (False, True, {}, True, True),
     ],
 )
 async def test_a_rule_is_set_only_once_the_user_has_seen_what_it_costs(
@@ -197,14 +199,15 @@ async def test_a_rule_is_set_only_once_the_user_has_seen_what_it_costs(
     answered: bool,
     approved: bool,
     estimated: dict,
+    priced: bool,
     sets: bool,
 ):
-    rules = _Rules(ESTIMATE)
+    rules = _Rules(ESTIMATE if priced else CollectionError("No such collection"))
     monkeypatch.setattr(collections_tool, "collection_rules_db", lambda: rules)
     session = make_session("user-1")
     session.messages += [
         ChatMessage(role="user", content="When a deal is added, send the pack."),
-        _estimated(_differing(SET_RULE, estimated)),
+        *await _estimated(_differing(SET_RULE, estimated)),
         ChatMessage(role="assistant", content="About $15.00 a month. Set it?"),
     ]
     if answered:
@@ -223,20 +226,27 @@ async def test_a_rule_is_set_only_once_the_user_has_seen_what_it_costs(
 def _differing(args: dict, changes: dict) -> dict:
     """*args* with the rule's workflow or the rate changed."""
     rule = {**args["rule"], **{k: v for k, v in changes.items() if k == "workflow"}}
-    rate = changes.get("runs_per_day", args["runs_per_day"])
-    return {**args, "rule": rule, "runs_per_day": rate}
+    rate = changes.get("times_per_day", args["times_per_day"])
+    return {**args, "rule": rule, "times_per_day": rate}
 
 
-def _estimated(args: dict) -> ChatMessage:
-    """Otto's estimate_rule call for *args*, as a turn stores it."""
+async def _estimated(args: dict) -> list[ChatMessage]:
+    """Otto's estimate_rule call for *args* and what the tool answered, as a
+    turn stores them."""
     called = {**args, "action": "estimate_rule"}
-    return ChatMessage(
-        role="assistant",
-        tool_calls=[
-            {
-                "id": "call-1",
-                "type": "function",
-                "function": {"name": "collection", "arguments": json.dumps(called)},
-            }
-        ],
+    answer = await collections_tool.CollectionTool()._execute(
+        "user-1", make_session("user-1"), **called
     )
+    call = {
+        "id": "call-1",
+        "type": "function",
+        "function": {"name": "collection", "arguments": json.dumps(called)},
+    }
+    return [
+        ChatMessage(role="assistant", tool_calls=[call]),
+        ChatMessage(
+            role="tool",
+            content=answer.model_dump_json(exclude_none=True),
+            tool_call_id="call-1",
+        ),
+    ]

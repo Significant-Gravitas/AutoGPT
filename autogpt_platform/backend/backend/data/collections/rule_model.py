@@ -67,6 +67,8 @@ class RuleWorkflow(BaseModel):
     # Input name -> credentials meta, as add_graph_execution takes them.
     credentials: dict[str, dict[str, Any]] = Field(default_factory=dict)
     graph_id: str = ""
+    # The version a rule runs: only its runs price one.
+    graph_version: int = 0
     # What a run costs at least before it has run: its steps' list prices.
     preflight_cents: int = 0
     # The expert whose rule this is: its runs are that expert's.

@@ -75,6 +75,11 @@ async def test_a_run_is_priced_from_the_workflows_own_runs_once_it_has_three(
     # Neither a dry run nor a run still going says what a run costs.
     await _run(user_id, workflow, cost=900, dry_run=True)
     await _run(user_id, workflow, cost=900, status="RUNNING")
+    # Nor does a run of another version: the rule runs the workflow's own.
+    await AgentGraph.prisma().create(
+        data={"id": workflow.graph_id, "version": 2, "userId": user_id, "name": "Hi"}
+    )
+    await _run(user_id, workflow, cost=900, version=2)
 
     estimate = await rule_store.estimate_rule(
         user_id, "Deals", _spec(workflow, "row_added"), workflow, runs_per_day=10
@@ -310,11 +315,12 @@ async def _run(
     cost: int,
     dry_run: bool = False,
     status: str = "COMPLETED",
+    version: int = 1,
 ) -> str:
     run = await AgentGraphExecution.prisma().create(
         data={
             "agentGraphId": workflow.graph_id,
-            "agentGraphVersion": 1,
+            "agentGraphVersion": version,
             "userId": user_id,
             "executionStatus": status,
             "stats": SafeJson({"cost": cost, "is_dry_run": dry_run}),
@@ -356,6 +362,7 @@ async def _workflow(user_id: str, *, preflight_cents: int) -> RuleWorkflow:
         input_names=[],
         required_inputs=[],
         graph_id=graph.id,
+        graph_version=1,
         preflight_cents=preflight_cents,
     )
 

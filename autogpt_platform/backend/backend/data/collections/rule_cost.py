@@ -89,7 +89,9 @@ async def estimate(
     """*runs_per_day* is what the user said; without it, how often the
     collection changed lately, or how many of its rows have the date coming up."""
     now = now or datetime.now(UTC)
-    averaged, average = await _recent_runs(user_id, workflow.graph_id)
+    averaged, average = await _recent_runs(
+        user_id, workflow.graph_id, workflow.graph_version
+    )
     least = averaged < MIN_RUNS_AVERAGED
     run_cents = float(workflow.preflight_cents) if least else average
     basis: VolumeBasis | None = "stated" if runs_per_day is not None else None
@@ -141,20 +143,23 @@ async def month_costs(
     }
 
 
-async def _recent_runs(user_id: str, graph_id: str) -> tuple[int, float]:
-    """How many of the workflow's last runs finished, and their average cost."""
+async def _recent_runs(
+    user_id: str, graph_id: str, graph_version: int
+) -> tuple[int, float]:
+    """How many of this version's last runs finished, and their average cost."""
     if not graph_id:
         return 0, 0.0
     rows = await query_raw_with_schema(
         "SELECT count(*)::int AS runs, COALESCE(AVG(cost), 0)::float AS average "
         "FROM (SELECT COALESCE((\"stats\"->>'cost')::numeric, 0) AS cost "
         'FROM {schema_prefix}"AgentGraphExecution" '
-        'WHERE "userId" = $1 AND "agentGraphId" = $2 '
+        'WHERE "userId" = $1 AND "agentGraphId" = $2 AND "agentGraphVersion" = $3 '
         "AND \"executionStatus\" IN ('COMPLETED', 'FAILED', 'TERMINATED') "
         "AND COALESCE((\"stats\"->>'is_dry_run')::boolean, false) = false "
-        'ORDER BY "createdAt" DESC LIMIT $3) recent',
+        'ORDER BY "createdAt" DESC LIMIT $4) recent',
         user_id,
         graph_id,
+        graph_version,
         RUNS_AVERAGED,
     )
     found = rows[0] if rows else {}
