@@ -56,8 +56,8 @@ from backend.data.notifications import (
     OpsData,
 )
 from backend.data.posthog_lifecycle_sync import schedule_posthog_lifecycle_sync
-from backend.data.spend_view import SpendView
 from backend.data.refund_notice import notice_sent, remember_notice
+from backend.data.spend_view import SpendView
 from backend.data.stripe_authentication import requires_authentication
 from backend.data.stripe_client import (
     api_base_override,
