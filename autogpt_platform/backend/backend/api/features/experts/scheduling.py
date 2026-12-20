@@ -728,6 +728,8 @@ async def _post_window_message(
     message id: once per expert per window, and once more each time the
     owner resets it there, so a limit reset and used up again in the same
     window is said again. Never raises."""
+    if expert.organizationId is None:
+        return
     label = _WINDOW_LABELS[window]
     bucket = window_start(window, now).isoformat()
     resets_so_far = await get_reset_count(expert.id, window, now)
