@@ -163,15 +163,17 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
         )
     )
     serving = asyncio.create_task(served.serve())
-    # Bounded: an app that can't start fails here, with its own error.
-    async with asyncio.timeout(_REQUEST_SECONDS):
-        while not served.started:
-            if serving.done():
-                serving.result()
-                raise RuntimeError("the app stopped before it started serving")
-            await asyncio.sleep(0.05)
-    port = served.servers[0].sockets[0].getsockname()[1]
+    # Inside the try: a server that fails to start is still stopped and
+    # awaited, so it can't outlive the test.
     try:
+        # Bounded: an app that can't start fails here, with its own error.
+        async with asyncio.timeout(_REQUEST_SECONDS):
+            while not served.started:
+                if serving.done():
+                    serving.result()
+                    raise RuntimeError("the app stopped before it started serving")
+                await asyncio.sleep(0.05)
+        port = served.servers[0].sockets[0].getsockname()[1]
         async with httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{port}", timeout=_REQUEST_SECONDS
         ) as c:
