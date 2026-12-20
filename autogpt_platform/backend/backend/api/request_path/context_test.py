@@ -80,26 +80,28 @@ async def test_a_named_team_the_caller_acts_in_is_served(
     assert listed == [in_the_team.graph_id]
 
 
-async def test_both_default_team_pickers_take_the_membership_made_first(
+async def test_both_default_team_pickers_take_the_team_made_first(
     api: httpx.AsyncClient, accounts: Accounts
 ):
     """The request context picks a personal org's default team from what it
     reads with the membership; the backend's hand-built contexts pick it with
     `default_team_membership`. With two live default teams, both take the one
-    the caller joined first, here the one added second."""
+    made first, as the database puts the org's rows there and
+    `get_user_default_team` reads it: here the one added second, which the
+    caller joined last."""
     me = await accounts.personal()
-    first_joined = await prisma.team.create(
-        data={"name": "Joined first", "orgId": me.org_id, "isDefault": True}
-    )
-    await prisma.teammember.create(
+    made_first = await prisma.team.create(
         data={
-            "teamId": first_joined.id,
-            "userId": me.user_id,
-            "status": "ACTIVE",
+            "name": "Made first",
+            "orgId": me.org_id,
+            "isDefault": True,
             "createdAt": datetime(2020, 1, 1, tzinfo=timezone.utc),
         }
     )
-    in_first = await accounts.workflow(me, team_id=first_joined.id)
+    await prisma.teammember.create(
+        data={"teamId": made_first.id, "userId": me.user_id, "status": "ACTIVE"}
+    )
+    in_first = await accounts.workflow(me, team_id=made_first.id)
     await accounts.workflow(me)
 
     picked = await default_team_membership(me.user_id, me.org_id)
@@ -107,7 +109,7 @@ async def test_both_default_team_pickers_take_the_membership_made_first(
         "/api/library/agents", headers={**me.signed_in(), "X-Org-Id": me.org_id}
     )
 
-    assert picked is not None and picked.teamId == first_joined.id
+    assert picked is not None and picked.teamId == made_first.id
     assert response.status_code == 200, response.text
     listed = [agent["graph_id"] for agent in response.json()["agents"]]
     assert listed == [in_first.graph_id]

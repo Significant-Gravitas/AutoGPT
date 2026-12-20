@@ -637,7 +637,9 @@ def _context_team(org, team_id: str | None, org_is_personal: bool):
     caller is an active member of, where its rows live; else none.
 
     Each team read holds the caller's membership in it or none. Of several,
-    the oldest membership decides, as in `default_team_membership`."""
+    the oldest team decides, by when it was made and then its id: the one the
+    database puts a personal org's rows in and `get_user_default_team` reads,
+    as `default_team_membership` picks it too."""
     teams = (org.Teams or []) if org is not None else []
     # Whether the org is personal is only known once it is read, so a team
     # org's default teams are read too and dropped here: no extra round trip.
@@ -646,7 +648,7 @@ def _context_team(org, team_id: str | None, org_is_personal: bool):
     joined = [(team, team.Members[0]) for team in teams if team.Members]
     if not joined:
         return None, None
-    return min(joined, key=lambda pair: pair[1].createdAt)
+    return min(joined, key=lambda pair: (pair[0].createdAt, pair[0].id))
 
 
 async def default_team_membership(user_id: str, org_id: str):
@@ -656,19 +658,27 @@ async def default_team_membership(user_id: str, org_id: str):
     moves rows written at its org-home there), so a request that names no team
     acts in it. Without a live membership the request stays at org-home.
     `get_request_context` picks it from what it reads with the org membership
-    (`_context_team`); the two must agree, oldest membership first. The
-    backend's hand-built test contexts read it here.
+    (`_context_team`); the two must agree: of several, the oldest team, by
+    when it was made and then its id, as the database and
+    `get_user_default_team` pick it. The backend's hand-built test contexts
+    read it here.
     """
     from backend.data.db import prisma  # deferred -- only needed at runtime
 
-    return await prisma.teammember.find_first(
+    memberships = await prisma.teammember.find_many(
         where={
             "userId": user_id,
             "status": "ACTIVE",
             "Team": {"orgId": org_id, "isDefault": True, "archivedAt": None},
         },
-        order={"createdAt": "asc"},
+        include={"Team": True},
     )
+    ranked = [
+        (membership.Team.createdAt, membership.Team.id, membership)
+        for membership in memberships
+        if membership.Team is not None
+    ]
+    return min(ranked, key=lambda entry: entry[:2])[2] if ranked else None
 
 
 def requires_org_permission(

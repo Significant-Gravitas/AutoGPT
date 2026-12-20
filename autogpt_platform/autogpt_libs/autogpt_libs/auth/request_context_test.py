@@ -49,9 +49,16 @@ def prisma(mocker: MockerFixture) -> Mock:
     return db_mod.prisma
 
 
-def _team(team_id: str, *, default: bool, member: bool = True, joined: int = 0) -> Mock:
-    """A team as the read returns it: the caller's active membership in it,
-    made *joined* days in, or none."""
+def _team(
+    team_id: str,
+    *,
+    default: bool,
+    member: bool = True,
+    joined: int = 0,
+    made: int = 0,
+) -> Mock:
+    """A team as the read returns it, made *made* days in: the caller's active
+    membership in it, made *joined* days in, or none."""
     members = (
         [
             Mock(
@@ -64,7 +71,12 @@ def _team(team_id: str, *, default: bool, member: bool = True, joined: int = 0) 
         if member
         else []
     )
-    return Mock(id=team_id, isDefault=default, Members=members)
+    return Mock(
+        id=team_id,
+        isDefault=default,
+        Members=members,
+        createdAt=datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(days=made),
+    )
 
 
 def _org_member(prisma: Mock, *, personal: bool, teams: list[Mock]) -> None:
@@ -109,14 +121,16 @@ async def test_a_personal_request_without_a_team_acts_in_the_default_team(
 
 
 @pytest.mark.asyncio
-async def test_of_two_default_teams_the_oldest_membership_decides(prisma: Mock):
-    """As `default_team_membership` decides, which hand-built contexts use."""
+async def test_of_two_default_teams_the_one_made_first_decides(prisma: Mock):
+    """As the database puts the org's rows in it and `get_user_default_team`
+    and `default_team_membership` pick it: by when the team was made, not
+    when the caller joined it."""
     _org_member(
         prisma,
         personal=True,
         teams=[
-            _team("team-newer", default=True, joined=5),
-            _team("team-older", default=True, joined=1),
+            _team("team-newer", default=True, joined=1, made=5),
+            _team("team-older", default=True, joined=5, made=1),
         ],
     )
 
