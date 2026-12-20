@@ -147,6 +147,7 @@ from backend.data.execution import (
     get_execution_outputs_by_node_exec_id,
     get_frequently_executed_graphs,
     get_graph_execution,
+    get_graph_execution_copilot_tree,
     get_graph_execution_meta,
     get_graph_execution_status,
     get_graph_executions,
@@ -440,6 +441,7 @@ class DatabaseManager(AppService):
     get_schedules_run_since = _(get_schedules_run_since)
     get_graph_execution = _(get_graph_execution)
     get_graph_execution_meta = _(get_graph_execution_meta)
+    get_graph_execution_copilot_tree = _(get_graph_execution_copilot_tree)
     get_graph_execution_status = _(get_graph_execution_status)
     create_graph_execution = _(create_graph_execution)
     get_node_execution = _(get_node_execution)
@@ -1096,6 +1098,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_latest_node_execution = d.get_latest_node_execution
     get_graph_execution = d.get_graph_execution
     get_graph_execution_meta = d.get_graph_execution_meta
+    get_graph_execution_copilot_tree = d.get_graph_execution_copilot_tree
     get_graph_execution_status = d.get_graph_execution_status
     get_graph_executions = d.get_graph_executions
     get_schedules_run_since = d.get_schedules_run_since
