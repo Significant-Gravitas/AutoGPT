@@ -11,6 +11,8 @@ import { hopPaths } from "../RowButtons/helpers";
 import { useRowButtons } from "../RowButtons/useRowButtons";
 import { RowSheet } from "../RowSheet/RowSheet";
 import { useRowSheet } from "../RowSheet/useRowSheet";
+import { Checkbox } from "@/components/atoms/Checkbox/Checkbox";
+import { BulkBar } from "./components/BulkBar";
 import { DeleteOwnedDialog } from "./components/DeleteOwnedDialog";
 import { HeldDot } from "./components/HeldValue/HeldValue";
 import { TableRowView } from "./components/TableRowView";
@@ -30,7 +32,13 @@ interface Props {
   waiting?: number;
   filter?: Condition[];
   sort?: Sort | null;
+  /** Where a header click's sort goes when the page keeps it, as a saved view does. */
+  onSort?(sort: Sort): void;
   readOnly: boolean;
+  /** A tick per row, and actions on the ticked rows together. */
+  selectable?: boolean;
+  /** Left out of "Set a field…": one value on many rows can't stay unique. */
+  keyField?: string | null;
   buttons?: PageButton[];
   /** Absent where nothing runs, as in a chat preview. */
   onRunStarted?(libraryAgentID: string, runID: string): void;
@@ -45,7 +53,10 @@ export function CollectionTable({
   waiting = 0,
   filter = [],
   sort = null,
+  onSort,
   readOnly,
+  selectable = false,
+  keyField = null,
   buttons = [],
   onRunStarted,
 }: Props) {
@@ -58,6 +69,7 @@ export function CollectionTable({
     waiting,
     filter,
     sort,
+    onSort,
     hops: hopPaths(buttons),
   });
   const [adding, setAdding] = useState(false);
@@ -120,6 +132,12 @@ export function CollectionTable({
           </Button>
         )}
       </div>
+      {selectable && table.selection.selected.length ? (
+        <BulkBar
+          columns={columns.filter((column) => column.field !== keyField)}
+          selection={table.selection}
+        />
+      ) : null}
       {adding ? (
         <NewRowForm
           columns={columns.filter(
@@ -134,6 +152,17 @@ export function CollectionTable({
         <table className="w-full border-collapse text-left">
           <thead className="bg-gradient-to-b from-surface-muted to-surface-hover/50">
             <tr>
+              {selectable ? (
+                <th scope="col" className="w-10 pl-4">
+                  <Checkbox
+                    aria-label="Select all rows shown"
+                    checked={allTicked(table.rows, table.selection)}
+                    onCheckedChange={() =>
+                      table.selection.toggleAll(table.rows.map((r) => r.id))
+                    }
+                  />
+                </th>
+              ) : null}
               {columns.map((column) => (
                 <ColumnHeader
                   key={column.field}
@@ -160,6 +189,7 @@ export function CollectionTable({
                 table={table}
                 buttons={runnable}
                 runs={runs}
+                selection={selectable ? table.selection : undefined}
                 onOpen={
                   readOnly ? undefined : () => sheet.open(collectionID, row.id)
                 }
@@ -219,4 +249,12 @@ export function CollectionTable({
       )}
     </div>
   );
+}
+
+function allTicked(
+  rows: { id: string }[],
+  selection: { isSelected(id: string): boolean },
+) {
+  // The Checkbox atom draws "indeterminate" as a tick, which reads as all.
+  return rows.length > 0 && rows.every((row) => selection.isSelected(row.id));
 }

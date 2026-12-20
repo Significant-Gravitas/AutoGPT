@@ -11,6 +11,7 @@ import {
   whereParam,
 } from "./helpers";
 import { useRowPages } from "./useRowPages";
+import { useRowSelection } from "./useRowSelection";
 import { useRowWrites } from "./useRowWrites";
 
 interface Args {
@@ -22,6 +23,7 @@ interface Args {
   waiting: number;
   filter: Condition[];
   sort: Sort | null;
+  onSort?(sort: Sort): void;
   hops: string[];
 }
 
@@ -33,6 +35,7 @@ export function useCollectionTable({
   nextCursor,
   waiting,
   filter,
+  onSort,
   sort,
   hops,
 }: Args) {
@@ -64,6 +67,7 @@ export function useCollectionTable({
       hops: hops.length ? hops : undefined,
     },
   });
+  const selection = useRowSelection(collectionID, writes.refresh, pages.rows);
 
   async function choose(row: TableRow, column: TableColumn, use: boolean) {
     const held = heldOf(column, row);
@@ -86,15 +90,29 @@ export function useCollectionTable({
 
   return {
     ...writes,
+    selection,
     search,
-    setSearch,
+    setSearch(text: string) {
+      setSearch(text);
+      selection.clear();
+    },
     chips,
-    toggleChip,
+    toggleChip(option: string) {
+      toggleChip(option);
+      selection.clear();
+    },
     chipField,
     sort: activeSort,
-    sortBy: (field: string) => setPicked(nextSort(activeSort, field)),
+    sortBy(field: string) {
+      const next = nextSort(activeSort, field);
+      if (onSort) onSort(next);
+      else setPicked(next);
+    },
     waitingOnly,
-    toggleWaiting: () => setWaitingOnly((on) => !on),
+    toggleWaiting() {
+      setWaitingOnly((on) => !on);
+      selection.clear();
+    },
     announcement,
     rows: pages.rows,
     total: pages.total,
