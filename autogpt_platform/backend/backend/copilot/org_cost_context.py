@@ -11,8 +11,8 @@ check that knows which organizations are team ones. ``rate_limit`` imports
 
 from collections.abc import Awaitable, Callable
 from functools import wraps
-from inspect import signature
-from typing import ParamSpec, TypeVar
+from inspect import Signature, signature
+from typing import ParamSpec, TypeVar, overload
 
 from pydantic import TypeAdapter
 
@@ -27,8 +27,8 @@ from backend.data.entitlement_limits import team_org_id_for
 P = ParamSpec("P")
 R = TypeVar("R")
 
-# The parameters a function given to ``attributed_usage`` names its
-# organization by.
+# Parameter names that read as an organization. ``attributed_usage`` refuses a
+# function with one it isn't told to count the work in.
 _ORG_PARAMETERS = ("org_id", "organization_id")
 
 
@@ -60,17 +60,55 @@ async def team_cost_context(
     return TrialCostContext(user_id=user_id, trial_id=None, team_org_id=team_org_id)
 
 
-def attributed_usage(function: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+@overload
+def attributed_usage(
+    function: Callable[P, Awaitable[R]], /
+) -> Callable[P, Awaitable[R]]: ...
+
+
+@overload
+def attributed_usage(
+    *, org_param: str
+) -> Callable[[Callable[P, Awaitable[R]]], Callable[P, Awaitable[R]]]: ...
+
+
+def attributed_usage(
+    function: Callable[P, Awaitable[R]] | None = None,
+    /,
+    *,
+    org_param: str | None = None,
+) -> (
+    Callable[P, Awaitable[R]]
+    | Callable[[Callable[P, Awaitable[R]]], Callable[P, Awaitable[R]]]
+):
     """Capture standalone/background work before its first provider request.
 
-    The work runs for its ``user_id`` argument in the organization its
-    ``org_id`` or ``organization_id`` argument names; without one, or with
-    None, in the person's own.
+    The work runs for its ``user_id`` argument. ``@attributed_usage`` counts
+    it in the person's own organization. ``@attributed_usage(org_param=...)``
+    counts it in the organization that argument names, or the person's own
+    when it is None.
+
+    Decorating raises ``TypeError`` when that is unclear: *org_param* isn't a
+    parameter, or the function has an ``org_id`` or ``organization_id``
+    parameter that isn't *org_param*. So a parameter added for another reason
+    can't move the work's spend.
     """
+    if function is not None:
+        return _attributed(function, org_param)
+
+    def decorate(
+        function: Callable[P, Awaitable[R]],
+    ) -> Callable[P, Awaitable[R]]:
+        return _attributed(function, org_param)
+
+    return decorate
+
+
+def _attributed(
+    function: Callable[P, Awaitable[R]], org_param: str | None
+) -> Callable[P, Awaitable[R]]:
     parameters = signature(function)
-    org_parameter = next(
-        (name for name in _ORG_PARAMETERS if name in parameters.parameters), None
-    )
+    _refuse_an_unclear_organization(function, parameters, org_param)
     optional_id = TypeAdapter(str | None)
 
     @wraps(function)
@@ -79,8 +117,8 @@ def attributed_usage(function: Callable[P, Awaitable[R]]) -> Callable[P, Awaitab
         arguments.apply_defaults()
         user_id = optional_id.validate_python(arguments.arguments["user_id"])
         org_id = (
-            optional_id.validate_python(arguments.arguments[org_parameter])
-            if org_parameter is not None
+            optional_id.validate_python(arguments.arguments[org_param])
+            if org_param is not None
             else None
         )
         context = await capture_org_cost_context(user_id, org_id)
@@ -88,3 +126,28 @@ def attributed_usage(function: Callable[P, Awaitable[R]]) -> Callable[P, Awaitab
             return await function(*args, **kwargs)
 
     return wrapped
+
+
+def _refuse_an_unclear_organization(
+    function: Callable[..., object], parameters: Signature, org_param: str | None
+) -> None:
+    name = function.__qualname__
+    names = parameters.parameters
+    if "user_id" not in names:
+        raise TypeError(f"{name} has no user_id parameter to attribute its usage to")
+    if org_param is not None and org_param not in names:
+        raise TypeError(f"{name} has no {org_param!r} parameter")
+    others = [
+        other for other in _ORG_PARAMETERS if other in names and other != org_param
+    ]
+    if not others:
+        return
+    if org_param is None:
+        raise TypeError(
+            f"{name} takes {others[0]!r}: count its usage there with "
+            f"@attributed_usage(org_param={others[0]!r})"
+        )
+    raise TypeError(
+        f"{name} takes {org_param!r} and {others[0]!r}: it is unclear which "
+        "organization its usage counts in"
+    )

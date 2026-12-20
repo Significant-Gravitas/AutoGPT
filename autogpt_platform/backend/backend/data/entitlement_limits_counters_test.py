@@ -310,20 +310,33 @@ async def test_work_started_in_a_team_org_counts_there_wherever_it_runs(world):
 
 @pytest.mark.asyncio
 async def test_background_work_counts_in_the_org_it_is_given(world):
-    @org_cost_context.attributed_usage
+    """In the organization the parameter the decorator names gives, whatever
+    that parameter is called; the person's own without one."""
+
+    @org_cost_context.attributed_usage(org_param="org_id")
     async def simulate(*, user_id: str, org_id: str | None) -> None:
         await spend(0.25, None)
 
-    @org_cost_context.attributed_usage
+    @org_cost_context.attributed_usage(org_param="organization_id")
     async def dream(user_id: str, *, organization_id: str | None = None) -> None:
         await spend(0.5, None)
+
+    @org_cost_context.attributed_usage(org_param="workspace")
+    async def export(user_id: str, *, workspace: str | None) -> None:
+        await spend(0.125, None)
+
+    @org_cost_context.attributed_usage
+    async def review(user_id: str) -> None:
+        await spend(0.0625, None)
 
     await simulate(user_id=USER, org_id=TEAM_A)
     await dream(USER, organization_id=TEAM_B)
     await dream(USER)
-    assert await used(TEAM_A) == (250_000, 250_000)
+    await export(USER, workspace=TEAM_A)
+    await review(USER)
+    assert await used(TEAM_A) == (375_000, 375_000)
     assert await used(TEAM_B) == (500_000, 500_000)
-    assert await used(None) == (500_000, 500_000)
+    assert await used(None) == (562_500, 562_500)
     assert get_trial_cost_context(USER) is None
 
 

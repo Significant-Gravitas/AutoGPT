@@ -153,7 +153,7 @@ def _describe_schema_pins(schema: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 
-@attributed_usage
+@attributed_usage(org_param="org_id")
 async def _call_llm_for_simulation(
     system_prompt: str,
     user_prompt: str,
