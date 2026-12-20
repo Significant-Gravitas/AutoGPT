@@ -31,7 +31,7 @@ from backend.api.features.orgs.db import (
 )
 from backend.data import db
 from backend.data.org_access import grant_org_access
-from backend.data.user import get_or_create_user
+from backend.data.user import get_or_create_user, mark_signup_reported
 from scripts.org_gate_answers import Seed, SeededAccount
 
 
@@ -98,6 +98,7 @@ async def _account(label: str, paid: bool) -> SeededAccount:
     user = await get_or_create_user(
         {"sub": str(uuid.uuid4()), "email": email, "name": label}
     )
+    await mark_signup_reported(user.id)
     if paid:
         await User.prisma().update(
             where={"id": user.id}, data={"subscriptionTier": "PRO"}

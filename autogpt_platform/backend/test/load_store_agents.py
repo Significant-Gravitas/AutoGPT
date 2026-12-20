@@ -171,6 +171,8 @@ async def create_user_and_profile(
                 name="AutoGPT",
                 metadata=Json({}),
                 integrations="",
+                # Seeded, not signed up: never reported as a sign-up.
+                signupReported=True,
             )
         )
 

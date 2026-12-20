@@ -1510,6 +1510,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         ),
     )
 
+    stripe_top_up_reconcile_interval_minutes: int = Field(
+        default=15,
+        ge=1,
+        le=1440,
+        description=(
+            "Minutes between runs of the job that finishes paid top-ups whose "
+            "credits were never activated (1-1440 minutes)"
+        ),
+    )
+
     scheduler_startup_embedding_backfill: bool = Field(
         default=True,
         description=(

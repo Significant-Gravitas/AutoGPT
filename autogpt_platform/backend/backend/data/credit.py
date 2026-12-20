@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 from urllib.parse import urlsplit, urlunsplit
+from uuid import uuid4
 
 import stripe
 from prisma.enums import (
@@ -39,8 +40,13 @@ from backend.data.model import (
 )
 from backend.data.model import User as AppUser
 from backend.data.model import UserCreditTransactionAdminView
-from backend.data.notifications import NotificationEventModel, OpsData
+from backend.data.notifications import (
+    NotificationEventModel,
+    NotificationResult,
+    OpsData,
+)
 from backend.data.posthog_lifecycle_sync import schedule_posthog_lifecycle_sync
+from backend.data.refund_notice import notice_sent, remember_notice
 from backend.data.stripe_authentication import requires_authentication
 from backend.data.stripe_client import (
     api_base_override,
@@ -69,6 +75,21 @@ from backend.data.subscription_upgrade_cache import discard_subscription_upgrade
 from backend.data.subscription_upgrade_models import (
     StoredUpgradePreview,
     UpgradePreviewUnavailable,
+)
+from backend.data.top_up_ledger import (
+    close_unactivated_top_up,
+    closed_without_credits,
+    mark_not_charged,
+)
+from backend.data.top_up_payment import (
+    ATTEMPT_ID_METADATA,
+    DisputeRule,
+    accept_open_dispute,
+    alert_activation_not_confirmed,
+    current_dispute,
+    dispute_rule,
+    top_up_payment_metadata,
+    unactivated_top_up,
 )
 from backend.data.user import get_user_by_id, get_user_email_by_id
 from backend.data.wallet_payment_state import invoice_paid_from_wallet
@@ -466,6 +487,26 @@ class UserCreditBase(ABC):
         """
         return []
 
+    async def activate_paid_top_up(
+        self, user_id: str, transaction_key: str, payment_intent: stripe.PaymentIntent
+    ) -> int | None:
+        """Activate the inactive top-up *payment_intent* paid for, as the
+        top-up itself does once its charge succeeds: its credits added, keyed
+        by the payment, the payment stored. Only the row of the attempt the
+        payment names is activated, so a later top-up that reused
+        *transaction_key* is never touched. The balance; None when nothing of
+        that attempt was left inactive under *transaction_key*."""
+        attempt_id = (payment_intent.get("metadata") or {}).get(ATTEMPT_ID_METADATA)
+        if not attempt_id:
+            return None
+        return await self._enable_transaction(
+            transaction_key=transaction_key,
+            user_id=user_id,
+            metadata=SafeJson({"payment_intent": payment_intent}),
+            new_transaction_key=str(payment_intent.id),
+            attempt_id=attempt_id,
+        )
+
     @staticmethod
     def time_now() -> datetime:
         return datetime.now(timezone.utc)
@@ -505,15 +546,22 @@ class UserCreditBase(ABC):
         user_id: str,
         metadata: SafeJson,
         new_transaction_key: str | None = None,
+        attempt_id: str | None = None,
     ):
         """Make an inactive transaction active, its amount added to the
-        balance; None when it is missing or already active. Tried again while
-        the database is out of reach (`_tried_while_the_database_is_out_of_reach`),
-        then `TopUpActivationUnconfirmedError`, naming the payment and the
+        balance; None when it is missing or already active, or, given
+        *attempt_id*, when the row under the key was written by another
+        top-up attempt. Tried again while the database is out of reach
+        (`_tried_while_the_database_is_out_of_reach`), then
+        `TopUpActivationUnconfirmedError`, naming the payment and the
         transaction."""
         try:
             return await self._enable_inactive_transaction(
-                transaction_key, user_id, metadata, new_transaction_key
+                transaction_key,
+                user_id,
+                metadata,
+                new_transaction_key,
+                attempt_id=attempt_id,
             )
         except Exception as error:
             if not database_out_of_reach(error):
@@ -537,6 +585,7 @@ class UserCreditBase(ABC):
         user_id: str,
         metadata: SafeJson,
         new_transaction_key: str | None,
+        attempt_id: str | None = None,
     ):
         # First check if transaction exists and is inactive (safety check)
         transaction = await CreditTransaction.prisma().find_first(
@@ -576,9 +625,12 @@ class UserCreditBase(ABC):
                 -- Locked, so of several fulfilments racing for one payment only
                 -- the first sees the row inactive: the others wait, re-check the
                 -- row as the first left it (active, re-keyed) and select nothing,
-                -- which makes the rest of this statement a no-op for them.
-                SELECT * FROM {schema_prefix}"CreditTransaction" 
+                -- which makes the rest of this statement a no-op for them. Given
+                -- an attempt ($5), only that top-up attempt's row: a later top-up
+                -- that reused the key is never selected.
+                SELECT * FROM {schema_prefix}"CreditTransaction"
                 WHERE "transactionKey" = $1 AND "userId" = $2 AND "isActive" = false
+                  AND ($5::text IS NULL OR "metadata"->>'top_up_attempt_id' = $5)
                 FOR UPDATE
             ),
             balance_update AS (
@@ -611,6 +663,7 @@ class UserCreditBase(ABC):
             user_id,  # $2
             dumps(metadata.data),  # $3 - use pre-serialized JSON string for JSONB
             new_transaction_key,  # $4
+            attempt_id,  # $5
         )
 
         if result:
@@ -867,13 +920,14 @@ class UserCredit(UserCreditBase):
         reason: str,
         amount_cents: int,
         balance_cents: int,
-    ) -> None:
+    ) -> NotificationResult:
         """Internal mail to the refunds team. The amount leads, because it is
         what the person on call triages by, and every timestamp is absolute —
-        the email is read hours later."""
+        the email is read hours later. Whether the queue took it; a refused
+        one is reported in the result, not raised."""
         now = datetime.now(tz=timezone.utc)
         stamp = f"{now.day} {now.strftime('%b %Y')} at {now.strftime('%H:%M')} UTC"
-        await queue_notification_async(
+        return await queue_notification_async(
             NotificationEventModel[OpsData](
                 user_id=user.id,
                 type=NotificationType.OPS,
@@ -1096,6 +1150,10 @@ class UserCredit(UserCreditBase):
             return
 
         if isinstance(request, stripe.Dispute) and request.status != "lost":
+            # Nothing to take, but a paid top-up never activated is now owed.
+            if request.payment_intent:
+                await self._settle_unactivated_top_up(request)
+            await _report_won_after_its_take(request)
             logger.warning(
                 f"Skip processing dispute #{request.id} with status {request.status}"
             )
@@ -1130,8 +1188,9 @@ class UserCredit(UserCreditBase):
                     fail_insufficient_credits=False,
                 )
             except UniqueViolationError:
-                # Taken already: on approval, or by an earlier delivery, which
-                # may have settled a hold without returning its surplus.
+                # Taken already: on approval, when a chargeback opened, or by an
+                # earlier delivery, which may have settled a hold without
+                # returning its surplus.
                 if isinstance(request, stripe.Refund):
                     await self._return_unheld(transaction, request.id, credits)
                 balance = await self.get_credits(transaction.userId)
@@ -1148,9 +1207,13 @@ class UserCredit(UserCreditBase):
                 "result": "The refund request has been approved, the amount will be credited back to your account.",
             },
         )
-
+        # One notice a refund or dispute, marked only once the queue took it:
+        # a refused one fails this delivery, so the next sends it; a stop
+        # after the send only repeats it.
+        if await notice_sent(request.id):
+            return
         user_data = await get_user_by_id(transaction.userId)
-        await self._send_refund_notification(
+        queued = await self._send_refund_notification(
             kind="processed",
             user=user_data,
             transaction_id=transaction.transactionKey,
@@ -1159,10 +1222,26 @@ class UserCredit(UserCreditBase):
             amount_cents=transaction.amount,
             balance_cents=balance,
         )
+        if not queued.success:
+            raise RuntimeError(f"Refund notice for {request.id} was not queued")
+        await remember_notice(request.id)
 
     async def handle_dispute(self, dispute: stripe.Dispute):
         transaction = await self._find_top_up(dispute)
         if not transaction or await _top_up_of_an_erased_account(transaction, dispute):
+            return
+        # Read after the lookup, which may have settled the top-up on its own
+        # read: this one is never the older of the two.
+        dispute = await current_dispute(dispute)
+        if not str(dispute.status).endswith("needs_response"):
+            # No longer ours to answer; its closing event settles the credits.
+            # A take this delivery made after a won close ran is reported here:
+            # that close saw no take to report.
+            await _report_won_after_its_take(dispute)
+            logger.warning(
+                f"Not answering dispute {dispute.id} ({dispute.status}): it no"
+                " longer waits for a response"
+            )
             return
         user_id = transaction.userId
         amount = dispute.amount
@@ -1289,15 +1368,17 @@ class UserCredit(UserCreditBase):
     async def _find_top_up(
         self, request: stripe.Refund | stripe.Dispute
     ) -> CreditTransaction | None:
-        transaction = await CreditTransaction.prisma().find_first(
-            where={
-                "transactionKey": str(request.payment_intent),
-                "isActive": True,
-                "type": CreditTransactionType.TOP_UP,
-            }
-        )
+        active_top_up: CreditTransactionWhereInput = {
+            "transactionKey": str(request.payment_intent),
+            "isActive": True,
+            "type": CreditTransactionType.TOP_UP,
+        }
+        transaction = await CreditTransaction.prisma().find_first(where=active_top_up)
         if transaction:
             return transaction
+        if request.payment_intent and await self._settle_unactivated_top_up(request):
+            # None when the top-up was closed without credits.
+            return await CreditTransaction.prisma().find_first(where=active_top_up)
         # A Checkout top-up stays keyed by its session until fulfilled, so a miss
         # raises (Stripe retries) unless the payment cannot have bought credits.
         if not request.payment_intent or not await self._paid_invoice_without_credits(
@@ -1314,6 +1395,93 @@ class UserCredit(UserCreditBase):
             f"{request.payment_intent} paid a subscription invoice, which grants no credits"
         )
         return None
+
+    async def _settle_unactivated_top_up(
+        self, request: stripe.Refund | stripe.Dispute
+    ) -> bool:
+        """Settle *request* against a paid top-up whose credits were never
+        activated. Its credits follow the money (`dispute_rule`): a refund, an
+        inquiry or a won chargeback activates it, then the existing handling
+        runs as for any top-up; a chargeback for part of the payment also takes
+        that part; one for all of it closes the top-up without credits and is
+        accepted. A dispute is ruled on as Stripe has it now. True when the
+        payment was such a top-up."""
+        payment_intent_id = str(request.payment_intent)
+        top_up = await unactivated_top_up(payment_intent_id)
+        # Read after the row on purpose: a delivery can arrive after the
+        # dispute moved on, and the row may move while this one is read.
+        current = (
+            await current_dispute(request)
+            if isinstance(request, stripe.Dispute)
+            else request
+        )
+        if top_up is None:
+            return await self._settled_before(current, payment_intent_id)
+        rule = (
+            DisputeRule.ACTIVATE
+            if isinstance(current, stripe.Refund)
+            else dispute_rule(current, top_up.payment_intent.amount)
+        )
+        if top_up.account_erased:
+            rule = DisputeRule.CLOSE  # Nobody is left to credit.
+        if rule == DisputeRule.WAIT:
+            return True
+        if rule == DisputeRule.CLOSE:
+            # False when it was activated first: handled as for any top-up.
+            closed = await close_unactivated_top_up(top_up, current.id)
+            if closed and isinstance(current, stripe.Dispute):
+                await accept_open_dispute(current)
+            return True
+        activated = await self.activate_paid_top_up(
+            top_up.transaction.userId,
+            top_up.transaction.transactionKey,
+            top_up.payment_intent,
+        )
+        if rule == DisputeRule.ACTIVATE_AND_TAKE and isinstance(
+            current, stripe.Dispute
+        ):
+            # Nothing activated and closed without credits: a close won, so
+            # there is nothing to take. Active already: the take is still owed.
+            if activated is None and await self._settled_before(
+                current, payment_intent_id
+            ):
+                return True
+            await self._take_disputed_credits(top_up.transaction.userId, current)
+        return True
+
+    async def _settled_before(
+        self, request: stripe.Refund | stripe.Dispute, payment_intent_id: str
+    ) -> bool:
+        """Whether *payment_intent_id*'s top-up was closed without credits
+        earlier; a dispute still waiting for us is then accepted."""
+        if not await closed_without_credits(payment_intent_id):
+            return False
+        if isinstance(request, stripe.Dispute):
+            if request.status == "won":
+                # Our close is irreversible, so this needs a person.
+                logger.error(
+                    f"Dispute {request.id} of payment {payment_intent_id} was won,"
+                    " but its top-up was closed without credits; settle it by hand"
+                )
+            await accept_open_dispute(request)
+        return True
+
+    async def _take_disputed_credits(self, user_id: str, dispute: stripe.Dispute):
+        """Take, once, the credits a chargeback for part of a top-up took back,
+        under the dispute's id, which the dispute handling then finds as its
+        own and accepts. No floor: the top-up was inactive when the dispute
+        arrived, so that part is conceded whatever the balance."""
+        try:
+            await self._add_transaction(
+                user_id=user_id,
+                amount=-dispute.amount,
+                transaction_type=CreditTransactionType.REFUND,
+                transaction_key=dispute.id,
+                metadata=SafeJson(dispute),
+                fail_insufficient_credits=False,
+            )
+        except UniqueViolationError:
+            pass  # Taken already, by an earlier delivery.
 
     async def _paid_invoice_without_credits(self, payment_intent_id: str) -> bool:
         # With the grant on, a paid subscription invoice buys credits too.
@@ -1350,6 +1518,10 @@ class UserCredit(UserCreditBase):
                     metadata["reason"] = {
                         "reason": f"Top up reason unknown for {user_id}"
                     }
+        # One per top-up, in its transaction and in its charge, so its payment
+        # names it even once a later top-up reuses the key.
+        attempt_id = str(uuid4())
+        metadata[ATTEMPT_ID_METADATA] = attempt_id
 
         if amount < 0:
             raise ValueError(f"Top up amount must not be negative: {amount}")
@@ -1382,6 +1554,7 @@ class UserCredit(UserCreditBase):
             stripe.PaymentMethod.list_async, customer=customer_id, type="card"
         )
         if not payment_methods:
+            await mark_not_charged(transaction_key, user_id, attempt_id)
             raise ValueError("No payment method found, please add it on the platform.")
 
         successful_transaction = None
@@ -1389,6 +1562,9 @@ class UserCredit(UserCreditBase):
         charged: stripe.PaymentIntent | None = None
         declined: stripe.CardError | None = None
         needs_authentication = False
+        # A payment left processing, or waiting for its customer, may still go
+        # through, so the top-up can't be called one that charged nothing.
+        may_still_go_through = False
         for payment_method in payment_methods:
             # Stripe raises a decline rather than returning a failed intent, so
             # catch it here or the first declined card stops the other cards
@@ -1430,6 +1606,11 @@ class UserCredit(UserCreditBase):
                             "enabled": True,
                             "allow_redirects": "never",
                         },
+                        # What the payment is for, kept by Stripe even if the
+                        # transaction is never activated (top_up_reconciliation).
+                        metadata=top_up_payment_metadata(
+                            transaction_key, user_id, top_up_type, attempt_id
+                        ),
                     )
                     if payment_intent.status == "succeeded":
                         successful_transaction = SafeJson(
@@ -1438,6 +1619,7 @@ class UserCredit(UserCreditBase):
                         new_transaction_key = payment_intent.id
                         charged = payment_intent
                         break
+                    may_still_go_through = True
             except stripe.CardError as e:
                 logger.warning(
                     f"Card {payment_method.id} declined on top-up for user "
@@ -1452,6 +1634,9 @@ class UserCredit(UserCreditBase):
                     break
 
         if not successful_transaction:
+            if not may_still_go_through:
+                # Every card declined, so nothing was charged.
+                await mark_not_charged(transaction_key, user_id, attempt_id)
             if declined is not None:
                 raise CardDeclinedError(
                     declined.user_message or "Your card was declined.",
@@ -1465,12 +1650,22 @@ class UserCredit(UserCreditBase):
                 f"Out of {len(payment_methods)} payment methods tried, none is supported"
             )
 
-        activation = await self._enable_transaction(
-            transaction_key=transaction_key,
-            new_transaction_key=new_transaction_key,
-            user_id=user_id,
-            metadata=successful_transaction,
-        )
+        try:
+            activation = await self._enable_transaction(
+                transaction_key=transaction_key,
+                new_transaction_key=new_transaction_key,
+                user_id=user_id,
+                metadata=successful_transaction,
+                attempt_id=attempt_id,
+            )
+        except Exception as error:
+            # The card was charged, so the credits are owed: reported once,
+            # for the reconciliation job to finish. A card check charged nothing.
+            if charged is not None:
+                await alert_activation_not_confirmed(
+                    transaction_key, str(charged.id), amount, top_up_type, error
+                )
+            raise
         # ``_enable_transaction`` returns None when the transaction is missing
         # or already active — skip the conversion event in that no-op case so
         # webhook/retry replays don't double-emit.
@@ -1749,6 +1944,22 @@ async def _top_up_of_an_erased_account(
         f"{transaction.transactionKey} belongs to an erased account"
     )
     return True
+
+
+async def _report_won_after_its_take(dispute: stripe.Dispute) -> None:
+    """A dispute won after its credits were taken when it opened: the money
+    stayed and nothing returns the credits, so a person must. ERROR reaches
+    Sentry; a redelivery logs it again, which Sentry groups."""
+    if dispute.status != "won":
+        return
+    taken = await CreditTransaction.prisma().find_first(
+        where={"transactionKey": dispute.id, "type": CreditTransactionType.REFUND}
+    )
+    if taken:
+        logger.error(
+            f"Dispute {dispute.id} was won, but its credits were taken when it"
+            " opened; return them by hand"
+        )
 
 
 def _top_up_credits_for_cents(top_up: CreditTransaction, cents: int) -> int:
