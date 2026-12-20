@@ -29,7 +29,7 @@ from backend.api.session_auth import (
 from backend.api.utils.cors import build_cors_params
 from backend.api.utils.validation_errors import loggable_validation_errors
 from backend.data import redis_client
-from backend.data.db_accessors import auth_session_db, user_db
+from backend.data.db_accessors import auth_session_db, orgs_db, user_db
 from backend.data.user import is_user_account_closed, is_user_banned
 from backend.monitoring.instrumentation import (
     instrument_fastapi,
@@ -297,11 +297,17 @@ async def handle_subscribe(
 
     elif message.method == WSMethod.SUBSCRIBE_GRAPH_EXECS:
         sub_req = WSSubscribeGraphExecutionsRequest.model_validate(message.data)
+        organization_id, team_id = sub_req.organization_id, sub_req.team_id
+        if not {"organization_id", "team_id"} & sub_req.model_fields_set:
+            # A tab of the web app from before organizations, open while this
+            # release rolls out, names no scope at all: all its work is in the
+            # personal organization's default team.
+            organization_id, team_id = await orgs_db().get_user_default_team(user_id)
         channel_key = await connection_manager.subscribe_graph_execs(
             user_id=user_id,
             graph_id=sub_req.graph_id,
-            organization_id=sub_req.organization_id,
-            team_id=sub_req.team_id,
+            organization_id=organization_id,
+            team_id=team_id,
             websocket=websocket,
         )
 

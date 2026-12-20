@@ -4,6 +4,7 @@ import logging
 import sys
 from collections import Counter
 from functools import partial
+from time import monotonic
 from typing import Awaitable, Callable, Dict, Optional, Set
 
 from autogpt_libs.auth.permissions import TeamAction
@@ -93,6 +94,13 @@ _SUBSCRIBE_TIMEOUT_S = 15.0
 # Taking back an SSUBSCRIBE whose confirmation timed out is only a write.
 _TAKE_BACK_TIMEOUT_S = 2.0
 
+# How long one check that a socket may still see a scope holds, and what it
+# read of whether a run is in the scope: a membership or role taken away ends
+# the stream within this long, without database reads for every event.
+SCOPE_CHECK_HOLDS_S = 5.0
+# Runs one subscription remembers before it forgets those past their hold.
+_RUNS_REMEMBERED = 64
+
 WS_CLOSE_EVENT_STREAM_LOST = 1011
 WS_CLOSE_TRY_AGAIN_LATER = 1013
 
@@ -159,6 +167,12 @@ class ConnectionManager:
         # one graph's channel carries every org/team scope it was subscribed in
         self._ws_scopes: dict[
             WebSocket, dict[str, dict[str, _ExecutionSubscriptionScope]]
+        ] = {}
+        # websocket → {channel_key: when its scope last proved live}
+        self._scope_checked_at: dict[WebSocket, dict[str, float]] = {}
+        # websocket → {channel_key: {run id: (in the scope, when read)}}
+        self._runs_in_scope: dict[
+            WebSocket, dict[str, dict[str, tuple[bool, float]]]
         ] = {}
         # websocket → its notification channel
         self._ws_notifications: dict[WebSocket, str] = {}
@@ -271,6 +285,8 @@ class ConnectionManager:
     def _forget_channels(self, websocket: WebSocket) -> None:
         self._ws_notifications.pop(websocket, None)
         self._ws_scopes.pop(websocket, None)
+        self._scope_checked_at.pop(websocket, None)
+        self._runs_in_scope.pop(websocket, None)
         for channel_key in self._ws_subs.pop(websocket, {}):
             subscribers = self.subscriptions.get(channel_key)
             if subscribers is None:
@@ -342,8 +358,10 @@ class ConnectionManager:
         full_channel = event_bus_channel(graph_all_channel(user_id, graph_id))
         if not await self._execution_scope_is_live(scope):
             raise ValueError("Access denied")
-        # Fully unscoped subscriptions are legacy personal channels; the
-        # exact-scope filter still excludes every org/team execution from them.
+        # A subscription naming no scope matches no execution: every run has
+        # an organization, and the exact-scope filter needs it to match. (The
+        # web app from before organizations is given its personal default
+        # team before it gets here, `backend.api.ws_api.handle_subscribe`.)
         if organization_id is not None or team_id is not None:
             await require_personal_scope_without_collaboration(
                 user_id, organization_id, team_id, default_team=_user_default_team
@@ -411,12 +429,17 @@ class ConnectionManager:
         data: Optional[bytes | str],
     ) -> None:
         scopes = self._ws_scopes.get(websocket, {}).get(full_channel, {})
+        checked = self._scope_checked_at.setdefault(websocket, {})
         for channel_key, scope in list(scopes.items()):
-            # Checked on every event, so a revoked membership or role ends the
-            # stream at its next event.
-            if not await self._execution_scope_is_live(scope):
-                await self._close_revoked_execution_websocket(websocket)
-                return
+            # Checked at its first event and again once that check is
+            # SCOPE_CHECK_HOLDS_S old, so a revoked membership or role ends
+            # the stream at its first event after that.
+            last = checked.get(channel_key)
+            if last is None or monotonic() - last >= SCOPE_CHECK_HOLDS_S:
+                if not await self._execution_scope_is_live(scope):
+                    await self._close_revoked_execution_websocket(websocket)
+                    return
+                checked[channel_key] = monotonic()
             await self._forward_exec_event(
                 websocket,
                 channel_key,
@@ -471,6 +494,8 @@ class ConnectionManager:
         if not subscribers:
             self.subscriptions.pop(channel_key, None)
         full_channel = self._ws_subs.get(websocket, {}).pop(channel_key, None)
+        self._scope_checked_at.get(websocket, {}).pop(channel_key, None)
+        self._runs_in_scope.get(websocket, {}).pop(channel_key, None)
         if full_channel is None:
             return channel_key
         scopes = self._ws_scopes.get(websocket, {})
@@ -678,19 +703,8 @@ class ConnectionManager:
                 )
                 if not isinstance(execution_id, str):
                     return
-                execution = await get_graph_execution_exact_scope(
-                    required_scope.user_id,
-                    execution_id,
-                    required_scope.organization_id,
-                    required_scope.team_id,
-                )
-                if (
-                    execution is None
-                    or execution.graph_id != required_scope.graph_id
-                    or (
-                        required_scope.execution_id is not None
-                        and execution.id != required_scope.execution_id
-                    )
+                if not await self._run_in_scope(
+                    websocket, channel_key, required_scope, execution_id
                 ):
                     return
             message = WSMessage(
@@ -704,6 +718,36 @@ class ConnectionManager:
                 logger.debug("Dropped exec event on closed WS for %s", channel_key)
                 return
             logger.exception("Failed to forward exec event on %s", channel_key)
+
+    async def _run_in_scope(
+        self,
+        websocket: WebSocket,
+        channel_key: str,
+        scope: _ExecutionSubscriptionScope,
+        execution_id: str,
+    ) -> bool:
+        """Whether run *execution_id* is in *scope*: read at its first event
+        and held for SCOPE_CHECK_HOLDS_S, as one run sends many events."""
+        runs = self._runs_in_scope.setdefault(websocket, {}).setdefault(channel_key, {})
+        held = runs.get(execution_id)
+        if held is not None and monotonic() - held[1] < SCOPE_CHECK_HOLDS_S:
+            return held[0]
+        execution = await get_graph_execution_exact_scope(
+            scope.user_id, execution_id, scope.organization_id, scope.team_id
+        )
+        in_scope = (
+            execution is not None
+            and execution.graph_id == scope.graph_id
+            and (scope.execution_id is None or execution.id == scope.execution_id)
+        )
+        if len(runs) >= _RUNS_REMEMBERED:
+            now = monotonic()
+            for stale in [
+                run for run, (_, at) in runs.items() if now - at >= SCOPE_CHECK_HOLDS_S
+            ]:
+                runs.pop(stale)
+        runs[execution_id] = (in_scope, monotonic())
+        return in_scope
 
     async def _start_notification_subscription(
         self, websocket: WebSocket, *, user_id: str

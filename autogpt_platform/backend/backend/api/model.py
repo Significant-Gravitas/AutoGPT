@@ -68,9 +68,15 @@ class WSSubscribeGraphExecutionRequest(pydantic.BaseModel):
 
 
 class WSSubscribeGraphExecutionsRequest(pydantic.BaseModel):
+    """The web app from before organizations sends the workflow alone; its
+    subscription watches its user's personal organization's default team
+    (`backend.api.ws_api.handle_subscribe`)."""
+
     graph_id: str = pydantic.Field(max_length=WS_ID_MAX_LENGTH)
-    organization_id: str | None = pydantic.Field(max_length=WS_ID_MAX_LENGTH)
-    team_id: str | None = pydantic.Field(max_length=WS_ID_MAX_LENGTH)
+    organization_id: str | None = pydantic.Field(
+        default=None, max_length=WS_ID_MAX_LENGTH
+    )
+    team_id: str | None = pydantic.Field(default=None, max_length=WS_ID_MAX_LENGTH)
 
 
 GraphCreationSource = Literal["builder", "upload"]

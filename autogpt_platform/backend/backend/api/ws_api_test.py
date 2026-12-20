@@ -671,6 +671,43 @@ async def test_handle_subscribe_graph_execs_branch(
 
 
 @pytest.mark.asyncio
+async def test_a_tab_of_the_web_app_before_organizations_keeps_its_live_updates(
+    mock_websocket: AsyncMock, mock_manager: AsyncMock, mocker
+) -> None:
+    """The web app from before organizations, still open while this release
+    rolls out, subscribes with the workflow alone. Its subscription watches
+    the personal organization's default team, where all its work is."""
+    default_team = mocker.patch.object(
+        ws_api,
+        "orgs_db",
+        return_value=mocker.Mock(
+            get_user_default_team=AsyncMock(return_value=("org-own", "team-own"))
+        ),
+    )
+    mock_manager.subscribe_graph_execs.return_value = "channel"
+
+    await handle_subscribe(
+        connection_manager=cast(ConnectionManager, mock_manager),
+        websocket=cast(WebSocket, mock_websocket),
+        user_id="user-1",
+        message=WSMessage.model_validate_json(
+            '{"method": "subscribe_graph_executions",'
+            ' "data": {"graph_id": "graph-abc"}}'
+        ),
+    )
+
+    default_team.return_value.get_user_default_team.assert_awaited_once_with("user-1")
+    mock_manager.subscribe_graph_execs.assert_called_once_with(
+        user_id="user-1",
+        graph_id="graph-abc",
+        organization_id="org-own",
+        team_id="team-own",
+        websocket=mock_websocket,
+    )
+    assert '"success":true' in mock_websocket.send_text.call_args[0][0]
+
+
+@pytest.mark.asyncio
 async def test_handle_subscribe_rejects_unrelated_method(
     mock_websocket: AsyncMock, mock_manager: AsyncMock
 ) -> None:

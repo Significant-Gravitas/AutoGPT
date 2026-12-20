@@ -14,9 +14,11 @@ from autogpt_libs.auth.permissions import TeamAction
 from fastapi import WebSocket
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from backend.api import conn_manager as conn_manager_module
 from backend.api.conn_manager import (
     MAX_SOCKETS_PER_USER,
     MAX_SUBSCRIPTIONS_PER_SOCKET,
+    SCOPE_CHECK_HOLDS_S,
     WS_CLOSE_EVENT_STREAM_LOST,
     WS_CLOSE_TRY_AGAIN_LATER,
     ConnectionManager,
@@ -1440,6 +1442,66 @@ async def test_subscription_closes_before_forwarding_after_scope_revocation(
         reason="Execution subscription access was revoked",
     )
     mock_websocket.send_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_member_stops_receiving_once_the_check_is_old(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    fake_redis: _FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A socket's scope is checked at its first event and again once that
+    check is SCOPE_CHECK_HOLDS_S old, and a run's scope is read once per hold:
+    events in between cost no database read, and a member whose access was
+    taken away stops receiving at the first event after the hold."""
+    now = [1000.0]
+    monkeypatch.setattr(conn_manager_module, "monotonic", lambda: now[0])
+    reads = _execution_db(_meta("graph-1"))
+    with patch("backend.api.conn_manager.execution_db", return_value=reads):
+        await connection_manager.subscribe_graph_execs(
+            user_id="user-1",
+            graph_id="graph-1",
+            organization_id="org-1",
+            team_id="team-1",
+            websocket=mock_websocket,
+        )
+        live = connection_manager._execution_scope_is_live
+        live.reset_mock()
+        inbox = fake_redis.pubsubs[0].inbox
+        event = {
+            "type": "smessage",
+            "channel": fake_redis.subscribed()[0],
+            "data": json.dumps(
+                {
+                    "payload": {
+                        "event_type": "graph_execution_update",
+                        "id": "graph-exec-1",
+                    }
+                }
+            ),
+        }
+
+        for sent in (1, 2, 3):
+            inbox.put_nowait(event)
+            await _until(lambda: mock_websocket.send_text.await_count == sent)
+        assert live.await_count == 1
+        assert reads.get_graph_execution_meta.await_count == 1
+
+        live.return_value = False
+        now[0] += SCOPE_CHECK_HOLDS_S - 0.5
+        inbox.put_nowait(event)
+        await _until(lambda: mock_websocket.send_text.await_count == 4)
+        mock_websocket.close.assert_not_awaited()
+
+        now[0] += 1.0
+        inbox.put_nowait(event)
+        await _until(lambda: mock_websocket.close.await_count == 1)
+    mock_websocket.close.assert_awaited_once_with(
+        code=4003,
+        reason="Execution subscription access was revoked",
+    )
+    assert mock_websocket.send_text.await_count == 4
 
 
 @pytest.mark.asyncio
