@@ -11,9 +11,10 @@ import { useFrozenPerUser } from "./useFrozenPerUser";
  *
  * Read afresh as the wizard mounts (`covering_org_id`, `GET /api/orgs/default`)
  * and only with payments on: an answer read before an invitation was accepted
- * would miss the company. Kept for the visit, so the reads a workspace switch
- * resets don't move it. `hasPayment` is null until the payment setting is
- * known.
+ * would miss the company. Kept while the wizard stays mounted, so the reads a
+ * workspace switch resets don't move it; opening the covering organization is
+ * such a switch, and remounts the page, which reads it once more. `hasPayment`
+ * is null until the payment setting is known.
  */
 export function useCoveringOrganization(
   userID: string | null,
