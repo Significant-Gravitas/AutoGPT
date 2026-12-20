@@ -14,6 +14,7 @@ from backend.copilot.tools import collections_tool
 from backend.copilot.tools._test_data import make_session
 from backend.copilot.tools.base import GATE_APPROVED
 from backend.copilot.tools.collection_rule_prep import AccountsMissing
+from backend.copilot.tools.models import SetupInfo, SetupRequirementsResponse
 from backend.data.collections.model import CollectionError
 from backend.data.collections.rule_cost import RuleEstimate
 from backend.data.collections.rule_model import CollectionRuleInfo, RuleWorkflow
@@ -190,19 +191,23 @@ FOLLOWUP = ChatMessage(
     content="The subtask finished.",
     metadata={BACKGROUND_STAGE_KEY: "followup"},
 )
+GONE = CollectionError("No such collection")
+# The estimate meets a missing account and answers with the accounts card.
+MISSING = AccountsMissing("Gmail isn't connected", "Send welcome pack", None, {})
 
 
 @pytest.mark.parametrize(
-    "answer, approved, estimated, priced, sets",
+    "answer, approved, estimated, answered, sets",
     [
-        (None, False, {}, True, False),
-        (YES, False, {}, True, True),
-        (FOLLOWUP, False, {}, True, False),
-        (YES, False, {"workflow": "la-2"}, True, False),
-        (YES, False, {"times_per_day": None}, True, False),
-        # The estimate came back without a figure.
-        (YES, False, {}, False, False),
-        (None, True, {}, True, True),
+        (None, False, {}, ESTIMATE, False),
+        (YES, False, {}, ESTIMATE, True),
+        (FOLLOWUP, False, {}, ESTIMATE, False),
+        (YES, False, {"workflow": "la-2"}, ESTIMATE, False),
+        (YES, False, {"times_per_day": None}, ESTIMATE, False),
+        # The estimate came back without a figure: refused, or the accounts card.
+        (YES, False, {}, GONE, False),
+        (YES, False, {}, MISSING, False),
+        (None, True, {}, ESTIMATE, True),
     ],
 )
 async def test_a_rule_is_set_only_once_the_user_has_seen_what_it_costs(
@@ -210,11 +215,12 @@ async def test_a_rule_is_set_only_once_the_user_has_seen_what_it_costs(
     answer: ChatMessage | None,
     approved: bool,
     estimated: dict,
-    priced: bool,
+    answered: RuleEstimate | Exception,
     sets: bool,
 ):
-    rules = _Rules(ESTIMATE if priced else CollectionError("No such collection"))
+    rules = _Rules(answered)
     monkeypatch.setattr(collections_tool, "collection_rules_db", lambda: rules)
+    monkeypatch.setattr(collections_tool, "accounts_card", _card)
     session = make_session("user-1")
     session.messages += [
         ChatMessage(role="user", content="When a deal is added, send the pack."),
@@ -239,6 +245,14 @@ def _differing(args: dict, changes: dict) -> dict:
     rule = {**args["rule"], **{k: v for k, v in changes.items() if k == "workflow"}}
     rate = changes.get("times_per_day", args["times_per_day"])
     return {**args, "rule": rule, "times_per_day": rate}
+
+
+async def _card(*_args: object, then: str) -> SetupRequirementsResponse:
+    return SetupRequirementsResponse(
+        message=f"Pick the account, then {then}.",
+        session_id="session-1",
+        setup_info=SetupInfo(agent_id="la-1", agent_name="Send welcome pack"),
+    )
 
 
 async def _estimated(args: dict) -> list[ChatMessage]:
