@@ -19,6 +19,14 @@
 -- rows an older server wrote during the rollout, or clean up anything still
 -- set aside ("__legacy_quarantine__"). Once the guard stands, a row's scope
 -- can't change, so nothing could place such a row afterwards.
+--
+-- At its end this step drops the triggers that place what an older server
+-- writes during release C's rollout: the workspace placing triggers
+-- (20261219120000_base_keys_and_views) and fill_owner_organization on
+-- Expert, ExpertPod and SkillListing
+-- (20261219125901_expert_and_listing_rows_take_an_organization). By this
+-- release every server writes those rows' organization itself. It keeps
+-- fill_skill_row_organization (20261219125900), as data step 3's header says.
 
 -- Fail rather than queue every query on a table behind a long transaction.
 SET LOCAL lock_timeout = '5s';
@@ -1055,3 +1063,11 @@ DROP TRIGGER IF EXISTS b_resolve_unscoped_workspace_folder ON "UserWorkspaceFold
 DROP FUNCTION IF EXISTS resolve_unscoped_workspace_file();
 DROP FUNCTION IF EXISTS resolve_unscoped_workspace_folder();
 DROP FUNCTION IF EXISTS personal_default_scope_of_workspace(TEXT);
+
+-- From 20261219125901_expert_and_listing_rows_take_an_organization: no older
+-- server writes an expert, expert pod or skill listing without its
+-- organization any more, so the rollout's fill of one goes.
+DROP TRIGGER IF EXISTS a00_fill_owner_organization ON "Expert";
+DROP TRIGGER IF EXISTS a00_fill_owner_organization ON "ExpertPod";
+DROP TRIGGER IF EXISTS a00_fill_owner_organization ON "SkillListing";
+DROP FUNCTION IF EXISTS fill_owner_organization();

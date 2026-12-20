@@ -267,6 +267,32 @@ async def test_migrated_trigger_search_paths_match_the_live_schema(
     assert team_members >= 1
 
 
+_FILL_OWNER_ORGANIZATION = "20261219125901_expert_and_listing_rows_take_an_organization"
+
+
+def test_rows_an_older_server_writes_take_an_organization_before_data_step_1() -> None:
+    """An expert, expert pod or skill listing an older server writes during the
+    rollout takes its owner's organization from a trigger that stands before
+    data step 1 fills the rows already there, runs first on its table, and
+    goes in data step 4."""
+    sql = _sql(_FILL_OWNER_ORGANIZATION)
+    step_4 = _sql(_DATA_STEP_4)
+
+    assert _FILL_OWNER_ORGANIZATION < "20261219130000_data_step_1"
+    assert "a00_fill_owner_organization" < "a0_normalize_personal_team"
+    assert 'IF NEW."organizationId" IS NOT NULL THEN' in sql
+    for table in ("Expert", "ExpertPod", "SkillListing"):
+        assert (
+            f'CREATE TRIGGER a00_fill_owner_organization\nBEFORE INSERT ON "{table}"'
+            in sql
+        )
+        assert (
+            f'DROP TRIGGER IF EXISTS a00_fill_owner_organization ON "{table}";'
+            in step_4
+        )
+    assert "DROP FUNCTION IF EXISTS fill_owner_organization();" in step_4
+
+
 def test_validation_lock_migration_removes_the_legacy_root_name_index() -> None:
     drop = 'DROP INDEX IF EXISTS "UserWorkspaceFolder_workspaceId_name_root_key"'
     assert drop in _sql(_DATA_STEP_3)

@@ -22,6 +22,7 @@ from backend.copilot.tools.skills import (
     read_user_skill_package,
 )
 from backend.data.db import transaction
+from backend.data.personal_scope import personal_org_ids
 from backend.util.exceptions import NotFoundError, PreconditionFailed
 
 from . import db as store_db
@@ -47,6 +48,7 @@ async def submit_skill(
     """
     slug = request.skill_name.strip().lower()
     await _require_profile(user_id)
+    organization_id = await _named_or_personal(user_id, organization_id)
     # One bracketed read, after the refusals: the body and the files must be the
     # same version of the skill, and these are blob reads of up to 20 MiB.
     skill, files = await _read_library_package(
@@ -74,7 +76,12 @@ async def submit_skill_package(
     slug = request.skill_name.strip().lower()
     await _require_profile(user_id)
     return await _create_pending_version(
-        user_id, slug, request, skill, files, organization_id=organization_id
+        user_id,
+        slug,
+        request,
+        skill,
+        files,
+        organization_id=await _named_or_personal(user_id, organization_id),
     )
 
 
@@ -147,7 +154,7 @@ async def list_my_skill_submissions(
     listings = await prisma.models.SkillListing.prisma().find_many(
         where={
             "owningUserId": user_id,
-            "organizationId": organization_id,
+            "organizationId": await _named_or_personal(user_id, organization_id),
             "isDeleted": False,
         },
         include={"Versions": True},
@@ -175,6 +182,7 @@ async def edit_skill_submission(
     Only a pending version is editable — an approved one is what the
     marketplace serves, and a rejected one is a closed record.
     """
+    organization_id = await _named_or_personal(user_id, organization_id)
     version, listing = await _owned_version(
         user_id, skill_listing_version_id, organization_id=organization_id
     )
@@ -440,6 +448,17 @@ async def _next_version(tx, skill_listing_id: str) -> int:
         where={"skillListingId": skill_listing_id}, order={"version": "desc"}
     )
     return (latest.version + 1) if latest else 1
+
+
+async def _named_or_personal(user_id: str, organization_id: str | None) -> str | None:
+    """The organization a caller names, or for one naming none the person's
+    personal organization: a listing with an owner always carries one (the
+    database gives one written without it the personal one), so naming none
+    reaches the personal one's."""
+    if organization_id is not None:
+        return organization_id
+    personal = await personal_org_ids(user_id)
+    return personal[0] if personal else None
 
 
 async def _require_profile(user_id: str) -> None:

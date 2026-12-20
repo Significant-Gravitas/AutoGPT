@@ -12,7 +12,9 @@ write from an older server still running while a release rolls out:
   then the code reads both forms (`backend/data/skill_owner_keys.py`).
 - `20261219160000_data_step_4`: the tenancy checks and guard triggers, the
   required library scope key, the team foreign keys that refuse a delete, and
-  the drop of the rollout's placing of unscoped workspace rows.
+  the drop of the triggers that place what an older server writes during the
+  rollout: unscoped workspace rows, and experts, expert pods and skill
+  listings without an organization.
 
 `prisma migrate deploy` doesn't read this folder. When a step's release comes,
 its file moves into `migrations/` under a new timestamp, after a clean-up that
