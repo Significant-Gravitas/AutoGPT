@@ -17,13 +17,14 @@ app, served over HTTP, and the real database, with payments on and off:
   for a schedule, trigger or sub-run (``add_graph_execution``), a chat bot's
   turn, a queued Otto turn, and a memory dream pass.
 
-Four more accounts ask in an organization they name with ``X-Org-Id`` (and
-its default team with ``X-Team-Id``), as the app will once a request names
-the active organization: a team organization with no plan, one with a plan,
-one whose plan has ended, and the person's own personal organization. No
-caller passes an organization to the check yet, so each answers by the
+Four more accounts name an organization on every request with ``X-Org-Id``
+(and its default team with ``X-Team-Id``): a team organization with no plan,
+one with a plan, one whose plan has ended, and the person's own personal
+organization. The check is given no organization, so each answers by the
 person's own plan, as dev does; their plans are chosen so that a team
-organization's plan would answer otherwise.
+organization's plan would answer otherwise. So the change that gives the
+check the organization a request names changes these rows, and regenerates
+them with ``--snapshot-update``.
 
 It writes down what the paywall decided each time, one a line: refused, with
 the refusal the person reads; retry later, with why; or let through. What a
@@ -34,6 +35,9 @@ returns or raises. It compares them all with ``snapshots/
 paywall_answers.txt``, recorded on dev before the change with
 ``--snapshot-update``. It imports only what dev and the change both have, so
 the same file ran on both.
+
+Nothing it starts outlives it: at teardown it stops each chat it sent turns
+and follow-ups in, as the app's Stop does, and each workflow run.
 """
 
 import asyncio
@@ -65,6 +69,7 @@ from prisma.models import (
 )
 from pytest_snapshot.plugin import Snapshot
 
+from backend.api.features.chat import routes as chat_routes
 from backend.api.features.graphs.routes import CreateGraph
 from backend.api.features.orgs.db import create_org
 from backend.api.rest_api import app
@@ -73,7 +78,7 @@ from backend.copilot.dream.billing import check_dream_budget
 from backend.copilot.model import create_chat_session
 from backend.copilot.turn_queue import TurnRefusal, turn_refusal
 from backend.data.user import get_or_create_user
-from backend.executor.utils import add_graph_execution
+from backend.executor.utils import add_graph_execution, stop_graph_execution
 from backend.platform_linking.chat import evaluate_turn_gate
 from backend.platform_linking.models import TurnDenial
 from backend.usecases.sample import create_test_graph
@@ -185,6 +190,38 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
         app.dependency_overrides.update(previous)
 
 
+class _Started:
+    """What the test starts that would outlive it: workflow runs, and chats
+    it sent turns and follow-ups in, each as ``(user_id, id)``."""
+
+    def __init__(self) -> None:
+        self.runs: list[tuple[str, str]] = []
+        self.chats: list[tuple[str, str]] = []
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def started(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Started]:
+    """Stopped at teardown: each chat as the app's Stop stops it (its turn,
+    a queued turn and its follow-ups), then each workflow run."""
+    started = _Started()
+    yield started
+    # No executor takes a turn here, so Stop needn't wait for one to confirm.
+    monkeypatch.setattr(chat_routes, "_CANCEL_CONFIRM_TIMEOUT_SECONDS", 0)
+    failures: list[Exception] = []
+    for user_id, session_id in started.chats:
+        try:
+            await chat_routes.cancel_session_task(session_id, user_id)
+        except Exception as exc:
+            failures.append(exc)
+    for user_id, run_id in started.runs:
+        try:
+            await stop_graph_execution(user_id, run_id)
+        except Exception as exc:
+            failures.append(exc)
+    if failures:
+        raise ExceptionGroup("Could not stop what the test started", failures)
+
+
 @pytest.fixture
 def chat_on_the_platform(monkeypatch: pytest.MonkeyPatch) -> None:
     """The deployment offers chats on its own model route, as the hosted
@@ -201,6 +238,7 @@ async def test_every_paywalled_answer_is_the_one_dev_gave(
     client: httpx.AsyncClient,
     set_platform_payment: Callable[[bool], None],
     chat_on_the_platform: None,
+    started: _Started,
     snapshot: Snapshot,
 ):
     accounts = [await _account(kind) for kind in _TIERS]
@@ -216,10 +254,10 @@ async def test_every_paywalled_answer_is_the_one_dev_gave(
             table[f"{setting} | {account.kind}"] = {
                 "routes behind the paywall": await _route_answers(client, account),
                 "routes that check in their handler": await _handler_answers(
-                    client, account
+                    client, account, started
                 ),
                 "work started without a request": await _background_answers(
-                    account, graphs[account.kind]
+                    account, graphs[account.kind], started
                 ),
             }
 
@@ -401,7 +439,9 @@ async def _route_answers(client: httpx.AsyncClient, account: _Account) -> dict:
     }
 
 
-async def _handler_answers(client: httpx.AsyncClient, account: _Account) -> dict:
+async def _handler_answers(
+    client: httpx.AsyncClient, account: _Account, started: _Started
+) -> dict:
     """The routes that decide in their handler, each with a request it would
     take; the chat's run on a chat of the account's own."""
     _signed_in(account)
@@ -412,6 +452,7 @@ async def _handler_answers(client: httpx.AsyncClient, account: _Account) -> dict
         team_id=account.team_id,
     )
     sid = chat.session_id
+    started.chats.append((account.user_id, sid))
     calls: list[tuple[str, str, dict]] = [
         ("POST", "/api/chat/sessions", {"json": {}}),
         ("GET", "/api/chat/usage", {}),
@@ -482,13 +523,15 @@ def _detail(detail: object) -> object:
     return detail
 
 
-async def _background_answers(account: _Account, graph_id: str) -> dict:
+async def _background_answers(
+    account: _Account, graph_id: str, started: _Started
+) -> dict:
     """Each check as its caller sees it: what it returns, or the error it
     raises, which these checks leave to their callers to read."""
     user_id = account.user_id
     return {
         "a workflow run started for a schedule, trigger or sub-run": await _outcome(
-            _run(user_id, graph_id), lambda _: "started"
+            _run(user_id, graph_id, started), lambda _: "started"
         ),
         "a chat bot's turn": await _outcome(evaluate_turn_gate(user_id), _bot_turn),
         "a queued Otto turn": await _outcome(_turn_refusal(user_id), _queued_turn),
@@ -503,12 +546,13 @@ async def _outcome(check: Awaitable[T], read: Callable[[T], str]) -> str:
         return f"raised {type(exc).__name__}: {_detail(str(exc))}"
 
 
-async def _run(user_id: str, graph_id: str) -> None:
-    await add_graph_execution(
+async def _run(user_id: str, graph_id: str, started: _Started) -> None:
+    run = await add_graph_execution(
         graph_id=graph_id,
         user_id=user_id,
         inputs={"input_1": "a", "input_2": "b"},
     )
+    started.runs.append((user_id, run.id))
 
 
 def _dream(budget: tuple[bool, str | None]) -> str:
