@@ -442,6 +442,9 @@ def _compacted_history(entries: list[dict | None]) -> set[int]:
         for entry in entries
         if entry and entry.get("uuid")
     }
+    links = [entry.get("parentUuid") for entry in entries if entry]
+    if not all(link is None or isinstance(link, str) for link in links):
+        return set()
     preserved = _preserved_uuids(active[0], parents)
     if preserved is None:
         return set()
@@ -474,8 +477,10 @@ def _preserved_uuids(boundary: dict, parents: dict[str, str | None]) -> set[str]
     """The messages a compact boundary carries over, or None when one it names
     is missing or its segment's tail does not lead back to its head."""
     metadata = boundary.get("compactMetadata")
-    if not isinstance(metadata, dict):
+    if metadata is None:
         return set()
+    if not isinstance(metadata, dict):
+        return None
     preserved: set[str] = set()
     for section_key in _PRESERVED_SECTIONS:
         section = metadata.get(section_key)

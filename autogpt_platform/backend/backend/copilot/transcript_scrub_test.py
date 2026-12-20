@@ -350,6 +350,19 @@ def test_history_stays_when_the_preserved_messages_are_malformed(section: Any):
     assert {_uid("u2"), _uid("r17")} <= {entry.get("uuid") for entry in after}
 
 
+@pytest.mark.parametrize(
+    "label, field",
+    [("s30", "compactMetadata"), ("a29", "parentUuid"), ("u33", "parentUuid")],
+)
+def test_history_stays_when_an_entry_is_malformed(label: str, field: str):
+    before = _compacted_session(_PRESERVED)
+    before[_index_of(before, label)][field] = []
+
+    after = _entries(strip_for_upload(_jsonl(*before)))
+
+    assert {_uid("u2"), _uid("r17")} <= {entry.get("uuid") for entry in after}
+
+
 def _index_of(entries: list[dict], label: str) -> int:
     return next(i for i, e in enumerate(entries) if e.get("uuid") == _uid(label))
 
