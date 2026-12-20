@@ -5,9 +5,8 @@
 -- branch migration it came from; the statements are that migration's own,
 -- except where a comment says what changed.
 --
--- Not written yet: the batched move of the rows already at org-home, with a
--- record of the ids it moves (20261104140000 lines 139-409 moved them in one
--- transaction).
+-- The move of the rows already at org-home (20261104140000 lines 139-409)
+-- follows in 20261219140100 to 20261219140102, the large tables in batches.
 
 -- From 20260826210000_scope_execution_notifications, lines 23-27.
 
