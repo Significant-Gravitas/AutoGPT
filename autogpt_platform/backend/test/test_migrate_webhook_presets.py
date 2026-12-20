@@ -393,6 +393,11 @@ async def test_update_graph_in_library_migrates_when_webhook_node_present(
     incoming.id = new_graph.id
 
     mocker.patch.object(library_db.graph_db, "get_graph_all_versions", return_value=[])
+    # A new graph id: nothing to read its organization from, so the save
+    # names none, as the caller did.
+    mocker.patch.object(
+        library_db, "_tenancy_of_graph", AsyncMock(return_value=(None, None))
+    )
     mocker.patch.object(library_db.graph_db, "make_graph_model", return_value=new_graph)
     mocker.patch.object(library_db.graph_db, "create_graph", return_value=new_graph)
     mocker.patch.object(
@@ -424,7 +429,7 @@ async def test_update_graph_in_library_migrates_when_webhook_node_present(
     migrate_mock.assert_awaited_once_with(
         user_id="user-1",
         new_graph=new_graph,
-        organization_id=None,
+        organization_ids=None,
     )
 
 
@@ -439,6 +444,11 @@ async def test_update_graph_in_library_skips_when_no_webhook_node(mocker):
     incoming.id = new_graph.id
 
     mocker.patch.object(library_db.graph_db, "get_graph_all_versions", return_value=[])
+    # A new graph id: nothing to read its organization from, so the save
+    # names none, as the caller did.
+    mocker.patch.object(
+        library_db, "_tenancy_of_graph", AsyncMock(return_value=(None, None))
+    )
     mocker.patch.object(library_db.graph_db, "make_graph_model", return_value=new_graph)
     mocker.patch.object(library_db.graph_db, "create_graph", return_value=new_graph)
     mocker.patch.object(

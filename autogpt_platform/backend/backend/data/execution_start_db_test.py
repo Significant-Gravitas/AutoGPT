@@ -22,10 +22,10 @@ from backend.data.execution import (
     create_graph_execution,
     update_graph_execution_start_time,
 )
+from backend.data.org_migration import personal_org_tenancy
 from backend.util.test import SpinTestServer
 
 STARTED_BEFORE = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
-ORG_ID = "org-start-write"
 WAIT_SECONDS = 30
 
 
@@ -40,6 +40,8 @@ async def owner(server: SpinTestServer) -> AsyncIterator[tuple[str, str]]:
             "name": "Start Write Test",
         }
     )
+    # Their own workflow, in their personal organization's default team.
+    organization_id, team_id = await personal_org_tenancy(user_id)
     await AgentGraph.prisma().create(
         data={
             "id": graph_id,
@@ -47,7 +49,8 @@ async def owner(server: SpinTestServer) -> AsyncIterator[tuple[str, str]]:
             "name": "start-write-test",
             "description": "start-write-test",
             "userId": user_id,
-            "organizationId": ORG_ID,
+            "organizationId": organization_id,
+            "teamId": team_id,
             "isActive": True,
         }
     )
@@ -58,6 +61,8 @@ async def owner(server: SpinTestServer) -> AsyncIterator[tuple[str, str]]:
             "agentGraphId": graph_id,
             "agentGraphVersion": 1,
             "isCreatedByUser": True,
+            "organizationId": organization_id,
+            "teamId": team_id,
         }
     )
     yield user_id, graph_id
@@ -73,13 +78,15 @@ async def _run_in(
     started_at: datetime | None = None,
 ) -> str:
     user_id, graph_id = owner
+    organization_id, team_id = await personal_org_tenancy(user_id)
     run = await create_graph_execution(
         graph_id=graph_id,
         graph_version=1,
         starting_nodes_input=[],
         inputs={},
         user_id=user_id,
-        organization_id=ORG_ID,
+        organization_id=organization_id,
+        team_id=team_id,
     )
     # Written directly: the point is to find a run in each status, however
     # the transition table would have taken it there.

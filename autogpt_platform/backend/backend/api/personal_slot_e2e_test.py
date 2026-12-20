@@ -3,11 +3,11 @@
 Prod holds a personal organization's rows in two places: the web app saved
 some at its org-home, and the startup backfill and internal writers put the
 rest in its default team. This seeds rows in that shape with the database's
-triggers off, runs the migration that moves them (data step 2), and drives the
+triggers off, runs the migrations that move them (20261219140100 to
+20261219140102, as `personal_home_rows_db_test.py` runs them), and drives the
 real app with organizations off: the API keys page, a run started with a key,
 new versions saved on the web and through v2, and a team organization's key on
-v1 and v2. It waits for data step 2's move: the branch's one-transaction move
-(20261104140000) was retired for a batched one that isn't written yet.
+v1 and v2.
 
 Seeding switches triggers off with ``session_replication_role``, which needs a
 superuser, as the local and CI test databases (the image's ``postgres``) are.
@@ -16,7 +16,6 @@ superuser, as the local and CI test databases (the image's ``postgres``) are.
 import asyncio
 import os
 import uuid
-from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 import httpx
@@ -34,24 +33,16 @@ from backend.api.rest_api import app
 from backend.data import graph as graph_db
 from backend.data.auth import api_key as api_key_db
 from backend.data.db import prisma
+from backend.data.personal_home_rows_db_test import (
+    _move_personal_rows_to_the_default_team,
+)
 from backend.data.user import get_or_create_user
 from backend.executor import utils as executor_utils
 from backend.usecases.sample import create_test_graph
 from backend.util.test import SpinTestServer
 
-pytestmark = [
-    pytest.mark.asyncio(loop_scope="session"),
-    pytest.mark.skip(
-        reason="data step 2's move of rows already at org-home isn't written yet"
-    ),
-]
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-MIGRATION = (
-    Path(__file__).parents[2]
-    / "migrations"
-    / "20261219140000_data_step_2"
-    / "migration.sql"
-)
 TENANT_TABLES = (
     "AgentGraph",
     "AgentGraphExecution",
@@ -153,7 +144,7 @@ async def test_personal_work_in_both_slots_is_one_slot_after_the_migration(
     seeded = await _seed_prod_shape(owner, client)
     assert not {seeded.key_a_id, seeded.key_b_id} & await _listed_keys(owner, client)
 
-    await asyncio.to_thread(_run_sql, MIGRATION.read_text(encoding="utf-8"))
+    await _move_personal_rows_to_the_default_team()
 
     # 1. The API keys page lists both keys again, and not the team org's.
     listed = await _listed_keys(owner, client)

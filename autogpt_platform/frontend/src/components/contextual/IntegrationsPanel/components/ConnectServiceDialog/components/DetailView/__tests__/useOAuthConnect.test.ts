@@ -543,71 +543,79 @@ describe("useOAuthConnect — login request shape", () => {
   });
 });
 
-it.each([false, true])(
-  "snapshots org for stale-ID retry and exchange (explicit=%s)",
-  async (explicit) => {
-    vi.resetAllMocks();
-    useOrgTeamStore.setState({
-      activeOrgID: explicit ? "org-b" : "org-a",
-      activeTeamID: null,
-    });
-    const headers = new Headers({ "x-org-id": "org-a", "x-team-id": "" });
-    const { getV1InitiateOauthFlow, postV1ExchangeOauthCodeForTokens } =
-      await import(
-        "@/app/api/__generated__/endpoints/integrations/integrations"
-      );
-    await setupSuccessfulPopup();
-    vi.mocked(getV1InitiateOauthFlow)
-      .mockImplementationOnce(async () => {
-        useOrgTeamStore.setState({ activeOrgID: "org-c" });
-        headers.set("x-org-id", "org-c");
-        throw makeApiError(404, { detail: "Credential to upgrade not found" });
-      })
-      .mockResolvedValueOnce({
+describe("useOAuthConnect — the organization a flow started in", () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([false, true])(
+    "snapshots org for stale-ID retry and exchange (explicit=%s)",
+    async (explicit) => {
+      vi.resetAllMocks();
+      useOrgTeamStore.setState({
+        activeOrgID: explicit ? "org-b" : "org-a",
+        activeTeamID: null,
+      });
+      const headers = new Headers({ "x-org-id": "org-a", "x-team-id": "" });
+      const { getV1InitiateOauthFlow, postV1ExchangeOauthCodeForTokens } =
+        await import(
+          "@/app/api/__generated__/endpoints/integrations/integrations"
+        );
+      await setupSuccessfulPopup();
+      vi.mocked(getV1InitiateOauthFlow)
+        .mockImplementationOnce(async () => {
+          useOrgTeamStore.setState({ activeOrgID: "org-c" });
+          headers.set("x-org-id", "org-c");
+          throw makeApiError(404, {
+            detail: "Credential to upgrade not found",
+          });
+        })
+        .mockResolvedValueOnce({
+          status: 200,
+          data: {
+            login_url: "https://example.test/oauth",
+            state_token: "state-token",
+          },
+          headers: new Headers(),
+        });
+      vi.mocked(postV1ExchangeOauthCodeForTokens).mockResolvedValue({
         status: 200,
         data: {
-          login_url: "https://example.test/oauth",
-          state_token: "state-token",
+          id: "cred-a",
+          provider: "github",
+          type: "oauth2",
+          title: null,
+          scopes: [],
+          username: null,
         },
         headers: new Headers(),
       });
-    vi.mocked(postV1ExchangeOauthCodeForTokens).mockResolvedValue({
-      status: 200,
-      data: {
-        id: "cred-a",
-        provider: "github",
-        type: "oauth2",
-        title: null,
-        scopes: [],
-        username: null,
-      },
-      headers: new Headers(),
-    });
-    const { result } = renderHook(() =>
-      useOAuthConnect({
-        provider: "github",
-        credentialID: "stale",
-        onSuccess: vi.fn(),
-        ...(explicit ? { request: { headers } } : {}),
-      }),
-    );
-    await result.current.connect();
-    expect(vi.mocked(getV1InitiateOauthFlow).mock.calls).toHaveLength(2);
-    expect(vi.mocked(postV1ExchangeOauthCodeForTokens).mock.calls).toHaveLength(
-      1,
-    );
-    for (const call of [
-      ...vi.mocked(getV1InitiateOauthFlow).mock.calls,
-      ...vi.mocked(postV1ExchangeOauthCodeForTokens).mock.calls,
-    ]) {
-      expect(call[2]?.headers).toEqual({
-        "X-Org-Id": "org-a",
-        "X-Team-Id": "",
-      });
-    }
-    useOrgTeamStore.setState({ activeOrgID: null });
-  },
-);
+      const { result } = renderHook(() =>
+        useOAuthConnect({
+          provider: "github",
+          credentialID: "stale",
+          onSuccess: vi.fn(),
+          ...(explicit ? { request: { headers } } : {}),
+        }),
+      );
+      await result.current.connect();
+      expect(vi.mocked(getV1InitiateOauthFlow).mock.calls).toHaveLength(2);
+      expect(
+        vi.mocked(postV1ExchangeOauthCodeForTokens).mock.calls,
+      ).toHaveLength(1);
+      for (const call of [
+        ...vi.mocked(getV1InitiateOauthFlow).mock.calls,
+        ...vi.mocked(postV1ExchangeOauthCodeForTokens).mock.calls,
+      ]) {
+        expect(call[2]?.headers).toEqual({
+          "X-Org-Id": "org-a",
+          "X-Team-Id": "",
+        });
+      }
+      useOrgTeamStore.setState({ activeOrgID: null });
+    },
+  );
+});
 
 describe("useOAuthConnect — a provider that signs in on each account's server", () => {
   afterEach(() => {

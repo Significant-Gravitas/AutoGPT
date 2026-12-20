@@ -282,7 +282,7 @@ describe("AppSidebar — teams", () => {
 
     await shownCount(10);
     expect(
-      within(teamsGroup()).queryByRole("link", { name: /Research/ }),
+      within(teamsGroup()).queryByRole("link", { name: "Research" }),
     ).toBeNull();
   });
 

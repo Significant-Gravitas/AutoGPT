@@ -31,6 +31,7 @@ from backend.blocks.discord.bot_blocks import (
 from backend.copilot.constants import COPILOT_SESSION_PREFIX
 from backend.data import db
 from backend.data.execution import ExecutionContext
+from backend.data.org_migration import personal_org_tenancy
 from backend.util import file as file_module
 from backend.util.workspace import WorkspaceManager
 from backend.util.workspace_storage import LocalWorkspaceStorage
@@ -236,7 +237,14 @@ async def chat(workspace: UserWorkspace, local_files: AsyncMock) -> ExecutionCon
     """The context AutoPilot's run_block gives a block in one of its chats. The
     chat is a real one of the owner's: a file kept in a chat's folder must
     belong to the chat's own scope."""
-    session = await db.prisma.chatsession.create(data={"userId": workspace.userId})
+    organization_id, team_id = await personal_org_tenancy(workspace.userId)
+    session = await db.prisma.chatsession.create(
+        data={
+            "userId": workspace.userId,
+            "organizationId": organization_id,
+            "teamId": team_id,
+        }
+    )
     return ExecutionContext(
         user_id=workspace.userId,
         graph_exec_id=f"{COPILOT_SESSION_PREFIX}{session.id}",

@@ -282,6 +282,8 @@ def test_an_external_sign_in_completes_on_the_states_server(
         scopes=["read"],
         callback_url="https://app.example/cb",
         server="acme.example.test",
+        # Started with the key's organization, where it completes.
+        organization_id="test-org",
     )
     monkeypatch.setattr(
         integrations_mod.creds_manager.store,

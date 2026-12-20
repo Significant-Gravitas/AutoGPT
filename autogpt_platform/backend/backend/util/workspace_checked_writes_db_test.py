@@ -130,6 +130,12 @@ async def test_a_member_removed_after_the_upload_is_refused_at_the_record(
     }
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="The file row's own trigger refuses the record once data step 4 adds "
+    "enforce_workspace_artifact_scope (data_steps/20261219160000_data_step_4).",
+)
 async def test_in_process_a_member_removed_after_the_upload_is_refused_by_the_row(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):

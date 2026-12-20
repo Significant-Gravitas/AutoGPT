@@ -40,18 +40,19 @@ async def test_a_stored_graph_is_measured_in_the_database(server: SpinTestServer
     graph = _values(3, linked=True)
     graph.nodes[0].input_default = {"input": "y" * 10_000}
     graph.links[0].sink_name = pin
-    async with _saved(graph, before_orgs=True) as (graph,):
+    async with _saved(graph, in_personal_team=True) as (graph,):
+        organization_id, team_id = await get_user_default_team(DEFAULT_USER_ID)
         sizes = await graph_db._sub_graph_sizes(
             [
-                (graph.id, graph.version, DEFAULT_USER_ID, None, None),
-                (graph.id, graph.version, "someone-else", None, None),
+                (graph.id, graph.version, DEFAULT_USER_ID, organization_id, team_id),
+                (graph.id, graph.version, "someone-else", organization_id, team_id),
             ]
         )
 
     # Only the owner's lookup measures anything, and the bytes cover both the
     # node inputs and the pin names of the links loaded with them.
     [(ref, size)] = sizes.items()
-    assert ref == (graph.id, graph.version, DEFAULT_USER_ID, None, None)
+    assert ref == (graph.id, graph.version, DEFAULT_USER_ID, organization_id, team_id)
     assert (size.nodes, size.links) == (3, 2)
     assert size.bytes >= 10_000 + 2 * len(pin)
 
@@ -60,21 +61,26 @@ async def test_a_stored_graph_is_measured_in_the_database(server: SpinTestServer
 async def test_refs_with_and_without_a_placement_are_measured_in_either_order(
     server: SpinTestServer,
 ):
-    """A ref with no organization or team (a graph saved outside any
-    workspace, or `foreign_sub_graph_refs`' owner-only lookup) and one with
-    them are each measured, however the calls alternate: a statement prepared
-    from one call has to read the next call's values too."""
-    async with _saved(_values(2, linked=True), before_orgs=True) as (graph,):
+    """A ref with no organization or team (`foreign_sub_graph_refs`'
+    owner-only lookup) and one with them are each measured, however the calls
+    alternate: a statement prepared from one call has to read the next call's
+    values too."""
+    async with _saved(_values(2, linked=True), in_personal_team=True) as (graph,):
+        organization_id, team_id = await get_user_default_team(DEFAULT_USER_ID)
+        placed = (graph.id, graph.version, DEFAULT_USER_ID, organization_id, team_id)
         unplaced = (graph.id, graph.version, DEFAULT_USER_ID, None, None)
         elsewhere = (graph.id, graph.version, DEFAULT_USER_ID, "org", "team")
         for _ in range(3):
-            assert list(await graph_db._sub_graph_sizes([unplaced])) == [unplaced]
-            # Placed elsewhere: no row with the placement, so nothing measured,
+            assert list(await graph_db._sub_graph_sizes([placed])) == [placed]
+            # No row lacks an organization (#16963), so a ref with none
+            # matches nothing, as one placed elsewhere doesn't,
+            assert await graph_db._sub_graph_sizes([unplaced]) == {}
             assert await graph_db._sub_graph_sizes([elsewhere]) == {}
             # unless the lookup asks for the owner alone.
-            assert list(await graph_db._sub_graph_sizes([elsewhere], placed=False)) == [
-                elsewhere
-            ]
+            for ref in (unplaced, elsewhere):
+                assert list(await graph_db._sub_graph_sizes([ref], placed=False)) == [
+                    ref
+                ]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -308,12 +314,11 @@ def _runs(*sub_graphs: Graph) -> Graph:
 
 @asynccontextmanager
 async def _saved(
-    *graphs: Graph, in_personal_team: bool = False, before_orgs: bool = False
+    *graphs: Graph, in_personal_team: bool = False
 ) -> AsyncIterator[tuple[Graph, ...]]:
     """*graphs*, saved naming no workspace (in the personal org, as every
-    save naming none is), *before_orgs*, outside any workspace, or
-    *in_personal_team*, where the API saves a workflow and so where its
-    sub-workflows have to be."""
+    save naming none is), or *in_personal_team*, where the API saves a
+    workflow and so where its sub-workflows have to be."""
     placement: dict[str, str | None] = {}
     if in_personal_team:
         organization_id, team_id = await get_user_default_team(DEFAULT_USER_ID)
@@ -323,13 +328,6 @@ async def _saved(
         for graph in graphs:
             await create_graph(graph, DEFAULT_USER_ID, **placement)
             created.append(graph)
-            if before_orgs:
-                # Rows from before every save named an org have neither org
-                # nor team.
-                await AgentGraph.prisma().update_many(
-                    where={"id": graph.id},
-                    data={"organizationId": None, "teamId": None},
-                )
         yield graphs
     finally:
         for graph in created:

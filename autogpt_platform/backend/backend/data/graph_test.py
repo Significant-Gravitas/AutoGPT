@@ -1,3 +1,4 @@
+import inspect
 import json
 import logging
 import traceback
@@ -2007,9 +2008,11 @@ _PERSONAL_ORG = "org-personal"
 
 @pytest.fixture(autouse=True)
 def _personal_org_without_a_database(request, mocker):
-    """A test without the database keeps its user's library in one personal
-    organization; a test with it looks the user's own up."""
-    if "server" not in request.fixturenames:
+    """A test that doesn't ask for the database keeps its user's library in
+    one personal organization; a test that asks for it looks the user's own
+    up. Its own parameters decide, not its fixtures: CI's split adds the
+    server to every test of a group (`backend_test_split.request_the_server`)."""
+    if "server" not in inspect.signature(request.function).parameters:
         mocker.patch(
             "backend.data.graph.personal_org_ids",
             new=AsyncMock(return_value=[_PERSONAL_ORG]),

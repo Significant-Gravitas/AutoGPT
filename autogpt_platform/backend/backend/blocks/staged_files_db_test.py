@@ -36,6 +36,7 @@ from backend.blocks.video._render import open_video
 from backend.blocks.video.concat import VideoConcatBlock
 from backend.data import db
 from backend.data.execution import ExecutionContext
+from backend.data.org_migration import personal_org_tenancy
 from backend.util import file as file_module
 from backend.util.file import parse_workspace_uri
 from backend.util.type import MediaFileType
@@ -133,14 +134,17 @@ async def graph_run(
     AutoPilot: the owner's workspace and no chat, so every node of the run
     keeps its copies in the run's one folder. The run is a real one of the
     owner's: a file a node writes is kept with its run, in the run's scope."""
+    organization_id, team_id = await personal_org_tenancy(workspace.userId)
+    placement = {"organizationId": organization_id, "teamId": team_id}
     graph = await db.prisma.agentgraph.create(
-        data={"userId": workspace.userId, "name": "Staged files"}
+        data={"userId": workspace.userId, "name": "Staged files", **placement}
     )
     run = await db.prisma.agentgraphexecution.create(
         data={
             "userId": workspace.userId,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
+            **placement,
         }
     )
     return ExecutionContext(

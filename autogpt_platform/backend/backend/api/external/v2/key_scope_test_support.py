@@ -32,10 +32,10 @@ def secret(place: str) -> str:
 
 class Rows(BaseModel):
     """One of each row a team owns, in one place: a team of an organization,
-    its home (no team), or none (made before organizations existed)."""
+    or its home (no team)."""
 
     user: str
-    org: str | None
+    org: str
     team: str | None
     graph: str
     graph_version: int
@@ -47,12 +47,11 @@ class Rows(BaseModel):
 
 
 async def make_rows(
-    user: str, org: str | None, team: str | None, place: str, *, company: bool
+    user: str, org: str, team: str | None, place: str, *, company: bool
 ) -> Rows:
     """*user*'s rows in *place*. New work in a company organization belongs to
-    its team or the organization; anywhere else, to the user. Without *org*,
-    rows as they were written before organizations, with no org or team:
-    saves always tag an org, so those rows are untagged here directly."""
+    its team or the organization; anywhere else, to the user. Every row has an
+    organization (#16963)."""
     graph = await graph_db.create_graph(
         graph_db.make_graph_model(
             graph_db.Graph(name=f"Workflow {place}", description=""), user
@@ -61,10 +60,6 @@ async def make_rows(
         organization_id=org,
         team_id=team,
     )
-    if org is None:
-        await prisma.agentgraph.update_many(
-            where={"id": graph.id}, data={"organizationId": None, "teamId": None}
-        )
     owner = (
         {"ownerType": OwnerType.TEAM if team else OwnerType.ORG}
         if company
@@ -90,10 +85,6 @@ async def make_rows(
         organization_id=org,
         team_id=team,
     )
-    if org is None:
-        await prisma.agentgraphexecution.update(
-            where={"id": run.id}, data={"organizationId": None, "teamId": None}
-        )
     preset = await prisma.agentpreset.create(
         data={
             "userId": user,
@@ -243,7 +234,7 @@ class InProcessScheduler:
             graph_version=rows.graph_version,
             cron="0 9 * * 1",
             input_data={},
-            organization_id=rows.org or "",
+            organization_id=rows.org,
             team_id=rows.team,
         ).model_dump()
         job.next_run_time = datetime(2027, 1, 4, 9, tzinfo=timezone.utc)

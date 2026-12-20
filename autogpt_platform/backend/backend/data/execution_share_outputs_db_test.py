@@ -23,6 +23,7 @@ from backend.data.execution import (
     update_graph_execution_share_status,
 )
 from backend.data.includes import MAX_NODE_EXECUTIONS_FETCH
+from backend.data.org_migration import personal_org_tenancy
 
 logger = logging.getLogger(__name__)
 OUTPUT_BLOCK_ID = AgentOutputBlock().id
@@ -39,9 +40,12 @@ async def _setup() -> tuple[str, str, dict[str, str]]:
             "name": "Share Outputs Test",
         }
     )
+    # Their own workflow, in their personal organization's default team.
+    organization_id, team_id = await personal_org_tenancy(user_id)
     await prisma.models.AgentGraph.prisma().create(
         data={
-            "organizationId": "org-test",
+            "organizationId": organization_id,
+            "teamId": team_id,
             "id": graph_id,
             "version": 1,
             "name": "share-outputs-test",
@@ -57,6 +61,8 @@ async def _setup() -> tuple[str, str, dict[str, str]]:
             "agentGraphId": graph_id,
             "agentGraphVersion": 1,
             "isCreatedByUser": True,
+            "organizationId": organization_id,
+            "teamId": team_id,
         }
     )
     nodes = {}

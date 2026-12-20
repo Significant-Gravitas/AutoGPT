@@ -1601,9 +1601,7 @@ async def test_own_personal_org_is_a_live_personal_org_the_caller_owns(
 
 def test_organization_filter_matches_only_rows_tagged_with_one_of_them():
     assert organization_filter({"org-1"}) == {"organizationId": {"in": ["org-1"]}}
-    assert organization_filter({"org-1", None}) == {
-        "organizationId": {"in": ["org-1"]}
-    }
+    assert organization_filter({"org-1", None}) == {"organizationId": {"in": ["org-1"]}}
 
 
 @pytest.mark.asyncio

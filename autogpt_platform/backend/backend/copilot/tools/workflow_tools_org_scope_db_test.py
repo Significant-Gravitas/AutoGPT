@@ -197,7 +197,18 @@ def queue(mocker) -> AsyncMock:
         ("preset", "work", False),
         ("own marketplace listing", "personal", True),
         ("own marketplace listing", "work", False),
-        ("someone else's marketplace listing", "work", True),
+        pytest.param(
+            "someone else's marketplace listing",
+            "work",
+            True,
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=AssertionError,
+                reason="Its entry in the work organization meets the one in the "
+                "personal library on the old per-person key until data step 3 "
+                "drops it (data_steps/20261219150000_data_step_3).",
+            ),
+        ),
         ("preset on a marketplace workflow", "personal", True),
         ("preset on a marketplace workflow", "work", False),
         # Not the user's own, so the lookup finds no workflow: the entry's own

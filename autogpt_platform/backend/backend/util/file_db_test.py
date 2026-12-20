@@ -12,6 +12,7 @@ from prisma.models import UserWorkspace
 
 from backend.data import db
 from backend.data.execution import ExecutionContext
+from backend.data.org_migration import personal_org_tenancy
 from backend.util import file as file_module
 from backend.util.file import get_exec_file_path, parse_workspace_uri, store_media_file
 from backend.util.type import MediaFileType
@@ -141,6 +142,7 @@ async def _new_run(user_id: str) -> str:
     """A run of the user's own workflow. An output's file row names its run,
     and the database refuses one whose run is not in the file's scope."""
     graph_id = str(uuid.uuid4())
+    organization_id, team_id = await personal_org_tenancy(user_id)
     await db.prisma.agentgraph.create(
         data={
             "id": graph_id,
@@ -149,9 +151,17 @@ async def _new_run(user_id: str) -> str:
             "description": "",
             "userId": user_id,
             "isActive": True,
+            "organizationId": organization_id,
+            "teamId": team_id,
         }
     )
     run = await db.prisma.agentgraphexecution.create(
-        data={"agentGraphId": graph_id, "agentGraphVersion": 1, "userId": user_id}
+        data={
+            "agentGraphId": graph_id,
+            "agentGraphVersion": 1,
+            "userId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
+        }
     )
     return run.id

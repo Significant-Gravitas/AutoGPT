@@ -69,7 +69,7 @@ describe("ReadOnlyBanner duplicate into team", () => {
     renderBanner();
 
     const duplicateBtn = await screen.findByRole("button", {
-      name: /Duplicate/,
+      name: "Duplicate",
     });
     await waitFor(() =>
       expect(duplicateBtn.hasAttribute("disabled")).toBe(false),
@@ -94,7 +94,7 @@ describe("ReadOnlyBanner duplicate into team", () => {
     renderBanner();
 
     const duplicateBtn = await screen.findByRole("button", {
-      name: /Duplicate/,
+      name: "Duplicate",
     });
     await waitFor(() =>
       expect(duplicateBtn.hasAttribute("disabled")).toBe(false),
@@ -131,7 +131,7 @@ describe("ReadOnlyBanner duplicate into team", () => {
     renderBanner();
 
     const duplicateBtn = await screen.findByRole("button", {
-      name: /Duplicate/,
+      name: "Duplicate",
     });
     await waitFor(() =>
       expect(duplicateBtn.hasAttribute("disabled")).toBe(false),

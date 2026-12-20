@@ -29,6 +29,8 @@ def _session(metadata: dict) -> PrismaChatSession:
         createdAt=now,
         updatedAt=now,
         userId="user-1",
+        organizationId="org-1",
+        teamId="team-1",
         credentials={},
         successfulAgentRuns={},
         successfulAgentSchedules={},

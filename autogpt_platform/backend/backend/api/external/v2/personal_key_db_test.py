@@ -4,9 +4,10 @@
 The app stores every key made in a personal organization pinned to that
 organization's default team. Such a key still reaches everything its owner has
 in the personal organization, as the app shows a personal user: the rows in its
-default team and those made before organizations existed, which have no
-organization. It reaches nothing of its owner's company organization, and
-nothing of another user's. A key pinned to a team of a company organization is
+default team, and those written with no team, as the release before this one
+wrote personal work (the personal organization's own rows go to its default
+team). It reaches nothing of its owner's company organization, and nothing of
+another user's. A key pinned to a team of a company organization is
 held to that team (`pinned_key_db_test.py`).
 
 These tests need only Postgres, so they connect Prisma themselves; the
@@ -38,8 +39,9 @@ from .key_scope_test_support import (
     make_rows,
 )
 
-# The owner's rows: in the personal organization's default team, and from
-# before organizations existed. Then the rows it can't reach: its own in teams
+# The owner's rows: in the personal organization's default team, and written
+# there with no team, as the release before this one did. Then the rows it
+# can't reach: its own in teams
 # A and B and at the home of a company organization it is in, and another
 # user's in that user's personal organization.
 MINE, UNTAGGED = "mine", "untagged"
@@ -108,7 +110,7 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
     key, key_id = await _key_made_in_the_app(owner)
     rows = {
         MINE: await make_rows(owner, personal, personal_team, MINE, company=False),
-        UNTAGGED: await make_rows(owner, None, None, UNTAGGED, company=False),
+        UNTAGGED: await make_rows(owner, personal, None, UNTAGGED, company=False),
         THEIRS: await make_rows(
             other, theirs, await _default_team(theirs), THEIRS, company=False
         ),
@@ -278,8 +280,8 @@ async def test_a_personal_key_lists_its_owners_presets_in_the_personal_org(
 async def test_a_personal_key_lists_and_deletes_only_its_owners_schedules(
     v2: httpx.AsyncClient, world: World, scheduler: InProcessScheduler
 ):
-    """In the personal organization and from before organizations existed;
-    not its owner's in the company organization, nor another user's."""
+    """In the personal organization, with or without a team; not its owner's
+    in the company organization, nor another user's."""
     listed = await v2.get("/schedules", headers=world.key)
     refused = [
         await v2.delete(f"/schedules/{world.rows[place].schedule}", headers=world.key)
