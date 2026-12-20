@@ -49,6 +49,33 @@ describe("CronExpressionDialog", () => {
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith("0 * * * *");
   });
 
+  test("won't submit an uneven interval or the last valid value (#17731)", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    render(
+      <CronExpressionDialog
+        open
+        setOpen={vi.fn()}
+        onSubmit={onSubmit}
+        defaultCronExpression="*/15 * * * *"
+      />,
+    );
+    const field = await screen.findByRole<HTMLInputElement>("spinbutton");
+    await user.clear(field);
+    await user.type(field, "45");
+    expect(field.value).toBe("45");
+    expect(field.getAttribute("aria-describedby")).toBe(
+      screen.getByText("Try 15 or 30 minutes").id,
+    );
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    await user.clear(field);
+    await user.type(field, "20");
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith("*/20 * * * *");
+  });
+
   test("flags a prefilled out-of-range interval when it opens", async () => {
     render(
       <CronExpressionDialog

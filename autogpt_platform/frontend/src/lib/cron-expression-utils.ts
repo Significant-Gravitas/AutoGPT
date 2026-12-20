@@ -65,8 +65,13 @@ export function getCustomIntervalError(
   value: number,
 ): string | undefined {
   const max = CUSTOM_INTERVAL_MAX[unit];
-  if (Number.isInteger(value) && value >= 1 && value <= max) return undefined;
-  return `Enter 1 to ${max} ${unit}`;
+  if (!Number.isInteger(value) || value < 1 || value > max) {
+    return `Enter 1 to ${max} ${unit}`;
+  }
+  // Cron starts counting at minute zero again at the top of each hour.
+  if (unit === "minutes" && 60 % value !== 0) {
+    return "Try 15 or 30 minutes";
+  }
 }
 
 export function makeCronExpression(params: CronExpressionParams): string {
@@ -125,23 +130,30 @@ export function humanizeCronExpression(cronExpression: string): string {
   if (expanded.some((values) => values === null)) {
     return `Cron Expression: ${cronExpression}`;
   }
-  const [, , monthDays, months] = expanded as number[][];
+  const [minutes, , monthDays, months] = expanded as number[][];
 
   // Handle every minute
   if (cronExpression === "* * * * *") {
     return "Every minute";
   }
 
-  // Handle minute intervals (e.g., */5 * * * *)
+  // Existing schedules can have uneven gaps across an hour boundary.
   if (
-    minute.startsWith("*/") &&
+    minute.includes("/") &&
     hour === "*" &&
     dayOfMonth === "*" &&
     month === "*" &&
     dayOfWeek === "*"
   ) {
-    const interval = minute.substring(2);
-    return `Every ${interval} minutes`;
+    const step = /^\*\/(\d+)$/.exec(minute);
+    if (step && 60 % Number(step[1]) === 0) {
+      return Number(step[1]) === 1
+        ? "Every minute"
+        : `Every ${Number(step[1])} minutes`;
+    }
+    const positions = minutes.map((value) => padZero(String(value)));
+    const label = new Intl.ListFormat("en-US").format(positions);
+    return `At ${minutes.length === 1 ? "minute" : "minutes"} ${label} of every hour`;
   }
 
   // Handle hour intervals (e.g., 30 * * * *)
@@ -188,18 +200,6 @@ export function humanizeCronExpression(cronExpression: string): string {
   ) {
     const days = getDayNames(dayOfWeek);
     if (days) return `Every ${days} at ${formatTime(hour, minute)}`;
-  }
-
-  // Handle custom minute intervals with other fields as * (e.g., every N minutes)
-  if (
-    minute.includes("/") &&
-    hour === "*" &&
-    dayOfMonth === "*" &&
-    month === "*" &&
-    dayOfWeek === "*"
-  ) {
-    const interval = minute.split("/")[1];
-    return `Every ${interval} minutes`;
   }
 
   // Handle custom hour intervals with other fields as * (e.g., every N hours)

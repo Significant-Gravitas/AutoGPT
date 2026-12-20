@@ -1,6 +1,5 @@
 import { useState } from "react";
 import {
-  CUSTOM_INTERVAL_MAX,
   type CustomIntervalUnit,
   getCustomIntervalError,
   parseCustomInterval,
@@ -23,12 +22,6 @@ function errorOf(interval: CustomIntervalDraft) {
   );
 }
 
-function isAboveMax(interval: CustomIntervalDraft) {
-  return (
-    parseCustomInterval(interval.value) > CUSTOM_INTERVAL_MAX[interval.unit]
-  );
-}
-
 function isCustomIntervalUnit(unit: string): unit is CustomIntervalUnit {
   return unit === "minutes" || unit === "hours" || unit === "days";
 }
@@ -36,14 +29,15 @@ function isCustomIntervalUnit(unit: string): unit is CustomIntervalUnit {
 // The field keeps exactly what was typed and any invalid value is flagged,
 // prefilled ones included, except an empty or partial value the user is still
 // typing: that waits until they leave the field or change the unit. A value
-// above the unit's range is flagged at once, since more digits can't fix it.
+// above the range or an uneven minute interval can't be fixed by appending digits.
 export function useCustomIntervalField({ interval, onChange }: Args) {
   const [isMidEdit, setIsMidEdit] = useState(false);
   const error = errorOf(interval);
 
   function handleValueChange(e: React.ChangeEvent<HTMLInputElement>) {
     const next = { ...interval, value: e.target.value };
-    setIsMidEdit(errorOf(next) !== undefined && !isAboveMax(next));
+    const value = parseCustomInterval(next.value);
+    setIsMidEdit(Number.isNaN(value) || value === 0);
     onChange(next);
   }
 

@@ -10,6 +10,16 @@ import {
 } from "./cron-expression-utils";
 
 describe("humanizeCronExpression", () => {
+  it.each([
+    ["*/15", "Every 15 minutes"],
+    ["*/45", "At minutes 00 and 45 of every hour"],
+    ["*/25", "At minutes 00, 25, and 50 of every hour"],
+    ["5-40/15", "At minutes 05, 20, and 35 of every hour"],
+    ["*/45,15", "At minutes 00, 15, and 45 of every hour"],
+  ])("describes the actual minute positions for %s", (minute, label) => {
+    expect(humanizeCronExpression(`${minute} * * * *`)).toBe(label);
+  });
+
   it("renders comma-separated weekdays", () => {
     expect(humanizeCronExpression("0 9 * * 1,3,5")).toBe(
       "Every Monday, Wednesday, Friday at 09:00",
@@ -140,7 +150,7 @@ describe("makeCronExpression custom interval (#15275)", () => {
 
   it.each([
     ["minutes", 1, "*/1 * * * *"],
-    ["minutes", 59, "*/59 * * * *"],
+    ["minutes", 30, "*/30 * * * *"],
     ["minutes", 60, "0 * * * *"],
     ["hours", 23, "0 */23 * * *"],
     ["hours", 24, "0 0 * * *"],
@@ -160,6 +170,19 @@ describe("makeCronExpression custom interval (#15275)", () => {
     ["minutes", Number.NaN],
   ] as const)("%s every %s has no cron", (unit, value) => {
     expect(custom(unit, value)).toBe("");
+  });
+
+  it("only offers minute intervals that stay even across the hour (#17731)", () => {
+    const valid = [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60];
+    for (let value = 1; value <= 60; value++) {
+      if (valid.includes(value)) {
+        expect(custom("minutes", value)).toBe(
+          value === 60 ? "0 * * * *" : `*/${value} * * * *`,
+        );
+      } else {
+        expect(custom("minutes", value)).toBe("");
+      }
+    }
   });
 
   it("never emits a step at or above the field range", () => {
