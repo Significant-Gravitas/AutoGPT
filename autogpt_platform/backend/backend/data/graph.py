@@ -64,7 +64,7 @@ from backend.data.llm_registry.llm_models import (
     LLMModel,
     is_llm_model_field,
 )
-from backend.data.personal_scope import canonical_personal_scope
+from backend.data.personal_scope import canonical_personal_scope, personal_org_ids
 from backend.data.tenancy import (
     agent_graph_attachment_barriers,
     get_user_team_ids,
@@ -1958,13 +1958,25 @@ async def get_graph(
     # validate_graph_execution_permissions() reuses this same filter, so
     # execute can never be looser than read. See the invariant note there.
     if graph is None and user_id is not None and not skip_access_check:
+        library_org_id, library_team_ids = organization_id, team_ids
+        if library_org_id is None:
+            # Every entry carries an organization: a caller naming none
+            # reaches the personal one's, where entries from before
+            # organizations are.
+            personal = await personal_org_ids(user_id)
+            library_org_id = personal[0] if personal else None
+            library_team_ids = (
+                await get_user_team_ids(user_id, library_org_id)
+                if library_org_id is not None
+                else []
+            )
         library_agent = await LibraryAgent.prisma().find_first(
             where=graph_in_library_filter(
                 user_id,
                 graph_id,
                 version,
-                organization_id=organization_id,
-                team_ids=team_ids if organization_id is not None else [],
+                organization_id=library_org_id,
+                team_ids=library_team_ids if library_org_id is not None else [],
                 team_id_restriction=team_id,
             ),
             include={"AgentGraph": {"include": AGENT_GRAPH_INCLUDE}},
@@ -2103,7 +2115,8 @@ def graph_in_library_filter(
             )
         ]
     else:
-        where["organizationId"] = None
+        # Every entry carries an organization, so naming none reaches none.
+        where["organizationId"] = {"in": []}
     return where
 
 

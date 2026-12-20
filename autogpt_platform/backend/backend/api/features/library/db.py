@@ -3164,6 +3164,10 @@ async def get_folder(
         "userId": user_id,
         "isDeleted": False,
     }
+    if organization_id is None:
+        # Every folder carries an organization: a caller naming none reaches
+        # the personal one's, where folders from before organizations are.
+        organization_id, team_id_restriction = await tenancy_for_new_row(user_id, None)
     where["organizationId"] = organization_id
     where["teamId"] = team_id_restriction
     folder = await prisma.models.LibraryFolder.prisma().find_first(
