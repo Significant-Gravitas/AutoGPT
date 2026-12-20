@@ -162,6 +162,30 @@ async def test_a_folder_an_older_server_makes_keeps_the_upload_put_in_it(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_row_that_names_its_organization_keeps_it(world: World):
+    """An older server never names one; a writer that does chose the scope,
+    and only the key is filled in."""
+    org_id, team_id = world.scopes["team"]
+    file_id = str(uuid.uuid4())
+    path = f"/uploads/{file_id[:8]}.txt"
+    await execute_raw_with_schema(
+        'INSERT INTO {schema_prefix}"UserWorkspaceFile" '
+        '(id, "workspaceId", name, path, "storagePath", "mimeType", "sizeBytes", '
+        '"updatedAt", "organizationId", "teamId") '
+        "VALUES ($1, $2, 'named.txt', $3, $4, 'text/plain', 1, NOW(), $5, $6)",
+        file_id,
+        world.workspace_id,
+        path,
+        f"local://{file_id}",
+        org_id,
+        team_id,
+    )
+
+    found = await get_workspace_file_by_path(world.workspace_id, path, org_id, team_id)
+    assert found is not None and found.id == file_id
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_file_this_release_writes_stays_where_it_is_written(world: World):
     org_id, team_id = world.scopes["team"]
     path = "/reports/q4.txt"

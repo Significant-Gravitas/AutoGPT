@@ -13,6 +13,8 @@
 --   organization and its default team;
 -- - a file put in a folder of another scope goes to the top level of its own.
 -- Only a workspace whose owner has no personal organization is left unplaced.
+-- A row that names its organization (an older server never does) keeps it, and
+-- only its key is filled.
 -- Data step 4 drops these triggers once no older server writes.
 
 CREATE OR REPLACE FUNCTION personal_default_scope_of_workspace(workspace_id TEXT)
@@ -45,7 +47,13 @@ BEGIN
     SELECT scope.organization_id, scope.team_id
       INTO personal_organization_id, personal_team_id
       FROM personal_default_scope_of_workspace(NEW."workspaceId") scope;
-    IF NEW."path" LIKE '/skills/%' THEN
+    IF NEW."isUserGlobalConfig" THEN
+        NEW."scopeResolved" := true;
+        NEW."scopeKey" := '__user_global__';
+    ELSIF NEW."organizationId" IS NOT NULL THEN
+        NEW."scopeResolved" := true;
+        NEW."scopeKey" := NEW."organizationId" || ':' || COALESCE(NEW."teamId", '__org__');
+    ELSIF NEW."path" LIKE '/skills/%' THEN
         NEW."scopeResolved" := true;
         IF personal_organization_id IS NULL THEN
             NEW."isUserGlobalConfig" := true;
@@ -114,6 +122,11 @@ DECLARE
     personal_team_id TEXT;
 BEGIN
     IF NEW."scopeKey" <> '__scope__' THEN
+        RETURN NEW;
+    END IF;
+    IF NEW."organizationId" IS NOT NULL THEN
+        NEW."scopeResolved" := true;
+        NEW."scopeKey" := NEW."organizationId" || ':' || COALESCE(NEW."teamId", '__org__');
         RETURN NEW;
     END IF;
     SELECT scope.organization_id, scope.team_id
