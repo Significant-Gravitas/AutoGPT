@@ -5,9 +5,11 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
+from backend.copilot.context import is_unattended_turn
 from backend.copilot.gate.policy import Effect, is_irreversible
-from backend.copilot.gate.subject import Subject
+from backend.copilot.gate.subject import Subject, workflow_subject
 from backend.copilot.model import ChatSession
+from backend.data.collections.fields import FieldSet
 from backend.data.collections.model import (
     KEY_TYPES,
     MAX_COLLECTIONS_PER_USER,
@@ -28,26 +30,44 @@ from backend.data.collections.model import (
     RowNote,
     RowQuery,
     Sort,
+    expert_of,
     expert_writer,
+)
+from backend.data.collections.rule_model import (
+    MAX_RULE_DEPTH,
+    MAX_RULES_PER_COLLECTION,
+    RULE_DAILY_CAP,
+    RULE_HOURLY_CAP,
+    CollectionRuleInfo,
+    RuleSpec,
 )
 from backend.data.collections.schema import SchemaChange
 from backend.data.collections.titles import UNTITLED, title_text
-from backend.data.db_accessors import collections_db
+from backend.data.db_accessors import collection_rules_db, collections_db
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
 
 from .base import BaseTool
+from .collection_rule_prep import (
+    AccountsMissing,
+    accounts_card,
+    rule_graph,
+    rule_workflow,
+)
 from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 COLLECTION_TOOL = "collection"
 MAX_ROWS_PER_CALL = 50
-_READS = frozenset({None, "list", "describe", "find", "describe_row"})
+_READS = frozenset({None, "list", "describe", "find", "describe_row", "rules"})
 _ROW_WRITES = frozenset({"create", "add", "update", "add_note"})
 # The newest notes and changes describe_row returns with the row.
 ROW_NOTES_SHOWN = 20
 ROW_CHANGES_SHOWN = 10
-# Deletes and shape changes go through the approval gate as platform edits.
-_OWNER_CHANGES = frozenset({"delete_rows", "change_schema", "delete_collection"})
+# Deletes, shape changes and rule deletes go through the approval gate as
+# platform edits; setting a rule asks as scheduling its workflow does.
+_OWNER_CHANGES = frozenset(
+    {"delete_rows", "change_schema", "delete_collection", "set_rule", "delete_rule"}
+)
 ACTIONS = sorted(a for a in _READS | _ROW_WRITES | _OWNER_CHANGES if a is not None)
 # What each owner change's "always allow" names: a rule on a rename must not
 # also delete the collection or drop a field from every row.
@@ -59,6 +79,7 @@ _OWNER_RULES = {
     "change_schema": "Change a collection's name, fields or key",
     "remove_fields": "Remove a collection's fields",
     "delete_collection": "Delete a collection",
+    "delete_rule": "Delete a collection's rule",
 }
 
 
@@ -73,6 +94,7 @@ class CollectionsResponse(ToolResponseBase):
     catalogue: dict[str, Any] | None = None
     row: RowDetail | None = None
     note: RowNote | None = None
+    rules: list[CollectionRuleInfo] | None = None
 
 
 class _Find(BaseModel):
@@ -168,20 +190,28 @@ class CollectionTool(BaseTool):
                     "type": "boolean",
                     "description": "delete_rows: also the rows that belong to them.",
                 },
+                "rule": {
+                    "type": "object",
+                    "description": "set_rule, delete_rule: see catalogue.",
+                },
             },
         }
 
     async def gate_subject(
         self, user_id: str, session: ChatSession, args: dict[str, Any]
     ) -> Subject | None:
-        """A read asks nothing and a row write is a workspace write; deletes and
-        schema changes are platform edits, each with a rule of its own."""
+        """A read asks nothing and a row write is a workspace write; deletes,
+        schema changes and rule deletes are platform edits, each with a rule of
+        its own. A rule starts runs nobody watches, so it asks as a schedule of
+        its workflow does."""
         action = args.get("action")
         name = str(args.get("collection") or "collections")
         if action in _READS:
             return Subject(key=COLLECTION_TOOL, name=name, effect=Effect.READ)
         if action in _ROW_WRITES:
             return Subject(key=COLLECTION_TOOL, name=name, effect=Effect.WORKSPACE)
+        if action == "set_rule":
+            return await _rule_subject(user_id, args)
         if action in _OWNER_CHANGES:
             rule = _owner_rule(action, args)
             return Subject(
@@ -268,6 +298,7 @@ async def _add(
         writer=writer,
         match_on_key=args.get("match_on_key") is True,
         create_missing_links=args.get("create_missing_links") is True,
+        session=session_id,
     )
     kept = (
         f" A person's edit was kept over your value in: {', '.join(sorted(result.held))}."
@@ -296,6 +327,7 @@ async def _update(
         writer=writer,
         key=args.get("key") or None,
         row_id=args.get("row_id") or None,
+        session=session_id,
     )
     held = (
         f" Kept the person's value in: {', '.join(row.pending)}." if row.pending else ""
@@ -351,6 +383,63 @@ async def _add_note(
     ).from_outside()
 
 
+async def _rules(
+    user_id: str, args: dict, _w: str, session_id: str
+) -> ToolResponseBase:
+    found = await collection_rules_db().list_rules(
+        user_id, _required(args, "collection")
+    )
+    return await _rules_response(f"{len(found)} rules.", user_id, session_id, found)
+
+
+async def _rule_subject(user_id: str, args: dict[str, Any]) -> Subject | None:
+    """The rule's workflow, asked about as scheduling it is; None where it can't
+    be read, so the tool's own effect asks."""
+    rule = args.get("rule")
+    workflow = rule.get("workflow") if isinstance(rule, dict) else None
+    graph = await rule_graph(user_id, workflow) if isinstance(workflow, str) else None
+    return workflow_subject(graph, schedules=True) if graph else None
+
+
+async def _set_rule(
+    user_id: str, args: dict, writer: str, session_id: str
+) -> ToolResponseBase:
+    # Standing paid work is set where the user can refuse it, as schedules are.
+    if is_unattended_turn():
+        raise CollectionError(_UNATTENDED_RULE)
+    spec = RuleSpec.model_validate(args.get("rule") or {})
+    expert_id = expert_of(writer)
+    try:
+        workflow = await rule_workflow(user_id, spec.workflow, expert_id, session_id)
+    except AccountsMissing as e:
+        return await accounts_card(user_id, expert_id, e, session_id)
+    rule = await collection_rules_db().set_rule(
+        user_id, _required(args, "collection"), spec, workflow
+    )
+    return await _rules_response(
+        f"Set the rule '{rule.name}' to run {rule.workflow_name}.",
+        user_id,
+        session_id,
+        [rule],
+    )
+
+
+async def _delete_rule(
+    user_id: str, args: dict, _w: str, session_id: str
+) -> ToolResponseBase:
+    rule = args.get("rule") or {}
+    name = rule.get("name") if isinstance(rule, dict) else None
+    if not isinstance(name, str) or not name.strip():
+        raise CollectionError("Pass rule {name}")
+    if not await collection_rules_db().delete_rule(
+        user_id, _required(args, "collection"), name=name
+    ):
+        raise NotFoundError(f"No rule named '{name}'")
+    return CollectionsResponse(
+        message=f"Deleted the rule '{name}'.", session_id=session_id
+    ).from_outside()
+
+
 async def _find(user_id: str, args: dict, _w: str, session_id: str) -> ToolResponseBase:
     find = _Find.model_validate(args.get("find") or {})
     collection = await _collection(user_id, args)
@@ -379,6 +468,7 @@ async def _delete_rows(
             row_ids=ids,
             with_children=args.get("with_children") is True,
             writer=writer,
+            session=session_id,
         )
     except OwnedRowsError as e:
         raise CollectionError(
@@ -413,6 +503,11 @@ async def _delete_collection(
     ).from_outside()
 
 
+_UNATTENDED_RULE = (
+    "A rule can't be set from a run nobody is watching, so nothing was set. Say "
+    "it can be set from a chat with the user."
+)
+
 _ACTIONS = {
     "list": _list,
     "describe": _describe_one,
@@ -425,6 +520,9 @@ _ACTIONS = {
     "delete_rows": _delete_rows,
     "change_schema": _change_schema,
     "delete_collection": _delete_collection,
+    "rules": _rules,
+    "set_rule": _set_rule,
+    "delete_rule": _delete_rule,
 }
 
 
@@ -450,6 +548,14 @@ def catalogue() -> dict[str, Any]:
             "[{field, type}]?, key_field?, clear_key?, title_field?}; asks the user "
             "first",
             "delete_collection": "collection; asks the user first",
+            "rules": "collection; its rules, and why any is paused",
+            "set_rule": "collection, rule {name, event: row_added | field_changed "
+            "| field_set_to, field?, value?, workflow (library agent id), inputs "
+            "{workflow input: field or link_field.field}, hourly_cap?, daily_cap?}; "
+            "runs the workflow when a row changes; replaces the rule of the same "
+            "name; asks the user first, so not from a routine or a workflow's "
+            "AutoPilot step",
+            "delete_rule": "collection, rule {name}; asks the user first",
         },
         "field_types": [t.value for t in FieldType],
         "key_field_types": [t.value for t in FieldType if t in KEY_TYPES],
@@ -487,6 +593,12 @@ def catalogue() -> dict[str, Any]:
             "row they link to and go with it when it is deleted with_children. "
             "Filter a link with is and "
             "the other row's key or title.",
+            f"A rule runs its workflow as the user within 15 seconds of the change, "
+            f"never on a change its own run made; a chain of rules stops "
+            f"{MAX_RULE_DEPTH} runs deep. {MAX_RULES_PER_COLLECTION} rules a "
+            f"collection, each at most {RULE_HOURLY_CAP} runs an hour and "
+            f"{RULE_DAILY_CAP} a day; past that it pauses until the user switches "
+            "it on.",
         ],
     }
 
@@ -672,6 +784,64 @@ def _outside_names(*collections: CollectionInfo | None) -> list[Any]:
         parts += [named] if named else []
         parts += [f.options for f in c.fields if f.options]
     return parts
+
+
+async def _rules_response(
+    message: str, user_id: str, session_id: str, found: list[CollectionRuleInfo]
+) -> ToolResponseBase:
+    # One read: the list holds every collection the user has (the cap is 50).
+    collections = await collections_db().list_collections(user_id) if found else []
+    return CollectionsResponse(
+        message=message, session_id=session_id, rules=found
+    ).from_outside(*_rules_outside(found, collections))
+
+
+def _rules_outside(
+    found: list[CollectionRuleInfo], collections: list[CollectionInfo]
+) -> list[Any]:
+    """What a rule shows that the owner didn't give: a field named from outside,
+    here or across a link, a value on such a field or among a select's options,
+    and why the rule paused, which can quote a field or the workflow's refusal."""
+    by_id = {c.id: c for c in collections}
+    parts: list[Any] = []
+    for rule in found:
+        own = by_id.get(rule.collection_id)
+        named = [
+            source
+            for source in (rule.field, *rule.inputs.values())
+            if source and not _named_by_owner(source, own, by_id)
+        ]
+        parts += [named] if named else []
+        if isinstance(rule.value, str) and _value_outside(rule, own):
+            parts.append(rule.value)
+        if rule.paused_reason:
+            parts.append(rule.paused_reason)
+    return parts
+
+
+def _named_by_owner(
+    source: str, own: CollectionInfo | None, by_id: dict[str, CollectionInfo]
+) -> bool:
+    """A field the owner named, or a link of theirs to a field they named; a
+    field's whole name wins over a link path, as the rule reads it."""
+    whole = _fields(own).find(source)
+    if whole is not None or "." not in source:
+        return whole is not None and not whole.named_from_outside
+    link_name, _, hop = source.partition(".")
+    link = _fields(own).find(link_name)
+    if link is None or link.named_from_outside or link.target is None:
+        return False
+    read = _fields(by_id.get(link.target)).find(hop)
+    return read is not None and not read.named_from_outside
+
+
+def _value_outside(rule: CollectionRuleInfo, own: CollectionInfo | None) -> bool:
+    field = _fields(own).find(rule.field or "")
+    return field is None or field.named_from_outside or rule.value in field.options
+
+
+def _fields(collection: CollectionInfo | None) -> FieldSet:
+    return FieldSet(collection.fields if collection else [])
 
 
 def _owner_rule(action: str, args: dict[str, Any]) -> str:

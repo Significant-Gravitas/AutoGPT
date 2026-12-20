@@ -28,6 +28,7 @@ from .model import (
     OwnedRowsError,
     Writer,
 )
+from .rule_model import NO_CAUSE, RuleCause
 from .titles import collections_by_id, title_field, titles_by_id
 
 
@@ -71,6 +72,7 @@ async def resolve(
     writer: Writer,
     row_id: str | None,
     create_missing: bool = False,
+    cause: RuleCause = NO_CAUSE,
 ) -> dict[str, Any]:
     """*values* with each link cell's keys and ids turned into row ids, refused
     when a row it names is not the owner's."""
@@ -80,7 +82,7 @@ async def resolve(
         if refs is None or field.target is None:
             continue
         ids = await _row_ids(
-            tx, locked.userId, field, _as_list(refs), writer, create_missing
+            tx, locked.userId, field, _as_list(refs), writer, create_missing, cause
         )
         if field.owns and row_id is not None:
             await _refuse_ownership_cycle(tx, field, row_id, ids)
@@ -145,9 +147,11 @@ async def delete_rows(
     *,
     with_children: bool,
     writer: Writer,
+    cause: RuleCause = NO_CAUSE,
 ) -> int:
     """Deletes the rows and, with *with_children*, the rows that belong to them;
-    rows elsewhere that link to a deleted row keep their other values."""
+    rows elsewhere that link to a deleted row keep their other values. *cause*
+    is the run or chat deleting, recorded on each change it makes."""
     found = await CollectionRow.prisma(tx).find_many(
         where={"id": {"in": row_ids}, "userId": user_id, "collectionId": collection_id}
     )
@@ -179,7 +183,7 @@ async def delete_rows(
     # Read again under the locks: a link written since is here, and a field
     # renamed since goes by its new name.
     await _clear_links_to(
-        tx, user_id, await _links_into(tx, user_id, doomed), doomed, writer
+        tx, user_id, await _links_into(tx, user_id, doomed), doomed, writer, cause
     )
     going = found + (
         await CollectionRow.prisma(tx).find_many(
@@ -189,7 +193,7 @@ async def delete_rows(
         else []
     )
     owners = await collections_by_id(user_id, {r.collectionId for r in going}, tx)
-    await history.deleted(tx, going, owners, writer)
+    await history.deleted(tx, going, owners, writer, cause)
     return await CollectionRow.prisma(tx).delete_many(
         where={"id": {"in": list(doomed)}, "userId": user_id}
     )
@@ -329,6 +333,7 @@ async def _row_ids(
     refs: list[str],
     writer: Writer,
     create_missing: bool,
+    cause: RuleCause,
 ) -> list[str]:
     assert field.target is not None
     target = await _collection(tx, user_id, field.target)
@@ -353,7 +358,7 @@ async def _row_ids(
     for ref in refs:
         row_id = by_id.get(ref) or by_key.get(keys[ref] or "")
         if row_id is None and create_missing:
-            row_id = await _add_by_key(tx, target, ref, writer)
+            row_id = await _add_by_key(tx, target, ref, writer, cause)
             if (key := keys[ref]) is not None:
                 # Another spelling of this key later in the cell is this row.
                 by_key[key] = row_id
@@ -365,7 +370,9 @@ async def _row_ids(
     return list(dict.fromkeys(ids))
 
 
-async def _add_by_key(tx: Any, target: Collection, ref: str, writer: Writer) -> str:
+async def _add_by_key(
+    tx: Any, target: Collection, ref: str, writer: Writer, cause: RuleCause
+) -> str:
     """A row holding only the key *ref* names in *target*, built by the target's
     own field rules; one row however many writers add it."""
     fields = FieldSet(stored_fields(target.fields))
@@ -403,7 +410,8 @@ async def _add_by_key(tx: Any, target: Collection, ref: str, writer: Writer) -> 
     )
     assert row is not None
     if inserted:
-        await history.created(tx, row, target)
+        # The write's own cause, so a rule's run creating a row keeps its loop guard.
+        await history.created(tx, row, target, cause)
     return row.id
 
 
@@ -450,6 +458,7 @@ async def _clear_links_to(
     pointing: list[CollectionRowLink],
     doomed: set[str],
     writer: Writer,
+    cause: RuleCause,
 ) -> None:
     """Each row that stays drops the deleted rows from its link cells."""
     gone: dict[str, set[str]] = {}
@@ -470,7 +479,9 @@ async def _clear_links_to(
             data[name] = _without(data.get(name), doomed)
             if name in pending:
                 pending[name] = _without(pending[name], doomed)
-        await history.links_cleared(tx, row, data, owners[row.collectionId], writer)
+        await history.links_cleared(
+            tx, row, data, owners[row.collectionId], writer, cause
+        )
         await CollectionRow.prisma(tx).update(
             where={"id": row_id},
             data={

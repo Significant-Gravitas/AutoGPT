@@ -265,10 +265,13 @@ async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):
     deal = await db.get_row(user_id, deals.id, key="Annual plan")
     assert deal is not None
 
-    await db.delete_rows(user_id, "Companies", keys=["tidewell.com"], writer=SYNC)
+    await db.delete_rows(
+        user_id, "Companies", keys=["tidewell.com"], writer=SYNC, session="chat-9"
+    )
 
     cleared, created = await db.row_history(user_id, deals.id, deal.id)
     assert (cleared.kind, cleared.writer) == ("link_cleared", SYNC)
+    assert cleared.session_id == "chat-9"
     assert _values(cleared) == {"company": ("Tidewell", None)}
     assert _values(created)["company"] == (None, "Tidewell")
     company_id = deal.values["company"]
@@ -309,6 +312,42 @@ async def test_a_row_a_missing_link_adds_records_its_creation_once(user_id: str)
     assert [(c.kind, c.writer, c.row_title) for c in changes] == [
         ("created", SYNC, "acme.com")
     ]
+
+
+async def test_a_row_a_missing_link_adds_carries_the_cause_of_the_write(user_id: str):
+    # A rule's loop guard rides on the cause; a row the write created must keep it.
+    companies = await db.create_collection(
+        user_id,
+        "Companies",
+        [FieldSpec(name="domain", type=TEXT)],
+        key_field="domain",
+        writer=OWNER,
+    )
+    await db.create_collection(
+        user_id,
+        "Deals",
+        [
+            FieldSpec(name="deal", type=TEXT),
+            FieldSpec(name="company", type=LINK, target=companies.id),
+        ],
+        key_field="deal",
+        writer=OWNER,
+    )
+    await db.write_rows(
+        user_id,
+        "Deals",
+        [{"deal": "Annual plan", "company": "acme.com"}],
+        writer=SYNC,
+        create_missing_links=True,
+        session="chat-7",
+    )
+
+    acme = await db.get_row(user_id, companies.id, key="acme.com")
+    assert acme is not None
+    (created,) = await CollectionRowChange.prisma().find_many(
+        where={"rowId": acme.id, "kind": "created"}
+    )
+    assert created.sessionId == "chat-7"
 
 
 async def test_the_row_view_counts_and_lists_the_rows_linking_here(user_id: str):

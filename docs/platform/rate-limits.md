@@ -150,6 +150,15 @@ You can keep up to 50 collections. Each one holds up to 5,000 rows and 30 fields
 - **What you see:** the step fails, Otto tells you, or the page shows the message: "You have the most collections one account can keep (50)", "'Leads' holds the most rows a collection takes (5,000)", "A collection holds at most 30 fields; 'notes' would be one more" or "A row holds at most 8 KB; this one is 9 KB".
 - Not configurable.
 
+### Collection rules
+
+A rule on a collection runs one of your workflows when a row changes. A collection takes up to 5 rules, and each rule starts at most 60 runs an hour and 500 a day; you can lower both for a rule, not raise them. All your rules together start at most 200 runs an hour. A rule that reaches a limit pauses itself and says why on the collection's page, and the changes it skipped are not run later. A rule whose run fails to start 5 times in a row pauses too; a run skipped while the rule's expert is paused doesn't count. Switching it on again resumes it, unless a field it uses was removed.
+
+A rule never runs on a change its own run made, and a chain of rules, each running on the change the last one's run made, stops three runs deep.
+
+- **Counted per:** rule over the last hour and the last 24 hours, and account over the last hour.
+- Not configurable.
+
 ### Generated workflow images
 
 The Platform generates a picture for each workflow you add to your library, sub-workflows included, and for a marketplace listing when you ask it to. It generates up to 25 a day.

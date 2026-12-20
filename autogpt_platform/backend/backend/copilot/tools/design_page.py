@@ -24,6 +24,7 @@ from backend.api.features.pages.resolved import (
     PageTableColumn,
     PageWaiting,
     ResolvedPage,
+    _CollectionSourced,
 )
 from backend.api.features.pages.service import (
     check,
@@ -307,6 +308,9 @@ def _outside_parts(page: ResolvedPage, sources: PageSources) -> list[Any]:
     """Every value on *page* read from a run, a review or memory, not written by Otto."""
     parts: list[Any] = []
     for s in page.sections:
+        if isinstance(s, _CollectionSourced) and s.paused_rules:
+            # A reason can name a removed field someone else gave the collection.
+            parts.append([r.reason for r in s.paused_rules])
         if isinstance(s, PageLatestResult):
             parts += [s.blocks, s.other_outputs, [r.values for r in s.row_runs]]
         elif isinstance(s, PageRunHistory):

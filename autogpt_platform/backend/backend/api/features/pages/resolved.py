@@ -20,6 +20,7 @@ from backend.data.collections.model import (
     RowChange,
     Sort,
 )
+from backend.data.collections.rule_model import PausedRule
 from backend.data.execution import ExecutionStatus
 
 from .design import StoredCard
@@ -201,6 +202,8 @@ class _CollectionSourced(BaseModel):
     collection_id: str
     collection_name: str
     collection_named_from_outside: bool = False
+    # Rules on the collection that stopped themselves, shown as a notice.
+    paused_rules: list[PausedRule] = Field(default_factory=list)
 
 
 class PageTableColumn(BaseModel):

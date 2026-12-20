@@ -159,6 +159,19 @@ from backend.data.collections.db import (
     update_row,
     write_rows,
 )
+from backend.data.collections.rule_dispatch import (
+    claim_rule_starts,
+    rule_start_failed,
+    rule_started,
+)
+from backend.data.collections.rule_store import (
+    delete_rule,
+    list_rules,
+    paused_rules,
+    set_rule,
+    update_rule,
+)
+from backend.data.collections.rule_sweep import restart_lost_rule_starts
 from backend.data.cookie_consent import get_cookie_marketing_consent
 from backend.data.credit import (
     UsageTransactionMetadata,
@@ -704,6 +717,15 @@ class DatabaseManager(AppService):
     row_detail = _(row_detail)
     add_note = _(add_note)
     collection_activity = _(collection_activity)
+    list_rules = _(list_rules)
+    set_rule = _(set_rule)
+    update_rule = _(update_rule)
+    delete_rule = _(delete_rule)
+    paused_rules = _(paused_rules)
+    claim_rule_starts = _(claim_rule_starts)
+    rule_started = _(rule_started)
+    rule_start_failed = _(rule_start_failed)
+    restart_lost_rule_starts = _(restart_lost_rule_starts)
 
     # ============ Pages ============ #
     get_page = _(get_page)
@@ -1393,6 +1415,15 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     row_detail = d.row_detail
     add_note = d.add_note
     collection_activity = d.collection_activity
+    list_rules = d.list_rules
+    set_rule = d.set_rule
+    update_rule = d.update_rule
+    delete_rule = d.delete_rule
+    paused_rules = d.paused_rules
+    claim_rule_starts = d.claim_rule_starts
+    rule_started = d.rule_started
+    rule_start_failed = d.rule_start_failed
+    restart_lost_rule_starts = d.restart_lost_rule_starts
 
     # ============ Pages ============ #
     get_page = d.get_page
