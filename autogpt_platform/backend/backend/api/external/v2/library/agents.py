@@ -288,7 +288,7 @@ async def list_agent_credential_requirements(
         )
 
     return await get_credential_requirements(
-        graph.credentials_input_schema, auth.user_id, page
+        graph.credentials_input_schema, auth.user_id, auth.organization_id, page
     )
 
 

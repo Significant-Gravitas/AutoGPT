@@ -108,6 +108,9 @@ VIEW_BARRIERS: dict[str, str] = {
     "api/external/v1/integrations.py::_live_credential_view": (
         "reads credentials' metadata"
     ),
+    "api/external/v2/integrations/credentials.py::_credential_view": (
+        "reads credentials' metadata"
+    ),
     "api/external/v1/routes.py::get_graph_execution_results": "reads a run",
     "api/features/blocks/routes.py::_live_resource_action": (
         "passes its callers' actions, which run or create"

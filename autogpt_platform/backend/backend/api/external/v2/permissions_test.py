@@ -6,6 +6,8 @@ data, spend platform money, or destroy platform state that its scopes never
 mentioned. Each test here pins one such hole shut.
 """
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional
 from unittest import mock
@@ -439,7 +441,19 @@ def _credential(cred_id: str, is_managed: bool = False) -> APIKeyCredentials:
 
 
 def _mock_creds_store(mocker: pytest_mock.MockFixture, credential: APIKeyCredentials):
-    """Returns the shared deletion the route hands an allowed delete to."""
+    """Returns the shared deletion the route hands an allowed delete to. The
+    route's live check of the caller's role lets it through
+    (`api/request_path/v2_credential_scope_test.py` runs it for real)."""
+
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs) -> AsyncIterator[bool]:
+        yield True
+
+    mocker.patch(
+        "backend.api.external.v2.integrations.credentials"
+        ".live_resource_permission_barrier",
+        allowed,
+    )
     mocker.patch(
         "backend.api.external.v2.integrations.credentials.creds_manager.store"
         ".get_creds_by_id",
