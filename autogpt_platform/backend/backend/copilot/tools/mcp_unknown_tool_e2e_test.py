@@ -141,5 +141,5 @@ def _hint(name: str, names: list[str], url: str) -> str:
         )
     return (
         f"{missing}. Search its tools with {search}. The first 40 of its "
-        f"{len(names)} tools: {', '.join(names[:40])}"
+        f"{len(names)} tools: {', '.join(names[:40])}."
     )

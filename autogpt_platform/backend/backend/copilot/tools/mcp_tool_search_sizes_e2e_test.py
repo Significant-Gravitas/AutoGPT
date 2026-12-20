@@ -194,7 +194,7 @@ async def test_a_paged_server_runs_a_later_tool_and_hints_at_a_made_up_one(
         "tool named 'list_invoices' is in the part of this server's tool list that "
         f"was read. Search its tools with describe_capability(id='{server.url}', "
         f"query='<what you need>'). The first 40 of its {page_size} tools: "
-        f"{first}{PARTIAL}"
+        f"{first}.{PARTIAL}"
     )
     assert server.calls == ["get_item_0140", "list_invoices"]
 

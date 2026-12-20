@@ -185,7 +185,7 @@ def unknown_tool_message(
         return f"{missing}. Available tools: {names}. Search them with {search}.{note}"
     return (
         f"{missing}. Search its tools with {search}. The first "
-        f"{len(first_names)} of its {total} tools: {names}{note}"
+        f"{len(first_names)} of its {total} tools: {names}.{note}"
     )
 
 
