@@ -20,7 +20,6 @@ from backend.copilot.response_model import (
 )
 from backend.data import db_accessors
 
-
 # The reader's access to the chat holds throughout, unless a test says not.
 pytestmark = pytest.mark.usefixtures("chat_access_holds")
 
