@@ -327,6 +327,29 @@ def test_history_stays_when_the_compaction_does_not_add_up(case: str):
     assert {_uid("u2"), _uid("r17")} <= {entry.get("uuid") for entry in after}
 
 
+@pytest.mark.parametrize(
+    "section",
+    [
+        "u27",
+        ["u27"],
+        {"uuids": 5},
+        {"allUuids": True},
+        {"uuids": [{}]},
+        {"anchorUuid": ["u33"]},
+        {"headUuid": "u27", "tailUuid": ["a29"]},
+        {"headUuid": {}, "tailUuid": "a29"},
+    ],
+)
+def test_history_stays_when_the_preserved_messages_are_malformed(section: Any):
+    before = _compacted_session({})
+    metadata = before[_index_of(before, "s30")]["compactMetadata"]
+    metadata["preservedSegment"] = section
+
+    after = _entries(strip_for_upload(_jsonl(*before)))
+
+    assert {_uid("u2"), _uid("r17")} <= {entry.get("uuid") for entry in after}
+
+
 def _index_of(entries: list[dict], label: str) -> int:
     return next(i for i, e in enumerate(entries) if e.get("uuid") == _uid(label))
 

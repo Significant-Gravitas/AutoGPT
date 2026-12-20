@@ -479,15 +479,23 @@ def _preserved_uuids(boundary: dict, parents: dict[str, str | None]) -> set[str]
     preserved: set[str] = set()
     for section_key in _PRESERVED_SECTIONS:
         section = metadata.get(section_key)
-        if not isinstance(section, dict):
+        if section is None:
             continue
-        for field in ("uuids", "allUuids"):
-            preserved.update(section.get(field) or [])
-        anchor = section.get("anchorUuid")
-        if anchor and anchor not in parents:
+        if not isinstance(section, dict):
             return None
+        anchor = section.get("anchorUuid")
         head = section.get("headUuid")
         current = section.get("tailUuid")
+        listed = [section.get(field) or [] for field in ("uuids", "allUuids")]
+        if not all(isinstance(uuids, list) for uuids in listed):
+            return None
+        named = [uid for uuids in listed for uid in uuids]
+        ends = [uid for uid in (anchor, head, current) if uid is not None]
+        if not all(isinstance(uid, str) for uid in named + ends):
+            return None
+        preserved.update(named)
+        if anchor and anchor not in parents:
+            return None
         if head is None and current is None:
             continue
         if head is None or current is None:
@@ -568,7 +576,11 @@ def _reconnect_compact_metadata(
         for field in ("uuids", "allUuids"):
             values = section.get(field)
             if isinstance(values, list):
-                kept = [uid for uid in values if uid not in stripped_uuids]
+                kept = [
+                    uid
+                    for uid in values
+                    if not (isinstance(uid, str) and uid in stripped_uuids)
+                ]
                 if kept != values:
                     section[field] = kept
                     moved = True
