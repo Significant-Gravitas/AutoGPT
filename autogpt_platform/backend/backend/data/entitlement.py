@@ -73,9 +73,9 @@ _REFUSALS: dict[PaywallReason, str] = {
     # exact words (`lost-organization.ts`) rather than leaving it.
     "org_archived": "This organization is archived, so nothing new can start in it.",
 }
-# The plan refusals for work in an organization other than the one on screen,
-# as a route acting on something found by id gives them: "this organization"
-# would point at the open one, so they name the one checked.
+# The refusals for work in an organization other than the one on screen, as a
+# route acting on something found by id gives them: "this organization" would
+# point at the open one, so they name the one checked.
 _REFUSALS_ELSEWHERE: dict[PaywallReason, str] = {
     "no_plan": (
         "This is in your personal organization, where a subscription is required "
@@ -89,7 +89,20 @@ _REFUSALS_ELSEWHERE: dict[PaywallReason, str] = {
         "{org}'s plan has ended, so you can't {action} until it's renewed. Its "
         "workflows and chats stay open to read. {renewal}"
     ),
+    # In the request context's words, these two tell the web app it has lost
+    # the organization it has open, which it then leaves; about another one
+    # they have words of their own, so it stays where it is.
+    "not_member": (
+        "This is in {org}, where you're not an active member, so you can't {action}."
+    ),
+    "org_inactive": "This is in {org}, which has been deleted, so you can't {action}.",
 }
+# Of those, the ones that never fall back to the request context's words,
+# even when the organization's name can't be read.
+_NEVER_LOST_ELSEWHERE: frozenset[PaywallReason] = frozenset(
+    {"not_member", "org_inactive"}
+)
+_ANOTHER_ORGANIZATION = "another organization"
 # Whom an ended plan's refusal sends its reader to. Those who can renew it
 # (its owners, admins and billing managers, whom the banner offers Renew)
 # contact AutoGPT. Everyone else asks its owner, who is named, by display
@@ -160,27 +173,34 @@ async def refusal_message(
 async def _refusal_elsewhere(
     org_id: str | None, reason: PaywallReason, on_screen: str | None
 ) -> tuple[str, str] | None:
-    """The plan refusal's words, and the organization's name they carry, for
-    work in *org_id* while *on_screen* is open; None when that is the same
-    place (either's personal organization counts as the person's own), when
-    what is open isn't known, when the organization's name can't be read, or
-    for a refusal that isn't about a plan, which all keep the usual words."""
+    """The refusal's words, and the organization's name they carry, for work
+    in *org_id* while *on_screen* is open; None, keeping the usual words, when
+    that is the same place (either's personal organization counts as the
+    person's own), when what is open isn't known, or for an archived
+    organization's refusal, which the web app shows as it is. A plan refusal
+    whose organization's name can't be read keeps the usual words too; a
+    not-a-member or deleted one says "another organization" instead, never
+    the words that would make the web app leave the one open."""
     if on_screen is None or org_id == on_screen or reason not in _REFUSALS_ELSEWHERE:
         return None
+    template = _REFUSALS_ELSEWHERE[reason]
+    name: str | None = None
     try:
         if reason == "no_plan":
             # A personal organization's refusal, out of place only on a team
             # organization's screen.
             if await team_org_snapshot(on_screen) is None:
                 return None
-            return _REFUSALS_ELSEWHERE[reason], ""
-        if org_id is None:
-            return None
-        name = await org_plan_db().query_org_name(org_id)
+            return template, ""
+        if org_id is not None:
+            name = await org_plan_db().query_org_name(org_id)
     except Exception as exc:
         logger.warning(f"Could not read where org {org_id}'s refusal is: {exc}")
-        return None
-    return (_REFUSALS_ELSEWHERE[reason], name) if name else None
+    if name:
+        return template, name
+    if reason in _NEVER_LOST_ELSEWHERE:
+        return template, _ANOTHER_ORGANIZATION
+    return None
 
 
 async def _whom_to_ask(user_id: str, org_id: str, *, name_the_owner: bool) -> str:

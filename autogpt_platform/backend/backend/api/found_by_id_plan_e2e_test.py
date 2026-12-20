@@ -21,8 +21,13 @@ and in their personal one:
   the personal one whatever is open, so their own plan decides there.
 
 Someone their company has suspended, as removing them does before anything
-else, is refused (403) on the chats and webhooks they had there, whatever is
-open; an expert of theirs there is no longer found at all.
+else, is refused (403) on the chats and webhooks they had there; an expert of
+theirs there is no longer found at all. With the company's organization open,
+the request is refused in the request context's words, which the web app reads
+as losing the organization it has open, and leaves it. With another one open,
+their personal organization or a second company's they still work in, the
+refusal names the company instead, so the web app keeps the one open. A
+company deleted since is named the same way.
 """
 
 import uuid
@@ -33,10 +38,14 @@ import httpx
 import pytest
 import pytest_asyncio
 from autogpt_libs.auth import get_user_id
+from autogpt_libs.auth.dependencies import (
+    NOT_AN_ACTIVE_MEMBER_DETAIL,
+    ORGANIZATION_DELETED_DETAIL,
+)
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from pydantic import BaseModel
 
-from backend.api.features.orgs.db import start_org_member_removal
+from backend.api.features.orgs.db import delete_org, start_org_member_removal
 from backend.api.features.orgs.team_plan_test_support import (
     Account,
     Plan,
@@ -47,12 +56,12 @@ from backend.api.features.orgs.team_plan_test_support import (
 from backend.api.rest_api import app
 from backend.copilot.model import create_chat_session
 from backend.data.db import prisma
-from backend.data.entitlement import paywall_message
 from backend.integrations.webhooks.compass import CompassWebhookManager
 from backend.util.clients import get_scheduler_client
 from backend.util.test import SpinTestServer
 
 Place = Literal["company", "personal", "legacy"]
+Open = Literal["company", "personal", "second company"]
 
 # The copy of ruling 12-20: their personal organization's refusal, read with
 # the company's open.
@@ -178,7 +187,7 @@ class Row(BaseModel):
     route: str
     # Where what it acts on lives, and which organization is open.
     lives_in: Place
-    open: Literal["company", "personal"]
+    open: Open
     expect: tuple[int, Any]
 
     @property
@@ -241,6 +250,27 @@ def _let(route: str) -> tuple[int, Any]:
     return ROUTES[route].let_through
 
 
+# The routes that find what they act on by owner alone, wherever it lives:
+# the chats and webhooks someone had in an organization.
+FOUND_BY_OWNER = ("at-reset", "chat desktop", "recording start", "webhook ping")
+
+
+def _refused_on_the_companys(here: str, elsewhere: str) -> list[Row]:
+    """Each of those on the company's chat or webhook: refused (403) in the
+    request context's words (*here*) with the company's organization open,
+    and in words naming the company (*elsewhere*) with another one open."""
+    return [
+        Row(
+            route=route,
+            lives_in="company",
+            open=open_,
+            expect=(403, here if open_ == "company" else elsewhere),
+        )
+        for route in FOUND_BY_OWNER
+        for open_ in ("company", "second company", "personal")
+    ]
+
+
 ROWS = [
     *_found_anywhere("at-reset"),
     *_found_anywhere("chat desktop"),
@@ -263,12 +293,13 @@ class World(BaseModel):
     member: Account
     orgs: dict[str, str]
     teams: dict[str, str]
+    company_name: str
     chats: dict[str, str]
     experts: dict[str, str]
     webhooks: dict[str, str]
     scheduled_chats: dict[str, str]
 
-    def open(self, place: Literal["company", "personal"]) -> dict[str, str]:
+    def open(self, place: Open) -> dict[str, str]:
         return {"X-Org-Id": self.orgs[place], "X-Team-Id": self.teams[place]}
 
     def found(self, route: Route, place: Place) -> str:
@@ -304,7 +335,8 @@ async def world(server: SpinTestServer) -> AsyncIterator[World]:
     """A member with no plan of their own in a company on Business, with a
     chat, an expert and a webhook of theirs in each of the company's
     organization and their personal one, and a scheduled chat in the
-    company's and a legacy one in none."""
+    company's and a legacy one in none. They work in a second company too,
+    where they have nothing."""
     accounts: list[Account] = []
     scheduled: list[str] = []
     try:
@@ -315,11 +347,23 @@ async def world(server: SpinTestServer) -> AsyncIterator[World]:
         company, company_team = await make_team_org(
             owner, Plan(tier="BUSINESS"), member
         )
+        second, second_team = await make_team_org(owner, Plan(tier="BUSINESS"), member)
         personal_team = await prisma.team.find_first_or_raise(
             where={"orgId": member.personal_org_id, "isDefault": True}
         )
-        orgs = {"company": company, "personal": member.personal_org_id}
-        teams = {"company": company_team, "personal": personal_team.id}
+        orgs = {
+            "company": company,
+            "personal": member.personal_org_id,
+            "second company": second,
+        }
+        teams = {
+            "company": company_team,
+            "personal": personal_team.id,
+            "second company": second_team,
+        }
+        company_org = await prisma.organization.find_unique_or_raise(
+            where={"id": company}
+        )
         chats, experts, webhooks = {}, {}, {}
         for place in ("company", "personal"):
             chat = await create_chat_session(
@@ -350,6 +394,7 @@ async def world(server: SpinTestServer) -> AsyncIterator[World]:
             member=member,
             orgs=orgs,
             teams=teams,
+            company_name=company_org.name,
             chats=chats,
             experts=experts,
             webhooks=webhooks,
@@ -391,17 +436,23 @@ async def test_someone_their_company_suspended_is_refused_on_what_they_had_there
 ):
     """Ruling 12-20, T3: someone the company has suspended, as removing them
     does first, is refused (403, not a member) on a chat or webhook they had
-    there, with their personal organization open, though the company's plan
-    is still live. An expert they hired there isn't found any more."""
+    there, though the company's plan is still live. With the company's
+    organization open, in the request context's words, which tell the web app
+    it has lost the organization it has open. With a second company's open,
+    where they still work, or their personal one, in words naming the company,
+    so the web app keeps the one open, even when the company's name can't be
+    read. An expert they hired there isn't found any more."""
     await start_org_member_removal(
         world.orgs["company"], world.member.user_id, world.owner.user_id
     )
     _signed_in(world.member)
-    not_a_member = (403, paywall_message("not_member"))
-    rows = [
-        Row(route=route, lives_in="company", open="personal", expect=not_a_member)
-        for route in ("at-reset", "chat desktop", "recording start", "webhook ping")
-    ] + [
+    rows = _refused_on_the_companys(
+        here=NOT_AN_ACTIVE_MEMBER_DETAIL,
+        elsewhere=(
+            f"This is in {world.company_name}, where you're not an active member, "
+            "so you can't use this feature."
+        ),
+    ) + [
         Row(
             route="chat with an expert",
             lives_in="company",
@@ -409,6 +460,51 @@ async def test_someone_their_company_suspended_is_refused_on_what_they_had_there
             expect=EXPERT_NOT_FOUND,
         )
     ]
+
+    answers = {row.name: await _ask(client, world, row) for row in rows}
+    # A company whose name can't be read: one left blank.
+    await prisma.organization.update(
+        where={"id": world.orgs["company"]}, data={"name": " "}
+    )
+    unnamed = Row(
+        route="at-reset",
+        lives_in="company",
+        open="second company",
+        expect=(
+            403,
+            "This is in another organization, where you're not an active member, "
+            "so you can't use this feature.",
+        ),
+    )
+    answers[f"{unnamed.name}, its name blank"] = await _ask(client, world, unnamed)
+
+    expected = {row.name: row.expect for row in rows}
+    expected[f"{unnamed.name}, its name blank"] = unnamed.expect
+    wrong = {
+        name: {"expected": expect, "answered": answers[name]}
+        for name, expect in expected.items()
+        if answers[name] != expect
+    }
+    assert not wrong, wrong
+
+
+async def test_a_company_deleted_since_is_named_from_another_organization(
+    world: World, client: httpx.AsyncClient, real_entitlement: None
+):
+    """A company deleted since refuses (403) a chat or webhook someone had
+    there: with its own organization open, in the request context's words,
+    which tell the web app it has lost the organization it has open; with
+    another one open, in words naming the company, so the web app keeps the
+    one open."""
+    await delete_org(world.orgs["company"], world.owner.user_id)
+    _signed_in(world.member)
+    rows = _refused_on_the_companys(
+        here=ORGANIZATION_DELETED_DETAIL,
+        elsewhere=(
+            f"This is in {world.company_name}, which has been deleted, so you "
+            "can't use this feature."
+        ),
+    )
 
     answers = {row.name: await _ask(client, world, row) for row in rows}
 

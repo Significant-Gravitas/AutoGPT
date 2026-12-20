@@ -1,3 +1,4 @@
+import { ComputerPanelContent } from "@/app/(platform)/copilot/components/ArtifactPanel/components/ComputerPanelContent";
 import { SESSION_LIST_REFETCH_INTERVAL_MS } from "@/app/(platform)/copilot/useSessionList";
 import { getGetV2GetPersonalOrganizationContextQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { Providers } from "@/app/providers";
@@ -8,6 +9,7 @@ import {
 } from "@/components/layout/AppSidebar/components/RecentChats/__tests__/sidebarBackend";
 import { AccountMenuOrgList } from "@/components/layout/Navbar/components/AccountMenu/components/AccountMenuOrgList";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
 import { getQueryClient } from "@/lib/react-query/queryClient";
@@ -15,7 +17,14 @@ import { server } from "@/mocks/mock-server";
 import { ORG_HEADER_NAME } from "@/services/org-team/header-names";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import {
@@ -100,6 +109,14 @@ const EARLIER_PERSONAL_ORG = {
 // (`get_request_context`).
 const NOT_A_MEMBER = "User is not an active member of this organization";
 const DELETED = "This organization has been deleted";
+// What it answers a request in the open organization about work in another
+// one (a route acting on a chat it found by id checks the chat's): words
+// naming that one, never the two above, as the open one is still the member's.
+const GLOBEX_CHAT = "globex-chat";
+const NOT_A_MEMBER_THERE =
+  "This is in Globex, where you're not an active member, so you can't use this feature.";
+const DELETED_THERE =
+  "This is in Globex, which has been deleted, so you can't use this feature.";
 
 const CHATS: Record<string, SidebarChat[]> = {
   [TEAM_ORG.id]: [{ id: "acme-chat", title: "Acme launch plan" }],
@@ -218,9 +235,11 @@ function serveTheMember() {
 interface OpenOptions {
   // The account menu's organization list, there while someone is signed in.
   withAccountMenu?: boolean;
+  // More of the app, beside the sidebar.
+  also?: ReactNode;
 }
 
-function openTheApp({ withAccountMenu = false }: OpenOptions = {}) {
+function openTheApp({ withAccountMenu = false, also }: OpenOptions = {}) {
   // A page load: the session is still being checked. (A tab that knows it is
   // signed out clears the saved organization.)
   useAuthStore.setState({ isUserLoading: true });
@@ -230,6 +249,7 @@ function openTheApp({ withAccountMenu = false }: OpenOptions = {}) {
         <RecentChats />
       </SidebarProvider>
       {withAccountMenu ? <AccountMenuWhileSignedIn /> : null}
+      {also}
     </Providers>,
   );
   act(() => {
@@ -623,4 +643,82 @@ describe("an organization the server stops letting the member use", () => {
       sent.filter((request) => request.orgID === EARLIER_PERSONAL_ORG.id),
     ).toEqual([]);
   });
+});
+
+describe("a refusal about another organization's work", () => {
+  // A chat of the member's in Globex, whose desktop they start with Acme open:
+  // the server checks the chat's organization, not the open one.
+  function serveTheGlobexChat(detail: string) {
+    server.use(
+      http.get("*/api/chat/sessions/:sessionID/computer", () =>
+        HttpResponse.json({
+          owner_kind: "session",
+          owner_id: GLOBEX_CHAT,
+          e2b_active: true,
+          box: null,
+          screen_on: false,
+        }),
+      ),
+      http.post("*/api/chat/sessions/:sessionID/desktop", ({ request }) => {
+        sent.push({
+          path: new URL(request.url).pathname,
+          orgID: request.headers.get(ORG_HEADER_NAME),
+          refused: true,
+        });
+        return HttpResponse.json({ detail }, { status: 403 });
+      }),
+    );
+  }
+
+  it.each([
+    {
+      why: "the member isn't active there any more",
+      detail: NOT_A_MEMBER_THERE,
+    },
+    { why: "it has been deleted", detail: DELETED_THERE },
+  ])(
+    "when $why, the app shows the refusal, which names it, and keeps the open organization",
+    async ({ detail }) => {
+      serveTheGlobexChat(detail);
+      openTheApp({
+        also: (
+          <>
+            <ComputerPanelContent sessionId={GLOBEX_CHAT} />
+            <Toaster />
+          </>
+        ),
+      });
+      expect(await screen.findByText("Acme launch plan")).toBeDefined();
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Turn on screen" }),
+      );
+
+      expect(await screen.findByText(detail)).toBeDefined();
+      // Past every retry a lost organization's reads would have, and the
+      // next poll.
+      await passTime(RETRIES_MS + SESSION_LIST_REFETCH_INTERVAL_MS);
+
+      const refusedAt = sent.findIndex((request) => request.refused);
+      expect(sent[refusedAt]).toEqual({
+        path: `/api/proxy/api/chat/sessions/${GLOBEX_CHAT}/desktop`,
+        orgID: TEAM_ORG.id,
+        refused: true,
+      });
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(TEAM_ORG.id);
+      expect(storage.get(Key.ACTIVE_ORG)).toBe(TEAM_ORG.id);
+      expect(useOrgTeamStore.getState().orgs.map((org) => org.id)).toContain(
+        TEAM_ORG.id,
+      );
+      expect(screen.getByText("Acme launch plan")).toBeDefined();
+      expect(screen.queryByText("My own notes")).toBeNull();
+      const readsSince = sent
+        .slice(refusedAt + 1)
+        .filter((request) => request.path.endsWith("/session-groups"));
+      expect(readsSince).not.toEqual([]);
+      expect(
+        readsSince.filter((request) => request.orgID !== TEAM_ORG.id),
+      ).toEqual([]);
+    },
+  );
 });
