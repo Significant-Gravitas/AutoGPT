@@ -356,7 +356,7 @@ export function useLibraryAgentList({
       toast({
         title: "Choose a folder in the same team",
         description:
-          "Agents cannot be moved across organization or team folders.",
+          "Workflows can only be moved to a folder in the same organization and team.",
         variant: "destructive",
       });
       return;
