@@ -3,33 +3,38 @@ import { useOrgTeamStore } from "./store";
 
 // The backend's refusals of a request in an organization the caller can no
 // longer act in (`get_request_context`, autogpt_libs/auth/dependencies.py,
-// whose words the paid-feature check reuses): their membership is suspended or
-// gone (removal suspends it first), or the organization was deleted.
-const LOST_ORGANIZATION_DETAILS = [
-  "User is not an active member of this organization",
-  "This organization has been deleted",
-];
+// whose words the paid-feature check reuses), each with what a person reads:
+// their membership is suspended or gone (removal suspends it first), or the
+// organization was deleted. The backend's words are only the match key.
+const LOST_ORGANIZATION_COPY = new Map([
+  [
+    "User is not an active member of this organization",
+    "You aren't an active member of this organization",
+  ],
+  ["This organization has been deleted", "This organization has been deleted"],
+]);
 
 // The paid-feature check's refusal in an archived organization
-// (backend/data/entitlement.py). It stays open to read, so the refusal is
-// shown and the organization stays open.
+// (backend/data/entitlement.py), and what a person reads. It stays open to
+// read, so the refusal is shown and the organization stays open.
 const ARCHIVED_ORGANIZATION_DETAIL =
   "This organization is archived, so nothing new can start in it.";
+const ARCHIVED_ORGANIZATION_COPY =
+  "This organization is archived, so nothing new can start in it";
 
 export function isLostOrganizationResponse(status: number, body: unknown) {
   const detail = refusalDetail(status, body);
-  return detail !== undefined && LOST_ORGANIZATION_DETAILS.includes(detail);
+  return detail !== undefined && LOST_ORGANIZATION_COPY.has(detail);
 }
 
-/** The backend's words for a refusal of work in an organization: one the
- *  caller can no longer act in, or an archived one. */
-export function organizationRefusalDetail(status: number, body: unknown) {
+/** What a person reads for a refusal of work in an organization: one they
+ *  can no longer act in, or an archived one. */
+export function organizationRefusalMessage(status: number, body: unknown) {
   const detail = refusalDetail(status, body);
   if (detail === undefined) return undefined;
-  const isOrganizationRefusal =
-    LOST_ORGANIZATION_DETAILS.includes(detail) ||
-    detail === ARCHIVED_ORGANIZATION_DETAIL;
-  return isOrganizationRefusal ? detail : undefined;
+  if (detail === ARCHIVED_ORGANIZATION_DETAIL)
+    return ARCHIVED_ORGANIZATION_COPY;
+  return LOST_ORGANIZATION_COPY.get(detail);
 }
 
 /**

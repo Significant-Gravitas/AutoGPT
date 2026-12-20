@@ -3,7 +3,7 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 import { AuthTokenUnavailableError } from "@/lib/autogpt-server-api/helpers";
 import { environment } from "@/services/environment";
 import {
-  organizationRefusalDetail,
+  organizationRefusalMessage,
   withLostOrganizationHandling,
 } from "@/services/org-team/lost-organization";
 import * as Sentry from "@sentry/nextjs";
@@ -964,7 +964,7 @@ export class TurnRuntime {
   // the organization, lost or archived, is the backend's to give, not a bug.
   private reportIfUnexpected(end: Extract<ConnectionEnd, { kind: "refused" }>) {
     if (!isUnexpectedRefusal(end.status)) return;
-    if (organizationRefusalDetail(end.status, end.body)) return;
+    if (organizationRefusalMessage(end.status, end.body)) return;
     this.deps.report("refused", {
       status: end.status,
       body: reportableBody(end.body),

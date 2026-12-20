@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   isLostOrganizationResponse,
-  organizationRefusalDetail,
+  organizationRefusalMessage,
 } from "../lost-organization";
 
 const PLATFORM = resolve(
@@ -57,7 +57,7 @@ describe("isLostOrganizationResponse", () => {
     expect(refusals).toHaveLength(2);
     for (const detail of refusals) {
       expect(isLostOrganizationResponse(403, { detail }), detail).toBe(true);
-      expect(organizationRefusalDetail(403, { detail }), detail).toBe(detail);
+      expectReadable(organizationRefusalMessage(403, { detail }), detail);
     }
   });
 
@@ -65,7 +65,7 @@ describe("isLostOrganizationResponse", () => {
     const detail = archivedRefusal();
 
     expect(isLostOrganizationResponse(403, { detail })).toBe(false);
-    expect(organizationRefusalDetail(403, { detail })).toBe(detail);
+    expectReadable(organizationRefusalMessage(403, { detail }), detail);
   });
 
   it("leaves a refused team, another status and other refusals alone", () => {
@@ -82,7 +82,14 @@ describe("isLostOrganizationResponse", () => {
     ).toBe(false);
     expect(isLostOrganizationResponse(403, null)).toBe(false);
     expect(
-      organizationRefusalDetail(403, { detail: "Resource scope is inactive" }),
+      organizationRefusalMessage(403, { detail: "Resource scope is inactive" }),
     ).toBeUndefined();
   });
 });
+
+// What a person reads for *detail*: there is something, and it doesn't speak
+// of them in the third person, as the backend's words do.
+function expectReadable(message: string | undefined, detail: string) {
+  expect(message, detail).toBeDefined();
+  expect(message, detail).not.toMatch(/\bUser\b/);
+}

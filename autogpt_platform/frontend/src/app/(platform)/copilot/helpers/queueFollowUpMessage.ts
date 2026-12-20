@@ -2,7 +2,7 @@ import { signOutIfRefused } from "@/lib/auth/account-banned";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { environment } from "@/services/environment";
 import {
-  organizationRefusalDetail,
+  organizationRefusalMessage,
   withLostOrganizationHandling,
 } from "@/services/org-team/lost-organization";
 import { v4 as uuidv4 } from "uuid";
@@ -73,9 +73,9 @@ export async function queueFollowUpMessage(
   if (res.status === 401 || res.status === 403) {
     const refusal: unknown = await res.json().catch(() => null);
     signOutIfRefused(res.status, refusal);
-    // An organization the sender lost, or an archived one, in the backend's
+    // An organization the sender lost, or an archived one, said in their
     // words, for the composer's toast.
-    const organizationRefusal = organizationRefusalDetail(res.status, refusal);
+    const organizationRefusal = organizationRefusalMessage(res.status, refusal);
     if (organizationRefusal) {
       throw new ApiError(organizationRefusal, res.status, refusal);
     }
