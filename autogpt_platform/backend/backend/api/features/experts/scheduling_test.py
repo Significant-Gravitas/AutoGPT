@@ -603,6 +603,8 @@ def _budget_row(**overrides):
     values = {
         "id": "expert-1",
         "name": "Maria",
+        "organizationId": "org-1",
+        "teamId": None,
         "isArchived": False,
         "schedulesPausedAt": None,
         "weeklyBudget": None,

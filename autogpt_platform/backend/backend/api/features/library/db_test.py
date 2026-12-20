@@ -4449,13 +4449,13 @@ async def test_a_version_moves_only_the_named_entry_in_the_callers_organizations
         "graph-id",
         2,
         library_agent_id="entry-a",
-        organization_id="org-a",
+        organization_ids=frozenset({"org-a"}),
     )
 
     assert library_rows.update.await_args.kwargs["where"] == {"id": "entry-a"}
     where = library_rows.find_first_or_raise.await_args.kwargs["where"]
     assert where["id"] == "entry-a"
-    assert where["organizationId"] == "org-a"
+    assert where["AND"] == [{"organizationId": {"in": ["org-a"]}}]
 
 
 @pytest.mark.asyncio
@@ -4470,20 +4470,28 @@ async def test_another_organizations_entry_on_the_version_is_not_replaced(
 
     with pytest.raises(LibraryAgentInAnotherOrganizationError):
         await db.update_agent_version_in_library(
-            "test-user", "graph-id", 2, organization_id="org-a"
+            "test-user", "graph-id", 2, organization_ids=frozenset({"org-a"})
         )
 
     library_rows.delete_many.assert_not_awaited()
     library_rows.update.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "organization_id, organization_ids",
+    [
+        ("org-b", frozenset({"org-a"})),
+        # An untagged version is the personal org's.
+        (None, frozenset({"org-a"})),
+    ],
+)
 @pytest.mark.asyncio
-async def test_an_entry_is_not_pointed_at_the_users_version_outside_its_organization(
-    library_rows,
+async def test_an_entry_is_not_pointed_at_the_users_version_outside_its_organizations(
+    library_rows, organization_id, organization_ids
 ):
     """Running the entry would run that version, billed where the entry is."""
     library_rows.versions.find_unique.return_value = MagicMock(
-        userId="test-user", organizationId="org-b"
+        userId="test-user", organizationId=organization_id
     )
 
     with pytest.raises(NotAuthorizedError):
@@ -4492,17 +4500,17 @@ async def test_an_entry_is_not_pointed_at_the_users_version_outside_its_organiza
             "graph-id",
             2,
             library_agent_id="entry-a",
-            organization_id="org-a",
+            organization_ids=organization_ids,
         )
 
     library_rows.find_first_or_raise.assert_not_awaited()
     library_rows.update.assert_not_awaited()
 
 
-@pytest.mark.parametrize("organization_id", [None, "org-a"])
+@pytest.mark.parametrize("organization_ids", [None, frozenset({"org-a"})])
 @pytest.mark.asyncio
 async def test_a_marketplace_agent_follows_only_a_version_it_could_be_installed_at(
-    library_rows, organization_id
+    library_rows, organization_ids
 ):
     """A version in the library that was ever submitted can be read, run and
     forked, so pointing a creator's agent at a pending or rejected one would
@@ -4517,7 +4525,7 @@ async def test_a_marketplace_agent_follows_only_a_version_it_could_be_installed_
             "graph-id",
             2,
             library_agent_id="entry-a",
-            organization_id=organization_id,
+            organization_ids=organization_ids,
         )
     library_rows.update.assert_not_awaited()
 
@@ -4527,7 +4535,7 @@ async def test_a_marketplace_agent_follows_only_a_version_it_could_be_installed_
         "graph-id",
         2,
         library_agent_id="entry-a",
-        organization_id=organization_id,
+        organization_ids=organization_ids,
     )
     library_rows.update.assert_awaited_once()
     assert library_rows.listings.find_first.await_args.kwargs["where"] == {
@@ -4551,40 +4559,43 @@ async def test_without_organizations_the_users_own_versions_move_as_before(
     library_rows.update.assert_awaited_once()
 
 
-@pytest.mark.parametrize("organization_id", [None, "org-a"])
+@pytest.mark.parametrize("organization_ids", [None, frozenset({"org-a"})])
 @pytest.mark.asyncio
 async def test_a_version_that_does_not_exist_is_not_found(
-    library_rows, organization_id
+    library_rows, organization_ids
 ):
     library_rows.versions.find_unique.return_value = None
 
     with pytest.raises(NotFoundError):
         await db.update_agent_version_in_library(
-            "test-user", "graph-id", 9, organization_id=organization_id
+            "test-user", "graph-id", 9, organization_ids=organization_ids
         )
 
     library_rows.update.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_presets_move_only_within_the_callers_organization(mocker):
+async def test_presets_move_only_within_the_callers_organizations(mocker):
     presets = MagicMock(find_many=AsyncMock(return_value=[]))
     mocker.patch("prisma.models.AgentPreset.prisma", return_value=presets)
 
     await db.migrate_webhook_presets_to_new_version(
         "test-user",
         MagicMock(id="graph-id", version=2),
-        organization_id="org-a",
+        organization_ids=frozenset({"org-a", None}),
     )
 
-    assert presets.find_many.await_args.kwargs["where"]["organizationId"] == "org-a"
+    # Every row carries an organization, so None among them matches none.
+    assert presets.find_many.await_args.kwargs["where"]["AND"] == [
+        {"organizationId": {"in": ["org-a"]}}
+    ]
 
 
 @pytest.mark.asyncio
-async def test_presets_move_and_rekey_in_one_transaction_within_the_organization(
+async def test_presets_move_and_rekey_in_one_transaction_within_the_organizations(
     mocker,
 ):
-    """The version bump stays confined to the caller's organization and the
+    """The version bump stays confined to the caller's organizations and the
     mask re-key rides the same transaction, so neither lands without the other."""
     new_trigger = MagicMock(id="newnode1-aaaa", block_id="block-github")
     new_graph = MagicMock(id="graph-1", version=2, webhook_input_node=new_trigger)
@@ -4613,10 +4624,12 @@ async def test_presets_move_and_rekey_in_one_transaction_within_the_organization
     )
 
     await db.migrate_webhook_presets_to_new_version(
-        "user-1", new_graph, organization_id="org-a"
+        "user-1", new_graph, organization_ids=frozenset({"org-a"})
     )
 
-    assert presets.update_many.await_args.kwargs["where"]["organizationId"] == "org-a"
+    assert presets.update_many.await_args.kwargs["where"]["AND"] == [
+        {"organizationId": {"in": ["org-a"]}}
+    ]
     assert rows.update_many.await_args.kwargs["data"] == {
         "name": library_model.node_input_mask_key(new_trigger.id)
     }

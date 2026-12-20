@@ -19,7 +19,7 @@ def _make_library_agent(
     executions: list | None = None,
     name: str | None = None,
     description: str | None = None,
-    organization_id: str | None = None,
+    organization_id: str = "org-1",
     team_id: str | None = None,
     graph_owner_id: str = "u1",
     nodes: list | None = None,

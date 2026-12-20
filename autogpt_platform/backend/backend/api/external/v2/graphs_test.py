@@ -429,6 +429,7 @@ async def _preset_version_once_v2_is_active(
     v1 = await create_graph(triggered, auth=auth)
     webhook = await prisma.models.IntegrationWebhook.prisma().create(
         data={
+            "organizationId": auth.organization_id,
             "userId": user_id,
             "provider": "generic_webhook",
             "credentialsId": "",

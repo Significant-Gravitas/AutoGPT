@@ -54,7 +54,7 @@ import httpx
 import pytest
 import pytest_asyncio
 import uvicorn
-from autogpt_libs.auth import get_optional_user_id, get_user_id
+from autogpt_libs.auth import RequestContext, get_optional_user_id, get_user_id
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
@@ -76,7 +76,7 @@ from backend.api.features.orgs.db import create_org
 from backend.api.rest_api import app
 from backend.copilot import transports
 from backend.copilot.dream.billing import check_dream_budget
-from backend.copilot.model import create_chat_session
+from backend.copilot.model import ChatSession, create_chat_session
 from backend.copilot.turn_queue import TurnRefusal, turn_refusal
 from backend.data.user import get_or_create_user
 from backend.executor.utils import add_graph_execution, stop_graph_execution
@@ -193,11 +193,12 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
 
 class _Started:
     """What the test starts that would outlive it: workflow runs, and chats
-    it sent turns and follow-ups in, each as ``(user_id, id)``."""
+    it sent turns and follow-ups in: each run as ``(user_id, id)``, each chat
+    as the request its owner's Stop sends from it and its id."""
 
     def __init__(self) -> None:
         self.runs: list[tuple[str, str]] = []
-        self.chats: list[tuple[str, str]] = []
+        self.chats: list[tuple[RequestContext, str]] = []
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -209,9 +210,9 @@ async def started(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Started]:
     # No executor takes a turn here, so Stop needn't wait for one to confirm.
     monkeypatch.setattr(chat_routes, "_CANCEL_CONFIRM_TIMEOUT_SECONDS", 0)
     failures: list[Exception] = []
-    for user_id, session_id in started.chats:
+    for ctx, session_id in started.chats:
         try:
-            await chat_routes.cancel_session_task(session_id, user_id)
+            await chat_routes.cancel_session_task(session_id, ctx.user_id, ctx)
         except Exception as exc:
             failures.append(exc)
     for user_id, run_id in started.runs:
@@ -360,6 +361,23 @@ async def _team_plan_for(account: _Account) -> None:
     )
 
 
+def _stop_context(chat: ChatSession) -> RequestContext:
+    """The request the chat's owner sends to stop it: in the organization and
+    team the chat lives in, which they own."""
+    assert chat.organization_id is not None
+    return RequestContext(
+        user_id=chat.user_id,
+        org_id=chat.organization_id,
+        team_id=chat.team_id,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=True,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+
 async def _org_for(account: _Account, plan: _OrgPlan, now: datetime) -> None:
     """The organization the account names on every request, and its default
     team: its personal one, or a team one it owns with *plan*."""
@@ -453,7 +471,7 @@ async def _handler_answers(
         team_id=account.team_id,
     )
     sid = chat.session_id
-    started.chats.append((account.user_id, sid))
+    started.chats.append((_stop_context(chat), sid))
     calls: list[tuple[str, str, dict]] = [
         ("POST", "/api/chat/sessions", {"json": {}}),
         ("GET", "/api/chat/usage", {}),
