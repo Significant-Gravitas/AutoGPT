@@ -125,8 +125,16 @@ async def _graph(owner_id: str, name: str, sub_graph_id: str | None = None):
         if sub_graph_id
         else {}
     )
+    # The owner's own work, in their personal organization's default team.
+    organization_id, team_id = await tenancy_for_new_row(owner_id, None)
     return await prisma.models.AgentGraph.prisma().create(
-        data={"userId": owner_id, "organizationId": "org-test", "name": name, **nodes}
+        data={
+            "userId": owner_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
+            "name": name,
+            **nodes,
+        }
     )
 
 
