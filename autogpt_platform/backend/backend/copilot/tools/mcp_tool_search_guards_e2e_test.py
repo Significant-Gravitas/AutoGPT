@@ -246,11 +246,11 @@ async def test_a_hostile_server_is_bounded_and_marked_as_outside_text(
 
 
 @pytest.mark.parametrize("era", ERAS)
-async def test_a_small_hostile_server_lists_no_name_over_the_cap(
+async def test_a_small_hostile_server_lists_only_names_it_can_show(
     account: Account, era: str
 ):
     server = account.servers[era]
-    server.serve(PLANTED)
+    server.serve(PLANTED + [tool("", "A tool with no name.")])
     response = await DescribeCapabilityTool()._execute(
         account.user_id, make_session(account.user_id), id=server.url
     )
@@ -261,11 +261,32 @@ async def test_a_small_hostile_server_lists_no_name_over_the_cap(
         listed["name"] for listed in PLANTED if len(listed["name"]) <= NAME_MAX_CHARS
     ]
     assert response.message.endswith(
-        " 1 of its 4 tools are outside the names and search (past the first 1000, "
+        " 2 of its 5 tools are outside the names and search (past the first 1000, "
         "or a name over 128 characters); describe_capability with "
         "tool='<exact name>' and run_capability still reach them."
     )
     assert _undeclared_server_text(response) == []
+    assert server.calls == []
+
+
+@pytest.mark.parametrize("era", ERAS)
+async def test_tool_takes_precedence_over_query_and_says_so(account: Account, era: str):
+    server = account.servers[era]
+    server.serve(CATALOG)
+    response = await DescribeCapabilityTool()._execute(
+        account.user_id,
+        make_session(account.user_id),
+        id=server.url,
+        tool="list_projects",
+        query="publish to tiktok",
+    )
+
+    assert isinstance(response, MCPToolsDiscoveredResponse)
+    assert response.listing == "tool"
+    assert [info.name for info in response.tools] == ["list_projects"]
+    assert response.message.endswith(
+        " The query was not used, since tool names one tool."
+    )
     assert server.calls == []
 
 

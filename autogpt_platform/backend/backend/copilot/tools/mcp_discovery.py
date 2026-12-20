@@ -22,6 +22,7 @@ from .mcp_discovery_messages import (
     one_tool_message,
     outside_note,
     partial_note,
+    query_set_aside,
     search_message,
     shortened_note,
     unknown_tool_message,
@@ -86,7 +87,7 @@ async def discovery_response(
         return await _search(tools, searchable, lookup, server_url, session_id, partial)
     if len(tools) > DISCOVERY_MAX_TOOLS:
         return _names(tools, searchable, lookup, server_url, session_id, partial)
-    return _listing(tools, lookup, server_url, session_id, partial)
+    return _listing(tools, searchable, lookup, server_url, session_id, partial)
 
 
 def unknown_tool_hint(
@@ -105,6 +106,7 @@ def unknown_tool_hint(
 
 def _listing(
     tools: Sequence[MCPTool],
+    searchable: list[MCPTool],
     lookup: MCPToolLookup,
     server_url: str,
     session_id: str,
@@ -117,13 +119,13 @@ def _listing(
     # demand from describe_capability(tool=...) or an argument error's hint.
     # Tool count and params-summary length are bounded too — both are
     # server-controlled and would otherwise be unbounded context cost.
-    tool_infos = [_tool_info(t) for t in tools if len(t.name) <= NAME_MAX_CHARS]
+    tool_infos = [_tool_info(t) for t in searchable]
     name, capability_id = _labels(lookup, server_url)
     message = listing_message(
         len(tool_infos), name, capability_id, described=bool(lookup.server_name)
     )
     return MCPToolsDiscoveredResponse(
-        message=message + _notes(tools, _searchable(tools), partial),
+        message=message + _notes(tools, searchable, partial),
         server_url=server_url,
         tools=tool_infos,
         session_id=session_id,
@@ -213,7 +215,9 @@ async def _one_tool(
         description=match.description[:description_cap],
         input_schema=input_schema,
     )
-    message = one_tool_message(lookup.tool, name, capability_id)
+    message = one_tool_message(lookup.tool, name, capability_id) + query_set_aside(
+        lookup.query
+    )
     if info.description != match.description or schema.shortened:
         message += shortened_note(
             lookup.expand,

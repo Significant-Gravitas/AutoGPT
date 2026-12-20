@@ -121,6 +121,13 @@ def one_tool_message(tool: str, name: str, capability_id: str) -> str:
     )
 
 
+def query_set_aside(query: str) -> str:
+    """Said when a lookup names one tool and also carries a query."""
+    if not query.strip():
+        return ""
+    return " The query was not used, since tool names one tool."
+
+
 def shortened_note(expanded: bool, fits_expanded: bool) -> str:
     if expanded:
         return (
