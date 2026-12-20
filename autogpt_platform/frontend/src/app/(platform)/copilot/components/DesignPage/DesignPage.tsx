@@ -7,8 +7,12 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import type { ToolUIPart } from "ai";
-import NextLink from "next/link";
 import { useState } from "react";
+import { ArtifactCard } from "../ArtifactCard/ArtifactCard";
+import {
+  pageArtifactRef,
+  pagesOpenIn,
+} from "../ChatMessagesContainer/pageLinks";
 import { useCopilotChatActions } from "../CopilotChatActionsProvider/useCopilotChatActions";
 import { GenericTool } from "../GenericTool/GenericTool";
 import {
@@ -45,8 +49,9 @@ export function DesignPage({ part, canAct, isCurrentlyStreaming }: Props) {
   const outdated =
     !output.saved &&
     isOutdated(output.page, output.session_id, stored.data?.pages);
-  const opensInPages = Boolean(
-    output.saved && output.page.id && chatSurface !== "share",
+  // A shared chat's viewer can't open the owner's page, so it's drawn here instead.
+  const opensInPanel = Boolean(
+    output.saved && output.page.id && pagesOpenIn(chatSurface),
   );
 
   function send(message: string) {
@@ -69,10 +74,10 @@ export function DesignPage({ part, canAct, isCurrentlyStreaming }: Props) {
       >
         {output.saved ? "Page saved" : "Page preview"}
       </Text>
-      <Page page={output.page} />
-      {output.clipped ? (
+      {opensInPanel ? null : <Page page={output.page} />}
+      {!opensInPanel && output.clipped ? (
         <Text variant="body" tone="secondary">
-          {clippedNote(opensInPages, !output.saved && !outdated)}
+          {clippedNote(!output.saved && !outdated)}
         </Text>
       ) : null}
       {outdated ? (
@@ -81,12 +86,10 @@ export function DesignPage({ part, canAct, isCurrentlyStreaming }: Props) {
           applied.
         </Text>
       ) : null}
-      {opensInPages ? (
-        <NextLink href={`/pages/${output.page.id}`} className="w-fit underline">
-          <Text as="span" variant="body" weight="medium">
-            Open it in Pages
-          </Text>
-        </NextLink>
+      {opensInPanel && output.page.id ? (
+        <ArtifactCard
+          artifact={pageArtifactRef(output.page.id, output.page.title)}
+        />
       ) : !output.saved && !outdated ? (
         <div className="flex gap-2">
           <Button

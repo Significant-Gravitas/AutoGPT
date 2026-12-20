@@ -32,9 +32,19 @@ import {
   MISTAKE_PART_TYPE,
   WORK_CHECK_PART_TYPE,
 } from "../../FeedbackPrompts/helpers";
+import { CopilotChatActionsContext } from "../../CopilotChatActionsProvider/useCopilotChatActions";
 import { InterviewSurfaceContext } from "../InterviewSurfaceContext";
 import { InterviewPlainText } from "./InterviewPlainText";
 import { WorkspaceLink, WorkspaceLinksContext } from "./WorkspaceLink";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
+import {
+  extractPageArtifacts,
+  pageLinkID,
+  pagesOpenIn,
+  resolvePageLinks,
+  unlinkPages,
+} from "../pageLinks";
+import { PageLink } from "./PageLink";
 import { ReasoningCollapse } from "./ReasoningCollapse";
 
 /**
@@ -50,6 +60,9 @@ function WorkspaceMediaImage(props: React.JSX.IntrinsicElements["img"]) {
   const linkedFileID =
     typeof src === "string" ? workspaceLinkFileID(src) : null;
   if (linkedFileID) return <WorkspaceLink fileID={linkedFileID} label={alt} />;
+
+  const linkedPageID = typeof src === "string" ? pageLinkID(src) : null;
+  if (linkedPageID) return <PageLink pageID={linkedPageID} label={alt} />;
 
   if (alt?.startsWith("video:") && typeof src === "string") {
     return (
@@ -96,6 +109,11 @@ function TextWithArtifactCards({
   fileUrlBuilder?: (fileId: string) => string;
   readOnly?: boolean;
 }) {
+  // A shared chat's reader can't open the owner's pages, so a page link is its text.
+  const pagesOpen = pagesOpenIn(
+    useContext(CopilotChatActionsContext)?.chatSurface,
+  );
+  const withPages = useGetFlag(Flag.PAGES) && pagesOpen && !readOnly;
   // Streamdown draws a new text a commit late (it sets it in a transition),
   // which only delays the newest words of a reply that grows. A part that
   // stays mounted while its text is replaced by another would keep the old
@@ -115,14 +133,17 @@ function TextWithArtifactCards({
 
   // A settled part's text never changes, so this only re-runs for the part
   // that is streaming.
-  const artifacts = useMemo(
-    () => extractWorkspaceArtifacts(text, fileUrlBuilder),
-    [text, fileUrlBuilder],
-  );
-  const resolved = useMemo(
-    () => resolveWorkspaceUrls(text, fileUrlBuilder),
-    [text, fileUrlBuilder],
-  );
+  const artifacts = useMemo(() => {
+    const files = extractWorkspaceArtifacts(text, fileUrlBuilder);
+    if (!withPages) return files;
+    return [...files, ...extractPageArtifacts(text)];
+  }, [text, fileUrlBuilder, withPages]);
+  const resolved = useMemo(() => {
+    const withFiles = resolveWorkspaceUrls(text, fileUrlBuilder);
+    if (!pagesOpen) return unlinkPages(withFiles);
+    if (!withPages) return withFiles;
+    return resolvePageLinks(withFiles);
+  }, [text, fileUrlBuilder, withPages, pagesOpen]);
 
   // Text reads first, with the artifact cards trailing.
   return (

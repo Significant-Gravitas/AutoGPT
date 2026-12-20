@@ -3,4 +3,5 @@
 export const CHAT_IMAGE_TOKEN_PREFIXES = {
   credentialMention: "/chat-token/credential-mention/",
   workspaceLink: "/chat-token/workspace-link/",
+  pageLink: "/chat-token/page-link/",
 } as const;

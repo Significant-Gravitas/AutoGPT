@@ -20,9 +20,8 @@ export function parsePageOutput(part: ToolUIPart): PageOutput | null {
 
 /** What the card says when the backend cut a long table short, and where the
  * whole of it is. */
-export function clippedNote(opensInPages: boolean, canApply: boolean) {
+export function clippedNote(canApply: boolean) {
   const lead = "Long tables are shortened in this card.";
-  if (opensInPages) return `${lead} Open it in Pages to see every row.`;
   if (canApply) return `${lead} Apply it to see every row on the page.`;
   return lead;
 }

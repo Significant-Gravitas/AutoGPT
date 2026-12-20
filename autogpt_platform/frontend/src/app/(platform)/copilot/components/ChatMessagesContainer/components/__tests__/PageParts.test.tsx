@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import output from "../../../DesignPage/__tests__/pageOutput.json";
 import { APPLY_MESSAGE, DISCARD_MESSAGE } from "../../../DesignPage/helpers";
 import { CopilotChatActionsProvider } from "../../../CopilotChatActionsProvider/CopilotChatActionsProvider";
+import { useCopilotUIStore } from "../../../../store";
 import type { CopilotChatSurface } from "../../../CopilotChatActionsProvider/useCopilotChatActions";
 import type { MessagePart } from "../../helpers";
 import { ChainMessageParts } from "../ChainMessageParts";
@@ -77,19 +78,24 @@ describe("page preview card", () => {
     expect(onSend).toHaveBeenCalledWith(message);
   });
 
-  it("links a saved page into Pages and offers no buttons", () => {
+  it("shows a saved page as a card that opens it in the panel, with no buttons", () => {
     const page = { ...output.page, id: "page-1", revision: 1 };
     server.use(
       http.get("*/api/pages", () =>
         HttpResponse.json({ pages: [listed("page-1", 1)] }),
       ),
     );
+    useCopilotUIStore.getState().closeArtifactPanel();
     renderParts([pagePart({ output: { ...output, saved: true, page } })]);
 
     expect(screen.getByText("Page saved")).toBeDefined();
+    // The page itself is in the card; drawing it here too showed it twice.
+    expect(screen.queryByText("Pick a keyword to draft.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
-    const link = screen.getByRole("link", { name: "Open it in Pages" });
-    expect(link.getAttribute("href")).toBe("/pages/page-1");
+    fireEvent.click(screen.getByRole("button", { name: "Posts Page" }));
+    expect(
+      useCopilotUIStore.getState().artifactPanel.activeArtifact,
+    ).toMatchObject({ id: "page-1", page: true });
   });
 
   it("says when a long table was shortened, and where every row is", () => {
@@ -102,16 +108,30 @@ describe("page preview card", () => {
     ).toBeDefined();
   });
 
-  it("leaves the link out of a shared chat, whose viewer can't open the page", () => {
+  it("draws a saved page in a shared chat, whose viewer can't open it", () => {
     const page = { ...output.page, id: "page-1", revision: 1 };
+    const reply = {
+      type: "text",
+      text: "See [Competitors](/pages/7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f).",
+    } as unknown as MessagePart;
     renderParts(
-      [pagePart({ output: { ...output, saved: true, page } })],
+      [
+        pagePart({ output: { ...output, saved: true, clipped: true, page } }),
+        reply,
+      ],
       true,
       "share",
     );
 
     expect(screen.getByText("Page saved")).toBeDefined();
+    expect(screen.getByText("Pick a keyword to draft.")).toBeDefined();
+    expect(
+      screen.getByText("Long tables are shortened in this card."),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Posts Page" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Open it in Pages" })).toBeNull();
+    expect(screen.getByText("See Competitors.")).toBeDefined();
+    expect(screen.queryByRole("link", { name: "Competitors" })).toBeNull();
   });
 
   it("refuses to apply a preview of a page that has moved on", async () => {

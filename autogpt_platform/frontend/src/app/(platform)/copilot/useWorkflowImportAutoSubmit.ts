@@ -1,4 +1,7 @@
-import { COPILOT_PROMPT_KEYS } from "@/services/copilot/prompt-handoff";
+import {
+  COPILOT_PROMPT_KEYS,
+  withPromptReference,
+} from "@/services/copilot/prompt-handoff";
 import type { FileUIPart } from "ai";
 import { useEffect, useRef } from "react";
 import { useCopilotUIStore } from "./store";
@@ -13,6 +16,7 @@ function extractPromptFromUrl(): {
   prompt: string;
   autosubmit: boolean;
   filePart?: FileUIPart;
+  reference?: string;
 } | null {
   if (typeof window === "undefined") return null;
 
@@ -25,6 +29,9 @@ function extractPromptFromUrl(): {
     const autosubmit =
       sessionStorage.getItem(COPILOT_PROMPT_KEYS.autosubmit) === "true";
     sessionStorage.removeItem(COPILOT_PROMPT_KEYS.autosubmit);
+    const reference =
+      sessionStorage.getItem(COPILOT_PROMPT_KEYS.reference) ?? undefined;
+    sessionStorage.removeItem(COPILOT_PROMPT_KEYS.reference);
 
     // Check for a pre-uploaded workflow file attached to this import
     let filePart: FileUIPart | undefined;
@@ -58,7 +65,7 @@ function extractPromptFromUrl(): {
       "",
       `${cleanURL.pathname}${cleanURL.search}`,
     );
-    return { prompt: storedPrompt.trim(), autosubmit, filePart };
+    return { prompt: storedPrompt.trim(), autosubmit, filePart, reference };
   }
 
   // Fall back to URL hash (e.g. /copilot#prompt=...)
@@ -115,11 +122,13 @@ export function useWorkflowImportAutoSubmit({
       if (urlPrompt.filePart) {
         setPendingFileParts([urlPrompt.filePart]);
       }
-      void onSend(urlPrompt.prompt).catch(() => {
-        setInitialPrompt(urlPrompt.prompt);
+      void onSend(
+        withPromptReference(urlPrompt.prompt, urlPrompt.reference ?? null),
+      ).catch(() => {
+        setInitialPrompt(urlPrompt.prompt, urlPrompt.reference);
       });
     } else {
-      setInitialPrompt(urlPrompt.prompt);
+      setInitialPrompt(urlPrompt.prompt, urlPrompt.reference);
     }
   });
 }

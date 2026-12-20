@@ -1,5 +1,6 @@
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
 import { isTouchDevice } from "@/lib/platform";
+import { withPromptReference } from "@/services/copilot/prompt-handoff";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { focusComposer } from "./helpers";
 import { useChatDraft } from "./useChatDraft";
@@ -44,7 +45,12 @@ export function useChatInput({
   const isSubmittingRef = useRef(false);
   const isEnqueueingRef = useRef(false);
   const initialPrompt = useCopilotUIStore((s) => s.initialPrompt);
+  const initialPromptReference = useCopilotUIStore(
+    (s) => s.initialPromptReference,
+  );
   const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
+  // Rides on the prefilled prompt's send, so the composer shows only its text.
+  const referenceRef = useRef<string | null>(null);
   const recoveredDraft = useCopilotUIStore((s) => s.recoveredDraft);
   const clearRecoveredDraft = useCopilotUIStore((s) => s.clearRecoveredDraft);
   const notifyMessageSent = useCopilotUIStore((s) => s.notifyMessageSent);
@@ -55,13 +61,20 @@ export function useChatInput({
       // Guided flows always replace the draft — picking "New skill" after
       // "New scheduled task" must swap the prompt, not keep the stale one.
       setValue(initialPrompt);
+      referenceRef.current = initialPromptReference ?? null;
       setInitialPrompt(null);
       // Guided flows can prefill while the composer is already mounted
       // (e.g. from a copilot modal) — put the caret in the input so the
       // draft is immediately editable/sendable.
       if (!isTouchDevice()) focusComposer(inputId);
     },
-    [initialPrompt, setInitialPrompt, inputId, setValue],
+    [
+      initialPrompt,
+      initialPromptReference,
+      setInitialPrompt,
+      inputId,
+      setValue,
+    ],
   );
 
   useEffect(
@@ -98,17 +111,20 @@ export function useChatInput({
 
     isSubmittingRef.current = true;
     setIsSending(true);
+    const reference = referenceRef.current;
+    referenceRef.current = null;
     // Clear eagerly: onSend can resolve only when the whole stream finishes,
     // which would leave the sent text sitting in the composer for the entire
     // turn. On failure the draft is restored (see restoreFailedDraft).
     setValue("");
     dismissKeyboard();
     async function sendAndNotify() {
-      await onSend(trimmedMessage);
+      await onSend(withPromptReference(trimmedMessage, reference));
       notifyMessageSent();
     }
     await sendAndNotify()
       .catch((error) => {
+        referenceRef.current = reference;
         setValue((current) => restoreFailedDraft(current, message));
         toastSendFailure({
           title:
@@ -136,13 +152,16 @@ export function useChatInput({
 
     isEnqueueingRef.current = true;
     setIsEnqueueing(true);
+    const reference = referenceRef.current;
+    referenceRef.current = null;
     setValue("");
     dismissKeyboard();
     async function enqueue(send: NonNullable<Args["onEnqueue"]>) {
-      await send(trimmedMessage);
+      await send(withPromptReference(trimmedMessage, reference));
     }
     await enqueue(onEnqueue)
       .catch((error) => {
+        referenceRef.current = reference;
         setValue((current) => restoreFailedDraft(current, message));
         toastSendFailure({
           title: "Couldn't send message",

@@ -90,7 +90,7 @@ export function ArtifactPanelHeader({
   onModeChange,
 }: Props) {
   const isComputer = mode === "computer" || artifact == null;
-  const isFile = !isComputer && !artifact?.expert;
+  const isFile = !isComputer && !artifact?.expert && !artifact?.page;
   const hasViewControls =
     (showModeSwitch && onModeChange) || (!isComputer && hasSourceToggle);
 
