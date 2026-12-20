@@ -36,8 +36,9 @@ CHECKED_IN_HANDLER = {
 
 # These act on a chat, expert, scheduled chat or webhook they find by id, and
 # check the plan of the organization it is in once they have found it, which
-# may not be the one the request names (ruling 12-20).
-# ``entitlement_architecture_test.py`` keeps new ones off the request's check.
+# may not be the one the request names. ``entitlement_architecture_test.py``
+# keeps new ones off the request's check, and each one listed must refuse for
+# a plan in a row of ``found_by_id_plan_e2e_test.py``.
 CHECKED_AFTER_THE_LOOKUP = {
     "POST /api/chat/sessions/{session_id}/at-reset",
     "POST /api/chat/sessions/{session_id}/desktop",

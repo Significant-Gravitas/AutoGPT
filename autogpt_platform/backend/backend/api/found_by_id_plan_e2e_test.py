@@ -19,6 +19,14 @@ and in their personal one:
   the other one they aren't found (404), never refused for a plan; in their
   own, its plan decides. A legacy scheduled chat with no organization runs in
   the personal one whatever is open, so their own plan decides there.
+- A legacy chat with no organization is checked where its work runs. Its
+  desktop opens with no organization, so their own plan decides, whatever is
+  open. A turn set for the reset runs in the organization open, as a message
+  sent in it does, so that organization's plan decides.
+
+Every route the paywall test lets off the request's check, because it checks
+the plan after its lookup (``CHECKED_AFTER_THE_LOOKUP``), refuses in a row
+here, so a route listed there that checks nothing fails.
 
 Someone their company has suspended, as removing them does before anything
 else, is refused (403) on the chats and webhooks they had there; an expert of
@@ -52,6 +60,10 @@ from backend.api.features.orgs.team_plan_test_support import (
     clean_up,
     make_account,
     make_team_org,
+)
+from backend.api.paywall_routes_test import (
+    CHECKED_AFTER_THE_LOOKUP,
+    _routes_with_a_user,
 )
 from backend.api.rest_api import app
 from backend.copilot.model import create_chat_session
@@ -246,6 +258,22 @@ def _listed_where_open(route: str) -> list[Row]:
     ]
 
 
+def _legacy_chat() -> list[Row]:
+    """A legacy chat with no organization, with the company's organization
+    open. Its desktop opens with no organization, so their own plan decides
+    and refuses. A turn set for the reset runs in the organization open, so
+    the company's plan decides and lets it through."""
+    return [
+        Row(
+            route="chat desktop",
+            lives_in="legacy",
+            open="company",
+            expect=(402, PERSONAL_FROM_THE_COMPANY),
+        ),
+        Row(route="at-reset", lives_in="legacy", open="company", expect=_let("at-reset")),
+    ]
+
+
 def _let(route: str) -> tuple[int, Any]:
     return ROUTES[route].let_through
 
@@ -285,7 +313,22 @@ ROWS = [
     *_found_where_open("expert routine enable"),
     *_listed_where_open("scheduled chat resume"),
     *_listed_where_open("scheduled chat cadence"),
+    *_legacy_chat(),
 ]
+
+
+def _refused_on(listed: str) -> list[Row]:
+    """The rows above in which the route *listed* ("METHOD /path", as the
+    paywall test names it) refuses for a plan (402)."""
+    method = listed.split(" ", 1)[0]
+    served = dict(_routes_with_a_user())[listed]
+    return [
+        row
+        for row in ROWS
+        if row.expect[0] == 402
+        and ROUTES[row.route].method == method
+        and served.path_regex.match(ROUTES[row.route].path.replace("{id}", "x"))
+    ]
 
 
 class World(BaseModel):
@@ -334,9 +377,9 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
 async def world(server: SpinTestServer) -> AsyncIterator[World]:
     """A member with no plan of their own in a company on Business, with a
     chat, an expert and a webhook of theirs in each of the company's
-    organization and their personal one, and a scheduled chat in the
-    company's and a legacy one in none. They work in a second company too,
-    where they have nothing."""
+    organization and their personal one, a legacy chat in none, and a
+    scheduled chat in the company's and a legacy one in none. They work in a
+    second company too, where they have nothing."""
     accounts: list[Account] = []
     scheduled: list[str] = []
     try:
@@ -375,6 +418,9 @@ async def world(server: SpinTestServer) -> AsyncIterator[World]:
             chats[place] = chat.session_id
             experts[place] = await _expert(member, orgs[place], teams[place])
             webhooks[place] = await _webhook(member, orgs[place], teams[place])
+        # A chat from before chats had an organization.
+        legacy_chat = await create_chat_session(member.user_id, dry_run=False)
+        chats["legacy"] = legacy_chat.session_id
         scheduler = get_scheduler_client()
         for place, org_id, team_id in (
             ("company", company, company_team),
@@ -418,7 +464,13 @@ async def test_the_plan_of_the_organization_the_work_is_in_decides(
     """Ruling 12-20, T1: with their personal organization open, a covered
     member is let through on a chat, webhook or expert chat that lives in the
     company's organization; with the company's open, they are refused (402)
-    on one in their personal organization. Every route, both ways."""
+    on one in their personal organization. Every route, both ways, and every
+    route the paywall test lists as checking after its lookup refuses in at
+    least one row."""
+    unrefused = sorted(
+        listed for listed in CHECKED_AFTER_THE_LOOKUP if not _refused_on(listed)
+    )
+    assert not unrefused, f"Give these routes a refusal row here: {unrefused}"
     _signed_in(world.member)
 
     answers = {row.name: await _ask(client, world, row) for row in ROWS}
