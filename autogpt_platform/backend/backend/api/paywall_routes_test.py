@@ -34,6 +34,25 @@ CHECKED_IN_HANDLER = {
     "GET /api/search/global",
 }
 
+# These act on a chat, expert, scheduled chat or webhook they find by id, and
+# check the plan of the organization it is in once they have found it, which
+# may not be the one the request names (ruling 12-20).
+# ``entitlement_architecture_test.py`` keeps new ones off the request's check.
+CHECKED_AFTER_THE_LOOKUP = {
+    "POST /api/chat/sessions/{session_id}/at-reset",
+    "POST /api/chat/sessions/{session_id}/desktop",
+    "POST /api/copilot/sessions/{session_id}/executor/recording/start",
+    "POST /api/experts/{expert_id}/computer/desktop",
+    "POST /api/experts/{expert_id}/credentials",
+    "POST /api/experts/{expert_id}/routines/{routine_id}/enable",
+    "POST /api/experts/{expert_id}/schedules/resume",
+    "PUT /api/experts/{expert_id}/skills",
+    "POST /api/experts/{expert_id}/workflows",
+    "POST /api/integrations/webhooks/{webhook_id}/ping",
+    "POST /api/schedules/followups/{schedule_key}/cadence",
+    "POST /api/schedules/followups/{schedule_key}/resume",
+}
+
 OPEN_WHILE_PAYWALLED = {
     # Signing in and managing the account, its organisations and its links.
     # The paywall offers Delete account, so its routes stay open, and so do
@@ -447,8 +466,6 @@ OPEN_WHILE_PAYWALLED = {
 # One closed route per router, as the client calls it.
 CLOSED_SAMPLES = [
     "GET /api/builder/search",
-    "POST /api/chat/sessions/s-1/at-reset",
-    "POST /api/chat/sessions/s-1/desktop",
     "POST /api/copilot/executors/m-1/directories",
     "POST /api/experts/avatars/generations",
     "POST /api/experts/raise",
@@ -476,7 +493,11 @@ def test_every_route_checks_the_paywall_or_is_listed_open():
     unlisted, checked_but_listed = [], []
     for key, route in _routes_with_a_user():
         checked = _depends_on(route.dependant, enforce_payment_paywall)
-        listed = key in OPEN_WHILE_PAYWALLED or key in CHECKED_IN_HANDLER
+        listed = (
+            key in OPEN_WHILE_PAYWALLED
+            or key in CHECKED_IN_HANDLER
+            or key in CHECKED_AFTER_THE_LOOKUP
+        )
         if checked and listed:
             checked_but_listed.append(key)
         elif not checked and not listed:
@@ -494,8 +515,9 @@ def test_every_route_checks_the_paywall_or_is_listed_open():
 
 def test_the_open_lists_name_only_routes_that_exist():
     served = {key for key, _ in _routes_with_a_user()}
-    assert not (OPEN_WHILE_PAYWALLED | CHECKED_IN_HANDLER) - served
-    assert OPEN_WHILE_PAYWALLED.isdisjoint(CHECKED_IN_HANDLER)
+    listed = (OPEN_WHILE_PAYWALLED, CHECKED_IN_HANDLER, CHECKED_AFTER_THE_LOOKUP)
+    assert not set().union(*listed) - served
+    assert sum(map(len, listed)) == len(set().union(*listed))
 
 
 @asynccontextmanager

@@ -250,6 +250,15 @@ async def query_owner_display_name(org_id: str) -> str | None:
     return (owner.name or "").strip() or None
 
 
+async def query_org_name(org_id: str) -> str | None:
+    """*org_id*'s name, which a refusal for work there shows someone with
+    another organization open, or None when it has none. Read live."""
+    org = await Organization.prisma().find_unique(where={"id": org_id})
+    if org is None:
+        return None
+    return org.name.strip() or None
+
+
 async def _active_owner(org_id: str) -> User | None:
     """The account of *org_id*'s longest-standing active owner."""
     owner = await OrgMember.prisma().find_first(

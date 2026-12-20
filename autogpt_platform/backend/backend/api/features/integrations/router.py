@@ -16,7 +16,11 @@ from typing import (
     get_args,
 )
 
-from autogpt_libs.auth import get_optional_user_id
+from autogpt_libs.auth import (
+    RequestContext,
+    get_optional_user_id,
+    get_request_context,
+)
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from fastapi import (
     APIRouter,
@@ -51,7 +55,11 @@ from backend.copilot.scheduled_chats.reconnect import (
 from backend.data.credential_scope import scope_error
 from backend.data.db import get_database_schema, transaction
 from backend.data.db_accessors import experts_db
-from backend.data.entitlement import enforce_payment_paywall, is_user_paywalled
+from backend.data.entitlement import (
+    enforce_entitlement,
+    enforce_payment_paywall,
+    is_user_paywalled,
+)
 from backend.data.execution import ExecutionTrigger
 from backend.data.graph import NodeModel, get_graph
 from backend.data.includes import AGENT_PRESET_INCLUDE
@@ -1808,13 +1816,14 @@ async def webhook_ingress_generic(
         )
 
 
-@router.post(
-    "/webhooks/{webhook_id}/ping", dependencies=[Depends(enforce_payment_paywall)]
-)
+@router.post("/webhooks/{webhook_id}/ping")
 async def webhook_ping(
     webhook_id: Annotated[str, Path(title="Our ID for the webhook")],
     user_id: Annotated[str, Security(credential_user_id)],  # require auth
+    ctx: Annotated[RequestContext, Security(get_request_context)],
 ):
+    """Ping the webhook. The plan of the organization it was made in decides,
+    whichever one the request names."""
     webhook = await get_webhook(webhook_id)
     if webhook.user_id != user_id:
         # Treat a webhook the caller doesn't own as if it doesn't exist, so this
@@ -1822,6 +1831,9 @@ async def webhook_ping(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Webhook not found"
         )
+    await enforce_entitlement(
+        user_id, webhook.organization_id, name_the_owner=True, on_screen=ctx.org_id
+    )
     async with live_resource_permission_barrier(
         user_id,
         webhook.organization_id,

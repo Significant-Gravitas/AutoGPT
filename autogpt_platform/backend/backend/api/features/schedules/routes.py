@@ -29,7 +29,7 @@ from backend.api.live_auth import resolve_write_team_id as _resolve_write_team_i
 from backend.copilot.scheduled_chats import cadence_service, forget
 from backend.copilot.scheduled_chats import service as scheduled_chats
 from backend.data import graph as graph_db
-from backend.data.entitlement import enforce_payment_paywall
+from backend.data.entitlement import enforce_entitlement, enforce_payment_paywall
 from backend.data.grants import resolve_graph_grant
 from backend.data.onboarding import OnboardingStep, complete_onboarding_step
 from backend.data.personal_scope import canonical_personal_scope
@@ -367,7 +367,6 @@ async def list_paused_scheduled_chats(
 
 
 @router.post(
-    dependencies=[Depends(enforce_payment_paywall)],
     path="/schedules/followups/{schedule_key}/resume",
     summary="Resume a scheduled chat paused after failing the same way",
     operation_id="resumeScheduledChat",
@@ -391,6 +390,7 @@ async def resume_scheduled_chat(
             detail="This scheduled chat is not paused.",
         )
     organization_id, team_id = scope
+    await _admit_scheduled_chat(user_id, organization_id, ctx)
     async with live_resource_access_barrier(
         user_id, organization_id, team_id, "create"
     ) as allowed:
@@ -440,7 +440,6 @@ async def get_scheduled_chat_cadence(
 
 
 @router.post(
-    dependencies=[Depends(enforce_payment_paywall)],
     path="/schedules/followups/{schedule_key}/cadence",
     summary="Run a scheduled chat less often",
     operation_id="setScheduledChatCadence",
@@ -464,6 +463,7 @@ async def set_scheduled_chat_cadence(
             cadence_service.CadenceNotFound(schedule_key), schedule_key
         )
     organization_id, team_id = scope
+    await _admit_scheduled_chat(user_id, organization_id, ctx)
     async with live_resource_access_barrier(
         user_id, organization_id, team_id, "create"
     ) as allowed:
@@ -473,6 +473,18 @@ async def set_scheduled_chat_cadence(
             return await cadence_service.set_cadence(user_id, schedule_key, body.cron)
         except Exception as e:
             raise _cadence_error(e, schedule_key) from e
+
+
+async def _admit_scheduled_chat(
+    user_id: str, organization_id: str | None, ctx: RequestContext
+) -> None:
+    """The plan of the organization a scheduled chat runs in decides whether
+    it may be resumed or changed, whichever one the request names: a legacy
+    one with none runs in the person's personal organization, so their own
+    plan decides."""
+    await enforce_entitlement(
+        user_id, organization_id, name_the_owner=True, on_screen=ctx.org_id
+    )
 
 
 def _cadence_error(error: Exception, schedule_key: str) -> HTTPException:

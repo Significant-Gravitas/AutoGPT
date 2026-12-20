@@ -5638,7 +5638,7 @@
       "post": {
         "tags": ["v2", "chat", "chat"],
         "summary": "Schedule turn at budget reset",
-        "description": "Resume the chat's paused task, or send a message, when the budget resets.\n\nIt fires just after the exhausted window that refills last. A chat has\nat most one of each: a resume set again replaces the earlier one, and a\nsend joins the message already waiting, so nothing written meanwhile is\nlost. Sending a message in the chat cancels a pending resume.",
+        "description": "Resume the chat's paused task, or send a message, when the budget resets.\n\nIt fires just after the exhausted window that refills last. A chat has\nat most one of each: a resume set again replaces the earlier one, and a\nsend joins the message already waiting, so nothing written meanwhile is\nlost. Sending a message in the chat cancels a pending resume. The plan of\nthe organization the turn runs in decides, whichever one the request\nnames.",
         "operationId": "postV2Schedule turn at budget reset",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -5668,6 +5668,9 @@
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "402": {
+            "description": "The plan of the organization the turn runs in"
           },
           "404": { "description": "Session not found, or not writable" },
           "409": {
@@ -5985,7 +5988,7 @@
       "post": {
         "tags": ["v2", "chat", "chat"],
         "summary": "Start Session Desktop",
-        "description": "Start or resume the desktop behind this chat and return its live stream.\n\nSame box the ``start_desktop`` tool uses from inside a turn, so the side\npanel and the model always look at one screen.",
+        "description": "Start or resume the desktop behind this chat and return its live stream.\n\nSame box the ``start_desktop`` tool uses from inside a turn, so the side\npanel and the model always look at one screen. The plan of the\norganization the chat runs in decides, whichever one the request names.",
         "operationId": "postV2StartSessionDesktop",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -6007,6 +6010,9 @@
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "402": {
+            "description": "The plan of the organization the chat runs in"
           },
           "404": { "description": "Session not found or access denied" },
           "409": {
@@ -7174,7 +7180,7 @@
       "post": {
         "tags": ["experimental", "local-executor", "copilot"],
         "summary": "Start Session Recording",
-        "description": "Request native shim consent, then start recording without exposing its token.",
+        "description": "Request native shim consent, then start recording without exposing its\ntoken. A paid feature of the chat: the plan of the organization the chat\nruns in decides, whichever one the request names.",
         "operationId": "postExperimentalStartSessionRecording",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -9621,6 +9627,9 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "402": {
+            "description": "The plan of the organization the expert is in"
+          },
           "404": { "description": "Expert not found" },
           "422": {
             "description": "Validation Error",
@@ -9723,6 +9732,9 @@
           "400": { "description": "Unknown credential" },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "402": {
+            "description": "The plan of the organization the expert is in"
           },
           "404": { "description": "Expert not found" },
           "422": {
@@ -10141,7 +10153,7 @@
       "post": {
         "tags": ["v2", "experts", "experts", "private"],
         "summary": "Enable Expert Routine",
-        "description": "Switch a routine back on as it was last set up.",
+        "description": "Switch a routine back on as it was last set up. The plan of the\norganization the expert was hired into decides, whichever one the request\nnames.",
         "operationId": "enable_expert_routine",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -10172,6 +10184,9 @@
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "402": {
+            "description": "The plan of the organization the expert is in"
           },
           "404": { "description": "Expert or routine not found" },
           "409": { "description": "It has questions to answer first, in chat" },
@@ -10305,6 +10320,9 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "402": {
+            "description": "The plan of the organization the expert is in"
+          },
           "404": { "description": "Expert not found" },
           "422": {
             "description": "Validation Error",
@@ -10353,6 +10371,9 @@
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "402": {
+            "description": "The plan of the organization the expert is in"
           },
           "404": { "description": "Expert or skill not found" },
           "422": {
@@ -10447,6 +10468,9 @@
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "402": {
+            "description": "The plan of the organization the expert is in"
           },
           "404": { "description": "Expert or workflow not found" },
           "422": {
@@ -12119,6 +12143,7 @@
       "post": {
         "tags": ["v1", "integrations"],
         "summary": "Webhook Ping",
+        "description": "Ping the webhook. The plan of the organization it was made in decides,\nwhichever one the request names.",
         "operationId": "postV1WebhookPing",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [

@@ -47,7 +47,10 @@ from backend.api.features.experts.models import (
     validate_avatar_url,
 )
 from backend.api.features.experts.reset import ExpertResetResult
-from backend.api.features.experts.tenancy import require_expert_request_scope
+from backend.api.features.experts.tenancy import (
+    expert_paid_for,
+    require_expert_request_scope,
+)
 from backend.blocks.desktop._api import DesktopStream
 from backend.copilot.computer import (
     ComputerInfo,
@@ -478,9 +481,9 @@ async def get_expert_computer(
 
 @router.post(
     "/{expert_id}/computer/desktop",
-    dependencies=[Depends(enforce_payment_paywall)],
     operation_id="postV2StartExpertDesktop",
     responses={
+        402: {"description": "The plan of the organization the expert is in"},
         404: {"description": "Expert not found"},
         429: {"description": "Usage allowance spent, or too many sandboxes running"},
         502: {"description": "The desktop could not be started"},
@@ -497,11 +500,7 @@ async def start_expert_desktop(
     This is the same box the expert's next ``start_desktop`` turn reconnects
     to, so what the user does here is what the expert sees.
     """
-    expert = await experts_db.get_expert(user_id, expert_id, include_workflows=False)
-    if expert is None:
-        raise fastapi.HTTPException(
-            status_code=404, detail=f"Expert {expert_id} not found"
-        )
+    expert = await expert_paid_for(user_id, expert_id, ctx)
     api_key = ChatConfig().active_e2b_api_key
     if not api_key:
         raise fastapi.HTTPException(
@@ -555,9 +554,9 @@ async def list_expert_credentials(
 
 @router.post(
     "/{expert_id}/credentials",
-    dependencies=[Depends(enforce_payment_paywall)],
     operation_id="grant_expert_credentials",
     responses={
+        402: {"description": "The plan of the organization the expert is in"},
         404: {"description": "Expert not found"},
         400: {"description": "Unknown credential"},
     },
@@ -568,6 +567,7 @@ async def grant_expert_credentials(
     user_id: str = Security(autogpt_auth_lib.get_user_id),
     ctx: RequestContext = Security(get_request_context),
 ) -> list[ExpertCredentialRef]:
+    await expert_paid_for(user_id, expert_id, ctx)
     try:
         return await expert_credentials.grant_expert_credentials(
             user_id, expert_id, request.credential_ids
@@ -616,9 +616,9 @@ async def update_expert_soul(
 
 @router.put(
     "/{expert_id}/skills",
-    dependencies=[Depends(enforce_payment_paywall)],
     operation_id="update_expert_skills",
     responses={
+        402: {"description": "The plan of the organization the expert is in"},
         400: {"description": "A marketplace skill is both attached and removed"},
         404: {"description": "Expert or skill not found"},
     },
@@ -629,6 +629,7 @@ async def update_expert_skills(
     user_id: str = Security(autogpt_auth_lib.get_user_id),
     ctx: RequestContext = Security(get_request_context),
 ) -> Expert:
+    await expert_paid_for(user_id, expert_id, ctx)
     try:
         return await experts_db.update_skills(
             user_id,
@@ -717,9 +718,11 @@ async def update_expert_mode(
 
 @router.post(
     "/{expert_id}/workflows",
-    dependencies=[Depends(enforce_payment_paywall)],
     operation_id="install_expert_workflow",
-    responses={404: {"description": "Expert or workflow not found"}},
+    responses={
+        402: {"description": "The plan of the organization the expert is in"},
+        404: {"description": "Expert or workflow not found"},
+    },
 )
 async def install_expert_workflow(
     expert_id: str,
@@ -727,6 +730,7 @@ async def install_expert_workflow(
     user_id: str = Security(autogpt_auth_lib.get_user_id),
     ctx: RequestContext = Security(get_request_context),
 ) -> ExpertWorkflowRef:
+    await expert_paid_for(user_id, expert_id, ctx)
     try:
         return await experts_db.install_workflow(
             user_id,
@@ -784,9 +788,11 @@ async def get_expert_detach_preview(
 
 @router.post(
     "/{expert_id}/schedules/resume",
-    dependencies=[Depends(enforce_payment_paywall)],
     operation_id="resume_expert_schedules",
-    responses={404: {"description": "Expert not found"}},
+    responses={
+        402: {"description": "The plan of the organization the expert is in"},
+        404: {"description": "Expert not found"},
+    },
 )
 async def resume_expert_schedules(
     expert_id: str,
@@ -794,6 +800,7 @@ async def resume_expert_schedules(
     ctx: RequestContext = Security(get_request_context),
 ) -> Expert:
     """One-click reversal of a budget/archive pause."""
+    await expert_paid_for(user_id, expert_id, ctx)
     resumed = await scheduling.resume_expert_schedules(user_id, expert_id)
     if not resumed:
         raise fastapi.HTTPException(status_code=404, detail="Expert not found")

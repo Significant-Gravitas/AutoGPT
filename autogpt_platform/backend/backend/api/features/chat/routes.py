@@ -12,7 +12,6 @@ from uuid import UUID, uuid4
 from autogpt_libs import auth
 from fastapi import (
     APIRouter,
-    Depends,
     HTTPException,
     Query,
     Request,
@@ -31,7 +30,7 @@ from pydantic import (
 from redis.exceptions import RedisClusterException, RedisError
 
 from backend.api.credential_scope import credential_user_id
-from backend.api.features.chat.admission import admit_chat_turn
+from backend.api.features.chat.admission import admit_chat_action, admit_chat_turn
 from backend.api.features.chat.local_create_lock import client_named_local_create
 from backend.api.features.chat.removed_chat import (
     CHAT_REMOVED_RESPONSE,
@@ -255,7 +254,7 @@ from backend.data.db_accessors import (
     credit_db,
     require_exact_chat_session_scope,
 )
-from backend.data.entitlement import enforce_payment_paywall, is_user_paywalled
+from backend.data.entitlement import is_user_paywalled
 from backend.data.entitlement_limits import (
     check_rate_limit,
     get_global_rate_limits,
@@ -1678,13 +1677,16 @@ async def create_session(
     llm_auth_provider, llm_credential_id = route
 
     # A private expert's chat runs in the organization the expert was hired
-    # into.
+    # into, so that one's plan decides, as for every message after it,
+    # whichever organization the request names. Decision taken at the
+    # default, the owner's call (ruling 12-20): asking the person's own plan
+    # instead would refuse a member whom only their company's plan covers.
     await admit_chat_turn(
         user_id,
         expert.organization_id if expert is not None else ctx.org_id,
         route=llm_auth_provider,
         action="start chats",
-        expert=expert is not None,
+        on_screen=ctx.org_id,
     )
 
     logger.info(
@@ -1818,8 +1820,9 @@ async def get_session_computer(
 
 @router.post(
     "/sessions/{session_id}/desktop",
-    dependencies=[Security(auth.requires_user), Depends(enforce_payment_paywall)],
+    dependencies=[Security(auth.requires_user)],
     responses={
+        402: {"description": "The plan of the organization the chat runs in"},
         404: {"description": "Session not found or access denied"},
         409: {"description": "The chat runs on a Local PC, not in a cloud box"},
         429: {"description": "Usage allowance spent, or too many sandboxes running"},
@@ -1830,16 +1833,19 @@ async def get_session_computer(
 async def start_session_desktop(
     session_id: str,
     user_id: Annotated[str, Security(auth.get_user_id)],
+    ctx: Annotated[auth.RequestContext, Security(auth.get_request_context)],
 ) -> DesktopStream:
     """Start or resume the desktop behind this chat and return its live stream.
 
     Same box the ``start_desktop`` tool uses from inside a turn, so the side
-    panel and the model always look at one screen.
+    panel and the model always look at one screen. The plan of the
+    organization the chat runs in decides, whichever one the request names.
     """
     # Same gate as a turn: an archived expert's chat must not resurrect the
     # expert's box (the archive already killed it, and nothing would kill
     # the new one).
     session = await _validate_and_get_writable_session(session_id, user_id)
+    await admit_chat_action(user_id, session.organization_id, on_screen=ctx.org_id)
     # A Local PC chat's commands run on the user's computer; a cloud box here
     # would be a second machine the panel calls the chat's own.
     if session.metadata.execution_target.kind == "local":

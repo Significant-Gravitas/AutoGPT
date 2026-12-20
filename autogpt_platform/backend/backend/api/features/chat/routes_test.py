@@ -3995,7 +3995,7 @@ def test_create_session_looks_the_expert_up_alongside_the_connection(
     would never finish."""
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
     barrier: dict = {"started": 0, "event": None}
@@ -8136,7 +8136,7 @@ def _interview_follow_up(
         return_value=InterviewTurnPlan(reply=3),
     )
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
     return SimpleNamespace(
@@ -8314,7 +8314,7 @@ def test_a_follow_up_queued_in_an_interview_is_admitted_by_the_interview(
         return_value=InterviewTurnPlan(reply=3),
     )
     paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
