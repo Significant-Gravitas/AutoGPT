@@ -89,8 +89,8 @@ async def get_usage_status(
 ) -> CoPilotUsageStatus:
     """``rate_limit.get_usage_status`` for work in *org_id*.
 
-    A team organization's counters can't be reset with credits (the reset
-    route refuses there), so the status offers no reset in one.
+    A team organization's counters aren't reset with credits, so the status
+    offers no reset in one.
     """
     team_org_id = await team_org_id_for(org_id)
     return await rate_limit.get_usage_status(

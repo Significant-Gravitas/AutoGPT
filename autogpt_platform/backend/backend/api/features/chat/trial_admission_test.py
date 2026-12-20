@@ -25,13 +25,8 @@ from backend.copilot.briefing import scheduling as briefing_scheduling
 from backend.copilot.model import ChatSession
 from backend.copilot.pending_message_helpers import StreamRegistryUnavailable
 from backend.copilot.rate_limit import SubscriptionTier, UserPaywalledError
-from backend.data import entitlement
-from backend.data.org_plan import OrgPlanSnapshot
 from backend.data.subscription_trial import TrialState
 
-# Kept before the API suite's autouse fixture swaps in a paywall that lets
-# every user through.
-_REAL_IS_USER_PAYWALLED = rate_limit.is_user_paywalled
 _WATCHDOG_SECONDS = 30
 
 app = fastapi.FastAPI()
@@ -102,14 +97,8 @@ def account(
     mocker: pytest_mock.MockerFixture, test_user_id: str, real_entitlement
 ) -> RouteTrialAccount:
     account = RouteTrialAccount(test_user_id)
-    mocker.patch.object(rate_limit, "is_user_paywalled", _REAL_IS_USER_PAYWALLED)
-
-    # The request's organization is the user's personal one, whose plan is the
-    # user's own; the route's paywall reads go through the real entitlement.
-    async def personal_org(org_id: str) -> OrgPlanSnapshot:
-        return OrgPlanSnapshot(org_id=org_id, exists=True, is_personal=True)
-
-    mocker.patch.object(entitlement, "get_org_plan_snapshot", new=personal_org)
+    # The route asks the real entitlement with the person only, so it reads
+    # their own plan and no organization's.
     mocker.patch.object(
         rate_limit, "_fetch_user_tier", AsyncMock(side_effect=account.read_tier)
     )

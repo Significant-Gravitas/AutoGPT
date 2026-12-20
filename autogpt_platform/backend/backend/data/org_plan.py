@@ -1,14 +1,14 @@
 """A team organization's plan, as the entitlement check reads it.
 
 Sales invoices a customer outside the product, then an AutoGPT admin sets the
-organization's plan (``org_plan_admin.py``). The plan is the organization's
+organization's plan. The plan is the organization's
 ``OrganizationSubscription`` row: ``planTier``, ``status``, and the typed
 ``seats``, ``endsAt`` and ``note`` columns. It counts only while ``status`` is
 ``active`` and ``endsAt``, plus the installation's grace days
 (``ORG_PLAN_GRACE_DAYS``, 0 by default), has not passed. Past that the plan
 has ended and the organization is read-only until an admin extends or
-replaces it (``org_plan_status.py``). ``seats`` caps the organization's
-active members plus its pending invitations (``org_seats.py``).
+replaces it. ``seats`` caps the organization's active members plus its
+pending invitations.
 
 Every process reads the same snapshot: the shared cache first, then the
 database or the DatabaseManager. An admin's write drops the snapshot at once;
@@ -113,9 +113,9 @@ class OrgPlanSnapshot(BaseModel):
     def ended_plan(self, now: datetime | None = None) -> OrgPlan | None:
         """The plan that makes this organization read-only: a live team
         organization's plan, past its end date and grace days
-        (:meth:`OrgPlan.has_ended`). The one plan-ended predicate: the
-        banner (``org_plan_status``) and every gate (``entitlement``) ask
-        it, each only with payments on, so they can't disagree."""
+        (:meth:`OrgPlan.has_ended`). The one plan-ended predicate: every
+        gate (``entitlement``) asks it, only with payments on, so no two
+        can disagree."""
         plan = self.team_plan()
         return plan if plan is not None and plan.has_ended(now) else None
 

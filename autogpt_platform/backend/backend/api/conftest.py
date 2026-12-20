@@ -26,8 +26,8 @@ from backend.data.user import is_user_refused as _REAL_IS_USER_REFUSED
 from backend.executor import direct_block_execution, direct_block_run_parent
 from backend.util import posthog_client
 
-# The one check every paywall asks (``backend.data.entitlement``), and the
-# modules that call it by name.
+# The one check every paywall asks. Every caller reaches it through
+# ``backend.data.entitlement``, so patching it there covers them all.
 _PAYWALL_CHECK_SITES = ("backend.data.entitlement.paywall_reason",)
 
 _REAL_PAYWALL_REASON = entitlement.paywall_reason
