@@ -81,7 +81,9 @@ async def _organization(member: str) -> str:
     return org.id
 
 
-async def _folder(user_id: str, organization_id: str | None = None) -> str:
+async def _folder(user_id: str, organization_id: str = "org-a") -> str:
+    """A folder of the user's, in the org `_agent`'s entries are in unless
+    another is named: every folder carries an organization."""
     folder = await LibraryFolder.prisma().create(
         data={
             "userId": user_id,
