@@ -82,6 +82,7 @@ async def test_each_review_committed_during_a_sync_rings_with_the_queue_size(
 async def _add_review(user_id: str, session_id: str, name: str) -> None:
     await PendingHumanReview.prisma().create(
         data={
+            "organizationId": "org-test",
             "nodeExecId": f"{session_id}-{name}",
             "userId": user_id,
             "chatSessionId": session_id,

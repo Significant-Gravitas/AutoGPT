@@ -21,6 +21,7 @@ from backend.api.features.library.exceptions import (
     FolderAlreadyExistsError,
     FolderValidationError,
 )
+from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 from backend.util.text_limits import MAX_NAME_LENGTH
@@ -102,9 +103,14 @@ async def test_a_user_at_the_folder_cap_cannot_create_another(
     server: SpinTestServer, caplog: pytest.LogCaptureFixture
 ):
     user_id = await _user()
+    organization_id = await _personal_org(user_id)
     await prisma.models.LibraryFolder.prisma().create_many(
         data=[
-            {"name": f"Folder {i}", "userId": user_id}
+            {
+                "name": f"Folder {i}",
+                "userId": user_id,
+                "organizationId": organization_id,
+            }
             for i in range(db.MAX_FOLDERS_PER_USER)
         ]
     )
@@ -292,11 +298,23 @@ def _limit_hit(caplog: pytest.LogCaptureFixture) -> logging.LogRecord:
 
 async def _store_chain(user_id: str, depth: int) -> str:
     """Nest ``depth`` folders straight in the table, as rows from before the cap."""
+    organization_id = await _personal_org(user_id)
     parent_id: str | None = None
     for level in range(depth):
         row = await prisma.models.LibraryFolder.prisma().create(
-            data={"name": f"Level {level}", "userId": user_id, "parentId": parent_id}
+            data={
+                "name": f"Level {level}",
+                "userId": user_id,
+                "organizationId": organization_id,
+                "parentId": parent_id,
+            }
         )
         parent_id = row.id
     assert parent_id
     return parent_id
+
+
+async def _personal_org(user_id: str) -> str:
+    """The org a folder the user makes without naming one is stored in."""
+    organization_id, _ = await tenancy_for_new_row(user_id, None)
+    return organization_id
