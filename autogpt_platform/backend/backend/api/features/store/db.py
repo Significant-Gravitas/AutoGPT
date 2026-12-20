@@ -2586,6 +2586,7 @@ async def _approve_sub_agent(
     # arrives while we wait can satisfy the dependency if already approved,
     # but its standalone listing was never part of this review.
     original_match = matching_versions[0] if matching_versions else None
+    seen_versions = {v.id for v in (listing.Versions or [])} if listing else set()
     if original_match is None:
         await _lock_submission_version(tx, sub_graph.id)
         listing, matching_versions = await _sub_agent_listing(
@@ -2651,10 +2652,12 @@ async def _approve_sub_agent(
             )
         return
 
-    # A matching submission appeared while this review waited. Publishing it
-    # or creating a separate approval would make unreviewed work executable.
-    # Roll the parent verdict back and use the existing review-conflict response.
-    if matching_versions:
+    # A creator can submit a different graph revision under the same listing.
+    # Do not append a hidden approval over a submission that arrived while
+    # waiting for the lock. An exact approval was already reused above.
+    if matching_versions or any(
+        v.id not in seen_versions for v in listing.Versions or []
+    ):
         raise ConflictError(
             f"The submission for sub-workflow #{sub_graph.id} v{sub_graph.version} "
             "changed during review. Refresh the listing before retrying."

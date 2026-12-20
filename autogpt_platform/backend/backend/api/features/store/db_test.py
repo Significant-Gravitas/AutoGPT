@@ -2269,6 +2269,33 @@ async def test_approval_copies_only_valid_recommended_schedules(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("first_listing", [True, False])
+async def test_parent_does_not_publish_over_a_different_new_revision(
+    mocker, first_listing
+):
+    graph = mocker.Mock(id="child", version=1)
+    original = None if first_listing else mocker.Mock(Versions=[])
+    pending = mocker.Mock(
+        id="new",
+        agentGraphVersion=2,
+        submissionStatus=prisma.enums.SubmissionStatus.PENDING,
+    )
+    listing = mocker.Mock(id="listing", Versions=[pending])
+    mocker.patch.object(db, "_lock_submission_version", new=AsyncMock())
+    mocker.patch.object(
+        db,
+        "_sub_agent_listing",
+        new=AsyncMock(side_effect=[(original, []), (listing, [])]),
+    )
+    versions = mocker.patch.object(prisma.models.StoreListingVersion, "prisma")
+    with pytest.raises(ConflictError, match="changed during review"):
+        await db._approve_sub_agent(
+            mocker.MagicMock(), graph, "parent", 1, "user", "org"
+        )
+    versions.assert_not_called()
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_dependency_conflict_stops_the_parent_review(mocker, review_mocks):
     graph = review_mocks.version.AgentGraph
     children = [
