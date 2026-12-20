@@ -1255,6 +1255,18 @@ async def delete_store_submission_or_raise(
                 )
 
 
+async def _lock_submission_version(tx: prisma.Prisma, graph_id: str) -> None:
+    """Serialize version allocation even before the first listing exists.
+
+    Lock only the writers choosing a number. An install of the live version
+    can still take its share locks on the listing and version.
+    """
+    await tx.execute_raw(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        f"workflow-submissions:{graph_id}",
+    )
+
+
 async def create_store_submission(
     user_id: str,
     graph_id: str,
@@ -1433,6 +1445,7 @@ async def create_store_submission(
                 raise NotFoundError("Agent composition changed during submission")
             graph = locked_graph
             tx = await stack.enter_async_context(transaction())
+            await _lock_submission_version(tx, graph_id)
 
             # Take the insert's foreign-key lock before touching the pending version.
             # A concurrent withdrawal also locks the listing before the version.
@@ -2529,6 +2542,29 @@ async def _publish_live_creator_avatar(
         return profile
 
 
+async def _sub_agent_listing(
+    tx: prisma.Prisma, sub_graph: prisma.models.AgentGraph, user_id: str
+) -> tuple[prisma.models.StoreListing | None, list[prisma.models.StoreListingVersion]]:
+    listing = await prisma.models.StoreListing.prisma(tx).find_first(
+        where={"agentGraphId": sub_graph.id, "isDeleted": False},
+        include={"Versions": True},
+    )
+    if not listing:
+        return None, []
+    if not _owns_listing(listing, user_id, None):
+        raise PreconditionFailed(
+            f"Sub-workflow #{sub_graph.id} is listed in the Marketplace by "
+            "another creator; it cannot be approved as part of this workflow"
+        )
+    return listing, [
+        v
+        for v in listing.Versions or []
+        if not v.isDeleted
+        and v.agentGraphId == sub_graph.id
+        and v.agentGraphVersion == sub_graph.version
+    ]
+
+
 async def _approve_sub_agent(
     tx,
     sub_graph: prisma.models.AgentGraph,
@@ -2543,17 +2579,15 @@ async def _approve_sub_agent(
     """
     heading = f"Sub-agent of {main_agent_name} v{main_agent_graph_version}"
 
-    # Find existing listing for this sub-agent
-    listing = await prisma.models.StoreListing.prisma(tx).find_first(
-        where={"agentGraphId": sub_graph.id, "isDeleted": False},
-        include={"Versions": True},
+    listing, matching_versions = await _sub_agent_listing(
+        tx, sub_graph, main_agent_user_id
     )
-
-    # A listing belongs to its creator: never withdraw or extend another's.
-    if listing and not _owns_listing(listing, main_agent_user_id, None):
-        raise PreconditionFailed(
-            f"Sub-workflow #{sub_graph.id} is listed in the Marketplace by "
-            "another creator; it cannot be approved as part of this workflow"
+    if not matching_versions:
+        # Only a missing version needs allocation. A creator or another
+        # parent may have supplied it while we waited, even on a first listing.
+        await _lock_submission_version(tx, sub_graph.id)
+        listing, matching_versions = await _sub_agent_listing(
+            tx, sub_graph, main_agent_user_id
         )
 
     # Early return: Create new listing if none exists
@@ -2576,13 +2610,6 @@ async def _approve_sub_agent(
         )
         return
 
-    matching_versions = [
-        v
-        for v in listing.Versions or []
-        if not v.isDeleted
-        and v.agentGraphId == sub_graph.id
-        and v.agentGraphVersion == sub_graph.version
-    ]
     # Several submissions can refer to the same workflow version. Any existing
     # approval satisfies the dependency, including one for a hidden listing.
     if any(
