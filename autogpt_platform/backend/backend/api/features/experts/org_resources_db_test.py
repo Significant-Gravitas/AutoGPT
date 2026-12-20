@@ -78,7 +78,7 @@ async def organizations(mocker, tmp_path):
     strict=True,
     raises=UniqueViolationError,
     reason="An old key, one per person from before organizations, stays until "
-    "release 2 drops it (data_steps/20261219150000_data_step_3).",
+    "data step 3 drops it (data_steps/20261219150000_data_step_3).",
 )
 async def test_same_template_hires_and_rehires_are_independent(organizations, mocker):
     user, (personal, denton, _) = organizations
@@ -160,7 +160,7 @@ async def test_same_template_hires_and_rehires_are_independent(organizations, mo
     strict=True,
     raises=UniqueViolationError,
     reason="An old key, one per person from before organizations, stays until "
-    "release 2 drops it (data_steps/20261219150000_data_step_3).",
+    "data step 3 drops it (data_steps/20261219150000_data_step_3).",
 )
 async def test_skills_package_cache_history_and_delete_are_org_scoped(organizations):
     user, (personal, denton, reviewer) = organizations
@@ -288,7 +288,7 @@ async def test_legacy_packages_and_history_stay_in_original_personal_org(organiz
             "SELECT tgenabled FROM pg_trigger"
             " WHERE tgname = 'enforce_workspace_artifact_scope'"
         )
-        # Back on wherever it is (data step 4 adds it, in release 2).
+        # Back on wherever it is (data step 4 adds it).
         assert all(row["tgenabled"] == "O" for row in trigger)
         untouched = await prisma.skillhead.find_first(where={"userId": bystander.id})
         assert untouched is not None
@@ -310,7 +310,7 @@ _BACKFILL = sql_statements(
         "20261219150000_data_step_3",
     )
 )
-# The guard comes with data step 4, in release 2: toggled only where it is.
+# The guard comes with data step 4: toggled only where it is.
 _WORKSPACE_FILE_GUARD = """
 DO $$
 BEGIN
@@ -365,7 +365,7 @@ def _top_level(sql: str) -> str:
     strict=True,
     raises=UniqueViolationError,
     reason="An old key, one per person from before organizations, stays until "
-    "release 2 drops it (data_steps/20261219150000_data_step_3).",
+    "data step 3 drops it (data_steps/20261219150000_data_step_3).",
 )
 async def test_learning_selection_and_owner_actions_stay_in_saved_org(organizations):
     user, (personal, denton, _) = organizations

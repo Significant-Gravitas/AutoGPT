@@ -15,6 +15,7 @@ import pytest
 import pytest_asyncio
 import pytest_mock
 from prisma.enums import ContentType, OwnerType
+from prisma.errors import UniqueViolationError
 from pydantic import BaseModel
 
 from backend.api.external.v2.app import v2_app
@@ -84,6 +85,12 @@ async def v2(world: World) -> AsyncIterator[httpx.AsyncClient]:
         yield client
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=UniqueViolationError,
+    reason="One person's entry for a version in three places needs data step "
+    "3 to drop the old per-person key (data_steps/20261219150000_data_step_3).",
+)
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     ("key", "places"),

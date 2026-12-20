@@ -254,7 +254,7 @@ async def _apply_backfill(db: Prisma) -> None:
             await db.execute_raw(_WORKSPACE_FILE_GUARD.format("ENABLE"))
 
 
-# The guard comes with data step 4, in release 2: toggled only where it is.
+# The guard comes with data step 4: toggled only where it is.
 _WORKSPACE_FILE_GUARD = """
 DO $$
 BEGIN

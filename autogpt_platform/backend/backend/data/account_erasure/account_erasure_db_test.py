@@ -251,9 +251,12 @@ async def _uses(other_id: str, graph, creator_id: str) -> None:
     creator = await prisma.models.Profile.prisma().find_unique_or_raise(
         where={"userId": creator_id}
     )
+    # In their own library: their personal organization's default team.
+    organization_id, team_id = await tenancy_for_new_row(other_id, None)
     await prisma.models.LibraryAgent.prisma().create(
         data={
-            "organizationId": "org-test",
+            "organizationId": organization_id,
+            "teamId": team_id,
             "userId": other_id,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
@@ -262,7 +265,8 @@ async def _uses(other_id: str, graph, creator_id: str) -> None:
     )
     await prisma.models.AgentGraphExecution.prisma().create(
         data={
-            "organizationId": "org-test",
+            "organizationId": organization_id,
+            "teamId": team_id,
             "userId": other_id,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,

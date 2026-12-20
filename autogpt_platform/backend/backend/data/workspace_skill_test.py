@@ -12,7 +12,11 @@ from prisma.errors import UniqueViolationError
 
 from backend.data import db
 from backend.data.skill_capacity import MAX_SKILLS_PER_EXPERT, SkillLimitError
-from backend.data.workspace import WorkspaceFile, rename_workspace_file
+from backend.data.workspace import (
+    WorkspaceFile,
+    rename_workspace_file,
+    workspace_scope_key,
+)
 from backend.data.workspace_skill import (
     WorkspaceSkillFile,
     WorkspaceSkillWrite,
@@ -58,6 +62,11 @@ def write(
     )
 
 
+# The key this release's code writes for a row with no organization; a row
+# without one would be an older server's, which the rollout trigger places.
+UNSCOPED_KEY = workspace_scope_key(None, None)
+
+
 async def seed(
     workspace_id: str, count: int, folder: str = "/skills", origin: str | None = None
 ):
@@ -65,6 +74,7 @@ async def seed(
         data=[
             {
                 "workspaceId": workspace_id,
+                "scopeKey": UNSCOPED_KEY,
                 "name": "SKILL.md",
                 "path": f"{folder}/skill-{i}/SKILL.md",
                 "storagePath": f"test://{i}",
@@ -223,6 +233,7 @@ async def test_nested_skill_files_and_deleted_roots_do_not_consume_slots(
     await db.prisma.userworkspacefile.create(
         data={
             "workspaceId": workspace_id,
+            "scopeKey": UNSCOPED_KEY,
             "name": "SKILL.md",
             "path": "/skills/skill-0/references/SKILL.md",
             "storagePath": "test://nested",
@@ -233,6 +244,7 @@ async def test_nested_skill_files_and_deleted_roots_do_not_consume_slots(
     await db.prisma.userworkspacefile.create(
         data={
             "workspaceId": workspace_id,
+            "scopeKey": UNSCOPED_KEY,
             "name": "SKILL.md",
             "path": "/skills/deleted/SKILL.md",
             "storagePath": "test://deleted",
@@ -358,6 +370,7 @@ async def test_rename_cannot_publish_an_extra_root_at_capacity(workspace_id: str
     file = await db.prisma.userworkspacefile.create(
         data={
             "workspaceId": workspace_id,
+            "scopeKey": UNSCOPED_KEY,
             "name": "draft.md",
             "path": "/skills/extra/draft.md",
             "storagePath": "test://draft",
@@ -377,6 +390,7 @@ async def test_rename_and_new_publication_share_last_slot(workspace_id: str):
     file = await db.prisma.userworkspacefile.create(
         data={
             "workspaceId": workspace_id,
+            "scopeKey": UNSCOPED_KEY,
             "name": "draft.md",
             "path": "/skills/renamed/draft.md",
             "storagePath": "test://draft",
@@ -421,6 +435,12 @@ async def live_paths(workspace_id: str, prefix: str) -> dict[str, str]:
     return {row.path: row.storagePath for row in rows if row.path.startswith(prefix)}
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=UniqueViolationError,
+    reason="The same skill path in two teams needs data step 3 to drop the old "
+    "per-workspace path key (data_steps/20261219150000_data_step_3).",
+)
 @pytest.mark.asyncio(loop_scope="session")
 async def test_package_replacement_preserves_other_team_files(workspace_id: str):
     org = await db.prisma.organization.create(
@@ -501,6 +521,7 @@ async def test_a_refused_root_leaves_its_package_files_alone(workspace_id: str):
     await db.prisma.userworkspacefile.create(
         data={
             "workspaceId": workspace_id,
+            "scopeKey": UNSCOPED_KEY,
             "name": "a.md",
             "path": "/skills/new/a.md",
             "storagePath": "test://old-a",
@@ -636,6 +657,7 @@ async def test_room_is_what_the_publication_decides(
         await db.prisma.userworkspacefile.create(
             data={
                 "workspaceId": workspace_id,
+                "scopeKey": UNSCOPED_KEY,
                 "name": "SKILL.md",
                 "path": f"/skills/unreadable-{i}/SKILL.md",
                 "storagePath": f"test://unreadable-{i}",
@@ -647,6 +669,7 @@ async def test_room_is_what_the_publication_decides(
         await db.prisma.userworkspacefile.create(
             data={
                 "workspaceId": workspace_id,
+                "scopeKey": UNSCOPED_KEY,
                 "name": "SKILL.md",
                 "path": "/skills/target/SKILL.md",
                 "storagePath": "test://target",

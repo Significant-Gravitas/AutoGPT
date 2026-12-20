@@ -198,7 +198,7 @@ async def test_migrated_trigger_search_paths_match_the_live_schema(
     server, setup_test_user: str
 ) -> None:
     await ensure_personal_org(setup_test_user)
-    # Data step 4's functions come in release 2, from data_steps/: the live
+    # Data step 4's functions come later, from data_steps/: the live
     # schema has those the migrations Prisma applies create.
     applied = "".join(
         path.read_text(encoding="utf-8") for path in MIGRATIONS.glob("*/migration.sql")

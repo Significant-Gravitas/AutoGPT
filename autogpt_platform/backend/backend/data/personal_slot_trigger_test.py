@@ -186,7 +186,8 @@ async def _team_of(table: str, row_id: str) -> str | None:
 
 
 @pytest.mark.parametrize("table", sorted(INSERTS))
-@pytest.mark.parametrize("scope", ["personal", "team_org", "no_org"])
+# Every row names an organization (#16963), so none is written without one.
+@pytest.mark.parametrize("scope", ["personal", "team_org"])
 async def test_a_write_without_a_team_lands_in_the_personal_default_team(
     tenant: Tenant, table: str, scope: str
 ):
@@ -235,13 +236,18 @@ async def test_a_personal_api_key_is_restricted_to_the_default_team(
     assert await _key_teams(key) == (resolve[expected], resolve[expected])
 
 
-@pytest.mark.parametrize("scope", ["team_org", "no_org"])
+@pytest.mark.parametrize("scope", ["team_org"])
 async def test_other_api_keys_keep_their_scope(tenant: Tenant, scope: str):
     key = await _api_key(tenant, tenant.org(scope), None, None)
 
     assert await _key_teams(key) == (None, None)
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="The alert scope guard comes with data step 4 "
+    "(data_steps/20261219160000_data_step_4).",
+)
 async def test_an_alert_names_its_executions_exact_scope(tenant: Tenant):
     """Its scope guard runs before the normalizer (uppercase names sort first),
     so an alert stays pinned to its source execution, which is normalized."""
