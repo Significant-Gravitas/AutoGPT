@@ -18,6 +18,11 @@ MAX_NAME_CHARS = 80
 MAX_FIELD_NAME_CHARS = 60
 MAX_CONDITIONS = 3
 MAX_QUERY_LIMIT = 200
+# Fields one link away a query fills in: two row buttons of six inputs each.
+MAX_HOPS = 12
+MAX_LINK_FIELDS = 5
+# Targets in one cell of a link field that takes many.
+MAX_LINK_TARGETS = 20
 
 Option = Annotated[str, Field(min_length=1, max_length=100)]
 
@@ -32,6 +37,7 @@ class FieldType(str, Enum):
     URL = "text.url"
     EMAIL = "text.email"
     PHONE = "text.phone"
+    LINK = "link"
 
     @property
     def is_text(self) -> bool:
@@ -61,6 +67,11 @@ class CollectionField(BaseModel):
     # Named by a workflow, Otto, an expert or an import rather than the owner:
     # outside text, which Otto's read screen judges.
     named_from_outside: bool = False
+    # A link field's target collection id; with owns, its rows are children of
+    # the row each links to.
+    target: str | None = None
+    many: bool = False
+    owns: bool = False
 
 
 class FieldSpec(BaseModel):
@@ -70,6 +81,18 @@ class FieldSpec(BaseModel):
     type: FieldType
     options: list[Option] = Field(default_factory=list, max_length=MAX_OPTIONS)
     unit: str | None = Field(default=None, max_length=12)
+    target: str | None = Field(
+        default=None,
+        max_length=MAX_NAME_CHARS,
+        description="link: the collection it links to, by name or id.",
+    )
+    many: bool = Field(
+        default=False, description=f"link: up to {MAX_LINK_TARGETS} rows."
+    )
+    owns: bool = Field(
+        default=False,
+        description="link: its rows belong to the row they link to and go with it.",
+    )
 
 
 Writer = str
@@ -90,11 +113,19 @@ class CollectionInfo(BaseModel):
     name: str
     fields: list[CollectionField]
     key_field: str | None = None
+    # The field a row is shown by where it is linked: the title field, else the
+    # key, else the first text field.
+    title_field: str | None = None
     revision: int
     row_count: int = 0
     updated_at: datetime
     # As on a field: the name came from someone other than the owner.
     named_from_outside: bool = False
+
+
+class LinkRef(BaseModel):
+    id: str
+    title: str
 
 
 class HeldFrom(BaseModel):
@@ -103,6 +134,8 @@ class HeldFrom(BaseModel):
     writer: Writer
     at: datetime
     writer_name: str | None = None
+    # A held link value by its rows' titles; the value itself holds their ids.
+    titles: list[str] | None = None
 
 
 class CollectionRowRecord(BaseModel):
@@ -121,10 +154,21 @@ class CollectionRowRecord(BaseModel):
     revision: int
     created_at: datetime
     updated_at: datetime
+    # Per link field, the rows it links to, with their titles.
+    links: dict[str, list[LinkRef]] = Field(default_factory=dict)
+    # Values one link away ("company.domain") that a page asked for.
+    hops: dict[str, Any] = Field(default_factory=dict)
 
     def outside_values(self) -> dict[str, Any]:
         """Every value but those only the owner ever typed."""
         return {k: v for k, v in self.values.items() if k not in self.typed_fields}
+
+    def linked_values(self) -> list[Any]:
+        """What this row shows of other rows: the titles of the rows it links to
+        and of those a held value would link, and its values one link away."""
+        titles = [ref.title for refs in self.links.values() for ref in refs]
+        held = [t for held in self.pending_from.values() for t in held.titles or []]
+        return [part for part in (titles, held, list(self.hops.values())) if part]
 
 
 ConditionOp = Literal[
@@ -175,6 +219,14 @@ class RowQuery(BaseModel):
     today: date | None = Field(
         default=None, description="The reader's date; UTC's when not given."
     )
+    links_to: str | None = Field(
+        default=None, max_length=64, description="Only rows that link to this row id."
+    )
+    hops: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_HOPS,
+        description="Values one link away to fill in, as link_field.field.",
+    )
 
 
 class RowPage(BaseModel):
@@ -219,6 +271,18 @@ class CollectionNotFoundError(NotFoundError):
 
 class RowNotFoundError(NotFoundError):
     pass
+
+
+class OwnedRowsError(CollectionError):
+    """A delete would take rows that belong to the deleted ones with it."""
+
+    def __init__(self, message: str, children: int):
+        # Both in args, so the error crosses the DatabaseManager RPC as itself.
+        super().__init__(message, children)
+        self.children = children
+
+    def __str__(self) -> str:
+        return str(self.args[0])
 
 
 class StaleRowError(CollectionError):

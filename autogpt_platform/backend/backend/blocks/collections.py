@@ -25,6 +25,7 @@ from backend.data.collections.model import (
     CollectionRowRecord,
     Condition,
     FieldSpec,
+    OwnedRowsError,
     RowPage,
     RowQuery,
     Sort,
@@ -72,6 +73,14 @@ class AddToCollectionBlock(CollectionBlockBase):
         match_on_key: bool = SchemaField(
             description="Update the row whose key field holds this row's key.",
             default=False,
+        )
+        create_missing_links: bool = SchemaField(
+            description=(
+                "A link to a key no row has adds a row with that key. The linked "
+                "collection needs a key field."
+            ),
+            default=False,
+            advanced=True,
         )
 
     class Output(BlockSchemaOutput):
@@ -134,6 +143,7 @@ class AddToCollectionBlock(CollectionBlockBase):
             writer=_writer(graph_id, execution_context),
             match_on_key=input_data.match_on_key,
             write_id=node_exec_id,
+            create_missing_links=input_data.create_missing_links,
         )
         (row,) = result.rows
         yield "row", _row(row)
@@ -150,6 +160,7 @@ class AddToCollectionBlock(CollectionBlockBase):
         writer: Writer,
         match_on_key: bool,
         write_id: str,
+        create_missing_links: bool,
     ) -> WriteResult:
         return await collections_db().write_rows(
             user_id,
@@ -158,6 +169,7 @@ class AddToCollectionBlock(CollectionBlockBase):
             writer=writer,
             match_on_key=match_on_key,
             write_id=write_id,
+            create_missing_links=create_missing_links,
         )
 
 
@@ -394,6 +406,9 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
             description="The row's value in the key field.", default=None
         )
         row_id: str | None = SchemaField(description="Or the row's id.", default=None)
+        with_owned_rows: bool = SchemaField(
+            description="Also delete the rows that belong to it.", default=False
+        )
 
     class Output(BlockSchemaOutput):
         deleted: bool = SchemaField(description="False when no row matched.")
@@ -431,7 +446,14 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
         if execution_context.dry_run:
             yield "deleted", False
             return
-        yield "deleted", await self._delete(user_id, input_data) > 0
+        try:
+            deleted = await self._delete(user_id, input_data)
+        except OwnedRowsError as e:
+            them = "it" if e.children == 1 else "them"
+            raise CollectionError(
+                f"{e}. Turn on 'With Owned Rows' to include {them}."
+            ) from e
+        yield "deleted", deleted > 0
 
     async def _delete(self, user_id: str, input_data: Input) -> int:
         # The id wins over the key, as in Get and Update; passing both would
@@ -443,6 +465,7 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
                 [input_data.key] if input_data.key and not input_data.row_id else None
             ),
             row_ids=[input_data.row_id] if input_data.row_id else None,
+            with_children=input_data.with_owned_rows,
         )
 
 

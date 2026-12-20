@@ -21,6 +21,7 @@ from backend.data.collections.model import (
     Condition,
     FieldSpec,
     FieldType,
+    OwnedRowsError,
     RowQuery,
     Sort,
     expert_writer,
@@ -44,6 +45,9 @@ ACTIONS = sorted(a for a in _READS | _ROW_WRITES | _OWNER_CHANGES if a is not No
 # also delete the collection or drop a field from every row.
 _OWNER_RULES = {
     "delete_rows": "Delete rows from a collection",
+    "delete_rows_with_children": (
+        "Delete rows from a collection, with the rows that belong to them"
+    ),
     "change_schema": "Change a collection's name, fields or key",
     "remove_fields": "Remove a collection's fields",
     "delete_collection": "Delete a collection",
@@ -111,6 +115,10 @@ class CollectionTool(BaseTool):
                     "type": "boolean",
                     "description": "add: update the row with the same key.",
                 },
+                "create_missing_links": {
+                    "type": "boolean",
+                    "description": "add: a link key no row has adds that row.",
+                },
                 "key": {"type": "string", "description": "update: the row's key."},
                 "row_id": {
                     "type": "string",
@@ -144,6 +152,10 @@ class CollectionTool(BaseTool):
                     "items": {"type": "string"},
                     "description": "delete_rows: the rows' ids.",
                     "entity": None,
+                },
+                "with_children": {
+                    "type": "boolean",
+                    "description": "delete_rows: also the rows that belong to them.",
                 },
             },
         }
@@ -244,6 +256,7 @@ async def _add(
         rows,
         writer=writer,
         match_on_key=args.get("match_on_key") is True,
+        create_missing_links=args.get("create_missing_links") is True,
     )
     kept = (
         f" A person's edit was kept over your value in: {', '.join(sorted(result.held))}."
@@ -304,9 +317,18 @@ async def _delete_rows(
     user_id: str, args: dict, _w: str, session_id: str
 ) -> ToolResponseBase:
     ids = [str(i) for i in _list_arg(args, "row_ids")][:MAX_ROWS_PER_CALL]
-    deleted = await collections_db().delete_rows(
-        user_id, _required(args, "collection"), row_ids=ids
-    )
+    try:
+        deleted = await collections_db().delete_rows(
+            user_id,
+            _required(args, "collection"),
+            row_ids=ids,
+            with_children=args.get("with_children") is True,
+        )
+    except OwnedRowsError as e:
+        raise CollectionError(
+            f"{e}. Tell the user how many, and call again with with_children "
+            "true only if they want those deleted too."
+        ) from e
     return CollectionsResponse(
         message=f"Deleted {deleted} rows.", session_id=session_id
     ).from_outside()
@@ -353,16 +375,19 @@ def catalogue() -> dict[str, Any]:
         "actions": {
             "list": "Your collections, their fields and row counts.",
             "describe": "One collection's fields and its newest rows.",
-            "create": "collection, fields [{name, type, options?, unit?}], key_field?",
-            "add": "collection, rows, match_on_key?; makes the collection and any "
-            "new field on first use",
+            "create": "collection, fields [{name, type, options?, unit?, target?, "
+            "many?, owns?}], key_field?",
+            "add": "collection, rows, match_on_key?, create_missing_links?; makes "
+            "the collection and any new field on first use",
             "update": "collection, key or row_id, values",
             "find": "collection, find {conditions [{field, op, value}], sort "
             "{field, direction}, limit}",
-            "delete_rows": "collection, row_ids; asks the user first",
+            "delete_rows": "collection, row_ids, with_children?; asks the user "
+            "first; a row others belong to is refused unless with_children",
             "change_schema": "collection, change {rename?, add_fields?, "
             "remove_fields?, rename_fields [{field, to}]?, change_types "
-            "[{field, type}]?, key_field?, clear_key?}; asks the user first",
+            "[{field, type}]?, key_field?, clear_key?, title_field?}; asks the user "
+            "first",
             "delete_collection": "collection; asks the user first",
         },
         "field_types": [t.value for t in FieldType],
@@ -395,6 +420,12 @@ def catalogue() -> dict[str, Any]:
             "next_days take a number of days as value.",
             "A person's edit to a cell stands over a different value you write; "
             "the page offers them yours.",
+            "A link field points at rows of another collection (target, by name): "
+            "write the other row's key or id, a list when many; a row reads back "
+            "with links {field: [{id, title}]}. With owns, its rows belong to the "
+            "row they link to and go with it when it is deleted with_children. "
+            "Filter a link with is and "
+            "the other row's key or title.",
         ],
     }
 
@@ -433,15 +464,16 @@ def _rows_response(
     ).from_outside(*_outside(rows, sent or []), *_outside_names(collection))
 
 
-def _outside(rows: list[CollectionRowRecord], sent: list[Any]) -> list[dict[str, Any]]:
+def _outside(rows: list[CollectionRowRecord], sent: list[Any]) -> list[Any]:
     """What of *rows* is outside content: every value but those the owner typed
-    in the app, and those this call sent, which Otto already holds."""
-    parts: list[dict[str, Any]] = []
+    in the app, and those this call sent, which Otto already holds; and what
+    they show of other rows, which is those rows' values."""
+    parts: list[Any] = []
     for i, row in enumerate(rows):
         own = _by_name(sent[i]) if i < len(sent) else {}
         values = {k: v for k, v in row.outside_values().items() if not _sent(own, k, v)}
         pending = {k: v for k, v in row.pending.items() if not _sent(own, k, v)}
-        parts += [part for part in (values, pending) if part]
+        parts += [part for part in (values, pending) if part] + row.linked_values()
     return parts
 
 
@@ -480,6 +512,8 @@ def _owner_rule(action: str, args: dict[str, Any]) -> str:
     if action == "change_schema" and isinstance(change, dict):
         if change.get("remove_fields"):
             return "remove_fields"
+    if action == "delete_rows" and args.get("with_children") is True:
+        return "delete_rows_with_children"
     return action
 
 

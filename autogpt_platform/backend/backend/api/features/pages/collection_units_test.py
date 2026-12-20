@@ -3,10 +3,17 @@ from pydantic import TypeAdapter
 
 from backend.api.features.pages.collection_design import (
     CollectionSection,
+    RowButton,
+    _button_fields,
     collection_problems,
 )
-from backend.api.features.pages.collection_resolve import _with_unit
-from backend.data.collections.model import CollectionInfo
+from backend.api.features.pages.collection_resolve import _hops, _with_unit
+from backend.data.collections.model import (
+    CollectionField,
+    CollectionInfo,
+    FieldType,
+    RowQuery,
+)
 
 
 @pytest.mark.parametrize(
@@ -80,3 +87,71 @@ def test_a_filter_the_query_would_refuse_is_a_design_problem(
         assert problems == []
     else:
         assert len(problems) == 1 and problem in problems[0]
+
+
+def test_every_field_two_row_buttons_read_through_links_fits_one_query() -> None:
+    buttons = [
+        RowButton(
+            label=f"Run {b}",
+            workflow="wf-1",
+            inputs={f"input_{i}": f"company.field_{b}_{i}" for i in range(6)},
+        )
+        for b in range(2)
+    ]
+    keep = {field for button in buttons for field in button.inputs.values()}
+
+    assert len(RowQuery(hops=_hops(keep, {})).hops) == 12
+
+
+def test_own_fields_named_with_a_dot_take_no_hop() -> None:
+    fields = [
+        CollectionField(name=f"Company.f{i}", type=FieldType.TEXT) for i in range(7)
+    ]
+    by_name = {f.name.casefold(): f for f in fields}
+    # Two buttons bind each field as "company.fN"; keep holds both spellings.
+    keep = {f.name for f in fields} | {f.name.lower() for f in fields}
+
+    assert RowQuery(hops=_hops(keep, by_name)).hops == []
+
+
+def test_a_button_input_named_like_a_path_reads_a_field_of_that_name() -> None:
+    button = RowButton(label="Run", workflow="wf-1", inputs={"site": "company.domain"})
+
+    assert _button_fields([button], {"company.domain": FieldType.TEXT}) == []
+    assert _button_fields([button], {"company": FieldType.TEXT}) == [
+        "'company.domain' reads through 'company', which is not a link field"
+    ]
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        {"kind": "collection_table", "columns": ["deal"]},
+        {"kind": "collection_cards", "card_title": "deal"},
+    ],
+    ids=["table", "cards"],
+)
+def test_a_section_sorted_by_a_link_field_is_refused(section: dict) -> None:
+    deals = CollectionInfo.model_validate(
+        {
+            "id": "c1",
+            "name": "Deals",
+            "fields": [
+                {"name": "deal", "type": "text"},
+                {"name": "company", "type": "link", "target": "c2"},
+            ],
+            "revision": 1,
+            "updated_at": "2026-11-22T09:00:00Z",
+        }
+    )
+    designed = TypeAdapter(CollectionSection).validate_python(
+        {
+            "source": {"type": "collection", "id": "c1"},
+            "sort": {"field": "company", "direction": "asc"},
+            **section,
+        }
+    )
+
+    assert collection_problems(designed, deals) == [
+        "a section can't be sorted by the link field 'company'"
+    ]

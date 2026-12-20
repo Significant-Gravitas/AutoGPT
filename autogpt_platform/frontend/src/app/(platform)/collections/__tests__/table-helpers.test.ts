@@ -4,12 +4,16 @@ import {
   cellText,
   editText,
   fieldValue,
+  hopValue,
   inputType,
+  linkedRows,
   parseInput,
   rowLabel,
+  rowText,
   type TableColumn,
   type TableRow,
 } from "@/app/(platform)/collections/components/CollectionTable/helpers";
+import { runInputs } from "@/app/(platform)/collections/components/RowButtons/helpers";
 import { afterEach, expect, test } from "vitest";
 
 // Deleting TZ leaves Node in the last zone set, so restore the zone by name.
@@ -43,6 +47,28 @@ test("a field named like an object method reads as empty when the row lacks it",
     heldOf(column, row({}, { pending: { constructor: "Acme" } }))?.mine,
   ).toBe("");
   expect(fieldValue(row({ constructor: "Acme" }), "constructor")).toBe("Acme");
+});
+
+test("a link or a value one link away named like an object method reads as empty", () => {
+  const link: TableColumn = { field: "constructor", type: "link" };
+  const empty = row({}, { links: {}, hops: {} });
+  const button = {
+    label: "Run",
+    library_agent_id: "a1",
+    graph_id: "g1",
+    graph_version: 1,
+    inputs: { company: "constructor" },
+  };
+
+  expect(linkedRows(empty, "constructor")).toEqual([]);
+  expect(rowText(link, empty)).toBe("");
+  expect(rowLabel([link], empty)).toBe("this row");
+  expect(hopValue(empty, "constructor")).toBeUndefined();
+  expect(runInputs(button, empty)).toEqual({ company: null });
+  const acme = { id: "r2", title: "Acme" };
+  expect(
+    rowText(link, row({}, { links: { constructor: [acme] }, hops: {} })),
+  ).toBe("Acme");
 });
 
 test("a date holding a timestamp shows and edits on the owner's clock, whatever the browser's", () => {

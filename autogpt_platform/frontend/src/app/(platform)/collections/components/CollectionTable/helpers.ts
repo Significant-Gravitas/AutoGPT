@@ -1,12 +1,27 @@
 import type { CollectionRowRecord } from "@/app/api/__generated__/models/collectionRowRecord";
 import type { Condition } from "@/app/api/__generated__/models/condition";
 import type { FieldType } from "@/app/api/__generated__/models/fieldType";
+import type { LinkRef } from "@/app/api/__generated__/models/linkRef";
 import type { PageTableColumn } from "@/app/api/__generated__/models/pageTableColumn";
 import { withUnit } from "@/lib/number-unit";
 import { isStoredTime, timeText, wallTime } from "./times";
 
 export type TableColumn = PageTableColumn;
 export type TableRow = CollectionRowRecord;
+
+/** A row's cell as text; a link shows the titles of the rows it names. */
+export function rowText(column: TableColumn, row: TableRow): string {
+  if (column.type === "link") {
+    return linkedRows(row, column.field)
+      .map((ref) => ref.title)
+      .join(", ");
+  }
+  return cellText(column, fieldValue(row, column.field));
+}
+
+export function linkedRows(row: TableRow, field: string): LinkRef[] {
+  return own(row.links, field) ?? [];
+}
 
 /** A cell as text, the way the table shows it when it is not being edited. */
 export function cellText(column: TableColumn, value: unknown): string {
@@ -48,14 +63,17 @@ export function cellLink(column: TableColumn, value: unknown) {
 
 /** "INV-2003": the row as its first column names it. */
 export function rowLabel(columns: TableColumn[], row: TableRow) {
-  return (
-    cellText(columns[0], fieldValue(row, columns[0]?.field ?? "")) || "this row"
-  );
+  return (columns[0] ? rowText(columns[0], row) : "") || "this row";
 }
 
 /** A row's own value for *field*: a field named "constructor" must not find Object's. */
 export function fieldValue(row: TableRow, field: string): unknown {
-  return Object.hasOwn(row.values, field) ? row.values[field] : undefined;
+  return own(row.values, field);
+}
+
+/** A value read one link away ("company.domain"), by the same own-key rule. */
+export function hopValue(row: TableRow, path: string): unknown {
+  return own(row.hops, path);
 }
 
 /** "1 update waiting", "7 updates waiting". */
@@ -145,7 +163,10 @@ function splitOptions(text: string): string[] {
   return options.filter(Boolean);
 }
 
-// The form a datetime-local box gives: the person's own clock, no zone.
+function own<T>(record: Record<string, T> | undefined, key: string) {
+  return record && Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 function hostOf(url: string) {
   try {
     return new URL(url).host;

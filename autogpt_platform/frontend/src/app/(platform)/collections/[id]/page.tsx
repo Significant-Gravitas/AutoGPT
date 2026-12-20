@@ -110,6 +110,8 @@ function CollectionView() {
             type: field.type,
             options: field.options,
             unit: field.unit,
+            target: field.target,
+            many: field.many,
             zone: field.type === "date" ? view.zone : null,
           }))}
           rows={view.rows}

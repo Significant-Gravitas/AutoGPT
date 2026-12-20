@@ -15,6 +15,8 @@ from .model import (
     KEY_TYPES,
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
+    MAX_LINK_FIELDS,
+    MAX_LINK_TARGETS,
     MAX_OPTIONS,
     MAX_ROW_BYTES,
     MAX_TEXT_CHARS,
@@ -71,9 +73,17 @@ class FieldSet:
                 f"A collection holds at most {MAX_FIELDS} fields; '{field.name}' "
                 "would be one more"
             )
+        if field.type is FieldType.LINK and len(self.links()) >= MAX_LINK_FIELDS:
+            raise CollectionError(
+                f"A collection holds at most {MAX_LINK_FIELDS} link fields; "
+                f"'{field.name}' would be one more"
+            )
         self.fields.append(field)
         self.changed = True
         return field
+
+    def links(self) -> list[CollectionField]:
+        return [f for f in self.fields if f.type is FieldType.LINK]
 
     def coerce_row(self, values: dict[str, Any], *, grow: bool) -> dict[str, Any]:
         """*values* keyed by canonical field name and converted to each type;
@@ -128,6 +138,15 @@ class FieldSet:
         return resolved[0] if resolved else None
 
 
+def stored_fields(raw: Any) -> list[CollectionField]:
+    """A collection's fields as its row in the database holds them."""
+    return (
+        [CollectionField.model_validate(f) for f in raw]
+        if isinstance(raw, list)
+        else []
+    )
+
+
 def coerce(field: CollectionField, value: Any, *, zone: str = "UTC") -> Any:
     """*value* as *field*'s type, converted only where nothing is lost; None clears.
     A time without a zone is read in *zone*, the owner's."""
@@ -136,6 +155,8 @@ def coerce(field: CollectionField, value: Any, *, zone: str = "UTC") -> Any:
         return None
     if field.type is FieldType.DATE:
         return _date(value, zone)
+    if field.type is FieldType.LINK:
+        return _link_refs(field, value)
     if field.type is FieldType.MULTI_SELECT:
         items = value if isinstance(value, list) else [value]
         return [_option(item) for item in items if item is not None]
@@ -192,6 +213,21 @@ def check_key_field(fields: FieldSet, name: str) -> str:
             f"field, which can't be the key; key by a text field instead{example}"
         )
     return field.name
+
+
+def check_title_field(fields: FieldSet, name: str) -> str:
+    """The title field's canonical name; a link's value is a row id, no title."""
+    field = fields.require(name)
+    if field.type is FieldType.LINK:
+        raise CollectionError(
+            f"'{field.name}' is a link field, which can't be the title"
+        )
+    return field.name
+
+
+def name_key(name: str) -> str:
+    """The one form a collection's name is stored and looked up in."""
+    return " ".join(name.split()).casefold()
 
 
 def check_row_size(values: dict[str, Any]) -> None:
@@ -305,6 +341,31 @@ def _option(value: Any) -> str:
     text = _plain(value) if not isinstance(value, str) else value.strip()
     if not text or len(text) > 100:
         raise ValueError("an option is 1 to 100 characters")
+    return text
+
+
+def _link_refs(field: CollectionField, value: Any) -> str | list[str] | None:
+    """The rows a link names, by id or by the target's key; the store resolves them."""
+    items = value if isinstance(value, list) else [value]
+    refs = list(dict.fromkeys(_link_ref(item) for item in items if item is not None))
+    refs = [ref for ref in refs if ref]
+    if not field.many:
+        if len(refs) > 1:
+            raise ValueError("links to one row; name one")
+        return refs[0] if refs else None
+    if len(refs) > MAX_LINK_TARGETS:
+        raise ValueError(f"links to at most {MAX_LINK_TARGETS} rows")
+    return refs
+
+
+def _link_ref(value: Any) -> str:
+    if isinstance(value, dict):
+        value = value.get("id")
+    if isinstance(value, (dict, list, bool)) or value is None:
+        raise ValueError(f"'{_short(value)}' names no row; use its key or id")
+    text = _plain(value).strip()
+    if len(text) > 200:
+        raise ValueError("a row's key or id is at most 200 characters")
     return text
 
 

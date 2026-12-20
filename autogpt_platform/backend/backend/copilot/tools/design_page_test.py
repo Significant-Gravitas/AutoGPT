@@ -1,4 +1,6 @@
+import json
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -21,21 +23,33 @@ from backend.copilot.gate.subject import NO_OP
 from backend.copilot.model import ChatSession
 from backend.copilot.tools.render_ui_models import StatItem, StatsBlock, TableBlock
 from backend.data.collections.model import (
+    MAX_FIELD_NAME_CHARS,
+    MAX_FIELDS,
+    MAX_HOPS,
+    MAX_LINK_FIELDS,
+    MAX_LINK_TARGETS,
+    MAX_OPTIONS,
+    MAX_ROW_BYTES,
+    MAX_TEXT_CHARS,
     CollectionField,
     CollectionInfo,
     CollectionRowRecord,
     FieldType,
+    HeldFrom,
+    LinkRef,
 )
 
 from . import flag_disabled_tools, get_available_tools
 from .design_page import (
     _PREVIEW_CELL_CHARS,
     _PREVIEW_CHARS,
+    _PREVIEW_ITEMS,
     DESIGN_PAGE_TOOL,
     DesignPageTool,
     PageResponse,
     _fit,
     _outside_parts,
+    _page_response,
     pages_disabled_tools,
 )
 
@@ -293,7 +307,7 @@ async def test_a_preview_counts_column_options_against_its_budget() -> None:
 
 
 def test_an_overflowing_row_leaves_its_room_to_the_next_table() -> None:
-    # Each row of the first is about 9.6 KB once its cells are cut to 200
+    # Each row of the first is about 9.8 KB once its cells are cut to 200
     # characters, so its fourth overflows the page's budget with room to spare.
     wide = _table(0, [f"note_{n}" for n in range(45)], FieldType.TEXT, rows=5)
     small = _table(1, ["note"], FieldType.TEXT, rows=1)
@@ -305,6 +319,108 @@ def test_an_overflowing_row_leaves_its_room_to_the_next_table() -> None:
     assert isinstance(second, PageCollectionTable)
     assert cut is True and len(first.rows) == 3
     assert len(second.rows) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "held, list_hops",
+    [(True, False), (False, True), (True, True)],
+    ids=["held links", "list hops", "both"],
+)
+async def test_a_previewed_rows_links_and_hops_are_cut_and_still_judged(
+    held: bool, list_hops: bool
+) -> None:
+    # The heaviest rows the stores allow: whole, each passes the page's budget alone.
+    row = _heaviest_row(held=held, list_hops=list_hops)
+    table = _table(0, ["deal"], FieldType.TEXT)
+    table.rows = [row]
+    cards = PageCollectionCards(
+        kind="collection_cards",
+        index=0,
+        collection_id="c0",
+        collection_name="Pipeline",
+        card_title=table.columns[0],
+        card_fields=[
+            PageTableColumn(field=f, type=FieldType.LINK, target="c1", many=True)
+            for f in row.links
+        ],
+        rows=[row],
+        total=1,
+    )
+    page = ResolvedPage(title="Deals", sections=[table])
+
+    shown = [
+        (await _preview(page.model_copy(update={"sections": [s]}))).page
+        for s in (table, cards)
+    ]
+    judged = str(_page_response("", "s1", page, PageSources(), saved=False).outside)
+
+    kept = [p.sections[0].rows for p in shown if p is not None]
+    assert [len(rows) for rows in kept] == [1, 1]
+    cut = kept[0][0]
+    link, hop = next(iter(row.links)), next(iter(row.hops))
+    refs = cut.links[link]
+    more = MAX_LINK_TARGETS - _PREVIEW_ITEMS
+    assert len(refs) == _PREVIEW_ITEMS + 1 and refs[-1].title == f"+{more} more"
+    lists = [cut.pending_from[link].titles] if held else []
+    lists += [cut.hops[hop]] if list_hops else []
+    for items in lists:
+        assert items is not None and items[_PREVIEW_ITEMS:] == [f"and {more} more"]
+    assert len(refs[0].title) == _PREVIEW_CELL_CHARS
+    shown_items = [refs[0].title, *(i for items in lists for i in items or [])]
+    assert all(item in judged for item in shown_items)
+
+
+def _heaviest_row(*, held: bool, list_hops: bool) -> CollectionRowRecord:
+    """A row at the stores' limits: full-length field names, five link fields of
+    20 rows, short texts filling the rest of the row's bytes, and 12 hops; with a
+    held value of 20 titles in every link field, hops of 20 long options, or both."""
+    now = datetime.now(UTC)
+    names = [f"{n:02d}" + "f" * (MAX_FIELD_NAME_CHARS - 2) for n in range(MAX_FIELDS)]
+    links = names[:MAX_LINK_FIELDS]
+    ids = {
+        f: [f"{n:08d}-0000-4000-8000-{i:012d}" for i in range(MAX_LINK_TARGETS)]
+        for n, f in enumerate(links)
+    }
+    values: dict[str, Any] = dict(ids)
+    for f in names[MAX_LINK_FIELDS:]:
+        if len(json.dumps({**values, f: "x" * 200}).encode()) > MAX_ROW_BYTES:
+            break
+        values[f] = "x" * 200
+    title = "t" * MAX_TEXT_CHARS
+    options = [f"{j:02d}" + "o" * 98 for j in range(MAX_OPTIONS)]
+    writer = "workflow:00000000-0000-4000-8000-000000000000"
+    return CollectionRowRecord(
+        id="r0",
+        key="k" * MAX_TEXT_CHARS,
+        values=values,
+        pending=ids if held else {},
+        pending_from=(
+            {
+                f: HeldFrom(
+                    writer=writer, at=now, writer_name="w" * 200, titles=[title] * 20
+                )
+                for f in links
+            }
+            if held
+            else {}
+        ),
+        manual_fields=list(values),
+        typed_fields=[f for f in values if f not in ids],
+        written_by=writer,
+        revision=1,
+        created_at=now,
+        updated_at=now,
+        links={
+            f: [LinkRef(id=i, title=title) for i in row_ids]
+            for f, row_ids in ids.items()
+        },
+        hops={
+            f"{links[k % MAX_LINK_FIELDS]}.{k:02d}"
+            + "h" * (MAX_FIELD_NAME_CHARS - 2): (options if list_hops else title)
+            for k in range(MAX_HOPS)
+        },
+    )
 
 
 @pytest.mark.parametrize("from_outside", [True, False], ids=["a workflow's", "owner's"])

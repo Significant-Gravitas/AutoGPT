@@ -17,6 +17,7 @@ import {
   type TableColumn,
   type TableRow,
 } from "../helpers";
+import { LinkCell } from "./LinkCell/LinkCell";
 import { HeldValue } from "./HeldValue/HeldValue";
 import { heldOf } from "./HeldValue/helpers";
 
@@ -74,14 +75,24 @@ export function EditableCell({
           (!held || column.type === "select") && "flex-1",
         )}
       >
-        <CellValue
-          column={column}
-          value={value}
-          revision={row.revision}
-          label={label}
-          readOnly={readOnly}
-          onSave={onSave}
-        />
+        {column.type === "link" ? (
+          <LinkCell
+            column={column}
+            row={row}
+            label={label}
+            readOnly={readOnly}
+            onSave={onSave}
+          />
+        ) : (
+          <CellValue
+            column={column}
+            value={value}
+            revision={row.revision}
+            label={label}
+            readOnly={readOnly}
+            onSave={onSave}
+          />
+        )}
       </div>
       {numeric ? null : marker}
     </div>
@@ -92,11 +103,14 @@ export function EditableCell({
 const CLEAR = "__clear__";
 
 function focusControl(cell: HTMLDivElement | null) {
-  cell
-    ?.querySelector<HTMLElement>(
+  // A cell that marks its control is focused there: a link cell's first button
+  // removes a link, and the next Enter would press it.
+  const control =
+    cell?.querySelector<HTMLElement>("[data-cell-control]") ??
+    cell?.querySelector<HTMLElement>(
       "button, input, [role=combobox], [role=checkbox]",
-    )
-    ?.focus();
+    );
+  control?.focus();
 }
 
 function CellValue({
