@@ -108,6 +108,12 @@ async def test_renaming_onto_a_deleted_sibling_name_is_allowed(
         await db.update_folder(live.id, user_id, name="Drafts", **mine)
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=FolderAlreadyExistsError,
+    reason="The old key, one root folder name per person, stays until release 2 "
+    "drops it (data_steps/20261219150000_data_step_3).",
+)
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_root_name_is_unique_per_workspace_not_per_user(
     server: SpinTestServer,

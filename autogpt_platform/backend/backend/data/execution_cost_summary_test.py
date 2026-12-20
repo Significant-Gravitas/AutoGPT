@@ -144,6 +144,7 @@ async def test_empty_window_returns_zeroed_summary(server: SpinTestServer):
         now = datetime.now(timezone.utc)
         summary = await get_user_cost_summary(
             user_id=user_id,
+            organization_id="org-test",
             since=now - timedelta(days=1),
             until=now,
             include_by_expert=True,
@@ -231,6 +232,7 @@ async def test_by_expert_rolls_up_stamped_runs_and_drops_unattributed(
 
         summary = await get_user_cost_summary(
             user_id=user_id,
+            organization_id="org-test",
             since=now - timedelta(days=1),
             until=now + timedelta(minutes=1),
             include_by_expert=True,
@@ -249,6 +251,7 @@ async def test_by_expert_rolls_up_stamped_runs_and_drops_unattributed(
         # spend must not pay for it.
         without_experts = await get_user_cost_summary(
             user_id=user_id,
+            organization_id="org-test",
             since=now - timedelta(days=1),
             until=now + timedelta(minutes=1),
         )
@@ -349,6 +352,7 @@ async def test_aggregates_by_agent_and_top_runs(server: SpinTestServer):
 
         summary = await get_user_cost_summary(
             user_id=user_id,
+            organization_id="org-test",
             since=since,
             until=now + timedelta(minutes=1),
             top_runs_limit=3,
@@ -416,6 +420,7 @@ async def test_by_expert_covers_a_roster_larger_than_the_by_agent_cap(
 
         summary = await get_user_cost_summary(
             user_id=user_id,
+            organization_id="org-test",
             since=now - timedelta(days=1),
             until=now + timedelta(minutes=1),
             include_by_expert=True,
@@ -509,6 +514,7 @@ async def test_excludes_dry_runs_and_outside_window(server: SpinTestServer):
 
         summary = await get_user_cost_summary(
             user_id=user_id,
+            organization_id="org-test",
             since=now - timedelta(days=1),
             until=now + timedelta(minutes=1),
         )
@@ -572,6 +578,7 @@ async def test_daily_buckets_group_by_utc_date(server: SpinTestServer):
 
         summary = await get_user_cost_summary(
             user_id=user_id,
+            organization_id="org-test",
             since=day1 - timedelta(hours=1),
             until=day2 + timedelta(hours=1),
         )
@@ -621,6 +628,7 @@ async def test_daily_buckets_follow_created_at_not_started_at(
 
         summary = await get_user_cost_summary(
             user_id=user_id,
+            organization_id="org-test",
             since=created_day - timedelta(hours=1),
             until=started_day + timedelta(hours=1),
         )

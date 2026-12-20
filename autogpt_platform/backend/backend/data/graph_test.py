@@ -1998,6 +1998,20 @@ def _make_mock_db_graph(user_id: str = "owner-user-id", version: int = 1) -> Mag
     return graph
 
 
+_PERSONAL_ORG = "org-personal"
+
+
+@pytest.fixture(autouse=True)
+def _personal_org_without_a_database(request, mocker):
+    """A test without the database keeps its user's library in one personal
+    organization; a test with it looks the user's own up."""
+    if "server" not in request.fixturenames:
+        mocker.patch(
+            "backend.data.graph.personal_org_ids",
+            new=AsyncMock(return_value=[_PERSONAL_ORG]),
+        )
+
+
 class _LibraryRow:
     """A LibraryAgent row as far as the access check is concerned."""
 
@@ -2011,7 +2025,7 @@ class _LibraryRow:
         is_deleted: bool = False,
         is_archived: bool = False,
         agent_graph: MagicMock | None = None,
-        organization_id: str | None = None,
+        organization_id: str = _PERSONAL_ORG,
     ) -> None:
         self.userId = user_id
         self.agentGraphId = graph_id
@@ -2041,9 +2055,11 @@ def _library_row_matches(row: _LibraryRow, where: dict[str, Any]) -> bool:
             if not row.submitted:
                 return False
         elif expected is None or isinstance(expected, (str, int, bool)):
-            # ``organizationId=None``: with no org context only untagged
-            # library rows count.
             if getattr(row, key) != expected:
+                return False
+        elif key == "organizationId" and set(expected) == {"in"}:
+            # With no org context, the person's personal org's rows count.
+            if getattr(row, key) not in expected["in"]:
                 return False
         else:
             raise AssertionError(
