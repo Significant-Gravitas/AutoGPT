@@ -134,10 +134,10 @@ lists common settings for `--env-file`. The FalkorDB service always runs, while
 Graphiti memory is enabled by the image's default feature configuration; memory
 extraction also needs a configured chat model and embedding provider.
 
-The repository's bake target compiles the organization, expert-team, memory,
-artifact/workspace, and chat-sharing surfaces into the frontend. Their
-`NEXT_PUBLIC_*` switches are build-time values and cannot be changed by adding
-runtime variables to an existing image.
+Organizations (teams of people working together) are off unless turned on.
+Turn them on for every account with `-e FORCE_FLAG_SHOW_ORG_SETTINGS=true` on
+`docker run`, or for one account at a time from **Admin › Organizations**. The
+web app reads the switch from the backend, so no rebuild is needed.
 
 The image supports `linux/amd64` and `linux/arm64`. Test installations used
 about 5–6 GiB of memory during startup and steady-state health checks, though

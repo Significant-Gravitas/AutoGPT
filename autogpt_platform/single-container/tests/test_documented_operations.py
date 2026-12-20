@@ -574,7 +574,9 @@ class DocumentedOperationsTest(unittest.TestCase):
                 entrypoint,
                 flags=re.MULTILINE,
             )
-            if not match.startswith("/data/cache")
+            # The entrypoint makes /data/media on every start, so a backup
+            # taken before it existed still restores.
+            if not match.startswith(("/data/cache", "/data/media"))
         }
         documented_paths = {
             relative_path for relative_path, _ in REQUIRED_RESTORE_PATHS

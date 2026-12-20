@@ -15,7 +15,6 @@ ENTRYPOINT_PATH = ASSET_DIR / "entrypoint.sh"
 HEALTHCHECK_PATH = ASSET_DIR / "healthcheck.sh"
 RUN_SERVICE_PATH = ASSET_DIR / "run-service.sh"
 DOCKERFILE_PATH = ASSET_DIR / "Dockerfile"
-ARTIFACT_DELTA_PATH = ASSET_DIR / "OrgsFinalContextArtifactDelta.Dockerfile"
 BAKE_PATH = ASSET_DIR / "docker-bake.hcl"
 SUPERVISOR_PATH = ASSET_DIR / "supervisor" / "supervisord.conf"
 NGINX_CONF_PATH = ASSET_DIR / "nginx" / "nginx.conf"
@@ -88,37 +87,31 @@ class InternalServiceTopologyTest(unittest.TestCase):
 
 
 class FrontendBuildConfigurationTest(unittest.TestCase):
-    def test_other_local_surfaces_keep_their_self_hosted_defaults(self) -> None:
-        dockerfile = DOCKERFILE_PATH.read_text(encoding="utf-8")
-        bake = BAKE_PATH.read_text(encoding="utf-8")
+    def test_the_image_forces_no_feature_on(self) -> None:
+        # The web app reads its flags from the backend, so the image builds in
+        # none; the flags retired in #15799 would configure nothing.
+        for path in (DOCKERFILE_PATH, BAKE_PATH):
+            text = path.read_text(encoding="utf-8")
+            for flag in (
+                "HIRE_EXPERTS",
+                "GRAPHITI_MEMORY",
+                "ARTIFACTS",
+                "ARTIFACTS_PAGE",
+                "CHAT_WORKSPACE_FILES",
+                "CHAT_SHARING",
+                "CHAT_SEARCH",
+            ):
+                with self.subTest(path=path.name, flag=flag):
+                    self.assertNotIn(f"FORCE_FLAG_{flag}", text)
 
-        flags = (
-            "HIRE_EXPERTS",
-            "GRAPHITI_MEMORY",
-            "ARTIFACTS",
-            "ARTIFACTS_PAGE",
-            "CHAT_WORKSPACE_FILES",
-            "CHAT_SHARING",
-        )
-        for flag in flags:
-            name = f"NEXT_PUBLIC_FORCE_FLAG_{flag}"
-            self.assertIn(f"ARG {name}=false", dockerfile)
-            self.assertIn(f"{name}=${{{name}}}", dockerfile)
-            self.assertIn(f'{name} = "true"', bake)
-
-        self.assertIn("FORCE_FLAG_GRAPHITI_MEMORY=true", dockerfile)
-        self.assertIn("FORCE_FLAG_HIRE_EXPERTS=true", dockerfile)
-
-    def test_org_override_is_unset_by_default_in_both_image_paths(self) -> None:
+    def test_org_override_is_unset_by_default(self) -> None:
         name = "NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS"
-        for path in (DOCKERFILE_PATH, ARTIFACT_DELTA_PATH):
-            with self.subTest(path=path.name):
-                dockerfile = path.read_text(encoding="utf-8")
-                self.assertEqual(dockerfile.count(f'ARG {name}=""'), 2)
-                self.assertIn(f"{name}=${{{name}}}", dockerfile)
-                self.assertIn(f"FORCE_FLAG_SHOW_ORG_SETTINGS=${{{name}}}", dockerfile)
-                self.assertNotIn(f"{name}=true", dockerfile)
-                self.assertNotIn(f"{name}=false", dockerfile)
+        dockerfile = DOCKERFILE_PATH.read_text(encoding="utf-8")
+        self.assertEqual(dockerfile.count(f'ARG {name}=""'), 2)
+        self.assertIn(f"{name}=${{{name}}}", dockerfile)
+        self.assertIn(f"FORCE_FLAG_SHOW_ORG_SETTINGS=${{{name}}}", dockerfile)
+        self.assertNotIn(f"{name}=true", dockerfile)
+        self.assertNotIn(f"{name}=false", dockerfile)
 
         bake = BAKE_PATH.read_text(encoding="utf-8")
         self.assertIn(f'variable "{name}" {{\n  default = ""\n}}', bake)
@@ -127,7 +120,7 @@ class FrontendBuildConfigurationTest(unittest.TestCase):
     def test_launchdarkly_is_gone_from_both_image_paths(self) -> None:
         # Flags are read from PostHog since #15853; a leftover LaunchDarkly
         # build argument would configure nothing.
-        for path in (DOCKERFILE_PATH, ARTIFACT_DELTA_PATH, BAKE_PATH):
+        for path in (DOCKERFILE_PATH, BAKE_PATH):
             with self.subTest(path=path.name):
                 self.assertNotIn(
                     "LAUNCHDARKLY", path.read_text(encoding="utf-8").upper()
@@ -364,6 +357,17 @@ class NormalizationTest(unittest.TestCase):
                 )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(error, result.stderr)
+
+    def test_raises_a_connection_limit_of_one_to_two(self) -> None:
+        result = self._run(
+            'DB_CONNECTION_LIMIT="$2"; raise_db_connection_limit_floor; '
+            "normalize_integer DB_CONNECTION_LIMIT 5 2 5; "
+            'printf "limit=%s" "$DB_CONNECTION_LIMIT"',
+            "1",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("limit=2", result.stdout)
+        self.assertIn("below the minimum of 2", result.stdout)
 
     def test_rejects_invalid_toggle(self) -> None:
         invalid = self._run(
