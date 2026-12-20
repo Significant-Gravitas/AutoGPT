@@ -508,7 +508,7 @@ class MCPClient:
             )
 
         if reply.status == 404 and code == ERROR_METHOD_NOT_FOUND:
-            raise MCPClientError(f"MCP server does not support {method}")
+            raise MCPClientError(f"MCP server does not support {method}", code=code)
 
         if not reply.response.ok:
             if reply.body and "error" in reply.body:

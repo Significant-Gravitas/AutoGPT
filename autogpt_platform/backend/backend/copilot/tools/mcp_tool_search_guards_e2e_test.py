@@ -246,6 +246,30 @@ async def test_a_hostile_server_is_bounded_and_marked_as_outside_text(
 
 
 @pytest.mark.parametrize("era", ERAS)
+async def test_a_small_hostile_server_lists_no_name_over_the_cap(
+    account: Account, era: str
+):
+    server = account.servers[era]
+    server.serve(PLANTED)
+    response = await DescribeCapabilityTool()._execute(
+        account.user_id, make_session(account.user_id), id=server.url
+    )
+
+    assert isinstance(response, MCPToolsDiscoveredResponse)
+    assert response.listing == "all"
+    assert [info.name for info in response.tools] == [
+        listed["name"] for listed in PLANTED if len(listed["name"]) <= NAME_MAX_CHARS
+    ]
+    assert response.message.endswith(
+        " 1 of its 4 tools are outside the names and search (past the first 1000, "
+        "or a name over 128 characters); describe_capability with "
+        "tool='<exact name>' and run_capability still reach them."
+    )
+    assert _undeclared_server_text(response) == []
+    assert server.calls == []
+
+
+@pytest.mark.parametrize("era", ERAS)
 @pytest.mark.parametrize("expand", [False, True])
 @pytest.mark.parametrize("listed", HOSTILE_SCHEMAS, ids=lambda listed: listed["name"])
 async def test_a_hostile_schema_is_cut_to_its_cap(

@@ -89,11 +89,14 @@ async def test_a_listed_tool_refused_as_an_unknown_method_gets_no_schema(
 
     message = json.loads(await _run(account, server, "get_project"))["message"]
 
+    refusal = {
+        "modern": "MCP server does not support tools/call",
+        "legacy": "MCP server error [-32601]: Method not found: tools/call",
+    }[era]
     assert message == (
-        "MCP server error [-32601]: Method not found: tools/call 'get_project' is "
-        "in this server's tool list, so the server rejected the call itself, not "
-        "the tool name or its arguments. Don't retry with other arguments; tell "
-        "the user the server did not accept the call."
+        f"{refusal} 'get_project' is in this server's tool list, so the server "
+        "rejected the call itself, not the tool name or its arguments. Don't retry "
+        "with other arguments; tell the user the server did not accept the call."
     )
     assert "Input schema for" not in message
     assert server.calls == ["get_project"]

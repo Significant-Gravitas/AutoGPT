@@ -363,7 +363,7 @@ def _modern_response(app: web.Application, request: web.Request, body: dict):
             "name"
         ):
             return mismatch(f"{HEADER_NAME} missing or wrong")
-        if params.get("name") == "execute_sql":
+        if params.get("name") == "execute_sql" and app["tools"] is None:
             region = (params.get("arguments") or {}).get("region")
             header = request.headers.get(f"{HEADER_PARAM_PREFIX}Region")
             if region is not None and (
@@ -387,7 +387,8 @@ def _modern_response(app: web.Application, request: web.Request, body: dict):
         }
     elif method == "tools/call":
         if error := _call_error(app, params, MODERN_TEST_TOOLS):
-            return _jsonrpc_error(request_id, *error)
+            status = 404 if app["reject_calls"] == ERROR_METHOD_NOT_FOUND else 200
+            return _jsonrpc_error(request_id, *error, status=status)
         result = _call_result(app, params)
     else:
         return _jsonrpc_error(

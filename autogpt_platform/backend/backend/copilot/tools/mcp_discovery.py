@@ -117,13 +117,13 @@ def _listing(
     # demand from describe_capability(tool=...) or an argument error's hint.
     # Tool count and params-summary length are bounded too — both are
     # server-controlled and would otherwise be unbounded context cost.
-    tool_infos = [_tool_info(t) for t in tools]
+    tool_infos = [_tool_info(t) for t in tools if len(t.name) <= NAME_MAX_CHARS]
     name, capability_id = _labels(lookup, server_url)
     message = listing_message(
         len(tool_infos), name, capability_id, described=bool(lookup.server_name)
     )
     return MCPToolsDiscoveredResponse(
-        message=message + partial_note(partial),
+        message=message + _notes(tools, _searchable(tools), partial),
         server_url=server_url,
         tools=tool_infos,
         session_id=session_id,
