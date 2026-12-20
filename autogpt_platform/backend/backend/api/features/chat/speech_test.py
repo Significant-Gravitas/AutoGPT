@@ -68,6 +68,11 @@ def test_speech_in_a_team_org_counts_in_that_orgs_counters(
             )
         ),
     )
+    mocker.patch.object(
+        entitlement,
+        "org_plan_db",
+        return_value=MagicMock(query_active_membership=AsyncMock(return_value=True)),
+    )
     attributions = []
     record_usage.side_effect = lambda **_kwargs: attributions.append(
         get_trial_cost_context(test_user_id)

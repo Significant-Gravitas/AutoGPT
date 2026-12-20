@@ -13,12 +13,19 @@ from backend.copilot.rate_limit import (
 )
 from backend.data import entitlement_limits
 from backend.data.entitlement_limits import platform_spend_refusal
+from backend.data.org_plan import OrgPlanSnapshot
 
 _MOD = "backend.data.entitlement_limits"
 
 
-def _team_org(decides: bool):
-    return patch(f"{_MOD}.org_plan_decides", AsyncMock(return_value=decides))
+def _team_org(works_there: bool):
+    """A live team organization *works_there* they are an active member of,
+    else one whose plan doesn't apply to them."""
+    team = OrgPlanSnapshot(org_id="org", exists=True, is_live=True)
+    return patch(
+        f"{_MOD}.team_org_snapshot_for",
+        AsyncMock(return_value=team if works_there else None),
+    )
 
 
 def _allowance(limits: tuple[int, int, SubscriptionTier], check: AsyncMock):

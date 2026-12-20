@@ -446,6 +446,21 @@ async def team_org_snapshot(org_id: str | None) -> OrgPlanSnapshot | None:
     return snapshot
 
 
+async def team_org_snapshot_for(
+    user_id: str, org_id: str | None
+) -> OrgPlanSnapshot | None:
+    """*org_id*'s snapshot when *user_id* works there under its plan: a live
+    team organization they are an active member of. None otherwise: no
+    organization, a personal one, or one they can't work in (an unknown id,
+    one deleted or archived, or one they aren't an active member of)."""
+    team = await team_org_snapshot(org_id)
+    if team is None or not team.is_live:
+        return None
+    if not await org_plan_db().query_active_membership(team.org_id, user_id):
+        return None
+    return team
+
+
 async def _org_paywall_reason(
     user_id: str, team: OrgPlanSnapshot
 ) -> PaywallReason | None:
