@@ -100,6 +100,11 @@ async def sync_awaiting_review(
             raise ValueError("Pending reviews for one alert have mixed scopes")
         oldest = first.createdAt
         organization_id, team_id = first.organizationId, first.teamId
+        # The scope the alert is held to: a workflow's, through its run
+        # (`raise_alert_condition`). A chat names no run to hold an
+        # organization's alert to, so its alert is the person's own, as a
+        # scheduled chat's is; its link opens the chat where it lives.
+        alert_scope = (None, None) if chat_session_id else (organization_id, team_id)
         if chat_session_id:
             agent_name = AUTOPILOT_NAME
             cta_path = copilot_path(chat_session_id, organization_id, team_id)
@@ -146,8 +151,8 @@ async def sync_awaiting_review(
             cause=AlertCause.AWAITING_REVIEW,
             cause_key=cause_key,
             data=cause.model_dump(mode="json"),
-            organization_id=organization_id,
-            team_id=team_id,
+            organization_id=alert_scope[0],
+            team_id=alert_scope[1],
             source_graph_execution_id=graph_exec_id,
         )
         task = asyncio.create_task(

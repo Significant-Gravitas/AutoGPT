@@ -141,6 +141,12 @@ async def test_a_waiting_chat_review_raises_a_chat_alert(mocker, alerts):
         kwargs["data"]["cta_path"]
         == "/copilot?organizationId=org-1&teamId=team-1&sessionId=s1"
     )
+    # A chat names no run to hold an org's alert to: the alert is the person's.
+    assert (
+        kwargs["organization_id"],
+        kwargs["team_id"],
+        kwargs["source_graph_execution_id"],
+    ) == (None, None, None)
 
 
 @pytest.mark.asyncio
