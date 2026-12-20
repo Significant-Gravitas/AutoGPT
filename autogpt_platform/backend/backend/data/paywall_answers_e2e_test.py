@@ -30,7 +30,8 @@ It writes down what the paywall decided each time, one a line: refused, with
 the refusal the person reads; retry later, with why; or let through. What a
 route answers once let through depends on the route and on the environment
 (its validation, an integration's configuration), not on the paywall, so it
-isn't written. Work started without a request is written as its check
+isn't written, except a server error, written as one, so a check that crashed
+can't pass for one that let the request through. Work started without a request is written as its check
 returns or raises. It compares them all with ``snapshots/
 paywall_answers.txt``, recorded on dev before the change with
 ``--snapshot-update``. It imports only what dev and the change both have, so
@@ -482,13 +483,16 @@ async def _ask(
 ) -> dict | str:
     """What the paywall decided, read from the answer's status and, for a
     refusal, its body: a turn's event stream runs until its turn ends, which
-    no executor here does, so it is let through on its status alone."""
+    no executor here does, so it is let through on its status alone. Any
+    other server error is written as one, so a check that crashed can't pass
+    for one that let the request through."""
     try:
         async with client.stream(method, url, **kwargs) as response:
-            if response.status_code not in _DECIDED:
-                return "let through"
-            await response.aread()
-            return _decided(response.status_code, response.content)
+            status = response.status_code
+            if status in _DECIDED:
+                await response.aread()
+                return _decided(status, response.content)
+            return {"error": status} if status >= 500 else "let through"
     except httpx.TimeoutException:
         pytest.fail(f"{method} {url} gave no answer within {_REQUEST_SECONDS} s")
 
