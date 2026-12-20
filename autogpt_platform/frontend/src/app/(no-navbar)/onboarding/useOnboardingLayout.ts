@@ -9,6 +9,7 @@ import { hasInterviewArm } from "./helpers";
 import { useSignInConnection } from "./steps/AccessStep/useSignInConnection";
 import { useSignInProvider } from "./steps/AccessStep/useSignInProvider";
 import { buildStepLayout, resolveStepOrder, type Step } from "./store";
+import { useCoveringOrganization } from "./useCoveringOrganization";
 import { useFrozenPerUser } from "./useFrozenPerUser";
 import { usePaidCheckoutStatus } from "./usePaidCheckoutStatus";
 
@@ -90,13 +91,17 @@ export function useOnboardingLayout({
     userID,
     !!hasPayment && !environment.isLocal(),
   );
-  // A team organization's plan covers its members as their own plan would:
-  // nothing in the wizard asks them to pay. Their own tier is unchanged.
+  const covering = useCoveringOrganization(userID, hasPayment);
+  // A plan that applies in the open organization: their own, or the plan of
+  // the organization that covers them, once it is the one open. Their own
+  // tier is unchanged, and their personal organization still asks for one.
   const userHasActivePlan =
     trialConfirmation.active ||
     paidConfirmation.active ||
-    paidConfirmation.isCoveredByOrgPlan;
+    covering.coversOpenOrg;
   const isPaymentEnabled = !!hasPayment && !userHasActivePlan;
+  // A checkout return holds the wizard only while it needs a payment.
+  const waitsForPayment = covering.isReady && !covering.coversOpenOrg;
   const isSelfHostConnectEnabled = !isPaymentEnabled && environment.isLocal();
   const steps = buildStepLayout({
     hasPaywall: isPaymentEnabled,
@@ -122,8 +127,13 @@ export function useOnboardingLayout({
       !isUserLoading &&
       (!isLoggedIn || !paidConfirmation.isLoading) &&
       trialConfirmation.ready &&
-      paidConfirmation.ready,
-    paidConfirmation,
+      covering.isReady &&
+      (paidConfirmation.ready || !waitsForPayment),
+    paidConfirmation: {
+      ...paidConfirmation,
+      pending: waitsForPayment && paidConfirmation.pending,
+      error: waitsForPayment ? paidConfirmation.error : null,
+    },
     isPaymentEnabled,
     isSelfHostConnectEnabled,
     // The layout holds the interview flag's answer and the person's arm, not

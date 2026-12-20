@@ -1,0 +1,56 @@
+import { useGetV2GetPersonalOrganizationContext } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { useEffect } from "react";
+import { useFrozenPerUser } from "./useFrozenPerUser";
+
+/**
+ * The organization whose plan covers the person, opened before the wizard
+ * lays out its first step, so someone a company pays for onboards in the
+ * company's organization whatever this browser had open, and the team
+ * onboarding hires joins it.
+ *
+ * Read afresh as the wizard mounts (`covering_org_id`, `GET /api/orgs/default`)
+ * and only with payments on: an answer read before an invitation was accepted
+ * would miss the company. Kept for the visit, so the reads a workspace switch
+ * resets don't move it. `hasPayment` is null until the payment setting is
+ * known.
+ */
+export function useCoveringOrganization(
+  userID: string | null,
+  hasPayment: boolean | null,
+) {
+  const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
+  const asking = !!hasPayment && !!userID;
+  const query = useGetV2GetPersonalOrganizationContext({
+    query: {
+      enabled: asking,
+      refetchOnMount: "always",
+      // A read that fails lays the wizard out as for no cover, the plan step
+      // included, rather than hold it through retries.
+      retry: false,
+      select: (res) =>
+        res.status === 200 ? (res.data.covering_org_id ?? null) : null,
+    },
+  });
+  const answer = useFrozenPerUser(
+    userID,
+    hasPayment !== null &&
+      (!asking || query.isFetchedAfterMount || query.isError),
+    () => ({ coveringOrgID: asking ? (query.data ?? null) : null }),
+  );
+  const coveringOrgID = answer?.coveringOrgID ?? null;
+  const isOpen = !!coveringOrgID && activeOrgID === coveringOrgID;
+  // Ready once it has been open, whatever opens later.
+  const hasOpened = useFrozenPerUser(userID, isOpen, () => true);
+
+  useEffect(() => {
+    if (!coveringOrgID) return;
+    const store = useOrgTeamStore.getState();
+    if (store.activeOrgID !== coveringOrgID) store.setActiveOrg(coveringOrgID);
+  }, [coveringOrgID]);
+
+  return {
+    isReady: answer !== null && (!coveringOrgID || !!hasOpened),
+    coversOpenOrg: isOpen,
+  };
+}

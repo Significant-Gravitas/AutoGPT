@@ -6,6 +6,7 @@ import {
   getGetV1OnboardingStateResponseMock,
   getPatchV1UpdateOnboardingStateResponseMock,
 } from "@/app/api/__generated__/endpoints/onboarding/onboarding.msw";
+import { getGetV2GetPersonalOrganizationContextResponseMock } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import { OnboardingStep } from "@/app/api/__generated__/models/onboardingStep";
 import type { OnboardingWizardProgress } from "@/app/api/__generated__/models/onboardingWizardProgress";
@@ -13,6 +14,7 @@ import type { UserOnboardingUpdate } from "@/app/api/__generated__/models/userOn
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   fireEvent,
   render,
@@ -29,12 +31,15 @@ import { makeProgress } from "./progress-fixture";
 
 // A company buys a team plan and invites its employees. A brand-new employee
 // has no plan of their own (NO_TIER) and payments are on, but the company's
-// plan covers them, which the subscription status says: onboarding must never
-// ask them to start a trial or subscribe. Without that plan, the same person
-// still meets the plan step and its paywall.
+// plan covers them, which their personal organization's answer says
+// (`covering_org_id`): onboarding opens the company's organization before its
+// first step, whatever this browser had open, and never asks them to start a
+// trial or subscribe. Without that plan, the same person still meets the plan
+// step and its paywall, in their personal organization.
 //
-// The subscription status and the payment setting come over the network
-// (MSW); the steps are stand-ins that move the wizard on, as in page.test.tsx.
+// The subscription status, the personal organization's answer and the
+// payment setting come over the network (MSW); the steps are stand-ins that
+// move the wizard on, as in page.test.tsx.
 
 vi.mock("@/providers/onboarding/onboarding-provider", () => ({
   default: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -136,18 +141,33 @@ vi.mock("../steps/PreparingStep", () => ({
 let stored: StoredDraft<OnboardingWizardProgress>;
 let completedSteps: OnboardingStep[];
 
-function serveSubscription({ covered }: { covered: boolean }) {
+const PERSONAL_ORG = "personal-org";
+const COMPANY_ORG = "company-org";
+
+// Someone with no plan of their own, and the organization whose plan covers
+// them, as their personal organization's answer names it. Their personal
+// organization is the one this browser has open.
+function serveAccount({ covered }: { covered: boolean }) {
   server.use(
     getGetSubscriptionStatusMockHandler200(
       getGetSubscriptionStatusResponseMock200({
         tier: "NO_TIER",
-        covered_by_org_plan: covered,
         pending_tier: null,
         pending_tier_effective_at: null,
         pending_billing_cycle: null,
       }),
     ),
+    http.get("*/api/orgs/default", () =>
+      HttpResponse.json(
+        getGetV2GetPersonalOrganizationContextResponseMock({
+          id: PERSONAL_ORG,
+          is_personal: true,
+          covering_org_id: covered ? COMPANY_ORG : null,
+        }),
+      ),
+    ),
   );
+  useOrgTeamStore.setState({ activeOrgID: PERSONAL_ORG, isLoaded: true });
 }
 
 // Someone stopped at the plan step before: the steps before it are done.
@@ -172,6 +192,7 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   useOnboardingWizardStore.getState().reset();
+  params.delete("subscription");
   useAuthStore.setState({ user, hasLoadedUser: true, isUserLoading: false });
   server.use(
     getGetPlatformConfigMockHandler({ payment_enabled: true }),
@@ -211,6 +232,7 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  useOrgTeamStore.setState({ activeOrgID: null, isLoaded: true });
   useAuthStore.setState({
     user: null,
     hasLoadedUser: false,
@@ -219,10 +241,12 @@ afterEach(() => {
 });
 
 describe("onboarding for someone a team organization's plan covers", () => {
-  it("never shows the plan step or its paywall, and finishes onboarding into Home", async () => {
-    serveSubscription({ covered: true });
+  it("opens the company's organization before its first step, never shows the plan step or its paywall, and finishes onboarding into Home", async () => {
+    serveAccount({ covered: true });
     render(<OnboardingPage />);
 
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG);
     await walkToThePlanStepsPlace();
     fireEvent.click(await screen.findByTestId("step-connect-tools"));
     fireEvent.click(await screen.findByTestId("step-preparing"));
@@ -234,17 +258,26 @@ describe("onboarding for someone a team organization's plan covers", () => {
 
   it("takes someone who stopped at the paywall before past it, to connecting their tools", async () => {
     stoppedAtThePlanStep();
-    serveSubscription({ covered: true });
+    serveAccount({ covered: true });
     render(<OnboardingPage />);
 
     expect(await screen.findByTestId("step-connect-tools")).toBeDefined();
     expect(shownPlanSteps).toEqual([]);
   });
+
+  it("back from a checkout they started before the company covered them, goes straight to its first step, not the wait for that payment", async () => {
+    params.set("subscription", "success");
+    serveAccount({ covered: true });
+    render(<OnboardingPage />);
+
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+    expect(screen.queryByText("Confirming your subscription…")).toBeNull();
+  });
 });
 
 describe("onboarding for the same person without a team plan", () => {
-  it("shows the plan step with its paywall after the brain dump, and nothing past it", async () => {
-    serveSubscription({ covered: false });
+  it("shows the plan step with its paywall after the brain dump, in their personal organization, and nothing past it", async () => {
+    serveAccount({ covered: false });
     render(<OnboardingPage />);
 
     await walkToThePlanStepsPlace();
@@ -252,11 +285,12 @@ describe("onboarding for the same person without a team plan", () => {
     const step = await screen.findByTestId("step-subscription");
     expect(step.dataset.paywall).toBe("true");
     expect(screen.queryByTestId("step-connect-tools")).toBeNull();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG);
   });
 
   it("keeps someone who stopped at the paywall there", async () => {
     stoppedAtThePlanStep();
-    serveSubscription({ covered: false });
+    serveAccount({ covered: false });
     render(<OnboardingPage />);
 
     const step = await screen.findByTestId("step-subscription");

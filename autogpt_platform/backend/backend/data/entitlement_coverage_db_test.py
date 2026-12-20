@@ -1,8 +1,10 @@
-"""Whether a team organization's plan covers someone, on a real database.
+"""Which team organization's plan covers someone, if any, on a real
+database.
 
-Onboarding asks this before it shows a person its plan step: an employee of a
-company that bought a team plan works in the company's organization, so they
-are never asked to pay for a plan of their own.
+Onboarding opens that organization before it lays out its steps
+(``GET /api/orgs/default`` names it): an employee of a company that bought a
+team plan works in the company's organization, so they are never asked to pay
+for a plan of their own there.
 """
 
 import uuid
@@ -51,9 +53,9 @@ async def users() -> AsyncIterator[list[str]]:
 async def test_an_employee_of_a_company_with_a_plan_is_covered(
     server: SpinTestServer, users: list[str]
 ):
-    _, employee = await _company_with_an_employee(users)
+    org_id, employee = await _company_with_an_employee(users)
 
-    assert await entitlement.is_covered_by_org_plan(employee)
+    assert await entitlement.covering_org_id(employee) == org_id
     # Covered by the company's plan, not given one: their own tier is unchanged.
     user = await prisma.models.User.prisma().find_unique(where={"id": employee})
     assert user is not None and user.subscriptionTier == SubscriptionTier.NO_TIER
@@ -67,7 +69,7 @@ async def test_someone_in_no_company_is_not_covered(
     personal_org_id, _ = await orgs_db.get_user_default_team(loner)
     assert personal_org_id is not None
 
-    assert not await entitlement.is_covered_by_org_plan(loner)
+    assert await entitlement.covering_org_id(loner) is None
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -91,7 +93,7 @@ async def test_a_plan_that_doesnt_count_covers_nobody(
     )
     forget_org_plan(org_id)
 
-    assert not await entitlement.is_covered_by_org_plan(employee)
+    assert await entitlement.covering_org_id(employee) is None
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -105,7 +107,7 @@ async def test_with_payments_off_a_company_without_a_plan_covers_nobody(
     forget_org_plan(org_id)
     monkeypatch.setattr(entitlement, "is_platform_payment_enabled", lambda: False)
 
-    assert not await entitlement.is_covered_by_org_plan(employee)
+    assert await entitlement.covering_org_id(employee) is None
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -124,7 +126,7 @@ async def test_an_archived_or_deleted_company_covers_nobody(
     await prisma.models.Organization.prisma().update(where={"id": org_id}, data=gone)
     forget_org_plan(org_id)
 
-    assert not await entitlement.is_covered_by_org_plan(employee)
+    assert await entitlement.covering_org_id(employee) is None
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -141,7 +143,7 @@ async def test_someone_whose_membership_isnt_active_is_not_covered(
         data={"status": status},
     )
 
-    assert not await entitlement.is_covered_by_org_plan(employee)
+    assert await entitlement.covering_org_id(employee) is None
 
 
 @pytest.mark.asyncio(loop_scope="session")

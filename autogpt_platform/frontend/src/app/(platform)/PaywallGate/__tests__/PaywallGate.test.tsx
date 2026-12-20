@@ -30,7 +30,7 @@ vi.mock("@/providers/onboarding/onboarding-provider", () => ({
 }));
 
 // Mock the generated subscription-status hook — control isLoading + tier per test.
-type MockSubscription = { tier: string; covered_by_org_plan?: boolean };
+type MockSubscription = { tier: string };
 let mockSubscriptionResult: {
   data: MockSubscription | null | undefined;
   isLoading: boolean;
@@ -228,10 +228,7 @@ describe("PaywallGate", () => {
 
   it("still paywalls the personal organization of someone a team organization's plan covers", () => {
     mockIsPaymentEnabled = true;
-    mockSubscriptionResult = {
-      data: { tier: "NO_TIER", covered_by_org_plan: true },
-      isLoading: false,
-    };
+    mockSubscriptionResult = { data: { tier: "NO_TIER" }, isLoading: false };
     workIn(PERSONAL_ORG);
     render(<PaywallGate>protected</PaywallGate>);
     expect(screen.getByTestId("paywall-modal")).toBeDefined();

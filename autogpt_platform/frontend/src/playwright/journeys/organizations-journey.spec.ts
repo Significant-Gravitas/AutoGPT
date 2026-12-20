@@ -1,4 +1,5 @@
 import type { Page, Response } from "@playwright/test";
+import { Key } from "../../services/storage/local-storage";
 import { waitForAgentPageLoad } from "../pages/library.page";
 import {
   adminGrantUnavailable,
@@ -787,10 +788,9 @@ test.describe("organizations journey: a new employee's onboarding", () => {
         const status = await theirs.request.get(
           "/api/proxy/api/credits/subscription",
         );
-        expect(await status.json()).toMatchObject({
-          tier: "NO_TIER",
-          covered_by_org_plan: true,
-        });
+        expect(await status.json()).toMatchObject({ tier: "NO_TIER" });
+        const cover = await theirs.request.get("/api/proxy/api/orgs/default");
+        expect(await cover.json()).toMatchObject({ covering_org_id: team.id });
         const saved = await (
           await inOrg(theirs, personal)
         ).post("/graphs", {
@@ -803,6 +803,91 @@ test.describe("organizations journey: a new employee's onboarding", () => {
         ).toBe(402);
         // Checked last, so it covers what Home asked for meanwhile too. The
         // calls above are the test's own, not the page's.
+        expect(
+          [...homeScopes],
+          "Home's requests should all be in the company's organization",
+        ).toEqual([team.id]);
+      },
+    );
+  });
+
+  test("someone a company's plan covers, opening onboarding on a browser that already has their personal organization saved, is never asked to pay; the team onboarding hires for them is hired in the company's organization; and Home opens there with no plan dialog", async ({
+    page,
+    browser,
+    baseURL,
+    flagOverrides,
+    expectedResponses,
+    journeyUser: _owner,
+    teamOrgs,
+    orgAccess,
+  }) => {
+    test.skip(
+      !(await paymentsOn(page)),
+      "the stack takes no payments, so onboarding asks nobody to pay",
+    );
+    const team = await teamOrgs.create(uniqueStamp());
+    const owner = await inOrg(page, team);
+    const employee = newJourneyUser();
+
+    await inAnotherBrowser(
+      browser,
+      {
+        baseURL,
+        flagOverrides,
+        who: "the new employee",
+        expectedResponses: [...expectedResponses, PLAIN_MEMBERS_WALLET],
+        extraHTTPHeaders: authHeaders(),
+      },
+      async (theirs) => {
+        // They sign up on this browser, which saves their personal
+        // organization as the one open...
+        await signUpThroughTheApp(theirs, employee);
+        const personal = await personalOrg(theirs);
+        await expect
+          .poll(() => savedOrg(theirs), {
+            message:
+              "the browser should have their personal organization saved",
+          })
+          .toBe(personal.id);
+        // ...then join the company without accepting here: through the API,
+        // as on another device.
+        const joined = { ...employee, id: await signedInID(theirs) };
+        await orgAccess.grant(joined);
+        await addMember(owner, { page: theirs, user: joined });
+        const homeScopes = recordHomeScopes(theirs);
+        const hires = recordPlanHires(theirs);
+
+        await theirs.goto("/onboarding");
+        const shown = await walkThroughOnboarding(theirs);
+
+        expect(
+          shown,
+          "onboarding should never ask someone the company pays for to pay",
+        ).not.toContain("plan");
+        expect(shown).toEqual(expect.arrayContaining(["team", "role"]));
+        await expect(theirs).toHaveURL(/\/home(\?|$)/);
+        expect(
+          await lastPlanHire(hires),
+          "the company's plan should let onboarding's hire through",
+        ).toBe(200);
+        const inCompany = await inOrg(theirs, team);
+        const planned = await planTeam(inCompany);
+        expect(
+          planned.length,
+          "onboarding's plan should have a team",
+        ).toBeGreaterThan(0);
+        expect(
+          await expertNames(inCompany),
+          "the team onboarding hired should be in the company's organization",
+        ).toEqual(planned);
+        expect(
+          await expertNames(await inOrg(theirs, personal)),
+          "none of it should land in their personal organization",
+        ).toEqual([]);
+        await expect(
+          theirs.getByRole("dialog", { name: "Choose your plan" }),
+          "Home should show no plan dialog",
+        ).toHaveCount(0);
         expect(
           [...homeScopes],
           "Home's requests should all be in the company's organization",
@@ -989,6 +1074,24 @@ async function twoOrganizations(page: Page, teamOrgs: TeamOrgs) {
     `Org journey ${stamp} Team`,
   );
   return { personal, team, mine, teams };
+}
+
+/** The organization the browser has saved as the one open. */
+function savedOrg(page: Page) {
+  return page.evaluate(
+    (key) => window.localStorage.getItem(key),
+    Key.ACTIVE_ORG,
+  );
+}
+
+/** The signed-in user's id, as their session names them. */
+async function signedInID(page: Page) {
+  const response = await page.request.get("/api/auth/get-session");
+  expect(response.ok(), `reading the session: ${response.status()}`).toBe(true);
+  const session = (await response.json()) as { user?: { id?: string } };
+  const id = session.user?.id;
+  if (!id) throw new Error("the session names no user");
+  return id;
 }
 
 /** Whether the stack asks for a plan: without one, nobody meets a paywall. */

@@ -240,19 +240,6 @@ async def get_user_tier(user_id: str, org_id: str | None = None) -> Subscription
     return _plan_tier(team)
 
 
-async def is_covered_by_org_plan(user_id: str) -> bool:
-    """Whether a team organization's plan covers *user_id* somewhere: they're
-    an active member of a live team organization whose plan counts, so they
-    may work there without a plan of their own.
-
-    Unlike :func:`get_entitlement`, this names no organization, so it asks of
-    every one they belong to. Payments being off doesn't count as cover. It
-    doesn't change what they get anywhere: their personal organization still
-    goes by their own plan.
-    """
-    return await covering_org_id(user_id) is not None
-
-
 async def covering_org_to_open(user_id: str, personal_org_id: str) -> str | None:
     """Where a device with no workspace saved opens *user_id* instead of their
     personal organization: the organization whose plan covers them
@@ -265,8 +252,11 @@ async def covering_org_to_open(user_id: str, personal_org_id: str) -> str | None
 
 
 async def covering_org_id(user_id: str) -> str | None:
-    """The team organization whose plan covers *user_id*, as
-    :func:`is_covered_by_org_plan` decides cover, or None. Of several, the one
+    """The team organization whose plan covers *user_id*, or None. Cover is
+    an active membership of a live team organization whose plan counts, so
+    they may work there without a plan of their own. Payments being off
+    doesn't count as cover, and cover changes nothing elsewhere: their
+    personal organization still goes by their own plan. Of several, the one
     they joined most recently: the company they work in now."""
     for org_id in await org_plan_db().query_member_org_ids(user_id):
         team = await team_org_snapshot(org_id)

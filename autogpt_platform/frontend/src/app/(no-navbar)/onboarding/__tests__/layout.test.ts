@@ -50,9 +50,14 @@ vi.mock("../steps/AccessStep/useSignInConnection", () => ({
 vi.mock("../usePaidCheckoutStatus", () => ({
   usePaidCheckoutStatus: () => ({
     active: source.paid,
-    isCoveredByOrgPlan: source.covered,
     isLoading: false,
     ready: true,
+  }),
+}));
+vi.mock("../useCoveringOrganization", () => ({
+  useCoveringOrganization: () => ({
+    isReady: true,
+    coversOpenOrg: source.covered,
   }),
 }));
 const initialProps = {
@@ -471,7 +476,7 @@ describe("onboarding layout", () => {
     ["unpaid hosted", false, false, false, false, true, true],
     ["paid hosted", false, true, false, false, false, false],
     ["active trial", false, false, true, false, false, false],
-    ["team plan, none of their own", false, false, false, true, false, false],
+    ["covered where open", false, false, false, true, false, false],
     ["self-hosted", true, false, false, false, false, true],
   ] as const)(
     "preserves the %s checkout layout",

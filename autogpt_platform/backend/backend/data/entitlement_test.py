@@ -245,7 +245,7 @@ async def test_a_team_orgs_plan_covers_an_active_member_without_a_plan(
     _belong(memberships, "personal-org", PERSONAL)
     _belong(memberships, "team-org", _team(_plan()))
 
-    assert await entitlement.is_covered_by_org_plan("u")
+    assert await entitlement.covering_org_id("u") == "team-org"
     # Their own plan isn't asked: a personal organization never counts.
     entitlement.rate_limit.is_user_paywalled.assert_not_awaited()
 
@@ -281,7 +281,7 @@ async def test_no_cover_without_a_counting_plan_a_live_team_org_and_an_active_me
     world.payments = payments
     _belong(memberships, "team-org", snapshot, active=active)
 
-    assert not await entitlement.is_covered_by_org_plan("u")
+    assert await entitlement.covering_org_id("u") is None
 
 
 @pytest.mark.asyncio
@@ -291,12 +291,11 @@ async def test_one_team_org_whose_plan_covers_them_is_enough(world, memberships)
     _belong(memberships, "left-org", _team(_plan()), active=False)
     _belong(memberships, "paid-org", _team(_plan()))
 
-    assert await entitlement.is_covered_by_org_plan("u")
+    assert await entitlement.covering_org_id("u") == "paid-org"
 
 
 @pytest.mark.asyncio
 async def test_someone_in_no_organization_is_not_covered(world, memberships):
-    assert not await entitlement.is_covered_by_org_plan("u")
     assert await entitlement.covering_org_id("u") is None
 
 
