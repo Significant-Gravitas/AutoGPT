@@ -20,6 +20,7 @@ from backend.blocks._base import (
     BlockType,
 )
 from backend.data.llm_registry.llm_models import LLMModel
+from backend.data.tenancy import tenancy_for_new_row
 from backend.integrations.providers import ProviderName
 from backend.util.cache import cached
 from backend.util.models import Pagination
@@ -219,13 +220,14 @@ async def update_search(
         )
         if updated:
             return search.search_id
+    organization_id, _ = await tenancy_for_new_row(user_id, organization_id)
     new_search = await prisma.models.BuilderSearchHistory.prisma().create(
         data={
             "userId": user_id,
             "searchQuery": search.search_query or "",
             "filter": search.filter or [],  # type: ignore
             "byCreator": search.by_creator or [],
-            **({"organizationId": organization_id} if organization_id else {}),
+            "organizationId": organization_id,
         }
     )
     return new_search.id
@@ -632,9 +634,7 @@ async def get_counts(user_id: str, organization_id: str | None = None) -> CountR
         "isArchived": False,
     }
     if organization_id is not None:
-        where["AND"] = [
-            {"OR": [{"organizationId": organization_id}, {"organizationId": None}]}
-        ]
+        where["organizationId"] = organization_id
     my_agents = await prisma.models.LibraryAgent.prisma().count(where=where)
     counts = await _get_static_counts()
     return CountResponse(

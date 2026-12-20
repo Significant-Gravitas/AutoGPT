@@ -1,7 +1,7 @@
 import logging
 import time
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager
 from typing import TYPE_CHECKING, Concatenate, ParamSpec, TypeVar, cast
 
 from prisma.enums import ContentType
@@ -80,6 +80,7 @@ from backend.data import db
 from backend.data import dream_pass as dream_pass_db
 from backend.data import memory_schedule as memory_schedule_db
 from backend.data import org_access as org_access_db
+from backend.data import org_plan as org_plan_db
 from backend.data import skill_deletion as skill_deletion_data
 from backend.data import skill_learning as skill_learning_data
 from backend.data import skill_publication as skill_publication_data
@@ -130,6 +131,7 @@ from backend.data.briefing_data import (
     get_briefing_credit_balance,
     get_top_scored_runs,
 )
+from backend.data.cookie_consent import get_cookie_marketing_consent
 from backend.data.credit import (
     UsageTransactionMetadata,
     get_recent_daily_spend,
@@ -137,6 +139,7 @@ from backend.data.credit import (
     reconcile_stripe_tier_for_user,
     sync_subscription_from_stripe,
 )
+from backend.data.db_errors import tracking_writes
 from backend.data.execution import (
     create_graph_execution,
     get_block_error_stats,
@@ -146,6 +149,7 @@ from backend.data.execution import (
     get_frequently_executed_graphs,
     get_graph_execution,
     get_graph_execution_meta,
+    get_graph_execution_status,
     get_graph_executions,
     get_graph_executions_count,
     get_latest_node_execution,
@@ -157,6 +161,7 @@ from backend.data.execution import (
     set_execution_kv_data,
     update_graph_execution_start_time,
     update_graph_execution_stats,
+    update_graph_execution_status,
     update_node_execution_status,
     update_node_execution_status_batch,
     upsert_execution_input,
@@ -190,7 +195,6 @@ from backend.data.human_review import (
     get_waiting_review_ids_for_execution,
     has_pending_reviews_for_graph_exec,
     process_all_reviews_for_execution,
-    record_gate_approval,
     release_review_claim,
     reopen_review,
     update_review_processed_status,
@@ -224,6 +228,7 @@ from backend.data.subscription_trial import (
     list_trials_ending_unrenewed,
     record_subscription_trial_cost,
 )
+from backend.data.top_up_reconciliation import run_top_up_reconciliation
 from backend.data.understanding import (
     get_business_understanding,
     upsert_business_understanding,
@@ -369,6 +374,7 @@ class DatabaseManager(AppService):
     async def lifespan(self, app: "FastAPI"):
         async with super().lifespan(app):
             logger.info(f"[{self.service_name}] ⏳ Connecting to Database...")
+            db.bound_pool_wait(db.DATABASE_MANAGER_POOL_WAIT_SECONDS)
             await db.connect()
 
             # Load the block registry before serving. The first RPC that needs a
@@ -401,6 +407,12 @@ class DatabaseManager(AppService):
 
         return await super().health_check()
 
+    def answering_a_call(self) -> AbstractContextManager[None]:
+        """Each call is answered tracking its writes: once one has landed, a
+        busy pool is the call's error rather than "ask again", since sent
+        again the call would write it twice (`db_errors.tracking_writes`)."""
+        return tracking_writes()
+
     @classmethod
     def get_port(cls) -> int:
         return config.database_api_port
@@ -429,6 +441,7 @@ class DatabaseManager(AppService):
     get_schedules_run_since = _(get_schedules_run_since)
     get_graph_execution = _(get_graph_execution)
     get_graph_execution_meta = _(get_graph_execution_meta)
+    get_graph_execution_status = _(get_graph_execution_status)
     create_graph_execution = _(create_graph_execution)
     get_node_execution = _(get_node_execution)
     get_node_executions = _(get_node_executions)
@@ -438,6 +451,7 @@ class DatabaseManager(AppService):
     mark_node_executions_moderated = _(mark_node_executions_moderated)
     update_graph_execution_start_time = _(update_graph_execution_start_time)
     update_graph_execution_stats = _(update_graph_execution_stats)
+    update_graph_execution_status = _(update_graph_execution_status)
     upsert_execution_input = _(upsert_execution_input)
     upsert_execution_output = _(upsert_execution_output)
     get_execution_outputs_by_node_exec_id = _(get_execution_outputs_by_node_exec_id)
@@ -476,6 +490,8 @@ class DatabaseManager(AppService):
     list_trials_ending_unrenewed = _(list_trials_ending_unrenewed)
     sync_subscription_from_stripe = _(sync_subscription_from_stripe)
     record_subscription_trial_cost = _(record_subscription_trial_cost)
+    # The trial notices re-assert it on the events Meta is sent.
+    get_cookie_marketing_consent = _(get_cookie_marketing_consent)
     # Exposed so Prisma-less workers (scheduler, copilot-executor) can build a
     # full flag context — see backend/util/feature_flag/__init__.py.
     get_auth_user_flag_fields = _(get_auth_user_flag_fields)
@@ -515,7 +531,6 @@ class DatabaseManager(AppService):
     get_waiting_review_ids_for_execution = _(get_waiting_review_ids_for_execution)
     has_pending_reviews_for_graph_exec = _(has_pending_reviews_for_graph_exec)
     process_all_reviews_for_execution = _(process_all_reviews_for_execution)
-    record_gate_approval = _(record_gate_approval)
     release_review_claim = _(release_review_claim)
     reopen_review = _(reopen_review)
     update_review_processed_status = _(update_review_processed_status)
@@ -657,6 +672,7 @@ class DatabaseManager(AppService):
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = _(reconcile_all_stripe_tiers)
+    run_top_up_reconciliation = _(run_top_up_reconciliation)
     # Per-user lazy reconcile, exposed so Prisma-less processes
     # (scheduler-server, copilot-executor) can self-heal a stale NO_TIER
     # row via db_accessors.credit_db() instead of crashing on direct Prisma.
@@ -672,6 +688,11 @@ class DatabaseManager(AppService):
     get_user_default_team = _(get_user_default_team)
     query_org_access = _(org_access_db.query_org_access)
     query_own_org_access = _(org_access_db.query_own_org_access)
+    query_org_plan_snapshot = _(org_plan_db.query_org_plan_snapshot)
+    query_active_membership = _(org_plan_db.query_active_membership)
+    query_renewal_role = _(org_plan_db.query_renewal_role)
+    query_owner_display_name = _(org_plan_db.query_owner_display_name)
+    query_member_org_ids = _(org_plan_db.query_member_org_ids)
     is_active_member = _(is_active_member)
     resolve_default_tenancy = _(resolve_default_tenancy)
     resolve_member_tenancy = _(resolve_member_tenancy)
@@ -1081,11 +1102,13 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_latest_node_execution = d.get_latest_node_execution
     get_graph_execution = d.get_graph_execution
     get_graph_execution_meta = d.get_graph_execution_meta
+    get_graph_execution_status = d.get_graph_execution_status
     get_graph_executions = d.get_graph_executions
     get_schedules_run_since = d.get_schedules_run_since
     get_node_execution = d.get_node_execution
     get_node_executions = d.get_node_executions
     update_graph_execution_stats = d.update_graph_execution_stats
+    update_graph_execution_status = d.update_graph_execution_status
     update_node_execution_status = d.update_node_execution_status
     update_node_execution_status_batch = d.update_node_execution_status_batch
     mark_node_executions_moderated = d.mark_node_executions_moderated
@@ -1114,6 +1137,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     list_trials_ending_unrenewed = d.list_trials_ending_unrenewed
     sync_subscription_from_stripe = d.sync_subscription_from_stripe
     record_subscription_trial_cost = d.record_subscription_trial_cost
+    get_cookie_marketing_consent = d.get_cookie_marketing_consent
     get_auth_user_flag_fields = d.get_auth_user_flag_fields
     is_auth_user_banned = d.is_auth_user_banned
     is_account_closed = d.is_account_closed
@@ -1139,7 +1163,6 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_waiting_card_chat = d.get_waiting_card_chat
     get_waiting_review_ids_for_execution = d.get_waiting_review_ids_for_execution
     process_all_reviews_for_execution = d.process_all_reviews_for_execution
-    record_gate_approval = d.record_gate_approval
     release_review_claim = d.release_review_claim
     reopen_review = d.reopen_review
     update_review_processed_status = d.update_review_processed_status
@@ -1307,6 +1330,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = d.reconcile_all_stripe_tiers
+    run_top_up_reconciliation = d.run_top_up_reconciliation
     reconcile_stripe_tier_for_user = d.reconcile_stripe_tier_for_user
     start_posthog_lifecycle_sweep = d.start_posthog_lifecycle_sweep
     start_account_erasure_sweep = d.start_account_erasure_sweep
@@ -1318,6 +1342,11 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_user_default_team = d.get_user_default_team
     query_org_access = d.query_org_access
     query_own_org_access = d.query_own_org_access
+    query_org_plan_snapshot = d.query_org_plan_snapshot
+    query_active_membership = d.query_active_membership
+    query_renewal_role = d.query_renewal_role
+    query_owner_display_name = d.query_owner_display_name
+    query_member_org_ids = d.query_member_org_ids
     is_active_member = d.is_active_member
     resolve_default_tenancy = d.resolve_default_tenancy
     resolve_member_tenancy = d.resolve_member_tenancy

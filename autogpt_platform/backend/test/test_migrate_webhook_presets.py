@@ -371,6 +371,11 @@ async def test_update_graph_in_library_migrates_when_webhook_node_present(
         return_value=AsyncMock(),
     )
     mocker.patch.object(
+        library_db,
+        "_move_entry_to_version_tenancy",
+        side_effect=lambda entry, version: entry,
+    )
+    mocker.patch.object(
         library_db, "before_graph_activate", side_effect=lambda g, user_id: g
     )
     mocker.patch.object(library_db, "on_graph_deactivate", return_value=None)
@@ -386,7 +391,7 @@ async def test_update_graph_in_library_migrates_when_webhook_node_present(
     migrate_mock.assert_awaited_once_with(
         user_id="user-1",
         new_graph=new_graph,
-        organization_ids=None,
+        organization_id=None,
     )
 
 
@@ -409,6 +414,11 @@ async def test_update_graph_in_library_skips_when_no_webhook_node(mocker):
         library_db,
         "update_agent_version_in_library",
         return_value=AsyncMock(),
+    )
+    mocker.patch.object(
+        library_db,
+        "_move_entry_to_version_tenancy",
+        side_effect=lambda entry, version: entry,
     )
     mocker.patch.object(
         library_db, "before_graph_activate", side_effect=lambda g, user_id: g

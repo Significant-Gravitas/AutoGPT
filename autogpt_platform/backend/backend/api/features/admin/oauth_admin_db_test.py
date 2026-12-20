@@ -28,6 +28,9 @@ from prisma.models import (
 from backend.api.external.v2 import mcp_host
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.features import oauth_registration
+from backend.api.features.local_executor.oauth_app import (
+    ensure_local_executor_oauth_app,
+)
 from backend.api.rest_api import app as rest_app
 from backend.data import db
 from backend.data.auth import oauth as oauth_data
@@ -600,6 +603,37 @@ async def test_an_executor_row_with_a_problem_is_reported_and_left_alone(
         )
         == row
     )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_executor_row_an_install_registered_is_ready_and_left_alone(
+    api: httpx.AsyncClient, executor_client_id: str
+):
+    """The installer registers the app before any account exists, so with no
+    owner. That row is the deployment's own app, which a computer signs in
+    through (oauth_local_pc_app_test.py), so there is nothing to repair: the
+    card reports it ready and registering here leaves it as it is."""
+    assert await ensure_local_executor_oauth_app(None) == "created"
+    try:
+        row = await OAuthApplication.prisma().find_unique_or_raise(
+            where={"clientId": executor_client_id}
+        )
+        checked = (await api.get("/admin/local-executor")).json()
+        registered = (await api.post("/admin/local-executor")).json()
+        after = await OAuthApplication.prisma().find_unique_or_raise(
+            where={"clientId": executor_client_id}
+        )
+    finally:
+        await OAuthApplication.prisma().delete_many(
+            where={"clientId": executor_client_id}
+        )
+
+    for answer in (checked, registered):
+        assert answer["registered"] is True
+        assert answer["problems"] == []
+    assert registered["outcome"] == "existing"
+    assert row.ownerId is None
+    assert after == row
 
 
 @pytest.mark.asyncio(loop_scope="session")

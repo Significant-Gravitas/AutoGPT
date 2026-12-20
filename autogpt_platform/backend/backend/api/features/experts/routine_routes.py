@@ -14,8 +14,8 @@ from fastapi import APIRouter, Depends, HTTPException, Response, Security
 from backend.api.features.experts import experts_db
 from backend.api.features.experts import routines as routines_db
 from backend.api.features.experts.models import ExpertRoutine
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.scheduled_chats.run_log import RoutineRun, list_routine_runs
+from backend.data.entitlement import enforce_payment_paywall
 from backend.util.exceptions import RoutineNotFoundError, RoutineUnansweredAsksError
 
 logger = logging.getLogger(__name__)

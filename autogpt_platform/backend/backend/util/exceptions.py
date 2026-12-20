@@ -212,6 +212,15 @@ class InsufficientBalanceError(ValueError):
         return self.message
 
 
+class TopUpActivationUnconfirmedError(Exception):
+    """A top-up's payment went through, but whether its credits were made
+    active could not be confirmed: the database stayed out of reach for every
+    try (`backend.data.credit`), and a try whose connection was lost may have
+    made them active all the same. The message names the payment and the
+    transaction, for whoever settles them. Never sent again: a call that
+    raised it has already been given every try it gets."""
+
+
 class UserPaywalledError(Exception):
     """User has no entitlement to run a paywalled feature (NO_TIER tier
     + ``ENABLE_PLATFORM_PAYMENT`` on).
@@ -222,13 +231,22 @@ class UserPaywalledError(Exception):
     gate without each one having to remember a route-level dependency.
     Routes wrap this into HTTP 402; background tasks log and abandon
     the run.
+
+    The message is for the person refused and may name someone, so logs
+    record *reason* (a ``PaywallReason``) and *org_id* instead. Neither
+    crosses an RPC boundary, where only the message is rebuilt.
     """
 
     def __init__(
         self,
         message: str = "A subscription is required to run this feature.",
+        *,
+        reason: str | None = None,
+        org_id: str | None = None,
     ) -> None:
         super().__init__(message)
+        self.reason = reason
+        self.org_id = org_id
 
 
 class ExecutionFailureReason(str, Enum):

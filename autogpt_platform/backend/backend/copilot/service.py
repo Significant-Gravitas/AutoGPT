@@ -25,7 +25,8 @@ from backend.copilot.chat_platform_header import strip_chat_platform_header
 from backend.copilot.onboarding_interview import INTERVIEW_STATE_TAG
 from backend.copilot.prompting import VOICE_TURN_TAG
 from backend.copilot.sandbox_status import SANDBOX_STATUS_TAG
-from backend.data.db_accessors import chat_db, understanding_db
+from backend.data.db_accessors import chat_db, experts_db, understanding_db
+from backend.data.entitlement import get_user_tier
 from backend.data.understanding import (
     BusinessUnderstanding,
     format_understanding_for_prompt,
@@ -99,7 +100,11 @@ class _ManagedPrompt(BaseModel):
 # concurrent.futures.Future because the executor runs turns on more than one
 # event loop.
 _cached_prompt: _ManagedPrompt | None = None
-_last_prompt_revalidation = 0.0
+# Never fetched. Not 0.0: the window is measured with time.monotonic(), which
+# counts from boot, so 0.0 would count as a fetch made when the host started
+# and a host up for less than the TTL would skip its first fetch.
+_NEVER_REVALIDATED = float("-inf")
+_last_prompt_revalidation = _NEVER_REVALIDATED
 _prompt_in_flight: Future[_ManagedPrompt] | None = None
 _prompt_revalidation_lock = threading.Lock()
 
@@ -649,7 +654,7 @@ def _settle_prompt_fetch(
         if _prompt_in_flight is fetch:
             _prompt_in_flight = None
             if error is not None and not isinstance(error, Exception):
-                _last_prompt_revalidation = 0.0
+                _last_prompt_revalidation = _NEVER_REVALIDATED
     if prompt is not None:
         fetch.set_result(prompt)
         return
@@ -916,8 +921,6 @@ async def _user_context_block(
     raw_ctx = format_understanding_for_prompt(understanding)
     # Append subscription tier so the agent has ambient awareness.
     if user_id:
-        from .rate_limit import get_user_tier
-
         tier = await get_user_tier(user_id)
         tier_line = f"Plan: {tier.value}"
         raw_ctx = f"{raw_ctx}\n{tier_line}" if raw_ctx else tier_line
@@ -1004,6 +1007,40 @@ def _is_expert_kickoff_turn(session_messages: list[ChatMessage]) -> bool:
         if session_msg.role == "user":
             return is_expert_kickoff_message(session_msg)
     return False
+
+
+async def _set_expert_kickoff_title(
+    session_id: str, user_id: str | None, expert_id: str | None
+) -> None:
+    """Title a hire's opening chat after the expert.
+
+    The kickoff is a prompt the server wrote, so the title model must never
+    read it. Best effort: a failed lookup leaves the chat untitled.
+    """
+    if not user_id or not expert_id:
+        return
+    try:
+        expert = await experts_db().get_expert(
+            user_id, expert_id, include_workflows=False
+        )
+        title = _expert_kickoff_title(expert.name) if expert else None
+        if title is None:
+            return
+        await update_session_title(session_id, user_id, title, only_if_empty=True)
+    except Exception as e:
+        logger.warning("Failed to set the kickoff title for %s: %s", session_id, e)
+
+
+def _expert_kickoff_title(name: str) -> str | None:
+    """``Getting started with <name>``, on one line and within the title cap;
+    ``None`` for a blank name, so the chat keeps no title."""
+    name = " ".join(name.split())
+    if not name:
+        return None
+    title = f"Getting started with {name}"
+    if len(title) > _TITLE_MAX_CHARS:
+        title = title[:_TITLE_TRUNCATED_MAX_CHARS] + _TITLE_ELLIPSIS
+    return title
 
 
 def _normalize_title_model_for_aux() -> str:

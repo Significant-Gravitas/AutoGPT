@@ -72,6 +72,7 @@ from backend.executor.scheduler import (
     execute_nightly_batch_sync,
     execute_skill_learning_sync,
     reconcile_memory_scope_crons,
+    reconcile_paid_top_ups,
     reconcile_stripe_tiers,
     refresh_near_expiry_credentials,
     send_trial_last_calls,
@@ -2019,6 +2020,23 @@ def test_reconcile_stripe_tiers_job_registered_with_interval_and_single_instance
     assert call.kwargs["max_instances"] == 1
     # 6 hours -> 6 * 3600 seconds, driven by the config setting.
     assert call.kwargs["seconds"] == 6 * 3600
+
+
+def test_paid_top_up_job_registered_on_its_interval_setting_and_single_instance(
+    monkeypatch,
+):
+    """The job that finishes paid top-ups left inactive runs every
+    ``stripe_top_up_reconcile_interval_minutes``, one run at a time."""
+    monkeypatch.setattr(
+        f"{_SCHEDULER_PATH}.config.stripe_top_up_reconcile_interval_minutes", 7
+    )
+    calls = _registered_jobs(monkeypatch, interval_hours=6).add_job_calls
+
+    [call] = [c for c in calls if c.args and c.args[0] is reconcile_paid_top_ups]
+    assert call.kwargs["id"] == "reconcile_paid_top_ups"
+    assert call.kwargs["trigger"] == "interval"
+    assert call.kwargs["max_instances"] == 1
+    assert call.kwargs["minutes"] == 7
 
 
 def test_trial_last_call_pass_registered_hourly_and_single_instance(monkeypatch):

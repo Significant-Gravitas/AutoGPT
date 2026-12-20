@@ -32,6 +32,7 @@ from pydantic import (
     SecretStr,
     TypeAdapter,
     field_serializer,
+    field_validator,
     model_validator,
 )
 from pydantic_core import (
@@ -45,7 +46,7 @@ from pydantic_core import (
 from backend.data.credential_scope import ServerTarget, scope_rule
 from backend.data.onboarding_steps import OnboardingStep
 from backend.data.onboarding_wizard import OnboardingWizardProgress
-from backend.integrations.providers import ProviderName
+from backend.integrations.providers import ProviderName, canonical_provider
 from backend.util.exceptions import CredentialsExpiredError, ExecutionFailureReason
 from backend.util.json import loads as json_loads
 from backend.util.request import parse_url
@@ -428,6 +429,12 @@ class _BaseCredentials(BaseModel):
     is_managed: bool = False
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    # Rows saved under Python 3.13 carry "ProviderName.X"; every reader sees one form.
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _canonical_provider(cls, provider: Any) -> Any:
+        return canonical_provider(provider) if isinstance(provider, str) else provider
+
     @field_serializer("*")
     def dump_secret_strings(value: Any, _info):
         if isinstance(value, SecretStr):
@@ -614,6 +621,9 @@ class OAuthState(BaseModel):
     """Metadata to echo back to external app on completion"""
     initiated_by_api_key_id: Optional[str] = None
     """ID of the API key that initiated this OAuth flow"""
+    server: Optional[str] = None
+    """The account's server, for a provider whose sign-in lives on it (see
+    backend.integrations.oauth.server_scoped); checked before it was stored."""
 
 
 class UserMetadata(BaseModel):
@@ -666,11 +676,7 @@ class CredentialsMetaInput(BaseModel, Generic[CP, CT]):
         if isinstance(data, dict):
             prov = data.get("provider", "")
             if isinstance(prov, str) and prov.startswith("ProviderName."):
-                member = prov.removeprefix("ProviderName.")
-                try:
-                    data = {**data, "provider": ProviderName[member].value}
-                except KeyError:
-                    pass
+                data = {**data, "provider": canonical_provider(prov)}
         return data
 
     @classmethod

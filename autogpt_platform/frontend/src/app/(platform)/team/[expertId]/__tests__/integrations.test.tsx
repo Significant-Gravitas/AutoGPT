@@ -48,6 +48,18 @@ vi.mock("@/components/contextual/DeviceAuth/DeviceAuthConnectButton", () => ({
   ),
 }));
 
+// A sign-in stops at its window: the test checks where it was sent.
+vi.mock("@/lib/oauth-popup", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/oauth-popup")>()),
+  preOpenOAuthPopup: vi.fn(() => null),
+  openOAuthPopup: vi.fn(() => ({
+    promise: Promise.reject(new Error("The sign-in window was closed")),
+    cleanup: { abort: vi.fn() },
+    popupBlocked: false,
+    fallbackBlocked: false,
+  })),
+}));
+
 vi.mock("framer-motion", async (importActual) => {
   const actual = await importActual<typeof import("framer-motion")>();
   return { ...actual, useReducedMotion: () => true };
@@ -945,6 +957,63 @@ describe("managing an expert's integrations", () => {
     await userEvent.click(screen.getByRole("tab", { name: /workflows/i }));
     expect(await screen.findByText("Scheduled")).toBeDefined();
     expect(screen.queryByText("Needs setup")).toBeNull();
+  });
+
+  it("asks for the Zendesk address and signs in on that account", async () => {
+    const signIns: (string | null)[] = [];
+    server.use(
+      getListExpertCredentialsMockHandler([]),
+      http.get("*/api/integrations/providers", () =>
+        HttpResponse.json([
+          {
+            name: "zendesk",
+            description: "Support tickets, replies and customers",
+            supported_auth_types: ["oauth2"],
+          },
+        ]),
+      ),
+      http.get("*/api/integrations/zendesk/login", ({ request }) => {
+        signIns.push(new URL(request.url).searchParams.get("server"));
+        return HttpResponse.json({
+          login_url: "https://acme.zendesk.com/oauth/authorizations/new",
+          state_token: "state-1",
+        });
+      }),
+    );
+
+    render(<ExpertDetailPage />);
+    await openIntegrationsTab();
+    await userEvent.click(
+      (await screen.findAllByRole("button", { name: /Add integration/ }))[0],
+    );
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(
+      within(
+        await within(dialog).findByRole("list", { name: "Services" }),
+      ).getByRole("button", { name: /Zendesk/ }),
+    );
+    await userEvent.click(
+      await within(dialog).findByRole("button", { name: /OAuth/ }),
+    );
+
+    // Without an address, Continue says what to enter and signs in nowhere.
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Continue" }),
+    );
+    expect(
+      await within(dialog).findByText(/Enter your Zendesk account's address/),
+    ).toBeDefined();
+    expect(signIns).toEqual([]);
+
+    await userEvent.type(
+      within(dialog).getByLabelText("Zendesk address"),
+      "acme",
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Continue" }),
+    );
+
+    await waitFor(() => expect(signIns).toEqual(["acme.zendesk.com"]));
   });
 
   it("grants the approved device credential to the expert", async () => {
