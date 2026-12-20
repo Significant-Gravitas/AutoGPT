@@ -382,7 +382,7 @@ async def _past_the_14_days(user_id: str) -> None:
 async def _erase_rows(user_id: str) -> Subject:
     """The steps that change rows, without the routine's outside services."""
     subject = await load_subject(user_id)
-    plan = await plan_transfer(user_id)
+    plan = await plan_transfer(user_id, leaving=subject.sole_org_ids)
     subject.shared_graph_ids = plan.graph_ids
     subject.kept_listing_ids = plan.listing_ids
     await transfer_shared_agents(subject, dry_run=False)
@@ -1103,6 +1103,59 @@ async def test_workflows_in_a_sole_orgs_team_go_with_the_account(
     assert not await prisma.models.AgentGraph.prisma().count(where={"id": graph.id})
     assert not await prisma.models.Team.prisma().count(where={"id": team.id})
     assert not await prisma.models.Organization.prisma().count(where={"id": org.id})
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_sole_orgs_team_workflow_others_use_is_kept_for_them(
+    server: SpinTestServer,
+):
+    """A workflow the account gave to its team, in an org nobody else is in,
+    that another account added from the marketplace and ran: it leaves the org
+    for the "deleted user" account, as one the account owned itself would, so
+    the other account keeps its library entry and its run. The org's own
+    entry for it goes with the org."""
+    user_id, other_id = await _account(), await _account()
+    org = await _org(user_id)
+    team = await _team(org, user_id)
+    graph = await prisma.models.AgentGraph.prisma().create(
+        data={
+            "ownerType": prisma.enums.OwnerType.TEAM,
+            "createdByUserId": user_id,
+            "name": "Given to its team",
+            "organizationId": org,
+            "teamId": team,
+        }
+    )
+    await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "ownerType": prisma.enums.OwnerType.TEAM,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "isCreatedByUser": True,
+            "organizationId": org,
+            "teamId": team,
+        }
+    )
+    await _uses(other_id, graph, user_id)
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+
+    await _erase_rows(user_id)
+
+    kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+        where={"id": graph.id}
+    )
+    assert (kept.userId, kept.ownerType) == (
+        DELETED_USER_ID,
+        prisma.enums.OwnerType.USER,
+    )
+    theirs = {"agentGraphId": graph.id, "userId": other_id}
+    assert await prisma.models.LibraryAgent.prisma().count(where=theirs) == 1
+    assert await prisma.models.AgentGraphExecution.prisma().count(where=theirs) == 1
+    assert not await prisma.models.LibraryAgent.prisma().count(
+        where={"agentGraphId": graph.id, "organizationId": org}
+    )
+    assert not await prisma.models.Organization.prisma().count(where={"id": org})
+    await _erase_rows(other_id)
 
 
 @pytest.mark.asyncio(loop_scope="session")

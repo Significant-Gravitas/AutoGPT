@@ -68,7 +68,11 @@ from backend.data.account_erasure.deleted_user import (
 )
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
-from backend.data.graph import hand_over_graphs, hand_over_graphs_in_org
+from backend.data.graph import (
+    hand_over_graphs,
+    hand_over_graphs_in_org,
+    move_graphs_out_of_orgs,
+)
 from backend.data.org_migration import personal_org_tenancy
 
 logger = logging.getLogger(__name__)
@@ -136,6 +140,59 @@ _SHARED_GRAPHS = """
     )
     SELECT DISTINCT "id" FROM shared ORDER BY "id"
 """
+# The workflows a team or the organization itself owns, in the orgs that go
+# with the account ($1), that another account uses: in its library or
+# presets, by its runs, its listing or its expert, or by a grant to anyone but
+# the account or the orgs' own teams. They leave with the account's own
+# (`graph.move_graphs_out_of_orgs`) rather than go with the orgs, with every
+# workflow of the orgs' they run. $2 = the block that runs a sub-workflow,
+# $3 = the account.
+_SOLE_ORG_GRAPHS_OTHERS_USE = """
+    WITH RECURSIVE shared("id") AS (
+        SELECT g."id"
+          FROM {schema_prefix}"AgentGraph" g
+         WHERE g."userId" IS NULL
+           AND g."organizationId" = ANY($1::text[])
+           AND (
+             EXISTS (SELECT 1 FROM {schema_prefix}"LibraryAgent" la
+                      WHERE la."agentGraphId" = g."id"
+                        AND (NOT (la."organizationId" = ANY($1::text[]))
+                             OR la."userId" <> $3))
+             OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentPreset" p
+                         WHERE p."agentGraphId" = g."id" AND p."userId" <> $3)
+             OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraphExecution" e
+                         WHERE e."agentGraphId" = g."id" AND e."userId" <> $3)
+             OR EXISTS (SELECT 1 FROM {schema_prefix}"StoreListingVersion" v
+                          JOIN {schema_prefix}"StoreListing" l
+                            ON l."id" = v."storeListingId"
+                         WHERE v."agentGraphId" = g."id"
+                           AND l."owningUserId" IS DISTINCT FROM $3)
+             OR EXISTS (SELECT 1 FROM {schema_prefix}"StoreListingVersion" v
+                          JOIN {schema_prefix}"ExpertWorkflow" w
+                            ON w."storeListingVersionId" = v."id"
+                          JOIN {schema_prefix}"Expert" x ON x."id" = w."expertId"
+                         WHERE v."agentGraphId" = g."id"
+                           AND x."ownerUserId" IS DISTINCT FROM $3)
+             OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraphGrant" gr
+                         WHERE gr."agentGraphId" = g."id"
+                           AND NOT (gr."principalType" = 'USER'
+                                    AND gr."principalId" = $3)
+                           AND NOT (gr."principalType" = 'TEAM'
+                                    AND gr."principalId" IN (
+                                      SELECT t."id" FROM {schema_prefix}"Team" t
+                                       WHERE t."orgId" = ANY($1::text[]))))
+           )
+        UNION
+        SELECT sub."id"
+          FROM shared s
+          JOIN {schema_prefix}"AgentNode" n
+            ON n."agentGraphId" = s."id" AND n."agentBlockId" = $2
+          JOIN {schema_prefix}"AgentGraph" sub
+            ON sub."id" = n."constantInput"->>'graph_id' AND sub."userId" IS NULL
+           AND sub."organizationId" = ANY($1::text[])
+    )
+    SELECT DISTINCT "id" FROM shared ORDER BY "id"
+"""
 _KEPT_LISTINGS = """
     SELECT l."id" FROM {schema_prefix}"StoreListing" l
      WHERE l."owningUserId" = $1 AND l."agentGraphId" = ANY($2::text[])
@@ -156,18 +213,6 @@ _LOCK_KEPT_LISTINGS = """
 _REHOME_VERSIONS = """
     UPDATE {schema_prefix}"StoreListingVersion" SET "organizationId" = $1
      WHERE "storeListingId" = ANY($2::text[])
-"""
-# $1 = the account, $2 = the graphs that go over, $3 = its sole orgs, $4 = the
-# "deleted user" account, $5 and $6 = its own org and that org's default team.
-# Those orgs go with the account, so what others still use leaves them: their
-# teams are deleted (a graph's team is ON DELETE RESTRICT). It goes to the
-# placeholder's own org, in the same statement as to the placeholder, since an
-# org resource's owner must be a member of its org.
-_GRAPHS_LEAVE_SOLE_ORGS = """
-    UPDATE {schema_prefix}"AgentGraph"
-       SET "userId" = $4, "organizationId" = $5, "teamId" = $6
-     WHERE "userId" = $1 AND "id" = ANY($2::text[])
-       AND "organizationId" = ANY($3::text[])
 """
 # The shared agents that stay in an org, by org and team. $1 = the account,
 # $2 = the graphs that go over, $3 = the orgs that go with the account, whose
@@ -224,14 +269,24 @@ class TransferPlan(BaseModel):
 
 
 async def plan_transfer(
-    user_id: str, organization_id: str | None = None, team_id: str | None = None
+    user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    *,
+    leaving: list[str] | None = None,
 ) -> TransferPlan:
     """Read-only: which of the account's agents and listings go over (only
-    those in *organization_id*, and in *team_id* there, when given)."""
+    those in *organization_id*, and in *team_id* there, when given), and of
+    the orgs *leaving* names, which go with the account, the agents their
+    teams or the orgs themselves own that other accounts use."""
     rows = await query_raw_with_schema(
         _SHARED_GRAPHS, user_id, AgentExecutorBlock().id, organization_id, team_id
     )
-    graph_ids = [row["id"] for row in rows]
+    if leaving:
+        rows += await query_raw_with_schema(
+            _SOLE_ORG_GRAPHS_OTHERS_USE, leaving, AgentExecutorBlock().id, user_id
+        )
+    graph_ids = sorted({row["id"] for row in rows})
     if not graph_ids:
         return TransferPlan()
     listings = await query_raw_with_schema(_KEPT_LISTINGS, user_id, graph_ids)
@@ -316,23 +371,25 @@ def _clear_store_caches() -> None:
 
 async def _transfer(subject: Subject) -> None:
     uid = subject.user_id
-    placeholder_profile, placeholder_org_id, placeholder_team_id = (
-        await _placeholder()
-    )
+    placeholder_profile, placeholder_org_id, placeholder_team_id = await _placeholder()
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
         heirs = await _hand_over_in_orgs(
             tx, uid, subject.shared_graph_ids, leaving=subject.sole_org_ids
         )
         if subject.sole_org_ids:
-            await execute_raw_with_schema(
-                _GRAPHS_LEAVE_SOLE_ORGS,
-                uid,
+            # Those orgs go with the account, so what others still use leaves
+            # them: their teams are deleted (a graph's team is ON DELETE
+            # RESTRICT). It goes to the placeholder's own org, as the
+            # placeholder's, since an org resource's owner must be a member of
+            # its org; one a team or the org owned goes too.
+            await move_graphs_out_of_orgs(
                 subject.shared_graph_ids,
-                subject.sole_org_ids,
-                DELETED_USER_ID,
-                placeholder_org_id,
-                placeholder_team_id,
-                client=tx,
+                from_user_id=uid,
+                leaving=subject.sole_org_ids,
+                to_user_id=DELETED_USER_ID,
+                to_organization_id=placeholder_org_id,
+                to_team_id=placeholder_team_id,
+                tx=tx,
             )
         await hand_over_graphs(
             subject.shared_graph_ids,

@@ -248,6 +248,15 @@ def _sole_org_deletions(org_ids: list[str]) -> list[Deletion]:
             condition=f'"agentGraphId" IN ({_SHARED_GRAPHS_OF_ORGS})',
             args=ids,
         ),
+        # The org's own library entries, whatever they name: a workflow
+        # others use left with the account (`shared_agents`), and an entry
+        # left here would refuse its team's delete.
+        Deletion(
+            label="org_library_agents",
+            table="LibraryAgent",
+            condition='"organizationId" = ANY($1::text[]) AND "userId" IS NULL',
+            args=ids,
+        ),
         Deletion(
             label="org_shared_graph_grants",
             table="AgentGraphGrant",

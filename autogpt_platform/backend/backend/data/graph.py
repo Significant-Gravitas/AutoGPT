@@ -4591,6 +4591,44 @@ async def hand_over_graphs(
     )
 
 
+# $1 = who has them, $2 = the graphs, $3 = the orgs they leave, $4 = who takes
+# them, $5 and $6 = that account's org and team.
+_GRAPHS_LEAVE_ORGS = """
+    UPDATE {schema_prefix}"AgentGraph"
+       SET "userId" = $4, "ownerType" = 'USER', "organizationId" = $5,
+           "teamId" = $6
+     WHERE ("userId" = $1 OR "userId" IS NULL) AND "id" = ANY($2::text[])
+       AND "organizationId" = ANY($3::text[])
+"""
+
+
+async def move_graphs_out_of_orgs(
+    graph_ids: list[str],
+    *,
+    from_user_id: str,
+    leaving: list[str],
+    to_user_id: str,
+    to_organization_id: str,
+    to_team_id: str | None,
+    tx: Prisma,
+) -> int:
+    """Give every version of these graphs in the orgs *leaving* names to
+    another account, in its own org and team, in the caller's transaction:
+    those `from_user_id` owns, and those a team or one of those orgs owns.
+    Account erasure takes the agents others use out of the orgs that go with
+    the account this way (`account_erasure/shared_agents.py`)."""
+    return await execute_raw_with_schema(
+        _GRAPHS_LEAVE_ORGS,
+        from_user_id,
+        graph_ids,
+        leaving,
+        to_user_id,
+        to_organization_id,
+        to_team_id,
+        client=tx,
+    )
+
+
 # $1 = who takes them, $2 = who has them, $3 = the graphs, $4 = their org,
 # $5 = their team or NULL, $6 = whether they leave that team for the org's home.
 _HAND_OVER_GRAPHS_IN_ORG = """
