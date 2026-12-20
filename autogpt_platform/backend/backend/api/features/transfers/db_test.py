@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import pytest
 from prisma.errors import UniqueViolationError
-from prisma.models import AgentGraph, AuditLog, Profile, StoreListing, TransferRequest
+from prisma.models import AgentGraph, AuditLog, StoreListing, TransferRequest
 
 from backend.api.features.transfers import db as transfers_db
 from backend.util.exceptions import ConflictError
@@ -291,15 +291,6 @@ async def test_a_listing_moves_only_to_an_org_without_its_slug(transfer_world):
             "organizationId": world["org_b"],
         }
     )
-    await Profile.prisma().create(
-        data={
-            "userId": world["target_user"],
-            "name": "Transfer target",
-            "username": f"transfer-{uuid4()}",
-            "description": "",
-            "links": [],
-        }
-    )
     try:
         await StoreListing.prisma().create(
             data={
@@ -322,4 +313,3 @@ async def test_a_listing_moves_only_to_an_org_without_its_slug(transfer_world):
     finally:
         await StoreListing.prisma().delete_many(where={"agentGraphId": other_graph_id})
         await AgentGraph.prisma().delete_many(where={"id": other_graph_id})
-        await Profile.prisma().delete_many(where={"userId": world["target_user"]})
