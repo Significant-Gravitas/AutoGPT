@@ -254,6 +254,15 @@ async def _apply_backfill(db: Prisma) -> None:
             await db.execute_raw(_WORKSPACE_FILE_GUARD.format("ENABLE"))
 
 
-_WORKSPACE_FILE_GUARD = (
-    'ALTER TABLE "UserWorkspaceFile" {} TRIGGER enforce_workspace_artifact_scope'
-)
+# The guard comes with data step 4, in release 2: toggled only where it is.
+_WORKSPACE_FILE_GUARD = """
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_trigger
+        WHERE tgname = 'enforce_workspace_artifact_scope'
+    ) THEN
+        ALTER TABLE "UserWorkspaceFile" {} TRIGGER enforce_workspace_artifact_scope;
+    END IF;
+END $$;
+"""

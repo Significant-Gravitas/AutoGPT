@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from prisma.errors import UniqueViolationError
 
 from backend.api.features.experts import experts_db
 from backend.api.features.orgs.db import create_org
@@ -73,6 +74,12 @@ async def organizations(mocker, tmp_path):
             await prisma.disconnect()
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=UniqueViolationError,
+    reason="An old key, one per person from before organizations, stays until "
+    "release 2 drops it (data_steps/20261219150000_data_step_3).",
+)
 async def test_same_template_hires_and_rehires_are_independent(organizations, mocker):
     user, (personal, denton, _) = organizations
     template = await prisma.expert.create(
@@ -149,6 +156,12 @@ async def test_same_template_hires_and_rehires_are_independent(organizations, mo
         await prisma.expert.delete(where={"id": template.id})
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=UniqueViolationError,
+    reason="An old key, one per person from before organizations, stays until "
+    "release 2 drops it (data_steps/20261219150000_data_step_3).",
+)
 async def test_skills_package_cache_history_and_delete_are_org_scoped(organizations):
     user, (personal, denton, reviewer) = organizations
     for org, label in ((personal, "AutoGPT"), (denton, "Denton")):
@@ -275,7 +288,8 @@ async def test_legacy_packages_and_history_stay_in_original_personal_org(organiz
             "SELECT tgenabled FROM pg_trigger"
             " WHERE tgname = 'enforce_workspace_artifact_scope'"
         )
-        assert trigger and all(row["tgenabled"] == "O" for row in trigger)
+        # Back on wherever it is (data step 4 adds it, in release 2).
+        assert all(row["tgenabled"] == "O" for row in trigger)
         untouched = await prisma.skillhead.find_first(where={"userId": bystander.id})
         assert untouched is not None
         assert (untouched.organizationId, untouched.ownerKey) == (None, "personal")
@@ -296,9 +310,18 @@ _BACKFILL = sql_statements(
         "20261219150000_data_step_3",
     )
 )
-_WORKSPACE_FILE_GUARD = (
-    'ALTER TABLE "UserWorkspaceFile" {} TRIGGER enforce_workspace_artifact_scope'
-)
+# The guard comes with data step 4, in release 2: toggled only where it is.
+_WORKSPACE_FILE_GUARD = """
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_trigger
+        WHERE tgname = 'enforce_workspace_artifact_scope'
+    ) THEN
+        ALTER TABLE "UserWorkspaceFile" {} TRIGGER enforce_workspace_artifact_scope;
+    END IF;
+END $$;
+"""
 # Whose a row is, where that isn't its own "userId": an expert's owner, and the
 # user of a file's workspace.
 _OWNER_COLUMN = {"Expert": 'e."ownerUserId"', "UserWorkspaceFile": 'w."userId"'}
@@ -338,6 +361,12 @@ def _top_level(sql: str) -> str:
     return sql
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=UniqueViolationError,
+    reason="An old key, one per person from before organizations, stays until "
+    "release 2 drops it (data_steps/20261219150000_data_step_3).",
+)
 async def test_learning_selection_and_owner_actions_stay_in_saved_org(organizations):
     user, (personal, denton, _) = organizations
     for org in (personal, denton):

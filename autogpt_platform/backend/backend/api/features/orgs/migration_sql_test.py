@@ -5,7 +5,7 @@ import pytest_asyncio
 
 from backend.data.db import prisma
 from backend.data.org_migration import ensure_personal_org
-from backend.util.testing import migration_sql
+from backend.util.testing import MIGRATIONS, migration_sql
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
@@ -167,7 +167,18 @@ async def test_migrated_trigger_search_paths_match_the_live_schema(
     server, setup_test_user: str
 ) -> None:
     await ensure_personal_org(setup_test_user)
-    names_sql = ", ".join(f"'{name}'" for name in sorted(_SEARCH_PATH_FUNCTIONS))
+    # Data step 4's functions come in release 2, from data_steps/: the live
+    # schema has those the migrations Prisma applies create.
+    applied = "".join(
+        path.read_text(encoding="utf-8") for path in MIGRATIONS.glob("*/migration.sql")
+    )
+    live = {
+        name
+        for name in _SEARCH_PATH_FUNCTIONS
+        if f"CREATE OR REPLACE FUNCTION {name}(" in applied
+    }
+    assert live
+    names_sql = ", ".join(f"'{name}'" for name in sorted(live))
     rows = await prisma.query_raw(
         f"""
         SELECT p.proname, p.proconfig, current_schema() AS schema_name
@@ -179,7 +190,7 @@ async def test_migrated_trigger_search_paths_match_the_live_schema(
         """
     )
 
-    assert {row["proname"] for row in rows} == _SEARCH_PATH_FUNCTIONS
+    assert {row["proname"] for row in rows} == live
     schema_names = {row["schema_name"] for row in rows}
     assert len(schema_names) == 1
     expected = f"search_path=pg_catalog, {schema_names.pop()}, pg_temp"
