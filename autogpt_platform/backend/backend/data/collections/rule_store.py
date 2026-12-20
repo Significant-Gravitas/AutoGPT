@@ -72,6 +72,7 @@ async def set_rule(
             "pausedReason": None,
             "hourlyCap": spec.hourly_cap,
             "dailyCap": spec.daily_cap,
+            "monthlyCapCents": spec.monthly_cap_cents,
             "failedStarts": 0,
             "expertId": workflow.expert_id,
         }
@@ -114,8 +115,8 @@ async def estimate_rule(
 async def update_rule(
     user_id: str, collection: str, rule_id: str, update: RuleUpdate
 ) -> CollectionRuleInfo:
-    """Switch a rule on or off, or lower its caps; switching it on unpauses it
-    unless a field it names was removed."""
+    """Switch a rule on or off, lower its run caps or change its monthly limit;
+    switching it on unpauses it unless a field it names was removed."""
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection)
         rule = await _rule(tx, user_id, locked.id, rule_id)
@@ -133,6 +134,8 @@ async def update_rule(
             data["hourlyCap"] = update.hourly_cap
         if update.daily_cap is not None:
             data["dailyCap"] = update.daily_cap
+        if "monthly_cap_cents" in update.model_fields_set:
+            data["monthlyCapCents"] = update.monthly_cap_cents
         saved = await CollectionRule.prisma(tx).update(where={"id": rule.id}, data=data)
         assert saved is not None
         await rules.refresh_active(tx, locked.id)
@@ -327,6 +330,7 @@ async def _infos(
                 "paused_reason": r.pausedReason,
                 "hourly_cap": r.hourlyCap,
                 "daily_cap": r.dailyCap,
+                "monthly_cap_cents": r.monthlyCapCents,
                 "runs_last_hour": await CollectionRuleFire.prisma().count(
                     where={
                         "ruleId": r.id,

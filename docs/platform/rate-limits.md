@@ -154,11 +154,13 @@ You can keep up to 50 collections. Each one holds up to 20,000 rows, 30 fields a
 
 A rule on a collection runs one of your workflows when a row changes. A collection takes up to 5 rules, and each rule starts at most 60 runs an hour and 500 a day; you can lower both for a rule, not raise them. All your rules together start at most 200 runs an hour. A rule that reaches a limit pauses itself and says why on the collection's page, and the changes it skipped are not run later. A rule whose run fails to start 5 times in a row pauses too; a run skipped while the rule's expert is paused doesn't count. Switching it on again resumes it, unless a field it uses was removed.
 
+A rule can also have a monthly limit on what its runs cost, up to $10,000, which you set on the collection's page or ask Otto to set. Once its runs over the last 30 days have cost that much, it pauses itself the same way. A run's cost is known only when it finishes, so a run still going counts at the average of the rule's finished runs in that window (the workflow's last runs, until the rule has some), or at what it has cost so far if that is more. Runs already going when it pauses still finish, so it can end over the limit by what they cost. A workflow one of its runs starts by itself is not counted.
+
 A rule on a date runs once a day, from 07:00 in your time zone (UTC if you haven't set one), for each row whose date is the number of days away the rule names, and at most once for a row and a date. Its runs count toward the same limits. When it reaches one, the rows it didn't reach that day are not run later, and a row whose date moves can run again on its new date.
 
 A rule never runs on a change its own run made, and a chain of rules, each running on the change the last one's run made, stops three runs deep.
 
-- **Counted per:** rule over the last hour and the last 24 hours, and account over the last hour.
+- **Counted per:** rule over the last hour and the last 24 hours, the cost of a rule's runs over the last 30 days, and account over the last hour.
 - Not configurable.
 
 ### Collection imports

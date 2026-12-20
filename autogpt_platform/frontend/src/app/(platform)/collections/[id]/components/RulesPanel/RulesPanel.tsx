@@ -6,6 +6,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { Delete02Icon } from "@hugeicons/core-free-icons";
 import { costLine, ruleSentence, runsLine } from "./helpers";
+import { MonthlyLimit } from "./components/MonthlyLimit/MonthlyLimit";
 import { useRulesPanel } from "./useRulesPanel";
 
 interface Props {
@@ -49,6 +50,7 @@ export function RulesPanel({ collectionID, zone, dateFields }: Props) {
             rule={rule}
             zone={rule.field && dateFields.includes(rule.field) ? zone : null}
             onEnabled={(enabled) => panel.setEnabled(rule.id, enabled)}
+            onLimit={(cents) => panel.setLimit(rule.id, cents)}
             onDelete={() => panel.deleteRule(rule.id)}
           />
         ))}
@@ -61,11 +63,13 @@ function RuleItem({
   rule,
   zone,
   onEnabled,
+  onLimit,
   onDelete,
 }: {
   rule: CollectionRuleInfo;
   zone: string | null;
   onEnabled(enabled: boolean): void;
+  onLimit(cents: number | null): void;
   onDelete(): void;
 }) {
   const isOn = rule.enabled && !rule.paused_reason;
@@ -97,6 +101,7 @@ function RuleItem({
         <Text variant="small" tone="muted">
           {costLine(rule)}
         </Text>
+        <MonthlyLimit rule={rule} onSave={onLimit} />
       </div>
       <Button
         variant="ghost"

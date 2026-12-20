@@ -31,7 +31,7 @@ from backend.data.db import query_raw_with_schema, transaction
 from backend.util.feature_flag import Flag, evaluate_feature_flag
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
-from . import files, history, links, rules
+from . import files, history, links, rule_cost, rules
 from .fields import FieldSet, stored_fields
 from .model import Condition, FieldType, RowQuery, RuleRan, rule_writer
 from .query import Params, where_clause
@@ -494,6 +494,19 @@ async def _over_cap(tx: Any, rule: CollectionRule, now: datetime) -> str | None:
             f"Your rules ran {USER_HOURLY_RULE_RUNS} times in an hour, the limit "
             "across all of them"
         )
+    limit = rule.monthlyCapCents
+    if limit is not None and (spent := await rule_cost.spent(tx, rule, now)) >= limit:
+        logger.error(
+            "A collection rule paused at its monthly limit",
+            extra={
+                "user_id": rule.userId,
+                "rule_id": rule.id,
+                "limit": "monthly_cap_cents",
+                "measured": spent,
+                "cap": limit,
+            },
+        )
+        return f"Reached its limit of {rule_cost.dollars(limit)} in 30 days"
     return None
 
 

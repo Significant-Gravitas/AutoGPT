@@ -37,6 +37,13 @@ export function useRulesPanel(collectionID: string) {
         data: { enabled },
       });
     },
+    setLimit(ruleID: string, cents: number | null) {
+      update.mutate({
+        collectionId: collectionID,
+        ruleId: ruleID,
+        data: { monthly_cap_cents: cents },
+      });
+    },
     deleteRule(ruleID: string) {
       remove.mutate({ collectionId: collectionID, ruleId: ruleID });
     },

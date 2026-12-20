@@ -57,6 +57,44 @@ KNOWN = RuleEstimate(
             "500 runs a day, up to $750.00 a month. At that rate it would reach its "
             "cap and pause.",
         ),
+        (
+            KNOWN.model_copy(update={"monthly_cap_cents": 5000}),
+            "About $15.00 a month: 10 runs a day at $0.05 a run (the average of its "
+            "last 12 runs). A limit of $50.00 over 30 days: it pauses once its runs "
+            "cost that, and runs already going still finish.",
+        ),
+        (
+            KNOWN.model_copy(update={"monthly_cap_cents": 1000}),
+            "A limit of $10.00 over 30 days: it pauses once its runs cost that, and "
+            "runs already going still finish. Without the limit, 10 runs a "
+            "day at $0.05 a run (the average of its last 12 runs) would cost about "
+            "$15.00 a month, so it would reach the limit and pause.",
+        ),
+        (
+            KNOWN.model_copy(
+                update={
+                    "runs_per_day": 800,
+                    "month_cents": 75_000,
+                    "monthly_cap_cents": 1000,
+                }
+            ),
+            "A limit of $10.00 over 30 days: it pauses once its runs cost that, and "
+            "runs already going still finish. Without the limit, 800 runs a "
+            "day at $0.05 a run (the average of its last 12 runs) would cost about "
+            "$750.00 a month, so it would reach its cap of 500 runs a day and pause.",
+        ),
+        (
+            KNOWN.model_copy(
+                update={
+                    "runs_per_day": None,
+                    "month_cents": None,
+                    "monthly_cap_cents": 1000,
+                }
+            ),
+            "How often it would run isn't known. $0.05 a run (the average of its last "
+            "12 runs). A limit of $10.00 over 30 days: it pauses once its runs cost "
+            "that, and runs already going still finish.",
+        ),
     ],
 )
 def test_a_rules_cost_reads_as_dollars_with_where_each_figure_came_from(

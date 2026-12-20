@@ -204,6 +204,8 @@ MISSING = AccountsMissing("Gmail isn't connected", "Send welcome pack", None, {}
         (FOLLOWUP, False, {}, ESTIMATE, False),
         (YES, False, {"workflow": "la-2"}, ESTIMATE, False),
         (YES, False, {"times_per_day": None}, ESTIMATE, False),
+        # Quoted under a $5.00 limit, so it doesn't cover the rule without one.
+        (YES, False, {"monthly_cap_cents": 500}, ESTIMATE, False),
         # The estimate came back without a figure: refused, or the accounts card.
         (YES, False, {}, GONE, False),
         (YES, False, {}, MISSING, False),
@@ -241,8 +243,11 @@ async def test_a_rule_is_set_only_once_the_user_has_seen_what_it_costs(
 
 
 def _differing(args: dict, changes: dict) -> dict:
-    """*args* with the rule's workflow or the rate changed."""
-    rule = {**args["rule"], **{k: v for k, v in changes.items() if k == "workflow"}}
+    """*args* with fields of the rule or the rate changed."""
+    rule = {
+        **args["rule"],
+        **{k: v for k, v in changes.items() if k != "times_per_day"},
+    }
     rate = changes.get("times_per_day", args["times_per_day"])
     return {**args, "rule": rule, "times_per_day": rate}
 

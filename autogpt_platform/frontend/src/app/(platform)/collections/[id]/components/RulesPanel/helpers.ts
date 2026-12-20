@@ -35,6 +35,21 @@ export function costLine(rule: CollectionRuleInfo) {
   return `${formatCents(rule.cost_last_30_days_cents ?? 0)} in the last 30 days, over ${counted}`;
 }
 
+// The backend's MAX_RULE_MONTHLY_CAP_CENTS.
+const MOST_CENTS = 1_000_000;
+
+export function limitLine(rule: CollectionRuleInfo) {
+  const cap = rule.monthly_cap_cents;
+  if (cap == null) return "No monthly limit";
+  return `Pauses at ${formatCents(cap)} over 30 days; runs already going still finish`;
+}
+
+export function centsFromDollars(text: string) {
+  const cents = Math.round(Number(text) * 100);
+  if (!text.trim() || !Number.isFinite(cents)) return null;
+  return cents >= 1 && cents <= MOST_CENTS ? cents : null;
+}
+
 function valueText(value: unknown, zone: string | null) {
   // The API client turns a stored time into a Date; read it back as stored.
   const text =
