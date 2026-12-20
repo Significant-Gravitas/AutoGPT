@@ -43,6 +43,7 @@ CHECKED_AFTER_THE_LOOKUP = {
     "POST /api/chat/sessions/{session_id}/at-reset",
     "POST /api/chat/sessions/{session_id}/desktop",
     "POST /api/copilot/sessions/{session_id}/executor/recording/start",
+    "POST /api/experts/{expert_id}/budget/reset",
     "POST /api/experts/{expert_id}/computer/desktop",
     "POST /api/experts/{expert_id}/credentials",
     "POST /api/experts/{expert_id}/routines/{routine_id}/enable",

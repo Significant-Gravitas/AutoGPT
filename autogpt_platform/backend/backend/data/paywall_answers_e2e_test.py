@@ -13,6 +13,11 @@ app, served over HTTP, and the real database, with payments on and off:
   own route table;
 - the routes that check the paywall in their handler (a chat's create, send,
   queue and continue; usage and its reset; search; the subscription status);
+- the routes that check it after finding what they act on by id
+  (``CHECKED_AFTER_THE_LOOKUP``: a chat, expert, webhook or scheduled chat),
+  each on one of the account's own in the organization it works in, as with
+  a made-up id they answer 404 before any check. Each is written under the
+  name dev's route table gave it, so its line is dev's line;
 - the checks of work that starts without a request: a workflow run started
   for a schedule, trigger or sub-run (``add_graph_execution``), a chat bot's
   turn, a queued Otto turn, and a memory dream pass.
@@ -60,6 +65,7 @@ from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from prisma.enums import SubscriptionTier
 from prisma.models import (
+    IntegrationWebhook,
     OrgAccessGrant,
     Organization,
     OrganizationSubscription,
@@ -73,16 +79,25 @@ from pytest_snapshot.plugin import Snapshot
 from backend.api.features.chat import routes as chat_routes
 from backend.api.features.graphs.routes import CreateGraph
 from backend.api.features.orgs.db import create_org
+from backend.api.found_by_id_plan_e2e_test import ROUTES as FOUND_BY_ID_ROUTES
+from backend.api.found_by_id_plan_e2e_test import Route as FoundById
+from backend.api.found_by_id_plan_e2e_test import _expert, _webhook
+from backend.api.paywall_routes_test import (
+    CHECKED_AFTER_THE_LOOKUP,
+    _routes_with_a_user,
+)
 from backend.api.rest_api import app
 from backend.copilot import transports
 from backend.copilot.dream.billing import check_dream_budget
 from backend.copilot.model import ChatSession, create_chat_session
 from backend.copilot.turn_queue import TurnCheck, turn_refusal
+from backend.data.org_migration import personal_org_tenancy
 from backend.data.user import get_or_create_user
 from backend.executor.utils import add_graph_execution, stop_graph_execution
 from backend.platform_linking.chat import evaluate_turn_gate
 from backend.platform_linking.models import TurnDenial
 from backend.usecases.sample import create_test_graph
+from backend.util.clients import get_scheduler_client
 from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 
@@ -199,6 +214,9 @@ class _Started:
     def __init__(self) -> None:
         self.runs: list[tuple[str, str]] = []
         self.chats: list[tuple[RequestContext, str]] = []
+        # Scheduled chats as ``(user_id, job id)``, and webhooks by id.
+        self.scheduled_chats: list[tuple[str, str]] = []
+        self.webhooks: list[str] = []
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -220,6 +238,14 @@ async def started(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Started]:
             await stop_graph_execution(user_id, run_id)
         except Exception as exc:
             failures.append(exc)
+    for user_id, job_id in started.scheduled_chats:
+        try:
+            await get_scheduler_client().delete_schedule(job_id, user_id=user_id)
+        except Exception as exc:
+            failures.append(exc)
+    await IntegrationWebhook.prisma().delete_many(
+        where={"id": {"in": started.webhooks}}
+    )
     if failures:
         raise ExceptionGroup("Could not stop what the test started", failures)
 
@@ -256,6 +282,9 @@ async def test_every_paywalled_answer_is_the_one_dev_gave(
             table[f"{setting} | {account.kind}"] = {
                 "routes behind the paywall": await _route_answers(client, account),
                 "routes that check in their handler": await _handler_answers(
+                    client, account, started
+                ),
+                "routes that check after their lookup": await _found_by_id_answers(
                     client, account, started
                 ),
                 "work started without a request": await _background_answers(
@@ -494,6 +523,98 @@ async def _handler_answers(
             client, method, path, headers=account.headers(), **kwargs
         )
     return answers
+
+
+async def _found_by_id_answers(
+    client: httpx.AsyncClient, account: _Account, started: _Started
+) -> dict:
+    """The routes that check the paywall once they have found what they act on
+    by id, each on one of the account's own in the organization it works in,
+    with the request the route takes (``found_by_id_plan_e2e_test.ROUTES``).
+    Written as the paywall decided: refused, retry later, or let through when
+    the route gave the answer it gives once the plan lets someone through."""
+    _signed_in(account)
+    organization_id, team_id = await _works_in(account)
+    chat = await create_chat_session(
+        account.user_id,
+        dry_run=False,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
+    webhook = await _webhook(account, organization_id, team_id)
+    started.webhooks.append(webhook)
+    job = await get_scheduler_client().add_copilot_turn_schedule(
+        user_id=account.user_id,
+        message="Check the weekly numbers.",
+        cron="0 9 * * 1",
+        user_timezone="UTC",
+        organization_id=organization_id,
+        team_id=team_id,
+    )
+    started.scheduled_chats.append((account.user_id, job.id))
+    found = {
+        "chat": chat.session_id,
+        "expert": await _expert(account, organization_id, team_id),
+        "webhook": webhook,
+        "scheduled chat": job.id,
+    }
+    answers = {}
+    for listed in sorted(CHECKED_AFTER_THE_LOOKUP):
+        route = _request_for(listed)
+        target = found[route.finds]
+        body = route.body and {
+            key: target if value == "{id}" else value
+            for key, value in route.body.items()
+        }
+        response = await client.request(
+            route.method,
+            route.path.replace("{id}", target),
+            headers=account.headers(),
+            json=body,
+        )
+        answers[listed] = _after_the_lookup(route, response)
+    return answers
+
+
+async def _works_in(account: _Account) -> tuple[str, str | None]:
+    """The organization and team the account's requests name, or, naming
+    none, its personal organization and default team, where they then act."""
+    if account.org_id is not None:
+        return account.org_id, account.team_id
+    return await personal_org_tenancy(account.user_id)
+
+
+def _request_for(listed: str) -> FoundById:
+    """The request the route *listed* ("METHOD /path") takes, from the
+    found-by-id test's table: exactly one there is served by it."""
+    method = listed.split(" ", 1)[0]
+    served = dict(_routes_with_a_user())[listed]
+    [route] = [
+        route
+        for route in FOUND_BY_ID_ROUTES.values()
+        if route.method == method
+        and served.path_regex.match(route.path.replace("{id}", "x"))
+    ]
+    return route
+
+
+def _after_the_lookup(route: FoundById, response: httpx.Response) -> dict | str:
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    status = response.status_code
+    if status == 200 and isinstance(body, dict) and "skills" in body:
+        said = "the expert"
+    elif isinstance(body, dict) and "detail" in body:
+        said = body["detail"]
+    else:
+        said = body
+    if (status, said) == route.let_through:
+        return "let through"
+    if status in _DECIDED:
+        return {_DECIDED[status]: _detail(said)}
+    return {"answered": [status, _detail(said)]}
 
 
 async def _ask(

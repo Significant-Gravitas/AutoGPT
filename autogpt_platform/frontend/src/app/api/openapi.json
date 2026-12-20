@@ -6779,7 +6779,7 @@
       "get": {
         "tags": ["v2", "admin", "copilot", "admin"],
         "summary": "Get User Rate Limit",
-        "description": "Get a user's current usage and effective rate limits. Admin-only.\n\nAccepts either ``user_id`` or ``email`` as a query parameter.\nWhen ``email`` is provided the user is looked up by email first.\nWith ``org_id``, the usage and limits are the user's in that\norganization.",
+        "description": "Get a user's current usage and effective rate limits. Admin-only.\n\nAccepts either ``user_id`` or ``email`` as a query parameter.\nWhen ``email`` is provided the user is looked up by email first.\nWith ``org_id``, the usage and limits are the user's in that\norganization, which must be one they may work in (404 otherwise).",
         "operationId": "getV2Get user rate limit",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -6840,7 +6840,7 @@
       "post": {
         "tags": ["v2", "admin", "copilot", "admin"],
         "summary": "Reset User Rate Limit Usage",
-        "description": "Reset a user's daily usage counter (and optionally weekly). Admin-only.\n\nWith ``org_id``, the counters reset are the user's in that organization.",
+        "description": "Reset a user's daily usage counter (and optionally weekly). Admin-only.\n\nWith ``org_id``, the counters reset are the user's in that organization,\nwhich must be one they may work in (404 otherwise).",
         "operationId": "postV2Reset user rate limit usage",
         "requestBody": {
           "content": {
@@ -9565,7 +9565,7 @@
       "post": {
         "tags": ["v2", "experts", "experts", "private"],
         "summary": "Reset Expert Budget Window",
-        "description": "Restart one spend window's counter; the weekly one also lifts a pause\nthe weekly budget caused. Billing is unaffected.",
+        "description": "Restart one spend window's counter; the weekly one also lifts a pause\nthe weekly budget caused. Billing is unaffected.\n\nA reset lets the expert spend again at once, and the weekly one lifts the\nbudget pause, as Resume does, so the plan of the organization the expert\nis in decides, as for Resume.",
         "operationId": "reset_expert_budget_window",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -9595,6 +9595,9 @@
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "402": {
+            "description": "The plan of the organization the expert is in"
           },
           "404": { "description": "Expert not found" },
           "422": {

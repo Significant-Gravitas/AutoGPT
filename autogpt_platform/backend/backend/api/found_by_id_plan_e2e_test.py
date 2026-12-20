@@ -19,10 +19,8 @@ and in their personal one:
   the other one they aren't found (404), never refused for a plan; in their
   own, its plan decides. A legacy scheduled chat with no organization runs in
   the personal one whatever is open, so their own plan decides there.
-- A legacy chat with no organization is checked where its work runs. Its
-  desktop opens with no organization, so their own plan decides, whatever is
-  open. A turn set for the reset runs in the organization open, as a message
-  sent in it does, so that organization's plan decides.
+- Every chat has an organization (#16963 gave the last ones without one their
+  owner's personal organization), so there is no chat with none to check.
 
 Every route the paywall test lets off the request's check, because it checks
 the plan after its lookup (``CHECKED_AFTER_THE_LOOKUP``), refuses in a row
@@ -66,6 +64,7 @@ from backend.api.paywall_routes_test import (
     _routes_with_a_user,
 )
 from backend.api.rest_api import app
+from backend.copilot import transports
 from backend.copilot.model import create_chat_session
 from backend.data.db import prisma
 from backend.integrations.webhooks.compass import CompassWebhookManager
@@ -165,6 +164,13 @@ ROUTES = {
         finds="expert",
         let_through=(200, "the expert"),
     ),
+    "expert budget reset": Route(
+        method="POST",
+        path="/api/experts/{id}/budget/reset",
+        body={"window": "week"},
+        finds="expert",
+        let_through=(200, "the expert"),
+    ),
     "expert routine enable": Route(
         method="POST",
         path="/api/experts/{id}/routines/no-such-routine/enable",
@@ -258,28 +264,6 @@ def _listed_where_open(route: str) -> list[Row]:
     ]
 
 
-def _legacy_chat() -> list[Row]:
-    """A legacy chat with no organization, with the company's organization
-    open. Its desktop opens with no organization, so their own plan decides
-    and refuses. A turn set for the reset runs in the organization open, so
-    the company's plan decides and lets it through; the route then answers
-    that the reset it would wait for, their own allowance's, never comes."""
-    return [
-        Row(
-            route="chat desktop",
-            lives_in="legacy",
-            open="company",
-            expect=(402, PERSONAL_FROM_THE_COMPANY),
-        ),
-        Row(
-            route="at-reset",
-            lives_in="legacy",
-            open="company",
-            expect=(409, "no_reset"),
-        ),
-    ]
-
-
 def _let(route: str) -> tuple[int, Any]:
     return ROUTES[route].let_through
 
@@ -316,10 +300,10 @@ ROWS = [
     *_found_where_open("expert skills"),
     *_found_where_open("expert workflows"),
     *_found_where_open("expert schedules resume"),
+    *_found_where_open("expert budget reset"),
     *_found_where_open("expert routine enable"),
     *_listed_where_open("scheduled chat resume"),
     *_listed_where_open("scheduled chat cadence"),
-    *_legacy_chat(),
 ]
 
 
@@ -366,6 +350,10 @@ def organizations_on(monkeypatch: pytest.MonkeyPatch, set_platform_payment):
     # The stack has no cloud computers, as CI has none: a desktop the plan
     # lets through says so rather than open one.
     monkeypatch.setenv("CHAT_USE_E2B_SANDBOX", "false")
+    # The deployment offers chats on its own model route, as the hosted
+    # platform does; this stack has no model key, so its dummy engine stands
+    # in. Without a route, a chat with an expert is refused before its plan.
+    monkeypatch.setattr(transports.config, "test_mode", True)
     set_platform_payment(True)
 
 
@@ -383,8 +371,8 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
 async def world(server: SpinTestServer) -> AsyncIterator[World]:
     """A member with no plan of their own in a company on Business, with a
     chat, an expert and a webhook of theirs in each of the company's
-    organization and their personal one, a legacy chat in none, and a
-    scheduled chat in the company's and a legacy one in none. They work in a
+    organization and their personal one, and a scheduled chat in the
+    company's and a legacy one in none. They work in a
     second company too, where they have nothing."""
     accounts: list[Account] = []
     scheduled: list[str] = []
@@ -424,10 +412,6 @@ async def world(server: SpinTestServer) -> AsyncIterator[World]:
             chats[place] = chat.session_id
             experts[place] = await _expert(member, orgs[place], teams[place])
             webhooks[place] = await _webhook(member, orgs[place], teams[place])
-        # A chat from before chats had an organization, as one is stored:
-        # making a chat now gives it the personal organization.
-        legacy_chat = await prisma.chatsession.create(data={"userId": member.user_id})
-        chats["legacy"] = legacy_chat.id
         scheduler = get_scheduler_client()
         for place, org_id, team_id in (
             ("company", company, company_team),
@@ -573,6 +557,37 @@ async def test_a_company_deleted_since_is_named_from_another_organization(
         if answers[row.name] != row.expect
     }
     assert not wrong, wrong
+
+
+async def test_their_own_plan_does_not_reach_an_expert_in_a_company_whose_plan_ended(
+    server: SpinTestServer, client: httpx.AsyncClient, real_entitlement: None
+):
+    """Someone on a plan of their own, with their company's organization open,
+    is refused (402) on resetting or resuming an expert they hired there once
+    the company's plan has ended: the plan of the organization the expert is
+    in decides, never theirs."""
+    accounts: list[Account] = []
+    try:
+        owner = await make_account("ended-plan-owner", "PRO")
+        accounts.append(owner)
+        company, company_team = await make_team_org(
+            owner, Plan(tier="BUSINESS", ended=True)
+        )
+        expert = await _expert(owner, company, company_team)
+        _signed_in(owner)
+        answers = {}
+        for name in ("expert budget reset", "expert schedules resume"):
+            route = ROUTES[name]
+            response = await client.request(
+                route.method,
+                route.path.replace("{id}", expert),
+                headers={"X-Org-Id": company, "X-Team-Id": company_team},
+                json=route.body,
+            )
+            answers[name] = response.status_code
+        assert answers == {"expert budget reset": 402, "expert schedules resume": 402}
+    finally:
+        await clean_up(accounts)
 
 
 async def _ask(client: httpx.AsyncClient, world: World, row: Row) -> tuple[int, Any]:
