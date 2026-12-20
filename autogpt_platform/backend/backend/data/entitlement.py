@@ -97,11 +97,8 @@ _REFUSALS_ELSEWHERE: dict[PaywallReason, str] = {
     ),
     "org_inactive": "This is in {org}, which has been deleted, so you can't {action}.",
 }
-# Of those, the ones that never fall back to the request context's words,
-# even when the organization's name can't be read.
-_NEVER_LOST_ELSEWHERE: frozenset[PaywallReason] = frozenset(
-    {"not_member", "org_inactive"}
-)
+# What those say for an organization whose name can't be read. Never the
+# usual words, whose "this organization" points at the one open.
 _ANOTHER_ORGANIZATION = "another organization"
 # Whom an ended plan's refusal sends its reader to. Those who can renew it
 # (its owners, admins and billing managers, whom the banner offers Renew)
@@ -177,30 +174,34 @@ async def _refusal_elsewhere(
     in *org_id* while *on_screen* is open; None, keeping the usual words, when
     that is the same place (either's personal organization counts as the
     person's own), when what is open isn't known, or for an archived
-    organization's refusal, which the web app shows as it is. A plan refusal
-    whose organization's name can't be read keeps the usual words too; a
-    not-a-member or deleted one says "another organization" instead, never
-    the words that would make the web app leave the one open."""
+    organization's refusal, which the web app shows as it is. An organization
+    whose name can't be read is "another organization": the usual words would
+    point at the one open, and a not-a-member or deleted refusal in them would
+    make the web app leave it."""
     if on_screen is None or org_id == on_screen or reason not in _REFUSALS_ELSEWHERE:
         return None
     template = _REFUSALS_ELSEWHERE[reason]
+    if reason == "no_plan":
+        # A personal organization's refusal, out of place only on a team
+        # organization's screen. Its words name no organization, so the name
+        # it carries is empty.
+        try:
+            on_a_team = await team_org_snapshot(on_screen) is not None
+        except Exception as exc:
+            logger.warning(f"Could not read whether org {on_screen} is a team's: {exc}")
+            return None
+        return (template, "") if on_a_team else None
     name: str | None = None
-    try:
-        if reason == "no_plan":
-            # A personal organization's refusal, out of place only on a team
-            # organization's screen.
-            if await team_org_snapshot(on_screen) is None:
-                return None
-            return template, ""
-        if org_id is not None:
+    if org_id is not None:
+        try:
             name = await org_plan_db().query_org_name(org_id)
-    except Exception as exc:
-        logger.warning(f"Could not read where org {org_id}'s refusal is: {exc}")
+        except Exception as exc:
+            logger.warning(f"Could not read the name of org {org_id}: {exc}")
     if name:
         return template, name
-    if reason in _NEVER_LOST_ELSEWHERE:
-        return template, _ANOTHER_ORGANIZATION
-    return None
+    if template.startswith("{org}"):
+        return template, _ANOTHER_ORGANIZATION.capitalize()
+    return template, _ANOTHER_ORGANIZATION
 
 
 async def _whom_to_ask(user_id: str, org_id: str, *, name_the_owner: bool) -> str:

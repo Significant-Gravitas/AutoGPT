@@ -38,8 +38,8 @@ def _team(plan: OrgPlan | None = None, **changes) -> OrgPlanSnapshot:
 def world(mocker):
     """The user's own plan, the org, membership, where an ended plan's
     refusal sends them (a member who can't renew it, unless a test says so),
-    the owner's display name (none, unless a test says so), and the payments
-    setting. An exception stands for a read that fails."""
+    the owner's display name (none, unless a test says so), the org's name,
+    and the payments setting. An exception stands for a read that fails."""
     state = SimpleNamespace(
         own_paywalled=False,
         own_tier=SubscriptionTier.PRO,
@@ -47,6 +47,7 @@ def world(mocker):
         member=True,
         role="member",
         owner_name=None,
+        org_name="Acme Robotics",
         payments=True,
     )
 
@@ -76,6 +77,7 @@ def world(mocker):
         query_owner_display_name=AsyncMock(
             side_effect=lambda _o: read(state.owner_name)
         ),
+        query_org_name=AsyncMock(side_effect=lambda _o: read(state.org_name)),
     )
     mocker.patch.object(entitlement, "org_plan_db", return_value=membership)
     mocker.patch.object(
@@ -624,3 +626,43 @@ async def test_an_ended_plans_refusal_stands_when_no_database_client_is_at_hand(
     assert str(refused.value) == (
         _ENDED + "Contact AutoGPT, or ask its owner, to renew it."
     )
+
+
+# A plan refusal for work in a team organization other than the one open, as a
+# route that finds the work by id words it.
+_ELSEWHERE = {
+    "org_plan_required": (
+        "{org} needs an active plan to run workflows. Ask its owner to contact "
+        "AutoGPT about a team plan."
+    ),
+    "org_plan_ended": (
+        "{org}'s plan has ended, so you can't run workflows until it's renewed. "
+        "Its workflows and chats stay open to read. Ask its owner to renew it."
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["org_plan_required", "org_plan_ended"])
+@pytest.mark.parametrize(
+    "org_name, called",
+    [
+        ("Acme Robotics", "Acme Robotics"),
+        (None, "Another organization"),
+        (ConnectionError("database unavailable"), "Another organization"),
+    ],
+    ids=["named", "nameless", "name-unreadable"],
+)
+async def test_a_plan_refusal_for_work_in_another_organization_says_which(
+    world, reason, org_name, called
+):
+    """With another organization open, "this organization" would point at the
+    one open, so the refusal names the one the work is in, and one whose name
+    can't be read is "another organization"."""
+    world.org_name = org_name
+
+    words = await entitlement.refusal_message(
+        "u", "team-org", reason, "run workflows", on_screen="other-org"
+    )
+
+    assert words == _ELSEWHERE[reason].format(org=called)
