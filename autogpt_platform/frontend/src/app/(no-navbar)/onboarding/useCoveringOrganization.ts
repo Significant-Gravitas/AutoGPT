@@ -1,6 +1,6 @@
 import { useGetV2GetPersonalOrganizationContext } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useFrozenPerUser } from "./useFrozenPerUser";
 
 /**
@@ -21,6 +21,12 @@ export function useCoveringOrganization(
 ) {
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const asking = !!hasPayment && !!userID;
+  // An answer the read updated after the wizard mounted is fresh. Not
+  // `isFetchedAfterMount`: opening the covering organization switches the
+  // workspace, which remounts the page and resets every query, and the reset
+  // can land after the remounted page's read began counting, so it never
+  // reads as fetched again.
+  const [mountedAt] = useState(Date.now);
   const query = useGetV2GetPersonalOrganizationContext({
     query: {
       enabled: asking,
@@ -35,7 +41,7 @@ export function useCoveringOrganization(
   const answer = useFrozenPerUser(
     userID,
     hasPayment !== null &&
-      (!asking || query.isFetchedAfterMount || query.isError),
+      (!asking || query.dataUpdatedAt >= mountedAt || query.isError),
     () => ({ coveringOrgID: asking ? (query.data ?? null) : null }),
   );
   const coveringOrgID = answer?.coveringOrgID ?? null;

@@ -11,19 +11,31 @@ import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoin
 import { OnboardingStep } from "@/app/api/__generated__/models/onboardingStep";
 import type { OnboardingWizardProgress } from "@/app/api/__generated__/models/onboardingWizardProgress";
 import type { UserOnboardingUpdate } from "@/app/api/__generated__/models/userOnboardingUpdate";
+import { Providers } from "@/app/providers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
+import { getQueryClient } from "@/lib/react-query/queryClient";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { Key, storage } from "@/services/storage/local-storage";
 import {
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@/tests/integrations/test-utils";
+import { render as renderTheApp } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import OnboardingPage from "../page";
 import { useOnboardingWizardStore } from "../store";
 import { landDraftSave, type StoredDraft } from "./draft-save-rule";
@@ -83,6 +95,29 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
     refreshSession: () => {},
   }),
 }));
+// The app's own providers render around the wizard in one test; what they
+// report to outside services is left out.
+vi.mock("@/providers/posthog/posthog-provider", () => ({
+  PostHogProvider: ({ children }: { children: ReactNode }) => children,
+  PostHogPageViewTracker: () => null,
+  PostHogUserTracker: () => null,
+}));
+vi.mock("@/components/monitor/SentryUserTracker", () => ({
+  SentryUserTracker: () => null,
+}));
+vi.mock("@/services/analytics/AdsConversionTracker", () => ({
+  AdsConversionTracker: () => null,
+}));
+vi.mock("@/services/analytics/AttributionReporter", () => ({
+  AttributionReporter: () => null,
+}));
+vi.mock("next-themes", () => ({
+  ThemeProvider: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("nuqs/adapters/next/app", async () => {
+  const { NuqsTestingAdapter } = await import("nuqs/adapters/testing");
+  return { NuqsAdapter: NuqsTestingAdapter };
+});
 function nextStep() {
   useOnboardingWizardStore.getState().nextStep();
 }
@@ -297,5 +332,83 @@ describe("onboarding for the same person without a team plan", () => {
     expect(step.dataset.paywall).toBe("true");
     expect(screen.queryByTestId("step-connect-tools")).toBeNull();
     expect(completedSteps).toEqual([]);
+  });
+});
+
+describe("onboarding as the app loads it", () => {
+  // The organizations the server lists, on a browser with the personal one
+  // saved and nothing open yet. The workspace opens the saved one first; the
+  // covering organization's answer comes back after it, as a page load's
+  // own reads do, so opening the company is a switch.
+  function serveTheWorkspace() {
+    const org = (id: string, isPersonal: boolean) => ({
+      id,
+      name: isPersonal ? "Pat" : "Acme",
+      slug: id,
+      is_personal: isPersonal,
+      avatar_url: null,
+      member_count: isPersonal ? 1 : 4,
+    });
+    const team = (orgID: string) => ({
+      id: `${orgID}-general`,
+      org_id: orgID,
+      is_default: true,
+      is_member: true,
+      name: "General",
+      slug: "general",
+      join_policy: "OPEN",
+    });
+    let reads = 0;
+    server.use(
+      http.get("*/api/orgs/default", async () => {
+        reads += 1;
+        if (reads === 1) {
+          await vi.waitFor(
+            () =>
+              expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG),
+            { timeout: 5_000 },
+          );
+        }
+        return HttpResponse.json({
+          ...org(PERSONAL_ORG, true),
+          default_team: team(PERSONAL_ORG),
+          can_create_organization: true,
+          covering_org_id: COMPANY_ORG,
+        });
+      }),
+      http.get("*/api/orgs", () =>
+        HttpResponse.json([org(PERSONAL_ORG, true), org(COMPANY_ORG, false)]),
+      ),
+      http.get("*/api/orgs/:orgID/workspaces", ({ params: path }) =>
+        HttpResponse.json([team(String(path.orgID))]),
+      ),
+    );
+    storage.set(Key.ACTIVE_ORG, PERSONAL_ORG);
+    useOrgTeamStore.setState({ activeOrgID: null, isLoaded: false });
+  }
+
+  it("opens the company's organization under the wizard, which switches the workspace and remounts the page, and still lays out its first step", async () => {
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+    onTestFinished(() => {
+      getQueryClient().clear();
+      vi.unstubAllEnvs();
+    });
+    serveAccount({ covered: true });
+    serveTheWorkspace();
+
+    renderTheApp(
+      <Providers>
+        <OnboardingPage />
+      </Providers>,
+    );
+
+    // A switch, the reset of every query and a remount on a slow runner.
+    expect(
+      await screen.findByTestId("step-team", {}, { timeout: 10_000 }),
+    ).toBeDefined();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG);
+    expect(useOrgTeamStore.getState().switchCount).toBe(1);
+    expect(storage.get(Key.ACTIVE_ORG)).toBe(COMPANY_ORG);
+    expect(shownPlanSteps).toEqual([]);
   });
 });
