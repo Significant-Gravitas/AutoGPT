@@ -12,10 +12,12 @@ from backend.copilot.tools.test.mcp_tool_search_catalog import (
     description_word,
     numbered_tools,
     shared_words_tools,
+    tool,
 )
 from backend.copilot.tools.test.mcp_tool_search_test_support import (
     ERAS,
     Account,
+    Server,
     connected_account,
     executed,
 )
@@ -23,6 +25,7 @@ from backend.copilot.tools.test.mcp_tool_search_test_support import (
 from ._test_data import make_session
 from .base import _DIGEST_THRESHOLD
 from .describe_capability import DescribeCapabilityTool
+from .mcp_discovery import RUN_NAME_INDEX_MAX_CHARS
 from .run_capability import RunCapabilityTool
 
 SHARED = "4 sharing every word"
@@ -43,50 +46,55 @@ MODES = ("describe", "run", "search last", "search none", "tool last", "tool mis
 SHARED_WORD = "workspace"
 NO_WORD = "zzqxv"
 MISSING = "get_missing_tool"
-Expected = tuple[str, list[str], int | None]
+# On a server that pages 150 tools 120 at a time.
+PAGED = numbered_tools(150)
+PAGED_LOOKUPS: dict[str, tuple[str, dict[str, str]]] = {
+    "names": ("describe", {}),
+    "run's names": ("run", {}),
+    "search hit": ("search", {"query": description_word(0)}),
+    "search for a later page's word": ("search", {"query": description_word(140)}),
+    "a later page's tool": ("tool", {"tool": "get_item_0140"}),
+}
+PARTIAL = (
+    " The server's tool list continues past what was read here, so a tool missing "
+    "from it may still exist; run_capability with its exact name still reaches it."
+)
+Seen = tuple[str, list[str], int | None]
 
 
 @pytest_asyncio.fixture(scope="module")
-async def account() -> AsyncIterator[Account]:
-    async with connected_account() as connected:
+async def account(page_size: int | None) -> AsyncIterator[Account]:
+    async with connected_account(page_size=page_size) as connected:
         yield connected
 
 
+@pytest.mark.parametrize("page_size", [None], scope="module")
 @pytest.mark.parametrize("era", ERAS)
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("size", LISTS)
 async def test_every_lookup_says_what_it_shows_at_every_size(
-    account: Account, era: str, mode: str, size: str
+    account: Account, page_size: None, era: str, mode: str, size: str
 ):
     tools = LISTS[size]
     server = account.servers[era]
     server.serve(tools)
-    session = make_session(account.user_id)
     word = SHARED_WORD if size == SHARED else NO_WORD
     if tools and size != SHARED:
         word = description_word(len(tools) - 1)
-    lookups = {
+    arguments = {
         "describe": {},
+        "run": {},
         "search last": {"query": word},
         "search none": {"query": NO_WORD},
         "tool last": {"tool": tools[-1]["name"] if tools else MISSING},
         "tool missing": {"tool": MISSING},
-    }
+    }[mode]
+    how = mode.split()[0]
 
-    if mode == "run":
-        received = await executed(
-            RunCapabilityTool(), account, session, id=server.url, input={}
-        )
-    else:
-        received = await executed(
-            DescribeCapabilityTool(), account, session, id=server.url, **lookups[mode]
-        )
+    received = await _look_up(account, server, how, arguments)
 
     response = json.loads(received)
-    shown = response.get("tool_names", [t["name"] for t in response.get("tools", [])])
-    assert (response["message"], shown, response.get("total_tools")) == _expected(
-        tools, mode, word, server.url
-    )
+    assert _seen(response) == _expected(tools, how, server.url, **arguments)
     if mode == "run":
         assert len(received) <= _DIGEST_THRESHOLD
     elif mode == "describe" or "tool_names" in response:
@@ -96,67 +104,169 @@ async def test_every_lookup_says_what_it_shows_at_every_size(
     assert server.calls == []
 
 
+@pytest.mark.parametrize("page_size", [None], scope="module")
 @pytest.mark.parametrize("era", ERAS)
 @pytest.mark.parametrize("size", ["1001", "1500"])
 async def test_a_tool_past_the_first_1000_is_described_and_run_by_its_exact_name(
-    account: Account, era: str, size: str
+    account: Account, page_size: None, era: str, size: str
 ):
     tools = LISTS[size]
     server = account.servers[era]
     server.serve(tools)
-    session = make_session(account.user_id)
     last = tools[-1]["name"]
 
-    described = json.loads(
-        await executed(
-            DescribeCapabilityTool(), account, session, id=server.url, tool=last
-        )
-    )
-    ran = json.loads(
-        await executed(
-            RunCapabilityTool(),
-            account,
-            session,
-            id=server.url,
-            input={"tool": last, "arguments": {}},
-        )
-    )
+    described = json.loads(await _look_up(account, server, "tool", {"tool": last}))
+    ran = json.loads(await _run(account, server, last))
 
     assert [listed["name"] for listed in described["tools"]] == [last]
     assert (ran["type"], ran["result"]) == ("mcp_tool_output", f"ran {last}")
     assert server.calls == [last]
 
 
-def _expected(tools: list[dict[str, Any]], mode: str, word: str, url: str) -> Expected:
-    total = len(tools)
-    searchable = [t for t in tools[:1000] if 0 < len(t["name"]) <= 128]
+@pytest.mark.parametrize("page_size", [None], scope="module")
+@pytest.mark.parametrize("era", ERAS)
+async def test_run_lists_names_up_to_its_budget_as_sent(
+    account: Account, page_size: None, era: str
+):
+    tools = [tool(f"t{index:04d}", "Does one thing.") for index in range(857)]
+    names = [listed["name"] for listed in tools]
+    server = account.servers[era]
+    server.serve(tools)
+
+    shown = json.loads(await _look_up(account, server, "run", {}))["tool_names"]
+
+    sent = len(json.dumps(shown, ensure_ascii=False, separators=(",", ":")))
+    assert shown == names[: len(shown)]
+    assert (
+        sent <= RUN_NAME_INDEX_MAX_CHARS < sent + len(json.dumps(names[len(shown)])) + 1
+    )
+
+
+@pytest.mark.parametrize("page_size", [50], scope="module")
+@pytest.mark.parametrize("era", ERAS)
+@pytest.mark.parametrize("how", ["describe", "run"])
+async def test_a_listing_of_a_paged_server_says_the_list_goes_on(
+    account: Account, page_size: int, era: str, how: str
+):
+    tools = numbered_tools(80)
+    server = account.servers[era]
+    server.serve(tools)
+
+    received = await _look_up(account, server, how, {})
+
+    expected = _expected(tools[:page_size], how, server.url, partial=True)
+    assert _seen(json.loads(received)) == expected
+    assert server.calls == []
+
+
+@pytest.mark.parametrize("page_size", [120], scope="module")
+@pytest.mark.parametrize("era", ERAS)
+@pytest.mark.parametrize("case", PAGED_LOOKUPS)
+async def test_a_lookup_on_a_paged_server_answers_for_the_part_read(
+    account: Account, page_size: int, era: str, case: str
+):
+    how, arguments = PAGED_LOOKUPS[case]
+    server = account.servers[era]
+    server.serve(PAGED)
+
+    received = await _look_up(account, server, how, arguments)
+
+    expected = _expected(PAGED[:page_size], how, server.url, partial=True, **arguments)
+    assert _seen(json.loads(received)) == expected
+    assert server.calls == []
+
+
+@pytest.mark.parametrize("page_size", [120], scope="module")
+@pytest.mark.parametrize("era", ERAS)
+async def test_a_paged_server_runs_a_later_tool_and_hints_at_a_made_up_one(
+    account: Account, page_size: int, era: str
+):
+    server = account.servers[era]
+    server.serve(PAGED)
+
+    later = json.loads(await _run(account, server, "get_item_0140"))
+    made_up = json.loads(await _run(account, server, "list_invoices"))
+
+    first = ", ".join(listed["name"] for listed in PAGED[:40])
+    assert (later["type"], later["result"]) == ("mcp_tool_output", "ran get_item_0140")
+    assert made_up["message"] == (
+        "MCP tool 'list_invoices' returned an error: Unknown tool: list_invoices No "
+        "tool named 'list_invoices' is in the part of this server's tool list that "
+        f"was read. Search its tools with describe_capability(id='{server.url}', "
+        f"query='<what you need>'). The first 40 of its {page_size} tools: "
+        f"{first}{PARTIAL}"
+    )
+    assert server.calls == ["get_item_0140", "list_invoices"]
+
+
+async def _look_up(
+    account: Account, server: Server, how: str, arguments: dict[str, str]
+) -> str:
+    session = make_session(account.user_id)
+    if how == "run":
+        return await executed(
+            RunCapabilityTool(), account, session, id=server.url, input={}
+        )
+    return await executed(
+        DescribeCapabilityTool(), account, session, id=server.url, **arguments
+    )
+
+
+async def _run(account: Account, server: Server, name: str) -> str:
+    return await executed(
+        RunCapabilityTool(),
+        account,
+        make_session(account.user_id),
+        id=server.url,
+        input={"tool": name, "arguments": {}},
+    )
+
+
+def _seen(response: dict[str, Any]) -> Seen:
+    names = [listed["name"] for listed in response.get("tools", [])]
+    return (
+        response["message"],
+        response.get("tool_names", names),
+        response.get("total_tools"),
+    )
+
+
+def _expected(
+    read: list[dict[str, Any]],
+    how: str,
+    url: str,
+    query: str = "",
+    tool: str = "",
+    partial: bool = False,
+) -> Seen:
+    total = len(read)
+    searchable = [t for t in read[:1000] if 0 < len(t["name"]) <= 128]
     names = [t["name"] for t in searchable]
-    if mode in ("describe", "run") and total <= 100:
-        return _all_text(mode, total, url), [t["name"] for t in tools], None
-    if mode in ("describe", "run"):
-        shown = _shown(names, 6_000 if mode == "run" else 20_000)
-        text = _names_text(url, total, len(names), len(shown))
-        return text, shown, total
-    if mode.startswith("search"):
-        query = word if mode == "search last" else NO_WORD
+    note = PARTIAL if partial else ""
+    if how in ("describe", "run") and total <= 100:
+        return _all_text(how, total, url) + note, [t["name"] for t in read], None
+    if how in ("describe", "run"):
+        shown = _shown(names, RUN_NAME_INDEX_MAX_CHARS if how == "run" else 20_000)
+        return _names_text(url, total, len(names), len(shown)) + note, shown, total
+    if how == "search":
         hits = [t["name"] for t in searchable if query in t["description"]]
         if hits:
             text = _search_text(url, query, len(hits), total, len(names))
-            return text, hits[:10], total
+            return text + note, hits[:10], total
         shown = _shown(names, 20_000)
-        return _no_matches_text(query, total, len(names), len(shown)), shown, total
-    name = tools[-1]["name"] if mode == "tool last" and tools else MISSING
-    match = next((t for t in tools if t["name"] == name), None)
+        text = _no_matches_text(query, total, len(names), len(shown), partial)
+        return text + note, shown, total
+    match = next((t for t in read if t["name"] == tool), None)
     if match is None:
-        closest = difflib.get_close_matches(name, list(dict.fromkeys(names)), n=10)
-        return _no_such_tool_text(name, closest, url), [], None
-    return _one_tool_text(match, url), [name], None
+        closest = difflib.get_close_matches(tool, list(dict.fromkeys(names)), n=10)
+        return _no_such_tool_text(tool, closest, url, partial) + note, [], None
+    return _one_tool_text(match, url), [tool], None
 
 
 def _shown(names: list[str], budget: int) -> list[str]:
-    size = 0
+    size = 2
     for count, name in enumerate(names):
-        size += len(json.dumps(name, ensure_ascii=False))
+        size += len(json.dumps(name, ensure_ascii=False)) + (1 if count else 0)
         if size > budget:
             return names[:count]
     return names
@@ -180,8 +290,8 @@ def _outside(total: int, searchable: int) -> str:
     )
 
 
-def _all_text(mode: str, total: int, url: str) -> str:
-    if mode == "run":
+def _all_text(how: str, total: int, url: str) -> str:
+    if how == "run":
         return (
             f"Discovered {total} tool(s) on 127.0.0.1. Full input schemas are "
             "omitted to save context — `params` lists each tool's argument names "
@@ -236,11 +346,19 @@ def _search_text(
     )
 
 
-def _no_matches_text(query: str, total: int, searchable: int, shown: int) -> str:
+def _no_matches_text(
+    query: str, total: int, searchable: int, shown: int, partial: bool
+) -> str:
+    found = (
+        f"No tool in the part of 127.0.0.1's tool list that was read matches "
+        f"'{query}'."
+        if partial
+        else f"No tool on 127.0.0.1 matches '{query}'."
+    )
     listed = f"its {total} tools" if shown == total else f"{shown} of its {total} tools"
     text = (
-        f"No tool on 127.0.0.1 matches '{query}'. `tool_names` lists {listed}; "
-        "search again with other words, such as part of a tool's name."
+        f"{found} `tool_names` lists {listed}; search again with other words, "
+        "such as part of a tool's name."
     )
     if shown < searchable:
         text += f" Search covers the {searchable - shown} not shown too."
@@ -265,9 +383,14 @@ def _one_tool_text(listed: dict[str, Any], url: str) -> str:
     return text
 
 
-def _no_such_tool_text(name: str, closest: list[str], url: str) -> str:
+def _no_such_tool_text(name: str, closest: list[str], url: str, partial: bool) -> str:
+    missing = (
+        f"No tool named '{name}' in the part of 127.0.0.1's tool list that was read."
+        if partial
+        else f"No tool named '{name}' on 127.0.0.1."
+    )
     return (
-        f"No tool named '{name}' on 127.0.0.1."
+        missing
         + (f" Closest names: {', '.join(closest)}." if closest else "")
         + f" Search with describe_capability(id='{url}', query='<what you need>')."
     )

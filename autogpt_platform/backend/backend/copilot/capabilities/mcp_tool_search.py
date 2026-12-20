@@ -13,8 +13,8 @@ from backend.blocks.mcp.client import MCPTool
 from .text import normalize_name, query_groups, tokenize
 
 _NAME_WEIGHT = 3
-_DESCRIPTION_MAX_CHARS = 2000
-_EXACT_BONUS = 100.0
+# Of a description, and of the joined argument names.
+_TEXT_MAX_CHARS = 2000
 
 
 class ToolMatches(BaseModel):
@@ -24,14 +24,15 @@ class ToolMatches(BaseModel):
 
 def rank_tools(tools: Sequence[MCPTool], query: str, limit: int) -> ToolMatches:
     """The *limit* best tools for *query*, best first, and how many matched:
-    by concepts covered, then score, then the server's own order. A tool
-    matches when its name is the query or its text holds a query concept."""
+    an exact name first, then by concepts covered, then score, then the
+    server's own order. A tool matches when its name is the query or its
+    text holds a query concept."""
     candidates = list(tools)
     groups = query_groups(query)
     documents = [_document(tool) for tool in candidates]
     scores = _bm25_scores(documents, [token for group in groups for token in group])
     key = normalize_name(query)
-    ranked: list[tuple[float, float, int]] = []
+    ranked: list[tuple[bool, float, float, int]] = []
     for position, (tool, document, score) in enumerate(
         zip(candidates, documents, scores)
     ):
@@ -39,11 +40,10 @@ def rank_tools(tools: Sequence[MCPTool], query: str, limit: int) -> ToolMatches:
         covered = len(groups) if exact else _coverage(groups, set(document))
         if not exact and covered <= 0:
             continue
-        bonus = _EXACT_BONUS if exact else 0.0
-        ranked.append((covered, max(score, 0.0) + bonus, position))
-    ranked.sort(key=lambda hit: (-hit[0], -hit[1], hit[2]))
+        ranked.append((exact, covered, max(score, 0.0), position))
+    ranked.sort(key=lambda hit: (not hit[0], -hit[1], -hit[2], hit[3]))
     return ToolMatches(
-        hits=[candidates[position] for _, _, position in ranked[:limit]],
+        hits=[candidates[position] for *_, position in ranked[:limit]],
         matched=len(ranked),
     )
 
@@ -53,8 +53,8 @@ def _document(tool: MCPTool) -> list[str]:
     arguments = " ".join(properties) if isinstance(properties, dict) else ""
     return (
         tokenize(tool.name) * _NAME_WEIGHT
-        + tokenize(tool.description[:_DESCRIPTION_MAX_CHARS])
-        + tokenize(arguments)
+        + tokenize(tool.description[:_TEXT_MAX_CHARS])
+        + tokenize(arguments[:_TEXT_MAX_CHARS])
     )
 
 

@@ -6,6 +6,7 @@ import asyncio
 import difflib
 import json
 from collections.abc import Sequence
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -20,11 +21,12 @@ from .mcp_discovery_messages import (
     no_such_tool_message,
     one_tool_message,
     outside_note,
+    partial_note,
     search_message,
     shortened_note,
     unknown_tool_message,
 )
-from .mcp_schema_bounds import bounded_schema_hint, summarize_params
+from .mcp_schema_bounds import BoundedSchema, bounded_schema, summarize_params
 from .models import (
     ErrorResponse,
     MCPToolInfo,
@@ -46,7 +48,7 @@ SEARCH_QUERY_MAX_CHARS = 200
 # cut name can't be called.
 SEARCH_MAX_TOOLS = 1000
 NAME_MAX_CHARS = 128
-# Counted as the names are sent, quotes and escapes included.
+# Counted as sent: a JSON array, brackets, commas, quotes and escapes included.
 NAME_INDEX_MAX_CHARS = 20_000
 # run_capability's listing stays under the tool base's digest threshold.
 RUN_NAME_INDEX_MAX_CHARS = 6_000
@@ -72,44 +74,56 @@ async def discovery_response(
     lookup: MCPToolLookup,
     server_url: str,
     session_id: str,
+    partial: bool = False,
 ) -> ToolResponseBase:
     """One tool when the lookup names one, the best matches for its query,
-    the names alone above ``DISCOVERY_MAX_TOOLS`` tools, else every tool."""
+    the names alone above ``DISCOVERY_MAX_TOOLS`` tools, else every tool.
+    *partial*: the server's tool list goes on past the page read."""
     if lookup.tool:
-        return await _one_tool(tools, lookup, server_url, session_id)
+        return await _one_tool(tools, lookup, server_url, session_id, partial)
     searchable = _searchable(tools)
     if lookup.query.strip():
-        return await _search(tools, searchable, lookup, server_url, session_id)
+        return await _search(tools, searchable, lookup, server_url, session_id, partial)
     if len(tools) > DISCOVERY_MAX_TOOLS:
-        return _names(tools, searchable, lookup, server_url, session_id)
-    return _listing(tools, server_url, session_id)
+        return _names(tools, searchable, lookup, server_url, session_id, partial)
+    return _listing(tools, lookup, server_url, session_id, partial)
 
 
-def unknown_tool_hint(tools: Sequence[MCPTool], tool_name: str) -> tuple[str, str]:
+def unknown_tool_hint(
+    tools: Sequence[MCPTool], tool_name: str, capability_id: str, partial: bool = False
+) -> tuple[str, str]:
     """The hint for a call to a name the server does not list, and the part
     of it the server wrote."""
     searchable = _searchable(tools)
     closest = _closest_names(searchable, tool_name)
-    first_names = [t.name for t in searchable[:UNKNOWN_TOOL_LISTED_NAMES]]
+    first = [t.name for t in searchable[:UNKNOWN_TOOL_LISTED_NAMES]]
     hint = unknown_tool_message(
-        tool_name, closest, first_names, len(searchable), len(tools)
+        tool_name, closest, first, len(searchable), len(tools), capability_id, partial
     )
-    return hint, ", ".join(closest or first_names)
+    return hint, ", ".join(closest or first)
 
 
 def _listing(
-    tools: Sequence[MCPTool], server_url: str, session_id: str
+    tools: Sequence[MCPTool],
+    lookup: MCPToolLookup,
+    server_url: str,
+    session_id: str,
+    partial: bool,
 ) -> MCPToolsDiscoveredResponse:
     # Full input schemas are deliberately omitted: a server like Notion
     # exposes 20 tools whose schemas total ~67KB (~17K tokens) — enough
     # to trigger context compaction on its own. The compact per-tool
-    # param summary covers tool selection; the full schema of a single
-    # tool is delivered on demand via the execution error path.
+    # param summary covers tool selection; one tool's schema comes on
+    # demand from describe_capability(tool=...) or an argument error's hint.
     # Tool count and params-summary length are bounded too — both are
     # server-controlled and would otherwise be unbounded context cost.
     tool_infos = [_tool_info(t) for t in tools]
+    name, capability_id = _labels(lookup, server_url)
+    message = listing_message(
+        len(tool_infos), name, capability_id, described=bool(lookup.server_name)
+    )
     return MCPToolsDiscoveredResponse(
-        message=listing_message(len(tool_infos), server_host(server_url)),
+        message=message + partial_note(partial),
         server_url=server_url,
         tools=tool_infos,
         session_id=session_id,
@@ -122,20 +136,27 @@ def _names(
     lookup: MCPToolLookup,
     server_url: str,
     session_id: str,
+    partial: bool,
+    query: str | None = None,
 ) -> MCPToolsDiscoveredResponse:
+    """The names the budget holds; also a search's answer when none match."""
     name, capability_id = _labels(lookup, server_url)
     names = _name_index(searchable, lookup.name_index_max_chars)
-    message = names_message(
-        name, capability_id, len(tools), len(searchable), len(names)
+    counts = len(tools), len(searchable), len(names)
+    message = (
+        names_message(name, capability_id, *counts)
+        if query is None
+        else no_matches_message(name, query, *counts, partial)
     )
     return MCPToolsDiscoveredResponse(
-        message=message + _outside(tools, searchable),
+        message=message + _notes(tools, searchable, partial),
         server_url=server_url,
         tools=[],
         session_id=session_id,
-        listing="names",
+        listing="names" if query is None else "search",
         total_tools=len(tools),
         tool_names=names,
+        query=query,
     ).from_outside(names)
 
 
@@ -145,26 +166,18 @@ async def _search(
     lookup: MCPToolLookup,
     server_url: str,
     session_id: str,
+    partial: bool,
 ) -> MCPToolsDiscoveredResponse:
     name, capability_id = _labels(lookup, server_url)
     query = lookup.query.strip()[:SEARCH_QUERY_MAX_CHARS]
     matches = await asyncio.to_thread(rank_tools, searchable, query, SEARCH_MAX_RESULTS)
     if not matches.hits:
-        return _no_matches(
-            tools, searchable, lookup, name, query, server_url, session_id
-        )
+        return _names(tools, searchable, lookup, server_url, session_id, partial, query)
     hits = [_tool_info(t) for t in matches.hits]
-    message = search_message(
-        name,
-        capability_id,
-        query,
-        matches.matched,
-        len(hits),
-        len(tools),
-        len(searchable),
-    )
+    counts = matches.matched, len(hits), len(tools), len(searchable)
+    message = search_message(name, capability_id, query, *counts)
     return MCPToolsDiscoveredResponse(
-        message=message + _outside(tools, searchable),
+        message=message + _notes(tools, searchable, partial),
         server_url=server_url,
         tools=hits,
         session_id=session_id,
@@ -174,59 +187,38 @@ async def _search(
     ).from_outside(hits)
 
 
-def _no_matches(
-    tools: Sequence[MCPTool],
-    searchable: list[MCPTool],
-    lookup: MCPToolLookup,
-    name: str,
-    query: str,
-    server_url: str,
-    session_id: str,
-) -> MCPToolsDiscoveredResponse:
-    names = _name_index(searchable, lookup.name_index_max_chars)
-    message = no_matches_message(name, query, len(tools), len(searchable), len(names))
-    return MCPToolsDiscoveredResponse(
-        message=message + _outside(tools, searchable),
-        server_url=server_url,
-        tools=[],
-        session_id=session_id,
-        listing="search",
-        total_tools=len(tools),
-        tool_names=names,
-        query=query,
-    ).from_outside(names)
-
-
 async def _one_tool(
     tools: Sequence[MCPTool],
     lookup: MCPToolLookup,
     server_url: str,
     session_id: str,
+    partial: bool,
 ) -> ToolResponseBase:
     name, capability_id = _labels(lookup, server_url)
     match = next((t for t in tools if t.name == lookup.tool), None)
     if match is None:
         return await asyncio.to_thread(
-            _no_such_tool, tools, lookup.tool, name, capability_id, session_id
+            _no_such_tool, tools, lookup.tool, name, capability_id, session_id, partial
         )
     description_cap, schema_cap = (
         (EXPANDED_DESCRIPTION_MAX_CHARS, EXPANDED_SCHEMA_MAX_CHARS)
         if lookup.expand
         else (ONE_TOOL_DESCRIPTION_MAX_CHARS, ONE_TOOL_SCHEMA_MAX_CHARS)
     )
-    schema = bounded_schema_hint(match.input_schema, schema_cap)
-    full_schema = json.dumps(match.input_schema)
+    schema, input_schema = await asyncio.to_thread(
+        _parsed_schema, match.input_schema, schema_cap
+    )
     info = MCPToolInfo(
         name=match.name,
         description=match.description[:description_cap],
-        input_schema=json.loads(schema),
+        input_schema=input_schema,
     )
     message = one_tool_message(lookup.tool, name, capability_id)
-    if info.description != match.description or schema != full_schema:
+    if info.description != match.description or schema.shortened:
         message += shortened_note(
             lookup.expand,
             len(match.description) <= EXPANDED_DESCRIPTION_MAX_CHARS
-            and len(full_schema) <= EXPANDED_SCHEMA_MAX_CHARS,
+            and schema.full_length <= EXPANDED_SCHEMA_MAX_CHARS,
         )
     return MCPToolsDiscoveredResponse(
         message=message,
@@ -243,14 +235,23 @@ def _no_such_tool(
     name: str,
     capability_id: str,
     session_id: str,
+    partial: bool,
 ) -> ErrorResponse:
     closest = ", ".join(_closest_names(_searchable(tools), tool))
     return ErrorResponse(
         message=no_such_tool_message(
-            tool[:NAME_MAX_CHARS], name, capability_id, closest
+            tool[:NAME_MAX_CHARS], name, capability_id, closest, partial
         ),
         session_id=session_id,
     ).from_outside(closest)
+
+
+def _parsed_schema(
+    schema: dict[str, Any], max_chars: int
+) -> tuple[BoundedSchema, dict[str, Any]]:
+    """The schema cut to *max_chars*, and that text parsed for the response."""
+    bounded = bounded_schema(schema, max_chars)
+    return bounded, json.loads(bounded.text)
 
 
 def _searchable(tools: Sequence[MCPTool]) -> list[MCPTool]:
@@ -258,8 +259,10 @@ def _searchable(tools: Sequence[MCPTool]) -> list[MCPTool]:
     return [t for t in tools[:SEARCH_MAX_TOOLS] if 0 < len(t.name) <= NAME_MAX_CHARS]
 
 
-def _outside(tools: Sequence[MCPTool], searchable: list[MCPTool]) -> str:
-    return outside_note(len(tools), len(searchable), SEARCH_MAX_TOOLS, NAME_MAX_CHARS)
+def _notes(tools: Sequence[MCPTool], searchable: list[MCPTool], partial: bool) -> str:
+    """What the names and search leave out, then whether the list goes on."""
+    note = outside_note(len(tools), len(searchable), SEARCH_MAX_TOOLS, NAME_MAX_CHARS)
+    return note + partial_note(partial)
 
 
 def _labels(lookup: MCPToolLookup, server_url: str) -> tuple[str, str]:
@@ -279,11 +282,11 @@ def _tool_info(tool: MCPTool) -> MCPToolInfo:
 
 
 def _name_index(searchable: Sequence[MCPTool], max_chars: int) -> list[str]:
-    """The names in the server's order, up to *max_chars* as sent."""
+    """The names in the server's order, up to *max_chars* as a JSON array."""
     names: list[str] = []
-    size = 0
+    size = 2
     for tool in searchable:
-        size += len(json.dumps(tool.name, ensure_ascii=False))
+        size += len(json.dumps(tool.name, ensure_ascii=False)) + (1 if names else 0)
         if size > max_chars:
             break
         names.append(tool.name)

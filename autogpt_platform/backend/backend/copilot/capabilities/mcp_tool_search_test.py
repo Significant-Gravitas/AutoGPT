@@ -60,6 +60,42 @@ def test_the_exact_name_comes_first_even_against_a_keyword_stuffed_description()
     ]
 
 
+def test_an_exact_name_comes_first_when_its_text_holds_no_query_word():
+    words = [f"v{index}" for index in range(30)]
+    tools = [
+        MCPTool(
+            name="lexical", description=f"{' '.join(words)} " * 10, input_schema={}
+        ),
+        MCPTool(name="".join(words), description="", input_schema={}),
+        *(
+            MCPTool(
+                name=f"other_{index}",
+                description="Does something else.",
+                input_schema={},
+            )
+            for index in range(998)
+        ),
+    ]
+
+    matches = rank_tools(tools, " ".join(words), limit=10)
+
+    assert [tool.name for tool in matches.hits] == ["".join(words), "lexical"]
+
+
+def test_a_word_as_written_ranks_above_its_synonym():
+    tools = [
+        MCPTool(name="letters", description="Posts a letter by mail.", input_schema={}),
+        MCPTool(
+            name="messages", description="Sends a message by email.", input_schema={}
+        ),
+    ]
+
+    matches = rank_tools(tools, "email", limit=10)
+
+    assert [tool.name for tool in matches.hits] == ["messages", "letters"]
+    assert matches.matched == 2
+
+
 def test_tools_that_match_alike_keep_the_servers_order():
     tools = [
         *UNRELATED,

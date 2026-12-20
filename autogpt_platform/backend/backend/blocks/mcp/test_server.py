@@ -132,11 +132,28 @@ def _listed_tools(app: web.Application, sample: list[dict]) -> list[dict]:
     return sample if app["tools"] is None else app["tools"]
 
 
+def _tools_page(app: web.Application, params: dict, sample: list[dict]) -> dict:
+    """The listed tools from the request's ``cursor``, a page at a time when
+    the app pages them, with ``nextCursor`` while more follow."""
+    tools = _listed_tools(app, sample)
+    size = app["page_size"]
+    if size is None:
+        return {"tools": tools}
+    start = int(params.get("cursor") or 0)
+    page: dict = {"tools": tools[start : start + size]}
+    if start + size < len(tools):
+        page["nextCursor"] = str(start + size)
+    return page
+
+
 def _call_error(
     app: web.Application, params: dict, sample: list[dict]
 ) -> tuple[int, str] | None:
-    """The JSON-RPC error a ``"protocol"`` server answers a call it can't run
-    with: an unknown tool, or a listed one missing a required argument."""
+    """The JSON-RPC error a call is answered with: any call, when the app
+    rejects calls; on a ``"protocol"`` server, a call to an unknown tool, or
+    to a listed one without a required argument."""
+    if app["reject_calls"] is not None:
+        return app["reject_calls"], "Method not found: tools/call"
     if app["unknown_tool"] != "protocol":
         return None
     name = params.get("name")
@@ -155,11 +172,17 @@ def _call_error(
 
 
 def _call_result(app: web.Application, params: dict) -> dict:
-    """A call to one of the tools the app was given answers ``ran <name>``."""
+    """A call to one of the tools the app was given answers ``ran <name>``,
+    and to any other name an ``isError`` result."""
     name = params.get("name")
-    if app["tools"] is not None and any(t["name"] == name for t in app["tools"]):
+    if app["tools"] is None:
+        return _tool_result(params)
+    if any(t["name"] == name for t in app["tools"]):
         return {"content": [{"type": "text", "text": f"ran {name}"}]}
-    return _tool_result(params)
+    return {
+        "content": [{"type": "text", "text": f"Unknown tool: {name}"}],
+        "isError": True,
+    }
 
 
 def _tool_result(params: dict) -> dict:
@@ -237,7 +260,7 @@ def _handle_initialize(app: web.Application, params: dict) -> dict:
 
 
 def _handle_tools_list(app: web.Application, params: dict) -> dict:
-    return {"tools": _listed_tools(app, TEST_TOOLS)}
+    return _tools_page(app, params, TEST_TOOLS)
 
 
 def _handle_tools_call(app: web.Application, params: dict) -> dict:
@@ -358,7 +381,7 @@ def _modern_response(app: web.Application, request: web.Request, body: dict):
         }
     elif method == "tools/list":
         result = {
-            "tools": _listed_tools(app, MODERN_TEST_TOOLS),
+            **_tools_page(app, params, MODERN_TEST_TOOLS),
             "ttlMs": 300_000,
             "cacheScope": "public",
         }
@@ -463,6 +486,8 @@ def create_test_mcp_app(
     tools: list[dict] | None = None,
     unknown_tool: Literal["result", "protocol"] = "result",
     unknown_tool_code: int = ERROR_INVALID_PARAMS,
+    page_size: int | None = None,
+    reject_calls: int | None = None,
 ) -> web.Application:
     """Create an aiohttp app that acts as an MCP server.
 
@@ -484,6 +509,10 @@ def create_test_mcp_app(
             ``"protocol"``, a JSON-RPC error with ``unknown_tool_code``, as
             the spec has it, which also answers a listed tool missing a
             required argument with ``-32602``.
+        page_size: answer ``tools/list`` this many tools at a time, with
+            ``nextCursor`` while more follow, from the request's ``cursor``.
+        reject_calls: answer every ``tools/call`` with a JSON-RPC error of
+            this code, as a server that doesn't serve the method does.
     """
     app = web.Application()
     path = "/mcp" if slash_redirect is None else "/mcp/"
@@ -502,6 +531,8 @@ def create_test_mcp_app(
     app["tools"] = tools
     app["unknown_tool"] = unknown_tool
     app["unknown_tool_code"] = unknown_tool_code
+    app["page_size"] = page_size
+    app["reject_calls"] = reject_calls
     if auth_token:
         app["auth_token"] = auth_token
     return app

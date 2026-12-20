@@ -4,6 +4,8 @@ and the schema itself cut to a size as valid JSON."""
 import json
 from typing import Any
 
+from pydantic import BaseModel
+
 ERROR_SCHEMA_MAX_CHARS = 4000
 PARAMS_SUMMARY_MAX_CHARS = 400
 # Longer names are left out: a cut name can't be passed.
@@ -16,13 +18,20 @@ _PROPERTIES_LEFT_OUT = (
 )
 
 
+class BoundedSchema(BaseModel):
+    text: str
+    shortened: bool
+    full_length: int
+
+
 def summarize_params(schema: dict | None) -> str | None:
     """Compact one-line argument summary for a tool's input schema.
 
     Returns ``"query*, limit, filter"`` style output — top-level property
     names with required ones marked ``*`` — or ``None`` when the schema has
-    no usable properties. Nested structure is intentionally dropped; the
-    full schema is available via the execution error path.
+    no usable properties. Nested structure is intentionally dropped; one
+    tool's full schema comes from describe_capability(tool=...), or with
+    the hint an argument error returns.
     """
     if not isinstance(schema, dict):
         return None
@@ -40,7 +49,13 @@ def summarize_params(schema: dict | None) -> str | None:
 
 
 def bounded_schema_hint(schema: dict | None, max_chars: int) -> str:
-    """Serialize *schema* as valid JSON of at most *max_chars*.
+    """Serialize *schema* as valid JSON of at most *max_chars*."""
+    return bounded_schema(schema, max_chars).text
+
+
+def bounded_schema(schema: dict | None, max_chars: int) -> BoundedSchema:
+    """*schema* as valid JSON of at most *max_chars*, whether it had to be
+    shortened, and the length of its full JSON.
 
     Small schemas pass through verbatim. Oversized ones are reduced
     structurally: top-level properties keep only their ``type`` and a
@@ -50,7 +65,13 @@ def bounded_schema_hint(schema: dict | None, max_chars: int) -> str:
     """
     full = json.dumps(schema)
     if len(full) <= max_chars:
-        return full
+        return BoundedSchema(text=full, shortened=False, full_length=len(full))
+    return BoundedSchema(
+        text=_shortened(schema, max_chars), shortened=True, full_length=len(full)
+    )
+
+
+def _shortened(schema: dict | None, max_chars: int) -> str:
     if not isinstance(schema, dict):
         return json.dumps({"$truncated": "schema omitted: not an object"})
     properties = _reduced_properties(schema.get("properties"))

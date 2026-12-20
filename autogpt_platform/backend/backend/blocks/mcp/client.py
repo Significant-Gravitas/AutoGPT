@@ -210,6 +210,8 @@ class MCPClient:
         self.server_info: dict[str, Any] = {}
         self.server_capabilities: dict[str, Any] = {}
         self._header_params: dict[str, list[HeaderParam]] = {}
+        # Whether the last tools/list reply said more pages follow.
+        self.tools_list_partial = False
 
     def _next_id(self) -> int:
         self._request_id += 1
@@ -845,6 +847,8 @@ class MCPClient:
         are dropped (and logged), as the transport spec requires.
         """
         result = await self._send_request("tools/list")
+        cursor = result.get("nextCursor") if isinstance(result, dict) else None
+        self.tools_list_partial = isinstance(cursor, str) and bool(cursor)
         if not result or "tools" not in result:
             return []
 

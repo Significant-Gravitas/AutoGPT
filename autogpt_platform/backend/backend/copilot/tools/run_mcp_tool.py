@@ -39,6 +39,7 @@ from backend.util.request import (
 from .base import BaseTool
 from .expert_scope import annotate_expert_grants
 from .mcp_discovery import MCPToolLookup, discovery_response, unknown_tool_hint
+from .mcp_discovery_messages import rejected_call_message
 from .mcp_schema_bounds import ERROR_SCHEMA_MAX_CHARS, bounded_schema_hint
 from .models import (
     CredentialRejection,
@@ -341,6 +342,7 @@ class RunMCPToolTool(BaseTool):
 
         if client is None:
             client = MCPClient(server_url)
+        lookup = lookup or MCPToolLookup()
 
         try:
             await client.initialize()
@@ -348,7 +350,7 @@ class RunMCPToolTool(BaseTool):
             if not tool_name:
                 # Stage 1: Discover available tools
                 return await self._discover_tools(
-                    client, server_url, session_id, lookup or MCPToolLookup()
+                    client, server_url, session_id, lookup
                 )
             else:
                 # Stage 2: Execute the selected tool
@@ -360,6 +362,7 @@ class RunMCPToolTool(BaseTool):
                     session_id,
                     user_id,
                     session,
+                    lookup.capability_id or server_url,
                 )
 
         except HTTPClientError as e:
@@ -445,7 +448,9 @@ class RunMCPToolTool(BaseTool):
         """What Otto asked to see of the server's tools: one tool, a search,
         the names, or the full listing (discovery_response picks)."""
         tools = await client.list_tools()
-        return await discovery_response(tools, lookup, server_url, session_id)
+        return await discovery_response(
+            tools, lookup, server_url, session_id, client.tools_list_partial
+        )
 
     async def _execute_tool(
         self,
@@ -456,6 +461,7 @@ class RunMCPToolTool(BaseTool):
         session_id: str,
         user_id: str | None,
         session: ChatSession,
+        capability_id: str,
     ) -> MCPToolOutputResponse | ErrorResponse:
         """Execute a specific tool on an already-initialized MCPClient.
 
@@ -496,7 +502,9 @@ class RunMCPToolTool(BaseTool):
             if e.code not in (ERROR_INVALID_PARAMS, ERROR_METHOD_NOT_FOUND):
                 raise
             logger.warning("MCP client error for %s: %s", server_host(server_url), e)
-            hint, listed = await self._build_error_hint(client, tool_name)
+            hint, listed = await self._build_error_hint(
+                client, tool_name, capability_id, e.code == ERROR_METHOD_NOT_FOUND
+            )
             return ErrorResponse(
                 message=f"{e}{hint}", session_id=session_id
             ).from_outside(str(e), listed)
@@ -507,7 +515,9 @@ class RunMCPToolTool(BaseTool):
                 for item in result.content
                 if item.get("type") == "text"
             )
-            hint, listed = await self._build_error_hint(client, tool_name)
+            hint, listed = await self._build_error_hint(
+                client, tool_name, capability_id
+            )
             return ErrorResponse(
                 message=(
                     f"MCP tool '{tool_name}' returned an error: "
@@ -528,7 +538,11 @@ class RunMCPToolTool(BaseTool):
         ).from_outside(result_value)
 
     async def _build_error_hint(
-        self, client: MCPClient, tool_name: str
+        self,
+        client: MCPClient,
+        tool_name: str,
+        capability_id: str,
+        method_not_found: bool = False,
     ) -> tuple[str, str]:
         """Self-correction hint appended to tool-error responses, and the part
         of it the server wrote.
@@ -537,17 +551,26 @@ class RunMCPToolTool(BaseTool):
         the model gets the one schema it actually needs: the failed tool's.
         For a misspelled tool name, list the available names instead. Both
         beat the model's fallback of re-running discovery, which re-injects
-        the entire multi-tool catalog into context.
+        the entire multi-tool catalog into context. A listed tool's call
+        answered as a method the server doesn't serve gets neither.
         """
         try:
             tools = await client.list_tools()
             match = next((t for t in tools if t.name == tool_name), None)
+            if match is not None and method_not_found:
+                return rejected_call_message(tool_name), ""
             if match is not None:
                 schema_json = bounded_schema_hint(
                     match.input_schema, ERROR_SCHEMA_MAX_CHARS
                 )
                 return f" Input schema for '{tool_name}': {schema_json}", schema_json
-            return await asyncio.to_thread(unknown_tool_hint, tools, tool_name)
+            return await asyncio.to_thread(
+                unknown_tool_hint,
+                tools,
+                tool_name,
+                capability_id,
+                client.tools_list_partial,
+            )
         except Exception:
             # Best-effort — a failed hint lookup must not mask the original
             # tool error.

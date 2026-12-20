@@ -23,7 +23,6 @@ from .models import (
     BlockDetailsResponse,
     CapabilityDetailsResponse,
     ErrorResponse,
-    MCPToolsDiscoveredResponse,
     ToolResponseBase,
 )
 from .run_block import RunBlockTool
@@ -39,6 +38,14 @@ UNKNOWN_ID_HINT = (
 
 # A skill takes no input: running it is loading it.
 NO_INPUT: dict[str, Any] = {"type": "object", "properties": {}}
+
+# Each capability kind as a message names it, with its article.
+_KIND_LABELS = {
+    "block": "a block",
+    "tool": "a platform tool",
+    "skill": "a skill",
+    "expert": "an expert",
+}
 
 # Input shape for run_capability on an MCP server entry.
 MCP_RUN_PARAMETERS: dict[str, Any] = {
@@ -134,6 +141,16 @@ class DescribeCapabilityTool(BaseTool):
             entry = custom_mcp_entry(id.strip())
         if entry is None:
             return ErrorResponse(message=UNKNOWN_ID_HINT, session_id=session_id)
+        if (query.strip() or tool.strip()) and entry.kind != "mcp_server":
+            kind = _KIND_LABELS.get(entry.kind, f"a {entry.kind}")
+            return ErrorResponse(
+                message=(
+                    f"query and tool only work on MCP servers, and '{entry.id}' is "
+                    f"{kind}, so nothing was searched. Describe it without them: "
+                    f"describe_capability(id='{entry.id}')."
+                ),
+                session_id=session_id,
+            ).from_outside()
         # Describing answers to the gate that running does. An MCP
         # description is not a local lookup -- it connects to the server to
         # list its tools -- and a block's schema is what a withheld block
@@ -282,17 +299,9 @@ async def _describe_mcp(
         capability_id=entry.id,
         server_name=entry.name,
     )
-    result = await RunMCPToolTool()._execute(
+    return await RunMCPToolTool()._execute(
         user_id, session, server_url=server_url, lookup=lookup
     )
-    if isinstance(result, MCPToolsDiscoveredResponse) and result.listing == "all":
-        result.message = (
-            f"{entry.name} exposes {len(result.tools)} tool(s); `params` lists each "
-            "tool's arguments with required ones marked *. Run one with "
-            f"run_capability(id='{entry.id}', input={{'tool': <name>, 'arguments': "
-            "{...}}). An argument error returns that tool's schema; do not re-list."
-        )
-    return result
 
 
 def _block_ref(entry: CapabilityEntry) -> str | None:

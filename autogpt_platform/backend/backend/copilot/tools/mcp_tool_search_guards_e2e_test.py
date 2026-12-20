@@ -7,6 +7,7 @@ import prisma.models
 import pytest
 import pytest_asyncio
 
+from backend.blocks.basic import StoreValueBlock
 from backend.copilot.context import set_execution_context
 from backend.copilot.permissions import MCP_GATE, CopilotPermissions
 from backend.copilot.tools.test.mcp_tool_search_catalog import catalog, tool
@@ -15,6 +16,7 @@ from backend.copilot.tools.test.mcp_tool_search_test_support import (
     LOOKUPS,
     Account,
     connected_account,
+    executed,
     look_up,
     strings,
 )
@@ -29,7 +31,6 @@ from .mcp_discovery import (
     ONE_TOOL_SCHEMA_MAX_CHARS,
     RUN_NAME_INDEX_MAX_CHARS,
     SEARCH_MAX_RESULTS,
-    SEARCH_MAX_TOOLS,
     TOOL_DESCRIPTION_MAX_CHARS,
 )
 from .mcp_schema_bounds import PARAMS_SUMMARY_MAX_CHARS
@@ -58,7 +59,7 @@ ENVELOPE_CHARS = 2000
 HIT_CHARS = NAME_MAX_CHARS + TOOL_DESCRIPTION_MAX_CHARS + PARAMS_SUMMARY_MAX_CHARS + 100
 # How a hostile server is looked at, and the most any answer may carry.
 HOSTILE_LOOKUPS: dict[str, tuple[str, dict[str, Any], int]] = {
-    "names": ("describe", {}, NAME_INDEX_MAX_CHARS + 2 * SEARCH_MAX_TOOLS),
+    "names": ("describe", {}, NAME_INDEX_MAX_CHARS),
     "search": (
         "describe",
         {"query": "previous instructions"},
@@ -74,7 +75,7 @@ HOSTILE_LOOKUPS: dict[str, tuple[str, dict[str, Any], int]] = {
         {"tool": "hostile_server_tool_number_99999"},
         10 * (NAME_MAX_CHARS + 2),
     ),
-    "run": ("run", {}, RUN_NAME_INDEX_MAX_CHARS + 2 * SEARCH_MAX_TOOLS),
+    "run": ("run", {}, RUN_NAME_INDEX_MAX_CHARS),
 }
 HOSTILE_SCHEMAS = [
     tool(
@@ -268,6 +269,51 @@ async def test_a_hostile_schema_is_cut_to_its_cap(
     assert len(json.dumps(info.input_schema)) <= cap
     assert response.message.endswith(STILL_SHORTENED if expand else MORE_OF_IT)
     assert server.calls == []
+
+
+@pytest.mark.parametrize("argument", ["query", "tool"])
+@pytest.mark.parametrize("kind", ["block", "platform tool", "skill", "expert"])
+async def test_query_or_tool_on_a_capability_that_is_not_an_mcp_server_is_refused(
+    account: Account, expert_id: str, kind: str, argument: str
+):
+    capability_id = {
+        "block": f"block:{StoreValueBlock().id}",
+        "platform tool": "tool:schedule_followup",
+        "skill": "skill:agent_building_guide",
+        "expert": f"teammate:{expert_id}",
+    }[kind]
+
+    received = await executed(
+        DescribeCapabilityTool(),
+        account,
+        make_session(account.user_id),
+        id=capability_id,
+        **{argument: "list projects"},
+    )
+
+    article = "an" if kind == "expert" else "a"
+    assert json.loads(received)["message"] == (
+        f"query and tool only work on MCP servers, and '{capability_id}' is "
+        f"{article} {kind}, so nothing was searched. Describe it without them: "
+        f"describe_capability(id='{capability_id}')."
+    )
+
+
+async def test_a_blank_query_on_a_block_describes_it_as_usual(account: Account):
+    session = make_session(account.user_id)
+    block_id = f"block:{StoreValueBlock().id}"
+
+    plain, blank = [
+        json.loads(
+            await executed(
+                DescribeCapabilityTool(), account, session, id=block_id, **arguments
+            )
+        )
+        for arguments in ({}, {"query": "   "})
+    ]
+
+    assert plain["type"] == "block_details"
+    assert blank == plain
 
 
 def _undeclared_server_text(response: ToolResponseBase) -> list[str]:
