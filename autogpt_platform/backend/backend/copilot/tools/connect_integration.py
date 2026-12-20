@@ -89,9 +89,11 @@ def requested_scopes(session: ChatSession | None) -> dict[str, frozenset[str]]:
             provider = str(args.get("provider") or "").strip().lower()
             if not provider or provider in found:
                 continue
-            if provider == "github" and args.get("for_shell"):
-                # An isolated shell returns guidance instead of a setup card.
-                # Only the paired card can change a later cloud turn's scopes.
+            if tool == "run_capability" or (
+                provider == "github" and args.get("for_shell")
+            ):
+                # A dispatcher preview or isolated-shell guidance is not a
+                # setup. Only the paired card can change a later turn's scopes.
                 try:
                     result = json.loads(results.get(str(call.get("id")), ""))
                 except ValueError:

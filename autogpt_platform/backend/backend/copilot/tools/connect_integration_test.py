@@ -228,15 +228,17 @@ def _connect_call(
 
 class TestRequestedScopes:
     @pytest.mark.parametrize(
-        ("tool", "result", "expected"),
+        ("tool", "shell", "result", "expected"),
         [
-            ("tool:connect_integration", "setup_requirements", "workflow"),
-            ("tool:connect_integration", "error", "read:org"),
-            ("tool:other", "setup_requirements", "read:org"),
+            ("tool:connect_integration", True, "setup_requirements", "workflow"),
+            ("tool:connect_integration", False, "setup_requirements", "workflow"),
+            ("tool:connect_integration", False, "description", "read:org"),
+            ("tool:connect_integration", True, "error", "read:org"),
+            ("tool:other", True, "setup_requirements", "read:org"),
         ],
     )
     def test_baseline_shell_setup_uses_the_dispatched_card(
-        self, tool, result, expected
+        self, tool, shell, result, expected
     ):
         session = make_session("user-1", guide_read=False, library_check=False)
         session.messages.extend(
@@ -248,7 +250,7 @@ class TestRequestedScopes:
                             "id": tool,
                             "input": {
                                 "provider": "github",
-                                "for_shell": True,
+                                **({"for_shell": True} if shell else {}),
                                 "scopes": ["workflow"],
                             },
                         }

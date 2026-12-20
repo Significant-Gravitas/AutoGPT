@@ -347,6 +347,46 @@ async def test_local_pc_gate_probes_never_run_on_the_users_machine() -> None:
 
 class TestBashExecE2BTokenInjection:
     @pytest.mark.asyncio(loop_scope="session")
+    @pytest.mark.parametrize("proxy", [True, False])
+    async def test_scope_selected_account_also_supplies_git_identity(self, proxy):
+        scopes = frozenset({"repo", "workflow"})
+        module = "backend.copilot.tools.bash_exec"
+        with (
+            patch(f"{module}.selected_credentials", new=AsyncMock(return_value={})),
+            patch(f"{module}.proxy_address", return_value="proxy" if proxy else None),
+            patch(
+                f"{module}.placeholder_grants",
+                new=AsyncMock(return_value={"github": "work"}),
+            ),
+            patch(f"{module}.grant_to_box", new=AsyncMock()),
+            patch(
+                f"{module}.get_integration_env_vars",
+                new=AsyncMock(return_value={"GH_TOKEN": "token"}),
+            ),
+            patch(
+                f"{module}.get_provider_credential_id",
+                new=AsyncMock(return_value="work"),
+            ) as lookup,
+            patch(
+                f"{module}.get_github_user_git_identity",
+                new=AsyncMock(return_value=None),
+            ) as identity,
+        ):
+            await _make_tool()._execute_on_e2b(
+                _make_sandbox(stdout="ok"),
+                "git status",
+                10,
+                "session",
+                _USER,
+                required_scopes={"github": scopes},
+            )
+        identity.assert_awaited_once_with(_USER, "work", allowed_ids=None)
+        if proxy:
+            lookup.assert_not_awaited()
+        else:
+            lookup.assert_awaited_once_with(_USER, "github", scopes, allowed_ids=None)
+
+    @pytest.mark.asyncio(loop_scope="session")
     async def test_token_injected_when_user_id_set(self):
         """When user_id is provided, integration env vars are merged into sandbox envs."""
         tool = _make_tool()

@@ -55,6 +55,7 @@ from backend.copilot.integration_creds import (
     connections_kept_from_the_shell,
     expert_allowed_ids,
     get_github_user_git_identity,
+    get_provider_credential_id,
     grant_to_box,
     leased_integration_env_vars,
     placeholder_env,
@@ -441,6 +442,7 @@ class BashExecTool(BaseTool):
                 # holds.
                 providers = allowed_providers(get_current_permissions())
                 github_token: str | None = None
+                grants: dict[str, str] | None = None
                 # What this box was pinned to at its create or reconnect,
                 # never the setting or the user's flag read again: a
                 # placeholder in a box that egresses directly fails at the
@@ -496,14 +498,28 @@ class BashExecTool(BaseTool):
                 # any other: the name would be on commits it can't push.
                 kept = await connections_kept_from_the_shell(prepared_pinned)
                 if (providers is None or "github" in providers) and not kept:
-                    git_identity = await get_github_user_git_identity(
-                        user_id,
-                        selected.get("github"),
-                        allowed_ids=allowed_ids,
-                        access_token=github_token,
-                    )
-                    if git_identity:
-                        envs.update(git_identity)
+                    github_id = selected.get("github")
+                    scopes = (required_scopes or {}).get("github")
+                    # When scopes disambiguate accounts, an unscoped lookup
+                    # could sign the commit as a different user. Use the actual
+                    # grant or the same cached selection that supplied the token.
+                    if scopes and not github_id:
+                        github_id = (
+                            grants.get("github")
+                            if grants is not None
+                            else await get_provider_credential_id(
+                                user_id, "github", scopes, allowed_ids=allowed_ids
+                            )
+                        )
+                    if github_id or not scopes:
+                        git_identity = await get_github_user_git_identity(
+                            user_id,
+                            github_id,
+                            allowed_ids=allowed_ids,
+                            access_token=github_token,
+                        )
+                        if git_identity:
+                            envs.update(git_identity)
 
             # The box's running-time limit was armed when this turn connected;
             # E2B pauses the box at it, breaking the command's stream mid-run.
