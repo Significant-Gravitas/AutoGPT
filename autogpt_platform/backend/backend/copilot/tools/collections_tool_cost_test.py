@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from backend.copilot.background_task import BACKGROUND_STAGE_KEY
 from backend.copilot.gate.review import review_payload
 from backend.copilot.model import ChatMessage
 from backend.copilot.tools import collections_tool
@@ -182,21 +183,31 @@ async def test_a_rate_that_isnt_a_number_of_runs_a_day_is_refused(
     assert rules.asked == []
 
 
+YES = ChatMessage(role="user", content="Yes.")
+# A finished subtask's follow-up starts a turn as a user row; the user said nothing.
+FOLLOWUP = ChatMessage(
+    role="user",
+    content="The subtask finished.",
+    metadata={BACKGROUND_STAGE_KEY: "followup"},
+)
+
+
 @pytest.mark.parametrize(
-    "answered, approved, estimated, priced, sets",
+    "answer, approved, estimated, priced, sets",
     [
-        (False, False, {}, True, False),
-        (True, False, {}, True, True),
-        (True, False, {"workflow": "la-2"}, True, False),
-        (True, False, {"times_per_day": None}, True, False),
+        (None, False, {}, True, False),
+        (YES, False, {}, True, True),
+        (FOLLOWUP, False, {}, True, False),
+        (YES, False, {"workflow": "la-2"}, True, False),
+        (YES, False, {"times_per_day": None}, True, False),
         # The estimate came back without a figure.
-        (True, False, {}, False, False),
-        (False, True, {}, True, True),
+        (YES, False, {}, False, False),
+        (None, True, {}, True, True),
     ],
 )
 async def test_a_rule_is_set_only_once_the_user_has_seen_what_it_costs(
     monkeypatch: pytest.MonkeyPatch,
-    answered: bool,
+    answer: ChatMessage | None,
     approved: bool,
     estimated: dict,
     priced: bool,
@@ -210,8 +221,8 @@ async def test_a_rule_is_set_only_once_the_user_has_seen_what_it_costs(
         *await _estimated(_differing(SET_RULE, estimated)),
         ChatMessage(role="assistant", content="About $15.00 a month. Set it?"),
     ]
-    if answered:
-        session.messages.append(ChatMessage(role="user", content="Yes."))
+    if answer:
+        session.messages.append(answer)
     approval = {GATE_APPROVED: True} if approved else {}
 
     result = await collections_tool.CollectionTool()._execute(

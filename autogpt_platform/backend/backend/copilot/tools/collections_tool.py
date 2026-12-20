@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.copilot.context import is_unattended_turn
+from backend.copilot.gate.held import is_answer_row
 from backend.copilot.gate.policy import Effect, is_irreversible
 from backend.copilot.gate.subject import Subject, workflow_subject
 from backend.copilot.model import ChatSession
@@ -538,7 +539,8 @@ def _cost_answered(session: ChatSession, args: dict) -> bool:
     }
     answered = False
     for message in reversed(session.messages):
-        if message.role == "user":
+        # A row the gate or a finished subtask wrote is not the user answering.
+        if message.role == "user" and not is_answer_row(message):
             answered = True
         elif answered and message.role == "assistant":
             if any(
