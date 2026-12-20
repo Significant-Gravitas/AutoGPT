@@ -184,16 +184,6 @@ async def query_renewal_role(org_id: str, user_id: str) -> RenewalRole:
     return "member"
 
 
-async def query_owner_name(org_id: str) -> str | None:
-    """Whom the banner asks *org_id*'s members to talk to about renewing its
-    plan: its active owner's name, or their email when they have none. Read
-    live."""
-    owner = await _active_owner(org_id)
-    if owner is None:
-        return None
-    return owner.name or owner.email
-
-
 async def query_owner_display_name(org_id: str) -> str | None:
     """The display name of *org_id*'s active owner, which a refusal shows an
     active member, or None when they have none: a refusal never shows an
