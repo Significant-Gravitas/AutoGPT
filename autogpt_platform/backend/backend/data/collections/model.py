@@ -142,6 +142,8 @@ class FieldSpec(BaseModel):
 Writer = str
 OWNER: Writer = "user"
 OTTO: Writer = "otto"
+# The owner's CSV import or kept table: automated, so it holds a value they edited.
+IMPORTED: Writer = "import"
 
 
 def workflow_writer(graph_id: str) -> Writer:
@@ -421,6 +423,10 @@ class WriteResult(BaseModel):
 
 class CollectionError(ValueError):
     """A write or a query the collection refuses; the message says why."""
+
+
+class CollectionFullError(CollectionError):
+    """A collection, or the account's collections together, has no room for a row."""
 
 
 class CollectionNotFoundError(NotFoundError):

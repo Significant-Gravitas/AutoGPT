@@ -61,7 +61,7 @@ async def list_history(
         str | None,
         Query(
             max_length=120,
-            description="One writer, or a kind: user, otto, expert, workflow or rule.",
+            description="One writer, or a kind: user, import, otto, expert, workflow or rule.",
         ),
     ] = None,
     cursor: Cursor = None,

@@ -7,7 +7,7 @@ import { isKey } from "@/lib/keyboard";
 import { useState } from "react";
 import { useFieldsPanel } from "./useFieldsPanel";
 
-const TYPE_LABELS: Record<FieldType, string> = {
+export const TYPE_LABELS: Record<FieldType, string> = {
   text: "Text",
   number: "Number",
   date: "Date",
