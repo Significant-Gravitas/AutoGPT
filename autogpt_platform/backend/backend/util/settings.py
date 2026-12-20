@@ -306,7 +306,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     )
     pyro_client_comm_retry: int = Field(
         default=100,
-        description="The default number of retries for Pyro client connections.",
+        description="How many times creating a service client is tried. A "
+        "call's retries are bounded by its deadline "
+        "(rpc_call_deadline_seconds), not by this.",
+    )
+    rpc_call_deadline_seconds: int = Field(
+        default=300,
+        ge=1,
+        description="How long a retrying service client sends a call again, "
+        "in all, from its first attempt. A stack without some service sets it "
+        "short, so a call to that service fails fast.",
     )
     pyro_client_max_wait: float = Field(
         default=30.0,
@@ -854,6 +863,12 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="An origin of the MCP server's own, such as "
         "https://mcp.agpt.co, where it answers at /mcp and serves nothing else. "
         "Empty: it answers at {platform_base_url}/api/v2/mcp only.",
+    )
+
+    quickbooks_use_sandbox: bool = Field(
+        default=False,
+        description="Connect QuickBooks Online sandbox companies, which an Intuit "
+        "app's development keys reach, instead of real ones.",
     )
 
     claude_code_key_in_sandbox: bool = Field(
@@ -2157,6 +2172,13 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
 
     todoist_client_id: str = Field(default="", description="Todoist client ID")
     todoist_client_secret: str = Field(default="", description="Todoist client secret")
+
+    quickbooks_client_id: str = Field(
+        default="", description="Intuit app client ID for QuickBooks Online"
+    )
+    quickbooks_client_secret: str = Field(
+        default="", description="Intuit app client secret for QuickBooks Online"
+    )
 
     stripe_api_key: str = Field(default="", description="Stripe API Key")
     stripe_webhook_secret: str = Field(default="", description="Stripe Webhook Secret")
